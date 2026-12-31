@@ -122,6 +122,9 @@ every action. `[AXPress]` and friends are the actions that element advertises
 `computer_perform_action`; an element without it refuses). The indentation is
 containment, so you can tell a toolbar button from a table cell. Then, in order:
 
+- **`(on)`, `(off)`, `(mixed)`**: a switch, a check box or a radio button now. Read it
+  before you press: a press turns an on one off. On Windows and Linux on and off are `= "1"` and `= "0"`.
+  A box on a web page without any of these has not said it yet: Chrome does after the first press.
 - **`(editable)`, `(selected)`, `(expanded)`, `(disabled)`** — state the role
   cannot carry. `(editable)` is the one to check before typing: a read-only
   field looks identical to a writable one otherwise, and typing into it
@@ -147,7 +150,7 @@ that it exists.
 | Tool | Use it for |
 |---|---|
 | `computer_click(app, element_index)` | press a button, checkbox, menu item or link; select a row (`click_count: 2` opens it) |
-| `computer_type_text(app, element_index, text)` | type text into that element. `element_index` is **required** (see the note below). A newline is the character U+000A, which each app handles its own way; for Enter, use `computer_press_key` with `"return"` |
+| `computer_type_text(app, element_index, text)` | type text into that element. `element_index` is **required** (see the note below). Spaces and newlines at the start and end are typed too. Where a newline could count as Enter (a field of one line, a terminal, any field on Windows) one at the start or end is left out, and the result says so. In a terminal, and in a terminal panel inside another app, a newline inside the text can run the line before it: type one line at a time there. For Enter, use `computer_press_key` with `"return"` |
 | `computer_set_value(app, element_index, value)` | replace a field's whole contents in one step. Prefer it to typing whenever you mean the field's whole value: it sends no keys. Type instead into search boxes and autocompletes, which react to each key |
 | `computer_press_key(app, element_index, key)` | a key or chord — `"return"`, `"tab"`, `"escape"`, `"cmd+s"`, `"cmd+shift+a"`. Paste (`cmd+v`) is allowed, but you cannot see the clipboard — when you know the text, prefer `computer_type_text` with the literal text |
 | `computer_scroll(app, element_index, direction, pages?)` | scroll a scrollable area (`up`/`down`/`left`/`right`) |
@@ -315,7 +318,7 @@ became disabled.
 ### What the Effect line means
 
 Every action that worked returns one `Effect:` line; a launch and a refusal have
-none. It says what the element read back, never more. Find the line, and where it
+none. It says what the element read back, or what is different in the window. Find the line, and where it
 sits in the reply, in `references/effect-line.md` (next to this file) before you act
 on it.
 

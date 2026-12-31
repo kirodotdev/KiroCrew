@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { render } from '@testing-library/react'
-import { ContentRenderer } from '../components/ContentRenderer'
+import { ContentRenderer, rendersMarkdownPreview } from '../components/ContentRenderer'
 import { resolveSourcePos } from '../components/markdownPanelSourcePos'
 
 // A .txt file opens in the preview. Parsed as markdown, a single newline is a
@@ -73,5 +73,13 @@ describe('ContentRenderer plain text preview', () => {
     expect(queryByTestId('plain-text-preview')).toBeNull()
     expect(container.querySelector('h1')).not.toBeNull()
     expect(container.querySelector('li')).not.toBeNull()
+  })
+})
+
+describe('rendersMarkdownPreview', () => {
+  it('is false only for a .txt file that is not the missing-file placeholder', () => {
+    for (const fp of ['/a/notes.md', '/a/notes.markdown', '/a/notes.mdx', '/a/README', undefined]) expect(rendersMarkdownPreview(fp)).toBe(true)
+    expect(rendersMarkdownPreview('/a/notes.txt')).toBe(false)
+    expect(rendersMarkdownPreview('/a/notes.txt', true)).toBe(true)
   })
 })

@@ -948,6 +948,7 @@ _OWNER_COROUTINES = (
     ("permission_ladder", "_request_approval"),
     ("permission_ladder", "handle_interaction"),
     ("delivery", "_deliver_answer"),
+    ("delivery", "_end_stopped_wake"),
 )
 
 

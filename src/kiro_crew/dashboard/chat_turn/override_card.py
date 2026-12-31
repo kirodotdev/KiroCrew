@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.deny_override import (
+    DENY_OVERRIDE_META_KEY,
     DenyOverrideOffer,
     deny_key_family,
     deny_key_note_label,
@@ -61,6 +62,30 @@ def _deny_override_card_meta(
         detail, _ = redact_exfiltration_urls(offer.detail)
         detail, _ = redact_credentials(detail)
         perm_meta["deny_override_detail"] = detail
+
+
+def _flagged_card_meta(perm_meta: dict[str, str]) -> None:
+    """Take every grant but Trust for the chat off a card whose call Kiro Agent flagged.
+
+    None of them answers the next flagged call, so an offer would only widen what runs
+    unflagged: an override of a deny rule counts for this one call. The command still
+    shows, in the field that offers nothing.
+    """
+    from kiro_crew.dashboard import always_allow_tool, session_approvals
+
+    if DENY_OVERRIDE_META_KEY in perm_meta:
+        perm_meta.pop(session_approvals.SESSION_ONLY_META_KEY, None)
+        perm_meta[session_approvals.ONCE_ONLY_META_KEY] = "1"
+
+    if command := perm_meta.pop("full_command", ""):
+        perm_meta["shown_command"] = command
+    for field in (
+        *_STANDING_GRANT_FIELDS[1:],
+        "browser_trust_class",
+        always_allow_tool.FIELD_LAUNCHES,
+        always_allow_tool.FIELD_REFUSAL,
+    ):
+        perm_meta.pop(field, None)
 
 
 def _override_waivers(turn: Any, offer: DenyOverrideOffer) -> frozenset[str]:

@@ -1314,6 +1314,16 @@ _CONFIG_TIMEZONE: str = ""
 
 _CONFIG_TIMEZONE_TICKET: int = 0
 
+#: The timezone setting over time, oldest first: ``(epoch, value)`` for each value
+#: :func:`publish_config_timezone` published that differs from the one before it,
+#: stripped. A value longer than 64 characters, longer than any zone name, cannot
+#: load and a job under it runs in UTC, so it is kept as ``UTC``. In memory only, so
+#: it starts at this process's first publish; a setting changes a handful of times,
+#: so the newest 32 are kept.
+_CONFIG_TIMEZONE_HISTORY: tuple[tuple[float, str], ...] = ()
+_CONFIG_TIMEZONE_HISTORY_MAX = 32
+_CONFIG_TIMEZONE_NAME_MAX = 64
+
 #: Serializes the compare-and-set in :func:`publish_config_timezone`, for the
 #: reasons given on :data:`_CONFIG_AUTOCOMPACT_LOCK`: each publish is a read
 #: followed by a write, so without it two concurrent loads can both pass the
@@ -1333,7 +1343,9 @@ def publish_config_timezone(config: "KiroCrewConfig", ticket: int | None = None)
     reader sees either the whole previous value or the whole new one. Called from
     :meth:`KiroCrewConfig.load` so every successful load refreshes it, including
     the degraded-defaults path, which must OVERWRITE a previous snapshot rather
-    than leave a zone the files do not name.
+    than leave a zone the files do not name. A value that differs from the one in
+    effect is added to :data:`_CONFIG_TIMEZONE_HISTORY`, which the cron scheduler
+    reads for the zone a job with none of its own last ran in.
 
     *ticket* orders this publish against concurrent ones and carries the same
     contract as :func:`publish_autocompact_pct`: it must come from
@@ -1343,12 +1355,13 @@ def publish_config_timezone(config: "KiroCrewConfig", ticket: int | None = None)
     a caller publishing a config it just built (tests), wrong for one replaying
     an earlier read.
     """
-    global _CONFIG_TIMEZONE, _CONFIG_TIMEZONE_TICKET
+    global _CONFIG_TIMEZONE, _CONFIG_TIMEZONE_TICKET, _CONFIG_TIMEZONE_HISTORY
     # Drawn OUTSIDE the lock below purely for symmetry with
     # publish_autocompact_pct; next_config_load_ticket takes a DIFFERENT
     # (autocompact) lock, so nesting here would not deadlock as it would there.
     if ticket is None:
         ticket = next_config_load_ticket()
+    full = False
     # Compare and BOTH assignments under one lock: they are a single
     # compare-and-set. See _CONFIG_TIMEZONE_LOCK.
     with _CONFIG_TIMEZONE_LOCK:
@@ -1356,6 +1369,16 @@ def publish_config_timezone(config: "KiroCrewConfig", ticket: int | None = None)
             return
         _CONFIG_TIMEZONE_TICKET = ticket
         _CONFIG_TIMEZONE = config.timezone
+        name = (config.timezone or "").strip()
+        if len(name) > _CONFIG_TIMEZONE_NAME_MAX:
+            name = "UTC"
+        history = _CONFIG_TIMEZONE_HISTORY
+        if not history or history[-1][1] != name:
+            history = (*history, (time.time(), name))
+            full = len(history) > _CONFIG_TIMEZONE_HISTORY_MAX
+            _CONFIG_TIMEZONE_HISTORY = history[-_CONFIG_TIMEZONE_HISTORY_MAX:]
+    if full:
+        logger.info("Timezone setting history is full: dropped its oldest change")
 
 
 def published_config_timezone() -> str:
@@ -1368,6 +1391,11 @@ def published_config_timezone() -> str:
     themselves; that is the I/O this snapshot exists to remove.
     """
     return _CONFIG_TIMEZONE
+
+
+def published_config_timezone_history() -> tuple[tuple[float, str], ...]:
+    """Each timezone setting published and since when, oldest first (``_CONFIG_TIMEZONE_HISTORY``)."""
+    return _CONFIG_TIMEZONE_HISTORY
 
 
 def resolve_effective_agent(agent_name: str | None, project_dir: str | None = None) -> str:

@@ -379,7 +379,7 @@ merge time.
 ### Why a clean re-check stays local
 
 Exit 30 asks whether the green still holds on today's base. A local rebase plus
-Phase 2's gates and the related tests answers that. Pushing the clean result
+Phase 2's gates, the related tests among them, answers that. Pushing the clean result
 adds nothing a merge needs, and it costs three things:
 
 | What a push does here | Why it buys nothing or costs something |
@@ -485,7 +485,10 @@ back to the checkout, because the fall-back case is exactly the attack.
 
 The markers then select `profiles/kirocrew.json` beside the running script, which
 is usually the installed skill, not the repository's file. An installed copy from an
-earlier release gates a change with an earlier gate list and still reads all-pass. So
+earlier release names other gates and other reviewers and still reads all-pass. (The
+checks themselves are not in the profile: its gate runs the checkout's own
+`pre_push_gate.py` and `gate_map.json`, which `test/test_gate_map_covers_ci.py` holds to
+the workflows.) So
 `resolve_profile.py` compares the profile that copy resolves to with the one the base
 ref's `src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/profiles/kirocrew.json`
 resolves to, field by field, and exits 2 on any difference, naming the fields. Line
@@ -504,12 +507,14 @@ installed copy's are just as far behind, and the checkout's are the branch's.
 
 A gate an LLM has to notice in a paragraph is followed exactly as unreliably as the
 gates this loop kept missing. `test/test_prepare_pr_profiles.py` pins the floor to
-`ci.yml` and `fast-gate.yml`: every script, npm script and tool they run must appear in `gates[]` or
-be named exempt with a reason, and every gate must name a target that exists. CI
+`ci.yml` and `fast-gate.yml`: every script, npm script and tool they run must appear in
+`scripts/gate_map.json` or be named exempt with a reason, and every gate must name a
+target that exists. The profile's `gates[]` runs that map through `pre_push_gate.py`; a
+second list of the same commands in the profile had drifted from it. CI
 gaining a blocking scan therefore fails that test instead of surfacing as a review
 round on a later PR.
 
-Which tests the two test gates run, and why the full suites stay CI's job, is
+Which tests the test gate runs, and why the full suites stay CI's job, is
 explained once, in `references/gate-floor.md` under "A test gate runs the RELATED
 set; the full suite is CI's".
 

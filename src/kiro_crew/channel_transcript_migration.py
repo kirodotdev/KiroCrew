@@ -78,6 +78,7 @@ from kiro_crew.history_metadata_line import parse_metadata_line
 from kiro_crew.history_projection import DISPLAY_ONLY_ROLES
 from kiro_crew.history_rewrite import rewrite_transcript, undecodable_copies
 from kiro_crew.history_schema import without_running_turn
+from kiro_crew.history_state_line import folded
 from kiro_crew.history_turn_state import overlay
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.platform_compat import is_link_or_junction
@@ -482,7 +483,8 @@ def _read_through(path: Path) -> _Read:
             stamp = _stamp(path)
             with open(path, "rb") as handle:
                 ask.heard_from(handle)
-                return _Read(stamp, handle.read().decode("utf-8"))
+                # With its state on the first line, which is the line this merge writes.
+                return _Read(stamp, folded(handle.read()).decode("utf-8"))
     except FileNotFoundError:
         return _Read(None, "")
     except UnicodeDecodeError:

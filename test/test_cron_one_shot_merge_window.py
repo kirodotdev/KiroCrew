@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import threading
 import time
 from types import SimpleNamespace
@@ -246,7 +247,7 @@ async def test_a_done_removal_holds_over_a_consume_that_lands_while_a_drain_runs
         if failed:
             return real(*args)
         failed.append(None)
-        service.defer_removal(job.id, job.schedule)
+        service.defer_removal(job.id, copy.copy(job))
         raise (
             OSError("epoch store busy")
             if arm == "grant-epoch-bump"
@@ -280,7 +281,7 @@ async def test_a_done_removal_outranks_a_consume_queued_before_or_after_it(tmp_p
             if kind == "done":
                 service.defer_removal(job.id)  # a script's Done() on a busy store
             else:
-                service.defer_removal(job.id, job.schedule)  # its run's consume
+                service.defer_removal(job.id, copy.copy(job))  # its run's consume
         assert CronService(base_dir=tmp_path).update_job(job.id, every_secs=3600)
         await asyncio.to_thread(service._tick_scan_locked)
     finally:

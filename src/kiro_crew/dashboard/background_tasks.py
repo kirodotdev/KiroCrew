@@ -80,14 +80,15 @@ _STOP_FAILED_NOTICE = (
     '⚠ Kiro Crew could not stop the background job "{description}" in this chat; it '
     "keeps running. Ask the agent to stop it, or stop the command yourself."
 )
+_GO_ON_HINT = "If this chat does not go on by itself, send a message to go on."
 _RESTART_NOTICE = (
     "⚠ Run again any of the {count} background job(s) this chat had running: Kiro Crew "
-    "stopped or restarted, and how they ended is not known."
+    f"stopped or restarted, and how they ended is not known. {_GO_ON_HINT}"
 )
 _RESTART_TASK_NOTICE = "Interrupted when Kiro Crew stopped; how it ended is not known."
 _EXIT_NOTICE = (
     "⚠ Run again any of the {count} background job(s) this chat had running: the engine "
-    "that ran them stopped, and how they ended is not known."
+    f"that ran them stopped, and how they ended is not known. {_GO_ON_HINT}"
 )
 _WAKE_LOST_NOTICE = (
     "⚠ More than {count} background job turns waited in this chat, so Kiro Crew does "
@@ -743,7 +744,7 @@ def _rss_relief(state: Any) -> Callable[[str, int, int, int], bool]:
             groups = await asyncio.to_thread(background_job_relief.job_groups, pid)
             running = eligible(session_id)
             if running:
-                victim = background_job_relief.heaviest_job(running, groups) or min(
+                victim = background_job_relief.heaviest_job(running, groups, rss - limit) or min(
                     running, key=lambda t: t.started_mono
                 )
                 stop(session_id, victim, rss, limit)
@@ -769,8 +770,8 @@ def _rss_relief(state: Any) -> Callable[[str, int, int, int], bool]:
                 return True  # a pick is under way; it stops one job
             if len(running) == 1 or pid <= 1:
                 return stop(session_id, min(running, key=lambda t: t.started_mono), rss, limit)
-            # The job whose own process group is heaviest, measured off the loop;
-            # the one that has run longest only when no job's group could be measured.
+            # The job ``heaviest_job`` picks, measured off the loop; the one that has
+            # run longest only when no job's group could be measured.
             picking.add(session_id)
             try:
                 _spawn(state, pick(session_id, rss, limit, pid))
@@ -1148,13 +1149,17 @@ def wake_has_no_asker(slot: Any) -> bool:
 
 
 def note_typed_turn(turn: Any, slot: Any, client: Any) -> None:
-    """Before a typed turn's prompt in a Bot's chat, mark the wakes already taken.
+    """Before a typed turn's prompt, note whose its jobs are (``note_dashboard_opener``)
+    and, in a Bot's chat, mark the wakes already taken.
 
     A wake KAS queued while this turn waited for the slot, or starts before this
     prompt reaches it, is read by this turn's stream (``STORE.note_prompt_start``);
     :func:`wake_asks_nobody` then treats the turn as that wake. Unreadable in a
     Bot's chat: the turn is treated as a wake. Never raises.
     """
+    from kiro_crew.slack.turn_requester import note_dashboard_opener
+
+    note_dashboard_opener(turn, slot)
     # On the slot, so it goes with the slot; each typed turn replaces it.
     slot._kas_typed_mark = None
     if not wake_has_no_asker(slot):

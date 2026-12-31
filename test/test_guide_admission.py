@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from guide_route_helpers import CREWMATE, FakeState, agent, in_dashboard_turn, run_guide_app
 
-from kiro_crew import mcp_guide
+from kiro_crew import change_card_asks, mcp_guide
 from kiro_crew.dashboard.handlers import member_self as self_routes
 
 SLACK_KEY = "slack:C1:1700000000.000100"
@@ -175,23 +175,244 @@ def test_a_turn_the_user_did_not_send_may_offer_a_prefilled_new_bot_form() -> No
     assert body["actions"][0]["params"] == {"name": "Scout"}
 
 
-def test_a_turn_the_user_did_not_send_cannot_propose_a_card() -> None:
+def _propose_from(
+    state: FakeState, session_key: str = "dashboard:chat-1", auth: str = "internal"
+) -> tuple[int, dict]:
     from kiro_crew.dashboard.handlers import change_cards as card_routes
-
-    state = FakeState()
-    state.open_slot("chat-1")._turn_user_sent = False
 
     async def go(client):
         resp = await client.post(
             "/api/cards/agent/propose",
             json={"kind": "chat.rename", "params": {"title": "x"}},
-            headers=agent("dashboard:chat-1"),
+            headers=agent(session_key, auth),
         )
         return resp.status, await resp.json()
 
     propose = ("POST", "/api/cards/agent/propose", card_routes.api_cards_agent_propose)
-    status, body = run_guide_app(go, state, extra_routes=[propose])
+    return run_guide_app(go, state, extra_routes=[propose])
+
+
+def test_a_turn_the_user_did_not_send_cannot_propose_a_card() -> None:
+    state = FakeState()
+    state.open_slot("chat-1")._turn_user_sent = False
+    status, body = _propose_from(state)
     assert (status, body["code"]) == (403, "not_user_turn")
+
+
+# ── who may ask for a change card: never automation (rfc-agent-self-change) ──
+
+
+def _hidden_turn(state: FakeState, key: str = "chat-1", **marks: object):
+    """A turn running in *key* that the person did not send, with the marks its opener left."""
+    slot = state.open_slot(key)
+    slot._turn_user_sent = False
+    for name, value in marks.items():
+        setattr(slot, name, value)
+    return slot
+
+
+def _a_cron_run(state: FakeState) -> tuple[str, str]:
+    state.open_slot("cron-job-1")
+    return "dashboard:cron-job-1", "internal"
+
+
+def _a_workflow_step(state: FakeState) -> tuple[str, str]:
+    state.open_slot("workflow-run-1")
+    return "dashboard:workflow-run-1", "internal"
+
+
+def _a_job_wake(state: FakeState) -> tuple[str, str]:
+    _hidden_turn(state, _turn_job_wake=True)
+    return "dashboard:chat-1", "internal"
+
+
+def _a_loop_or_nudge_wake(state: FakeState) -> tuple[str, str]:
+    _hidden_turn(state, _turn_row={"role": "nudge", "meta": {"nudge": {"kind": "loop"}}})
+    return "dashboard:chat-1", "internal"
+
+
+def _a_sub_agent(state: FakeState) -> tuple[str, str]:
+    state.open_slot("chat-1")
+    return "subagent:abc123", "internal"
+
+
+def _a_conductors_worker(state: FakeState) -> tuple[str, str]:
+    # The conductor's ``session_send`` opened this turn in its worker's chat.
+    relay = {"relay": {"from": "dashboard:chat-root"}}
+    _hidden_turn(state, "chat-worker", _turn_row={"role": "user", "meta": relay})
+    return "dashboard:chat-worker", "internal"
+
+
+def _a_bot_check_in(state: FakeState) -> tuple[str, str]:
+    from kiro_crew import members as members_mod
+
+    slot = _hidden_turn(state, "member-scout", _turn_goal_checkin=True)
+    slot.mode = members_mod.DM_SLOT_MODE
+    slot.agent = "scout"
+    return "dashboard:member-scout", "internal"
+
+
+def _an_mcp_event_wake(state: FakeState) -> tuple[str, str]:
+    _hidden_turn(state, _turn_row={"role": "inject", "meta": {"injectKind": "resource"}})
+    return "dashboard:chat-1", "internal"
+
+
+def _a_webhook_wake(state: FakeState) -> tuple[str, str]:
+    _hidden_turn(state, _turn_row={"role": "inject", "meta": {"injectKind": "webhook"}})
+    return "dashboard:chat-1", "internal"
+
+
+def _a_dashboard_cards_reply(state: FakeState) -> tuple[str, str]:
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+
+    _hidden_turn(state, _turn_row={"role": "user", "meta": {CARD_ORIGIN_META_KEY: True}})
+    return "dashboard:chat-1", "internal"
+
+
+def _an_app(state: FakeState) -> tuple[str, str]:
+    state.open_slot("chat-1")
+    return "dashboard:chat-1", "internal-app"
+
+
+@pytest.mark.parametrize(
+    ("make", "code"),
+    [
+        (_a_cron_run, "unattended_caller"),
+        (_a_workflow_step, "unattended_caller"),
+        (_a_job_wake, "not_user_turn"),
+        (_a_loop_or_nudge_wake, "not_user_turn"),
+        (_a_sub_agent, "subagent_caller"),
+        (_a_conductors_worker, "not_user_turn"),
+        (_a_bot_check_in, "not_user_turn"),
+        (_an_mcp_event_wake, "not_user_turn"),
+        (_a_webhook_wake, "not_user_turn"),
+        (_a_dashboard_cards_reply, "not_user_turn"),
+        (_an_app, "app_caller"),
+    ],
+)
+def test_every_automation_turn_is_refused_a_card_with_its_code(make, code: str) -> None:
+    state = FakeState()
+    session_key, auth = make(state)
+    status, body = _propose_from(state, session_key, auth)
+    assert (status, body["code"]) == (403, code)
+
+
+@pytest.mark.parametrize("code", sorted(change_card_asks.NO_PERSON_ASKED_CODES))
+def test_the_agent_reads_that_a_person_has_to_ask(
+    monkeypatch: pytest.MonkeyPatch, code: str
+) -> None:
+    """The four automation refusals are said as one sentence by each card tool."""
+    from kiro_crew import mcp_mate
+
+    reply = {"error": "only a message the user sent in the dashboard can start this", "code": code}
+    for module in (mcp_guide, mcp_mate):
+        monkeypatch.setattr(module, "_strict_session_key", lambda: ("dashboard:c", ""))
+        monkeypatch.setattr(module, "_post", lambda *a, **k: dict(reply))
+    out = mcp_guide._call_tool_inner("propose_change", {"kind": "setting.change", "params": {}})
+    assert out.startswith("Error: " + change_card_asks.NO_PERSON_ASKED), out
+    out = mcp_mate._call_tool_inner("set_model", {"model": "auto"})
+    assert out.startswith("Error: " + change_card_asks.NO_PERSON_ASKED), out
+
+
+def test_the_server_and_hook_cards_say_the_same_sentence() -> None:
+    from kiro_crew.dashboard.handlers import request_hook, template_server_request
+
+    for table in (template_server_request._CALLER_REFUSALS, request_hook._CALLER_REFUSALS):
+        for code in change_card_asks.NO_PERSON_ASKED_CODES:
+            assert table[code] == change_card_asks.NO_PERSON_ASKED
+
+
+# ── the turn that continues a person's card request ──
+
+
+def _continuing(state: FakeState, store, *card_ids: str, key: str = "chat-1", **marks: object):
+    """*key* runs the gateway's turn after a press of *card_ids* (``card_continuation``)."""
+    from kiro_crew.dashboard.chat_utils_injected_rows import CARD_IDS_META_KEY
+
+    state._change_card_store = store
+    row = {"role": "inject", "meta": {"injectKind": "card_result", CARD_IDS_META_KEY: card_ids}}
+    return _hidden_turn(state, key, _turn_row=row, **marks)
+
+
+def _card_store(*, raised_on_person_turn: bool, slot_key: str = "chat-1"):
+    from change_cards_helpers import Clock, _propose
+
+    from kiro_crew.dashboard.change_cards import CardStore
+
+    store = CardStore(None, clock=Clock())
+    rec = _propose(store, slot_key=slot_key, raised_on_person_turn=raised_on_person_turn)
+    return store, rec["id"]
+
+
+def test_a_card_result_turn_may_raise_the_next_card() -> None:
+    state = FakeState()
+    store, card_id = _card_store(raised_on_person_turn=True)
+    _continuing(state, store, card_id)
+    _status, body = _propose_from(state)
+    assert _admitted(body), body
+
+
+@pytest.mark.parametrize(
+    "case", ["no person asked", "another chat's card", "no such card", "no card named"]
+)
+def test_a_card_result_turn_of_a_card_no_person_asked_for_is_refused(case: str) -> None:
+    state = FakeState()
+    store, card_id = _card_store(
+        raised_on_person_turn=case != "no person asked",
+        slot_key="chat-2" if case == "another chat's card" else "chat-1",
+    )
+    ids = {"no such card": ("cc_unknown12345",), "no card named": ()}.get(case, (card_id,))
+    _continuing(state, store, *ids)
+    status, body = _propose_from(state)
+    assert (status, body["code"]) == (403, "not_user_turn")
+
+
+def test_a_continuation_another_voice_steered_into_is_refused() -> None:
+    """A peer's ``session_send`` or an app's text steered into the turn."""
+    state = FakeState()
+    store, card_id = _card_store(raised_on_person_turn=True)
+    _continuing(state, store, card_id, _turn_foreign_steered=True)
+    status, body = _propose_from(state)
+    assert (status, body["code"]) == (403, "not_user_turn")
+
+
+def test_the_continuation_still_runs_no_other_operation_only_a_person_may() -> None:
+    """It may raise the next card; renaming the Bot, as any person-only call, stays refused."""
+    state = FakeState()
+    store, card_id = _card_store(raised_on_person_turn=True)
+    _continuing(state, store, card_id)
+    status, body = _rename_from("dashboard:chat-1", state)
+    assert (status, body["code"]) == (403, "not_user_turn")
+
+
+@pytest.mark.parametrize("chat", ["plain", "conductor", "bot"])
+@pytest.mark.parametrize("turn", ["person", "continuation", "hidden"])
+def test_a_conductor_chat_and_a_bot_thread_ask_the_same_way_as_a_plain_chat(
+    chat: str, turn: str
+) -> None:
+    from kiro_crew import crew_mode
+    from kiro_crew import members as members_mod
+
+    key = {"plain": "chat-1", "conductor": "chat-root", "bot": "member-scout"}[chat]
+    state = FakeState()
+    store, card_id = _card_store(raised_on_person_turn=True, slot_key=key)
+    if turn == "continuation":
+        slot = _continuing(state, store, card_id, key=key)
+    elif turn == "hidden":
+        slot = _hidden_turn(state, key)
+    else:
+        slot = state.open_slot(key)
+    if chat == "conductor":
+        slot.agent = "conductor"
+        setattr(slot, crew_mode.STAMP_FIELD, "conductor")
+    elif chat == "bot":
+        slot.mode = members_mod.DM_SLOT_MODE
+        slot.agent = "scout"
+    status, body = _propose_from(state, f"dashboard:{key}")
+    if turn == "hidden":
+        assert (status, body["code"]) == (403, "not_user_turn")
+    else:
+        assert _admitted(body), body
 
 
 def _language_from(session_key: str, state: FakeState) -> tuple[int, dict]:

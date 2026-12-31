@@ -1160,6 +1160,21 @@ describe('KasLoginGate', () => {
   })
 
   it.each([
+    ['failed', { status: 'error', code: 'loopback_failed', error: 'AWS sign-in cannot open here: bad start URL', aws_choice: true }],
+    ['timed out', { status: 'expired', code: 'loopback_timeout', aws_choice: true }],
+  ] as const)('an AWS account picked on the Kiro page that %s gets the problem screen, not a Google code', async (_how, answer) => {
+    loopbackShape()
+    kasLoginPoll.mockResolvedValue(answer)
+    renderWithProviders(<KasLoginGate />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with Google' }))
+    expect(await screen.findByRole('button', { name: 'Start over' })).toBeInTheDocument()
+    if ('error' in answer) expect(screen.getByText(answer.error, { exact: false })).toBeInTheDocument()
+    expect(kasLoginBeginDevice).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('kas-login-user-code')).toBeNull()
+    expect(screen.queryByText('The code expired')).not.toBeInTheDocument()
+  })
+
+  it.each([
     ['loopback_exchange_failed', { status: 'error', code: 'loopback_exchange_failed', error: 'x' }, "The sign-in service couldn't finish signing you in. Sign in with the code below instead.", 'alert'],
     ['loopback_timeout', { status: 'expired', code: 'loopback_timeout' }, "The sign-in couldn't come back to this computer directly. Sign in with the code below instead.", 'status'],
   ] as const)('in card chrome a loopback that ends in %s says why on the code screen too', async (_code, answer, line, role) => {

@@ -9,6 +9,7 @@ import { useMemo, useRef } from 'react'
 import { store, type AppDispatch } from '../../store'
 import { setVoicePlaying, setVoicePreparing, setVoicePaused, setVoiceAudio, selectSlotMessages } from '../../store/chatSlice'
 import { api } from '../../api/client'
+import { cutSteeringNotes } from '../../app-sdk/protocol/steering'
 import { VoicePcmPlayer, voiceBoundary, voiceSentences, createVoiceRequestId } from '../../lib/voicePlayback'
 import { reportVoiceFailure } from '../../lib/voiceFailure'
 import { voiceSpeedMultiplier } from '../../lib/voiceSpeed'
@@ -24,7 +25,7 @@ import { wasDictatedSend } from '../../chat-core/composer/dictationProvenance'
 import { rowSendIds } from '../../utils/rowSendIds'
 import { silencesRepliesOf, speaksRepliesBySentence, speaksRepliesOf, speaksRepliesWithFallback } from '../../lib/autoSpeakSlots'
 import { duplexLive, interruptDuplex, sayDuplex } from '../../lib/duplexVoice'
-import { noteAudible, noteReplyComplete, noteReplyStart, noteSpoken, noteVoiceCut, noteVoiceIdle, noteWords } from '../../lib/spokenLines'
+import { noteAudible, noteReplyComplete, noteReplyStart, noteSpoken, noteVoiceCut, noteVoiceIdle, noteWords, personPauses } from '../../lib/spokenLines'
 
 type VoiceProgress = {
   slot: string
@@ -167,6 +168,10 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
   // other one reads waits until that one has ended: their players know nothing of each other.
   const lastAskedRef = useRef<{ id: string; duplex: boolean } | null>(null)
   const quietWaitersRef = useRef<(() => void)[]>([])
+  // What came for the voice while it waits for the person's phrase, in order, and the
+  // request that waits for them no more.
+  const heldRef = useRef<(() => void)[] | null>(null)
+  const begunRef = useRef<string | null>(null)
 
   return useMemo<VoicePlayback>(() => {
     const isVoicePaused = () => store.getState().chat.voicePaused
@@ -188,6 +193,25 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         || awaitingAudioRef.current.size || pendingVoiceRef.current
       ) return
       noteVoiceIdle()
+    }
+
+    /** Whether *play*, *requestId*'s next event, waits: the person began to speak while its
+     *  first audio was made. Whatever comes meanwhile waits behind it, in order. */
+    const waitsForPerson = (requestId: string, play: () => void): boolean => {
+      if (heldRef.current) {
+        heldRef.current.push(play)
+        return true
+      }
+      const pause = begunRef.current === requestId || sounding() ? null : personPauses()
+      begunRef.current = requestId
+      if (!pause) return false
+      const held = heldRef.current = [play]
+      void pause.then(() => {
+        if (heldRef.current !== held) return
+        heldRef.current = null
+        for (const next of held) next()
+      })
+      return true
     }
 
     const awaitAudio = (requestId: string) => {
@@ -278,6 +302,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         dispatch(setVoicePreparing(false))
       }
       pendingVoiceRef.current = null
+      heldRef.current = null
       synthChainRef.current = Promise.resolve()
       pcmPlayerRef.current?.stop()
       if (activeAudioRef.current) {
@@ -391,6 +416,14 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         if (pendingVoiceRef.current === request) pendingVoiceRef.current = null
         if (epoch !== voiceEpochRef.current || voiceMutedRef.current) return
         if (lastAskedRef.current && lastAskedRef.current.duplex !== duplexLive() && !await previousEnded(epoch)) return
+        // Nothing plays yet: the voice does not begin over the person.
+        const pause = lastAskedEnded() ? personPauses() : null
+        if (pause) {
+          const paused = await pause
+          if (epoch !== voiceEpochRef.current) return
+          // It has waited its longest: its audio does not wait again.
+          if (!paused) begunRef.current = request_id
+        }
         if (duplexLive()) {
           // The duplex provider reads it. A sentence it did not read goes on to
           // synthesis, in its place, once what it read before has been heard.
@@ -418,13 +451,17 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         try {
           await api.voiceSynthesize(slot, request.text, { request_id, clientFallback })
         } catch {
-          if (!voiceRequestsRef.current.delete(request_id)) return
-          noteVoiceCut()
-          audioSettled(request_id)
-          wakeQuietWaiters()
-          if (epoch === voiceEpochRef.current && slot === storeFocusedSlot()) {
-            reportVoiceFailure({ slot, request_id, code: 'voice_synthesis_failed' })
+          const failed = () => {
+            if (!voiceRequestsRef.current.delete(request_id)) return
+            noteVoiceCut()
+            audioSettled(request_id)
+            wakeQuietWaiters()
+            if (epoch === voiceEpochRef.current && slot === storeFocusedSlot()) {
+              reportVoiceFailure({ slot, request_id, code: 'voice_synthesis_failed' })
+            }
           }
+          if (heldRef.current) heldRef.current.push(failed)
+          else failed()
         }
       })
     }
@@ -444,13 +481,18 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       }
     }
 
+    /** What of a reply is read aloud: its text without the steering notes, and while it
+     *  is `growing` without the one still arriving. A place in it stays one as it grows. */
+    const speechOf = (message: ChatMessage, growing: boolean) => cutSteeringNotes(message.content, growing).said
+
     const flushVoiceTail = (slot: string, message: ChatMessage) => {
       const progress = voiceProgressFor(slot, message)
       if (!progress) return
-      const remaining = message.content.slice(progress.spokenLen).trim()
+      const speech = speechOf(message, false)
+      const remaining = speech.slice(progress.spokenLen).trim()
       // Mark the whole message consumed so a later completion event cannot
       // reconsider or repeat a tail already queued for speech.
-      progress.spokenLen = message.content.length
+      progress.spokenLen = speech.length
       if (remaining) enqueueVoiceSynthesis(slot, remaining)
     }
 
@@ -554,7 +596,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
           const progress = voiceProgressFor(slot, streaming)
           if (!progress) return
           if (voiceMutedRef.current) return
-          const full = streaming.content
+          const full = speechOf(streaming, true)
           const lastBound = voiceBoundary(full, progress.spokenLen, speaksRepliesBySentence(slot))
           if (lastBound > progress.spokenLen) {
             const newText = full.slice(progress.spokenLen, lastBound).trim()
@@ -599,6 +641,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         if (voiceMutedRef.current || data.slot !== storeFocusedSlot()) return
         const { audio: b64, audioMime, request_id, sentence } = data as { audio: string; audioMime?: string; request_id?: string; sentence?: unknown }
         if (!request_id || voiceRequestsRef.current.get(request_id) !== data.slot) return
+        if (b64 && waitsForPerson(request_id, () => playback.onVoiceChunk(data))) return
         // What the chunk voices, for the record of what played: the text the
         // gateway says it spoke (markup taken out), else the request's own.
         const spoken = typeof sentence === 'string' && sentence.trim() ? sentence : textOf(request_id) ?? ''
@@ -623,6 +666,10 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       onVoiceComplete(data) {
         const { audio: b64, request_id } = data as { audio?: string; request_id?: string }
         if (voiceMutedRef.current || data.slot !== storeFocusedSlot()) return
+        if (heldRef.current) {
+          heldRef.current.push(() => playback.onVoiceComplete(data))
+          return
+        }
         if (!request_id || !voiceRequestsRef.current.delete(request_id)) return
         audioSettled(request_id)
         if (b64) dispatch(setVoiceAudio(b64))
@@ -630,7 +677,10 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
       },
       onVoiceError(data) {
         const { request_id, code, speakable } = data as { request_id?: string; code?: string; speakable?: string }
-        if (!request_id || !voiceRequestsRef.current.delete(request_id)) return
+        if (!request_id) return
+        // The client may read it instead, and that is a voice too.
+        if ((heldRef.current || fallbackRef.current.has(request_id)) && waitsForPerson(request_id, () => playback.onVoiceError(data))) return
+        if (!voiceRequestsRef.current.delete(request_id)) return
         const wasPaused = isVoicePaused()
         audioSettled(request_id)
         const shown = !voiceMutedRef.current && data.slot === storeFocusedSlot() && code !== 'voice_cancelled'
@@ -681,6 +731,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         }
         const onVoiceFailed = (event: Event) => {
           const detail = (event as CustomEvent<{ slot: string; request_id: string; code: string; speakable?: string }>).detail
+          if ((heldRef.current || fallbackRef.current.has(detail.request_id)) && waitsForPerson(detail.request_id, () => onVoiceFailed(event))) return
           if (!voiceRequestsRef.current.delete(detail.request_id)) return
           const wasPaused = isVoicePaused()
           audioSettled(detail.request_id)

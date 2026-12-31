@@ -661,7 +661,7 @@ def test_runner_admission_for_follows_the_manager_cap(store: TaskStore) -> None:
     cfg.agent.adaptive_concurrency_mode = "fixed"
     manager.max_concurrent = 1
     assert adm.lane.mode == r.MODE_FIXED and adm.lane.effective == 1
-    assert adm._admit_wait == 7.0
+    assert adm.admit_wait_secs == 7.0
 
 
 # ── the durable state machine is the only path ───────────────────────────────

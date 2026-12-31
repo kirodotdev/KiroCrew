@@ -2535,7 +2535,6 @@
 5 test/test_computer_use_cli.py
 4 test/test_computer_use_cli_coverage.py
 8 test/test_computer_use_cursor_motion.py
-3 test/test_computer_use_desktop_agent_addressed.py
 4 test/test_computer_use_desktop_agent_approvals.py
 6 test/test_computer_use_desktop_agent_dispatch.py
 8 test/test_computer_use_desktop_agent_hold.py
@@ -3893,7 +3892,6 @@
 6 test/test_decisions_config_api.py
 4 test/test_decisions_consent.py
 3 test/test_decisions_consent_in_place.py
-5 test/test_decisions_desktop_text_scope.py
 8 test/test_decisions_edition_entries.py
 5 test/test_decisions_edition_entries_policy.py
 6 test/test_decisions_end_to_end.py

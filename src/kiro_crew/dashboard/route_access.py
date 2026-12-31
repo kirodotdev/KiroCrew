@@ -64,6 +64,9 @@ class RouteAccess:
 #   Shared Crew teammate is refused.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/automations"): RouteAccess("automations.read", UNSTABLE),
+    # Owner dashboard only (handlers/mcp_apps.py): the render payload of a tool row
+    # whose MCP App was claimed, after the claim names that row.
+    ("POST", "/api/mcp-apps/rebuild"): RouteAccess("mcp_apps.rebuild", UNSTABLE),
     # A script cron bound to a Bot, checked by the handler itself
     # (handlers/agent_panel_read_door.py): reads that Bot's applied Dashboard page.
     ("GET", "/api/agent-panel/dashboard/read"): RouteAccess("agent_panel.dashboard.read", UNSTABLE),
@@ -82,6 +85,18 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/watches/test"): RouteAccess("watches.test", UNSTABLE),
     ("PATCH", "/api/watches/{watch_id}"): RouteAccess("watches.update", UNSTABLE),
     ("DELETE", "/api/watches/{watch_id}"): RouteAccess("watches.delete", UNSTABLE),
+    # A chat's schedules, for the nudge popover (handlers/chat_schedules.py): the owner
+    # gate, or an app token for its own slot, as the /api/autonudge writes.
+    ("GET", "/api/chat-schedules/slot/{slot_key}"): RouteAccess("chat_schedules.list", UNSTABLE),
+    ("PATCH", "/api/chat-schedules/slot/{slot_key}/{job_id}"): RouteAccess(
+        "chat_schedules.update", UNSTABLE
+    ),
+    ("DELETE", "/api/chat-schedules/slot/{slot_key}/{job_id}"): RouteAccess(
+        "chat_schedules.delete", UNSTABLE
+    ),
+    ("POST", "/api/chat-schedules/slot/{slot_key}/{job_id}/run"): RouteAccess(
+        "chat_schedules.run", UNSTABLE
+    ),
     # Strict internal paths: the ``webhook_connection`` tool's gateway legs, called with
     # the internal secret for an attested session (same module). A session reaches only
     # connections it made, each bound to its own chat.
@@ -229,6 +244,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/desktop-agent-screen/draw"): RouteAccess("desktop_agent.screen.draw", UNSTABLE),
     ("POST", "/api/desktop-agent-screen/clear"): RouteAccess(
         "desktop_agent.screen.clear", UNSTABLE
+    ),
+    ("POST", "/api/desktop-agent-screen/clear-items"): RouteAccess(
+        "desktop_agent.screen.clear_items", UNSTABLE
     ),
     # Strict internal path: asked by the tool servers with the internal secret
     # (handlers/crew_api_remote_record.py). It answers one boolean and writes nothing.
@@ -504,9 +522,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
         "crew_api.questions.answer", PREVIEW
     ),
     # Owner gate, then the machine owner alone (crew_api_owner_settings): a closed list of
-    # gateway-wide settings, read only.
+    # gateway-wide settings, checked and saved as PATCH /api/config/kirocrew does.
     # Contract test: test_crew_api_owner_settings.py.
     ("GET", "/v1/crew/owner/settings"): RouteAccess("crew_api.owner_settings.read", PREVIEW),
+    ("PATCH", "/v1/crew/owner/settings"): RouteAccess("crew_api.owner_settings.update", PREVIEW),
     # Owner gate, then the machine owner alone (crew_api_owner_bot_config): the twins of
     # the Bot profile's /api/members and /api/agents routes, same handlers. The Crew API
     # RFC marks the Owner tier experimental.
@@ -536,12 +555,21 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
         "crew_api.owner_bots.restart", PREVIEW
     ),
     # Owner gate, then the machine owner alone (crew_api_owner_bot_mcp): one Bot's own MCP
-    # servers. Contract test: test_crew_api_owner_bot_mcp.py.
+    # servers. Contract test: test_crew_api_owner_bot_mcp.py and ..._write.py.
     ("GET", "/v1/crew/owner/bots/{slug}/mcp-servers"): RouteAccess(
         "crew_api.owner_bots.mcp_servers.list", PREVIEW
     ),
     ("GET", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}"): RouteAccess(
         "crew_api.owner_bots.mcp_servers.read", PREVIEW
+    ),
+    ("POST", "/v1/crew/owner/bots/{slug}/mcp-servers"): RouteAccess(
+        "crew_api.owner_bots.mcp_servers.create", PREVIEW
+    ),
+    ("PATCH", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}"): RouteAccess(
+        "crew_api.owner_bots.mcp_servers.update", PREVIEW
+    ),
+    ("DELETE", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}"): RouteAccess(
+        "crew_api.owner_bots.mcp_servers.delete", PREVIEW
     ),
     # Owner gate, then the machine owner alone (crew_api_owner_goals): the twins of the
     # Goals tab's /api/members/{slug}/goals routes, same handlers.
@@ -781,6 +809,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/telemetry/onboarding-step"): RouteAccess(
         "telemetry.onboarding_step.record", UNSTABLE
     ),
+    # Dashboard callers only; an app is refused, SEL-audited
+    # (handlers/telemetry_chat_spend.py). Reads one chat's per-turn usage rows.
+    ("GET", "/api/usage/chat-spend"): RouteAccess("usage.chat_spend.read", UNSTABLE),
     # Owner gate, then the machine owner; or a verified app credential with a Bot of
     # its grant (crew_api_responses, crew_api_grant_turn).
     # Contract tests: test_crew_api_responses.py, test_crew_api_grant_turn.py.
@@ -975,9 +1006,6 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/computer-use/desktop-agent/panel-input"): RouteAccess(
         "desktop_agent.panel_input", UNSTABLE
     ),
-    ("POST", "/api/computer-use/desktop-agent/addressed"): RouteAccess(
-        "desktop_agent.addressed", UNSTABLE
-    ),
     # The duplex voice socket, and the provider the owner picks for it.
     ("GET", "/api/computer-use/desktop-agent/voice"): RouteAccess("desktop_agent.voice", UNSTABLE),
     ("GET", "/api/computer-use/desktop-agent/voice-provider"): RouteAccess(
@@ -1054,6 +1082,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # dashboard's own Stop: the machine owner only, never an app credential.
     # Contract test: test_crew_api_chat_cancel.py.
     ("POST", crew_api_chat_names.CANCEL_PATH): RouteAccess("crew_api.chats.turn.cancel", PREVIEW),
+    # Lists, takes back and runs the messages that wait in one of those chats
+    # (crew_api_chat_queue), through the dashboard's own queue handlers: the machine owner
+    # only, never an app credential. Contract test: test_crew_api_chat_queue.py.
+    ("GET", crew_api_chat_names.QUEUE_PATH): RouteAccess("crew_api.chats.queue.list", PREVIEW),
+    ("DELETE", crew_api_chat_names.QUEUED_PATH): RouteAccess(
+        "crew_api.chats.queue.delete", PREVIEW
+    ),
+    ("POST", crew_api_chat_names.RUN_QUEUED_PATH): RouteAccess("crew_api.chats.queue.run", PREVIEW),
     # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
     # checks as the Bot list: a verified app credential reads a Bot of its grant, the
     # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.
@@ -1226,4 +1262,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and only the credential family that lent the link (mobile_link_status.py).
     # Reads whether that link has been opened; mints and writes nothing.
     ("POST", "/api/auth/mobile-link/status"): RouteAccess("mobile_link.status", UNSTABLE),
+    # The owner or a teammate, like the install routes (the theme write gate, no
+    # internal-path entry); the same governance admission, audited as `api_themes_refresh`.
+    ("POST", "/api/themes/{slug}/refresh"): RouteAccess("themes.refresh", UNSTABLE),
 }

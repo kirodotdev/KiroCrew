@@ -138,7 +138,7 @@ Browsing is not a `kirocrew` subcommand.
 
 | Command | Description |
 |---------|-------------|
-| `kirocrew run TASK.md` | Run a task spec file (auto-resumes from checkpoint) |
+| `kirocrew run TASK.md` | Run a task spec file (goes on after the passed steps when the last run of the same text did not complete; `--fresh` starts over) |
 | `kirocrew run TASK.md --fresh` | Start from scratch, ignore checkpoint |
 | `kirocrew run TASK.md --no-test` | Skip build/test verification after each step |
 | `kirocrew run TASK.md --timeout 3600` | Set global timeout in seconds |
@@ -162,7 +162,7 @@ In the agent sandbox the store-writing `cron` commands refuse. Use the cron tool
 | Command | Description |
 |---------|-------------|
 | `kirocrew cron list` | List all cron jobs |
-| `kirocrew cron add NAME MESSAGE --every 3600` | Add job every N s (or `1h`) |
+| `kirocrew cron add NAME MESSAGE --every 3600` | Add job every N s (or `1h`); a MESSAGE of `-` reads it from a piped stdin (not for a `--command` job) |
 | `kirocrew cron add NAME MESSAGE --cron "0 9 * * MON-FRI"` | Add job with cron expression |
 | `kirocrew cron add NAME MESSAGE --agent myagent` | Add job for specific agent |
 | `kirocrew cron add NAME MESSAGE --approval-mode auto` | Add job with auto tool approval |
@@ -174,7 +174,7 @@ In the agent sandbox the store-writing `cron` commands refuse. Use the cron tool
 | `kirocrew cron add ... --timeout 30 --timeout-secs 60` | Subprocess timeout and whole-wake budget |
 | `kirocrew cron add ... --[no-]persistent-session --[no-]minimal-context --hide-in-chat --model ID` | Session shape and model; for a script/command job pass `--no-persistent-session --minimal-context` |
 | `kirocrew cron add ... --project-path /abs/repo` | Run the agent session in that repo so its `.kiro/steering/` and `AGENTS.md` load (agent jobs only) |
-| `kirocrew cron update JOB_ID --message "new msg"` | Update job message |
+| `kirocrew cron update JOB_ID --message "new msg"` | Update job message (`--message -` reads it from a piped stdin) |
 | `kirocrew cron update JOB_ID --agent myagent` | Update job agent |
 | `kirocrew cron update JOB_ID --approval-mode auto` | Set auto-approval |
 | `kirocrew cron update JOB_ID --approval-mode default` | Reset approval to default |
@@ -190,7 +190,7 @@ In the agent sandbox the store-writing `cron` commands refuse. Use the cron tool
 
 ## MCP Resource Subscriptions
 
-A session subscribes with the `resource_subscribe` MCP tool once `mcp_gateway.resource_subscriptions.enabled` is on (off by default; needs a restart). These commands are the operator's view.
+A session subscribes with the `resource_subscribe` MCP tool once `mcp_gateway.resource_subscriptions.enabled` is on (off by default). These commands are the operator's view.
 
 | Command | Description |
 |---------|-------------|

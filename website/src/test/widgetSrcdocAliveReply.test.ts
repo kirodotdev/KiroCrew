@@ -1,6 +1,6 @@
 /** Executes the REAL alive reply, extracted from buildSrcdoc's own output, and
  * pins its contract: it answers a ping from its parent, and nothing else. */
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, onTestFinished, vi } from 'vitest'
 import { buildSrcdoc, FRAME_ALIVE_MESSAGE_TYPE, FRAME_PING_MESSAGE_TYPE } from '../lib/widgetSrcdoc'
 
 function replyScript(out: string): string | undefined {
@@ -12,6 +12,7 @@ function replyScript(out: string): string | undefined {
 
 const posted: unknown[] = []
 const parentStub = { postMessage: (msg: unknown) => posted.push(msg) }
+const measuringParent = { ...parentStub }
 
 function send(source: unknown, data: unknown) {
   const ev = new MessageEvent('message', { data })
@@ -21,9 +22,11 @@ function send(source: unknown, data: unknown) {
 
 describe('frame alive reply', () => {
   beforeAll(() => {
-    const script = replyScript(buildSrcdoc({ html: '<p>probe</p>', themeVars: {}, mode: 'dark', aliveReply: true }))
-    if (!script) throw new Error('alive reply not found in srcdoc')
-    new Function('parent', script)(parentStub)
+    for (const [aliveReply, parent] of [[true, parentStub], ['height', measuringParent]] as const) {
+      const script = replyScript(buildSrcdoc({ html: '<p>probe</p>', themeVars: {}, mode: 'dark', aliveReply }))
+      if (!script) throw new Error('alive reply not found in srcdoc')
+      new Function('parent', script)(parent)
+    }
   })
   beforeEach(() => {
     posted.length = 0
@@ -39,6 +42,15 @@ describe('frame alive reply', () => {
     send(parentStub, { type: 'something-else' })
     send(parentStub, null)
     expect(posted).toEqual([])
+  })
+
+  it('says how tall the page is too, for a host that asked for it', () => {
+    vi.spyOn(document.body, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 4, 300, 70.4))
+    // As the height reporter measures it: a margin the page gives its body counts.
+    document.body.style.marginBottom = '16px'
+    onTestFinished(() => { vi.restoreAllMocks(); document.body.style.marginBottom = '' })
+    send(measuringParent, { type: FRAME_PING_MESSAGE_TYPE })
+    expect(posted).toEqual([{ type: FRAME_ALIVE_MESSAGE_TYPE, height: 91 }])
   })
 
   it('is absent unless asked for', () => {

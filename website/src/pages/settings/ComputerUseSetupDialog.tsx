@@ -321,9 +321,9 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
   const grantAsk = useGrantAsk(pane, () => setGrantSince(Date.now()))
   const checkFailedTextKey = doc ? checkFailedKey(doc) : null
   // The step's title, line, hint and buttons, from one table.
-  const permission = step ? permissionStep(step, permissions?.responsible, grantAsk.offered, checkFailedTextKey !== null) : null
+  const permission = step ? permissionStep(step, permissions?.responsible, grantAsk.offered, { checkFailed: checkFailedTextKey !== null, ownsGateway: grantAsk.ownsGateway }) : null
 
-  const problem = doc ? problemText(doc, checkFailedTextKey ? i18nT(checkFailedTextKey) : null) : null
+  const problem = doc ? problemText(doc, step, checkFailedTextKey ? i18nT(checkFailedTextKey) : null) : null
   /** True when the view's own body already shows `problem`, so it is not repeated. */
   let bodyShowsProblem = false
   const state = doc?.state
@@ -499,18 +499,25 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
       if (!permission) break
       title = i18nT(permission.title.key, permission.title.vars)
       hint = permission.hint ? i18nT(permission.hint) : null
-      // A step that asks for a restart is the fix for a check that failed here, and
-      // it offers no check, so a failed check's step is not repeated under it.
-      bodyShowsProblem = permission.need !== 'grant'
-      body =
-        permission.line === 'restart_cost' ? (
-          <p className="m-0 text-muted" data-testid="cu-permission-restart-cost">
-            {i18nT('pages.settings.computerUseSetup.restart_cost')}
-          </p>
-        ) : permission.line === 'grant_answer' && grantAsk.answer ? (
-          // The dialog holds no draft, so the hand-off cannot lose anything.
-          <GrantAnswerLine answer={grantAsk.answer} handoff button={i18nT(ASK_LABEL[pane])} holder={holderName(permissions?.responsible)} testId="cu-permission-grant-answer" className="text-[13px]" />
-        ) : null
+      // A step that asks for a restart offers no check, so no notice there asks for one.
+      bodyShowsProblem = permission.need !== 'grant' && checkFailedTextKey !== null
+      body = (
+        <>
+          {permission.instead && (
+            <p className="m-0 mb-2 last:mb-0 text-muted" data-testid="cu-permission-instead">
+              {i18nT(permission.instead)}
+            </p>
+          )}
+          {permission.line === 'restart_cost' ? (
+            <p className="m-0 text-muted" data-testid="cu-permission-restart-cost">
+              {i18nT('pages.settings.computerUseSetup.restart_cost')}
+            </p>
+          ) : permission.line === 'grant_answer' && grantAsk.answer ? (
+            // The dialog holds no draft, so the hand-off cannot lose anything.
+            <GrantAnswerLine answer={grantAsk.answer} handoff button={i18nT(ASK_LABEL[pane])} holder={holderName(permissions?.responsible)} testId="cu-permission-grant-answer" className="text-[13px]" />
+          ) : null}
+        </>
+      )
       const button = (action: PermissionAction, primary: boolean) => {
         const label = i18nT(action === 'ask' ? ASK_LABEL[pane] : STEP_ACTION_LABEL[action])
         switch (action) {

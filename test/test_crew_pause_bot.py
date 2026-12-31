@@ -837,8 +837,8 @@ async def test_a_typed_bot_turn_is_recorded_before_a_slower_stop_ends(routes, mo
     recorded = asyncio.Event()
     real_pause = crew_pause.pause
 
-    def _spy_pause(root, tree, stopped):
-        out = real_pause(root, tree, stopped)
+    def _spy_pause(root, tree, stopped, ended=()):
+        out = real_pause(root, tree, stopped, ended)
         if BOT in stopped and not tree:
             loop.call_soon_threadsafe(recorded.set)
         return out
@@ -877,11 +877,11 @@ async def test_a_typed_turn_whose_early_write_fails_is_written_after_the_stops(r
     real_pause = crew_pause.pause
     refused: list[bool] = []
 
-    def _refuse_first_typed_write(root, tree, stopped):
+    def _refuse_first_typed_write(root, tree, stopped, ended=()):
         if BOT in stopped and not tree and not refused:
             refused.append(True)
             raise OSError("the pause file would exceed its cap")
-        return real_pause(root, tree, stopped)
+        return real_pause(root, tree, stopped, ended)
 
     monkeypatch.setattr(crew_pause, "pause", _refuse_first_typed_write)
     resp = await routes.handler.api_crew_pause(_req(_state(rows, slots), BOT))

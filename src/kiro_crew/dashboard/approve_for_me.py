@@ -88,47 +88,71 @@ def _slot_asks_nobody(slot: Any) -> bool:
     return running_asks_nobody(slot)
 
 
-def owner_allows(state: DashboardState, session_key: str) -> bool:
-    """Whether *session_key*'s approve-for-me may stay on. Memory reads only."""
+def _picked_slots(state: DashboardState, session_key: str) -> list[Any]:
+    """The slots on *session_key* while the owner's pick stands on every one, else none.
+
+    What holds between turns too: who sent the turn that runs now is not read here.
+    """
     if not approve_for_me_permitted():
-        return False
+        return []
     sessions = state.sessions
     fold = sessions._fold_key if sessions is not None else (lambda key: key)
     target = fold(session_key)
     keys = approve_for_me_keys(state)
     if session_key not in keys and target not in keys:
-        return False
-    if card_send.card_turn_running(session_key) or card_send.card_turn_running(target):
-        return False
+        return []
     if profile_binds(session_key):
-        return False
+        return []
     yolo = state.is_yolo_active()
-    matched = False
+    slots = []
     for slot in list(state._slots.values()):
         if fold(effective_session_key(slot)) != target:
             continue
-        matched = True
         if not offered_on(slot):
-            return False
+            return []
         agent = getattr(slot, "agent", "")
         if isinstance(agent, str) and agent and profile_binds(session_key, agent):
-            return False
+            return []
+        if slot._trust or slot._trust_reads or slot._trust_scope:
+            return []
+        if yolo and state.yolo_reaches(slot):
+            return []
+        slots.append(slot)
+    return slots
+
+
+def owner_allows(state: DashboardState, session_key: str) -> bool:
+    """Whether *session_key*'s approve-for-me may stay on. Memory reads only."""
+    slots = _picked_slots(state, session_key)
+    if not slots:
+        return False
+    sessions = state.sessions
+    target = sessions._fold_key(session_key) if sessions is not None else session_key
+    if card_send.card_turn_running(session_key) or card_send.card_turn_running(target):
+        return False
+    for slot in slots:
         if getattr(slot, "running", False) and not turn_is_owners(slot):
             return False
         if _slot_asks_nobody(slot):
-            # Only while the turn runs: an idle picker shows the owner's own choice.
+            # Only while the turn runs: between turns the owner's own choice holds.
             return False
-        if slot._trust or slot._trust_reads or slot._trust_scope:
-            return False
-        if yolo and state.yolo_reaches(slot):
-            return False
-    return matched
+    return True
 
 
 def reads_on(state: DashboardState, session_key: str) -> bool:
-    """What the picker shows: on only on an engine that checks auto-approvals with
-    Crew and while the owner allows it; never on otherwise."""
+    """Whether the mode answers calls now: on only on an engine that checks
+    auto-approvals with Crew and while the owner allows it; never on otherwise."""
     return kas_approve_for_me.engine_supported() and owner_allows(state, session_key)
+
+
+def picker_shows(state: DashboardState, session_key: str) -> bool:
+    """What the mode picker shows: the person's own pick, on an engine that supports it.
+
+    A turn that is not the owner's (a background job's end, a card's reply) follows
+    Normal while it runs (:func:`reads_on`) and changes nothing the person picked, so
+    the picker goes on showing the pick. For display only: no approval reads it.
+    """
+    return kas_approve_for_me.engine_supported() and bool(_picked_slots(state, session_key))
 
 
 def install(state: DashboardState) -> None:

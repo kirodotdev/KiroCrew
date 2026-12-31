@@ -1097,6 +1097,14 @@ On KAS, `to_client_custom_agent` sends a valid object with only the keys KAS's
 a sensitive location and a relative one may not use `..`; each other key must
 have its schema type. Any other object is dropped and the session-start notice
 names it as `resources[<index>]`, because one KAS refuses drops the whole agent.
+A KAS session offers the `knowledge` tool, which searches these bases, when the agent's `tools` list covers it
+and kiro-cli's `chat.enableKnowledge` is not `false` (unset means on); the handshake carries that setting once per
+process, so a change applies to the next one. The value is read from the workspace that started the process,
+so a sub-agent sharing it gets that value even if its own workspace sets another.
+Engine 0.66.179 asks for approval only for an `add` of an existing path and for an `update`. `search`, `show`,
+`status`, a text `add`, `remove`, `clear` and `cancel` run without `session/request_permission`, so Crew's
+approval gate does not see them; a search reads the indexed content with no prompt, filtered only by
+`fs_read` deny rules.
 In capability management (`agent_capabilities._rows`) each object is a
 `resources` row of its own, keyed `<type>:<name>` (`<type>:<source>` when it has
 no name; `agent_capabilities_resources.py`). The key comes from the object's
@@ -1285,7 +1293,7 @@ every other mirrored harness.
 | `includePowers` | not read | wire field when the spec states a bool | not read |
 | `resources` `skill://` | Crew injects the mapped set; the native launch view carries no `skill://` | forwarded on the wire, and Crew injects the mapped set | Crew injects the mapped set |
 | `resources` `file://` | loaded natively | loaded natively | Crew injects, from `kirocrew.json` only |
-| `resources` `knowledgeBase` | honoured | wire field when valid; a dropped one is named in the session-start notice | not read |
+| `resources` `knowledgeBase` | honoured | wire field when valid; a dropped one is named in the session-start notice; the `knowledge` tool needs `chat.enableKnowledge` not `false` | not read |
 | `hooks` | honoured | dropped from the wire projection; fired by Crew's turn loop | Crew's gate, renamed events |
 | `toolsSettings` | honoured | no wire slot; session-start notice | not read |
 | `toolAliases` | honoured | no wire slot; session-start notice unless Crew's Connections pass wrote every pair | not read |
@@ -1804,7 +1812,7 @@ fence requirement, the JSON-twin precedence, and which backends run the form.
 | Field | Reader |
 |---|---|
 | both on-disk forms, the parser | `src/kiro_crew/agent_spec_format.py` |
-| reading a spec file at all: the agents directory, the fenced read, project-scope discovery, the caches and the directory revision | `src/kiro_crew/agent_discovery.py`, the facade the discovery readers in the next two rows are reached through too, over the owners in `src/kiro_crew/agent_discovery_parts/`: `spec_reads.py`, `project_agents.py`, `spec_snapshot.py`, `dir_revision.py`; new discovery code goes to the owner whose responsibility it is, listed in `agent_discovery_parts/__init__.py` |
+| reading a spec file at all: the agents directory, the fenced read, project-scope discovery, the caches and the directory revision | `src/kiro_crew/agent_discovery.py`, the facade the discovery readers in the next two rows are reached through too, over the owners in `src/kiro_crew/agent_discovery_parts/`: `spec_reads.py`, `project_agents.py`, `spec_snapshot.py`, `dir_revision.py`; new discovery code goes to the owner whose responsibility it is, listed in `agent_discovery_parts/__init__.py`. Inside a Bot turn's essentials build, a `build_reuse.one_build(opt_in=True)` block keeps `build_reuse.AGENT_SPEC`; an unfenced regular spec with exactly one link is read once while its identity stays equal (`src/kiro_crew/build_reuse.py`) |
 | `name`, `description`, `model`, `welcomeMessage`, the roster | `src/kiro_crew/agent_discovery_parts/spec_fields.py` (`AgentInfo`, `spec_str`, `spec_model`, `spec_welcome_message`), `src/kiro_crew/agent_discovery_parts/agent_roster.py` (`list_agents`, `agent_model_map`, `agent_welcome_message`) |
 | `resources` `skill://` | `src/kiro_crew/agent_discovery_parts/spec_fields.py` (`skill_resource_uris`, `expand_skill_uri`, `skill_uri_for_path`), `src/kiro_crew/agent_discovery_parts/skill_scope.py` (`agent_skill_globs`); a generated spec's own mapping: `src/kiro_crew/agent_materialization/skill_resources.py` |
 | `resources` `file://`, the injection decision | `src/kiro_crew/context_assembly/agent_spec.py` (`_load_steering_resources`), `src/kiro_crew/context.py` (`_skills_injection_plan`) |

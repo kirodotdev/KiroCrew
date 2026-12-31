@@ -1,8 +1,8 @@
-"""``computer_use.desktop_agent.drawing``: placing, the rule, and every end of a drawing.
+"""``computer_use.desktop_agent.drawing``: placing, the rule, what ends a drawing and what hides it.
 
 The screen reader and the child are fakes; the rule (``drawing_screen_macos.why_not``), the
 placing and the watch are real. Each end the module names has a test here, and so has each
-thing that must keep it from being drawn at all.
+thing that hides a drawing for a while, and each that must leave it alone.
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ import pytest
 from kiro_crew.computer_use import desktop_agent
 from kiro_crew.computer_use import drawing_items as di
 from kiro_crew.computer_use import drawing_screen_macos as ds
-from kiro_crew.computer_use import macos_ffi, macos_keyboard_layout, point_guard_macos
 from kiro_crew.computer_use.desktop_agent import drawing, hold
 from kiro_crew.computer_use.types import (
     AppRef,
@@ -35,16 +34,12 @@ MAIN = (0.0, 0.0, 1440.0, 900.0)
 SIDE = (1440.0, 0.0, 1000.0, 800.0)
 EDITOR = ds.WindowAt(11, 501, (200.0, 100.0, 600.0, 400.0))
 OTHER = ds.WindowAt(12, 502, (1500.0, 100.0, 400.0, 300.0))
-SCREEN = ds.Screen(displays=(MAIN, SIDE), windows=(EDITOR, OTHER))
+SCREEN = ds.Screen(displays=(MAIN, SIDE), windows=(EDITOR, OTHER), ids=(1, 2))
 DESK = "dashboard:desk"
 
 LINE = {"kind": "line", "points": [[0.1, 0.1], [0.4, 0.1]]}
 TEXT = {"kind": "text", "text": "Look here", "points": [[0.1, 0.8]]}
 WINDOW_LINE = {**LINE, "in": "window"}
-
-
-async def _nothing() -> None:
-    """What a child does before it answers: nothing."""
 
 
 class _Child:
@@ -53,81 +48,58 @@ class _Child:
     def __init__(self) -> None:
         self.scenes: list[dict] = []
         self.up = False
-        self.answer: "int | None" = None
-        self.kept: "int | None" = None
+        self.starts = 0
+        #: The readings it was told that what is shown is still right by.
+        self.kept: list[float] = []
+        self.keeps = True
+        #: Whether the reading it was given last is new enough to show anything on.
+        self.seen = True
+        #: It was told to end, and does not.
+        self.stuck = self.hangs = False
+        #: What it answers to a scene in place of how many items it shows, one for each scene.
+        self.answers: list[Any] = []
         self.measures = True
-        #: Called as a new process starts, as a scene is being shown, and as one ends.
+        #: Called as a new process starts, as a scene is being shown and while a text is measured.
         self.starting: Any = lambda: None
         self.showing: Any = lambda: None
-        self.stopping: Any = None
-        #: How many items the one that runs shows.
-        self.has = 0
-        #: A scene is not answered until the child is ended.
-        self.waits = False
-        self.busy = False
-        self.stuck = False
-        #: The end that each scene and each keep carried.
-        self.lates: list[float] = []
-        self.killed = self.stops = 0
-        #: Called just before a scene is sent, which asks then whether it is over.
-        self.sending: Any = lambda: None
-        #: Called while a text is measured.
         self.measuring: Any = lambda: None
-        #: Awaited before an answer to ``keep``.
-        self.keeping: Any = _nothing
-
-    def kill(self) -> None:
-        self.killed += 1
 
     @property
     def running(self) -> bool:
         return self.up
 
-    async def start(self) -> None:
-        if not self.up:
-            self.up, self.has = True, 0
-            self.starting()
+    async def start(self) -> bool:
+        if self.up:
+            return self.stuck
+        self.up, self.starts = True, self.starts + 1
+        self.starting()
+        return True
 
-    async def show(self, scene: dict, over: Any) -> int:
-        self.sending()
-        if not self.up or over():
-            return 0
-        while self.busy:  # one command at a time
-            await asyncio.sleep(0)
+    async def show(self, scene: dict) -> Any:
         self.scenes.append(scene)
-        self.lates.append(scene["late"])
         self.showing()
-        while self.waits and self.up:
+        for _ in range(5):  # what another thread asks for meanwhile comes in
             await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        self.has = len(scene["items"]) if self.answer is None else self.answer
-        return self.has if self.up else 0
+        has = self.answers.pop(0) if self.answers else len(scene["items"]) if self.up else None
+        return None if has is None else (has, self.seen)
 
     async def measure(self, texts: Any) -> Any:
-        self.busy = True
         going = self.measuring()
         if going is not None:
             await going
-        self.busy = False
         await asyncio.sleep(0)
         if not self.up or not self.measures:
             return None
         return {(t, size): [i * size * 0.6 for i in range(len(t) + 1)] for t, size in texts}
 
-    async def keep(self, late: float) -> int:
-        self.lates.append(late)
-        while self.busy:  # one command at a time
-            await asyncio.sleep(0)
-        await self.keeping()
-        if not self.up:
-            return 0
-        return self.has if self.kept is None else self.kept
+    async def keep(self, at: float) -> Any:
+        self.kept.append(at)
+        return (1, self.seen) if self.up and self.keeps else None
 
-    async def stop(self) -> None:
-        self.stops += 1
-        if self.stopping is not None:
-            await self.stopping()
-        self.up = False
+    async def stop(self) -> bool:
+        self.stuck = self.up and self.hangs
+        self.up = self.stuck
+        return not self.stuck
 
 
 class _World:
@@ -135,39 +107,38 @@ class _World:
 
     def __init__(self) -> None:
         self.screen: Any = SCREEN
-        self.allowed = True
+        self.off = ""
         self.held: "str | None" = None
+        #: The run as the hold has it.
+        self.run = hold.RunState(state=hold.RUN_RUNNING, session_key=DESK, generation=1)
         self.now = 100.0
         self.child = _Child()
         self.drawings = drawing.Drawings(
             child=self.child, read=self.read, clock=lambda: self.now  # type: ignore[arg-type]
         )
+        self.drawings._born = ""  # so that a test can name an item
 
     def read(self) -> ds.Screen:
         if isinstance(self.screen, Exception):
             raise self.screen
-        return self.screen if self.screen.at else replace(self.screen, at=self.now)
+        return replace(self.screen, at=self.now)
 
-    async def look(self) -> None:
-        """A look of the watch that begins in time, whatever a test did to the clock."""
-        self.drawings._read_at = max(self.drawings._read_at, self.now)
-        await self.drawings.look_again()
+    async def look(self) -> bool:
+        return await self.drawings.look_again()
 
-    async def draw(self, *items: Any, key: str = DESK, allowed: Any = None, **args: Any) -> dict:
+    async def draw(self, *items: Any, key: str = DESK, why_off: Any = None, **args: Any) -> dict:
         near, call = args.pop("near_pid", 0), args.pop("call", None)
         return await self.drawings.draw(
             drawing.read_request({"items": list(items), **args}),
             session_key=key,
-            call=call or self.drawings.begin(),
-            allowed=allowed or (lambda: self.allowed),
+            call=self.drawings.begin() if call is None else call,
+            why_off=why_off or (lambda: self.off),
             refusal=lambda: self.held,
             near_pid=near,
         )
 
     async def settle(self) -> None:
-        """Until the steps other threads asked for have run."""
-        for _ in range(3):
-            await asyncio.sleep(0)
+        """Until the end that was asked for last is done."""
         if self.drawings._ending is not None:
             await asyncio.wrap_future(self.drawings._ending)
 
@@ -175,14 +146,57 @@ class _World:
     def last(self) -> list[str]:
         return [item["id"] for item in self.child.scenes[-1]["items"]]
 
+    @property
+    def on(self) -> list[str]:
+        """The items on the screen now, without their ghosts."""
+        return (
+            [name for name in self.last if name[0] != "g"]
+            if self.child.up and self.child.scenes
+            else []
+        )
+
+    @property
+    def over(self) -> bool:
+        """Nothing is kept, and its process has ended."""
+        return not self.child.up and self.drawings.shown == ()
+
+
+class _LoopClock:
+    """The clock of the running loop, which moves only when the test says so."""
+
+    def __init__(self, monkeypatch: Any) -> None:
+        self.loop, self.begun = asyncio.get_running_loop(), asyncio.Event()
+        self.now = self.loop.time()
+        monkeypatch.setattr(self.loop, "time", lambda: self.now)
+
+    def begins(self) -> None:
+        """A read says on its worker that it has begun."""
+        self.loop.call_soon_threadsafe(self.begun.set)
+
+    async def runs_out(self, going: Any) -> Any:
+        """What *going* gives, whose read has begun and does not end in its time."""
+        work = asyncio.ensure_future(going)
+        await self.begun.wait()
+        while not work.done():
+            self.now += drawing.READ_SECS
+            await asyncio.sleep(0)
+        return await work
+
+
+@pytest.fixture
+def running(monkeypatch) -> None:
+    run = hold.RunState(state=hold.RUN_RUNNING, session_key=DESK, generation=1)
+    monkeypatch.setattr(hold, "get_hold", lambda: SimpleNamespace(snapshot=lambda: run))
+
 
 @pytest.fixture
 def world(monkeypatch) -> Any:
     monkeypatch.setattr(drawing, "redact_via_context", lambda text: text.replace("s3cret", "[R]"))
-    # The watch runs when a test calls ``look_again``.
+    # The watch runs when a test calls ``look``.
     monkeypatch.setattr(drawing.Drawings, "_start_watch", lambda self: None)
     made = _World()
     monkeypatch.setattr(drawing, "_shared", made.drawings)
+    monkeypatch.setattr(hold, "get_hold", lambda: SimpleNamespace(snapshot=lambda: made.run))
     return made
 
 
@@ -194,8 +208,9 @@ async def test_a_call_draws_its_items_signs_them_and_says_what_is_shown(world) -
     answer = await world.draw(LINE, {**LINE, "color": "red"}, TEXT)
     assert answer == {
         "drawn": 3,
+        "ids": ["1.1", "1.2", "1.3"],
         "on_screen": 3,
-        "seconds": 15,
+        "stays": drawing.STAYS,
         "display": 1,
         "displays": ["1440 x 900", "1000 x 800"],
     }
@@ -203,7 +218,7 @@ async def test_a_call_draws_its_items_signs_them_and_says_what_is_shown(world) -
     assert world.last == ["g1.1", "1.1", "1.2", "1.3"]
     scene = world.child.scenes[-1]
     assert scene["displays"] == [list(MAIN), list(SIDE)]
-    assert scene["seconds"] == 15.0
+    assert {item["until"] for item in scene["items"]} == {None}
 
 
 @pytest.mark.asyncio
@@ -293,7 +308,8 @@ BAD_REQUESTS = [
     {"items": [LINE], "display": -1},
     {"items": [LINE], "display": True},
     {"items": [LINE], "seconds": 0},
-    {"items": [LINE], "seconds": 301},
+    {"items": [LINE], "seconds": None},
+    {"items": [LINE], "seconds": True},
     {"items": [LINE], "seconds": 2.5},
     {"items": [LINE], "replace": True},
     {"items": [LINE], "color": "red"},
@@ -327,22 +343,27 @@ async def test_nothing_is_drawn_when_it_may_not_be_or_the_screen_is_unreadable(w
     world.held = "Paused by the person."
     with pytest.raises(drawing.DrawRefused, match="Paused by the person"):
         await world.draw(LINE)
-    world.held, world.allowed = None, False
-    with pytest.raises(drawing.DrawRefused, match="is off"):
+    world.held, world.off = None, "Computer Use is off"
+    with pytest.raises(drawing.DrawRefused, match="Computer Use is off"):
         await world.draw(LINE)
-    world.allowed, world.screen = True, ds.ScreenUnreadable("no")
+    world.off, world.screen = "", ds.ScreenUnreadable("no")
     with pytest.raises(drawing.DrawRefused, match="could not be read"):
         await world.draw(LINE)
     assert world.child.scenes == [] and world.drawings.shown == ()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", [0, 1])
-async def test_a_child_that_does_not_show_it_all_shows_nothing(world, answer) -> None:
-    world.child.answer = answer
+@pytest.mark.parametrize("answer", [0, 1, None])
+async def test_a_child_that_does_not_show_it_all_is_started_again_once(world, answer) -> None:
+    world.child.answers = [answer]
+    assert (await world.draw(LINE, LINE))["drawn"] == 2
+    assert world.child.starts == 2 and world.on == ["1.1", "1.2"]
+    # Twice is a failure, and the answer says so. What was there before it is kept.
+    world.child.answers = [answer, answer]
     with pytest.raises(drawing.DrawRefused, match="could not be shown"):
-        await world.draw(LINE, LINE)
-    assert not world.child.up and world.drawings.shown == ()
+        await world.draw(TEXT)
+    assert not world.child.up and len(world.drawings.shown) == 2
+    assert await world.look() and world.on == ["1.1", "1.2"]
 
 
 # ── the rule ──
@@ -354,12 +375,10 @@ def _mark(rect=(300.0, 200.0, 50.0, 20.0), text=False) -> di.Mark:
     return di.Mark("text" if text else "line", (ends,), lines, "red", 2, 18, rect)
 
 
-def test_nothing_is_drawn_on_a_locked_screen_beside_a_prompt_or_a_password() -> None:
-    for text in (True, False):
-        assert ds.why_not(_mark(text=text), None, replace(SCREEN, locked=True)) == ds.WHY_LOCKED
-        assert ds.why_not(_mark(text=text), None, replace(SCREEN, prompt=True)) == ds.WHY_PROMPT
-        assert ds.why_not(_mark(text=text), None, replace(SCREEN, secure=True)) == ds.WHY_SECURE
-        assert ds.why_not(_mark(text=text), None, SCREEN) == ""
+def test_nothing_is_shown_beside_a_prompt_or_a_password() -> None:
+    assert ds.hides_all(replace(SCREEN, prompt=True)) == ds.WHY_PROMPT
+    assert ds.hides_all(replace(SCREEN, secure=True)) == ds.WHY_SECURE
+    assert ds.hides_all(SCREEN) == ""
 
 
 def test_text_is_never_over_system_settings_and_a_stroke_may_be() -> None:
@@ -369,7 +388,7 @@ def test_text_is_never_over_system_settings_and_a_stroke_may_be() -> None:
     assert ds.why_not(_mark((100.0, 200.0, 50.0, 20.0), text=True), None, settings) == ""
 
 
-def test_a_windows_mark_goes_when_the_window_moves_hides_or_is_covered() -> None:
+def test_a_windows_mark_is_not_there_where_another_window_covers_it() -> None:
     def why(*windows: ds.WindowAt) -> str:
         return ds.why_not(_mark(), EDITOR, replace(SCREEN, windows=windows))
 
@@ -378,10 +397,6 @@ def test_a_windows_mark_goes_when_the_window_moves_hides_or_is_covered() -> None
     assert why(EDITOR) == why(beside, EDITOR) == why(EDITOR, over) == ""
     # An inspector or a modal panel covers as any window does.
     assert why(over, EDITOR) == why(replace(over, layer=8), EDITOR) == ds.WHY_COVERED
-    assert why(OTHER) == why() == why(over) == ds.WHY_WINDOW
-    assert why(replace(EDITOR, bounds=(201.0, 100.0, 600.0, 400.0))) == ds.WHY_WINDOW
-    assert why(replace(EDITOR, bounds=(200.0, 100.0, 600.0, 420.0))) == ds.WHY_WINDOW
-    assert why(replace(EDITOR, pid=77)) == ds.WHY_WINDOW
 
 
 # ── the ends ──
@@ -389,96 +404,236 @@ def test_a_windows_mark_goes_when_the_window_moves_hides_or_is_covered() -> None
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "change",
+    "change, why",
     [
-        lambda w: setattr(w, "now", w.now + 15),
-        lambda w: setattr(w, "allowed", False),
-        lambda w: setattr(w, "screen", replace(SCREEN, locked=True)),
-        lambda w: setattr(w, "screen", replace(SCREEN, prompt=True)),
-        lambda w: setattr(w, "screen", replace(SCREEN, secure=True)),
-        lambda w: setattr(w, "screen", replace(SCREEN, displays=(MAIN,))),
-        lambda w: setattr(w, "screen", replace(SCREEN, ids=(3, 4))),
-        lambda w: setattr(w, "screen", ds.ScreenUnreadable("no")),
-        lambda w: setattr(w, "screen", RuntimeError("no")),
-        lambda w: setattr(w.child, "up", False),
-        lambda w: setattr(w.child, "kept", 0),
+        (lambda w: setattr(w, "off", "Ask Kiro Crew is off"), "Ask Kiro Crew is off"),
+        (lambda w: setattr(w, "off", "its chat is closed"), "its chat is closed"),
+        (lambda w: setattr(w, "screen", replace(SCREEN, ids=(3, 4))), "its display is gone"),
     ],
-    ids=[
-        "time",
-        "off",
-        "locked",
-        "prompt",
-        "secure entry",
-        "displays",
-        "another display",
-        "unreadable",
-        "fault",
-        "child gone",
-        "child empty",
-    ],
+    ids=["off", "closed", "another display"],
 )
-async def test_the_watch_takes_everything_down(world, change) -> None:
-    await world.draw(LINE, TEXT)
+async def test_what_ends_a_drawing_ends_it_and_says_why(world, caplog, change, why) -> None:
+    await world.draw(LINE, {**TEXT, "text": "my own words"})
     await world.look()
-    assert world.child.up and len(world.drawings.shown) == 2 and len(world.child.scenes) == 1
+    assert world.on == ["1.1", "1.2"] and len(world.child.scenes) == 1
     change(world)
-    await world.look()
-    assert not world.child.up and world.drawings.shown == ()
-
-
-@pytest.mark.asyncio
-async def test_a_read_that_hangs_takes_everything_down(world, monkeypatch) -> None:
-    await world.draw(LINE)
-    release = threading.Event()
-    monkeypatch.setattr(drawing, "LATE_SECS", 0.01)  # flake-ok: the read never ends
-    monkeypatch.setattr(world.drawings, "_read", lambda: release.wait(default_timeout()))
-    try:
+    with caplog.at_level("WARNING"):
         await world.look()
-    finally:
-        release.set()
-    assert not world.child.up
+    assert world.over
+    assert f"desktop agent drawing: 2 items end: {why}" in caplog.messages
+    assert "own words" not in caplog.text
+
+
+HIDES = {
+    "prompt": replace(SCREEN, prompt=True),
+    "secure entry": replace(SCREEN, secure=True),
+    "unreadable": ds.ScreenUnreadable("no"),
+    "fault": RuntimeError("no"),
+}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("by", ["pool", "turn", "answer", "measuring"])
-async def test_a_look_that_waits_too_long_takes_everything_down(world, monkeypatch, by) -> None:
-    """A password field has the focus, and what the watch needs does not come in time."""
-    from kiro_crew.computer_use import dispatch_pool
+@pytest.mark.parametrize("why", sorted(HIDES))
+async def test_what_hides_a_drawing_gives_it_back(world, why) -> None:
+    await world.draw(LINE, TEXT, seconds=600)
+    world.screen, world.now = HIDES[why], world.now + 60
+    await world.look()
+    assert world.on == [] and world.child.up and len(world.drawings.shown) == 2
+    world.screen = SCREEN
+    await world.look()
+    assert world.on == ["1.1", "1.2"]
+    # It is there at once, and is not drawn as by hand again.
+    assert [item["fresh"] for item in world.child.scenes[0]["items"]] == [True] * 3
+    assert not any(item["fresh"] for item in world.child.scenes[-1]["items"])
 
-    assert drawing.WATCH_SECS < drawing.LATE_SECS == 0.5
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why, said", [("prompt", ds.WHY_PROMPT), ("secure entry", ds.WHY_SECURE)])
+async def test_what_is_drawn_meanwhile_shows_afterwards(world, why, said) -> None:
+    world.screen = HIDES[why]
+    answer = await world.draw(LINE)
+    assert answer["drawn"] == 1 and answer["hidden"].startswith(said)
+    assert answer["on_screen"] == 0
+    assert world.on == [] and all(scene["items"] == [] for scene in world.child.scenes)
+    world.screen = SCREEN
+    await world.look()
+    assert world.on == ["1.1"] and world.child.scenes[-1]["items"][0]["fresh"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["ended", "says no"])
+async def test_a_child_that_is_gone_is_started_again_with_what_was_there(world, how) -> None:
     await world.draw(LINE, TEXT)
-    monkeypatch.setattr(drawing, "LATE_SECS", 0.05)  # flake-ok: what it waits for never comes
-    release, never = threading.Event(), asyncio.Event()
-    held: list[Any] = []
-    if by == "pool":
-        world.screen = replace(SCREEN, secure=True)
-        pool = dispatch_pool.dispatch_executor()
-        workers = dispatch_pool.MAX_DISPATCH_WORKERS
-        held = [pool.submit(release.wait, default_timeout()) for _ in range(workers)]
-    elif by == "turn":
-        await world.drawings._turn.acquire()
-    elif by == "answer":
-        world.child.keeping = never.wait
+    if how == "ended":
+        world.child.up = False
     else:
-        # A mark must go, and the child is busy with a text.
-        world.child.busy, world.screen = True, replace(SCREEN, settings=(MAIN,))
-    try:
-        await asyncio.wait_for(world.look(), default_timeout())
-        assert not world.child.up and world.drawings.shown == ()
-    finally:
-        release.set()
-        for one in held:
-            await asyncio.wrap_future(one)
+        world.child.answers, world.screen = [None], replace(SCREEN, displays=(SIDE, MAIN))
+    assert await world.look()
+    assert world.child.starts == 2 and world.on == ["1.1", "1.2"]
 
 
 @pytest.mark.asyncio
-async def test_the_watch_drops_only_what_may_not_stay(world) -> None:
+async def test_no_process_is_started_while_nothing_may_be_seen(world) -> None:
+    await world.draw(LINE)
+    world.child.up, world.screen = False, replace(SCREEN, secure=True)
+    for _ in range(3):
+        assert await world.look()
+    assert world.child.starts == 1 and not world.child.up and world.drawings.shown
+    world.screen = SCREEN
+    await world.look()
+    assert world.child.starts == 2 and world.on == ["1.1"]
+
+
+@pytest.mark.asyncio
+async def test_the_watch_waits_after_a_child_that_does_not_work(running, monkeypatch) -> None:
+    slept: list[float] = []
+    made, pause = _World(), asyncio.sleep
+    monkeypatch.setattr(drawing.Drawings, "_start_watch", lambda self: None)
+    await made.draw(LINE, seconds=15)
+
+    async def sleep(seconds: float) -> None:
+        if not seconds:
+            return await pause(0)
+        slept.append(seconds)
+        if len(slept) == 1:
+            made.child.up, made.child.answers = False, [None, None]
+        elif len(slept) == 3:
+            made.now += 15
+
+    monkeypatch.setattr(drawing.asyncio, "sleep", sleep)  # flake-ok: the fake yields for real
+    await made.drawings._run_watch()
+    assert slept == [drawing.WATCH_SECS, drawing.RETRY_SECS, drawing.WATCH_SECS] and made.over
+
+
+@pytest.mark.asyncio
+async def test_a_fault_of_a_look_hides_the_drawing_until_the_next_one(world, monkeypatch) -> None:
+    monkeypatch.setattr(drawing, "WATCH_SECS", 0)
+    await world.draw(LINE, seconds=15)
+    rule, fault = ds.why_not, iter([True])
+
+    def broken(*args: Any) -> str:
+        if next(fault, False):
+            raise ValueError("no")
+        assert not world.child.up or world.child.starts == 2
+        return rule(*args)
+
+    monkeypatch.setattr(ds, "why_not", broken)
+    watch = asyncio.ensure_future(world.drawings._run_watch())
+    await async_wait_until(lambda: world.child.starts == 2 and world.on == ["1.1"])
+    world.now += 15
+    await asyncio.wait_for(watch, default_timeout())
+    assert world.over
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_hangs_hides_it_and_holds_one_worker(world, monkeypatch) -> None:
+    await world.draw(LINE)
+    clock, release, reads = _LoopClock(monkeypatch), threading.Event(), []
+
+    def hang() -> ds.Screen:
+        reads.append(1)
+        clock.begins()
+        release.wait(default_timeout())
+        return SCREEN
+
+    monkeypatch.setattr(world.drawings, "_read", hang)
+    try:
+        for _ in range(3):
+            await clock.runs_out(world.look())
+        assert world.on == [] and world.drawings.shown and reads == [1]
+    finally:
+        release.set()
+    monkeypatch.setattr(world.drawings, "_read", world.read)
+    await world.look()
+    assert world.on == ["1.1"]
+
+
+@pytest.mark.asyncio
+async def test_a_reading_that_comes_too_late_still_ends_what_was_turned_off(
+    world, monkeypatch
+) -> None:
+    """The switch was off as the reading began, and is on again before the next one."""
+    await world.draw(LINE)
+    clock, release = _LoopClock(monkeypatch), threading.Event()
+
+    def slow() -> ds.Screen:
+        clock.begins()
+        release.wait(default_timeout())
+        return SCREEN
+
+    monkeypatch.setattr(world.drawings, "_read", slow)
+    world.off = "Ask Kiro Crew is off"
+    await clock.runs_out(world.look())
+    assert world.on == [] and world.drawings.shown
+    monkeypatch.setattr(world.drawings, "_read", world.read)
+    world.off = ""
+    release.set()
+    await world.look()
+    assert world.over
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["between looks", "in a read"])
+async def test_a_gateway_that_stalls_for_three_seconds_leaves_the_drawing(
+    running, monkeypatch, when
+) -> None:
+    """The watch, over a loop that does nothing for longer than any wait it has."""
+    monkeypatch.setattr(drawing, "redact_via_context", lambda text: text)
+    clock, child = _LoopClock(monkeypatch), _Child()
+    goes_on, over = threading.Event(), threading.Event()
+    goes_on.set()
+
+    def read() -> ds.Screen:
+        clock.begins()
+        goes_on.wait(default_timeout())
+        over.set()
+        return SCREEN
+
+    drawings = drawing.Drawings(child=child, read=read, clock=lambda: clock.now)  # type: ignore[arg-type]
+    look, looked = drawings.look_again, asyncio.Queue()
+
+    async def look_again() -> bool:
+        try:
+            return await look()
+        finally:
+            looked.put_nowait(None)  # the watch's next pause begins before anybody reads this
+
+    monkeypatch.setattr(drawings, "look_again", look_again)
+    await drawings.draw(
+        drawing.read_request({"items": [LINE], "seconds": 60}),
+        session_key=DESK,
+        call=drawings.begin(),
+        why_off=lambda: "",
+        refusal=lambda: None,
+    )
+    await asyncio.sleep(0)  # the watch's first pause begins
+    try:
+        if when == "in a read":
+            for one in (clock.begun, goes_on, over):
+                one.clear()
+            clock.now += drawing.WATCH_SECS
+            await clock.begun.wait()
+            goes_on.set()
+            assert over.wait(default_timeout())  # the read ends, and the loop does nothing yet
+        for looks, passed in enumerate((3, drawing.WATCH_SECS, drawing.WATCH_SECS), 1):
+            clock.now += passed
+            await looked.get()
+            # Not even hidden for a moment: the one scene is all that was ever sent.
+            assert len(drawings.shown) == 1 and len(child.scenes) == child.starts == 1
+            assert len(child.kept) == looks
+    finally:
+        await drawings.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_text_waits_while_system_settings_is_there_and_a_stroke_does_not(world) -> None:
     await world.draw(LINE, TEXT, seconds=60)
-    world.now += 5
     world.screen = replace(SCREEN, settings=(MAIN,))
     await world.look()
-    assert world.last == ["g1.1", "1.1"] and world.child.up
-    assert world.child.scenes[-1]["seconds"] == 55.0
+    assert world.on == ["1.1"]
+    world.screen = SCREEN
+    await world.look()
+    assert world.on == ["1.1", "1.2"]
 
 
 @pytest.mark.parametrize(
@@ -570,168 +725,63 @@ async def test_a_text_over_system_settings_is_told_where_it_fits_and_goes_there(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("second, ends", [(60, 63), (5, 8)])
-async def test_a_call_that_draws_sets_one_end_for_all(world, second, ends) -> None:
-    await world.draw(TEXT, seconds=20)
-    world.now += 3
-    await world.draw(LINE, seconds=second)
-    assert world.child.scenes[-1]["seconds"] == second
-    # One that draws nothing changes nothing.
-    await world.draw({"kind": "image"}, seconds=300)
-    world.now = 100 + ends - 0.5
+async def test_with_no_time_it_stays_until_it_is_cleared(world) -> None:
+    await world.draw(LINE)
+    world.now += 10 * 365 * 86400.0
     await world.look()
-    assert len(world.drawings.shown) == 2 and world.child.up
-    world.now += 0.5
-    await world.look()
-    assert world.drawings.shown == () and not world.child.up
+    assert world.on == ["1.1"]
+    assert await world.drawings.clear(DESK) == 1 and world.over
 
 
 @pytest.mark.asyncio
-async def test_the_watch_runs_while_something_is_shown(monkeypatch) -> None:
+@pytest.mark.parametrize("seconds", [1, 86400, 10**9, 10**400], ids=["1", "day", "years", "huge"])
+async def test_a_time_that_is_given_has_no_upper_limit(world, caplog, seconds) -> None:
+    answer = await world.draw(LINE, seconds=seconds)
+    assert answer["stays"].startswith(f"for {seconds} seconds, or if sooner until screen_clear")
+    if seconds > 10**9:
+        assert world.child.scenes[-1]["items"][0]["until"] is None
+        return
+    world.now += seconds - 0.5
+    await world.look()
+    assert world.on == ["1.1"]
+    world.now += 0.5
+    with caplog.at_level("WARNING"):
+        await world.look()
+    assert world.over
+    assert "desktop agent drawing: 1 items end: its time is over" in caplog.messages
+
+
+@pytest.mark.asyncio
+async def test_each_call_gives_its_items_their_own_time(world) -> None:
+    await world.draw(TEXT, seconds=20)
+    world.now += 3
+    await world.draw(LINE, seconds=5)
+    ends = {item["id"]: item["until"] for item in world.child.scenes[-1]["items"]}
+    assert ends == {"1.1": 120.0, "2.1": 108.0, "g2.1": 108.0}
+    world.now = 108.0
+    await world.look()
+    assert world.on == ["1.1"]
+    world.now = 120.0
+    await world.look()
+    assert world.over
+
+
+@pytest.mark.asyncio
+async def test_the_watch_runs_while_something_is_kept(running, monkeypatch) -> None:
     monkeypatch.setattr(drawing, "WATCH_SECS", 0)
     made = _World()
     await made.draw(LINE)
-    assert made.drawings._allowed()
     watch = made.drawings._watch
     assert watch is not None and not watch.done()
-    made.allowed = False
+    await made.draw(LINE)
+    assert made.drawings._watch is watch
+    made.off = "its chat is closed"
     await asyncio.wait_for(watch, default_timeout())
-    assert not made.child.up
-    # The closed chat is not kept by what it once drew.
-    assert not made.drawings._allowed() and made.drawings._owner == ""
-
-
-@pytest.mark.asyncio
-async def test_the_watch_counts_from_read_to_read(world, monkeypatch) -> None:
-    """The first look too: the child took 0.2 s to show the scene that this read allowed."""
-    slept: list[float] = []
-    took = iter([0.0, 0.1, 0.4])
-
-    def slow() -> None:
-        world.now += 0.2
-
-    async def sleep(seconds: float) -> None:
-        slept.append(round(seconds, 2))
-        world.now += seconds
-
-    async def look() -> None:
-        # The read is at once, and the child's answer takes what it takes.
-        world.drawings._read_at = world.now
-        spent = next(took, None)
-        world.now += spent or 0.0
-        if spent is None:
-            world.drawings._forget()
-
-    world.child.showing = slow
-    await world.draw(LINE)
-    assert world.drawings._read_at == 100.0
-    monkeypatch.setattr(world.drawings, "look_again", look)
-    # The module's own name, so nothing else sleeps on it.
-    monkeypatch.setattr(drawing, "asyncio", SimpleNamespace(sleep=sleep))
-    await world.drawings._run_watch(world.drawings._scene)
-    assert slept == [0.05, 0.25, 0.15, 0.0]
-
-
-@pytest.mark.asyncio
-async def test_every_command_carries_the_end_that_the_last_read_gives(world) -> None:
-    """Only a read that allowed what is shown moves it, and not a call or a text it measures."""
-    await world.draw(LINE)
-    assert world.child.lates == [100.5]
-    world.now += 0.3
-    await world.drawings.look_again()
-    assert world.child.lates[1:] == [pytest.approx(100.8)]
-    world.now += 0.1
-    # The call first asks what is still there, with the end that was, and then reads.
-    await world.draw(TEXT)
-    assert world.child.lates[2:] == [pytest.approx(100.8), pytest.approx(100.9)]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("by", ["clear", "act"])
-async def test_what_ends_a_scene_as_it_is_sent_keeps_it_from_the_child(world, by) -> None:
-    """After the gate, and before the write: the first scene of a chat, with no owner yet."""
-    going: list[Any] = []
-
-    def land() -> None:
-        if by == "act":
-            world.drawings._ends += 1
-        else:
-            for call in world.drawings._begun:
-                call.cleared.add(DESK)
-
-    world.child.sending = land
-    with pytest.raises(drawing.DrawRefused, match="before it was drawn"):
-        await world.draw(LINE)
-    assert world.child.scenes == [] and not world.child.up and not going
-
-
-@pytest.mark.asyncio
-async def test_the_watch_of_a_scene_that_ended_leaves_the_next_one(world, monkeypatch) -> None:
-    """It waits for the turn that the next call has, and its time runs out there."""
-    await world.draw(LINE)
-    old = world.drawings._scene
-    turn = world.drawings._turn
-    await turn.acquire()
-    monkeypatch.setattr(world.drawings, "_left", lambda: 0.01)  # flake-ok: the turn never comes
-    look = asyncio.ensure_future(world.drawings.look_again())
-    await asyncio.sleep(0)
-    # The first scene is over, and another one is shown.
-    world.drawings._scene, stops = object(), world.child.stops
-    await look
-    assert world.child.stops == stops and world.child.up and world.drawings.shown
-    turn.release()
-    # The old watch has nothing left to do, and the new one is its own.
-    await asyncio.wait_for(world.drawings._run_watch(old), default_timeout())
-    assert world.child.up
-
-
-@pytest.mark.asyncio
-async def test_the_old_watch_has_no_say_while_the_next_scene_is_shown(world, monkeypatch) -> None:
-    """The time of the first scene runs out as the child shows the second one."""
-    await world.draw(LINE)
-
-    def late() -> None:
-        monkeypatch.setattr(world.drawings, "_left", lambda: 0.0)
-        going.append(asyncio.ensure_future(world.drawings._run_watch(old)))
-
-    going: list[Any] = []
-    old, world.child.showing = world.drawings._scene, late
-    assert (await world.draw(TEXT))["on_screen"] == 2
-    await asyncio.gather(*going)
-    assert world.child.up and len(world.drawings.shown) == 2
-
-
-@pytest.mark.asyncio
-async def test_a_look_that_changes_nothing_starts_the_time_anew(world) -> None:
-    await world.draw(LINE)
-    world.now += 0.3
-    await world.drawings.look_again()
-    assert world.drawings._read_at == pytest.approx(100.3) and world.child.up
-    # The next one is over the time that the last read gave.
-    world.now += 0.6
-    await world.drawings.look_again()
-    assert not world.child.up
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("later", [False, True])
-@pytest.mark.parametrize("late", ["the answer", "the send"])
-async def test_a_scene_that_is_not_shown_in_time_is_taken_down(
-    world, monkeypatch, later, late
-) -> None:
-    """The time runs from the read that allowed the scene, not from the child's answer."""
-    if later:
-        await world.draw(TEXT)
-    if late == "the answer":
-        monkeypatch.setattr(drawing, "LATE_SECS", 0.05)  # flake-ok: the answer never comes
-        world.child.waits = True
-    else:
-        # What came between the read and the send took all the time there is.
-        look = world.drawings._look
-        world.drawings._look = lambda allowed: (look(allowed), setattr(world, "now", 100.6))[0]
-    with pytest.raises(drawing.DrawRefused, match="could not be shown"):
-        await asyncio.wait_for(world.draw(LINE), default_timeout())
-    assert not world.child.up and world.drawings.shown == ()
+    assert made.over
+    made.off = ""
+    await made.draw(LINE)
+    assert made.drawings._watch is not watch
+    await made.drawings.shutdown()
 
 
 @pytest.mark.asyncio
@@ -739,57 +789,48 @@ async def test_clear_says_how_many_there_were(world) -> None:
     assert await world.drawings.clear(DESK) == 0
     await world.draw(LINE, TEXT)
     assert await world.drawings.clear(DESK) == 2
-    assert not world.child.up and world.drawings.shown == ()
+    assert world.over
 
 
-def _run(state: str, key: str = DESK) -> hold.RunState:
-    return hold.RunState(state=state, session_key=key)
+@pytest.mark.asyncio
+async def test_a_clear_of_some_items_leaves_the_others(world) -> None:
+    answer = await world.draw(LINE, LINE, TEXT)
+    await world.draw(LINE, key="dashboard:other")
+    first, _second, third = answer["ids"]
+    # The other chat's item is not this one's to clear.
+    assert await world.drawings.clear(DESK, frozenset({first, third, "2.1", "9.9"})) == 2
+    assert world.on == ["1.2", "2.1"]
+    # The ghost of the line that went stands by the one that stayed.
+    assert "g1.2" in world.last
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "end",
-    [
-        lambda d: d.run_changed(_run(hold.RUN_STOPPED)),
-        lambda d: d.run_changed(_run(hold.RUN_PAUSED)),
-        lambda d: d.run_changed(_run(hold.RUN_RUNNING, "dashboard:other")),
-        lambda d: d.turn_failed(DESK),
-        lambda d: d.end("Computer Use off"),
-    ],
-    ids=["stop", "pause", "another chat", "turn failed", "off"],
+    "key, left", [("", []), (DESK, ["2.1"]), ("dashboard:none", ["1.1", "2.1"])]
 )
-async def test_an_end_from_any_thread_takes_everything_down(world, end) -> None:
-    await world.draw(LINE, TEXT)
-    thread = threading.Thread(target=end, args=(world.drawings,))
+async def test_an_end_from_any_thread_takes_a_chats_or_all_down(world, key, left) -> None:
+    await world.draw(LINE)
+    await world.draw(TEXT, key="dashboard:other")
+    thread = threading.Thread(target=desktop_agent.end_drawings, args=("Stop", key))
     thread.start()
     thread.join()
     await world.settle()
-    assert not world.child.up and world.drawings.shown == ()
+    assert world.on == left and world.over is (not left)
 
 
 @pytest.mark.asyncio
-async def test_a_turn_that_ends_as_it_should_leaves_the_drawing(world) -> None:
-    await world.draw(LINE)
-    world.drawings.run_changed(_run(hold.RUN_RUNNING))
-    world.drawings.run_changed(_run(hold.RUN_IDLE))
-    world.drawings.turn_failed("dashboard:other")
-    await world.settle()
-    assert world.child.up and len(world.drawings.shown) == 1
-
-
-STOPS = {
-    "stop": lambda d: d.end("stop"),
-    "pause": lambda d: d.run_changed(_run(hold.RUN_PAUSED)),
-    "run over": lambda d: d.run_changed(_run(hold.RUN_IDLE)),
-}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stop", sorted(STOPS))
+@pytest.mark.parametrize("how", ["stop", "clear"])
 @pytest.mark.parametrize("when", ["read", "start", "measure", "show"])
-async def test_an_end_that_lands_while_it_is_made_leaves_nothing(world, when, stop) -> None:
+async def test_an_end_that_lands_while_it_is_made_leaves_nothing(world, when, how) -> None:
+    going: list[Any] = []
+
     def land() -> None:
-        STOPS[stop](world.drawings)
+        if how == "stop":
+            world.drawings.end("Stop")
+        else:
+            going.append(
+                asyncio.run_coroutine_threadsafe(world.drawings.clear(DESK), world.drawings._loop)
+            )
 
     if when == "read":
         world.drawings._read = lambda: (land(), SCREEN)[1]  # type: ignore[func-returns-value]
@@ -798,30 +839,28 @@ async def test_an_end_that_lands_while_it_is_made_leaves_nothing(world, when, st
     elif when == "measure":
         world.child.measuring = land
     else:
-        world.child.showing = land
+        world.child.showing = lambda: (land(), setattr(world.child, "showing", lambda: None))
     with pytest.raises(drawing.DrawRefused, match="before it was drawn"):
         await world.draw(LINE)
     await world.settle()
-    assert not world.child.up and world.drawings.shown == ()
-    assert len(world.child.scenes) == (1 if when == "show" else 0)
+    for one in going:
+        await asyncio.wrap_future(one)
+    assert world.over
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("how", ["act", "clear", "stop", "newer run"])
-async def test_what_came_before_the_call_was_read_still_ends_it(world, monkeypatch, how) -> None:
-    """The route reads the counter first; its caller check and its body come after that."""
+@pytest.mark.parametrize("how", ["clear", "stop"])
+async def test_what_came_before_the_call_was_read_still_ends_it(world, how) -> None:
+    """The route notes the call first; its caller check and its body come after that."""
     call = world.drawings.begin()
-    if how == "act":
-        await asyncio.to_thread(desktop_agent.acting)
-    elif how == "clear":
+    if how == "clear":
         await world.drawings.clear(DESK)
-    elif how == "stop":
-        world.drawings.end("stop")
     else:
-        call.run -= 1
+        world.drawings.end("Stop")
+        await world.settle()
     with pytest.raises(drawing.DrawRefused, match="before it was drawn"):
         await world.draw(LINE, call=call)
-    assert world.child.scenes == [] and not world.child.up
+    assert world.child.scenes == [] and world.over
     # The next call is a new one.
     assert (await world.draw(LINE))["drawn"] == 1
 
@@ -829,41 +868,31 @@ async def test_what_came_before_the_call_was_read_still_ends_it(world, monkeypat
 @pytest.mark.asyncio
 @pytest.mark.parametrize("when", ["starting", "measuring"])
 async def test_a_switch_turned_off_while_it_is_prepared_is_seen(world, when) -> None:
-    setattr(world.child, when, lambda: setattr(world, "allowed", False))
+    setattr(world.child, when, lambda: setattr(world, "off", "Computer Use is off"))
     with pytest.raises(drawing.DrawRefused, match="is off"):
         await world.draw(LINE)
     assert world.child.scenes == [] and not world.child.up
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["none", "all", "some"])
-async def test_the_watch_goes_on_while_a_text_is_measured(world, editor, change) -> None:
-    await world.draw(RING, {**TEXT, "in": "display"}, app="Editor")
-    if change == "all":
-        world.screen = replace(SCREEN, prompt=True)
-    elif change != "none":
-        # The person scrolled: the ring goes, and the note stays.
-        world.screen = replace(SCREEN, touched_at=100.5, at=101.0)
-    looks: list[Any] = []
+async def test_the_watch_goes_on_while_a_text_is_measured(world) -> None:
+    await world.draw(LINE)
+    seen: list[Any] = []
 
     async def look() -> None:
-        looks.append(asyncio.ensure_future(world.look()))
-        if change == "all":
-            await looks[0]  # done before the measuring is
+        world.screen = replace(SCREEN, prompt=True)
+        await world.look()
+        seen.append(world.on)
+        world.screen = SCREEN
 
     world.child.measuring = look
-    if change in ("none", "some"):
-        assert (await world.draw(TEXT))["on_screen"] == (3 if change == "none" else 2)
-    else:
-        with pytest.raises(drawing.DrawRefused, match="could not be shown"):
-            await world.draw(TEXT)
-        assert not world.child.up
-    await looks[0]
+    assert (await world.draw(TEXT))["on_screen"] == 2
+    assert seen == [[]] and world.on == ["1.1", "2.1"]
 
 
 @pytest.mark.asyncio
 async def test_nothing_is_read_for_a_chat_that_may_not_draw(world, editor) -> None:
-    world.allowed = False
+    world.off = "Computer Use is off"
     editor.resolve_app = lambda name: 1 / 0  # type: ignore[method-assign, assignment, return-value]
     world.drawings._read = lambda: 1 / 0  # type: ignore[assignment, return-value]
     with pytest.raises(drawing.DrawRefused, match="is off"):
@@ -879,51 +908,17 @@ async def test_the_elements_are_read_after_the_texts_are_measured(world, editor)
 
 
 @pytest.mark.asyncio
-async def test_a_clear_says_that_a_killed_child_has_not_ended(world) -> None:
-    await world.draw(LINE)
-    world.child.stuck = True
-    # And so does the next one, though nothing is noted as shown, and that of another chat.
-    for key in (DESK, DESK, "dashboard:other"):
-        with pytest.raises(drawing.DrawRefused, match="may still be shown"):
-            await world.drawings.clear(key)
-    # Each asked once more for its end; it has ended when that is over.
-    tried = world.child.stops
-
-    async def end() -> None:
-        world.child.stuck = False
-
-    world.child.stopping = end
-    assert await world.drawings.clear("dashboard:other") == 0 and world.child.stops == tried + 1
-
-
-@pytest.mark.asyncio
-async def test_the_failed_turn_of_another_chat_does_nothing(world) -> None:
-    before = world.drawings._ends
-    world.drawings.turn_failed("dashboard:plain")
-    await world.draw(LINE)
-    world.drawings.turn_failed("dashboard:plain")
-    await world.settle()
-    assert world.drawings._ends == before and world.child.up
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("when", ["measuring", "showing"])
 async def test_the_clear_of_another_chat_changes_nothing(world, when) -> None:
-    """The first drawing of a chat is under way, and has no owner on the screen yet."""
     going: list[Any] = []
 
     def land() -> None:
+        setattr(world.child, when, lambda: None)
         going.append(asyncio.ensure_future(world.drawings.clear("dashboard:old")))
 
     setattr(world.child, when, land)
     assert (await world.draw(LINE))["on_screen"] == 1
-    assert await going[0] == 0 and world.child.up
-    # A call that is over is not kept.
-    del going[:]
-    import gc
-
-    gc.collect()
-    assert not world.drawings._begun
+    assert await going[0] == 0 and world.on == ["1.1"]
 
 
 @pytest.mark.asyncio
@@ -933,42 +928,16 @@ async def test_no_read_starts_once_the_gateway_stops(world, monkeypatch) -> None
     await world.draw(LINE)
     monkeypatch.setattr(dispatch_pool, "shutdown_event", SimpleNamespace(is_set=lambda: True))
     await world.look()
-    assert not world.child.up
+    assert world.on == []
     with pytest.raises(drawing.DrawRefused, match="before it was drawn"):
         await world.draw(LINE)
 
 
 @pytest.mark.asyncio
-async def test_a_pause_takes_the_old_and_the_new_down(world) -> None:
-    await world.draw(LINE)
-    world.child.showing = lambda: world.drawings.run_changed(_run(hold.RUN_PAUSED))
-    with pytest.raises(drawing.DrawRefused, match="before it was drawn"):
-        await world.draw(TEXT)
-    await world.settle()
-    assert not world.child.up and world.drawings.shown == ()
-
-
-@pytest.mark.asyncio
-async def test_another_chat_ends_no_drawing_in_the_making(world) -> None:
-    async def land() -> None:
-        world.drawings.turn_failed("dashboard:plain")
-
-    going: list[Any] = []
-    world.child.showing = lambda: going.append(asyncio.ensure_future(land()))
-    assert (await world.draw(LINE))["on_screen"] == 1
-    await asyncio.gather(*going)
-
-
-@pytest.mark.asyncio
 async def test_a_prompt_that_opens_while_the_child_starts_is_seen(world) -> None:
-    def start() -> None:
-        world.screen = replace(SCREEN, prompt=True)
-
-    world.child.starting = start
-    answer = await world.draw(LINE)
-    assert answer["drawn"] == 0 and world.child.scenes == []
-    # Nothing is shown, so the child it started is ended.
-    assert not world.child.up
+    world.child.starting = lambda: setattr(world, "screen", replace(SCREEN, prompt=True))
+    assert "hidden" in await world.draw(LINE)
+    assert world.on == []
 
 
 @pytest.mark.asyncio
@@ -976,30 +945,41 @@ async def test_a_new_item_is_judged_with_the_ones_already_there(world) -> None:
     await world.draw(TEXT)
     world.screen = replace(SCREEN, settings=(MAIN,))
     answer = await world.draw(LINE)
-    # The text lies over System Settings now: the same reading takes it away.
-    assert (answer["drawn"], answer["on_screen"]) == (1, 1)
-    assert world.last == ["g2.1", "2.1"]
+    # The text lies over System Settings now: the same reading hides it, and it is kept.
+    assert (answer["drawn"], answer["on_screen"], len(world.drawings.shown)) == (1, 1, 2)
+    assert world.on == ["2.1"]
 
 
 @pytest.mark.asyncio
 async def test_a_first_read_that_hangs_is_refused_in_time(world, monkeypatch) -> None:
-    release = threading.Event()
-    monkeypatch.setattr(drawing, "READ_SECS", 0.01)  # flake-ok: the read never ends
-    monkeypatch.setattr(world.drawings, "_read", lambda: release.wait(default_timeout()))
+    clock, release = _LoopClock(monkeypatch), threading.Event()
+    monkeypatch.setattr(
+        world.drawings, "_read", lambda: clock.begins() or release.wait(default_timeout())
+    )
     try:
         with pytest.raises(drawing.DrawRefused, match="could not be read"):
-            await world.draw(LINE)
+            await clock.runs_out(world.draw(LINE))
     finally:
         release.set()
     assert world.child.scenes == [] and not world.child.up
 
 
 @pytest.mark.asyncio
-async def test_another_chat_clears_nothing_and_adds_to_nothing(world) -> None:
-    await world.draw(LINE)
-    assert await world.drawings.clear("dashboard:old") == 0 and world.child.up
-    await world.draw(TEXT, key="dashboard:new")
-    assert world.last == ["2.1"]
+async def test_two_chats_draw_beside_each_other_and_clear_their_own(world) -> None:
+    await world.draw(LINE, seconds=60)
+    answer = await world.draw(TEXT, key="dashboard:new")
+    assert answer["on_screen"] == 1 and world.on == ["1.1", "2.1"]
+    assert await world.drawings.clear("dashboard:new") == 1 and world.on == ["1.1"]
+    assert await world.drawings.clear("dashboard:old") == 0 and world.on == ["1.1"]
+    # One chat that is closed takes only its own along.
+    await world.draw(TEXT, key="dashboard:new", why_off=lambda: world.off)
+    world.drawings.shown = (
+        replace(world.drawings.shown[0], why_off=lambda: ""),
+        *world.drawings.shown[1:],
+    )
+    world.off = "its chat is closed"
+    await world.look()
+    assert world.on == ["1.1"]
 
 
 @pytest.mark.asyncio
@@ -1012,30 +992,30 @@ async def test_a_refusal_of_one_chat_leaves_the_drawing_of_another(world, why) -
         await world.drawings.clear("dashboard:a")
     world.child.measures = why != "not measured"
     with pytest.raises(drawing.DrawRefused):
-        await world.draw(TEXT, key="dashboard:a", call=call, allowed=lambda: why != "closed")
-    assert world.child.up and [s.id for s in world.drawings.shown] == ["1.1"]
-    assert len(world.child.scenes) == 1
+        await world.draw(
+            TEXT, key="dashboard:a", call=call, why_off=lambda: "closed" * (why == "closed")
+        )
+    assert world.on == [s.id for s in world.drawings.shown] == ["1.1"]
 
 
 @pytest.mark.asyncio
 async def test_clear_waits_until_a_drawing_on_its_way_is_gone(world) -> None:
     """The first scene of the chat has reached the child, and its answer has not come back."""
-    world.child.waits, going = True, []
+    going: list[Any] = []
 
     async def clear() -> int:
         count = await world.drawings.clear(DESK)
-        assert not world.child.up and world.drawings.shown == ()
+        assert world.on == []
         return count
 
     def show() -> None:
+        world.child.showing = lambda: None
         going.append(asyncio.ensure_future(clear()))
-        # The child answers now, so the scene is on the screen when the clear waits.
-        world.child.waits = False
 
     world.child.showing = show
     with pytest.raises(drawing.DrawRefused, match="before it was drawn"):
         await world.draw(LINE)
-    assert await going[0] == 0
+    assert await going[0] == 1 and world.over
 
 
 @pytest.mark.asyncio
@@ -1049,9 +1029,9 @@ async def test_the_most_that_may_be_shown_fits_one_command(world) -> None:
         "points": [[0.1 + (i * 0.37) % 0.8, 0.1 + (i * 0.61) % 0.8] for i in range(56)],
     }
     far = (-10000.0, -10000.0, 9999.9, 9999.9)
-    world.screen = replace(SCREEN, displays=(far,))
+    world.screen = replace(SCREEN, displays=(far,), ids=(1,))
     for _ in range(2):
-        await world.draw(*[path] * 20, seconds=300)
+        await world.draw(*[path] * 20, seconds=10**9)
     assert len(world.drawings.shown) == di.MAX_SHOWN
     assert len(json.dumps(world.child.scenes[-1])) < annotation_proc.MAX_LINE_BYTES
 
@@ -1064,25 +1044,148 @@ async def test_the_gateways_end_takes_it_down(world) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_read_in_a_second_call_takes_the_first_down(world) -> None:
+async def test_a_failed_read_in_a_second_call_leaves_the_first(world) -> None:
     await world.draw(LINE)
     world.screen = ds.ScreenUnreadable("no")
     with pytest.raises(drawing.DrawRefused, match="could not be read"):
         await world.draw(TEXT)
-    assert not world.child.up and world.drawings.shown == ()
+    world.screen = SCREEN
+    await world.look()
+    assert world.on == ["1.1"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("lost", ["cleared", "restarted"])
-async def test_what_the_child_took_down_is_never_sent_again(world, lost) -> None:
-    """The gateway stalled and the child cleared itself, or another one runs now."""
-    await world.draw(LINE, TEXT)
-    if lost == "cleared":
-        world.child.has = 0
+@pytest.mark.parametrize("when", ["starting", "measuring"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"generation": 2},  # Pause and Resume, or a new ask
+        {"state": hold.RUN_PAUSED},
+        {"state": hold.RUN_STOPPED},
+        {"state": hold.RUN_IDLE},
+    ],
+    ids=["resumed", "paused", "stopped", "over"],
+)
+async def test_a_draw_of_a_run_that_changed_meanwhile_is_not_shown(world, when, change) -> None:
+    await world.draw(LINE)
+    moved = replace(world.run, **change)
+    world.drawings._child.up = False  # so that this call starts one too
+    setattr(world.child, when, lambda: setattr(world, "run", moved))
+    with pytest.raises(drawing.DrawRefused, match="before it was drawn"):
+        await world.draw(TEXT)
+    # What was there before it stays.
+    await world.look()
+    assert world.on == ["1.1"]
+
+
+@pytest.mark.asyncio
+async def test_a_clear_whose_process_does_not_end_says_so(world) -> None:
+    await world.draw(LINE)
+    world.child.hangs = True
+    # And so does the next one, though nothing is kept any more.
+    for _ in range(2):
+        with pytest.raises(drawing.DrawRefused, match="may still be shown"):
+            await world.drawings.clear(DESK)
+    world.child.hangs = False
+    assert await world.drawings.clear(DESK) == 0 and world.over
+
+
+@pytest.mark.asyncio
+async def test_the_process_is_told_of_each_reading_that_changes_nothing(world) -> None:
+    await world.draw(LINE)
+    assert world.child.scenes[-1]["at"] == 100.0
+    world.now = 100.25
+    await world.look()
+    assert world.child.kept == [100.25] and len(world.child.scenes) == 1
+    # One that does not take it is started again.
+    world.child.keeps, world.now = False, 100.5
+    assert await world.look()
+    assert world.child.starts == 2 and world.child.scenes[-1]["at"] == 100.5
+    # With nothing in sight there is nothing to say.
+    world.screen = replace(SCREEN, prompt=True)
+    await world.look()
+    await world.look()
+    assert len(world.child.kept) == 2
+
+
+@pytest.mark.asyncio
+async def test_what_the_process_has_and_what_is_in_sight_are_told_apart(world, caplog) -> None:
+    """The gateway stalled between the reading and the scene, so the process keeps it hidden."""
+    world.child.seen = False
+    with caplog.at_level("WARNING"):
+        answer = await world.draw(LINE)
+    assert (answer["drawn"], answer["on_screen"]) == (1, 0)
+    assert answer["hidden"].startswith(drawing.WHY_LATE)
+    # It has the scene, so that is not sent again; the next look says that it shows.
+    world.child.seen = True
+    with caplog.at_level("WARNING"):
+        await world.look()
+    assert len(world.child.scenes) == 1 == world.child.starts
+    assert "desktop agent drawing: 1 items in sight again" in caplog.messages
+    again = await world.draw(LINE)
+    assert again["on_screen"] == 2 and "hidden" not in again
+
+
+@pytest.mark.asyncio
+async def test_a_mark_whose_time_ran_out_meanwhile_is_not_counted(world) -> None:
+    world.child.showing = lambda: setattr(world, "now", world.now + 1.0)
+    await world.draw(LINE, seconds=60)
+    answer = await world.draw(LINE, seconds=1)
+    assert (answer["on_screen"], "hidden" in answer) == (1, False)
+
+
+@pytest.mark.asyncio
+async def test_an_id_of_an_earlier_gateway_clears_nothing(world) -> None:
+    before, now = (drawing.Drawings(child=_Child(), read=world.read) for _ in range(2))  # type: ignore[arg-type]
+    ids = []
+    for drawings in (before, now):
+        answer = await drawings.draw(
+            drawing.read_request({"items": [LINE]}),
+            session_key=DESK,
+            call=drawings.begin(),
+            why_off=lambda: "",
+            refusal=lambda: None,
+        )
+        ids += answer["ids"]
+    assert ids[0] != ids[1] and all(len(name) <= 20 for name in ids)
+    assert await now.clear(DESK, frozenset({ids[0]})) == 0
+    assert await now.clear(DESK, frozenset({ids[1]})) == 1
+
+
+@pytest.mark.asyncio
+async def test_no_end_is_remembered_once_no_call_can_ask_for_it(world) -> None:
+    import gc
+
+    call = world.drawings.begin()
+    for n in range(50):
+        await world.drawings.clear(f"dashboard:{n}")
+    assert len(call.ended) == 50
+    del call
+    gc.collect()
+    assert not world.drawings._begun and not hasattr(world.drawings, "_ended")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["closed", "time", "display"])
+async def test_a_draw_brings_nothing_back_that_ended_in_another_chat(world, editor, why) -> None:
+    """Before the watch looks again: the draw's own reading tells of the end."""
+    closed: list[str] = []
+    other = {"why_off": lambda: "its chat is closed" * bool(closed), "key": "dashboard:a"}
+    if why == "display":
+        await world.draw(LINE, display=2, **other)
     else:
-        world.child.up = False
-    answer = await world.draw(LINE)
-    assert answer["on_screen"] == 1 and world.last == ["g2.1", "2.1"]
+        await world.draw(LINE, seconds=5, **other)
+    world.screen = replace(SCREEN, prompt=True)
+    await world.look()
+    world.screen = SCREEN
+    if why == "closed":
+        closed.append("yes")
+    elif why == "time":
+        world.now += 5
+    else:
+        world.screen = replace(SCREEN, displays=(MAIN,), ids=(1,))
+    await world.draw(TEXT)
+    assert world.on == ["2.1"] and [s.id for s in world.drawings.shown] == ["2.1"]
 
 
 @pytest.mark.asyncio
@@ -1198,87 +1301,193 @@ async def test_an_item_is_on_the_display_where_it_lies_not_its_windows(world, ed
 
 
 @pytest.mark.asyncio
-async def test_all_of_it_goes_before_the_run_acts(world, editor) -> None:
-    await world.draw(RING, {**TEXT, "in": "display"}, app="Editor")
-    await asyncio.to_thread(desktop_agent.acting)
-    # Gone when it returns.
-    assert not world.child.up and world.drawings.shown == ()
-    # One that is on its way to the child goes too.
-    going: list[Any] = []
-    world.child.showing = lambda: going.append(
-        asyncio.ensure_future(asyncio.to_thread(desktop_agent.acting))
-    )
-    world.child.waits = True
-    with pytest.raises(drawing.DrawRefused, match="an action began"):
-        await world.draw(TEXT)
-    await asyncio.gather(*going)
-    assert world.drawings.shown == () and not world.child.up
-
-
-@pytest.mark.asyncio
-async def test_an_act_never_waits_for_a_read(world) -> None:
-    await world.draw(TEXT)
-    reading, go_on = threading.Event(), threading.Event()
-
-    def slow() -> ds.Screen:
-        reading.set()
-        go_on.wait(default_timeout())
-        return SCREEN
-
-    world.drawings._read = slow
-    # The look itself, without the time it has: only the order counts here.
-    look = asyncio.ensure_future(world.drawings._look_once(world.drawings._scene))
-    await async_wait_until(reading.is_set)
-    await asyncio.to_thread(desktop_agent.acting)
-    # The look still holds the turn, and the text is off the screen.
-    assert not look.done() and not world.child.up
-    go_on.set()
-    await look
-    assert world.drawings.shown == () and len(world.child.scenes) == 1
-
-
-@pytest.mark.asyncio
-async def test_an_act_waits_a_moment_at_most_and_not_at_all_with_no_child(
-    world, monkeypatch
-) -> None:
-    desktop_agent.acting()  # nothing was ever drawn
-    with monkeypatch.context() as patch:
-        patch.delattr(drawing, "made")  # the first import is under way
-        assert desktop_agent.drawings() is None
-    assert world.child.killed == 0
-    await world.draw(LINE)
-    never = asyncio.Event()
-    world.child.stopping = never.wait
-    monkeypatch.setattr(drawing, "GONE_SECS", 0.01)  # flake-ok: the child never exits
-    await asyncio.to_thread(desktop_agent.acting)
-    # The kill does not wait for the loop, which has not ended it yet.
-    assert world.child.killed == 1 and world.child.up and world.drawings.shown == ()
-    never.set()
-    await world.settle()
-    assert not world.child.up
-
-    def waited(_self: Any, _timeout: Any = None) -> Any:
-        raise AssertionError("it waited")
-
-    monkeypatch.setattr(drawing.Future, "result", waited)
-    desktop_agent.acting()
-
-
-@pytest.mark.asyncio
-async def test_an_end_on_a_closed_loop_is_quiet(world) -> None:
+async def test_an_end_with_no_loop_is_quiet(world, monkeypatch) -> None:
+    world.drawings.end("Stop")  # no call ever began
     await world.draw(LINE)
     gone = asyncio.new_event_loop()
     gone.close()
     world.drawings._loop = gone
-    assert world.drawings.end("the gateway ends") is None
+    world.drawings.end("Stop")
+    monkeypatch.delattr(drawing, "made")  # the first import is under way
+    desktop_agent.end_drawings("Stop")
+    assert world.on == ["1.1"]
 
 
 @pytest.mark.asyncio
-async def test_window_items_go_with_the_window(world, editor) -> None:
-    await world.draw(RING, app="Editor")
-    world.screen = replace(SCREEN, windows=(OTHER,))
+async def test_an_end_of_a_while_ago_leaves_what_was_asked_for_since(world) -> None:
+    await world.draw(LINE)
+    before = world.drawings.begin()
+    world.now += 10
+    since = world.drawings.begin()
+    await world.draw(LINE, call=since)
+    world.now += 5
+    world.drawings.end("Stop", ago=8)
+    await world.settle()
+    assert world.on == ["2.1"]
+    # So does a call under way: the one from before draws nothing any more.
+    with pytest.raises(drawing.DrawRefused):
+        await world.draw(LINE, call=before)
+    await world.draw(LINE, call=since)
+    assert world.on == ["2.1", "3.1"]
+
+
+@pytest.mark.asyncio
+async def test_a_mark_follows_its_window_and_waits_while_that_is_away(world, editor) -> None:
+    await world.draw(RING, {**TEXT, "element": 3, "points": []}, LINE, app="Editor")
+    places = {item["id"]: item for item in world.child.scenes[-1]["items"]}
+
+    def moved(dx: float, dy: float) -> None:
+        for item in world.child.scenes[-1]["items"]:
+            was = places[item["id"]]
+            x, y = was["strokes"][0][0]
+            assert item["strokes"][0][0] == pytest.approx([x + dx, y + dy], abs=0.11)
+            for (_t, a), (_u, b) in zip(was["lines"], item["lines"]):
+                assert b == pytest.approx([a[0] + dx, a[1] + dy, a[2], a[3]])
+
+    at = replace(EDITOR, bounds=(260.0, 130.0, 600.0, 400.0))
+    world.screen = replace(SCREEN, windows=(at, OTHER))
     await world.look()
-    assert not world.child.up
+    assert world.on == ["1.1", "1.2", "1.3"] and not any(
+        item["fresh"] for item in world.child.scenes[-1]["items"]
+    )
+    moved(60.0, 30.0)
+    # Closed, minimized or on another desktop: it is not in the list of what is on the screen.
+    # So is a window with its number and another owner, and one whose place cannot be read.
+    for windows in ((OTHER,), (replace(at, pid=9),), (replace(at, bounds=ds.EVERYWHERE),)):
+        world.screen = replace(SCREEN, windows=windows)
+        await world.look()
+        assert world.on == [] and len(world.drawings.shown) == 3
+    # Covered at the button alone, and then nowhere: it is back where the window is now.
+    over = ds.WindowAt(13, 503, (735.0, 448.0, 8.0, 8.0))
+    world.screen = replace(SCREEN, windows=(over, EDITOR))
+    await world.look()
+    assert world.on == ["1.3"]
+    world.screen = SCREEN
+    await world.look()
+    assert world.on == ["1.1", "1.2", "1.3"]
+    moved(0.0, 0.0)
+
+
+@pytest.mark.asyncio
+async def test_a_mark_goes_to_the_display_its_window_goes_to(world, editor) -> None:
+    await world.draw(RING, app="Editor")
+    world.screen = replace(SCREEN, windows=(replace(EDITOR, bounds=(1600.0, 100.0, 600.0, 400.0)),))
+    await world.look()
+    assert {item["display"] for item in world.child.scenes[-1]["items"]} == {1}
+    # Off every display, it is nowhere.
+    world.screen = replace(SCREEN, windows=(replace(EDITOR, bounds=(9000.0, 100.0, 600.0, 400.0)),))
+    await world.look()
+    assert world.on == [] and world.drawings.shown
+
+
+@pytest.mark.asyncio
+async def test_a_mark_is_not_shown_beside_a_window_that_became_too_small_for_it(
+    world, editor
+) -> None:
+    await world.draw(RING, app="Editor")
+    world.screen = replace(SCREEN, windows=(replace(EDITOR, bounds=(200.0, 100.0, 300.0, 200.0)),))
+    await world.look()
+    assert world.on == [] and world.drawings.shown
+
+
+@pytest.mark.asyncio
+async def test_a_line_whose_window_no_longer_reaches_it_waits(world, editor) -> None:
+    """From the lower left to the upper right: the rectangle around it still touches the window."""
+    await world.draw({"kind": "line", "points": [[0.05, 0.95], [0.95, 0.05]]}, app="Editor")
+    small = replace(EDITOR, bounds=(200.0, 100.0, 200.0, 130.0))
+    assert di.overlap(world.drawings.shown[0].mark.rect, small.bounds)
+    world.screen = replace(SCREEN, windows=(small,))
+    await world.look()
+    assert world.on == [] and world.drawings.shown
+    # A part of it in the window is enough.
+    world.screen = replace(SCREEN, windows=(replace(EDITOR, bounds=(200.0, 100.0, 400.0, 300.0)),))
+    await world.look()
+    assert world.on == ["1.1"]
+
+
+@pytest.mark.asyncio
+async def test_an_arrow_waits_while_its_tip_is_outside_its_window(world, editor) -> None:
+    arrow = {"kind": "arrow", "points": [[0.1, 0.5], [1.0, 0.5]]}
+    assert (await world.draw(arrow, app="Editor"))["on_screen"] == 1
+    narrow = replace(EDITOR, bounds=(200.0, 100.0, 400.0, 400.0))
+    world.screen = replace(SCREEN, windows=(narrow, OTHER))
+    await world.look()
+    assert world.on == [] and world.drawings.shown
+    world.screen = SCREEN
+    await world.look()
+    assert world.on == ["1.1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edge", ["left", "right", "top", "foot"])
+async def test_an_arrow_at_an_element_flush_with_the_edge_of_its_window_shows(
+    world, editor, edge
+) -> None:
+    """The tip is a little outside the element, so here outside the window: the element counts."""
+    await world.draw({"kind": "arrow", "element": 3, "points": [[0.1, 0.1]]}, app="Editor")
+    (x, y, wide, high), (left, top, width, height) = (
+        world.drawings.shown[0].mark.near[0],
+        EDITOR.bounds,
+    )
+    cut = {
+        "left": (x, top, left + width - x, height),
+        "right": (left, top, x + wide - left, height),
+        "top": (left, y, width, top + height - y),
+        "foot": (left, top, width, y + high - top),
+    }[edge]
+    window = replace(EDITOR, bounds=cut)
+    shown = replace(world.drawings.shown[0], window=window)
+    there = drawing._there(shown, replace(SCREEN, windows=(window, OTHER)))
+    assert not isinstance(there, str), there
+    # An arrow at an element that lies outside the window is hidden.
+    away = replace(window, bounds=(x + wide + 20.0, top, 200.0, height))
+    shown = replace(world.drawings.shown[0], window=away)
+    screen = replace(SCREEN, windows=(away, OTHER))
+    assert drawing._there(shown, screen) == drawing.WHY_OUTSIDE
+
+
+@pytest.mark.asyncio
+async def test_a_text_is_shown_whole_or_not_at_all(world, editor) -> None:
+    """Its ghost and its start are on the display, and its end would be past the right edge."""
+    await world.draw({**TEXT, "points": [[0.5, 0.5]]}, app="Editor")
+    at = replace(EDITOR, bounds=(1000.0, 100.0, 600.0, 400.0))
+    world.screen = replace(SCREEN, displays=(MAIN,), ids=(1,), windows=(at,))
+    await world.look()
+    assert world.on == [] and world.drawings.shown
+    world.screen = SCREEN
+    await world.look()
+    assert world.on == ["1.1"]
+    # So does one on a display that became too small for it.
+    await world.draw({**TEXT, "in": "display"}, app="Editor")
+    world.screen = replace(SCREEN, displays=((0.0, 0.0, 200.0, 900.0), SIDE))
+    await world.look()
+    assert "2.1" not in world.on and len(world.drawings.shown) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_text_whose_ghost_would_leave_the_display_waits(world, editor) -> None:
+    await world.draw({**TEXT, "points": [[0.05, 0.5]]}, app="Editor")
+    world.screen = replace(SCREEN, windows=(replace(EDITOR, bounds=(-60.0, 100.0, 600.0, 400.0)),))
+    await world.look()
+    assert world.on == [] and world.drawings.shown
+
+
+@pytest.mark.asyncio
+async def test_a_changed_display_takes_its_marks_along_and_a_lost_one_ends_them(world) -> None:
+    await world.draw(LINE, TEXT)
+    await world.draw(LINE, display=2)
+    # The main display has fewer points now, and the other one stands under it.
+    main, side = (0.0, 0.0, 720.0, 450.0), (0.0, 450.0, 1000.0, 800.0)
+    world.screen = replace(SCREEN, displays=(main, side))
+    await world.look()
+    items = {item["id"]: item for item in world.child.scenes[-1]["items"]}
+    assert items["1.1"]["strokes"][0][0] == [72.0, 45.0]
+    assert items["2.1"]["strokes"][0][0] == [100.0, 530.0]
+    _text, (x, y, wide, high) = items["1.2"]["lines"][0]
+    assert 0 < x and x + wide < 720 and 0 < y and y + high < 450
+    world.screen = replace(SCREEN, displays=(MAIN,), ids=(1,))
+    await world.look()
+    assert world.on == ["1.1", "1.2"] and len(world.drawings.shown) == 2
 
 
 @pytest.mark.asyncio
@@ -1474,11 +1683,8 @@ async def test_in_says_what_the_points_count_from_and_not_whose_the_item_is(
     shown, ring = world.drawings.shown
     assert shown.mark.strokes[0][0] == pytest.approx(start)
     assert math.dist(shown.mark.strokes[0][-1], (740.0, 452.0)) < 60
-    # Both are on the window of their element, so they go with it.
+    # Both are on the window of their element.
     assert shown.window == ring.window == EDITOR
-    world.screen = replace(SCREEN, windows=(OTHER,))
-    await world.look()
-    assert not world.child.up
 
 
 @pytest.mark.asyncio
@@ -1602,290 +1808,26 @@ async def test_an_app_the_tools_may_not_touch_is_not_drawn_on(world, editor, mon
     assert world.child.scenes == []
 
 
-# ── reading the screen ──
-
-
-def _row(
-    number: int, pid: int, layer: int = 0, bounds: Any = (0, 0, 10, 10), alpha: Any = 1.0
-) -> Any:
-    return macos_ffi.WindowInfo(number, pid, f"owner{pid}", "", layer, bounds, alpha)
-
-
-def _unread(pid: int) -> Any:
-    return replace(_row(1, pid, bounds=None), unread=True)
-
-
-@pytest.fixture
-def mac(monkeypatch) -> Any:
-    facts = SimpleNamespace(
-        rows=[_row(1, 9, 25), _row(2, 10), _row(3, 11, alpha=0.0)],
-        displays={7: MAIN},
-        locked=False,
-        paths={9: "/System/x/WindowServer", 10: "/Applications/Editor.app/Contents/MacOS/Editor"},
-        sharing=frozenset(),
-        idle={},
-        secure=lambda: False,
-    )
-    monkeypatch.setattr(macos_ffi, "seconds_since_input", lambda kind: facts.idle.get(kind, 60.0))
-    monkeypatch.setattr(macos_keyboard_layout, "secure_entry", lambda: facts.secure())
-    monkeypatch.setattr(macos_ffi, "active_displays", lambda: facts.displays)
-    monkeypatch.setattr(macos_ffi, "session_screen_locked", lambda: facts.locked)
-    monkeypatch.setattr(macos_ffi, "executable_path", lambda pid: facts.paths.get(pid, ""))
-    monkeypatch.setattr(
-        point_guard_macos,
-        "on_screen_windows",
-        lambda *, titles: tuple(facts.rows) if titles is False else 1 / 0,
-    )
-    monkeypatch.setattr(point_guard_macos, "sharing_indicator_ids", lambda rows: facts.sharing)
-    return facts
-
-
-def test_the_screen_has_the_normal_windows_that_can_be_seen(mac) -> None:
-    screen = ds.read()
-    assert (screen.displays, screen.ids) == ((MAIN,), (7,))
-    assert not (screen.prompt or screen.locked or screen.settings)
-    assert screen.windows == (ds.WindowAt(2, 10, (0, 0, 10, 10)),)
-    mac.sharing = frozenset({2})
-    assert ds.read().windows == ()
-
-
-PROMPTS = [
-    "CoreServices/UserNotificationCenter.app/Contents/MacOS/UserNotificationCenter",
-    "CoreServices/NetAuthAgent.app/Contents/MacOS/NetAuthAgent",
-    "CoreServices/CoreServicesUIAgent.app/Contents/MacOS/CoreServicesUIAgent",
-    "Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/SecurityAgent",
-    "CoreServices/SomethingNew.app/Contents/MacOS/SomethingNew",
-    "CoreServices/AirPlayUIAgent.app/Contents/MacOS/AirPlayUIAgent",
-    "Frameworks/QuickLookUI.framework/Versions/A/XPCServices/QuickLookUIService.xpc/QuickLookUIService",
-    "CoreServices/Applications/Keychain Access.app/Contents/MacOS/Keychain Access",
-    "/System/Applications/Utilities/Keychain Access.app/Contents/MacOS/Keychain Access",
-    "/System/Applications/Passwords.app/Contents/MacOS/Passwords",
-    "/System/Applications/Passwords.app/Contents/PlugIns/Fill.appex/Contents/MacOS/Fill",
-    "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Passwords.app/Contents/MacOS/Passwords",
-    "/System/Applications/Utilities/Migration Assistant.app/Contents/MacOS/Migration Assistant",
-    "/System/Applications/Siri.app/Contents/MacOS/Siri",
-    "CoreServices/Applications/Ticket Viewer.app/Contents/MacOS/Ticket Viewer",
-    "CoreServices/Applications/Directory Utility.app/Contents/MacOS/Directory Utility",
-]
-BIG = (0, 0, 420, 200)
-
-
-@pytest.mark.parametrize("name", PROMPTS)
-@pytest.mark.parametrize("layer", [0, 8, 1000])
-def test_a_prompt_is_known_by_its_program_on_any_layer(mac, name, layer) -> None:
-    mac.rows.append(_row(4, 12, layer, BIG))
-    mac.paths[12] = name if name.startswith("/") else f"/System/Library/{name}"
-    assert ds.read().prompt
-    # One that shows nothing, or has no room for a question.
-    for hidden in (_row(4, 12, layer, BIG, alpha=0.0), _row(4, 12, layer, (0, 0, 30, 30))):
-        mac.rows[-1] = hidden
-        assert not ds.read().prompt
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder",
-        "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock",
-        "/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter",
-        "/System/Applications/Notes.app/Contents/MacOS/Notes",
-        "/System/Applications/Utilities/Screen Sharing.app/Contents/MacOS/Screen Sharing",
-        "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari",
-        "/System/Library/Input Methods/SCIM.app/Contents/MacOS/SCIM",
-        "/Applications/Some.app/Contents/MacOS/SecurityAgent",
-        *[f"{path}Contents/MacOS/x" for path in ds.UTILITIES],
-    ],
-)
-def test_an_ordinary_program_is_no_prompt(mac, path) -> None:
-    mac.rows.append(_row(4, 12, 0, BIG))
-    mac.paths[12] = path
-    assert not ds.read().prompt
-
-
-def test_every_window_covers_but_the_desktops_own_and_kiro_crews(mac) -> None:
-    import os
-
-    mac.paths[12] = "/Applications/Editor.app/Contents/MacOS/Editor"
-    mac.paths[os.getppid()] = "/Applications/Kiro Crew.app/Contents/MacOS/Kiro Crew"
-    mac.rows = [
-        _row(5, os.getppid(), 3, BIG),
-        _row(6, 12, 8, BIG),
-        _row(1, 9, 25, BIG),
-        _row(7, os.getppid(), 0, BIG),
-        _row(2, 10, 0, BIG),
-    ]
-    assert [(w.window_id, w.layer) for w in ds.read().windows] == [(6, 8), (7, 0), (2, 0)]
-
-
-def test_a_window_whose_place_cannot_be_read_covers_all_below_it(mac) -> None:
-    mac.rows = [_row(2, 10, bounds=(0, 0, 90, 90)), _unread(10), _row(5, 10, bounds=(0, 0, 50, 50))]
-    screen = ds.read()
-    front, unread, below = screen.windows
-    mark = _mark((10.0, 10.0, 20.0, 5.0))
-    assert ds.why_not(mark, front, screen) == ""
-    assert ds.why_not(mark, below, screen) == ds.WHY_COVERED
-    # And nothing is known to be on it.
-    assert unread.bounds == ds.EVERYWHERE
-
-
-def test_a_window_whose_program_cannot_be_read_counts_as_a_prompt(mac) -> None:
-    # Its shown name does not help: macOS translates it.
-    mac.rows.append(macos_ffi.WindowInfo(4, 12, "Notes", "", 0, BIG))
-    assert ds.read().prompt
-
-
-def test_system_settings_is_known_by_its_place_on_the_system_volume(mac) -> None:
-    mac.rows += [_row(5, 13, 0, (1, 2, 3, 4)), _row(6, 14, 0, (5, 6, 7, 8))]
-    mac.paths[13] = "/System/Applications/System Settings.app/Contents/MacOS/System Settings"
-    mac.paths[14] = "/Users/x/System Settings.app/Contents/MacOS/System Settings"
-    assert ds.read().settings == ((1, 2, 3, 4),)
-
-
-@pytest.mark.parametrize("locked, answer", [(True, True), (None, True), (False, False)])
-def test_a_lock_that_is_not_known_to_be_open_is_locked(mac, locked, answer) -> None:
-    mac.locked = locked
-    assert ds.read().locked is answer
-
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"displays": {}},
-        {"rows": []},
-        {"rows": [_unread(13)]},
-        {"rows": [_unread(14)]},
-        {"rows": None},
-    ],
-)
-def test_a_screen_that_cannot_be_read_whole_is_no_screen(mac, change) -> None:
-    mac.paths[13] = "/System/Applications/System Settings.app/Contents/MacOS/System Settings"
-    mac.paths[14] = "/System/Library/CoreServices/Asks.app/Contents/MacOS/Asks"
-    vars(mac).update(change)
-    with pytest.raises(ds.ScreenUnreadable):
-        ds.read()
-
-
-def test_a_window_of_no_size_does_not_stop_a_drawing(mac) -> None:
-    mac.paths[14] = "/System/Library/CoreServices/Asks.app/Contents/MacOS/Asks"
-    mac.rows += [_row(4, 10, bounds=None), _row(5, 14, bounds=None)]
-    assert len(ds.read().windows) == 1
-
-
-def test_a_rectangle_is_on_the_display_that_holds_its_middle() -> None:
-    assert ds.display_of((1300, 10, 400, 10), (MAIN, SIDE)) == SIDE
-    assert ds.display_of((1300, 10, 200, 10), (MAIN, SIDE)) == MAIN
-    assert ds.display_of((-500, 10, 520, 10), (MAIN, SIDE)) == MAIN
-    assert ds.display_of((9000, 10, 5, 5), (MAIN, SIDE)) is None
-
-
-@pytest.mark.parametrize(
-    "error, sizes, answer",
-    [
-        (0, [(0, 0, 9, 9), (9, -5, 8, 6)], {0: (0, 0, 9, 9), 1: (9, -5, 8, 6)}),
-        (1001, [(0, 0, 1440, 900)], {}),
-        (0, [(0, 0, 1440, 900), (0, 0, 0, 0)], {}),
-        (0, [], {}),
-    ],
-)
-def test_the_displays_are_all_read_or_none(monkeypatch, error, sizes, answer) -> None:
-    def listed(_most: int, ids: Any, count: Any) -> int:
-        for index in range(len(sizes)):
-            ids[index] = index
-        count._obj.value = len(sizes)
-        return error
-
-    def bounds(display: int) -> Any:
-        x, y, width, height = sizes[display]
-        return macos_ffi.CGRect(macos_ffi.CGPoint(x, y), macos_ffi.CGSize(width, height))
-
-    cg = SimpleNamespace(CGGetActiveDisplayList=listed, CGDisplayBounds=bounds)
-    monkeypatch.setattr(macos_ffi, "_frameworks", lambda: SimpleNamespace(cg=cg))
-    assert macos_ffi.active_displays() == answer
-
-
-# ── the person's own scroll or click ──
-
-
-@pytest.mark.asyncio
-async def test_a_scroll_or_a_click_takes_the_marks_on_windows_down(world, editor) -> None:
-    world.screen = replace(SCREEN, touched_at=90.0, at=100.0)
-    await world.draw(RING, {**TEXT, "in": "display"}, app="Editor")
-    # The one before the drawing, read again later: they stay.
-    world.screen = replace(world.screen, at=100.25)
-    await world.look()
-    assert len(world.drawings.shown) == 2
-    world.screen = replace(SCREEN, touched_at=100.4, at=100.5)
-    await world.look()
-    assert [s.id for s in world.drawings.shown] == ["1.2"] and world.last == ["1.2"]
-
-
-@pytest.mark.asyncio
-async def test_a_scroll_while_it_is_made_refuses_the_ring(world, editor) -> None:
-    world.screen = replace(SCREEN, touched_at=100.1, at=100.2)
-    # The route noted the call at 100, and got to it only at 100.15.
-    call, world.now = world.drawings.begin(), 100.15
-    answer = await world.draw(RING, {**TEXT, "in": "display"}, app="Editor", call=call)
-    assert answer["drawn"] == 1 and answer["refused"][0]["why"] == drawing.TOUCHED
-
-
-@pytest.mark.parametrize("kind", [1, 3, 10, 22, 25])
-def test_the_screen_says_when_the_person_last_did_something(mac, monkeypatch, kind) -> None:
-    """A mouse button, a key or the wheel: Page Down scrolls as well as the wheel does."""
-    monkeypatch.setattr(ds, "time", SimpleNamespace(monotonic=lambda: 100.0))
-    mac.idle = {kind: 0.5}
-    screen = ds.read()
-    assert (screen.at, screen.touched_at) == (100.0, 99.5)
-
-
-def test_a_slow_read_is_as_old_as_its_first_look(mac, monkeypatch) -> None:
-    now = [100.0]
-    monkeypatch.setattr(ds, "time", SimpleNamespace(monotonic=lambda: now[0]))
-    look = ds.macos_ffi.active_displays
-
-    def slow():
-        now[0] += 0.6
-        return look()
-
-    monkeypatch.setattr(ds.macos_ffi, "active_displays", slow)
-    mac.idle = {22: 0.1}
-    screen = ds.read()
-    assert screen.at == 100.0
-    assert screen.touched_at == pytest.approx(100.5)
-
-
-@pytest.mark.parametrize("on", [True, False])
-def test_the_screen_says_whether_secure_entry_is_on(mac, on) -> None:
-    mac.secure = lambda: on
-    assert ds.read().secure is on
-
-
-@pytest.mark.parametrize("broken", ["idle", "secure"])
-def test_what_cannot_be_read_is_no_screen(mac, broken) -> None:
-    setattr(mac, broken, None)
-    with pytest.raises(ds.ScreenUnreadable):
-        ds.read()
-
-
 # ── the ghost ──
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("item", [LINE, TEXT], ids=["line", "text"])
-async def test_the_ghost_of_a_display_item_is_never_hidden(world, item) -> None:
+async def test_no_display_item_is_there_without_its_ghost(world, item) -> None:
     await world.draw(item)
-    (shown,) = world.drawings.shown
-    ghost = shown.sign.rect if shown.sign else shown.mark.rect[:2] + (20.0, 40.0)
-    over = ds.WindowAt(13, 503, (ghost[0], ghost[1], 14.0, 24.0))
+    ghost = world.child.scenes[-1]["items"][0]["strokes"][0]
+    left, top = min(x for x, _y in ghost), min(y for _x, y in ghost)
+    over = ds.WindowAt(13, 503, (left, top, 14.0, 24.0))
     # An ordinary window is under the drawing, and an inspector is over it.
     world.screen = replace(SCREEN, windows=(over, EDITOR))
     await world.look()
-    assert world.child.up
+    assert world.on == ["1.1"] and len(world.child.scenes) == 1
     world.screen = replace(SCREEN, windows=(replace(over, layer=3), EDITOR))
     await world.look()
-    assert not world.child.up
-    answer = await world.draw(item)
-    # A line gets its ghost elsewhere; a text carries its own.
-    assert answer["drawn"] == (1 if item is LINE else 0)
+    # A line gets its ghost elsewhere; a text carries its own, and waits.
+    assert world.on == (["1.1"] if item is LINE else [])
+    if item is LINE:
+        assert world.child.scenes[-1]["items"][0]["strokes"][0] != ghost
 
 
 @pytest.mark.asyncio
@@ -1915,26 +1857,27 @@ async def test_a_line_of_a_window_that_misses_the_display_is_refused(world, edit
 
 
 @pytest.mark.asyncio
-async def test_the_ghost_is_kept_and_judged_with_its_stroke(world, editor) -> None:
+async def test_a_ghost_that_is_covered_stands_on_the_other_side(world, editor) -> None:
     await world.draw(RING, app="Editor")
-    (ring,) = world.drawings.shown
-    assert ring.sign is not None and world.last == ["g1.1", "1.1"]
-    ghost = ring.sign.rect
-    # Over the ghost alone: it goes, and stands on the other side.
-    over = ds.WindowAt(13, 503, (ghost[0], ghost[1], 10.0, 10.0))
-    assert not di.covers(over.bounds, ring.mark)
+    assert world.last == ["g1.1", "1.1"]
+
+    def ghost() -> di.Mark:
+        (ring,), _hidden = world.drawings._judged(world.screen)
+        assert ring.sign is not None
+        return ring.sign
+
+    x, y, _wide, _high = ghost().rect
+    over = ds.WindowAt(13, 503, (x, y, 10.0, 10.0))
     world.screen = replace(SCREEN, windows=(over, EDITOR))
     await world.look()
-    assert not world.child.up
-    await world.draw(RING, app="Editor")
-    (again,) = world.drawings.shown
-    assert again.sign is not None and not di.covers(over.bounds, again.sign)
+    assert world.last == ["g1.1", "1.1"] and not di.covers(over.bounds, ghost())
 
 
 @pytest.mark.asyncio
 async def test_a_stroke_with_no_place_for_its_ghost_is_refused(world, editor) -> None:
     await world.draw(RING, app="Editor")
     x, y, wide, high = world.drawings.shown[0].mark.rect
+    await world.drawings.clear(DESK)
     # A window all around the button, but for the ring itself.
     frame = [
         ds.WindowAt(21, 503, (x - 80, y - 80, wide + 160, 79)),
@@ -1958,13 +1901,13 @@ async def test_a_mark_never_points_at_what_is_hidden(world, editor, kind) -> Non
     assert not di.covers(over.bounds, replace(world.drawings.shown[0].mark, near=()))
     world.screen = replace(SCREEN, windows=(over, EDITOR))
     await world.look()
-    assert not world.child.up
+    assert world.on == []
     answer = await world.draw(item, app="Editor")
     assert answer["refused"] == [{"item": 1, "why": ds.WHY_COVERED}]
 
 
 @pytest.mark.asyncio
-async def test_a_stroke_that_can_not_be_signed_leaves_the_end_as_it_is(world, editor) -> None:
+async def test_a_stroke_that_can_not_be_signed_is_not_kept(world, editor) -> None:
     await world.draw({**TEXT, "in": "display"}, app="Editor", seconds=60)
     wide = {"kind": "line", "points": [[0.05, 0.5], [0.95, 0.5]]}
     # Windows over all of the editor but a slit for the line.
@@ -1974,8 +1917,7 @@ async def test_a_stroke_that_can_not_be_signed_leaves_the_end_as_it_is(world, ed
     ]
     world.screen = replace(SCREEN, windows=(*slit, EDITOR))
     answer = await world.draw(wide, app="Editor", seconds=1)
-    assert (answer["drawn"], answer["on_screen"]) == (0, 1) and len(world.child.scenes) == 1
-    assert world.drawings._until == 160.0
+    assert (answer["drawn"], answer["on_screen"], answer["ids"]) == (0, 1, [])
 
 
 @pytest.mark.asyncio
@@ -1990,4 +1932,4 @@ async def test_a_window_beside_a_diagonal_arrow_leaves_it(world, editor) -> None
         SCREEN, windows=(replace(inspector, bounds=(420.0, 250.0, 200.0, 120.0)), EDITOR)
     )
     await world.look()
-    assert not world.child.up
+    assert world.on == []

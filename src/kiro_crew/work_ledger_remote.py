@@ -566,6 +566,8 @@ def apply_remote_bind(
         # The crew has not reported, and a wake_at on a released item was left by an
         # earlier local worker (apply_local_release keeps it), never this one.
         item.wake_at = None
+        item.status = None
+        item.reason = None
         event = _commit_item_locked(slot_key, item, "bind", f"{slot} on crew {crew}")
     return {"conductor": None, "item": item, "event": event}
 
@@ -793,6 +795,7 @@ def apply_remote_report(
         if rows:
             item.deliverables = rows
         item.last_report_at = stamp
+        item.last_report_status = checked_status
         # The hub's own clock, for the quiet-window rules: the peer's stamp above
         # is on another machine's clock and stays only as the ingest key.
         item.received_at = _now_iso()

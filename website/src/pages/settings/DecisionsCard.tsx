@@ -445,7 +445,6 @@ export function DecisionsCard() {
     'memory.recall': i18nT('pages.developer.featurePreviewsTab.decisions_point_memory_recall'),
     'nudge.wake': i18nT('pages.developer.featurePreviewsTab.decisions_point_nudge_wake'),
     'browser.step': i18nT('pages.developer.featurePreviewsTab.decisions_point_browser_step'),
-    'voice.addressed': i18nT('pages.developer.featurePreviewsTab.decisions_point_voice_addressed'),
     'computer.task': i18nT('pages.developer.featurePreviewsTab.decisions_point_computer_task'),
   }
   const POINT_WHAT: Record<string, string> = {
@@ -460,7 +459,6 @@ export function DecisionsCard() {
     ),
     'nudge.wake': i18nT('pages.developer.featurePreviewsTab.decisions_what_nudge_wake'),
     'browser.step': i18nT('pages.developer.featurePreviewsTab.decisions_what_browser_step'),
-    'voice.addressed': i18nT('pages.developer.featurePreviewsTab.decisions_what_voice_addressed'),
     'computer.task': i18nT('pages.developer.featurePreviewsTab.decisions_what_computer_task'),
   }
   const STATUS_WORD: Record<string, string> = {
@@ -489,7 +487,6 @@ export function DecisionsCard() {
     compaction: i18nT('pages.developer.featurePreviewsTab.decisions_compaction'),
     memory_text: i18nT('pages.developer.featurePreviewsTab.decisions_memory_text'),
     nudge_evidence: i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence'),
-    desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text'),
     desktop_app_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text'),
     browser: i18nT('pages.developer.featurePreviewsTab.decisions_browser'),
   }
@@ -546,7 +543,6 @@ export function DecisionsCard() {
         {textKeys}
       </>
     ),
-    desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text_desc'),
     // In words of its own: they say to whom the text goes, where the shared lines leave it open.
     desktop_app_text: (
       <>
@@ -573,7 +569,6 @@ export function DecisionsCard() {
       textLimits,
     ].join(' '),
     browser: i18nT('pages.developer.featurePreviewsTab.decisions_browser_hint'),
-    desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text_hint'),
     desktop_app_text: [
       i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_hint'),
       i18nT('pages.developer.featurePreviewsTab.decisions_desktop_app_text_hint_more'),
@@ -625,7 +620,6 @@ export function DecisionsCard() {
     compaction: view.compaction,
     memory_text: view.memoryText,
     nudge_evidence: view.nudgeEvidence,
-    desktop_text: view.desktopText,
     desktop_app_text: view.desktopAppText,
     browser: view.browser,
   }

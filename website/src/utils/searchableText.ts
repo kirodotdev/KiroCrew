@@ -3,6 +3,7 @@ import { stripMarkersForDisplay } from '../app-sdk/protocol/optionMarker'
 import { stripKeepVisibleMarker } from '../app-sdk/protocol/keepVisibleMarker'
 import { stripOptionActionTag } from '../app-sdk/protocol/optionActionTag'
 import { extractInlineThinking } from '../app-sdk/protocol/inlineThinking'
+import { extractSteeringAcks } from '../app-sdk/protocol/steering'
 import { warmBriefOf, warmBriefVisibleText } from '../components/chat/WarmBriefCard'
 
 // `<mcwidget>...</mcwidget>` bodies render as a sandboxed iframe (WidgetFrame).
@@ -39,8 +40,11 @@ export function searchableText(m: ChatMessage): string {
     // An inline `<thinking>` block leaves the bubble for a reasoning row whose
     // body mounts only when opened, so it is split off here exactly as the
     // bubble splits it; a hit inside it would be a phantom match.
-    const shown = extractInlineThinking(m.content, { hidePartial: m.role === 'streaming' }).cleaned
-    return stripKeepVisibleMarker(stripOptionActionTag(stripMarkersForDisplay(shown).replace(MCWIDGET_RE, ''))).trimEnd()
+    // A steering note is drawn as a chip beside the text, so it leaves the same way.
+    const hidePartial = m.role === 'streaming'
+    const prose = stripMarkersForDisplay(extractInlineThinking(m.content, { hidePartial }).cleaned)
+    const shown = extractSteeringAcks(prose, { hidePartial }).cleaned
+    return stripKeepVisibleMarker(stripOptionActionTag(shown.replace(MCWIDGET_RE, ''))).trimEnd()
   }
   return m.content
 }

@@ -18,6 +18,7 @@ const childProcess = require("node:child_process");
 const fs = require("node:fs");
 
 let relaunching = false;
+let overnight = false;
 let returning = false;
 const unwatched = new WeakMap(); // app -> its own relaunch()
 
@@ -29,6 +30,25 @@ function noteRelaunch() {
 /** Whether a relaunch was asked for in this run of the app. */
 function isRelaunching() {
   return relaunching;
+}
+
+/**
+ * Record that the quit under way is the overnight update's relaunch. The gateway keeps
+ * the session yeses (Trust's once-a-session answers, an AWS mode's confirm) across it,
+ * as across its own overnight restart; every other relaunch keeps none.
+ */
+function noteOvernightRelaunch() {
+  relaunching = true;
+  overnight = true;
+}
+
+/**
+ * What the gateway's stop is told of this quit (`postShutdown`'s `restart`): `false`
+ * for no relaunch, `"overnight"` for the overnight update's, else `true`.
+ */
+function restartKind() {
+  if (!relaunching) return false;
+  return overnight ? "overnight" : true;
 }
 
 /**
@@ -107,10 +127,11 @@ function cannotBecomeRoot({ readStatus = () => fs.readFileSync("/proc/self/statu
 
 function resetForTests() {
   relaunching = false;
+  overnight = false;
   returning = false;
 }
 
 module.exports = {
-  noteRelaunch, isRelaunching, noteReturn, comesBack, relaunchUnnoted, watchRelaunch,
-  relaunchAsChild, cannotBecomeRoot, resetForTests,
+  noteRelaunch, isRelaunching, noteOvernightRelaunch, restartKind, noteReturn, comesBack,
+  relaunchUnnoted, watchRelaunch, relaunchAsChild, cannotBecomeRoot, resetForTests,
 };
