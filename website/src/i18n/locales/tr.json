@@ -228,6 +228,7 @@
       "tab_gone": "Botun sekmesi kapalı.",
       "take_over": "Devral",
       "turn_over": "Bot işini bitirdi. Sekmesi hâlâ açık.",
+      "turn_over_read_only": "Bot okumayı bitirdi.",
       "waiting_for_frame": "Sayfanın ilk görüntüsü bekleniyor…"
     },
     "chatEmbed": {
@@ -10685,6 +10686,8 @@
         "tab_kept_open": "sekme açık bırakıldı",
         "take_over": "Denetimi al",
         "take_over_to_sign_in": "Oturum açmak için denetimi al",
+        "read_only": "Salt okunur",
+        "read_only_hint": "Bu uygulama sayfaları yalnızca okuyabilir. Bu sekmede kimse tıklayamaz ya da yazamaz, ne asistan ne de sen. Sayfada işlem yapmak için adresini normal bir sekmede aç.",
         "use_kiro_browser": "Bunun yerine {{productName}} tarayıcısını kullan",
         "waiting_for_allow": "“İzin ver” yanıtı bekleniyor",
         "waiting_for_first_frame": "İlk kare bekleniyor…",

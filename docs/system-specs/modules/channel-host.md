@@ -1736,6 +1736,28 @@ it keeps; the time lives in cron instead of the inbox store.
   server did not prove live (one read back from its own file after a restart) gives its
   turn no such right, so a reminder set from it asks. The gateway's own
   name check of the cron tools (`_list_tool_names`) skips the config read this needs.
+- **Webhook connections in `list`.** `list` with no `kind` (or `schedules`) adds, after
+  the schedules, the webhook connections whose target is the calling tab, and in a Bot's
+  own thread (`bot_inbox.own_address`) those whose target is that Bot
+  (`dashboard/webhook_wake_rows.py`). It needs the attested running turn of that tab and
+  nothing else: also with no chat inbox (after "Schedules for this chat are off") and in a
+  chat not saved yet. The rows are read from the token store at each call
+  (`public_entries`, the allow-listed shape) and kept nowhere else; a `new` target belongs
+  to no chat and is listed nowhere. A connection an app made is listed only where delivery
+  would still take it (`webhook_delivery._app_refusal`, and a chat target still the app's
+  chat). A row is the `wht_` id, on, paused or expired, its end, who made it (this chat, the
+  owner, an app, another chat) and its label and instruction, cleaned as delivery cleans
+  them (`webhook_delivery._clean`), with a minted `kc_whk_` or `kc_whs_` value masked, and
+  framed: never the token, the signing secret, a part of either, or the URL. At most 20 rows
+  (`ROWS_SHOWN`; up to `webhooks.MAX_CONNECTIONS`, 100, can target one chat or Bot), the
+  calling session's own first across both groups; the rest are counted per group. With no
+  such connection the answer is the one without this part. When the switch of all webhooks
+  is off (`WebhookTokenStore.is_switch_on`, read in the same call), the first header says
+  none sends now. Any error in this part leaves the schedules answer and adds one "could
+  not be read now" line. A row the calling session made says to end it with
+  `webhook_connection` action `remove`, the one agent path that ends a connection;
+  `cancel` takes no connection id and answers a `wht_` id as any unknown id. Delivery is
+  not touched.
 - **A kept pause.** The gateway sets one such one-time schedule itself: the rest of a
   conductor's `wait` that a queued message ended (`dashboard/kept_pause.py`,
   [learn-cron-dashboard](learn-cron-dashboard.md), "A conductor's kept pause"). Its job is
