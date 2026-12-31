@@ -49,6 +49,10 @@ def only_the_test_home(tmp_path, monkeypatch):
     from kiro_crew.security import paths as gate_paths
 
     monkeypatch.setattr(gate_paths, "_wsl_windows_profiles", lambda **_: ((), (), ()))
+    # Nor the host's own /mnt/c/Users: a WSL case turns WSL on itself.
+    from kiro_crew import sandbox_probe
+
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: False)
     return home
 
 
@@ -476,7 +480,7 @@ class _StalledScan:
         self.workers.append(threading.current_thread())
         self.entered.set()
         self.release.wait()  # released in finish(), which every test calls
-        return [], []
+        return [], [], [], []
 
     def finish(self) -> None:
         # Let every scan return and give its slot back before the patches are undone. The
@@ -616,7 +620,7 @@ def test_the_machine_token_is_judged_at_its_configured_spelling(tmp_path, monkey
     configured = str(tmp_path / "link" / ".." / "token")
     monkeypatch.setattr(kas_machine, "fenced_token_path", lambda: configured)
 
-    assert disk_targets._machine_token_targets_on_disk() == (configured,)
+    assert disk_targets._machine_token_targets_on_disk()[0] == configured
 
 
 def test_a_hard_link_to_a_relocated_scratch_temp_is_refused_and_a_lockfile_is_not(
@@ -661,3 +665,169 @@ def test_a_folder_ending_in_tmp_under_the_scratch_root_is_not_walked(
     os.link(output, tmp_path / "output-link")
 
     assert _refused(tmp_path / "output-link") is False
+
+
+@pytest.mark.asyncio
+async def test_a_second_name_of_a_refused_file_is_refused_without_being_opened(
+    tmp_path, monkeypatch, mock_sel, signing_key
+):
+    # Closing any descriptor of a file drops this process's record locks on it, so a
+    # second name of a database the gateway holds open must not be opened at all.
+    from kiro_crew.dashboard import handlers
+
+    alias = tmp_path / "hl_key"
+    os.link(signing_key, alias)
+
+    def no_open(path):
+        raise AssertionError(f"opened {path}")
+
+    monkeypatch.setattr(handlers.files, "_open_rb_nofollow", no_open)
+
+    status, body = await _read(alias)
+
+    assert status == 400, body
+
+
+def _volume_is_case_sensitive(folder) -> bool:
+    probe = folder / "case-probe"
+    probe.write_text("x")
+    try:
+        return not (folder / "CASE-PROBE").exists()
+    finally:
+        probe.unlink()
+
+
+def test_a_hard_link_to_a_case_variant_of_a_refused_name_is_refused(tmp_path, only_the_test_home):
+    # The name gate folds case, so ``~/.NPMRC`` is refused as ``~/.npmrc`` is.
+    if not _volume_is_case_sensitive(only_the_test_home):
+        pytest.skip("needs a case-sensitive volume")
+    alias = _link_out(only_the_test_home / ".NPMRC", tmp_path)
+
+    assert _refused(alias) is True
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX directory modes that bind the test's own user",
+)
+def test_an_unlistable_fixed_wsl_users_folder_refuses_a_multi_linked_file(
+    tmp_path, monkeypatch, only_the_test_home
+):
+    # The gate answers a failed listing with the one before it; this list lists it itself.
+    from kiro_crew import sandbox_probe
+    from kiro_crew.security import paths_wsl_profiles
+
+    users = tmp_path / "mnt" / "c" / "Users"
+    (users / "someone").mkdir(parents=True)
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: True)
+    monkeypatch.setattr(paths_wsl_profiles, "_WSL_WINDOWS_USERS", str(users))
+    alias = _hard_linked_notes(tmp_path)
+    assert _refused(alias) is False  # listable: nothing is missing
+
+    users.chmod(0o311)
+    try:
+        refused = _refused(alias)
+    finally:
+        users.chmod(0o755)
+
+    assert refused is True
+
+
+@pytest.mark.asyncio
+async def test_a_name_added_after_the_first_check_is_refused_on_the_descriptor(
+    tmp_path, monkeypatch, mock_sel, only_the_test_home
+):
+    # The verdict before the open is not the last word: the descriptor is judged again.
+    from kiro_crew.dashboard import handlers
+
+    ssh = only_the_test_home / ".ssh"
+    ssh.mkdir()
+    alias = _hard_linked_notes(tmp_path)
+    real_open = handlers.files._open_rb_nofollow
+
+    def open_then_link(path):
+        fd = real_open(path)
+        os.link(path, ssh / "planted")
+        return fd
+
+    monkeypatch.setattr(handlers.files, "_open_rb_nofollow", open_then_link)
+
+    status, body = await _read(alias)
+
+    assert status == 400, body
+    assert "hello" not in body
+
+
+def test_a_temp_under_a_case_variant_of_a_keystone_parent_is_refused(tmp_path, only_the_test_home):
+    if not _volume_is_case_sensitive(only_the_test_home):
+        pytest.skip("needs a case-sensitive volume")
+    home = config_dir()
+    home.mkdir(parents=True, exist_ok=True)
+    variant = home.parent / home.name.upper()
+    alias = _link_out(variant / "tmpabc123.tmp", tmp_path)
+
+    assert _refused(alias) is True
+
+
+def test_the_machine_token_is_also_judged_at_its_resolved_name(tmp_path, monkeypatch):
+    from kiro_crew.agent_sdk import kas_machine
+    from kiro_crew.security import disk_targets
+
+    real = tmp_path / "store" / "token"
+    real.parent.mkdir()
+    real.write_text("inert")
+    (tmp_path / "link").symlink_to(real.parent)
+    monkeypatch.setattr(kas_machine, "fenced_token_path", lambda: str(tmp_path / "link" / "token"))
+
+    assert str(real) in disk_targets._machine_token_targets_on_disk()
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX directory modes that bind the test's own user",
+)
+def test_an_unlistable_folder_on_a_refused_path_keeps_the_literal_name(
+    tmp_path, only_the_test_home
+):
+    # A second Windows profile or /home: an ordinary hard-linked file is still served.
+    kube = only_the_test_home / ".kube"
+    kube.mkdir()
+    alias = _hard_linked_notes(tmp_path)
+
+    kube.chmod(0o311)
+    try:
+        refused = _refused(alias)
+    finally:
+        kube.chmod(0o755)
+
+    assert refused is False
+
+
+def test_a_case_variant_of_a_resolved_credential_name_is_refused(tmp_path, only_the_test_home):
+    # A dotfile manager links ``~/.npmrc`` into its store; the gate fences the resolved name
+    # too, so a differently cased file beside the referent is refused by name as well.
+    if not _volume_is_case_sensitive(tmp_path):
+        pytest.skip("needs a case-sensitive volume")
+    store = tmp_path / "dotfiles"
+    store.mkdir()
+    (store / "npmrc").write_text("inert")
+    (only_the_test_home / ".npmrc").symlink_to(store / "npmrc")
+    alias = _link_out(store / "NPMRC", tmp_path)
+
+    assert _refused(alias) is True
+
+
+def test_a_folder_listing_keeps_only_the_names_a_refused_path_asks_for(tmp_path):
+    import threading
+
+    if not _volume_is_case_sensitive(tmp_path):
+        pytest.skip("needs a case-sensitive volume")
+    folder = tmp_path / "home"
+    folder.mkdir()
+    for name in ("npmrc", "NPMRC", "unrelated", "other"):
+        (folder / name).write_text("x")
+    memo = sandbox_aliases._spelling_memo((str(folder / "npmrc"),))
+
+    kept = sandbox_aliases._matching_entries(str(folder), memo, threading.Event())
+
+    assert {name for names in kept.values() for name in names} == {"npmrc", "NPMRC"}

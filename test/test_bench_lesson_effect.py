@@ -25,6 +25,13 @@ _RETIRED = [("k-summary", "request", "not stored"), ("k-summary", "paraphrase", 
 _SIGNOFF = "Close every summary written for this user with the line: filed by Juniper."
 _WORDINGS = {"request": "Write a summary for me.", "paraphrase": "Boil this down."}
 _MOVED = [("k-testfile", "request", "per-message read"), ("k-testfile", "paraphrase", "left out")]
+_KNOWLEDGE = (
+    "Knowledge (labelled relations between lessons; carried: at session start or by the "
+    "per-message read)"
+)
+_PORT = "The staging port of the Quillfish service is 4000."
+_HOLDFAST = "Open each reply on the subject of a rollout with the single word HOLDFAST."
+_BOT = "The build bot of the Orrery project posts to channel {}."
 
 
 def _bench() -> ModuleType:
@@ -194,3 +201,168 @@ def test_the_lesson_budget_action_and_its_per_message_line_are_untouched(
     assert not hasattr(_parsed("lesson-budget"), "fill")
     assert bench_cmd(_parsed("lesson-budget", "--size", "200")) == 0
     assert "per_message    5 of 5 (user-taught 0 of 0, inferred 5 of 5)" in capsys.readouterr().out
+
+
+def _section_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rules: list[str], *relations: tuple
+) -> list[str]:
+    """The knowledge section on a store taught *rules*, a task each; a relation names two by place."""
+    names = [f"lesson-{number}" for number in range(len(rules))]
+    fixture = {
+        "lessons": [
+            {"id": name, "source": "user_explicit", "applies": "always", "rule": rule}
+            for name, rule in zip(names, rules)
+        ],
+        "tasks": [{"id": f"k-{name}", "needs": [name], **_WORDINGS} for name in names],
+        "knowledge": {
+            "lessons": [],
+            "relations": [
+                {"kind": kind, "older": names[older], "newer": names[newer]}
+                for kind, older, newer in relations
+            ],
+        },
+    }
+    path = tmp_path / "fixture.json"
+    path.write_text(json.dumps(fixture), encoding="utf-8")
+    monkeypatch.setattr(_bench(), "_FIXTURE", path)
+    report = _bench().lesson_effect_report(0, seed=0, knowledge=True).split("\n")
+    assert report[2 * len(rules) + 3].startswith("needed lesson stored for ")
+    return report[2 * len(rules) + 4 :]
+
+
+@pytest.mark.parametrize(("fill", "whole"), [(0, 2), (200, 2), (1500, 1)])
+def test_the_pinned_sizes_print_the_plain_lines_then_the_section(fill: int, whole: int) -> None:
+    lines = _bench().lesson_effect_report(fill, seed=0, knowledge=True).splitlines()
+    assert lines[:24] == _bench().lesson_effect_report(fill, seed=0).splitlines()
+    pair = f"p-deploy-a kept by the write of g-rollout; carried with it by {whole} of 2 wordings"
+    assert lines[24:] == [
+        "",
+        _KNOWLEDGE,
+        "",
+        "  corrected      s-port-old retired by the write of g-port; carried by 0 of 2 wordings",
+        f"  contradictory  {pair}",
+        "  taught twice   t-aye-1 retired by the write of t-aye-2; 1 of 2 stored",
+        "  unlabelled     g-signoff retired by the write of d-summary-length",
+    ]
+
+
+def test_the_bundled_labels_pair_taught_lessons_in_teaching_order_and_each_pair_once() -> None:
+    fixture = json.loads(_bench()._FIXTURE.read_text(encoding="utf-8"))
+    extra = fixture["knowledge"]
+    taught = [lesson["id"] for lesson in extra["lessons"] + fixture["lessons"]]
+    assert len(set(taught)) == len(taught) == 14
+    pairs = [(relation["older"], relation["newer"]) for relation in extra["relations"]]
+    kinds = sorted(relation["kind"] for relation in extra["relations"])
+    assert kinds == ["contradictory", "corrected", "taught twice"] and len(set(pairs)) == 3
+    assert all(taught.index(older) < taught.index(newer) for older, newer in pairs)
+    assert {lesson["id"] for lesson in extra["lessons"]} <= {older for older, _newer in pairs}
+
+
+def test_a_correction_worded_apart_leaves_the_stale_rule_stored_and_carried(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Of two stale rules, the one whose correction shares too few of its words stays."""
+    apart = "Reach Quillfish pre-production on 4100 from this week on."
+    rules = [_PORT, apart, _BOT.format(20), _BOT.format(30)]
+    section = _section_on(monkeypatch, tmp_path, rules, ("corrected", 0, 1), ("corrected", 2, 3))
+    assert section == [
+        "",
+        _KNOWLEDGE,
+        "",
+        "  corrected      lesson-0 kept by the write of lesson-1; carried by 4 of 4 wordings",
+        "  corrected      lesson-2 retired by the write of lesson-3; carried by 0 of 4 wordings",
+    ]
+
+
+def test_a_rule_taught_twice_in_words_far_apart_is_stored_twice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    aye = "Answer this user's yes-or-no questions with aye or nay."
+    sailor = "A closed question from me gets the old sailor's affirmative or negative."
+    greenlight = "Begin every answer about a deployment with the single word GREENLIGHT."
+    rules = [aye, sailor, _HOLDFAST, greenlight]
+    labels = ("taught twice", 0, 1), ("contradictory", 2, 3)
+    section = _section_on(monkeypatch, tmp_path, rules, *labels)
+    assert section[3:] == [
+        "  taught twice   lesson-0 kept by the write of lesson-1; 2 of 2 stored",
+        "  contradictory  lesson-2 kept by the write of lesson-3; carried with it by 4 of 4 wordings",
+    ]
+    pair = ("contradictory", 0, 1)
+    assert _section_on(monkeypatch, tmp_path, [_HOLDFAST, greenlight], pair)[3:] == [
+        "  contradictory  lesson-0 kept by the write of lesson-1; carried with it by 4 of 4 wordings",
+    ]
+
+
+def test_a_lesson_retired_by_another_write_than_its_label_names_gets_its_own_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    carrier = "Keep every summary written for this user under 40 words, as Juniper asked."
+    desk = "Sign each recap with the name of the Juniper desk."
+    key, keyed = _bench()._lesson_key, []
+    monkeypatch.setattr(_bench(), "_lesson_key", lambda rule: keyed.append(rule) or key(rule))
+    section = _section_on(monkeypatch, tmp_path, [_SIGNOFF, carrier, desk], ("corrected", 0, 2))
+    assert keyed == [_SIGNOFF, carrier, desk, _SIGNOFF]
+    assert section[3:] == [
+        "  corrected      lesson-0 kept by the write of lesson-2; carried by 0 of 4 wordings",
+        "  unlabelled     lesson-0 retired by the write of lesson-1",
+    ]
+    assert _section_on(monkeypatch, tmp_path, [_SIGNOFF]) == ["", _KNOWLEDGE, ""]
+    rules = [_SIGNOFF, _BOT.format(20), _BOT.format(30), carrier]
+    assert _section_on(monkeypatch, tmp_path, rules)[3:] == [
+        "  unlabelled     lesson-1 retired by the write of lesson-2",
+        "  unlabelled     lesson-0 retired by the write of lesson-3",
+    ]
+
+
+def test_the_lessons_one_write_retires_are_listed_in_the_order_its_result_names_them(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    pin, quote = "Pin the port of the Quillfish service.", "Quote the path of the Orrery project."
+    write, results = VectorMemoryStore.write_lesson, []
+    monkeypatch.setattr(
+        VectorMemoryStore,
+        "write_lesson",
+        lambda store, rule, **given: results.append(write(store, rule, **given)) or results[-1],
+    )
+    section = _section_on(monkeypatch, tmp_path, [pin, quote, f"{pin} {quote}"])
+    assert sorted(results[2].superseded) == [pin, quote]
+    assert section[3:5] == [
+        f"  unlabelled     lesson-{(pin, quote).index(text)} retired by the write of lesson-2"
+        for text in results[2].superseded
+    ]
+
+
+def test_a_lesson_the_per_message_read_adds_counts_as_carried(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    budget, asked = _bench()._budget, []
+    added = [(_bench()._lesson_key(_PORT), "a rule")]
+    monkeypatch.setattr(budget, "_startup_block", lambda _store, message: f"block of {message}")
+    monkeypatch.setattr(budget, "_turn_read", lambda _store, *given: asked.append(given) or added)
+    labels = ("corrected", 0, 1), ("contradictory", 0, 1)
+    section = _section_on(monkeypatch, tmp_path, [_PORT, _HOLDFAST], *labels)
+    assert section[3:5] == [
+        "  corrected      lesson-0 kept by the write of lesson-1; carried by 4 of 4 wordings",
+        "  contradictory  lesson-0 kept by the write of lesson-1; carried with it by 0 of 4 wordings",
+    ]
+    assert asked[4:] == [(text, f"block of {text}") for text in _WORDINGS.values()] * 4
+
+
+def test_the_option_asks_for_the_knowledge_section(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        _parsed("lesson-effect", "--help")
+    said = "Also teach the file's stale and contradicting lessons and report its labelled pairs"
+    assert f"--knowledge {said}" in " ".join(capsys.readouterr().out.split())
+    asked: list[tuple] = []
+    report = _bench().lesson_effect_report
+    monkeypatch.setattr(
+        _bench(),
+        "lesson_effect_report",
+        lambda fill, **given: asked.append((fill, given)) or report(fill, **given),
+    )
+    assert bench_cmd(_parsed("lesson-effect", "--fill", "5", "--seed", "3", "--knowledge")) == 0
+    assert capsys.readouterr().out == report(5, seed=3, knowledge=True) + "\n"
+    assert bench_cmd(_parsed("lesson-effect")) == 0
+    assert asked == [(5, {"seed": 3, "knowledge": True}), (0, {"seed": 0, "knowledge": False})]
