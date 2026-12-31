@@ -132,7 +132,9 @@ def _file_stamp(path: Path) -> tuple:
     The WAL's stamp also holds its header salts (:func:`_wal_salts`).
     """
     wal = path.with_name(path.name + "-wal")
-    # Salts before the stat: a reset between the two then reads as a changed WAL.
+    # Salts before the stat. A reset between the two pairs old salts with the new
+    # size, so that one lookup may take the shortcut, but the next one reads the new
+    # salts and runs the full check, and a full check that saw a reset is not kept.
     salts = _wal_salts(wal)
     stamps: list[tuple | None] = []
     for candidate in (path, wal):
@@ -205,8 +207,10 @@ def read_member_database_identity(path: Path, *, full: bool = False) -> tuple[st
 
     When only the WAL grew since the kept pass (:func:`_only_the_wal_grew`: every
     commit appends to it), the identity row and the table probes run but not
-    ``quick_check``: SQLite checksums each WAL frame and skips one that fails, and
-    ``memory.db`` itself is unchanged. ``full=True`` is for a caller that decides
+    ``quick_check``: ``memory.db`` itself is unchanged and the WAL is the same
+    generation. SQLite checks WAL frame checksums only when it rebuilds the WAL
+    index, so frame bytes rewritten in place by an outside tool are not caught
+    until the next checkpoint or full check. ``full=True`` is for a caller that decides
     about a copy, a backup, a restore or an adoption: it skips that shortcut and
     reuses only a pass whose full check saw this very stamp, so any move of either
     file since the last full check runs it again.
