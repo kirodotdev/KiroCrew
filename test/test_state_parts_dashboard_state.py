@@ -474,8 +474,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, name: 'str | None' = None, agent: 'str' = '', workspace: 'str' "
-        "= 'default', model: 'str' = '', mode: 'str' = '', memory_mode: 'str | "
+        "(self, name: 'str | None' = None, agent: 'str' = '', workspace: 'str | "
+        "None' = 'default', model: 'str' = '', mode: 'str' = '', memory_mode: 'str | "
         "None' = None, ephemeral: 'bool | None' = None, app: 'str' = '', "
         "linked_session_key: 'str' = '', channel_origin: 'bool' = False, "
         "origin: 'str | None' = None, *, count_user_session: 'bool' = False, "
