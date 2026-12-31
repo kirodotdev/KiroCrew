@@ -669,9 +669,10 @@ class TestRunScriptHook:
             command="kcprobe",
         )
 
-        cmd = os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "cmd.exe")
+        cmd = platform_compat.trusted_system_bin_quiet("cmd")
+        assert cmd is not None
         done = subprocess.run(
-            [cmd, "/d", "/c", hook.command],
+            [cmd, "/d", "/c", "kcprobe"],
             cwd=work,
             env=_hook_subprocess_env(hook, "ctx"),
             capture_output=True,
