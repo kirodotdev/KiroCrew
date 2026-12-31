@@ -485,6 +485,39 @@ async def test_a_failed_copy_on_re_registration_serves_no_earlier_scripts(app_ho
     assert status == 404
 
 
+def test_an_installed_folder_keeps_scripts_under_build_input_names(app_home):
+    """A self-managed UI may import from its own ``node_modules``; the folder read
+    served it, so the copy holds it. Gateway-owned trees and VCS data stay out."""
+    from kiro_crew.apps import protected_app_ui
+
+    folder = apps_dir() / "self-app"
+    dep = folder / "ui" / "node_modules" / "pkg"
+    dep.mkdir(parents=True)
+    (folder / "ui" / "index.mjs").write_bytes(INSTALLED)
+    (dep / "browser.js").write_bytes(INSTALLED)
+    (folder / "ui" / ".git").mkdir()
+    (folder / "ui" / ".git" / "hook.js").write_bytes(CHANGED)
+
+    protected_app_ui.record_folder(apps_dir(), "self-app")
+
+    copy = protected_app_ui.copy_root("self-app")
+    assert (copy / "node_modules" / "pkg" / "browser.js").read_bytes() == INSTALLED
+    assert not (copy / ".git").exists()
+
+
+def test_an_install_source_still_leaves_build_inputs_out(tmp_path):
+    from kiro_crew.apps import protected_app_ui
+
+    ui = tmp_path / "ui"
+    (ui / "node_modules").mkdir(parents=True)
+    (ui / "node_modules" / "dep.mjs").write_bytes(CHANGED)
+    dest = tmp_path / "copy"
+    dest.mkdir()
+    protected_app_ui._copy_scripts(ui, dest)
+
+    assert not (dest / "node_modules").exists()
+
+
 def test_a_script_reached_only_through_a_directory_link_is_not_copied(tmp_path):
     """The copy reads no link, so such a script is not served while the copy is on;
     following contained links is left to its own change."""

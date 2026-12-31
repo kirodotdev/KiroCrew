@@ -67,6 +67,8 @@ _WITHDRAWN_PREFIX = ".withdrawn-"
 #: The UI route refuses larger files (``routes_static._UI_MAX_BYTES``), so none is kept.
 _MAX_BYTES = 8 * 1024 * 1024
 _INSTALLED_META = "installed.json"
+#: What an install leaves out as build input, yet an app's own folder may serve as UI.
+_BUILD_INPUT_DIRS = frozenset({"node_modules", ".venv", "__pycache__"})
 
 
 def _kind_dir() -> Path:
@@ -104,7 +106,9 @@ def _inside(path: str, root: Path) -> bool:
     return Path(path).is_relative_to(root)
 
 
-def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = False) -> None:
+def _copy_scripts(
+    src_root: Path, dest_root: Path, *, allow_hardlinks: bool = False, installed: bool = False
+) -> None:
     """Copy every regular script file under *src_root* into *dest_root*.
 
     Links are never followed, at a file or a directory, so nothing outside the tree
@@ -112,7 +116,9 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
     install copies whatever its link count; an app's own folder never gets it, since
     a hard link there could stand for a file outside the tree. shortcut: a script
     reached only through an in-tree directory link is not copied, so it is not
-    served; follow contained links if an app ever needs one.
+    served; follow contained links if an app ever needs one. *installed* is for an
+    app's own folder, which no install filtered: only the gateway's own trees and
+    VCS data are left out, so every script the folder read served is kept.
     """
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_BINARY", 0)
@@ -124,11 +130,14 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
     # The facade, not the owner: only the manager family imports its owners.
     from kiro_crew.apps.manager import _COPY_IGNORE, _DEPS_STAGING_SWEEP_RE
 
+    ignored = set(_COPY_IGNORE) - _BUILD_INPUT_DIRS if installed else set(_COPY_IGNORE)
+
     def _skipped_dir(dir_path: str, name: str) -> bool:
-        # The same names an install leaves out of the app tree (build inputs,
-        # dependency trees, VCS data), and every link or junction.
+        # The names an install leaves out of the app tree (build inputs, dependency
+        # trees, VCS data; less the build inputs for an installed folder), and every
+        # link or junction.
         return (
-            name in _COPY_IGNORE
+            name in ignored
             or _DEPS_STAGING_SWEEP_RE.fullmatch(name) is not None
             or is_link_or_junction(Path(dir_path) / name)
         )
@@ -172,13 +181,19 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
 
 
 def record(
-    app_name: str, ui_dir: Path, container: Path, *, allow_hardlinks: bool = False
+    app_name: str,
+    ui_dir: Path,
+    container: Path,
+    *,
+    allow_hardlinks: bool = False,
+    installed: bool = False,
 ) -> Path | None:
     """Replace *app_name*'s copy with the scripts in *ui_dir*; return the previous copy.
 
     *container* is the tree *ui_dir* belongs to: a *ui_dir* that resolves outside it
     (a dev-mode link, an escaping link) copies nothing. *allow_hardlinks* is set
-    only for the source an install or update copies from (:func:`_copy_scripts`).
+    only for the source an install or update copies from, *installed* only for an
+    app's own folder (:func:`_copy_scripts`).
     The previous copy is kept
     aside and returned, so a caller inside a transaction can put it back
     (:func:`restore`) or drop it (:func:`discard`). Raises ``OSError`` or
@@ -193,7 +208,7 @@ def record(
     previous: Path | None = None
     try:
         if ui_real.is_relative_to(os.path.realpath(container)) and ui_real.is_dir():
-            _copy_scripts(ui_real, tmp, allow_hardlinks=allow_hardlinks)
+            _copy_scripts(ui_real, tmp, allow_hardlinks=allow_hardlinks, installed=installed)
         if target.exists():
             previous = kind / f"{_OLD_PREFIX}{app_name}-{secrets.token_hex(4)}"
             replace_with_retry(target, previous)
@@ -349,7 +364,7 @@ def record_folder(apps_root: Path, app_name: str) -> None:
         # folder that is itself a link would vouch for a ``ui`` outside the install.
         raise ValueError(f"app folder {app_name} is a link; its UI scripts are not copied")
     with app_record_lock(app_name):
-        discard(record(app_name, folder / "ui", folder))
+        discard(record(app_name, folder / "ui", folder, installed=True))
 
 
 def record_registration(apps_root: Path, app_name: str) -> str | None:
