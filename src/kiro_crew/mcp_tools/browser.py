@@ -190,6 +190,11 @@ def _url_refusal_text(url: Any) -> str:
     return _URL_GATE_TEXT
 
 
+def _gateway_may_open(url: Any) -> bool:
+    """Whether the gateway has the last word on *url*: the person may have named it."""
+    return isinstance(url, str) and url_gate.may_be_named(url, _gateway_port())
+
+
 def _url_allowed(url: Any) -> bool:
     """The navigate gate: public, or an operator-listed loopback origin."""
     if not isinstance(url, str):
@@ -813,7 +818,7 @@ def _browser(args: dict[str, Any], copy: str = "", *, pack: bool = False) -> "st
     # The navigate gate, applied to every URL an op would open (see _gated_url).
     gated = _gated_url(op, op_args)
     beside = _beside_op_note(op, args)
-    if gated is not None and not _url_allowed(gated):
+    if gated is not None and not _url_allowed(gated) and not _gateway_may_open(gated):
         if beside and "url" not in op_args:  # no page was refused: the call named none
             return f"Error: {op} got no url. {beside}"
         return _url_refusal_text(gated) + (f"\n{beside}" if beside else "")

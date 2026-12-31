@@ -347,6 +347,7 @@ from kiro_crew.dashboard.chat_turn.slash_commands import (  # noqa: F401
     _answer_slash_without_channel,
     _begin_compact_command,
     _forwards_harness_command,
+    _manual_compact_unsupported_backend,
     _slash_command_backend,
     _turn_compact_command,
     _turn_slash_gate,

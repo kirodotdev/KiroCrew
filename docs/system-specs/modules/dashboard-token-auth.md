@@ -453,10 +453,39 @@ guard as setup, accepts only the four fields setup can name, and deletes exactly
 those keys from `config.local.json` under the config write lock and changes no
 other key there.
 An explicit effective `qr_session_until_restart=false` remains the supported
-timed-session opt-out and is reported as a successful non-persistent setup. A
-retry after removing an override also compares the running gateway's immutable
-tailnet-trust snapshot and still requests a restart when the files no longer
-changed but this process has not loaded the effective identity settings yet.
+timed-session opt-out and is reported as a successful non-persistent setup.
+The six `dashboard.tailscale` settings setup writes apply to the running gateway
+(`dashboard/tailnet_live.py`): after a write the endpoint runs one config-watcher
+cycle (`_hot_apply_after_write`) before it answers, so the trust in force
+(`tailnet_live.current_trust`, not the one the setup request was admitted under)
+already carries the new identity settings, and turning `enabled` on has made one
+attempt to trust this machine's tailnet origin. It requests a restart only when a
+persistent session still cannot be enforced by that trust: no watcher runs in this
+process, or a degraded `dashboard` section deferred the change. The card reads the
+setup status back after a setup that needs no restart, so the step it continues
+from is the one the applied settings produced.
+
+**Live tailnet trust.** Both entrypoints hold the governance-filtered trust in one
+`TailnetTrustHolder` (`tailnet_live.install`), built by the same
+`_resolve_tailnet_trust` at start and on every change to `trust_identity`,
+`allowed_logins`, `pin_scope` or `bind_refresh_chains`. Token auth and the
+handlers it admits read it with `tailnet_live.request_trust`, which pins one value
+to a request the first time it asks, so a request running across a change is judged
+by one trust from start to end. A connection the new trust refuses (a forwarded
+tailnet peer whose login the new trust does not allow, or one admitted with no
+verified peer once identity is enforced) has its transport closed, so a WebSocket or
+event stream does not outlive its person's access; loopback and direct-listener
+requests are not forwarded requests and stay. `enabled` off withdraws the tailnet
+origin (kept when `dashboard.url` or `KIROCREW_CORS_ORIGINS` also names it); a new
+`https_port` moves it after the governance check; either way a connection opened
+from the origin it withdrew is closed too (`TailnetTrustHolder.close_from`: its
+`Origin` is that origin, or its `Host` names a host no longer trusted), so its
+page reconnects and is judged as a new request. `enabled` on makes one attempt and
+leaves background recovery running when the daemon is not ready. A degraded
+`dashboard` or `dashboard.tailscale` section defers every one of these, so the trust
+and origin in force stay until the document validates. Under the Shared Crew preview
+a tailnet path turned on live installs the derived access set, as one on at start
+does, and `access.renote_tailnet` records the path again.
 
 All three are CLAIM-GATED: a token without the claim is not checked against any
 mechanism, so existing sessions and every default path are unaffected.

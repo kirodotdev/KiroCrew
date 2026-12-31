@@ -1923,6 +1923,7 @@ async def surface_channel_state(state: object | None, dashboard_cfg: object) -> 
     """
     if state is None:
         return
+    dashboard_cfg = live_dashboard(dashboard_cfg)
     if dashboard_cfg is None or not getattr(dashboard_cfg, "surface_channel_sessions", True):
         return
     await reconcile_channel_slots(
@@ -1950,9 +1951,25 @@ async def _reconcile_pass(state: "DashboardState", window_minutes: int) -> bool:
     return complete
 
 
+def live_dashboard(fallback: Any) -> Any:
+    """The ``dashboard`` section in force, else *fallback*: before the watcher primes, and
+    while the live section is discarded."""
+    from kiro_crew.config import live
+
+    return live.section_in_force("dashboard", fallback)
+
+
 async def channel_slot_reconciler(state: "DashboardState", window_minutes: int) -> None:
-    """Reconcile now and every interval; the first pass, complete or not, ends the restore."""
+    """Reconcile now and every interval; the first pass, complete or not, ends the restore.
+
+    Each pass reads ``dashboard.restore_window_minutes`` live; *window_minutes* is the
+    value it starts from. ``surface_channel_sessions`` starts and stops this task
+    (``config_watch``'s ``dashboard.chat_list_surfacing`` applier).
+    """
     while True:
+        window_minutes = int(
+            getattr(live_dashboard(None), "restore_window_minutes", window_minutes)
+        )
         if await _reconcile_pass(state, window_minutes):
             state.finish_slot_list_rebuild()
         state.end_restore_progress()  # nothing to end after the first pass

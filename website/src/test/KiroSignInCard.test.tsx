@@ -713,7 +713,7 @@ describe('KiroSignInCard', () => {
 
   it.each([
     // Signed out: the line says the whole step that makes the key the sign-in.
-    ['signed out', SIGNED_OUT, 'kiro-sign-in-hero', 'KIRO_API_KEY is set, but Kiro Agent is not using it. To sign in with the key, set agent.kas_api_key_sign_in to true and restart Kiro Crew.'],
+    ['signed out', SIGNED_OUT, 'kiro-sign-in-hero', 'KIRO_API_KEY is set, but Kiro Agent is not using it. To sign in with the key, set agent.kas_api_key_sign_in to true.'],
     // Signed in: the stored sign-in wins, and the line says only that.
     ['signed in', SIGNED_IN, 'kiro-sign-in-summary', 'Your Kiro sign-in is used instead of KIRO_API_KEY.'],
   ])('%s with a KIRO_API_KEY that Kiro Agent does not use: one line says so', async (_label, status, shown, line) => {

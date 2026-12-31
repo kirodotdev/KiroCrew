@@ -27,6 +27,7 @@ import pytest
 from _hot_reload_helpers import cfg_with as _cfg_with
 from _hot_reload_helpers import change as _change
 
+from kiro_crew import part_restarters
 from kiro_crew.channels import builtin_channel_descriptors
 from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig
@@ -1109,6 +1110,12 @@ class TestSlackApplierReconciles:
             "GatewayOrchestrator.slack",
             "GatewayOrchestrator.default_agent",
             "GatewayOrchestrator.session_environments",
+            "GatewayOrchestrator.mcp_subscriptions",
+            "GatewayOrchestrator.channel_servers",
+            # The declared YOLO grant, followed in every gateway mode.
+            "agent.dangerously_skip_permissions",
+            # One per part a setting restarts alone (``part_restarters``).
+            *(f"component.{name}" for name in part_restarters.RESTARTERS),
         }
 
 
@@ -1237,8 +1244,8 @@ class TestChannelRestartRequired:
     def test_a_restart_marked_field_requires_a_restart(self):
         from kiro_crew.config.schema import requires_restart
 
-        assert requires_restart("whatsapp.db_path") is True
-        assert channel_restart_required("whatsapp", ["db_path"]) is True
+        assert requires_restart("slack.transport") is True
+        assert channel_restart_required("slack", ["transport"]) is True
 
     def test_a_live_field_does_not(self):
         assert channel_restart_required("slack", ["open_channels"]) is False
@@ -1255,16 +1262,16 @@ class TestChannelRestartRequired:
         ):
             assert channel_restart_required(section, [field]) is False, f"{section}.{field}"
 
-    def test_a_store_that_holds_a_credential_is_marked_boot_only(self):
-        """``whatsapp.db_path`` is the device store: opened once at connect, and it
-        holds the account key, so no in-process apply can move it."""
+    def test_an_inert_field_promises_no_restart(self):
+        """``whatsapp.db_path`` moves nothing: the device store always opens at
+        ``<data home>/whatsapp/session.db``, so a save of it is not a restart."""
         from kiro_crew.config.schema import requires_restart
 
-        assert requires_restart("whatsapp.db_path") is True
-        assert channel_restart_required("whatsapp", ["db_path"]) is True
+        assert requires_restart("whatsapp.db_path") is False
+        assert channel_restart_required("whatsapp", ["db_path"]) is False
 
     def test_a_mixed_save_requires_a_restart_if_any_field_does(self):
-        assert channel_restart_required("whatsapp", ["session_folder", "db_path"]) is True
+        assert channel_restart_required("slack", ["open_channels", "transport"]) is True
 
     def test_an_env_write_always_requires_a_restart(self):
         assert channel_restart_required("whatsapp", [], env_updates={"WA_TOKEN": "x"}) is True

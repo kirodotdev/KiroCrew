@@ -492,6 +492,7 @@ from kiro_crew.dashboard.chat_api.slot_settings import (  # noqa: F401
     _save_dropping_commit_on_cancel,
     _slot_agent_autocompact_fields,
     _slot_harness_managed_backend,
+    _slot_manual_compact_unsupported_backend,
     _slot_next_agent_autocompact_default,
     _turn_timeout_body_value,
     _turn_timeout_payload,

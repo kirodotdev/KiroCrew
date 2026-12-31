@@ -135,8 +135,7 @@ _UNSHARED: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
 
 def unshared_permit(sem: Any, backend: object, priority: Any) -> Any:
     """A second permit, at main's width, for a cold start that shares nothing while *sem*'s
-    own width is lifted. *sem* is built once and never shrinks, so its own limit says
-    whether it is; a start on the sharing backend (KAS, ``SHARING_ON_BY_DEFAULT``) shares
+    own width is lifted, which its own limit says; a start on the sharing backend (KAS, ``SHARING_ON_BY_DEFAULT``) shares
     only while the setting is on. None where nothing is lifted, and with the runtime
     fabric off nothing is. Taken before *sem*'s own, so a start queued here is
     not one the identity sweep's ``sem.drain`` waits for."""
@@ -151,7 +150,7 @@ def unshared_permit(sem: Any, backend: object, priority: Any) -> Any:
         return contextlib.nullcontext()
     if backend in SHARING_ON_BY_DEFAULT and limits_off.shares_processes():
         return contextlib.nullcontext()
-    if sem not in _UNSHARED:  # widened with *sem* (:func:`widen_unshared`)
+    if sem not in _UNSHARED:  # sized with *sem* (:func:`widen_unshared`, :func:`resize_unshared`)
         _UNSHARED[sem] = new_cold_start_semaphore(unshared_width(live.adopted().agent))
     return _UNSHARED[sem].held(priority)
 
@@ -172,6 +171,15 @@ def widen_unshared(sem: Any, agent: object) -> None:
 
     if (kept := _UNSHARED.get(sem)) is not None:
         widen_cold_start_semaphore(kept, unshared_width(agent))
+
+
+def resize_unshared(sem: Any, agent: object) -> None:
+    """Give the main-width permit kept for *sem* *agent*'s width, wider or narrower, where
+    a changed setting resizes *sem*."""
+    from kiro_crew.session_allocation import resize_cold_start_semaphore
+
+    if (kept := _UNSHARED.get(sem)) is not None:
+        resize_cold_start_semaphore(kept, unshared_width(agent))
 
 
 def cached_runtime_spawn_concurrency(agent: object) -> int:

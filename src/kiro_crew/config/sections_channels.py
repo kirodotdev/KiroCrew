@@ -554,7 +554,6 @@ class WhatsAppConfig:
             "and moving it elsewhere would take the credential out from behind "
             "the one control that stops an agent reading it.",
             tags=["whatsapp"],
-            restart=True,
         ),
     )
     soft_threshold_pct: int = field(
@@ -1069,6 +1068,10 @@ class ChannelServersConfig:
     at gateway start by :func:`kiro_crew.channel_host.boot.start_channel_host`; this
     section holds only what to run. The section keeps its name: it predates the
     preview's rename and live configs already carry it.
+
+    A saved change to ``servers``, the two auto event lists or ``inboxes`` reaches
+    what runs (:mod:`kiro_crew.channel_host.live_apply`); ``wakes`` and
+    ``webhook_inbox`` are read at start.
     """
 
     servers: dict[str, dict[str, Any]] = field(
@@ -1094,8 +1097,9 @@ class ChannelServersConfig:
             "app: on Slack it names the owner's messages in the workspace the "
             "server's token proved, as words for the model only. "
             "The dashboard answers the bot's tool approvals. A bad "
-            "entry is skipped with a warning. Takes effect after a restart.",
-            restart=True,
+            "entry is skipped with a warning. A change takes effect while Kiro Crew "
+            "runs: only the server of a changed entry restarts. With Slack over the "
+            "relay (slack.transport relay) it takes effect after a restart.",
             sensitive=True,
         ),
     )
@@ -1106,8 +1110,8 @@ class ChannelServersConfig:
             "Read only while the mcp_events Feature Preview is on. Kit server "
             "name -> [{name, arguments}]: for a Bot whose harness has no MCP events, "
             "each listed subscription of a server in the Bot's kit that offers MCP "
-            "events wakes the Bot. Takes effect after a restart.",
-            restart=True,
+            "events wakes the Bot. A change takes effect while Kiro Crew runs, at "
+            "the shim's next pass.",
         ),
     )
     auto_event_sessions: list[str] = field(
@@ -1116,8 +1120,8 @@ class ChannelServersConfig:
             "Auto event sessions",
             "Read only while the mcp_events Feature Preview is on. Session keys "
             "the auto events shim serves beside the open Bot threads, while their "
-            "chat is open. Takes effect after a restart.",
-            restart=True,
+            "chat is open. A change takes effect while Kiro Crew runs, at the "
+            "shim's next pass.",
         ),
     )
     inboxes: dict[str, dict[str, Any]] = field(
@@ -1130,8 +1134,8 @@ class ChannelServersConfig:
             "python -m kiro_crew.portable_events create printed; token is a "
             "secret://NAME reference to a Settings -> Secrets entry, never a value. "
             "Empty (the default) runs nothing. A bad entry is skipped with a warning. "
-            "Takes effect after a restart.",
-            restart=True,
+            "A change takes effect while Kiro Crew runs: every inbox is served "
+            "again from the saved entries.",
             sensitive=True,
         ),
     )

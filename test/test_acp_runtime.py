@@ -1391,11 +1391,11 @@ async def test_permission_answer_waits_for_shared_answer_capacity_then_answers()
 
 @pytest.mark.asyncio
 async def test_ownerless_response_with_null_result_is_not_answered():
-    """An id-carrying frame with NO method is a response, not a request.
+    """A frame with an id, a result member and NO method is a response, not a request.
 
-    A response whose result is null slips past the result/error routing check;
-    it must not be mistaken for an ownerless request and answered -32601 —
-    that would inject a spurious error reply for an id the backend owns.
+    A response whose result is null must not be mistaken for an ownerless
+    request and answered -32601 — that would inject a spurious error reply for
+    an id the backend owns.
     """
     rt, reader, proc = _make_runtime()
     _register(rt, "sA")

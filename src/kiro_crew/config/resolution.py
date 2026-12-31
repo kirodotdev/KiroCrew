@@ -988,6 +988,55 @@ def observed_degraded_sections() -> frozenset[str]:
     return frozenset(_OBSERVED_DEGRADED_SECTIONS | _OBSERVED_SHORTAGES)
 
 
+def degraded_now(cfg: object) -> frozenset[str]:
+    """The sections the read that built *cfg* discarded: what a live applier waits on.
+
+    ``degraded_sections`` adds every section this process has EVER seen malformed,
+    which keeps a gate closed (see above) but, keyed on by an applier, would hold every
+    later change of a section repaired since until a restart, with nothing saying so.
+    The loader writes nothing back over a load that degraded a section, so a section
+    this read finds whole is what the owner wrote, the value a restart would load. A
+    config built without a read (a test's, a hand-made snapshot) carries no per-read
+    record and answers with ``degraded_sections``. On the watcher's snapshot a section
+    a read discarded whole is named only while the snapshot holds it as defaults (the
+    watcher keeps the last section a read parsed), and one a read dropped a part of is
+    named with what loaded; :func:`held_as_defaults` tells them apart.
+    """
+    read = getattr(cfg, "_read_degraded_sections", None)
+    if isinstance(read, frozenset):
+        return read
+    return frozenset(getattr(cfg, "degraded_sections", None) or ())
+
+
+def whole_discards(data: dict, names: typing.Iterable[str]) -> frozenset[str]:
+    """Which of *names*, the sections a read discarded, it discarded whole.
+
+    Read from the merged document *data* the build read: a name is whole when its
+    value there is not an object, an absent one included, since validation removes a
+    value it repairs to the default. A section the read named for a dropped part (a
+    row, an entry, a list item) is still an object there.
+    """
+    whole = set()
+    for name in names:
+        node: typing.Any = data
+        for part in name.split("."):
+            node = node.get(part) if isinstance(node, dict) else None
+        if not isinstance(node, dict):
+            whole.add(name)
+    return frozenset(whole)
+
+
+def held_as_defaults(cfg: object) -> frozenset[str]:
+    """The sections of ``degraded_now(cfg)`` whose values are defaults, not what loaded.
+
+    A config built without a read carries no record of which were whole, and answers
+    with every name it carries.
+    """
+    now = degraded_now(cfg)
+    whole = getattr(cfg, "_read_whole_discards", None)
+    return now & whole if isinstance(whole, frozenset) else now
+
+
 def reset_degraded_observations() -> None:
     """Forget every degradation this process has observed.
 

@@ -124,6 +124,7 @@ def test_the_main_width_permit_widens_with_the_cold_start_queue(kas_gateway, mon
     from kiro_crew import cold_start_sizing
     from kiro_crew.config import live
     from kiro_crew.session_allocation import new_cold_start_semaphore
+    from kiro_crew.session_parts.config_apply import _resize_cold_start_queues
     from kiro_crew.start_priority import StartPriority
 
     narrow = SimpleNamespace(cold_start_concurrency=2)
@@ -135,6 +136,10 @@ def test_the_main_width_permit_widens_with_the_cold_start_queue(kas_gateway, mon
     before = kept.limit
     cold_start_sizing.widen_unshared(sem, SimpleNamespace(cold_start_concurrency=6))
     assert (before, kept.limit) == (3, 7)  # 2 then 6 background permits, plus the reserve
+    cold_start_sizing.widen_unshared(sem, narrow)
+    assert kept.limit == 7
+    _resize_cold_start_queues(sem, narrow)  # a saved narrower width reaches it too
+    assert (sem.limit, kept.limit) == (3, 3)
 
 
 # -- O1: the batch dispatch's seat check -------------------------------------------------

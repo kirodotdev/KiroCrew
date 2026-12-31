@@ -56,7 +56,8 @@ NOT_TAKEN = "This chat cannot take a request right now."
 @dataclass(frozen=True)
 class Ask:
     """The panel's newest ask of one chat, kept on the chat (``_ChatSlot._desktop_ask``) until
-    the turn of its own words takes it, once. A newer ask replaces it. In memory only."""
+    the turn of its own words started its run or did not. A newer ask replaces it. In memory only.
+    """
 
     #: The ``DesktopAgent`` that starts the run.
     agent: Any
@@ -75,13 +76,12 @@ class Ask:
 
 
 def _asked(turn: Any) -> "Ask | None":
-    """The ask that *turn*'s words are of, off its chat. Another message, or one that is not
-    the owner's own, leaves it there."""
+    """The ask that *turn*'s words are of: not another message, or one that is not the owner's
+    own."""
     ask = turn.slot._desktop_ask
     owners = turn._directive_owner_origin is True and turn._directive_user_origin is True
     if ask is None or not owners or ask.send_id != _send_id(turn._current_replay_message):
         return None
-    turn.slot._desktop_ask = None
     return ask
 
 
@@ -156,11 +156,20 @@ async def begin(turn: Any) -> bool:
     by a newer one or lost with a restart. Raises only on cancellation."""
     ask = _asked(turn)
     if ask is None and not _is_new_request(turn):
+        if getattr(turn.slot, "_origin", "") == DESKTOP_AGENT_ORIGIN:
+            from kiro_crew.dashboard.handlers.computer_use_desktop_agent import bound_agent
+
+            if (agent := bound_agent(turn.state)) is not None:
+                await agent.goes_on(turn.slot)
         return False
-    if ask is not None:
-        # From here on the ask names its app as judged now, for the prompt and a fast run.
-        ask = await ask.agent.judged(ask)
-    run = ask and await ask.agent.begin(turn.slot, ask)
+    try:
+        if ask is not None:
+            # From here on the ask names its app as judged now, for the prompt and a fast run.
+            ask = await ask.agent.judged(ask)
+        run = ask and await ask.agent.begin(turn.slot, ask)
+    finally:
+        if _asked(turn) is not None:
+            turn.slot._desktop_ask = None
     if run is not None:
         turn._desktop_began = (ask, run)
         return False

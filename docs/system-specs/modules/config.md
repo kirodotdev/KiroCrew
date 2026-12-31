@@ -74,7 +74,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/migration.py` | The write-back migration ids, the document transform `apply_document_migrations`, the one-shot `connections_ui` marker name and its pre-launch cohort test, the legacy `skills.lazy_load` cohort test, superseded-default reporting, and the in-memory half of an adoption. |
 | `config/resolution.py` | Raw overlay merging, top-level section classification, and degraded-input tracking. |
 | `config/validation.py`, `config/schema.py` | Schema validation with the validated-data cache, and the JSON schema and restart registry built from the DTOs. |
-| `config/paths.py`, `config/live.py`, `config/unstatable.py`, `config/superseded_defaults.py`, `config/unparsed.py` | Pure path primitives, the one live-config watcher and applier registry, the watcher's warn-once for a config file that is listed but cannot be stat'ed, the superseded-default registry with its acknowledgment ledger, and `read_as_defaults`, which a pass that deletes by a setting asks before it acts on a loaded snapshot (the archive retention sweep, and the memory-backup rotation of the heartbeat and of `kirocrew memory backup` without `--keep`). |
+| `config/paths.py`, `config/live.py`, `config/live_last_good.py`, `config/unstatable.py`, `config/superseded_defaults.py`, `config/unparsed.py` | Pure path primitives, the one live-config watcher and applier registry, the section the watcher keeps while a read cannot read it (`keep_last_good_sections`), the watcher's warn-once for a config file that is listed but cannot be stat'ed, the superseded-default registry with its acknowledgment ledger, and `read_as_defaults`, which a pass that deletes by a setting asks before it acts on a loaded snapshot (the archive retention sweep, and the memory-backup rotation of the heartbeat and of `kirocrew memory backup` without `--keep`). |
 | `config/loader.py` and `config/loader_*.py` | The loader facade and its nine owners: `KiroCrewConfig` (load, serialize, save, model and provider resolution) and the load core, one responsibility per owner (see "The loader owners" below). |
 
 Imports run one way: `fields`, then the section owners (the `sections_*`
@@ -2399,9 +2399,11 @@ archive's document: the `hooks` section (`auto_approve_sources`,
 `auto_approve_tools`, `auto_approve_tool_identities` and the rest), `agent.sandbox`
 and `agent.dangerously_skip_permissions` arrive as the archive wrote them, and each
 takes effect as a `kirocrew config set` write does: the `hooks` section live,
-`agent.sandbox` as its entry under `AgentConfig` says, and a restart-only key such as
-`agent.dangerously_skip_permissions` only from the next gateway start (the running
-gateway keeps the value it started with until then). Replace also installs the
+`agent.sandbox` as its entry under `AgentConfig` says, and
+`agent.dangerously_skip_permissions` live too (the declared grant is armed or cleared
+at once, `approval_mode_live.follow_declared_grant`; a clear ends the key's grant
+before a `--approval yolo` launch's own is armed again, so a refused arm leaves no
+grant, never the withdrawn one). Replace also installs the
 archive's `config.local.json`, which outranks `config.json` and can carry the same
 keys; no Merge installs it. When the archive carries no `config.local.json`, Replace
 leaves this install's own overlay in place, and its keys still outrank the restored
@@ -2426,8 +2428,11 @@ narrow or widen a limit but never remove one. The exposure switches `tailnet_dir
 read fail-narrow: each turns on only for a literal `true`. `ssm_port` is 1024 to 65535. `tailnet_direct_https_port` is `0` (off) or 1024 to 65535; any other value leaves the HTTPS listener off at start, with a warning. Its one runtime reader, `load_shared_crew_config`, answers every
 value as its default until Shared Crew is turned on in Feature Previews
 (`shared_crew.preview`), and every help text says so; the listener fields
-(`tailnet_direct`, `tailnet_direct_https_port`, `ssm`, `ssm_port`) and `typing_idle_seconds` are marked
-`restart=True`. `effective_limits`
+(`tailnet_direct`, `tailnet_direct_https_port`, `ssm`, `ssm_port`) are marked
+`restart=True`; the section itself is not, since the admission service re-reads its limits
+on use (`admission_gate.current_service`, at most every 5 seconds) and `hard_limits_on`
+reads fresh, and `typing_idle_seconds` reaches a running lease registry through the
+`dashboard.shared_crew.typing_idle_seconds` applier. `effective_limits`
 resolves `0` (auto) values against a caller-supplied automatic Crew width and caps
 per-person limits at the Crew's. Every switch that changes behaviour is off by
 default. Defaults and meanings: [shared-crew.md](shared-crew.md) section 4, Defaults
@@ -4177,7 +4182,9 @@ for work a gateway does in response to a config write. Rules the registry keeps:
   `old` and `new` are the current snapshot), quietly at DEBUG until it succeeds;
   a real change arriving first carries the missed paths in the same dispatch. So
   a transient failure delays adoption by one poll interval instead of until the
-  same fields happen to change again.
+  same fields happen to change again. The missed paths are taken off before the
+  applier runs, so a retry it asks for while it runs (`live.redeliver`, from a task
+  it started that has failed) stays for the next tick when the applier then returns.
 - **An awaitable applier that hangs cannot stall the rest indefinitely either.**
   Appliers dispatch sequentially under one cycle lock, so a call that never
   returns would otherwise block every applier after it and any concurrent
@@ -4245,6 +4252,13 @@ else a disk `KiroCrewConfig.load()`, else *fallback* (with a warning naming
 callers: a dispatcher can run before the watcher is primed (see boot ordering
 below) or in a process with none at all, and `current` is the one place that
 disk-load-then-fallback chain is written, rather than nine copies of it.
+`live.section_in_force(name, fallback)` is the same read for one section whose reader
+holds a boot copy (the session start gate's width, the idle slot sweep, the restore
+window): the snapshot's section, which is the last one a read parsed, and the boot
+copy until a snapshot is adopted and while the snapshot holds that section as
+defaults no read has replaced (the last good section rule below). The whole-file
+marker `*` does not count: the loader keeps it for the process after a repaired tear,
+and a document torn as a whole never becomes the snapshot.
 
 A load that raises keeps the previous snapshot's values, marks the snapshot with
 `_config_layer_unread=True`, records `last_error`, and dispatches nothing. Default-on
@@ -4253,8 +4267,10 @@ The watcher retains the old fingerprint and retries on the next tick.
 A file that does not PARSE as a JSON
 object right now (`_document_is_torn`, checked on the file itself because the
 loader's degradation flag is sticky for the process) also keeps the previous
-snapshot's VALUES — only the flag is taken from the new load, so the gates
-that fail closed on `degraded_sections` still see it — and diffs empty, so no
+snapshot's VALUES, with that snapshot's per-read flags (values and flags come
+from the same read, so an applier deferred on a section stays deferred) — only
+the sticky set and the unreadable marks are taken from the new load, so the gates
+that fail closed on `degraded_sections` still see them — and diffs empty, so no
 applier and no `current()` reader ever sees the all-defaults document the
 loader answers for an unparseable file (a forum activation of `always`, an
 empty allow-list, for the length of the tear). Once the file parses again the
@@ -4265,7 +4281,10 @@ also counts the load's own per-read flags (`_base_unreadable`,
 `_overlay_unreadable`) as torn, so a save landing between the load and the
 probe cannot pass the torn read's defaults off as whole. The MCP
 broker's applies (Share / Apply, the sharing switch, Refresh) rebind
-`orch._cfg` with it, and its declaration watch reads sharing and the routed set
+`orch._cfg` with it (read off the event loop; a Share / Apply that falls back to
+the stop-then-start reads it again under the broker lock, so an Unshare that held
+the lock first is not undone by a routed set read before it), and its declaration
+watch reads sharing and the routed set
 with it, so a tear neither hands the channels the loader's defaults (approval
 `auto`, no `slack.channels`) nor reads as sharing turned on with nothing
 routed. The person who saved the torn file is told: the WARNING names
@@ -4353,28 +4372,114 @@ applier all raise it; the channel applier raises only the DEGRADED channels'
 paths after scheduling the healthy channels' restarts, so the retry never
 restarts a channel twice.
 
-The refusal keys on the applier's OWN section being in `degraded_sections`, never
-on the whole-config marker `*` alone. The loader keeps every degradation it has
-observed for the life of the process (`resolution._OBSERVED_DEGRADED_SECTIONS`:
+The refusal keys on the applier's OWN section being among the sections the read
+behind the change discarded (`resolution.degraded_now`: the config's
+`_read_degraded_sections`, or `degraded_sections` for a config built without a
+read), never on `degraded_sections` itself. The loader keeps every degradation it
+has observed for the life of the process (`resolution._OBSERVED_DEGRADED_SECTIONS`:
 its gates must stay closed after a save has normalized the evidence away; a read
 that only ran out of file descriptors or memory is the exception, below), so a
-document loaded after a since-repaired tear still carries `*`; an applier that
-refused on it would defer every tick until a restart while each save reported
-applied — a revocation written after one transient typo would never land. It
-does not need to: a document that is torn NOW never reaches an applier, because
-the watcher keeps the previous snapshot while the file does not parse (above),
-and the one way the two could disagree — a write landing between the loader's
-read and the torn-file probe — is closed in `_cycle`: when the probe finds the
-file whole but the load carries `*`, the fingerprint is re-read, and a read the
-file moved under is treated as torn (previous snapshot kept, next tick reloads).
-So on a dispatched change `*` is only the loader's memory of a repaired tear,
-and the section flags — which the loader assigns only to the fail-closed
-sections `agent`, `dashboard` (including `dashboard.tailscale`), `hooks`, `mcp`, `mcp_gateway`,
-`memory`, `publish` and `workspaces` (`validation._FAIL_CLOSED_PATHS`; validation removes a malformed
-non-object anywhere else before the loader could flag it) — are the ones a tear
-never produces and a save destroys the evidence of, hence the ones that stay
-sticky and keep their appliers deferred until the restart main documents for a
-malformed fail-closed section.
+document loaded after a since-repaired tear still carries `*`, and one loaded after
+a since-repaired malformed section still carries that section's flag; an applier
+that refused on either would defer every tick until a restart while each save
+reported applied, so a revocation written after one typo would never land (a login
+removed from `dashboard.tailscale.allowed_logins` would stay trusted). A read flags
+a section whole only for the fail-closed sections `agent`, `dashboard` (including
+`dashboard.tailscale`), `hooks`, `mcp`, `mcp_gateway`, `memory`, `publish` and
+`workspaces` (`validation._FAIL_CLOSED_PATHS`; validation removes a malformed
+non-object anywhere else before the loader could flag it), and names `agents`,
+`channel_servers`, `publish` and `dashboard.tailscale` too when it drops a part of
+them and keeps the rest (below). While the file holds the
+bad value every read flags the section again, because the loader writes nothing
+back over a load that degraded a section; a section the read finds whole is what the
+file says now, the value a restart would load, and the read that repairs it applies.
+
+A read discards a section in one of two ways, and the load records which in
+`_read_whole_discards` (`resolution.whole_discards`, from the merged
+document): whole, when its value is not an object, so the section holds its defaults
+or a fail-closed stand-in; or in part, when the loader drops what it cannot read and
+keeps the rest: a Bot row whose name or `member_id` is not one path component
+(`agents`), a channel server entry that is not an object (`channel_servers`), an
+entry or a field it cannot read (`publish.allowed_destinations`,
+`dashboard.tailscale`). What loaded in part is the owner's and stays live: the
+snapshot takes the section as read, named.
+
+While a section cannot be read, the last good section stays in force: never the
+defaults, and never the copy the gateway started with.
+`config/live_last_good.py::keep_last_good_sections` is the one place that keeps it,
+for the watcher's `_cycle` and `live.load_last_valid`. A read that discards whole a
+section the snapshot does not hold as defaults keeps the snapshot's section and drops
+the name from the new snapshot's per-read set, so that section diffs empty and no
+applier or reader sees the defaults. A section the snapshot holds as defaults too
+(discarded on the watcher's baseline and on every read since) has nothing better and
+stays named; the names the snapshot gave the section it keeps, and the parts under it
+(`dashboard.tailscale`), stay with it, so a tailnet list in force with a blank entry
+is still enforced as written. On the snapshot `resolution.held_as_defaults`
+therefore names only a section it holds as defaults, and the readers with a fallback
+answer:
+
+- `approval_mode_live.live_agent` and `configured_approval_mode` (the approval mode
+  every transport reads): the snapshot's `agent`, the last good one; the boot copy
+  only while the snapshot holds `agent` as defaults.
+- `section_in_force("agent", None)` in `acp/runtime_start.py` (the session start
+  width): the last good `agent`; none, so the gate keeps its width, only while the
+  snapshot holds it as defaults.
+- `section_in_force("dashboard", …)` through `channel_slots.live_dashboard` and
+  `slot_retention._live_idle_days`: the last good `dashboard`; the boot copy or the
+  start value only while the snapshot holds it as defaults.
+- `mcp_subscription_switches.config_in_force` and `_newest` (`mcp_gateway`): the last
+  good section; the boot copy only while the snapshot holds it as defaults.
+- `tailnet_live._renote_shared_crew` (`dashboard`): the last good section; no new note
+  while the snapshot holds it as defaults.
+
+A section named for a dropped part does not hold defaults. The tailnet applier applies
+what loaded: the trust it resolves with the section named enforces the logins that
+parsed and refuses every other peer, so a login removed in the same save as a blank
+entry is refused at once, and the repair applies on the read that makes it. The watch
+marks `dashboard.tailscale.allowed_logins` while the read leaves the identity policy
+unknown (`resolution.tailnet_identity_unknown`: the file, `dashboard`, or a part of the
+tailnet section), or else while the list did not read whole
+(`sections_tailnet.allowlist_read_whole`), so a repair that leaves the same logins still
+rebuilds the trust and Shared Crew's seed. The tailnet applier waits while a config file
+that stood at the read its trust was built from is missing, or a file that stands does not
+parse (`tailnet_live._files_read_whole`, which asks `ConfigWatch._document_is_torn`), so
+the trust in force and Shared Crew's stored seed hold until every file reads whole. It
+also waits when `config.json` stands but the read did not read it (`_base_read`), because
+the file was away for the load and came back before the check; a config built in memory
+has no read record and counts as read. While a file is missing it logs one warning that
+names the file, says a tailnet change waits for it, and says a restart takes the settings
+as the files stand; it logs again only when the set of missing files changes. A file
+that never stood is not missing: with only `config.local.json`, a change applies at once.
+A start that left the
+identity policy unknown has its trust paths redelivered (`live.redeliver`), so the first
+whole read rebuilds the trust even when it changes no value. The session
+manager's applier and the Bot chat follower wait on `agents`, and the channel-server
+applier on `channel_servers`: applying the table would read the
+dropped row or entry as removed (its server would stop), so the change applies with
+the read that loads every row, and meanwhile the snapshot's readers see the rows that
+loaded.
+
+None of them can answer looser than the last good section: the fallback is taken only
+when no read since the watcher's baseline parsed the section, and the boot copy then
+holds either the same defaults or an earlier good read. That includes a writer that replaced
+the unreadable section (a `config set` under a non-object `agent` writes an object
+with that one key): the section then holds its defaults, as after a restart. The
+whole-config marker never stands for a tear on a dispatched change: a document that
+is torn NOW never reaches an applier, because the watcher keeps the previous
+snapshot while the file does not parse (above), and the one way the two could
+disagree (a write landing between the loader's read and the torn-file probe) is
+closed in `_cycle`: when the probe finds the file whole but the load carries `*`,
+the fingerprint is re-read, and a read the file moved under is treated as torn
+(previous snapshot kept, next tick reloads). The appliers that decide on
+`degraded_now` are `_section_applier`, `_object_applier`, the `bind()` leaf
+applier, the session manager's applier and the Bot chat follower after it, the
+tailnet applier and `section_in_force` (which wait only on `held_as_defaults`),
+`approval_mode_live.live_agent`, the channel-server
+and MCP subscription appliers and the part restarters. The channel appliers
+(`_on_slack_config_change`, `_on_default_agent_config_change`,
+`_on_channel_config_change`) still decide on `degraded_sections`, and so does every
+gate that reads it: those wait for the restart main documents for a malformed
+fail-closed section, and a Slack access save says so for `slack`.
 
 A read that fails with `EMFILE`, `ENFILE` or `ENOMEM` says the host was short, not
 that the file is damaged, and it saw nothing a save could hide. It degrades only the
@@ -4402,7 +4507,20 @@ live in `dashboard/server_runtime/config_watch.py::_register_config_watch` —
 them announces itself, and a `turn_end` refresh does not re-read the catalog; `agent.kas_bundle`
 takes a restart, and a dashboard re-reads the catalog when its socket reconnects),
 `agent.provider`,
-`agent.model`, `agent.role_models.background`, `agent.log_level`
+`agent.model`, `agent.role_models.background`, `hooks.confirm_tools` and
+`mcp.honour_auto_approve` (→ `_apply_tool_grants`: the static grants they withhold or
+keep are written at a spec rebuild, so it rebuilds the specs, raising when the rebuild
+did not write, then marks the open chats (`mcp_hot_reload.sessions_apply_mcp_live`, the
+MCP writers' gate, marks them whatever its answer, since a reset leaves a busy chat alone)
+and resets them off the applier unless every one applies an MCP change at its next turn),
+`dashboard.surface_channel_sessions` (→ `dashboard/channel_surfacing.py::apply_channel_surfacing`:
+starts the channel reconciler, or stops it and releases the list's channel holds as a boot with
+surfacing off does; a change saved before the boot restore reaches the reconciler is the
+restore's, which reads the live value there),
+`tunnel.relay_handle_email_domains` (→ `RelayIngress.set_handle_email_domains`: labels only),
+`dashboard.shared_crew.typing_idle_seconds` (→ `shared_crew/typing_lease.py::apply_configured_idle_seconds`,
+read through the preview gate off the loop),
+`agent.log_level`
 (→ `handlers/updates_streams.py::apply_log_level_from_config`),
 `dashboard.dynamic_dashboard_cards` (→ `DashboardState.set_dynamic_cards_enabled`),
 `dashboard.command_bar_enabled`, `dashboard.channels_enabled`, `dashboard.schedule_enabled`,
@@ -4558,6 +4676,10 @@ Consequences, and they are the point:
   value that loads, merged over `config.json`. `config set --file` and
   `config set --local --file` print it after the install through the same code,
   per top-level key of the old and new documents; a refused install prints none.
+  A moved leaf that restarts one part alone (`restarts_component`) is named too,
+  under the part's label with what restarting it interrupts, the facts a
+  `setting.change` card shows (`cli_config_restart_hint.restart_notice`);
+  `config defaults --adopt` prints both kinds for the keys it removed.
 - Adding a hot-appliable field is a schema change plus an applier, never a
   handler edit. Marking a field `restart=True` is the admission that no applier
   exists for it.
@@ -4567,9 +4689,10 @@ Consequences, and they are the point:
   boot-only field cannot be added without first dropping the mark — and the
   owner's own constructor tests trip it. A section-wide registration
   (`"whatsapp"`) stays allowed: its applier adopts the section's live fields
-  and ignores the marked leaf. `agent.approval_mode` is marked for this reason:
-  every channel dispatcher resolves it once at start, so no single consumer may
-  take it live. One deliberate exception: the Remote Control guard's section-wide
+  and ignores the marked leaf. A field some consumers read once at start stays
+  marked until every one of them reads it live: `agent.approval_mode` dropped its
+  mark only when every channel dispatcher read it per turn
+  (`approval_mode_live.LiveApprovalMode`). One deliberate exception: the Remote Control guard's section-wide
   `"tunnel"` applier (`remote_control/guard.py`) reads `tunnel.relay_enabled`, which
   stays `restart=True` because turning it on needs a restart, and acts on its off
   edge live by stopping the relay; it never starts one. It also keeps the relay
@@ -4600,38 +4723,41 @@ Consequences, and they are the point:
   two seconds, mid-session, with no trace".
 
 The schema is the source of truth: a key needs a restart exactly when
-`requires_restart()` over `SCHEMA_REGISTRY` says so. Regenerated from that call:
-`agent.approval_mode`, `agent.kas_bundle`, `agent.kas_api_key_sign_in`,
-`agent.kas_persist_mcp_sign_in`,
-`agent.native_skill_projection`, `agent.jail`, `agent.dangerously_skip_permissions`,
-`agent.task_dispatch_window`, `agent.task_store_journal_mode`,
-`agent.admit_wait_secs`, `agent.start_collect_timeout_secs`,
-`agent.recovery_backoff_base_secs`, `agent.recovery_backoff_max_secs`,
-`agent.session_start_concurrency`, `agent.cold_start_concurrency`,
-`agent.runtime_spawn_concurrency`, `taskrunner.test_command`,
-`taskrunner.require_verification`, `messaging.dm_scope` (it names the session-key
-namespace whose per-conversation generation counters are seeded at boot, so a live
-flip could resume a stale session persisted under the other namespace),
-`memory.embedding_provider`, `memory.embedding_dim`, `memory.ollama_url`,
-`memory.ollama_model`, `memory.ollama_allow_remote`, `memory.ollama_auth`,
-`memory.ollama_aws_region`, `memory.ollama_aws_service`,
-`memory.ollama_aws_profile`, `memory.embed_model_path`,
-`memory.embed_model_id`,
-`knowledge.extraction_effort`, `channel_servers.*` ([channel-host.md](channel-host.md)), most of `mcp_gateway.*` (every field except
-`enabled`, `apps_enabled` and `resolve_once_refresh_hours`),
-`mcp.extra_path_dirs`, `mcp.honour_auto_approve`, `hooks.confirm_tools` (the gate
-follows it live, but the static grants it withholds are written when the agent
-spec is rebuilt), `instances.enabled`,
-`instances.tunnel_base_port`, `whatsapp.db_path`, `dashboard.url`,
-`dashboard.tailscale.*` except `keep_awake`, `dashboard.shared_crew` (the whole
-section), `dashboard.restore_sessions`,
-`dashboard.restore_window_minutes`, `dashboard.idle_slot_sweep_days`,
-`dashboard.surface_channel_sessions`,
-`dashboard.loop_stall_exit_after_secs` (read once at boot to build the loop-stall
-watchdog), `dashboard.cautious_boot`, `dashboard.auto_open_browser`,
-`dashboard.feature_previews.runtime_fabric` (the one preview marked on its own
-property's `x-meta`; see below) and `tunnel.*` except the `tunnel.relay_viewer_*` fields.
+`requires_restart()` over `SCHEMA_REGISTRY` says so, and
+`test/test_config_restart_doc_list.py` pins this list to that call in both
+directions. Regenerated from that call, every marked path:
+
+- `agent.jail`, `agent.task_store_journal_mode`
+- `channel_servers.wakes`, `channel_servers.webhook_inbox`
+- `dashboard.auto_open_browser`, `dashboard.cautious_boot`, `dashboard.entry_port`, `dashboard.loop_stall_exit_after_secs`, `dashboard.restore_sessions`, `dashboard.shared_crew.ssm`, `dashboard.shared_crew.ssm_port`, `dashboard.shared_crew.tailnet_direct`, `dashboard.shared_crew.tailnet_direct_https_port`, `dashboard.url`
+- `instances.enabled`, `instances.tunnel_base_port`
+- `memory.embed_model_id`, `memory.embed_model_path`, `memory.embedding_dim`, `memory.embedding_provider`, `memory.ollama_allow_remote`, `memory.ollama_auth`, `memory.ollama_aws_profile`, `memory.ollama_aws_region`, `memory.ollama_aws_service`, `memory.ollama_model`, `memory.ollama_url`
+- `messaging.dm_scope`
+- `slack.transport`
+- `tunnel.enabled`, `tunnel.name_mode`, `tunnel.name_override`, `tunnel.relay_enabled`, `tunnel.relay_lease_credential`, `tunnel.relay_lease_region`, `tunnel.relay_lease_token_type`, `tunnel.relay_lease_url`
+
+The one feature preview that needs a restart is marked on its own property's `x-meta`,
+outside that registry: `dashboard.feature_previews.runtime_fabric` (below).
 When the two disagree, the schema wins.
+
+Why some of them are marked: `messaging.dm_scope` names the session-key
+namespace whose per-conversation generation counters are seeded at boot, so a live
+flip could resume a stale session persisted under the other namespace;
+`dashboard.loop_stall_exit_after_secs` is read once at boot to build the loop-stall
+watchdog, whose alarm, paging grace and exit decision all derive from it; the
+four `dashboard.shared_crew` listener fields bind their listeners at boot; the
+`channel_servers` fields are [channel-host.md](channel-host.md)'s.
+
+These marked settings have no part restarter, so they keep the restart card:
+`instances.enabled` (the instances manager starts in the boot hook, and the Remote
+Crew pages tell the owner to restart), `instances.tunnel_base_port` (live tunnels hold
+ports from the old base, so `SshTunnelManager.apply_config` leaves it alone), the eleven `memory.*` embedder fields (the
+only live apply, `memory_embeddings._apply_embedding_model`, takes a local model
+file; a provider, Ollama or dimension change has no apply path, and a failed one
+would clear every stored vector), the seven `tunnel.*` fields other than
+`relay_enabled` (the tunnel publishes the dashboard through the middleware, allowed
+origins and provider fixed at boot), and `dashboard.entry_port` (its Windows
+listener guards and the staged start read it at boot).
 
 `dashboard.feature_previews.runtime_fabric` is read once, at gateway start
 (`edition_locks.freeze_runtime_fabric`, called first in `run_gateway`), through
@@ -4687,8 +4813,8 @@ stay in `config.json`.
 With it on, the watcher's snapshot answers `adopted()`, and the fabric's help for
 such a key is in its section's `config/<section>_fabric.py` `HELP` table.
 
-The broker's admission keys are in that `mcp_gateway.*` set and ride the
-daemon's argv from `GatewayManager._spawn_once`: `spawn_concurrency_initial`
+The broker's admission keys are fields of the `mcp_broker` part
+([below](#a-field-that-restarts-one-part-alone)) and ride the daemon's argv from `GatewayManager._spawn_once`: `spawn_concurrency_initial`
 (4), `spawn_concurrency_min` (1) and `spawn_concurrency_max` (8, raised on the
 daemon's argv to the subagent ceiling when that is higher --
 `mcp_gateway.admission.derive_spawn_gate_ceiling`) size the
@@ -4744,6 +4870,72 @@ ceiling, instead of being derived from memory (`mcp_gateway/host_budget.resolve_
 the descriptor ceiling is derived as above, and an explicit `host_budget_max_procs` is
 kept as set. The runtime fabric off, or a backend whose chats do not share, keeps
 main's rule.
+
+### A field that restarts one part alone
+
+Between a hot field and a `restart=True` one sits a field whose part restarts by
+itself: `_meta(..., component="<name>")` names the part, a key of
+`config/component_parts.py::PARTS`, which holds its label and what restarting it
+interrupts. The rest of Kiro Crew, open chats included, keeps running.
+
+- The schema carries it as `x-meta.component` and `ConfigEntry.restarts_component`;
+  `restarts_component(path)` resolves it through ancestors like `requires_restart`.
+  A component field is never `restart=True`, so `requires_restart()` is false for it
+  and the watcher accepts a subscription on it.
+- `GET /api/config/schema` (and `config-baseline.json`) serve `restartsComponent`
+  (the part's name) with the entry, only when set. The Settings badge
+  (`SchemaRestartBadge`, `AllSettingsList`) reads it and shows the catalog's words
+  for that part, "Changing this restarts <part>" with what it interrupts behind it
+  (`components.restartRequiredBadge.parts.<name>`), instead of the restart pill;
+  `test_every_part_has_dashboard_words` pins the English catalog's name and
+  interrupts to the `component_parts.PARTS` entry `kirocrew config` prints. A
+  field a part's restarter applies in place (`Part.in_place`, matched as a path
+  prefix by `component_parts.applies_in_place`) carries no `restartsComponent`,
+  and `restarts_part` answers `None` for it, so no surface shows a restart.
+- `find_settings` rows carry `restarts_part` and `interrupts`, and a
+  `setting.change` card adds a "Restarts" row and an "Interrupts" row under the
+  value change (`component_restart.part_restart_rows`), so the owner sees what the
+  press restarts before pressing. Each row carries `field` (`restarts_part`,
+  `restart_interrupts`) and `part`, so the dashboard shows the two as one line in
+  the reader's language, the badge's catalog words for that part; a part the
+  bundle has no words for keeps the two English rows.
+- The gateway's constructor registers one restarter per part
+  (`part_restarters.register_restarters`): `component_restart.register_component`
+  subscribes it on the process watcher for exactly the part's schema fields, named
+  `component.<name>`, holding the orchestrator weakly. A restarter checks the change
+  at once and returns its work, or `None` when there is none to wait for. The work
+  runs on the gateway's `component_restart.PartRestarts` queue
+  (`GatewayOrchestrator._part_restarts`), never inside the watcher's
+  `APPLIER_TIMEOUT_SECS` bound: a broker stop can drain for longer than the bound,
+  and a cancel in the middle of a stop would leave the part down. The queue runs one
+  piece of work at a time in the order the changes came, so two quick saves never
+  stop and start a part at once, and each task is kept in the orchestrator's
+  `_background_tasks`. A restart of a part still waiting behind other work absorbs
+  a later change to the same part: `register_component` merges the two changes
+  (the first one's old values, the union of changed paths) and `PartRestarts`
+  swaps the waiting work for the merged one, so three quick saves run one restart
+  and one reset wave; when the merged change leaves the restarter nothing to do
+  (a later save put the value back), the waiting restart is dropped
+  (`PartRestarts.discard`). A restart that has started is never dropped; a change
+  that comes during it queues one more. The MCP subscription switches' applier
+  (`_on_mcp_subscription_config_change`) queues its starts and stops there too,
+  behind a restart of the same service. A restarter that raises keeps the running
+  part as it was; the watcher logs it and retries on its next tick, and
+  `ConfigDeferred` retries without an error (a degraded section). Work that fails on
+  the queue is logged and its paths are marked stale on the watcher, whose next tick
+  runs the restarter again.
+  `test/test_config_component_restart.py::test_every_component_field_has_a_registered_restarter`
+  pins the schema's part names equal to `part_restarters.RESTARTERS` and each
+  subscription's prefixes equal to the part's schema fields.
+
+The parts:
+
+| Part | Fields | What a restart does |
+|---|---|---|
+| `cron_pool` | `cron.max_workers` | `executors.size_cron_pool_for_gateway` builds a pool of the new size for the next script or command cron, off the event loop (its threads start as it is built); running and queued ones finish on the old pool, which then stops. The new pool is in place before the old one stops, so a cron that read the old pool just before and is refused by it submits once more, to the new one (`executors.run_in_cron_pool`). A new pool that cannot start raises and keeps the old one. `cron_queue_depth()` reads the new pool. |
+| `kas_engines` | `agent.kas_api_key_sign_in`, `agent.kas_api_key_first`, `agent.kas_persist_mcp_sign_in`, `agent.kas_auth`, `agent.kas_token_path`, `agent.kas_endpoint`, `agent.kas_control_plane_endpoint`, `agent.kas_region`, `agent.kas_machine_env_drop`, `agent.native_skill_projection` | Each is read from `config.json` when an engine process starts, so the restarter runs the sweep a sign-in kind switch runs: `SessionManager.retire_kiro_identity_sessions(fingerprint=<live>, spare_children=True, defer_sessions=True, settle_flagged=True)`. Every Kiro session is marked for its next turn, so a running turn finishes on its process and no child is cancelled; engine processes take no new chat, and the warm pool and Kiro-backed companions drain. The sweep drops each marked chat's engine session pointer, as it does for an account change, so the successor starts a new engine session and the chat's history is replayed into it: a full restart would reload the engine's saved session instead. A marked chat does not keep the sweep open; any other holdout leaves it pending, and the per-turn account check retries it. With no session manager up nothing runs, and the first engine reads the new values. A degraded `agent` section defers. |
+| `mcp_broker` | `mcp.extra_path_dirs` and every `mcp_gateway.*` field the daemon or the overlay rewriter reads when the broker starts: `mcp_gateway.forward_declared_env`, `mcp_gateway.socket_path`, `mcp_gateway.overlay_dir`, `mcp_gateway.idle_timeout_secs`, `mcp_gateway.max_backends`, `mcp_gateway.spawn_concurrency_initial`, `mcp_gateway.spawn_concurrency_min`, `mcp_gateway.spawn_concurrency_max`, `mcp_gateway.spawn_queue_wait_secs`, `mcp_gateway.initialize_timeout_secs`, `mcp_gateway.host_budget_max_procs`, `mcp_gateway.host_budget_max_rss_mb`, `mcp_gateway.host_budget_max_fds`, `mcp_gateway.stub_servers`, `mcp_gateway.poolable_servers`, `mcp_gateway.stub_overrides`, `mcp_gateway.cwd_use`, `mcp_gateway.cwd_use_launch`, `mcp_gateway.pool_identity_env`, `mcp_gateway.prewarm_count`, `mcp_gateway.keep_alive_servers`, `mcp_gateway.read_buffer_limit_bytes`, `mcp_gateway.response_spill_threshold_bytes` | `GatewayOrchestrator._apply_mcp_stub(restart=True)`, the stop-then-start a Share press runs, on the routed set the saved config names: the old daemon gets its drain and stops, a new one is spawned with the new values and the overlays are rewritten. A call a running turn has open to a shared server fails with a retryable error; every open chat is reset through `reset_sessions` (a busy one when its turn ends) and reloads its conversation; resource subscriptions resume from their store; a sign-in a shared server held only in memory is lost, so that server asks for it again. A change to the settings MCP Management writes and applies itself, and to nothing else, is the Share press's own apply (`restart=False`): `stub_servers` and its deprecated alias `poolable_servers`, `stub_overrides` (also written by a declared server's auto-share) and `cwd_use` / `cwd_use_launch`, matched as path prefixes (`Part.in_place`, which `part_restarters._ROUTED` reads). The schema, the card, `find_settings` and `kirocrew config set` show no restart for them. The running daemon takes an added, dropped or changed server in place and resets only the chats that need it (`_replace_mcp_targets`), and a broker already serving the configured set is left as it is, so the press's apply is never followed by a second stop and reset. A `cwd_use` answer or `cwd_use_launch` binding that differs from the one the broker last applied (its start's or in-place pass's rewrite inputs, `part_restarters._folder_answers_not_served`) names its server, which the daemon takes in place or the broker restarts for, as an approved launch does: a hand edit that clears an answer can move a target with the routed set unchanged. An answer a press applied already names nothing. With nothing routed, no broker runs and the next one reads the new values. A start that does not come up is logged and retried by the broker's own start loop, and chats reach their servers per chat meanwhile: one socket holds one daemon, so the old one cannot stay. A daemon this gateway adopted (an operator-run one) is not stopped and keeps its settings, as across a full restart. A degraded `mcp_gateway` or `mcp` section defers. |
+| `mcp_subscriptions` | `mcp_gateway.resource_subscriptions.event_service`, `mcp_gateway.resource_subscriptions.remote_enabled` | `mcp_subscription_switches.restart_resource_subscriptions`, on the watcher's snapshot read again once the old service has stopped (a save made while the restart waited, a lower wake limit say, is what the new service starts on): while the switch is on and a broker runs, the resource subscription service stops and starts again on the same broker with the new values (`start_resource_subscriptions` reads `event_service` from the config it is handed, not the boot copy); with no broker up it starts again for remote subscriptions alone when `remote_enabled` is on (`start_remote_only_subscriptions`). Its store stays, so each held subscription resumes; an update still in its wake window is dropped and the next one wakes the chat. No chat is reset. A start that raises is logged and its paths are marked stale, and the watcher's retry starts the service. With the switch off, or no broker and `remote_enabled` off, nothing runs and the next start reads the new values. A degraded `mcp_gateway` section defers. |
 
 ### Which write paths kick the watcher
 
@@ -4814,7 +5006,7 @@ the owner modules (the `config/sections_*.py` owners, `service_sections.py`,
 ```python
 @dataclass
 class AgentConfig:
-    approval_mode: str = "auto"    # "auto" or "interactive"; restart=True
+    approval_mode: str = "auto"    # "auto" or "interactive"; read per turn
     streaming: bool = True
     model: str = "auto"            # resolved from agent config
     spec_pins: dict[str, str] = {}  # which file an agent NAME runs when two or more specs in ~/.kiro/agents declare it, {"<agent name>": "<bare .json/.md file name>"}; coerce_spec_pins drops a path, `..`, a bad name or suffix with a warning; read at each session start (agent_spec_pins.spec_pins, load_memo); written by `kirocrew agent pin` and PUT /api/agent-spec-pins/{agent} (owner-only); both record SEL agent_spec_pin.write / .clear; see agent-host-contract.md "One name, several files"
@@ -4824,7 +5016,7 @@ class AgentConfig:
     sandbox: str = "auto"          # "auto" (default: standard tier -- namespace on Linux, seatbelt on macOS; leaves ~/.aws, ~/.ssh, ~/.kube visible for credential tooling; delegates to kiro-cli's internal sandbox on macOS when enabled) | "strict" (opt-in: also hides ~/.aws incl. sso/cache, ~/.ssh bar known_hosts, ~/.kube, ~/.config/gh and the _CC_FILES credential files; a stricter value restarts each running session under it at its next turn, a looser one applies to sessions started after the change) | "off" (skips Kiro Crew's sandbox). Any other value falls back to "auto"
     sandbox_allow_no_isolation: bool = False  # SEC-009: acknowledge running un-isolated when no sandbox backend exists; false = loud SECURITY warning, true = info-level
     soft_stop_budget_secs: float = 10.0  # seconds to wait for cooperative cancel before hard kill [0.5, 60.0]
-    dangerously_skip_permissions: bool = False  # persistent all-tool approval; restart required
+    dangerously_skip_permissions: bool = False  # persistent all-tool approval; applied at once
     yolo_duration: str = "6h"      # duration for ad-hoc auto-approval; 30m|1h|6h|12h|24h|until_shutdown
     kas_auto_background: bool = True  # a KAS chat's start and resume state autoMoveToBackground from this (acp/kas_background_jobs.auto_background_on); false keeps a long call in its turn until the person moves it, and a message sent into the turn moves none then (acp/kas_steer_move). A cron run or a spawn_run sub-agent that reads its own jobs keeps it on. Stored false only turns it off; unreadable is on. Settings: Chat → Advanced → Move long commands to the background automatically
     agent_started_turns: bool = True  # a turn the agent starts on its own between a dashboard chat's prompts (claude only) shows as its own reply with its permission cards; read by each turn when it registers its session's watch (chat_turn/agent_started._watch_agent_turns), so a change applies from the next turn with no restart mark and no applier. false = no watch, the client's idle reader never starts, and such a reply shows under the next message as before. See claude-code-provider.md "A turn Claude Code starts on its own"
@@ -4843,20 +5035,20 @@ class AgentConfig:
     apps_ui_stream_timeout_secs: int = 30  # total transfer deadline for one response body on the unauthenticated /apps/<app>/ui/ route. Load-time clamped to [5, 600]; read per request through the config memo, so an edit applies to the next file (live), and no off switch — the route has eight descriptor permits and this deadline is what stops a client that quits reading from holding one indefinitely
     apps_ui_protected_copy: bool = False  # opt-in: the /apps/<app>/ui/ route serves .js/.mjs from the gateway's protected copy (member-records/app-ui/<app>/) instead of the app's folder. Off = main's behaviour; read per request (live). See App Kit platform contracts §18
     task_queue_enabled: bool = True   # persist every accepted subagent spawn to $KIROCREW_HOME/tasks/tasks.db before its id is returned; memory pressure defers instead of refusing, and with false (or no store) a floor miss also queues, in memory. false = the in-memory spawn queue, for one release (tasks.db left in place, unread). See modules/taskq.md
-    task_dispatch_window: int = 64    # max queued spawns held in memory; the rest are rows read FIFO as the window drains. Load-time clamped to [1, 4096]; restart=True
+    task_dispatch_window: int = 64    # max queued spawns held in memory; the rest are rows read FIFO as the window drains. Load-time clamped to [1, 4096]. Live: SubagentManager.apply_limits sets the open store's window (TaskStore.set_window) for its next refill; a smaller one drops no row
     task_store_journal_mode: str = "auto"  # tasks.db SQLite journal: "auto" = WAL locally, DELETE when $KIROCREW_HOME is on a network filesystem; "wal" | "delete" force one (RFC overload-resilience §13 Q6 reversal). Unknown -> "auto"; restart=True
-    admit_wait_secs: int = 30         # admitted -> queued after this, and the longest a memory-deferred spawn waits before its re-check (a memory event re-checks it sooner). Load-time clamped to [1, 3600]; restart=True
+    admit_wait_secs: int = 30         # admitted -> queued after this, and the longest a memory-deferred spawn waits before its re-check (a memory event re-checks it sooner). Load-time clamped to [1, 3600]. Live: read at each wait by the subagent pump and the runner admission (SubagentManager.apply_limits, RunnerAdmission.admit_wait_secs)
     subagent_queue_max_wait_secs: int = 1800  # DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS; longest a spawn deferred by spawn_min_memory_gb stays parked (spawns are not gated on the memory posture tier) (time spent eligible, queued for a slot, is not counted) before it ends as 'never started: waiting for memory' (delivered, depth 0). Also the per-start and per-episode bound of the macOS kernel memory-pressure hold. 0 = no bound. Load-time clamped to [0, 86400]. Live (SubagentManager.LIVE_CONFIG_PATHS). See modules/subagent.md § Durable task queue and § macOS: the kernel memory-pressure hold
     start_collect_timeout_secs: int = 300  # how long the session-start gate's StartCollector keeps a timed-out session/new (row `recovering`) to adopt a late answer before the attempt is abandoned. Load-time clamped to [10, 3600]; restart=True
-    session_start_concurrency: int | str = "auto"  # ACP session/new requests outstanding per gateway event loop (SessionStartGate; never narrows, not adaptive). Queue time behind it is not start time. "auto" is sized at boot by session_start_sizing: clamp(min(cpus // 4, available_GB // 3), 2, 16), cpus = affinity capped by cgroup v2 cpu.max, and widened when a later host reading finds more memory available (start_gate_widening; the two cold-start widths below follow); an integer is load-time clamped to [1, 64]; junk falls back to "auto"; restart=True
+    session_start_concurrency: int | str = "auto"  # ACP session/new requests outstanding per gateway event loop (SessionStartGate; not adaptive). Queue time behind it is not start time. "auto" is sized at boot by session_start_sizing: clamp(min(cpus // 4, available_GB // 3), 2, 16), cpus = affinity capped by cgroup v2 cpu.max, and widened when a later host reading finds more memory available (start_gate_widening; the two cold-start widths below follow); an integer is load-time clamped to [1, 64]; junk falls back to "auto". Live: the gate's next lookup resizes it (acp.runtime_start._follow_live_setting, PrioritySemaphore.resize), a narrower width admitting no new start until fewer hold a permit and cancelling none, a change to "auto" sized from the cached host reading; the two cold-start widths below and the subagent startup bound follow (SessionManager._on_config_change, SubagentManager.LIVE_CONFIG_PATHS)
     child_env_defaults: dict[str, str] = {}  # env vars set on every spawned kiro-cli child (AcpRuntime via KiroHarness/KasHarness.apply_spawn_env, auxiliary AcpClient via _resolve_spawn_env(kiro_api_key=True)) ONLY when the key is absent from the inherited env (ambient or per-session overlay; an explicit empty value wins). Applied before the agent-env scrub. A name left out of this map gets the host-sized default min(cpus, 4) (host_task_sizing.thread_pool_env_defaults) only where the agents slice's task ceiling is in force (host_task_sizing.task_ceiling_in_force, i.e. sandbox._probe_cgroup_scope); elsewhere (macOS, Windows, Linux without the slice) no default is set; a value set here wins, e.g. {"TOKIO_WORKER_THREADS": "8"}. Allowlist only (CHILD_ENV_DEFAULT_NAMES): TOKIO_WORKER_THREADS and RAYON_NUM_THREADS, each a decimal integer string (ASCII digits, nothing stripped) in [1, 1024], stored as str(int) ("04" -> "4"); any other name or value is dropped with a warning (key named, never value). Live (next spawn). See acp/child_env_defaults.py
     env: dict[str, str] = {}  # agent.env: operator env vars laid over the inherited gateway env of EVERY agent child (every backend, both drivers) by the shared launch tail (acp.launch.launch via acp/agent_env.py::agent_env_overlay), so shell tool calls and agent-started MCP servers inherit them. Precedence: gateway env < agent.env < request.extra_env < the driver's env_before_scrub (session identity, credential repair) < scrub_agent_subprocess_env (still removes any denied name) < everything set after the scrub; the set-if-unset defaults (child_env_defaults in env_before_scrub, inject_xdist_auto_cap's PYTEST_XDIST_AUTO_NUM_WORKERS after the scrub) only fill a name agent.env left unset, so agent.env wins over them. For non-sensitive values only (proxy, CA bundle, AWS profile, registry). Refused at SAVE by the config publish floor (config.loader._refuse_agent_env_entries, reached by every writer -- kirocrew config set in each form, every dashboard write, KiroCrewConfig.save): sections.agent_env_write_refusals applies the same per-entry rule as the load path plus the scrub check, and ConfigWriteRefused names each refused key and its reason (never a value) with nothing written; a write that leaves an on-disk mapping holding a refused entry exactly as it found it publishes with a warning, and an unreadable prior file refuses. Dropped with a warning (key named, never value) at load by sections.coerce_agent_env: a non-POSIX-identifier name, a non-string or NUL-bearing value, a name in AGENT_ENV_DENIED_NAMES / AGENT_ENV_DENIED_PREFIXES / AGENT_ENV_DENIED_SUFFIXES unless it is in AGENT_ENV_DATA_ONLY_NAMES (GIT_TERMINAL_PROMPT, GIT_SSL_CAINFO) (upper-cased compare; refused are the names Crew or the sandbox sets and the names known to make the loader, a shell, a runtime or a tool run code the command did not name -- a denylist that narrows that class and cannot close it; toolchain selection such as JAVA_HOME or CC is accepted: process identity and paths Crew/the sandbox sets, LD_ / DYLD_ / GCONV_PATH / GLIBC_TUNABLES / OPENSSL_ / KRB5 loader and C-library hooks, DBUS_*_BUS_ADDRESS and SYSTEMD_ read by the pre-sandbox cgroup scope, shell start-up and option names BASH* / ENV / SHELLOPTS / PS0-PS4 / ZDOTDIR / IFS, runtime hooks PYTHON / PERL / RUBY / GEM_ / LUA_ / NODE_OPTIONS / JAVA_TOOL_OPTIONS / COR_ / CORECLR_, GIT_ / SSH_ / XDG_ namespaces, config files that name a program such as AWS_CONFIG_FILE / KUBECONFIG / DOCKER_CONFIG, and every name ending PATH / LIB / LIBS / MODULE / MODULES / OPT / OPTS / OPTIONS / FLAGS / _PRELOAD / COMMAND / SHELL / EXECUTABLE / EDITOR / PAGER / ASKPASS / BROWSER / _RSH / WRAPPER / RUNNER / CONFIG / CONFIG_DIR / CONFIG_FILE / CONFIG_HOME; KIROCREW_ / KIRO_ / DSH_ / OPENCODE_ namespaces), a harness sign-in home override (every name in agent_sdk.host_auth.home_override_env_vars(), because the credential read gate anchors those from the gateway's own environment), and a credential-shaped name (AGENT_ENV_CREDENTIAL_CLASS: a _-separated name segment that is or ends in KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL, optionally plural or numbered, case-insensitive -- API_KEY, GITHUB_TOKEN, APIKEY are refused, GOPRIVATE and TOKENIZERS_PARALLELISM accepted) because values are plaintext in config.json; dropped at spawn by agent_env_overlay: a name sections.agent_env_scrub_removes() matches (sandbox.agent_env_scrub_prefixes(), upper-cased compare). Unreadable config applies nothing. Live (next agent spawn; a change also parks the shared background runtime, SessionManager._on_config_change -> retire_for_spawn_change).
-    cold_start_concurrency: int | str = "auto"   # background cold starts one SessionManager runs at once (_start_sem; a person's start has one more reserved permit). "auto" = the effective session_start_concurrency width clamped to [4, 16] (cold_start_sizing). Integer load-time clamped to [1, 32]; junk -> "auto"; restart=True
-    runtime_spawn_concurrency: int | str = "auto"  # ACP runtime spawn + initialize handshakes per gateway event loop (cold-start admission). "auto" = half the effective session_start_concurrency width clamped to [2, 8]. Integer load-time clamped to [1, 32]; junk -> "auto"; restart=True
+    cold_start_concurrency: int | str = "auto"   # background cold starts one SessionManager runs at once (_start_sem; a person's start has one more reserved permit). "auto" = the effective session_start_concurrency width clamped to [4, 16] (cold_start_sizing). Integer load-time clamped to [1, 32]; junk -> "auto". Live: SessionManager._on_config_change takes the host reading if none was taken yet (session_start_sizing.host_capacity, off the loop), then resizes _start_sem (PrioritySemaphore.resize; a narrower width cancels no start)
+    runtime_spawn_concurrency: int | str = "auto"  # ACP runtime spawn + initialize handshakes per gateway event loop (cold-start admission). "auto" = half the effective session_start_concurrency width clamped to [2, 8]. Integer load-time clamped to [1, 32]; junk -> "auto". Live: SessionManager._on_config_change republishes it and the loop's next spawn lookup resizes the admission (PrioritySemaphore.resize; a narrower width cancels no spawn)
     lane_weights: dict[str, int] = {}    # per-lane weight overrides keyed by root session key or 'system'; unlisted lanes weigh 1, and a weight shapes the share of picks and, while a lane waits for memory, that lane's share of running dedicated subagents, never a hard cap. Each value load-time clamped to [1, 64]; non-string and empty keys dropped. Live
     child_reserve: int = 1               # execution slots a depth-0 task may never take while a nested task is queued or a parent waits on children; also lifts an adaptive squeeze to adaptive_floor + child_reserve while a parent waits (never above max_subagents). 0 disables. Load-time clamped to [0, 8]. Live. See modules/subagent.md § Fairness lanes and the child reserve
-    recovery_backoff_base_secs: float = 2.0    # first retry delay of the shared recovery ladder (tool call / backend / ACP runtime) and of a dependency wait; doubles with equal jitter. Snapshotted onto the process ladder by `recovery.ladder.configure_default_ladder(cfg)` in `GatewayOrchestrator._init_subagents`; the gatewayd supervisor's rung is pinned and does not follow it, and the two import-time readers (`acp/client_timeouts._ACP_RESPAWN_BACKOFF_S`, `taskq/model.recovery_backoff_secs`) keep the static defaults. Load-time clamped to [0.1, 60]; restart=True. See modules/session.md § Recovery ladder
-    recovery_backoff_max_secs: float = 120.0   # cap on that delay; a server retry hint is honoured up to it. Same snapshot seam and same exclusions as the base. Load-time clamped to [1, 3600], never below the base; restart=True
+    recovery_backoff_base_secs: float = 2.0    # first retry delay of the shared recovery ladder (tool call / backend / ACP runtime) and of a dependency wait; doubles with equal jitter. Put on the process ladder by `recovery.ladder.configure_default_ladder(cfg)` in `GatewayOrchestrator._init_subagents` and again by its `recovery.ladder` applier on each saved change (counts kept), and on the dependency coordinator by `SubagentManager.apply_limits`; the gatewayd supervisor's rung is pinned and does not follow it, and the two import-time readers (`acp/client_timeouts._ACP_RESPAWN_BACKOFF_S`, `taskq/model.recovery_backoff_secs`) keep the static defaults. Load-time clamped to [0.1, 60]; live. See modules/session.md § Recovery ladder
+    recovery_backoff_max_secs: float = 120.0   # cap on that delay; a server retry hint is honoured up to it. Same seams and same exclusions as the base. Load-time clamped to [1, 3600], never below the base; live
     adaptive_concurrency: bool = True        # run the adaptive concurrency controller: a runtime execution cap beneath max_subagents (the ceiling, never written; starts AT it; cut only by failing work, never by loop lag or memory) plus the MCP daemon's spawn-gate capacity. false = user cap only. Live. See modules/adaptive-concurrency.md
     adaptive_concurrency_mode: str = "aimd"  # "aimd" | "fixed" ("fixed" pins both caps at their initial values, the execution cap at its ceiling -- the one-flip reversal). Live
     adaptive_floor: int = 1                  # lowest execution cap under sustained work pressure. Load-time clamped to [1, 64]. Live
@@ -4894,8 +5086,8 @@ class TaskRunnerConfig:
     enabled: bool = False          # Task Runner's switch (Settings > Display > Sidebar): false hides its rail row and refuses every new start; only a literal true is on; off on a new install, an upgraded one keeps its state (stored once at the gateway's start); read at each start (taskrunner.md, app-kit-platform.md "Folding a built-in into core")
     max_parallel_steps: int = 0    # 0 = auto; a positive value only lowers the host-safe cap
     workspace_dir: str = ""       # empty = per-run workspace; otherwise the validated absolute target directory
-    test_command: list[str] = []  # argv run after each step, no shell; malformed = []; restart=True (taskrunner.md "Test verification")
-    require_verification: bool = False  # only an exit-0 test run lets a step pass; strict `is True`; restart=True
+    test_command: list[str] = []  # argv run after each step, no shell; malformed = []; each run entry adopts a change, a run in flight keeps its own (taskrunner.md "Test verification", "Live config")
+    require_verification: bool = False  # only an exit-0 test run lets a step pass; strict `is True`; adopted at each run entry like test_command
 
 @dataclass
 class MemoryConfig:

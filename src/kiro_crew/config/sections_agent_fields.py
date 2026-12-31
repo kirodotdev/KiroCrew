@@ -197,7 +197,7 @@ KAS_API_KEY_HELP = {
         "answers for the key (otherwise it says Kiro Crew is running on a key and "
         "shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and "
         "names the key. Sign out does not turn the key off: set "
-        "this to false and restart to stop using it, or use Remove key on "
+        "this to false to stop using it, or use Remove key on "
         "Settings > Kiro account, which also takes a key saved there out of the "
         "data home's .env."
     ),

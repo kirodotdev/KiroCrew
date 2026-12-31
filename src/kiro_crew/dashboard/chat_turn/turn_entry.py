@@ -237,10 +237,11 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     from kiro_crew.cron_service import run_mode
     from kiro_crew.dashboard import responsive_chat, steer_retract
 
+    if _crew_log_actor not in run_mode.ROUTINE_TURNS:
+        # Every new turn passes here, whichever way its words came in, and at any depth: a
+        # monitor's wake starts at depth 1 with no other turn around it.
+        run_mode.taken_over(slot.key)
     if _prompt_depth == 0:
-        if _crew_log_actor not in run_mode.ROUTINE_TURNS:
-            # Every new turn passes here, whichever way its words came in.
-            run_mode.taken_over(slot.key)
         responsive_chat.begin_turn(slot, protected=_responsive_protected)
         # Before this turn can be steered: a take-back still offered on a row now
         # belongs to a turn that ended without settling it (a hard Stop, a restart).

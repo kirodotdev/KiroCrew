@@ -372,6 +372,24 @@ async def apply_config(restart: Collection[str] = ()) -> list[str] | None:
     return None if _apply is None else await _apply(restart)
 
 
+async def apply_saved_servers(orch: Any) -> list[str] | None:
+    """The gateway's applier for ``channel_servers.servers``: :func:`apply_config`.
+
+    A save on the Bots page applies its own entry and this finds it already running.
+    With Slack over the relay a running host applies nothing live, so a changed entry
+    waits for a restart there and the log says so; with no host (the ``slack_v2``
+    switch was off at start) no entry runs either way.
+    """
+    applied = await apply_config()
+    task = getattr(orch, "_channel_host_task", None)
+    if applied is None and task is not None and not task.done():
+        logger.warning(
+            "channel host: channel_servers.servers changed while Slack runs over the "
+            "relay; restart Kiro Crew to apply it"
+        )
+    return applied
+
+
 async def _reload_chat(orch: Any, session_key: str) -> None:
     """Reload the open chat *session_key* onto its spec now, or at its turn end when
     it is busy. One with no agent process reads the spec at its next start."""

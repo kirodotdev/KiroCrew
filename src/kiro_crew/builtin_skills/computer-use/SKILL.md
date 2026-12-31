@@ -122,6 +122,9 @@ every action. `[AXPress]` and friends are the actions that element advertises
 `computer_perform_action`; an element without it refuses). The indentation is
 containment, so you can tell a toolbar button from a table cell. Then, in order:
 
+- **`(on)`, `(off)`, `(mixed)`**: a switch, a check box or a radio button now. Read it
+  before you press: a press turns an on one off. On Windows and Linux on and off are `= "1"` and `= "0"`.
+  A box on a web page without any of these has not said it yet: Chrome does after the first press.
 - **`(editable)`, `(selected)`, `(expanded)`, `(disabled)`** — state the role
   cannot carry. `(editable)` is the one to check before typing: a read-only
   field looks identical to a writable one otherwise, and typing into it
@@ -315,7 +318,7 @@ became disabled.
 ### What the Effect line means
 
 Every action that worked returns one `Effect:` line; a launch and a refusal have
-none. It says what the element read back, never more. Find the line, and where it
+none. It says what the element read back, or what is different in the window. Find the line, and where it
 sits in the reply, in `references/effect-line.md` (next to this file) before you act
 on it.
 

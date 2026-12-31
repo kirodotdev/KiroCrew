@@ -113,11 +113,11 @@ def test_gatewayd_refuses_an_app_server_in_the_target_map_without_approval(
     assert gatewayd.env_target_resolver(_pool_key(_APP_SERVER)) is None
 
 
-def test_spawn_backend_has_one_caller_and_it_is_gatewayd():
+def test_spawn_backend_has_one_caller_and_it_is_the_daemons_spawn_transaction():
     root = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
     callers = sorted(
         path.relative_to(root).as_posix()
         for path in root.rglob("*.py")
-        if re.search(r"\bawait spawn_backend\(", path.read_text(encoding="utf-8"))
+        if re.search(r"\bawait (?:facade\.)?spawn_backend\(", path.read_text(encoding="utf-8"))
     )
-    assert callers == ["mcp_gateway/gatewayd.py"]
+    assert callers == ["mcp_gateway/daemon/spawn.py"]

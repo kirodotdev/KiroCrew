@@ -122,8 +122,8 @@ When Kiro Crew needs to run a tool (file write, bash command, etc.):
    set to interactive to it, and `!yolo off` switches back. While YOLO is off
    in the dashboard, as it is by default, `!yolo on` is refused; turn YOLO on in
    Settings > Security first. A `--slack-only` gateway has no Settings page and takes `!yolo on`.
-2. **Interactive mode** (opt in with `agent.approval_mode: "interactive"` or
-   `kirocrew gateway --approval interactive`, then restart the gateway): posts
+2. **Interactive mode** (opt in with `agent.approval_mode: "interactive"`, which
+   applies with no restart, or start with `kirocrew gateway --approval interactive`): posts
    Approve / Trust session / Reject buttons
 3. In interactive mode, a prompt nobody clicks is auto-rejected after
    `agent.tool_approval_timeout_secs` (default 600 seconds). Discord reads the

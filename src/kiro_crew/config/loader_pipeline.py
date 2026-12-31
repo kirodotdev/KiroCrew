@@ -1633,6 +1633,7 @@ def build_config(
         # could not read may contradict, so the field keeps its fail-closed default.
         cfg.agent.sandbox_allow_unsandboxed_exec = False
     cfg._read_degraded_sections = frozenset(_degraded)
+    cfg._read_whole_discards = _resolution.whole_discards(data, _degraded)
     return cfg
 
 
