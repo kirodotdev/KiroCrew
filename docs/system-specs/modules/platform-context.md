@@ -1043,7 +1043,7 @@ Wired sites:
 - `agent_parts/spec_build.py` and `agent.py` — `current_context().mcp_tooling.extra_mcp_servers()` merged
   additively into the agent config build, each entry carrying the `env` the user
   set on that server in `~/.kiro/crew/mcp.json` over the shipped keys
-  (`agent_materialization/mcp_sources.py`, `seed_edition_servers`), so a spec
+  (`agent_parts/spec_build.py`, `seed_edition_servers`), so a spec
   derived from the build (a Bot's worker, research, the team lead) runs it with
   that env (minus a key holding a `secret://` reference, which only the gateway
   resolves); the dynamic refresh also re-pins an existing entry's
@@ -1056,7 +1056,9 @@ Wired sites:
   in `mcp_sources.py` record the shipped keys they keep, and emission moves the
   record onto the expanded value), so a path into a
   removed install follows the edition to the new one, keeps any other value the
-  user set (an entry with no record keeps every stored value), and keeps its
+  user set (an entry with no record, one an older build wrote, keeps every stored
+  value, so a path into a removed install stays until the user turns the feature
+  that adds the server off, restarts, turns it on and restarts again), and keeps its
   other keys. The record is Kiro Crew bookkeeping: it is not launch input
   (`mcp_cleanup.NOT_LAUNCH_KEYS`) and is not sent to KAS. A
   server first
@@ -1883,7 +1885,7 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   `acp/default_crew_servers.with_default_crew_servers` adds each named
   `extra_mcp_servers()` entry this host supplies to the spec a custom agent's
   session runs, at spawn and never in the user's file, built as
-  `mcp_sources.seed_edition_servers` builds it and without `autoApprove`, under
+  `agent_parts/spec_build.seed_edition_servers` builds it and without `autoApprove`, under
   the custom-agent opt-outs, and not for a Crew Mode conductor. Where a wildcard
   of the agent's own `allowedTools` reaches it, kiro-cli does not get it. KAS
   adds an `ask` rule for `<server>/*` whenever `allowedTools` is a non-empty
