@@ -4,10 +4,17 @@ A dashboard turn whose prompt carries a lesson block writes one receipt line nam
 keys of that block (:mod:`kiro_crew.injection_receipts`). This module counts, for every lesson a
 store still holds, the lines whose blocks name it and the time of the last one; a recall or
 re-teach line names no block. A re-teach (``learn_add``) line is counted apart, as the lessons it
-names taught again. It reads the shards and the store's file ``mode=ro``, writing nothing.
+names taught again, and so is a recall (``memory_recall``) line, as the lessons it names: the
+list of lessons no prompt carried marks each of them ``recalled Nx``. It reads the shards and the
+store's file ``mode=ro``, writing nothing.
 
 Prompt receipts cover dashboard turns only. A channel, cron, heartbeat, hook or CLI turn and an
 incognito or temporary chat write none, so a lesson in no recorded prompt is not proven unused.
+A recall line is written only while a memory stage is on and never for an incognito chat. It names
+lessons the recall ranked, not the ones its reply held, so the mark says recall lines name a
+lesson, not that it reached the agent or was used, and a lesson without the mark was not
+necessarily left unrecalled. With no ``since``, every recall line read is counted, also one older
+than the first prompt line.
 """
 
 from __future__ import annotations
@@ -19,7 +26,7 @@ from sqlite3 import Error as StdlibSQLiteError
 from typing import Any, Final
 
 from kiro_crew._sqlite_compat import sqlite3
-from kiro_crew.injection_receipts import FINDINGS, LEARN_ADD, LESSONS, TURN_LESSONS
+from kiro_crew.injection_receipts import FINDINGS, LEARN_ADD, LESSONS, RECALL, TURN_LESSONS
 from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
 from kiro_crew.memory_item_identity import TIER_FINDINGS
 from kiro_crew.memory_lesson_dedup import lesson_item
@@ -42,6 +49,7 @@ _LESSONS_SQL: Final = (
     "SELECT key, value_json, source, created_at FROM semantic_memory "
     "WHERE is_deleted = 0 AND key LIKE 'lesson.%' ORDER BY created_at DESC, key"
 )
+_Counts = dict[str, tuple[int, datetime]]
 
 
 def _count(found: dict[str, tuple[int, datetime]], keys: set[str], at: datetime) -> None:
@@ -50,16 +58,24 @@ def _count(found: dict[str, tuple[int, datetime]], keys: set[str], at: datetime)
         found[key] = (count + 1, max(last, at))
 
 
+def _outcome_ids(line: dict[str, Any], kind: str) -> set[str]:
+    field = line.get(kind)
+    ids = field.get("ids") if isinstance(field, dict) else None
+    return {k for k in ids if isinstance(k, str)} if isinstance(ids, list) else set()
+
+
 def read_shown(
     receipt_dir: Path, store: str, since: datetime | None
-) -> tuple[int, datetime | None, dict[str, tuple[int, datetime]], dict[str, tuple[int, datetime]]]:
-    """``(prompt lines, first time, shown, retaught)`` for *store*, in one pass over the shards.
+) -> tuple[int, datetime | None, _Counts, _Counts, _Counts]:
+    """``(prompt lines, first time, shown, retaught, recalled)`` for *store*, in one pass.
 
-    *shown* and *retaught* map a lesson key to ``(lines naming it, last time)``: the prompt lines
-    whose lesson blocks name it, and the ``learn_add`` outcome lines that name it (a newly taught
-    lesson came within the re-teach bar of it). The first time is that of the earliest line of
-    either kind. Every shard is read and each line is judged by its own ``ts``. A line that is
-    not a mapping, has no readable time, names no lesson or belongs to another store is skipped.
+    *shown*, *retaught* and *recalled* map a lesson key to ``(lines naming it, last time)``: the
+    prompt lines whose lesson blocks name it, the ``learn_add`` outcome lines that name it (a
+    newly taught lesson came within the re-teach bar of it) and the ``recall`` outcome lines that
+    name it (a ``memory_recall`` ranked it). The first time is that of the earliest line of
+    the first two kinds; a recall line moves neither it nor the prompt-line count. Every shard is
+    read and each line is judged by its own ``ts``. A line that is not a mapping, has no readable
+    time, names no lesson or belongs to another store is skipped.
     A ``learn_add`` line names every stored lesson within the re-teach similarity bar, in any
     scope, so one taught lesson can count for several stored ones; and a line exists only while a
     memory stage observes, within a per-day budget. A re-teach count is a count of similarity
@@ -67,12 +83,13 @@ def read_shown(
     """
     lines = 0
     first: datetime | None = None
-    shown: dict[str, tuple[int, datetime]] = {}
-    retaught: dict[str, tuple[int, datetime]] = {}
+    shown: _Counts = {}
+    retaught: _Counts = {}
+    recalled: _Counts = {}
     try:
         shards = sorted(receipt_dir.glob("*.jsonl"))
     except OSError:
-        return lines, first, shown, retaught
+        return lines, first, shown, retaught, recalled
     for shard in shards:
         try:
             text = shard.read_text(encoding="utf-8", errors="replace")
@@ -88,9 +105,8 @@ def read_shown(
             at = _instant(line.get("ts"))
             if at is None or (since is not None and at < since):
                 continue
-            again = line.get(LEARN_ADD)
-            ids = again.get("ids") if isinstance(again, dict) else None
-            named = {k for k in ids if isinstance(k, str)} if isinstance(ids, list) else set()
+            named = _outcome_ids(line, LEARN_ADD)
+            _count(recalled, _outcome_ids(line, RECALL), at)
             keys = {
                 k
                 for b in BLOCKS
@@ -105,7 +121,7 @@ def read_shown(
             if keys:
                 lines += 1
                 _count(shown, keys, at)
-    return lines, first, shown, retaught
+    return lines, first, shown, retaught, recalled
 
 
 def read_lessons(db_path: Path) -> list[dict[str, Any]]:
@@ -142,7 +158,7 @@ def build_report(
     *, store: str, receipt_dir: Path, db_path: Path, since: datetime | None
 ) -> dict[str, Any]:
     """The exposure report for *store*: totals per group and one row per stored lesson."""
-    lines, first, shown, retaught = read_shown(receipt_dir, store, since)
+    lines, first, shown, retaught, recalled = read_shown(receipt_dir, store, since)
     lessons = read_lessons(db_path)
     totals = {group: {"stored": 0, "shown": 0, "retaught": 0} for group in GROUPS}
     for lesson in lessons:
@@ -152,6 +168,7 @@ def build_report(
         again, last_again = retaught.get(lesson["key"], (0, None))
         lesson["retaught"] = again
         lesson["last_retaught"] = last_again.isoformat() if last_again else None
+        lesson["recalled"] = recalled.get(lesson["key"], (0, None))[0]
         totals[lesson["group"]]["stored"] += 1
         totals[lesson["group"]]["shown"] += 1 if count else 0
         totals[lesson["group"]]["retaught"] += 1 if again else 0
@@ -172,8 +189,8 @@ def render_text(report: dict[str, Any], *, limit: int = 20) -> list[str]:
     )
     if not report["receipts"] and not again:
         return [
-            f"No receipt names a lesson of store {report['store']} in this window: "
-            "nothing to count. Prompt receipts are written by dashboard turns only."
+            f"No prompt or re-teach receipt names a lesson of store {report['store']} in this "
+            "window: nothing to count. Prompt receipts are written by dashboard turns only."
         ]
     window = report["since"] or report["first_receipt"]
     out = [
@@ -194,7 +211,8 @@ def render_text(report: dict[str, Any], *, limit: int = 20) -> list[str]:
         out.append(f"In no recorded prompt, {min(limit, len(never_shown))} of {len(never_shown)}:")
         for row in never_shown[:limit]:
             created = str(row["created_at"] or "")[:10]
-            out.append(f"  {row['key']}  {row['group']:<8}  {created}  {row['rule'][:80]}")
+            mark = f"recalled {row['recalled']}x  " if row["recalled"] else ""
+            out.append(f"  {row['key']}  {row['group']:<8}  {created}  {mark}{row['rule'][:80]}")
     if again:
         out.append(f"Taught again, {min(limit, len(again))} of {len(again)}:")
         for row in again[:limit]:
@@ -205,4 +223,13 @@ def render_text(report: dict[str, Any], *, limit: int = 20) -> list[str]:
         "came close to, and 'Nx' the recorded matches for each, in any scope, recorded only "
         "while a memory stage is on: an estimate, not an exact count."
     )
+    if any(row["recalled"] for row in never_shown[:limit]):
+        out.append(
+            "'recalled Nx' marks a lesson no recorded prompt carried that N memory_recall "
+            "receipts name. A receipt names lessons the recall ranked, not the ones its reply "
+            "held, so it is not proof that the lesson reached the agent or was used. Those "
+            "receipts are written only while a memory stage is on and never for an incognito "
+            "chat. With no --since, every retained recall receipt is counted, also one older "
+            "than the date in the first line."
+        )
     return out
