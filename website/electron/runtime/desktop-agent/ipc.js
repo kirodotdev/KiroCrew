@@ -7,7 +7,7 @@
 // the dashboard's origin. A refused or malformed call changes nothing. An invoke
 // never rejects: a refusal resolves the channel's own "no" value, so a page
 // never meets an unhandled rejection. The panel's own calls (its state, its
-// hide, its mic claim, its size) are honored only from the panel, and in the
+// hide, its keys, its mic claim, its size) are honored only from the panel, and in the
 // order they arrived. Its state and its size are invokes: the state is
 // answered true once the shell has applied it, and the size once the window
 // took it. Sizes coalesce: while one waits for its turn, a newer one takes its
@@ -52,7 +52,7 @@ function refusedConfig() {
  *   real-input watch (computer-use-grant.js `watchRealInput`)
  * @param {object} deps.agent what each channel does once admitted:
  *   `getConfig()`, `setConfig(cfg)`, `micStatus()`, `askMic(arrival)`,
- *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `staysInApp()`, `passClicks(on)`, `claimMic(sender)`,
+ *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `staysInApp()`, `giveKeys()`, `pressAgain()`, `passClicks(on)`, `claimMic(sender)`,
  *   `fitPanel(size)`, `isPanelContents(webContents)` and, optionally,
  *   `panelDocument(webContents)` (the panel's document now, null for any other
  *   contents; without it every panel call goes through the gate) and
@@ -263,6 +263,21 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
     if (toDashboard === true) agent.staysInApp();
     agent.hidePanel();
   }));
+
+  // Nothing in the panel is to be typed in: the keys go back to where the person was.
+  ipcMain.on("desktop-agent:give-keys", (event) => fromPanel(
+    event, "desktop-agent:give-keys", () => agent.giveKeys(),
+  ));
+  // The click that activated the panel counts as any other: the page has made sure of it.
+  // Answers whether the page gets that click. It takes no turn behind the panel's calls: one
+  // that asks the gateway would hold it while the control under it changes.
+  ipcMain.handle("desktop-agent:press-again", async (event) => {
+    let made = false;
+    await applyFromPanel(event, "desktop-agent:press-again", () => {
+      made = agent.pressAgain() === true;
+    }, documentOf(event));
+    return made;
+  });
 
   // The pointer is over a clear corner of the panel's window, or no longer. It
   // changes nothing but that window's own clicks, so it takes no turn behind the

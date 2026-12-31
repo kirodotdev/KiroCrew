@@ -72,7 +72,15 @@ export interface QuickAskVaultLogin { name: string; username: string }
 
 export type QuickAskUsername = 'required' | 'optional' | 'none'
 
-export type QuickAskAction = 'fill' | 'decline' | 'take_over' | 'done' | 'confirm' | 'cancel'
+/** An ask (or a step's own card, named by its op) nobody answered in time. */
+export interface QuickAskLapsed { id: string; kind: string }
+
+export function readQuickAskLapsed(raw: unknown): QuickAskLapsed | null {
+  const d = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {}
+  return typeof d.id === 'string' && d.id && typeof d.kind === 'string' ? { id: d.id, kind: d.kind } : null
+}
+
+export type QuickAskAction = 'fill' | 'decline' | 'take_over' | 'done' | 'confirm' | 'cancel' | 'reopen'
 export interface QuickAskValues { username?: string; password?: string; text?: string; otp?: string }
 export type QuickAskError = 'origin_changed' | 'stale' | 'not_owner' | 'too_large' | 'bad_action' | 'no_field' | 'too_long' | 'vault_unusable'
 /** `saved`: present when the answer asked to save the typed login; whether it was. */

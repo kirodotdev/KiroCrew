@@ -98,7 +98,8 @@ irreversible click, use the `ask` op (kinds `credentials`, `text`, `otp`,
 `human_check`, `confirm`; the tool's description lists its args): the user
 answers on the live card. Otherwise say so in one line and ask the user to
 **take over**: they click the live card, do the step, and hand the browser back. While they hold it, your next op waits until they
-hand back (up to 10 minutes) and then runs; `snapshot` and carry on. The
+hand back (up to 10 minutes) and then runs; `snapshot` and carry on. Past that, say you are
+waiting and end your turn: you are started again once they hand it back. The
 **browser-auth** skill has the details.
 
 ## Each chat browses in its own window

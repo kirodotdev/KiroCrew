@@ -38,7 +38,7 @@ import { i18nT } from '../i18n/t'
 import type { BrowserHandbackSaid } from '../api/client/browserLive'
 import type { BrowserInputEvent } from './useBrowserLive.input'
 import { FrameRing, decodeBrowserFrame, type DecodedBrowserFrame } from './useBrowserLive.frame'
-import { readQuickAsk, type QuickAsk, type QuickAskAction, type QuickAskAnswer, type QuickAskValues, type QuickAskVaultChoice } from '../pages/chat/quickAsk/types'
+import { readQuickAsk, readQuickAskLapsed, type QuickAsk, type QuickAskLapsed, type QuickAskAction, type QuickAskAnswer, type QuickAskValues, type QuickAskVaultChoice } from '../pages/chat/quickAsk/types'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type BrowserLiveState = 'waiting_allow' | 'live' | 'in_control' | 'done' | 'login_needed' | 'error'
@@ -103,6 +103,8 @@ export interface BrowserLiveEvent {
   handback_options?: string[]
   /** The quick ask the agent's browser is waiting on, or null once there is none. */
   ask?: QuickAsk | null
+  /** What ran out before the person answered, or null. */
+  ask_lapsed?: QuickAskLapsed | null
   /** When the turn began and ended on the gateway's clock (epoch ms; 0: not yet). */
   started_at_ms?: number
   ended_at_ms?: number
@@ -158,6 +160,8 @@ export interface BrowserLiveTurn {
    * take over, input, open-in-browser and Open live, so the card offers none of them.
    */
   readOnly?: boolean
+  /** An ask that ran out, which the card offers to open again; null when there is none. */
+  askLapsed: QuickAskLapsed | null
 }
 
 interface SessionRecord {
@@ -300,6 +304,7 @@ export function readBrowserLiveEvent(raw: unknown): BrowserLiveEvent | null {
     loop: d.loop === undefined ? undefined : readLoop(d.loop),
     handback_options: d.handback_options === undefined ? undefined : readOptions(d.handback_options),
     ask: d.ask === undefined ? undefined : readQuickAsk(d.ask),
+    ask_lapsed: readQuickAskLapsed(d.ask_lapsed),
     started_at_ms: epochMs(d.started_at_ms),
     ended_at_ms: epochMs(d.ended_at_ms),
     read_only: d.read_only === true ? true : undefined,
@@ -480,6 +485,8 @@ class BrowserLiveStore {
       ask: isEnded(ev.state) ? null : ev.ask !== undefined ? ev.ask : prev?.ask ?? null,
       // Every gateway event carries the whole mode: absent is a chat that may act.
       readOnly: ev.read_only === true,
+      // Outlives its turn: that is when a person comes back to it.
+      askLapsed: ev.ask_lapsed ?? null,
     }
     s.turns.set(next.turnId, next)
     this.endHandBackSpell(ev.session_key, s.current, next)

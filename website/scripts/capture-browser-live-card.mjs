@@ -17,13 +17,15 @@ mkdirSync(out, { recursive: true })
 
 const SCENES = [
   ['allow', 'waiting_allow', 'dark'], ['live', 'live', 'dark'], ['hover', 'live', 'dark'], ['takeover', 'in_control', 'dark'],
-  ['done', 'done', 'dark'], ['login', 'login_needed', 'dark'], ['error', 'error', 'dark'],
-  ['live', 'live', 'light'], ['takeover', 'in_control', 'light'], ['done', 'done', 'light'], ['allow', 'waiting_allow', 'light'],
+  ['done', 'done', 'dark'], ['lapsed', 'done', 'dark'], ['login', 'login_needed', 'dark'], ['error', 'error', 'dark'],
+  ['live', 'live', 'light'], ['takeover', 'in_control', 'light'], ['done', 'done', 'light'], ['lapsed', 'done', 'light'], ['allow', 'waiting_allow', 'light'],
   // A read-only app's chat: the same faces with no control that hands the tab over.
   ['live', 'live', 'dark', 'readonly'], ['hover', 'live', 'dark', 'readonly'], ['done', 'done', 'dark', 'readonly'],
   ['live', 'live', 'light', 'readonly'], ['done', 'done', 'light', 'readonly'], ['login', 'login_needed', 'dark', 'readonly'],
   // The big view (sheet) of a read-only chat's live turn: "Read only" where Take over was.
   ['live', 'live', 'dark', 'readonly', 'sheet'],
+  // The big view of a card whose ask ran out, and that ask when it cannot be asked again.
+  ['lapsed', 'done', 'dark', '', 'sheet'], ['lapsed', 'done', 'dark', '', 'fail'],
   // The card with its "Read only" hint open.
   ['live', 'live', 'dark', 'readonly', 'hint'],
 ]
@@ -39,6 +41,21 @@ for (const [scene, state, theme, variant, surface] of SCENES) {
   await card.waitFor({ timeout: 20_000 })
   const got = await card.getAttribute('data-state')
   if (got !== state) throw new Error(`scene=${scene} rendered state=${got}, expected ${state}`)
+  if (surface === 'sheet' && scene === 'lapsed') {
+    // The picture and the row under it only: this harness has no gateway, so the replay's
+    // reads above and below them fail.
+    const picture = await p.locator('[data-testid="browser-live-stage-picture"]').boundingBox()
+    const row = await p.locator('[data-testid="browser-live-stage"] [data-testid="quick-ask-lapsed"]').boundingBox()
+    const file = `${out}/stage-lapsed.png`
+    await p.screenshot({ path: file, clip: { x: 0, y: picture.y, width: 900, height: row.y + row.height - picture.y } })
+    console.log(`captured ${file}`)
+    await p.context().close()
+    continue
+  }
+  if (surface === 'fail') {
+    await p.locator('[data-testid="quick-ask-again"]').click()
+    await p.getByText('usage limit').first().waitFor({ timeout: 5_000 })
+  }
   if (surface === 'sheet') {
     if (await p.locator('[data-testid="browser-live-stage-take-over"]').count()) throw new Error('sheet still offers Take over')
     if (!(await p.locator('[data-testid="browser-live-read-only"]').count())) throw new Error('sheet shows no Read only')
