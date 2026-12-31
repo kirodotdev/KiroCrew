@@ -1243,7 +1243,7 @@ def _alias_scan(wanted: tuple[int, int], path: str, stop: threading.Event | None
     except Exception:
         logger.warning("could not list the refused files; refusing %s", path, exc_info=True)
         return True
-    spelled: dict[str, list[str]] = {}
+    spelled: dict = {}
     walked: set[tuple[int, int]] = set()
     from kiro_crew.security.paths_lists import _KEYSTONE_ARTIFACT_SUFFIXES
 
@@ -1309,7 +1309,7 @@ class _SpellingsUnknown(Exception):
     """The spellings of a refused path were not all found: the scan was told to stop."""
 
 
-def _spellings_on_disk(target: str, memo: dict[str, list[str]], stop: threading.Event) -> list[str]:
+def _spellings_on_disk(target: str, memo: dict, stop: threading.Event) -> list[str]:
     """Every existing spelling of *target* that the name gate's folded match covers.
 
     The gate compares paths folded by ``_match_fold`` (case, and Unicode composition where
@@ -1333,19 +1333,33 @@ def _spellings_on_disk(target: str, memo: dict[str, list[str]], stop: threading.
         if stop.is_set():
             raise _SpellingsUnknown(folder)
         found.append(os.path.join(folder, name))
-        try:
-            names = os.listdir(folder)
-        except (OSError, ValueError):
-            # shortcut: a folder that cannot be listed keeps the literal name only; refusing
-            # there would refuse every multi-linked file on a host whose /home is 0711.
-            continue
+        folded = _folded_entries(folder, memo)
         found.extend(
-            os.path.join(folder, entry)
-            for entry in names
-            if entry != name and _match_fold(entry) == wanted
+            os.path.join(folder, entry) for entry in folded.get(wanted, ()) if entry != name
         )
     memo[target] = found
     return found
+
+
+def _folded_entries(folder: str, memo: dict) -> dict[str, list[str]]:
+    """*folder*'s entry names by the name gate's fold, listed once per scan, kept in *memo*.
+
+    A folder that cannot be listed has no entries here.
+    """
+    from kiro_crew.security.paths_targets import _match_fold
+
+    key = ("entries", folder)
+    if key not in memo:
+        folded: dict[str, list[str]] = {}
+        try:
+            for entry in os.listdir(folder):
+                folded.setdefault(_match_fold(entry), []).append(entry)
+        except (OSError, ValueError):
+            # shortcut: a folder that cannot be listed keeps the literal name only; refusing
+            # there would refuse every multi-linked file on a host whose /home is 0711.
+            pass
+        memo[key] = folded
+    return memo[key]
 
 
 def _tree_holds(

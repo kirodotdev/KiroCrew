@@ -111,10 +111,12 @@ def _fixed_users_profiles(listed: tuple) -> tuple:
 
 
 def _machine_token_targets_on_disk() -> tuple[str, ...]:
-    """The machine token file as configured, which a stat resolves as its reader does."""
+    """The machine token file as configured and as it resolves."""
     from kiro_crew.agent_sdk.kas_machine import fenced_token_path  # call time
 
     path = fenced_token_path()
     if not path or not os.path.isabs(path):
         return ()
-    return (path,)
+    # As configured (a stat resolves it as its reader does) and as resolved, as the gate
+    # fences both, so the resolved name's own case variants are matched too.
+    return tuple(dict.fromkeys((path, os.path.realpath(path))))
