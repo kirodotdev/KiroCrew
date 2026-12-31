@@ -105,14 +105,33 @@ class _ShellCleanupMixin:
             return None
         return session if isinstance(session, str) and session else None
 
-    def _root_names_this_session(self, tool: ToolCallState, pid: int) -> bool:
+    def _session_id_is_inherited(self, lineage: _CleanupLineage, session: str) -> bool:
+        """Whether what the harness starts has *session*'s id without the shell tool.
+
+        A gateway started out of this session's own shell has it, and hands it to its
+        engines and through them to their MCP servers. The variable then does not say
+        who started a process. An environment that cannot be read counts as having it.
+        """
+        if os.environ.get(HARNESS_SESSION_ENV) == session:
+            return True
+        try:
+            with open(f"{self._proc}/{lineage.hops[-1][0]}/environ", "rb") as handle:
+                raw = handle.read()
+        except OSError:
+            return True
+        return not raw or f"{HARNESS_SESSION_ENV}={session}".encode() in raw.split(b"\0")
+
+    def _root_names_this_session(
+        self, tool: ToolCallState, lineage: _CleanupLineage, pid: int
+    ) -> bool:
         """Whether *pid* may be *tool*'s root as far as the runtime's sessions go.
 
         A call that never saw a co-tenant needs nothing more. A shared one needs
         the harness's own word: *pid*'s exec-time environment holds exactly one
-        :data:`HARNESS_SESSION_ENV`, equal to this session's id. Only ``/proc``
-        exposes that environment to this reader, so a shared call on macOS, or on a
-        host without procfs, has no root. A co-tenant's command that sets the
+        :data:`HARNESS_SESSION_ENV`, equal to this session's id, and got it from the
+        shell tool (:meth:`_session_id_is_inherited`). Only ``/proc`` exposes that
+        environment to this reader, so a shared call on macOS, or on a host without
+        procfs, has no root. A co-tenant's command that sets the
         variable to this session's id and execs the exact command text in place is
         the one case it cannot tell apart; such a process ends only that
         co-tenant's own work.
@@ -122,7 +141,7 @@ class _ShellCleanupMixin:
         if self._darwin is not None or not os.path.isdir(self._proc):
             return False
         session = self._cleanup_session()
-        if session is None:
+        if session is None or self._session_id_is_inherited(lineage, session):
             return False
         return strict_environ_value(self._proc, pid, HARNESS_SESSION_ENV) == session
 
@@ -254,7 +273,7 @@ class _ShellCleanupMixin:
             or root_start is None
             or lineage is None
             or runtime_pid != lineage.runtime_pid
-            or not self._root_names_this_session(tracked_tool, root)
+            or not self._root_names_this_session(tracked_tool, lineage, root)
             or platform_compat.get_process_start_id(root) != root_start
             or not self._cleanup_lineage_is_current(lineage, root)
         ):
@@ -274,7 +293,7 @@ class _ShellCleanupMixin:
         if (
             descendants_again is None
             or set(descendants_again) != set(descendants)
-            or not self._root_names_this_session(tracked_tool, root)
+            or not self._root_names_this_session(tracked_tool, lineage, root)
             or platform_compat.get_process_start_id(root) != root_start
             or not self._cleanup_lineage_is_current(lineage, root)
         ):

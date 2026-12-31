@@ -58,7 +58,10 @@ def _shell_tool(command: str = COMMAND) -> ToolCallState:
 
 
 def _shared_tree(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, shell_env: bytes | None
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    shell_env: bytes | None,
+    engine_env: bytes | None = b"PATH=/bin\0",
 ) -> FakeProc:
     """A runtime holding this session's shell (and its child), a co-tenant's shell
     running another command, and an MCP server."""
@@ -70,6 +73,8 @@ def _shared_tree(
     monkeypatch.setattr(platform_compat, "get_process_start_id", STARTS.get)
     fake = FakeProc(tmp_path / "proc")
     fake.add_pid(RUNTIME, children=[MCP_SERVER, SHELL, SIBLING_SHELL], cmdline="kiro-cli acp")
+    if engine_env is not None:
+        (fake.root / str(RUNTIME) / "environ").write_bytes(engine_env)
     fake.add_pid(MCP_SERVER, cmdline="mcp-server --stdio")
     fake.add_pid(SHELL, children=[CHILD], cmdline=f"/bin/sh -c {COMMAND}")
     fake.add_pid(CHILD, cmdline=COMMAND)
@@ -126,10 +131,20 @@ def test_strict_environ_value_answers_only_one_clear_entry(
 # ── the shared-runtime authority ──
 
 
+@pytest.mark.parametrize(
+    "engine_env",
+    [_environ("PATH=/bin"), _environ("PATH=/bin", "KIRO_SESSION_ID=session-c")],
+    ids=["usual", "gateway-started-in-another-chats-shell"],
+)
 def test_shared_runtime_cleans_up_the_shell_that_names_this_session(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, engine_env: bytes
 ) -> None:
-    fake = _shared_tree(monkeypatch, tmp_path, _environ("PATH=/bin", "KIRO_SESSION_ID=session-a"))
+    fake = _shared_tree(
+        monkeypatch,
+        tmp_path,
+        _environ("PATH=/bin", "KIRO_SESSION_ID=session-a"),
+        engine_env=engine_env,
+    )
     oracle = _oracle(fake)
     tool = _shell_tool()
 
@@ -145,19 +160,37 @@ def test_shared_runtime_cleans_up_the_shell_that_names_this_session(
 
 
 @pytest.mark.parametrize(
-    "shell_env",
+    ("shell_env", "engine_env", "gateway_session"),
     [
-        _environ("PATH=/bin", "KIRO_SESSION_ID=session-b"),
-        _environ("PATH=/bin"),
-        _environ("KIRO_SESSION_ID=session-a", "KIRO_SESSION_ID=session-a"),
-        None,
+        (_environ("PATH=/bin", "KIRO_SESSION_ID=session-b"), _environ("PATH=/bin"), ""),
+        (_environ("PATH=/bin"), _environ("PATH=/bin"), ""),
+        (_environ(*["KIRO_SESSION_ID=session-a"] * 2), _environ("PATH=/bin"), ""),
+        (None, _environ("PATH=/bin"), ""),
+        (_environ("KIRO_SESSION_ID=session-a"), _environ("KIRO_SESSION_ID=session-a"), ""),
+        (_environ("KIRO_SESSION_ID=session-a"), _environ("PATH=/bin"), "session-a"),
+        (_environ("KIRO_SESSION_ID=session-a"), None, ""),
+        (_environ("KIRO_SESSION_ID=session-a"), b"", ""),
     ],
-    ids=["co-tenant", "absent", "twice", "unreadable"],
+    ids=[
+        "co-tenant",
+        "absent",
+        "twice",
+        "unreadable",
+        "inherited-from-the-engine",
+        "inherited-by-the-gateway",
+        "engine-unreadable",
+        "engine-empty",
+    ],
 )
 def test_shared_runtime_root_that_does_not_name_this_session_is_liveness_only(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, shell_env: bytes | None
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    shell_env: bytes | None,
+    engine_env: bytes | None,
+    gateway_session: str,
 ) -> None:
-    fake = _shared_tree(monkeypatch, tmp_path, shell_env)
+    monkeypatch.setenv("KIRO_SESSION_ID", gateway_session)
+    fake = _shared_tree(monkeypatch, tmp_path, shell_env, engine_env)
     oracle = _oracle(fake)
     tool = _shell_tool()
 

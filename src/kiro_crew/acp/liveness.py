@@ -1051,7 +1051,7 @@ class LivenessOracle(_ShellCleanupMixin):
         start_id = platform_compat.get_process_start_id(observed.pid)
         if not self._valid_start_id(start_id):
             return None
-        if not self._root_names_this_session(tool, observed.pid):
+        if not self._root_names_this_session(tool, lineage, observed.pid):
             return None
         if self._darwin is not None:
             current = self._darwin.row(observed.pid)
