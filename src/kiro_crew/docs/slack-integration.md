@@ -126,7 +126,9 @@ When Kiro Crew needs to run a tool (file write, bash command, etc.):
    `kirocrew gateway --approval interactive`, then restart the gateway): posts
    Approve / Trust session / Deny buttons. For a request that takes a reason,
    socket mode adds **Deny with reason**, which opens a box for one; relay mode
-   cannot open it, so it shows Deny alone
+   cannot open it, so it shows Deny alone. A channel in `review` mode, or a
+   gateway with `messaging.use_transport` off, uses the older card instead:
+   Approve / Trust session (DMs only) / Reject, with no reason button
 3. In interactive mode, a prompt nobody clicks is auto-rejected after
    `agent.tool_approval_timeout_secs` (default 600 seconds). Discord reads the
    same setting; the other four channels that prompt at all wait five minutes,
@@ -493,7 +495,7 @@ confirmed by Slack: remove them, or fix what their row says, first.
   included; Trust and worker cards there stay the owner's; their turns in it
   follow the approval setting you gave that thread), answer
   question cards, answer the tool-approval
-  prompts their own turns post (Approve, Deny, and **Trust session** where
+  prompts their own turns post (Approve, Deny or Reject, and **Trust session** where
   the card offers it; the audit log names who clicked), and send or edit the review-mode draft of their own
   turn. That button covers only their own messages in that thread, exactly as
   the `!trust` command above does for them: your messages, other people's and
