@@ -1275,6 +1275,7 @@ def _new_desktop_slot(request: web.Request, start: Any = None) -> Any:
             reasoning_effort=start.effort,
             origin=SlotOrigin.DESKTOP_AGENT,
         )
+        slot._panel_mode = ""  # the panel's own chat (``chat_trust_restart``)
         if start.mode:
             seed_panel_chat(state, request, slot, start.mode, order=start.order)
         try:

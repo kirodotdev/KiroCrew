@@ -10003,6 +10003,11 @@ chat meanwhile wins. A Stop, or Computer Use turned off, meanwhile is still answ
   calls the engine judges as the chat's. A routine opens its chat in `desktop_routine`, on the default
   model and on Normal or its own Trust, and a job refuses Approve for me. Pinned by
   `test_desktop_chat_defaults.py`.
+- *After the app's Quit.* A chat in Approve for me goes on in it, given here or picked in the
+  chat, whatever new chats start on by then ([security](security.md), "What ends them"; decision
+  [2026-12-31](../../decisions/2026-12-31-after-the-app-quits-an-ask-kiro-crew-chat-goes-on-in-approve-for-me.md)).
+  A policy, a governance profile or an engine that holds the mode off at the Quit or at a later
+  start ends it for good. Any other mode, Reads given here included, ends as any chat's does.
 
 An ask while the desktop chat's turn runs
 answers 409 `desktop_agent_busy`; with Computer Use off, 409 `computer_use_off`. With
