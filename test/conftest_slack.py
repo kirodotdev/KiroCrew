@@ -402,6 +402,23 @@ def _clean_slack_thread_state():
         _m.clear()
 
 
+@per_test_guard
+def _no_slack_orch_cfg_carried(_floor_monkeypatch):
+    """Give every test a Slack handler with no config installed.
+
+    ``handler.slack_cfg()`` reads ``handler._orch_cfg`` before the live config
+    snapshot. ``set_orch_cfg``, which the gateway's Slack start
+    (``events.prepare_slack``) calls, keeps that config for the life of the
+    process. So a test that installs one hands it to every later Slack read on the
+    worker, over the snapshot a later test patched: ``test_bot_channels.py``'s
+    sender views then read a share list with nobody on it. Read through
+    ``sys.modules``: a test that never loads the module has nothing to leave.
+    """
+    handler = sys.modules.get("kiro_crew.slack.handler")
+    if handler is not None:
+        _floor_monkeypatch.setattr(handler, "_orch_cfg", None)
+
+
 class MockSlackClient(SlackClientOps):
     """In-memory mock for testing."""
 
