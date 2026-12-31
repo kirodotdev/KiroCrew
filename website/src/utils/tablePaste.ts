@@ -66,14 +66,15 @@ function htmlTable(html: string, text: string): string | null {
 
 /** The lines of tab-separated text as a spreadsheet writes it: two or more
  *  lines with the same number of tabs, and not every line indented with a tab
- *  (code); else null. A quoted field (it may hold a tab or a line break) or a
- *  run of spaces, which the table would collapse, also gives null. */
+ *  (code); else null. A quoted field (it may hold a tab or a line break) also
+ *  gives null, as does a field the table would change: a run of spaces, a
+ *  no-break space (the table makes it a plain one) or an edge space. */
 function tsvLines(text: string): string[] | null {
   const lines = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n')
   if (lines.length < 2 || lines.length > MAX_ROWS) return null
   const width = lines[0].split('\t').length
   if (width < 2 || lines.some(l => l.split('\t').length !== width) || lines.every(l => l.startsWith('\t'))) return null
-  if (lines.some(l => l.split('\t').some(c => c.startsWith('"') || /\s{2,}/.test(c)))) return null
+  if (lines.some(l => l.split('\t').some(c => c.startsWith('"') || (c.trim() !== '' && c.replace(/\s+/g, ' ').trim() !== c)))) return null
   return lines
 }
 

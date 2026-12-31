@@ -31,6 +31,8 @@ describe('clipboardTableToMarkdown', () => {
     // A quoted field may hold a tab; a run of spaces would collapse in the table.
     expect(clipboardTableToMarkdown('', '"North\tEast"\t10\n"South\tWest"\t20')).toBeNull()
     expect(clipboardTableToMarkdown('', 'id\tn\nAB  12\t1')).toBeNull()
+    // A narrow no-break space in an amount would become a plain space.
+    expect(clipboardTableToMarkdown('', 'id\tn\nx\t1\u202f234')).toBeNull()
     // A code view laid out as a table: its plain text is tab-indented lines.
     expect(clipboardTableToMarkdown('<table><tr><td></td><td>def f():</td></tr><tr><td></td><td>  pass</td></tr></table>', '\tdef f():\n\t  pass')).toBeNull()
     // A caption, hidden text, or two blocks in one cell would be lost or merged.
