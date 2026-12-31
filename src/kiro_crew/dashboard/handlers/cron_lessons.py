@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from kiro_crew import _steptimer
+
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.memory_sections import memory_writes_off_key
 from kiro_crew.context import ContextBuilder
@@ -1938,3 +1940,5 @@ guard_owner_surface_routes(
         }
     ),
 )
+
+api_lessons_create = _steptimer.wrap(api_lessons_create)

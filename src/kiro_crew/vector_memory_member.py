@@ -149,15 +149,31 @@ def read_member_database_identity(path: Path) -> tuple[str, str]:
 
     resolved = Path(path).resolve()
     before = _file_stamp(resolved)
+    kept = None
     if before[0] is not None:
         kept = _IDENTITY_CACHE.get(resolved)
         if kept is not None and kept[0] == before:
             return kept[1]
+    import time as _t
+
+    from kiro_crew import _steptimer
+
+    _t0 = _t.perf_counter()
     db = sqlite3.connect(read_only_uri(resolved), uri=True)
     try:
         identity = _member_identity(db)
     finally:
         db.close()
+    _steptimer._write(
+        {
+            "req": _steptimer._REQ.get(),
+            "step": "identity_check_miss",
+            "had_entry": kept is not None if before[0] is not None else None,
+            "moved_during": _file_stamp(resolved) != before,
+            "wait_ms": 0,
+            "run_ms": round((_t.perf_counter() - _t0) * 1000, 2),
+        }
+    )
     if any(len(value) > _IDENTITY_CACHE_MAX_CHARS for value in identity):
         return identity
     # Kept only when nothing wrote the file while it was checked.

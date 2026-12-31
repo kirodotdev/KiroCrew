@@ -1043,6 +1043,18 @@ class LlamaCppEmbedder(EmbeddingBackend):
                     job.started = job.started or started
                     if jobs is None:
                         job.result = self._infer(job.llm, job.texts, job.work)
+                        from kiro_crew import _steptimer
+
+                        _steptimer._write(
+                            {
+                                "req": -2,
+                                "step": "llama_infer",
+                                "texts": len(job.texts),
+                                "prio": prio,
+                                "wait_ms": round((started - job.enqueued) * 1000, 2) if hasattr(job, "enqueued") else -1,
+                                "run_ms": round((time.monotonic() - started) * 1000, 2),
+                            }
+                        )
                         return
                     if stops and job.llm is not self._llm:
                         raise RuntimeError("embedding backend retired during a bulk job")

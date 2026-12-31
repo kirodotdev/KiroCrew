@@ -138,6 +138,7 @@ jobs:
           KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew
           KIRO_HOME: ${{ env.BENCH_BASE }}/kiro
           TMPDIR: ${{ env.BENCH_BASE }}/tmp
+          KC_STEP_LOG: ${{ env.BENCH_BASE }}/out/steps.jsonl
         run: |
           set -o pipefail
           result="$BENCH_BASE/out/result-${{ matrix.run }}.json"
@@ -146,7 +147,7 @@ jobs:
             --store-copy "$BENCH_BASE/store/memory.db" \
             --member slack-bench --store member-slack-bench \
             --models "$BENCH_BASE/crew/models" --index-mode on \
-            --shapes per-session --levels 1,5,20 \
+            --shapes per-session --levels 1,5,20 --tools learn_add --rounds 3 \
             --out "$result" 2>&1 | tee "$BENCH_BASE/out/bench-${{ matrix.run }}.log"
           echo "load after $(cut -d' ' -f1-3 /proc/loadavg)"
           if [ ! -s "$result" ]; then
