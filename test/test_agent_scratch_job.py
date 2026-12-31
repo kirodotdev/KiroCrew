@@ -33,6 +33,10 @@ from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.ids import unallocatable_pids
 from kiro_crew.testing.wait import default_timeout, wait_until
 
+#: The Windows tests share one module-scoped script run, so its interpreters start once,
+#: on one worker.
+pytestmark = pytest.mark.xdist_group(name="agent_scratch_job_windows_run")
+
 #: Past the grace window, so every tree reads as idle without ageing its files.
 _LATER = 2 * sc._UNOWNED_GRACE_SECONDS
 
@@ -203,9 +207,6 @@ background = subprocess.Popen(
 print(background.pid, flush=True)
 """
 
-#: The two Windows tests share one script run, so its interpreters start once per module.
-_WINDOWS_RUN = pytest.mark.xdist_group(name="agent_scratch_job_windows_run")
-
 
 @dataclass
 class _ScriptRun:
@@ -279,7 +280,6 @@ def windows_script_run(tmp_path_factory) -> Iterator[_ScriptRun]:
             agent_scratch_job._close(job)
 
 
-@_WINDOWS_RUN
 @pytest.mark.skipif(sys.platform != "win32", reason="Job objects are Windows only")
 def test_a_background_process_of_a_script_run_keeps_the_tree_on_windows(
     windows_script_run: _ScriptRun, monkeypatch, caplog
@@ -315,7 +315,6 @@ def test_a_background_process_of_a_script_run_keeps_the_tree_on_windows(
             run.job = None
 
 
-@_WINDOWS_RUN
 @pytest.mark.skipif(sys.platform != "win32", reason="Job objects are Windows only")
 def test_a_script_run_can_still_break_a_helper_away_from_its_job_on_windows(
     windows_script_run: _ScriptRun,

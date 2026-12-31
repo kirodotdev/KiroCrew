@@ -22,7 +22,7 @@ import os
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-from kiro_crew import agent_scratch_job, platform_compat
+from kiro_crew import platform_compat
 
 
 def scratch_users(
@@ -56,6 +56,10 @@ def scratch_users(
     """
     if proc_root is None:
         if platform_compat.IS_WINDOWS:
+            # Here, not at the top: mcp-core loads this module, and only a Windows
+            # sweep needs the Job objects.
+            from kiro_crew import agent_scratch_job
+
             return agent_scratch_job.scratch_users(root)
         if not platform_compat.IS_LINUX:
             return {}
