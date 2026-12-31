@@ -5342,6 +5342,11 @@ with background jobs on read such a turn. Design record:
   native Slack thread goes on in the same reply with the same prompt, its transient failures
   retried within a dashboard turn's bounds, and posts that the turn could not finish when
   these are spent (`slack/failed_wake.py`).
+  In a chat the engine's own death during such a turn is the same case
+  (`failed_job_turns.cut_by_engine_death`, asked by the two arms that would give up,
+  `acp_recovery._on_process_died` and the `error:` stop of `stop_recovery`): the row says
+  "Connection lost, retrying", no bell rings, and the hidden turn starts on the next
+  engine. A chat whose recovery budget is spent still says that its session is stuck.
 - **A job that ends while a failed prompt waits for its retry.** A prompt that failed
   before any output (a throttle, a 5xx) keeps the chat busy through its delay, so the turn
   KAS starts for the job has no reader yet, and KAS cancels that turn at the next

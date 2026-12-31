@@ -2903,6 +2903,10 @@ shape they were written with and the next trim applies the new retention.
 attribute the store compares against is in bytes. The directory decision above is
 NOT re-run — usability is a property of the filesystem, not of these caps.
 
+**A run's text keeps its messages apart.** `stream_and_collect` puts a blank line where the
+model goes on after a tool call, unless a line already ends there, so a summary does not
+run the last sentence before the call into the first one after it.
+
 **The summary cut keeps the facts (`truncate_summary`).** `append()` is the ONE
 place a summary is truncated: the run recorder in `cron.py` passes the full
 summary, because a cut on the way in would land before the configured cap could

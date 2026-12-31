@@ -6412,7 +6412,9 @@ known to send its verdict (`kas_approve_for_me.engine_supported`), no
 from the dashboard and an owner-sent turn with no channel text
 (`deny_override.slot_is_owners` / `turn_is_owners`), no governance profile
 (`resolve_active_scope`, also for the slot agent's task bind), no Trust, Reads or
-YOLO, no card turn). Anything else is the usual card. Each such approval gets an SEL
+YOLO, no card turn). The picker shows the pick itself (`approve_for_me.picker_shows`,
+the same check less who sent the running turn), so a job's or a card's turn, which asks as
+Normal does, does not make it read Normal. Anything else is the usual card. Each such approval gets an SEL
 row (`reason=approve_for_me`, `by=<classifier|preset>`, `crew_gate=ran`).
 The `approval_modes` policy decides `approve_for_me` by edition
 (`approval_mode_policy._ceiling_permits_approve_for_me`): an `oss` build permits it
