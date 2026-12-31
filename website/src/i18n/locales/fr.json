@@ -7211,7 +7211,7 @@
       "continue": "Continuer",
       "continue_hint": "Appuie sur Continuer pour passer à la partie suivante de ce guide.",
       "take_over": "Reprendre ici",
-      "error_moved": "Ce guide a avancé dans un autre onglet et il est maintenant à jour ici. Réessaie cette étape.",
+      "error_moved": "Ce guide a changé et il est maintenant à jour ici. Réessaie cette étape.",
       "error_ended": "Ce guide est déjà terminé.",
       "error_generic": "Le guide n’a pas pu faire cela. Réessaie.",
       "engine_load_failed_reload": "Impossible de charger ce guide. Le tableau de bord a peut-être été mis à jour : recharge la page ou réessaie.",

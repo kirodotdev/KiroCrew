@@ -7211,7 +7211,7 @@
       "continue": "Continua",
       "continue_hint": "Premi Continua per passare alla parte successiva di questa guida.",
       "take_over": "Riprendi qui",
-      "error_moved": "Questa guida è andata avanti in un’altra scheda e ora qui è aggiornata. Riprova quel passaggio.",
+      "error_moved": "Questa guida è cambiata e ora qui è aggiornata. Riprova quel passaggio.",
       "error_ended": "Questa guida è già terminata.",
       "error_generic": "La guida non è riuscita a farlo. Riprova.",
       "engine_load_failed_reload": "Impossibile caricare questa guida. La dashboard potrebbe essere stata aggiornata: ricarica la pagina o riprova.",

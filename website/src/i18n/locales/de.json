@@ -7080,7 +7080,7 @@
       "continue": "Fortfahren",
       "continue_hint": "Drücke Fortfahren, um zum nächsten Teil dieser Anleitung zu gelangen.",
       "take_over": "Übernehmen",
-      "error_moved": "Diese Anleitung ist in einem anderen Tab weitergegangen und ist hier jetzt auf dem neuesten Stand. Versuche diesen Schritt erneut.",
+      "error_moved": "Diese Anleitung hat sich geändert und ist hier jetzt auf dem neuesten Stand. Versuche diesen Schritt erneut.",
       "error_ended": "Diese Anleitung ist bereits beendet.",
       "error_generic": "Die Anleitung konnte das nicht ausführen. Versuche es noch einmal.",
       "engine_load_failed_reload": "Diese Anleitung konnte nicht geladen werden. Das Dashboard wurde vielleicht aktualisiert: Lade die Seite neu oder versuche es erneut.",

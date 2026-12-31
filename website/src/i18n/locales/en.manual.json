@@ -4079,7 +4079,7 @@
       "continue": "Continue",
       "continue_hint": "Press Continue to go to the next part of this guide.",
       "take_over": "Take over",
-      "error_moved": "This guide moved on in another tab and is up to date here now. Try that step again.",
+      "error_moved": "This guide changed and is up to date here now. Try that step again.",
       "error_ended": "This guide has already ended.",
       "error_generic": "The guide couldn’t do that. Try again.",
       "engine_load_failed_reload": "This guide couldn't load. The dashboard may have been updated: reload the page, or try again.",

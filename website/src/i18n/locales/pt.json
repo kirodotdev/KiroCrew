@@ -7211,7 +7211,7 @@
       "continue": "Continuar",
       "continue_hint": "Pressione Continuar para ir para a próxima parte deste guia.",
       "take_over": "Assumir aqui",
-      "error_moved": "Este guia avançou em outra aba e agora está atualizado aqui. Tente essa etapa novamente.",
+      "error_moved": "Este guia mudou e agora está atualizado aqui. Tente essa etapa novamente.",
       "error_ended": "Este guia já terminou.",
       "error_generic": "O guia não conseguiu fazer isso. Tente novamente.",
       "engine_load_failed_reload": "Não foi possível carregar este guia. O painel pode ter sido atualizado: recarregue a página ou tente novamente.",
