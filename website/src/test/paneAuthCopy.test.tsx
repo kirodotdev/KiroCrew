@@ -53,7 +53,8 @@ describe('pane auth recovery', () => {
     )
     const err = (await api.listInstances().then(() => null, (e: unknown) => e)) as Error
     expect(err.message).toBe(enManual.api.client.pane_sign_in_refused)
-    expect(err.message).not.toMatch(/banner|paste|failed/i)
+    expect(err.message).not.toMatch(/banner|paste|failed|renew/i)
+    expect(err.message).toMatch(/^Try again/)
   })
 
   it('gives a stale-owner denial a fresh-sign-in instruction, not a promise to retry', async () => {
@@ -64,6 +65,7 @@ describe('pane auth recovery', () => {
     const err = (await api.listInstances().then(() => null, (e: unknown) => e)) as Error
     expect(err.message).toBe(enManual.api.client.pane_stale_owner_sign_in_again)
     expect(err.message).not.toMatch(/banner|paste|tries/i)
+    expect(err.message).toMatch(/^Reload this page/)
   })
 
   it('shows the first-run sign-in screen without a banner instruction in a pane', () => {
@@ -95,6 +97,26 @@ describe('pane auth recovery', () => {
     advance(60_000)
     checkSessionExpired(authDenial())
     await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+  })
+
+  it('keeps the hand-off closed while a probe is in flight, and asks once when it fails', async () => {
+    fetchMock.mockResolvedValue(new Response('{}', { status: 401 }))
+    checkSessionExpired(authDenial())
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+
+    let settle: (r: Response) => void = () => {}
+    fetchMock.mockReturnValue(new Promise<Response>((resolve) => { settle = resolve }))
+    advance(60_000)
+    checkSessionExpired(authDenial())
+    await vi.waitFor(() => expect(refresh()).toBe(2))
+    checkSessionExpired(authDenial())
+    checkSessionExpired(authDenial())
+    expect(post).toHaveBeenCalledTimes(1)
+
+    settle(new Response('{}', { status: 401 }))
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+    checkSessionExpired(authDenial())
+    expect(post).toHaveBeenCalledTimes(2)
   })
 
   it('waits a full interval after a probe that gets a transient answer', async () => {

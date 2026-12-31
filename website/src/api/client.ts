@@ -888,17 +888,18 @@ export function checkSessionExpired(r: Response): Response {
     if (window.parent && window.parent !== window) {
       // A refused refresh is probed again once per PANE_REFRESH_RETRY_MS. The deadline
       // moves before the probe, so an unanswered or transient probe waits a full
-      // interval, and the hand-off latch opens once per probe so a failed hub mint is asked again.
+      // interval. The hand-off latch stays closed while the probe is in flight and
+      // opens once, for one new hub ask, only when the probe fails.
       const probeDue = _silentRefreshExhausted
         && performance.now() - _silentRefreshExhaustedAt >= PANE_REFRESH_RETRY_MS
-      if (probeDue) {
-        _silentRefreshExhaustedAt = performance.now()
-        _embeddedHandoffPosted = false
-      }
+      if (probeDue) _silentRefreshExhaustedAt = performance.now()
       if (!_silentRefreshExhausted || probeDue) {
         void attemptSilentRefresh().then((ok) => {
           if (ok) removeAuthBanner()
-          else postAuthExpiredToHub()
+          else {
+            if (probeDue) _embeddedHandoffPosted = false
+            postAuthExpiredToHub()
+          }
         })
         return r
       }
