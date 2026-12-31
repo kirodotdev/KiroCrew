@@ -354,7 +354,7 @@ class TestSlackRendererStepLabels:
         ]
         assert shown, rec.calls
         assert not [
-            s for s in shown if any(m in s for m in (SPACED_WORKTREE, ".venv", "VENV="))
+            s for s in shown if any(m in s for m in (HOME, SPACED_WORKTREE, ".venv", "VENV="))
         ], shown
         titles = [kw["title"] for m, kw in rec.calls if m == "append_task"]
         assert titles[0].startswith("$VENV/bin/python -m pytest"), titles
