@@ -43,6 +43,9 @@ def _statement_cuts(text: str) -> "list[int] | None":
     # A ``#`` inside a word is text in a command argument and a comment in an expression,
     # a mode this reader does not track; seen once, every lone carriage return is cut.
     ambiguous = False
+    # The offset of the last character a backtick escaped: an escaped blank or operator
+    # is part of a word, never a token boundary.
+    escaped = -1
     i, n = 0, len(text)
 
     def lone_cr(at: int) -> bool:
@@ -71,8 +74,10 @@ def _statement_cuts(text: str) -> "list[int] | None":
                 cuts.append(i)
             elif c == "`" and nxt != "\r":
                 i += 1
+                escaped = i
             elif c == "#":
-                ambiguous = ambiguous or (i > 0 and text[i - 1] not in " \t\r\n;|&({")
+                boundary = i == 0 or (text[i - 1] in " \t\r\n;|&({" and escaped != i - 1)
+                ambiguous = ambiguous or not boundary
                 while i + 1 < n and text[i + 1] not in "\r\n":
                     i += 1
             elif c == "<" and nxt == "#":

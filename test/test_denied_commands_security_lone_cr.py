@@ -119,6 +119,8 @@ def test_a_carriage_return_inside_a_powershell_string_stays_data_on_windows(
         # tells a word from a hashtable key or an expression, so every # opens a comment.
         f'git commit -m fix#12 -m "notes:\r{_PRODUCT} stop before upgrading"',
         f'echo fix#12 "a\rb"\r{_PRODUCT} stop # "',
+        f'echo a` #12 "x\ry"\r{_PRODUCT} stop # "',
+        f'echo a`;#12 "x\ry"\r{_PRODUCT} stop # "',
     ],
     ids=[
         "subexpression",
@@ -138,6 +140,8 @@ def test_a_carriage_return_inside_a_powershell_string_stays_data_on_windows(
         "hash-in-a-hashtable-key",
         "mid-word-hash-over-refused",
         "mid-word-hash-before-a-multiline-argument",
+        "hash-after-an-escaped-space",
+        "hash-after-an-escaped-semicolon",
     ],
 )
 def test_a_carriage_return_powershell_runs_past_is_a_statement_end_on_windows(
@@ -198,3 +202,12 @@ def test_a_call_the_host_also_runs_reads_the_statement_end_on_windows(
     cmd = f"echo hi\r{_PRODUCT} stop"
     assert _rule(is_denied(cmd, posix_shell=True)) == "self-protection-stop"
     assert is_denied(cmd, posix_shell=True, posix_shell_only=True) is None
+
+
+@pytest.mark.parametrize("escaped", ["` ", "`;"], ids=["escaped-space", "escaped-semicolon"])
+def test_a_hash_after_an_escaped_separator_cuts_every_lone_carriage_return(escaped: str) -> None:
+    # A backtick keeps the next blank or operator inside the word, so the ``#`` after it
+    # is mid-word: the reader cannot tell text from comment and cuts at every lone CR.
+    from kiro_crew.security.shell_normalizer_line_ends import _statement_cuts
+
+    assert _statement_cuts(f'echo a{escaped}#12 "x\ry"\r{_PRODUCT} stop # "') is None
