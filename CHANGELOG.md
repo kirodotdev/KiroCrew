@@ -11,7 +11,7 @@ When Kiro gets too many requests at once, your chats now wait and try again by t
 Kiro refuses requests for a while when you send too many in a short time, for example from many chats at once. Your Kiro chats and agents now pause together before they try again, and messages you type in the dashboard go first. If the limit cuts off a reply, the agent can continue it.
 
 - **In our test**: we started 44 chats together, and Kiro refused some requests, but all 44 chats answered. With the shared wait, all 44 finished in 121 to 165 seconds. Without it, one run took 94 seconds.
-- **What you see**: a chat can show "You reached Kiro's rate limit. Trying again in 20 s." If Kiro keeps refusing a message you typed in the dashboard, the chat stops trying after 15 minutes. Then press Resume.
+- **What you see**: a chat can show "You reached Kiro's rate limit. Trying again in 20 s." If Kiro keeps refusing a message you typed in the dashboard, by default the chat stops trying after 15 minutes. Then press Resume.
 - **Turn it off**: the shared wait is on by default. To turn it off, run `kirocrew config set agent.request_limit_gate false` in a terminal on the Kiro Crew computer.
 
 ### Change settings without a restart
@@ -34,7 +34,7 @@ Kiro Crew now marks 38 settings as needing a full restart, down from 110. When a
 
 You can now approve a change of settings in Slack and Discord, not only in the dashboard. For example, ask "make your answers more detailed" or "shorter". If the setting can change that way, the agent shows the change on a card, and nothing changes until you approve it.
 
-- **In Slack and Discord**: the card appears in the conversation where you asked, with Apply and Decline. Only you, the owner, can press them.
+- **In Slack and Discord**: the card appears in the conversation where you asked. If it has no Apply button, approve it in the dashboard. Only you, the owner, can answer it.
 - **Changes that need a restart**: settings that need a restart now share one card, even if you asked in different chats. The card lists the work that would stop, and its button applies all of them and restarts Kiro Crew.
 
 ### Start and manage chats
@@ -64,7 +64,7 @@ Under Settings > Kiro account, choose AWS Builder ID or Company SSO and sign in 
 
 By default, new chats in Ask Kiro Crew can now run commands without asking you. To try it in the Mac desktop app that runs your Kiro Crew, turn on Ask Kiro Crew under Settings > Developer > Feature Previews and complete Set up Computer Use under Settings > Computer Use. Then choose Ask Kiro Crew from the Kiro Crew icon in the menu bar.
 
-- **New defaults**: new chats there use Approve for me, so steps that Kiro finds safe run without a question. To be asked more often, choose Normal under Settings > Computer Use > Ask Kiro Crew > Approval mode for new chats. New chats also use Claude Sonnet 5.6 with low reasoning effort, and you can change either below the message box when you open that chat in the dashboard.
+- **New defaults**: new chats there use Approve for me, so steps that Kiro finds safe run without a question. To be asked more often, choose Normal under Settings > Computer Use > Ask Kiro Crew > Approval mode for new chats. When Claude Sonnet 5.6 is in your account's list of models, new chats also use it with low reasoning effort. The first chat after a new sign-in can still use your usual model. You can change the model and the effort below the message box when you open that chat in the dashboard.
 - **Hands-free voice**: while it listens, it now sends what it hears to the agent without the word "Kiro", also after a long pause. This includes the words of people near you. To end it, press Stop listening, or press Escape twice in the panel while it reads a reply aloud.
 - **Jobs that wait for your Mac**: you can now also ask for work every hour. If your Mac is locked or asleep at the clock time you set for a job, the job runs once if it can start within 4 hours. Otherwise it skips that run.
 
