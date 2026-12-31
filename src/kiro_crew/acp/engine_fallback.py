@@ -405,6 +405,10 @@ class RefusalHopText:
     #: What the last refusal hop cut, until a model writes text after it.
     kept: str = ""
 
+    def opens_after_call(self, text: str) -> bool:
+        """Whether nothing was added to the collected *text* since a tool call that followed it."""
+        return bool(text) and len(text) == self.start
+
     def fold(self, event: Any, text: str) -> str:
         """The collected *text* once *event* is applied to it."""
         if self.kept and text[self.start :].strip():

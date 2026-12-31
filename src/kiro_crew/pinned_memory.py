@@ -326,6 +326,21 @@ def may_pin(session_key: str) -> bool:
     return True
 
 
+def is_told(session_key: str) -> bool:
+    """Whether a prompt built for *session_key* now says pinned memory is on.
+
+    Only while the switch is on and the chat may pin. An unreadable chat is not told,
+    since the tool refuses it too.
+    """
+    if configured_mode() == MODE_OFF:
+        return False
+    try:
+        return may_pin(session_key)
+    except Exception:
+        logger.debug("pinned memory: eligibility unreadable", exc_info=True)
+        return False
+
+
 class HeaderFull(Exception):
     """The metadata line cannot hold these pins; nothing was written."""
 
@@ -959,11 +974,16 @@ def chat_binding(session_key: str, log: Any = None) -> Binding:
         raise Refused("no_transcript")
     try:
         metadata, readable = log.get_metadata_status(session_key)
-        execution = execution_context.read_session_execution(session_key)
     except Exception as exc:
         raise Refused("binding_unknown") from exc
     if not readable or not isinstance(metadata, dict):
         raise Refused("binding_unknown")
+    try:
+        # From the line just read: the transcript is not opened again, and the line and
+        # the record it carries describe one moment.
+        execution = execution_context.read_session_execution_from(session_key, metadata)
+    except Exception as exc:
+        raise Refused("binding_unknown") from exc
     recorded = metadata.get("memory_store", "")
     if not isinstance(recorded, str):
         raise Refused("binding_unknown")

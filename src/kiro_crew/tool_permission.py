@@ -219,6 +219,8 @@ class Answer:
     expired: bool = False
     #: The approver answered alone, with nobody asked.
     by_host: bool = False
+    #: A person was asked and said yes; False too when the approver did not say.
+    by_person: bool = False
 
     def __bool__(self) -> bool:
         return self.approved

@@ -36,6 +36,10 @@ DASHBOARD_HTML_NOT_FOUND_MARKER = "Dashboard HTML not found"
 
 _DEFAULT_PORT = 5476
 
+#: The Session Manager document that forwards a port. Here because a start names it in the
+#: lines it prints before the rest of the gateway is loaded; ``cloud.ssm`` runs it.
+SSM_PORT_FORWARD_DOC = "AWS-StartPortForwardingSession"
+
 _BIND_LOCAL = "127.0.0.1"
 _BIND_ALL = "0.0.0.0"
 
@@ -731,10 +735,7 @@ def format_dashboard_urls(
     if _is_ssm and not _is_ssh:
         # No SSH path to the box: an `ssh -NL` line would be useless (the SSM
         # user may have no SSH access at all). Point at the localhost link plus
-        # both ways to forward the port. The port-forward document name is owned
-        # by the cloud SSM module; import it rather than spelling it here.
-        from kiro_crew.cloud.ssm import _PORT_FORWARD_DOC
-
+        # both ways to forward the port.
         if has_custom_host:
             # A configured dashboard.url or non-loopback host is reachable
             # directly, so keep the working URL main printed; the forward hint
@@ -754,7 +755,7 @@ def format_dashboard_urls(
             lines.append(f"           (this machine calls itself {mh_ssm})")
         lines += [
             (
-                f"           or Session Manager: {_PORT_FORWARD_DOC} "
+                f"           or Session Manager: {SSM_PORT_FORWARD_DOC} "
                 f"(localPortNumber={port}, portNumber={port})"
             ),
             "           see docs/guides/cloud-instance-ssm-vs-ssh.md",

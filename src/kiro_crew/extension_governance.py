@@ -145,11 +145,16 @@ def _audit_degraded(action: str, scope: str) -> None:
         logger.warning("%s: governance unavailable; admitting", action, exc_info=True)
 
 
-def extension_install_denied(kind: str, ident: str) -> Optional[str]:
-    """Why installing extension *ident* of *kind* is refused, or ``None``."""
+def extension_install_denied(kind: str, ident: str, *, audit: bool = True) -> Optional[str]:
+    """Why installing extension *ident* of *kind* is refused, or ``None``.
+
+    ``audit=False`` is for a list that only shows the answer: nobody tried to install.
+    """
     if kind not in EXTENSION_KINDS:
         raise ValueError(f"unknown extension kind {kind!r}")
-    return _denied(EXTENSIONS_SCOPE, f"{EXTENSIONS_LIST}:{kind}:{ident}", action=f"install_{kind}")
+    return _denied(
+        EXTENSIONS_SCOPE, f"{EXTENSIONS_LIST}:{kind}:{ident}", action=f"install_{kind}", audit=audit
+    )
 
 
 def skill_package_denied(package: str, names: Optional[Sequence[str]]) -> Optional[str]:

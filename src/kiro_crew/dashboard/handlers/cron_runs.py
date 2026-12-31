@@ -54,6 +54,7 @@ from kiro_crew.dashboard.handlers.cron_shared import (
     _cron_unreadable_response,
     _invalid_path_id_response,
     _refuse_foreign_app_job,
+    _refuse_teammate_routine,
 )
 from kiro_crew.dashboard.notification_coordinator import unsaved
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
@@ -291,6 +292,8 @@ async def api_cron_run(request: web.Request) -> web.Response:
         return app_denied
     if (foreign := await _foreign_job_refusal(request, job_id, missing_ok=True)) is not None:
         return foreign
+    if (owners := await _refuse_teammate_routine(request, job_id)) is not None:
+        return owners
     # Freshness-guaranteed lookup: this endpoint is handed a job id minted by
     # ANOTHER process (`kirocrew cron add`, the MCP cron_add tool), which writes
     # crons.json directly. The cache-only `list_jobs()` would not see that job
@@ -299,6 +302,18 @@ async def api_cron_run(request: web.Request) -> web.Response:
     # as the list GET (api_crons); the read runs in a worker thread, so the loop is
     # not blocked.
     job = await state.crons.get_job_async(job_id)
+    owner = str(getattr(job, "created_by", ""))
+    if owner.startswith("app:"):
+        from kiro_crew.apps import boot_start
+
+        app_name = owner.removeprefix("app:")
+        if boot_start.is_starting(app_name, backend=True):
+            # That app's start brings its backend up and matches its stored jobs to its
+            # current manifest, which can remove this one.
+            starting = await boot_start.start_or_refuse(app_name, backend=True)
+            if starting is not None:
+                return starting
+            job = await state.crons.get_job_async(job_id)
     if not job:
         # The lookup above refreshed the unreadable-store latch: an unreadable store loads
         # as an empty list, so a missing job there is not a job that never existed.
@@ -392,6 +407,10 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
     from kiro_crew.chat_names import ClearedName
 
     slot_name = ClearedName(f"cron-{job_id}")
+    # Imported here: a module-level name would join the cron handlers facade's served set.
+    from kiro_crew.dashboard import tab_waits
+
+    await tab_waits.until_free(state, slot_name)
     # The job's tab key is held by an app's or a script cron's slot: it is not adopted (see
     # slot_ownership.app_holds_gateway_key), so there is no tab to open.
     if app_holds_gateway_key(
@@ -746,6 +765,10 @@ async def api_cron_history_all(request: web.Request) -> web.Response:
     names = {j.id: j.name for j in state.crons.list_jobs(include_disabled=True)}
     for run in runs:
         run["job_name"] = history_job_name(run, names)
+        # A Bot's check-ins are live jobs that ``GET /api/crons`` does not list.
+        # A plain yes or no from the jobs loaded now, the same that name the run: with
+        # an unreadable store ``GET /api/crons`` fails, and the page says so.
+        run["job_exists"] = run.get("job_id") in names
         for key in ("job_name", "summary", "trace", "error"):
             if run.get(key):
                 run[key] = redact_credentials(redact_exfiltration_urls(run[key])[0])[0]

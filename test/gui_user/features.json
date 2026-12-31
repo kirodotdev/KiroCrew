@@ -891,7 +891,7 @@
         "seed": "connections-two",
         "members": [],
         "feature_flags": [],
-        "notes": "McpRowSignIn on Connections tab is the other door."
+        "notes": "McpServerSignIn on the MCP Servers page is the other door."
       },
       "runnable": "needs-secret",
       "estimated_steps": 4,
@@ -1649,9 +1649,9 @@
       "id": "redirect-connections",
       "feature": "navigation",
       "title": "Redirect /connections",
-      "user_story": "As a user with an old bookmark, I want /connections to land on the Connections tab, so that deep links keep working.",
+      "user_story": "As a user with an old bookmark, I want /connections to land on the Connections page in Settings, so that deep links keep working.",
       "start_url": "/connections",
-      "entry_path": "Type /connections → /settings/connections",
+      "entry_path": "Type /connections → /settings/connections/connections",
       "preconditions": {
         "seed": "minimal",
         "members": [],
@@ -2429,7 +2429,7 @@
       "title": "Connections",
       "user_story": "As an operator, I want to install, enable and scope MCP servers, so that agents get exactly the tools they need.",
       "start_url": "/mcp",
-      "entry_path": "MCP Servers rail entry (/mcp), Servers view",
+      "entry_path": "Customize → MCP Servers (/mcp), Installed view; Settings → Connections & MCP → MCP Servers shows the same page",
       "preconditions": {
         "seed": "connections-two",
         "members": [
@@ -2440,7 +2440,7 @@
       },
       "runnable": "smoke",
       "estimated_steps": 3,
-      "rationale": "Core configuration path: the Connections tab lists two fixture MCP servers (one healthy, one disabled with a masked placeholder token) and enable/scope toggles work offline.",
+      "rationale": "Core configuration path: the MCP Servers page lists two fixture MCP servers (one healthy, one disabled with a masked placeholder token) and enable/scope toggles work offline.",
       "source": [
         "docs/feature-map/README.md",
         "website/src/App.tsx",
@@ -2465,12 +2465,12 @@
       "title": "MCP Servers › Sharing",
       "user_story": "As a user, I want to see each MCP server's state, opt servers in to stubbing and read the sharing assessment, so that I can manage MCP connections and diagnose tool outages.",
       "start_url": "/mcp",
-      "entry_path": "MCP Servers (/mcp?view=sharing): the sharing hero above, then the Sharing view → Per-server sharing tab with share switches, and the Sharing assessment tab",
+      "entry_path": "MCP Servers (/mcp?view=sharing), Sharing view: the sharing hero, then the Per-server sharing tab with share switches, and the Sharing assessment tab",
       "preconditions": {
         "seed": "connections-two",
         "members": [],
         "feature_flags": [],
-        "notes": "MCP Management renders at the top of the MCP Servers page (McpPage.tsx), with no Developer Mode needed. The old /settings/developer/mcp-pool and /developer?tab=mcp-pool links redirect there. Two views: Per-server sharing and Sharing assessment."
+        "notes": "MCP Management is the Sharing view of the MCP Servers page (McpPage.tsx), with no Developer Mode needed. The old /settings/developer/mcp-pool and /developer?tab=mcp-pool links redirect there. Two views: Per-server sharing and Sharing assessment."
       },
       "runnable": "nightly",
       "estimated_steps": 3,
@@ -2492,7 +2492,7 @@
       "title": "Connect a third-party service from the Services gallery",
       "user_story": "As a user, I want to sign in to GitHub, Notion, or similar, so that the agent can use those services.",
       "start_url": "/capabilities",
-      "entry_path": "Settings > Connections > Services gallery > provider card > Connect (OAuth relay)",
+      "entry_path": "Settings > Connections & MCP > Connections > a service > Connect (OAuth relay)",
       "preconditions": {
         "seed": "connections-two",
         "members": [],
@@ -4607,9 +4607,9 @@
       "id": "settings-computer-use-enable-toggle",
       "feature": "computer-use",
       "title": "Enable computer use and tune screenshot/tree options",
-      "user_story": "As a desktop user, I want to turn on Enable computer use and adjust Attach screenshots, Show cursor motion, Max tree nodes and Screenshot width, so that the agent can drive desktop apps my way.",
+      "user_story": "As a desktop user, I want to turn on Enable computer use and adjust Automatic screenshots in chats, Show cursor motion, Controls read per window and Screenshot width, so that the agent can drive desktop apps my way.",
       "start_url": "/settings/computer-use",
-      "entry_path": "Settings > Computer Use > Enable computer use toggle > Attach screenshots > Show cursor motion > Max tree nodes > Screenshot width",
+      "entry_path": "Settings > Computer Use > Enable computer use toggle > Automatic screenshots in chats > Show cursor motion > Controls read per window > Screenshot width",
       "preconditions": {
         "seed": "minimal",
         "members": [
@@ -6221,7 +6221,7 @@
       "title": "Configure push-to-talk shortcut key and mode",
       "user_story": "As a dashboard user, I want to set the dictation Shortcut key and how it works (hold/tap/both), so that I can start recording from the keyboard.",
       "start_url": "/settings/voice",
-      "entry_path": "Settings > Voice > Speech to text > Shortcut key select, How the key works button group, Tap vs hold cutoff",
+      "entry_path": "Settings > Voice > Fine-tuning > Dictation key > Shortcut key select, How the key works button group, Tap vs. hold cutoff",
       "preconditions": {
         "seed": "minimal",
         "members": [],
@@ -6247,7 +6247,7 @@
       "title": "Set local speech-to-text decode threads",
       "user_story": "As a dashboard user on a machine with many cores, I want to pick how many CPU threads the local speech model uses, so that dictation finishes sooner.",
       "start_url": "/settings/voice",
-      "entry_path": "Settings > Voice > Fine-tuning > Decode threads select",
+      "entry_path": "Settings > Voice > Fine-tuning > Advanced > Decode threads select",
       "preconditions": {
         "seed": "minimal",
         "members": [],
@@ -7142,7 +7142,7 @@
         "seed": "minimal",
         "members": [],
         "feature_flags": [],
-        "notes": "minimal leaves telemetry off, so the pane opens on 'Telemetry is off'. Stage before navigating: `KIROCREW_HOME=<lane home> kirocrew config set telemetry.enabled true` (applies live, no restart), send one chat turn (POST /api/chat {\"message\": \"hello\", \"slot\": \"starter\"}), then wait for the first metrics-*.jsonl shard under <lane home>/metrics (the exporter flushes every telemetry.export_interval_seconds, default 60). The next dashboard load opens the 'Performance metrics are on' notice; press Keep on. The pane then shows turn latency, the Latency/Startup tabs and the Instruments table."
+        "notes": "minimal leaves telemetry off, so the pane opens on 'Telemetry is off'. Stage before navigating: `KIROCREW_HOME=<lane home> kirocrew config set telemetry.enabled true` (applies live, no restart), send one chat turn (POST /api/chat {\"message\": \"hello\", \"slot\": \"starter\"}), then wait for the first metrics-*.jsonl.gz shard under <lane home>/metrics (the exporter flushes every telemetry.export_interval_seconds, default 60). The next dashboard load opens the 'Performance metrics are on' notice; press Keep on. The pane then shows turn latency, the Latency/Startup tabs and the Instruments table."
       },
       "runnable": "nightly",
       "estimated_steps": 2,

@@ -519,8 +519,9 @@ def test_headless_cli_conductor_until_done(acp_gateway, tmp_path):
 
         def _new_slot():
             _raise_if_cli_exited()
-            new = [r for r in _rows() if r.get("key") not in before]
-            return new[0] if new and new[0].get("trust") else None
+            # The home's own first chat can come up after *before* was read.
+            new = (r for r in _rows() if r.get("key") not in before)
+            return next((r for r in new if r.get("trust")), None)
 
         slot = wait_until(_new_slot, describe=lambda: "no trusted headless slot: " + _stderr_tail())
         assert slot.get("crew_mode_agent")

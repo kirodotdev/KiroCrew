@@ -80,6 +80,8 @@ async def _drain_offset_writes(client: Any) -> None:
     async def _drain() -> None:
         while client._handler_tasks:
             await asyncio.gather(*tuple(client._handler_tasks))
+            # A gather of done tasks does not yield; let their discard callbacks run.
+            await asyncio.sleep(0)
 
     await asyncio.wait_for(_drain(), timeout=30)
 

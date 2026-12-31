@@ -74,6 +74,44 @@ async def test_api_agent_config_put_succeeds(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_stored_access_token_is_shown_as_its_reference_and_kept_by_a_save(tmp_path):
+    """The rebuild writes the token into the spec. The page that shows the file gets the
+    reference, and saving what it was shown leaves the token in the file."""
+    from kiro_crew.connections import access_token as tokens
+    from kiro_crew.connections import get_provider
+
+    name, token = tokens.access_token_name("github"), "test_access_token_0123456789"
+    await tokens.open_vault().set(name, token)
+    entry = {
+        "url": get_provider("github")["mcp_url"],
+        "headers": {"Authorization": f"Bearer {token}"},
+    }
+    installed = tmp_path / "kirocrew.json"
+    installed.write_text(json.dumps({"name": "kirocrew", "mcpServers": {"github": entry}}))
+
+    request = MagicMock(spec=web.Request)
+    request.app = {"state": MagicMock()}
+    with (
+        patch("kiro_crew.dashboard.handlers._installed_agent_config", return_value=installed),
+        patch("kiro_crew.dashboard.handlers._reset_all_sessions", new_callable=AsyncMock),
+        patch("kiro_crew.dashboard.handlers.config_path", return_value=tmp_path / "config.json"),
+        patch("kiro_crew.agent.build_agent_config", return_value={}),
+        patch("kiro_crew.dashboard.handlers.agents.get_shipped_tools", return_value={}),
+    ):
+        request.method = "GET"
+        shown = json.loads((await api_agent_config(request)).body)
+        github = shown["mcpServers"]["github"]
+        assert github["headers"] == {"Authorization": f"Bearer secret://{name}"}
+
+        request.method = "PUT"
+        request.json = AsyncMock(return_value={"config": {**shown, "tools": ["@github"]}})
+        assert (await api_agent_config(request)).status == 200
+    saved = json.loads(installed.read_text(encoding="utf-8"))
+    assert saved["tools"] == ["@github"]
+    assert saved["mcpServers"]["github"]["headers"] == entry["headers"]
+
+
+@pytest.mark.asyncio
 async def test_api_agent_config_put_of_a_pending_config_json_hands_the_refusal_on(
     tmp_path, monkeypatch
 ):

@@ -86,6 +86,12 @@ describe('buildInboxItems', () => {
       expect(items.map(i => i.id)).toEqual(['session-approval:s1'])
       expect(items[0].kind === 'attention' && items[0].attention.approval).toBeUndefined()
       expect(items[0].kind === 'attention' && items[0].attention).not.toHaveProperty('crewCard')
+      // One of them flagged: the one item of the chat says so, whichever came first.
+      const flagged: AttentionItem = { ...one('a3'), approval: { ...one('a3').approval!, safety_flagged: '1' } }
+      for (const attention of [[one('a1'), flagged], [flagged, one('a1')]]) {
+        expect(build({ slots: [slot('s1')], attention })).toMatchObject([{ attention: { safety_flagged: '1' } }])
+      }
+      expect(items[0].kind === 'attention' && items[0].attention.safety_flagged).toBeUndefined()
     })
 
   it("keeps the conductor a Crew Mode worker's request is answered with", () => {
@@ -228,6 +234,15 @@ describe("fleetSources: a Bot's sessions in the bell's inbox", () => {
     expect(item.bot).toEqual({ slug: 'scout', name: 'Scout' })
   })
 
+  it('lists each open approval of a session, and dismissing the first leaves the second', () => {
+    const request = (n: number) => ({ origin: 'native' as const, request_id: `r${n}`, request_mid: `m${n}`, tool: 'shell', tool_input: `echo ${n}`, tool_kind: 'execute' })
+    const slots = [slot('w', { pending_approval: true, pending_approval_info: { ...request(1), more: [request(2)] } })]
+    const attention = fleet(slots, true).attention
+    expect(attention.map(a => [a.id, a.approval?.request_mid, a.approval?.tool_input])).toEqual([
+      ['native-approval:w:r1:m1', 'm1', 'echo 1'], ['native-approval:w:r2:m2', 'm2', 'echo 2']])
+    expect(build({ attention, slots, dismissed: ['native:w:r1:m1'] }).map(i => i.id)).toEqual(['native-approval:w:r2:m2'])
+  })
+
   it("lists a Bot session's question card", () => {
     const slots = [thread, slot('w', { created_by: 'member-scout', mate_root: 'member-scout', needs_input: true })]
     const questions = [{ slot: 'w', ask_id: 'q1', questions: [{ question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] }] }]
@@ -246,7 +261,7 @@ describe("fleetSources: a Bot's sessions in the bell's inbox", () => {
   it('leaves the All Dashboards scope exactly as it was', () => {
     const slots = [thread, slot('w', { created_by: 'member-scout', mate_root: 'member-scout', pending_approval: true }),
       slot('root', { crew_mode_root: true }), slot('worker', { crew_root: 'root', pending_approval: true })]
-    expect(fleetSources(slots)).toEqual({ slots: crewModeView(slots), crewWaiting: crewWaitingApprovals(slots), mateWaiting: mateWaitingThreads(slots) })
+    expect(fleetSources(slots)).toEqual({ slots: crewModeView(slots), crewWaiting: crewWaitingApprovals(slots), mateWaiting: mateWaitingThreads(slots), flaggedBehind: {} })
     const before = buildCommandCenter({ root: null, subagents: {}, workflows: [], questions: [], approvals: [],
       slots: crewModeView(slots), crewWaiting: crewWaitingApprovals(slots), mateWaiting: mateWaitingThreads(slots) }, 0)
     expect(buildCommandCenter({ root: null, subagents: {}, workflows: [], questions: [], approvals: [], ...fleetSources(slots) }, 0)).toEqual(before)

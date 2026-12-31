@@ -93,9 +93,10 @@ class Posting:
 
     Enforced here, at the server's own dispatch, because a bot that reads its action
     key can call this server without Kiro Crew's facade. A bot posts only once the
-    host said so (``set_posting``, harness only, asked of the bot's
-    ``capabilities.messaging`` grant and ``channels`` member), so a host that cannot
-    ask the policy leaves it unable to post.
+    host said so (``set_posting``, harness only). For the built-in server the host
+    asks only that the bot has a chat session; for a ``channel_servers`` entry
+    running this package it asks the bot's ``capabilities.messaging`` grant and
+    ``channels`` member, so a host that cannot ask leaves it unable to post.
 
     *conversation*, when set, asks the policy's posture whether this chat may use
     a conversation; every model tool call that names one is asked, and

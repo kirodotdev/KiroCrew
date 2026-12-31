@@ -156,7 +156,7 @@ function Ensure-Python {
         Write-Err "No Python >= $MinPyMajor.$MinPyMinor found."
     }
     Write-Host "         Install one, then re-run:" -ForegroundColor Yellow
-    Write-Host "           winget install Python.Python.3.12" -ForegroundColor Yellow
+    Write-Host "           winget install --source winget Python.Python.3.12" -ForegroundColor Yellow
     Write-Host "         or point this target at an existing interpreter:" -ForegroundColor Yellow
     Write-Host "           .\make.ps1 backend -Py C:\path\to\python.exe" -ForegroundColor Yellow
     throw "python >= $MinPyMajor.$MinPyMinor not found"
@@ -260,7 +260,7 @@ function Ensure-Node {
     $node = Get-Command node -ErrorAction SilentlyContinue
     if (-not $node) {
         Write-Err "node not found. Install Node >= $MinNodeMajor.$MinNodeMinor and re-run:"
-        Write-Host "           winget install OpenJS.NodeJS.LTS" -ForegroundColor Yellow
+        Write-Host "           winget install --source winget OpenJS.NodeJS.LTS" -ForegroundColor Yellow
         throw "node not found"
     }
 
@@ -272,7 +272,7 @@ function Ensure-Node {
     $ok = ($maj -gt $MinNodeMajor) -or ($maj -eq $MinNodeMajor -and $min -ge $MinNodeMinor)
     if (-not $ok) {
         Write-Err "node $ver is below the frontend bundler's floor ($MinNodeMajor.$MinNodeMinor)."
-        Write-Host "         Upgrade: winget install OpenJS.NodeJS.LTS" -ForegroundColor Yellow
+        Write-Host "         Upgrade: winget install --source winget OpenJS.NodeJS.LTS" -ForegroundColor Yellow
         throw "node $ver too old"
     }
     Write-Ok "node $ver"
@@ -435,7 +435,7 @@ function Get-BashPath {
     }
     Write-Err "bash not found. The desktop targets run packaging/build-desktop.sh,"
     Write-Host "         which needs the Git for Windows bash:" -ForegroundColor Yellow
-    Write-Host "           winget install Git.Git" -ForegroundColor Yellow
+    Write-Host "           winget install --source winget Git.Git" -ForegroundColor Yellow
     throw "bash not found"
 }
 

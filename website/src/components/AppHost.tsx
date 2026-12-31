@@ -31,8 +31,10 @@ import { errMessage } from '../utils/thunkError'
 import { i18nT } from '../i18n/t'
 import { appDisplayName, appDescription } from './appstore/appManifest'
 import { withBase } from '@/lib/basePath'
+import { subscribeAppEvent } from '../utils/appEvents'
 import { grantedEvents, useAppSlotPush } from '../utils/appSlotPush'
 import { guideAppRootProps } from '../guide/appTargets'
+import AppGuideHost from '../guide/AppGuideHost'
 
 /** The guide root around an app's routed page adds no box: see `guide/appTargets.ts`. */
 const GUIDE_ROOT_STYLE = { display: 'contents' } as const
@@ -439,21 +441,15 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
     [app.name, resetKey] // eslint-disable-line react-hooks/exhaustive-deps
   )
 
-  // WebSocket event subscription bridge
-  // TODO: Apps currently only receive CustomEvents; integrate WebSocket subscription when app event forwarding is implemented.
-  const subscribeFn = useCallback((event: string, cb: (data: unknown) => void) => {
-    // For now, use a simple CustomEvent bridge.
-    // Apps subscribe to events, and the host's WebSocket handler dispatches them.
-    const handler = (e: Event) => cb((e as CustomEvent).detail)
-    window.addEventListener(`mc:app:${event}`, handler)
-    return () => window.removeEventListener(`mc:app:${event}`, handler)
-  }, [])
-
   const navigateFn = useCallback((path: string) => navigate(path), [navigate])
   // Signals only the slots the app's APPROVED event declarations admit.
-  const slotPush = useAppSlotPush(
-    app.name,
-    grantedEvents(allowedEvents, app.approvedGrants ? (app.approvedGrants.events ?? []) : null),
+  const granted = grantedEvents(allowedEvents, app.approvedGrants ? (app.approvedGrants.events ?? []) : null)
+  const slotPush = useAppSlotPush(app.name, granted)
+  const grantedRef = useRef(granted)
+  grantedRef.current = granted
+  const subscribeFn = useCallback(
+    (event: string, cb: (data: unknown) => void) => subscribeAppEvent(app.name, event, cb, grantedRef.current),
+    [app.name],
   )
 
   // Kept explicit rather than relying on the SDK's default, which is byte-identical:
@@ -535,7 +531,11 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
                 {/* The guide's root for the routed page (`guide/appTargets.ts`).
                     `display: contents` draws no box of its own, so the app's own
                     elements lay out exactly as they would without it. */}
-                {guideRoot ? <div style={GUIDE_ROOT_STYLE} {...guideAppRootProps(app.name)}><LazyApp /></div> : <LazyApp />}
+                {guideRoot ? (
+                  <AppGuideHost app={app.name} displayName={appDisplayName(app)} active={active}>
+                    <div style={GUIDE_ROOT_STYLE} {...guideAppRootProps(app.name)}><LazyApp /></div>
+                  </AppGuideHost>
+                ) : <LazyApp />}
               </ChatLinkClaimContext.Provider>
             </KeepAliveContext.Provider>
           )}

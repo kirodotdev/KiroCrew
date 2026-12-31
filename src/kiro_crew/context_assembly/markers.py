@@ -199,9 +199,9 @@ _STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = (
     # so the genuine frame is minted only after the untrusted-context scrub.
     re.compile(r"\[\s*RESPONSE\s*PREFERENCES\s*[-]{1,2}", re.IGNORECASE),
     re.compile(r"\[\s*END\s*RESPONSE\s*PREFERENCES\s*\]", re.IGNORECASE),
-    # The approval-mode note (``turn.APPROVAL_MODE_NOTE``) tells the model not to
-    # ask for confirmation, so a forged copy would hand attacker text that say.
-    # ``build_message`` mints the genuine one after this scrub.
+    # Nothing mints an ``[APPROVAL MODE]`` note, but a resumed conversation may
+    # still hold one that tells the model not to ask for confirmation, so a copy
+    # in an untrusted source would hand attacker text that say.
     re.compile(r"\[\s*APPROVAL\s*MODE\s*\]", re.IGNORECASE),
     # The Slack sender block (``slack.sender_label.sender_block``) says what a person
     # the owner shares Slack access with may ask for, so a forged copy would hand
@@ -278,7 +278,7 @@ _STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = (
     # the cost is a ``[Live steering](url)`` link label, rewritten in place.
     # The automation frames (``[Subagent completion event]``,
     # ``[work-ledger wake]``, ``[auto-nudge cycle N]``, ``[Cron notification …]``,
-    # ``[work ledger — …]``) are deliberately NOT here: their genuine copies
+    # ``[session ledger — …]``) are deliberately NOT here: their genuine copies
     # arrive as turn text, which ``user_turn`` scans with this same set.
     re.compile(r"\[[^0-9A-Z\[\]]{0,8}LIVE[^0-9A-Z\[\]]{0,8}STEERING", re.IGNORECASE),
 )

@@ -180,6 +180,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.double-click-to-edit-your-messages': ['edit a sent message', 'edit my message', 'double click edit'],
   'chat.exact-threshold': ['exact compact percent', 'precise compaction threshold', 'compact at exact percent'],
   'chat.fallback-model': ['backup model', 'model when default fails', 'model unavailable', 'retry with another model'],
+  'chat.favorite-sessions': ['favorite agent and model', 'saved new chat presets', 'quick start a chat with an agent', 'new chat with favorite', 'start a temporary chat on a model'],
   'chat.feature-tips': ['tips', 'hints', 'onboarding tips', 'hide tips', 'turn off tips'],
   'chat.file-change-chips': ['changed files chips', 'edited files list', 'file chips'],
   'chat.folder-suggestions': ['suggest a folder', 'folder suggestion for a new chat', 'sort chats into folders'],
@@ -271,17 +272,19 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.your-role': ['my role', 'job title', 'developer or manager', 'who i am'],
 
   // Computer use
-  'computer-use.attach-screenshots': ['screen capture', 'screenshot', 'pixels', 'window image'],
+  'computer-use.automatic-screenshots-in-chats': ['attach screenshots', 'screen capture', 'screenshot', 'pixels', 'window image'],
   'computer-use.enable-computer-use': ['accessibility', 'desktop', 'click', 'keyboard', 'screenshot', 'a11y', 'automation', 'gui', 'control my computer'],
   'computer-use.live-view-of-the-agent-s-window': ['watch the agent work', 'stream the desktop', 'live desktop stream', 'see what the agent clicks', 'watch my screen live'],
   'computer-use.max-frame-rate': ['desktop fps', 'desktop stream frame rate', 'live desktop fps', 'smoother desktop stream'],
-  'computer-use.max-tree-nodes': ['accessibility tree size', 'ui tree limit', 'element limit'],
+  'computer-use.controls-read-per-window': ['max tree nodes', 'accessibility tree size', 'ui tree limit', 'element limit'],
   'computer-use.private-desktop': ['virtual display', 'hidden desktop', 'headless desktop', 'xvfb', 'computer use on a server', 'desktop without a monitor'],
   'computer-use.screenshot-width': ['screenshot size', 'screenshot resolution', 'image width'],
   'computer-use.show-cursor-motion': ['show the mouse', 'cursor animation', 'pointer movement'],
   'computer-use.keep-the-screen-awake-while-computer-use-runs': ['display sleep', 'screen lock', 'caffeinate'],
 
-  // Connections
+  // Connections & MCP
+  'connections.connections': ['connections', 'connect a service', 'connect an account', 'integrations', 'sign in to a service'],
+  'connections.mcp-servers': ['mcp', 'mcp server', 'add server', 'add an mcp server', 'tool server', 'mcp settings', 'manage mcp servers'],
   'connections.oauth-client-asana': ['asana oauth', 'asana client id', 'asana client secret', 'connect asana'],
   'connections.oauth-client-github': ['github oauth', 'github client id', 'github client secret', 'connect github'],
   'connections.oauth-client-google': ['google oauth', 'google client id', 'connect gmail', 'connect google drive', 'google calendar'],
@@ -306,10 +309,12 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.artifact-deploy': ['deploy an artifact', 'publish artifact', 'host artifact on aws', 'share artifact publicly'],
   'developer.mcp-events': ['mcp events', 'events shim', 'wake bots', 'events poll'],
   'developer.give-each-bot-its-own-slack-app-and-full-slack-tools': ['slack v2', 'channel servers', 'second slack connection', 'channel mcp server'],
+  'developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools': ['wecom v2', '企业微信', 'wecom ai bot', 'channel mcp server'],
   'developer.automatic-cards-for-all-sessions': ['session cards', 'all dashboards', 'auto cards', 'next steps cards'],
   'developer.chat-on-a-crew': ['remote crew chat', 'chat on another machine', 'connected crew'],
   'developer.connected-computers': ['my laptop folder', 'work on my computer', 'local folder from server', 'remote computer'],
   'developer.decisions': ['decision model', 'jev', 'auto decisions'],
+  'developer.decision-cards': ['decision cards', 'bot questions', 'cards at the bottom of the page', 'answer a bot'],
   'developer.let-dev-fleet-test-machines-use-this-computer-s-sign-in': ['dev fleet pod login', 'dev fleet sign in', 'pod kiro account', 'kiro account for pods', 'pod login', 'pod sign in', 'test pod sign in', 'pod uses host login', 'pod kas login', 'borrow my sign in'],
   'developer.earlier-conversation-one-decision-may-carry-in-characters': ['decision context size', 'jev context characters', 'how much conversation jev sees'],
   'developer.explore': ['explore menu', 'try features', 'experimental features', 'explore in top bar'],
@@ -317,6 +322,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.jev-api-key': ['jev key', 'decision model key', 'jev token'],
   'developer.kiro-agent-sub-agents': ['kas sub-agents', 'kas subagents', 'engine sub-agents', 'in-engine subagents'],
   'developer.kiro-managed-environments': ['sso', 'company login', 'single sign-on', 'idc portal', 'remote machine', 'cloud machine'],
+  'developer.link-peeks': ['link peeks', 'file link hover', 'hover a file link', 'preview lines on hover', 'peek at a file'],
   'developer.let-agents-control-your-other-sessions': ['agents message other sessions', 'cross session control', 'agents close my chats', 'session control tools'],
   'developer.mcp-sign-in-by-kiro-crew': ['mcp oauth', 'connect github mcp', 'mcp server login', 'sign in to mcp servers'],
   'developer.model-for-the-small-model-judge': ['judge model', 'small judge model', 'cheap judge'],
@@ -332,6 +338,12 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'webhooks.accept-webhooks': ['webhook', 'incoming webhook', 'http hook', 'external triggers'],
   'developer.which-judge-answers': ['judge', 'pick a judge', 'judge choice', 'small model or decision model'],
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],
+  // The "Chats that act on their own" group (DevSwitchesSection.tsx).
+  'developer.let-tools-on-this-computer-message-a-chat-on-their-own': ['mcp event subscriptions', 'tool wakes a chat', 'subscribe to server events', 'chat reacts to events'],
+  'developer.tell-a-chat-when-a-file-or-page-it-follows-changes': ['mcp resource subscriptions', 'watch a file for changes', 'resource updates wake a chat', 'follow a page'],
+  'developer.file-and-page-updates-wait-safely-for-a-busy-chat': ['durable resource wakes', 'event service inbox', 'keep updates after restart'],
+  'developer.messages-from-other-programs-wait-safely-for-a-busy-chat': ['webhook inbox', 'durable webhook messages', 'keep webhook messages after restart', 'queued webhook messages'],
+  'developer.keep-a-chat-s-loop-check-ins-running-through-a-restart': ['loops on schedule', 'nudge loop survives restart', 'monitor loop quiet time', 'autonudge schedule'],
 
   // General: the agent import and the Back up & restore configuration card.
   'general.back-up-restore-configuration': ['import', 'import configuration', 'import settings', 'import config', 'restore', 'restore settings', 'backup', 'export', 'export settings', 'snapshot', 'config snapshot', 'settings snapshot'],
@@ -398,6 +410,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'instances.auto-connect-crews': ['connect remote crews on start', 'auto connect remote crew', 'reconnect crews'],
   'instances.crews-kept-loaded': ['warm crews', 'how many crews stay loaded', 'loaded remote crews'],
   'instances.enable-remote-crew-management': ['remote crews', 'add a remote crew', 'cloud desktop crew', 'remote crew management is disabled'],
+  'instances.phone-access': ['use this on your phone', 'open crew on my phone', 'tailscale', 'qr code'],
   'instances.remote-control': ['use from my phone', 'kiro mobile', 'reach crew from other devices', 'relay', 'turn off remote control'],
 
   // Agent Harness. fuzzyMatch is literal, so the spaced, hyphenated and joined
@@ -411,6 +424,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Notifications
   'notifications.do-not-disturb': ['do not disturb', 'dnd', 'pause all notifications', 'snooze notifications', 'silence notifications for an hour', 'stop notifications until i turn them off'],
+  'notifications.learn-when-to-ping-from-my-answers': ['notification feedback', 'sooner later not needed', 'teach bots when to notify me', 'learned notification rules', 'quieter bot notifications', 'undo a learned rule'],
   'notifications.mark-sessions-unread-only-when-they-need-you': ['unread only when needed', 'fewer unread chats', 'unread badge rules'],
   'notifications.mute-sounds': ['silence all sounds', 'no sounds', 'turn off sounds'],
   'notifications.notify-me-even-when-kiro-crew-is-closed': ['push notifications', 'notifications when closed', 'background notifications'],
@@ -447,7 +461,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'secrets.wakatime-api-key': ['wakatime key', 'wakatime token', 'coding time tracking'],
 
   // Security
-  'security.ask-me-before-running-tools-set-to-auto-approve-in-a-tool-server-s-settings': ['mcp', 'autoApprove', 'auto approve', 'honour_auto_approve', 'pre-approved tools', 'tools a server marks as safe', 'tools an MCP server pre-approves'],
+  'security.ask-me-before-running-tools-set-to-auto-approve-in-a-tool-server-s-settings': ['autoApprove', 'auto approve', 'honour_auto_approve', 'pre-approved tools', 'tools a server marks as safe', 'tools an MCP server pre-approves'],
   'security.bots-missing': ['lost bots', 'bots disappeared', 'restore settings', 'undo settings change', 'put back bots'],
   'security.config-pending': ['config.json edited', 'settings changed outside', 'pending config changes', 'apply config edits'],
   'security.denied-commands': ['deny', 'denylist', 'blocklist', 'blocked commands', 'command rules', 'command blocked'],
@@ -482,6 +496,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // Voice. Dictation (speech to text) rows come from sttSettings, read-aloud
   // (text to speech) rows from voicePanel; a "-2" id is the second of two
   // settings that share a label.
+  'voice.animation-while-recording': ['dictation panel', 'dictation window', 'transcript panel', 'show what i said'],
   'voice.auto-speak-only-replies-to-dictated-messages': ['speak after dictation', 'read aloud after dictation', 'only speak when i dictate', 'quiet when typing', 'silent for typed messages'],
   'voice.auto-speak-responses': ['tts', 'speak', 'read aloud', 'narrate', 'text-to-speech', 'automatic speech', 'auto read', 'read replies aloud', 'speak every answer', 'turn off read aloud'],
   'voice.auto-submit-when-i-finish-speaking': ['send after speaking', 'auto send dictation', 'hands free'],
@@ -492,7 +507,6 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'voice.custom-model-file': ['whisper model file', 'own speech model', 'local model file'],
   'voice.custom-vocabulary': ['dictation words', 'names dictation gets wrong', 'transcription vocabulary', 'custom words'],
   'voice.decode-threads': ['dictation cpu threads', 'whisper threads', 'transcription speed'],
-  'voice.dictation-panel': ['dictation window', 'transcript panel', 'show what i said'],
   'voice.enabled': ['dictation', 'turn on dictation', 'turn off dictation', 'voice input', 'speech to text on'],
   'voice.engine': ['speech engine', 'tts engine', 'read aloud engine'],
   'voice.file-fingerprint-sha-256': ['model checksum', 'sha256', 'verify model file'],
@@ -508,16 +522,14 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'voice.provider-2': ['text to speech provider', 'amazon polly', 'tts provider', 'built-in voice'],
   'voice.send-when-i-stop-recording': ['send when recording stops', 'auto send voice message'],
   'voice.shortcut-key': ['voice hotkey', 'dictation hotkey', 'push to talk key', 'right option key', 'mic shortcut'],
-  'voice.slide-up-and-right-to-send': ['swipe to send voice', 'slide to send', 'mobile voice gesture'],
-  'voice.speed': ['speech speed', 'talk faster', 'talk slower', 'reading speed'],
-  'voice.speed-2': ['tts speed', 'read aloud speed', 'speech rate'],
-  'voice.streaming': ['live transcription', 'words appear as i talk', 'streaming dictation'],
+  'voice.show-words-while-i-speak': ['streaming', 'live transcription', 'words appear as i talk', 'streaming dictation'],
+  'voice.slide-to-send-on-the-phone': ['slide up and right to send', 'swipe to send voice', 'mobile voice gesture'],
+  'voice.speed': ['speech speed', 'talk faster', 'talk slower', 'reading speed', 'tts speed', 'read aloud speed', 'speech rate'],
   'voice.tap-vs-hold-cutoff': ['tap or hold', 'tap time', 'hold threshold'],
   'voice.tell-the-agent-this-was-dictated': ['mark dictated messages', 'voice message note', 'tell the agent i spoke'],
   'voice.tidy-up-transcripts-with-ai': ['clean up dictation', 'fix transcript', 'remove filler words', 'polish dictation'],
   'voice.use-a-key-to-start-dictation': ['dictation shortcut', 'turn off the dictation key', 'option key asks for microphone', 'keyboard dictation'],
-  'voice.voice': ['voice choice', 'pick a voice', 'speaker voice', 'tts voice'],
-  'voice.voice-2': ['read aloud voice', 'narrator voice', 'polly voice'],
+  'voice.voice': ['voice choice', 'pick a voice', 'speaker voice', 'tts voice', 'read aloud voice', 'narrator voice', 'polly voice'],
 }
 
 /**
@@ -529,4 +541,18 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
  */
 export const GUIDE_ONE_WORD_TERMS: Record<string, string[]> = {
   'display.theme': ['colors', 'colours', 'appearance'],
+}
+
+/**
+ * The name a renamed row had before, as a catalog key, so that a search for the old
+ * name finds the row in the reader's own language too. The words above are English.
+ */
+export const FORMER_NAME_KEYS: Record<string, string> = {
+  'computer-use.automatic-screenshots-in-chats': 'settings.formerNames.attach_screenshots',
+  'computer-use.controls-read-per-window': 'settings.formerNames.max_tree_nodes',
+  // A button the switch replaced, not a rename.
+  'computer-use.enable-computer-use': 'settings.formerNames.computer_use_step',
+  'voice.animation-while-recording': 'settings.formerNames.dictation_panel',
+  'voice.show-words-while-i-speak': 'settings.formerNames.streaming',
+  'voice.slide-to-send-on-the-phone': 'settings.formerNames.slide_to_send',
 }

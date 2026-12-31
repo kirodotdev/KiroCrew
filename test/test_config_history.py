@@ -37,7 +37,7 @@ from kiro_crew.config.loader import ConfigWriteRefused, config_path, update_conf
 from kiro_crew.notifications import config_history_note
 from kiro_crew.notifications.bus import NotificationBus
 from kiro_crew.platform_compat import IS_POSIX
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, wait_until
 
 SECRET = "sk-not-a-real-key-0123456789"
 
@@ -89,9 +89,23 @@ def _on_disk() -> dict:
 
 
 def _written_after_the_newest() -> None:
-    """Say so in the file's time, which the kernel takes from a coarser clock than Python's."""
+    """Say so in the file's time, which the kernel takes from a coarser clock than Python's.
+
+    Returns once the clock the history reads is past that time: on Windows it can stand still
+    for 16 ms, and a version from the future counts as one from now.
+    """
     moment = config_history.copies()[0].since.timestamp() + 0.001
     os.utime(config_path(), (moment, moment))
+    wait_until(lambda: config_history.datetime.now(timezone.utc).timestamp() > moment)
+
+
+class _CoarseClock(datetime):
+    """A clock that stands still for 16 ms at a time, as on Windows."""
+
+    @classmethod
+    def now(cls, tz=None):
+        tick = 0.016
+        return cls.fromtimestamp(time.time() // tick * tick, tz)
 
 
 def _kept() -> list[dict]:
@@ -427,7 +441,11 @@ class _State:
     async def _rewrite_notifications_async(self) -> None:
         pass
 
-    async def ack_notification(self, ts: str) -> bool:
+    async def ack_notification(self, ts: str, *, fields: dict | None = None) -> bool:
+        # As the coordinator once the write lands: the note is read, with *fields* set.
+        for note in self.notes:
+            if note["ts"] == ts:
+                note.update({**(fields or {}), "acked": True})
         self.acked.append(ts)
         return True
 
@@ -477,7 +495,7 @@ def test_a_copy_another_process_wrote_ends_the_failure(monkeypatch) -> None:
     assert config_history.failure() is not None
     os.utime(copy.path, (later, later))
     config_history.keep(copy.path.read_bytes())
-    assert config_history.failure() is None and config_history.writes_land()
+    assert config_history.failure() is None and config_history.writes_land(math.inf)
 
 
 def test_a_copy_on_a_remote_windows_volume_is_kept_from_the_event_loop(monkeypatch) -> None:
@@ -633,6 +651,16 @@ def test_a_restore_passes_the_bot_loss_refusal_and_can_be_undone(sealed, capsys)
     assert _on_disk() == _doc(bots=3)
 
 
+def test_a_restore_counts_one_bot_and_several_in_words(capsys) -> None:
+    _save(_doc(bots=1))
+    _save(_doc(bots=2))
+    two, one = config_history.copies()
+    _restore(one.digest)
+    assert ": 1 Bot, " in capsys.readouterr().out
+    _restore(two.digest)
+    assert ": 2 Bots, " in capsys.readouterr().out
+
+
 def test_a_restore_works_when_the_file_no_longer_parses(monkeypatch) -> None:
     monkeypatch.setattr(lp, "enforcement_active", lambda: False)
     _save(_doc(bots=3))
@@ -748,7 +776,7 @@ def test_a_restore_over_a_held_outside_edit_keeps_the_edit(
     assert f"To undo this: kirocrew config restore {config_history.digest(_doc(note=2))}" in out
     assert "It was not applied" in out
     [aside] = _aside()
-    assert f"set aside in {aside}. To use it, copy all of its text" in caplog.text
+    assert f"set aside in {aside}. To use it, run `kirocrew config edit`" in caplog.text
     copied = shutil.copy(aside, tmp_path / "copy.json")
     _config_cmd(
         argparse.Namespace(config_action="set", file=str(copied), local=False, key=None, value=None)
@@ -1075,12 +1103,15 @@ def test_no_writer_gets_in_during_a_restore(monkeypatch, fails) -> None:
     assert open_moments == []
 
 
+@pytest.mark.parametrize("clock", [datetime, _CoarseClock], ids=["fine clock", "coarse clock"])
 @pytest.mark.parametrize("landed", ["an outside write", "a save"])
 def test_the_version_a_load_read_is_kept_even_if_the_file_changes_at_once(
-    sealed, monkeypatch, landed
+    sealed, monkeypatch, landed, clock
 ) -> None:
     from kiro_crew.config.live import ConfigWatch
 
+    # The name this module reads, not the standard library's own clock.
+    monkeypatch.setattr(config_history, "datetime", clock)
     _save(_doc(note="first"))
     _write_outside(_doc(note="loaded"))
     _written_after_the_newest()

@@ -503,7 +503,8 @@ async def test_index_caches_html_and_rerereads_only_on_rebuild(tmp_path, monkeyp
     # Simulate a rebuild: new content AND a strictly newer mtime.
     stale = fake_index.stat().st_mtime_ns
     fake_index.write_text("<html>spa-shell-v2</html>", encoding="utf-8")
-    os.utime(fake_index, ns=(stale + 1_000_000_000, stale + 1_000_000_000))
+    # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+    os.utime(fake_index, ns=(stale + 2_000_000_000, stale + 2_000_000_000))
 
     resp3 = await core.index(_make_request(path="/", remote="127.0.0.1"))
     assert (

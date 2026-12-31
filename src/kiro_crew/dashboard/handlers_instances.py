@@ -412,11 +412,11 @@ async def api_instances_update(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "connection_method/ssm_target/aws_profile/aws_region cannot be "
-                    "edited on an instance Kiro Crew launched — Stop/Start/Delete "
-                    "resolve the real EC2 stack through these fields, so changing "
-                    "them here would strand a running, billing instance with no "
-                    "dashboard path to reach it"
+                    (
+                        "Connection method, SSM target, AWS profile and AWS region cannot be "
+                        "edited on a crew that Kiro Crew launched. Stop, Start and Delete use "
+                        "them to reach the running instance."
+                    )
                 ),
                 "code": "cloud_instance_addressing_locked",
             },
@@ -504,8 +504,10 @@ async def api_instances_update(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "could not close the current tunnel, so the new settings were "
-                    "not saved; disconnect this crew and try again"
+                    (
+                        "The current tunnel could not be closed. Disconnect this crew,"
+                        " then try again."
+                    )
                 ),
                 "code": "tunnel_teardown_failed",
             },
@@ -606,8 +608,10 @@ async def api_instances_remove(request: web.Request) -> web.Response:
                     return web.json_response(
                         {
                             "error": (
-                                f"crew {candidate} could not be disconnected, so its forward "
-                                f"is still running. Nothing was removed. Retry once it is down."
+                                (
+                                    f"Crew {candidate} could not be disconnected. Remove this crew again "
+                                    "once that crew is disconnected."
+                                )
                             ),
                             "code": "remove_teardown_failed",
                         },
@@ -1392,6 +1396,10 @@ async def api_instances_send_session(request: web.Request) -> web.Response:
             {"error": "slot must be a non-empty string", "code": "transfer_missing_slot"},
             status=400,
         )
+    from kiro_crew.dashboard import tab_waits
+
+    if (loading := await tab_waits.hold_for_chat(request, slot_key)) is not None:
+        return loading
     slot = state._slots.get(slot_key)
     if slot is None:
         _audit("send_session", "denied", request_id=instance_id, error="slot not found")

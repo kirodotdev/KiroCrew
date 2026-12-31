@@ -9,12 +9,12 @@ using. Its ``computer_*`` calls go through the same chokepoint as any other chat
   while a desktop turn is live, and :func:`desktop_caller`, the one reading every
   decision below makes from a session key and whether the transport attested it;
 * :mod:`.hold`: the latch the person's Stop, Pause and takeover move, whose run is
-  one desktop chat's alone, and the pointer rule;
+  one desktop chat's alone, the pointer rule and the refused real click behind;
 * :func:`screenshots_withheld`: the screenshot switch. Screenshots are withheld from a
   desktop caller unless the keystone ``desktop_agent_screenshots`` leaf is a literal
   ``true``;
 * :func:`approval_declined`: a desktop session's approval request is declined at once
-  when its run is not running or paused;
+  when its run is not running, paused or set aside at a card;
 * :func:`calling` and :func:`call_attested`: whether the call running on this thread
   came with an attested key, for the observation ceiling, which is asked by key alone.
 
@@ -29,7 +29,7 @@ import logging
 import sys
 import threading
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Final, Iterator
+from typing import TYPE_CHECKING, Callable, Final, Iterator
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use.desktop_agent import hold, identity
@@ -155,8 +155,8 @@ def draws_unasked(server: str, tool: str, session_key: str) -> bool:
     The narrowest exemption there is: these two names of ``kirocrew-core``, from a desktop
     agent chat's own session, on a Mac. They are no reads, and no other tool or chat gets
     this. What makes it safe is what a drawing is held to, not that anyone agreed to it:
-    clicks go through it, the ghost says whose it is, it is cleared by time, by Stop and by
-    the next action, and no text of it lies over System Settings.
+    clicks go through it, the ghost says whose it is, a clear and Stop end it, it is hidden
+    beside a password field or a macOS prompt, and no text of it lies over System Settings.
     """
     if tool not in DRAWING_TOOLS or server != CORE_MCP_SERVER or not platform_compat.IS_MACOS:
         return False
@@ -173,18 +173,20 @@ def approval_declined(session_key: str) -> bool:
     *session_key* is the session the chat runner asks for, which the gateway named
     itself, so it is read as attested (:func:`desktop_caller`). ``False`` for a caller
     that is not a desktop caller. A desktop caller's request is asked only while the
-    run is running or paused for its own desktop chat; once the run is stopped or has
-    ended, or is another chat's, it is declined, and so it is when the hold cannot be
-    read.
+    run is running or paused for its own desktop chat, or is set aside at a card
+    (``Hold.is_aside``); once the run is stopped or has ended, or is another chat's, it is
+    declined, and so it is when the hold cannot be read.
     """
     caller = desktop_caller(session_key, attested=True)
     if not caller.desktop:
         return False
     try:
+        root = caller.root
+        if hold.get_hold().is_aside(root):
+            return False
         run = hold.get_hold().snapshot()
         if run.state not in (hold.RUN_RUNNING, hold.RUN_PAUSED):
             return True
-        root = caller.root
         return not (bool(run.session_key) and isinstance(root, str) and root == run.session_key)
     except Exception:
         logger.debug("desktop agent approval check failed", exc_info=True)
@@ -220,6 +222,34 @@ def pointer_refusal() -> "str | None":
         return hold.REFUSAL_PERSON_ACTIVE
 
 
+def click_behind_refusal(window: str, front: "Callable[[], bool | None]") -> "str | None":
+    """The refusal of a real-pointer click on *window*, or ``None`` when its app is in front or
+    this request has tried ``sky_click`` there. *front* asks the app, ``None`` when it does not
+    say; not called when the answer changes nothing."""
+    if hold.get_hold().sky_click_tried(window) or (is_front := front()):
+        return None
+    return hold.REFUSAL_CLICK_UNSURE if is_front is None else hold.REFUSAL_CLICK_BEHIND
+
+
+@contextmanager
+def sky_clicking(window: str, run: int) -> Iterator[None]:
+    """Held around a desktop session's ``sky_click`` on *window*, let through in *run*: one it
+    has a form of, a single or double left click.
+
+    It counts as tried once the driver has answered, with a refusal too: where macOS or the
+    app takes no ``sky_click``, the real pointer is what is left. A call that never reached
+    the driver (the window moved, say) does not count.
+    """
+    from kiro_crew.computer_use.service import ActionRefused
+
+    try:
+        yield
+    except ActionRefused:
+        hold.get_hold().note_sky_click(window, run)
+        raise
+    hold.get_hold().note_sky_click(window, run)
+
+
 def drawings() -> "Drawings | None":
     """What the desktop agent has drawn (:mod:`.drawing`), or ``None`` when it never drew.
 
@@ -230,12 +260,12 @@ def drawings() -> "Drawings | None":
     return made() if made is not None else None
 
 
-def acting() -> None:
-    """BLOCKING, for a moment. A desktop session's mutating verb was admitted and begins, or
-    is over, so the drawing goes: the act may change what it points at."""
+def end_drawings(reason: str, session_key: str = "", *, ago: float = 0.0) -> None:
+    """The person ended what the chat *session_key* has drawn, or for ``""`` every chat, *ago*
+    seconds before now. For any thread; never raises."""
     drawn = drawings()
     if drawn is not None:
-        drawn.acted()
+        drawn.end(reason, session_key, ago=ago)
 
 
 def note_target(name: str, pid: int, *, since_ask: bool = False) -> None:
@@ -266,14 +296,15 @@ def own_input() -> Iterator[None]:
 
 __all__ = [
     "DesktopCaller",
-    "acting",
     "approval_declined",
     "approval_declined_as_ended",
     "call_attested",
     "calling",
+    "click_behind_refusal",
     "desktop_caller",
     "drawings",
     "draws_unasked",
+    "end_drawings",
     "hold",
     "admitted_refusal",
     "hold_refusal",
@@ -285,4 +316,5 @@ __all__ = [
     "own_input",
     "pointer_refusal",
     "screenshots_withheld",
+    "sky_clicking",
 ]

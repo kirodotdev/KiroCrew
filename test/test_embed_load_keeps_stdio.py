@@ -359,6 +359,11 @@ _ALLOWED_REDIRECTS: dict[str, tuple[int, str]] = {
         "the venv's helper worker, its own process: one helper call's prints go to"
         " stderr so they cannot corrupt the JSON-line replies; never imported by the gateway",
     ),
+    "cli_chat_headless.py": (
+        2,
+        "the hung-up terminal is already dead after the run stopped; rebound so shutdown can"
+        " flush and the exit code survives",
+    ),
     "cli_logging.py": (
         1,
         "a detached gateway's descriptors 1 and 2 already point at gateway.log and"

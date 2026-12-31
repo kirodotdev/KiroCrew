@@ -258,6 +258,7 @@ from kiro_crew.crew_log.store_units import (  # noqa: F401
     _slot_root_fingerprint,
     _unit_directory_absent,
     _unit_header_object,
+    _unit_segments,
     _unprovable_unit,
     _unproven_holding_content,
     _unread_listed,

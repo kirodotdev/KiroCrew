@@ -17,12 +17,18 @@ import time
 from pathlib import Path
 
 import pytest
-from test_agent_scratch import _GIT, _git, _snapshot
+from test_agent_scratch import _GIT, _git, _no_git_for_the_sweep, _snapshot
 
 from kiro_crew import agent_scratch as sc
 from kiro_crew.testing.links import make_dir_link
 
 pytestmark = pytest.mark.skipif(_GIT is None, reason="needs a git binary")
+
+
+@pytest.fixture(autouse=True)
+def _whole_tree_quarantine(_floor_monkeypatch) -> None:
+    # These cases check what the quarantine strips, so the sweep must not save the work on its own.
+    _no_git_for_the_sweep(_floor_monkeypatch)
 
 
 @pytest.fixture

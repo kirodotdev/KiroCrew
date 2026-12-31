@@ -14,7 +14,10 @@
  * - ?scene=page  the whole chat page (the REAL ChatPage): sidebar, start screen and message box.
  * - ?scene=schedule  the page guide on the REAL SchedulePage, without jobs.
  * - ?scene=german  the whole chat page with German chosen, while Crew's answer is still the set written for English.
+ * ?setup=unsaved  with `page`: the notice that the end of first run was not saved.
  * ?suggestions=en|de  with `page` or `german`: Crew serves a stand-in set written for that language (`en` also chooses English).
+ * ?github=on  the GitHub CLI is signed in: the code card's other text.
+ * ?gateway=away  with `discover` or `schedule`: the gateway is disconnected.
  * ?theme=dark|light
  */
 import { configureStore } from '@reduxjs/toolkit'
@@ -25,16 +28,18 @@ import { MemoryRouter } from 'react-router-dom'
 
 import { initI18n } from '../src/i18n/all'
 import { LanguageContext, type LanguageContextValue } from '../src/i18n/LanguageProvider'
-import { store, type RootState } from '../src/store'
+import { store, useAppSelector, type RootState } from '../src/store'
 import chatReducer from '../src/store/chatSlice'
-import dashboardReducer, { sseConnected } from '../src/store/dashboardSlice'
+import dashboardReducer, { sseConnected, sseDisconnected } from '../src/store/dashboardSlice'
 import notificationsReducer from '../src/store/notificationsSlice'
 import { ThemeProvider } from '../src/hooks/useTheme'
 import { api } from '../src/api/client'
+import AgentSwitchNoticeBanner from '../src/components/AgentSwitchNoticeBanner'
 import WelcomeView from '../src/components/WelcomeView'
 import SchedulePage from '../src/pages/SchedulePage'
 import DiscoverPage from '../src/pages/apps/DiscoverPage'
 import { FeaturePreviewsSection } from '../src/pages/settings/FeaturePreviewsSection'
+import { useFirstRunChapters } from '../src/shell/boot/firstRun'
 import { i18nT } from '../src/i18n/t'
 import { PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS } from '../src/utils/previewFlags'
 import '../src/index.css'
@@ -78,7 +83,7 @@ Object.assign(api, { suggestions: async () => {
   const suggestions = writtenFor === 'de'
     ? ['Meine offenen Pull Requests prüfen', 'Das Release dieser Woche planen', 'Instabile Tests in meinem Repo finden']
     : scene === 'crew' || writtenFor ? ['Review my open pull requests', 'Plan this week\'s release', 'Find flaky tests in my repo'] : []
-  return { suggestions, generated_at: 1, stale: false, ...(writtenFor ? { language: writtenFor } : {}) }
+  return { suggestions, generated_at: 1, stale: false, github_signed_in: params.get('github') === 'on', ...(writtenFor ? { language: writtenFor } : {}) }
 } })
 // One untried feature, so the start screen has a Try today card.
 if (scene === 'try') Object.assign(api, { milestones: async () => ({ enabled: true, groups: [{ id: 'features', items: [{ id: 'mate', state: 'open', done_at: null, source: null, video: null, starter: { kind: 'route', send: 'prefill' } }] }] }) })
@@ -108,22 +113,34 @@ const pageStore = configureStore({
 })
 
 if (scene === 'discover') {
-  // A guide closed in an earlier capture must not change this one.
-  for (const which of ['discover', 'all']) localStorage.removeItem(`kirocrew:page-intro-dismissed:${which}`)
   const apps = [
     { name: 'research-lab', displayName: 'Research Lab', description: 'Research a topic in depth and get a report.', tags: ['research'] },
     { name: 'task-queue', displayName: 'Task Queue', description: 'Queue tasks and let Crew work through them.', tags: ['productivity'] },
     { name: 'team-notes', displayName: 'Team Notes', description: 'Keep your project notes in one place.', tags: ['writing'] },
   ].map(a => ({ ...a, version: '1.0.0', author: 'Example team', installed: false, provenance: 'official' }))
   Object.assign(api, { listApps: async () => [], listRegistry: async () => ({ apps }), listRegistries: async () => ({ pinned: [], registries: [] }) })
-  store.dispatch(sseConnected())
 }
+if (scene === 'discover' || scene === 'schedule') {
+  // A guide closed before reads as open in this document alone: the stored answers are the dashboard's too, so they stay.
+  const stored = Storage.prototype.getItem
+  Storage.prototype.getItem = function (this: Storage, key: string) { return key.startsWith('kirocrew:page-intro-dismissed:') ? null : stored.call(this, key) }
+  // Both guides' first button is off without the gateway.
+  store.dispatch(params.get('gateway') === 'away' ? sseDisconnected() : sseConnected())
+}
+
+// The real end of first run, whose save this page refuses, and the notice it raises.
+function FirstRunEnd() {
+  useFirstRunChapters({ onboarded: false, importOnboarded: false, markOnboarded: () => {}, noScreens: true, themeBootReady: true })
+  const notice = useAppSelector(s => s.chat.agentSwitchNotice)
+  return notice && <AgentSwitchNoticeBanner notice={notice} />
+}
+if (params.get('setup')) Object.assign(api, { updateThemeConfig: async () => { throw new Error('capture: not saved') } })
 
 createRoot(document.getElementById('root')!).render(
   <Provider store={ChatPage ? pageStore : store}><MemoryRouter><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
     <ThemeProvider><LanguageContext.Provider value={languageValue}>
       {ChatPage ? (
-        <div id="page" style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}><ChatPage /></div>
+        <div id="page" style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}><ChatPage />{params.get('setup') && <FirstRunEnd />}</div>
       ) : scene === 'schedule' ? (
         <div className="h-screen flex flex-col bg-bg text-text" data-capture-root><SchedulePage /></div>
       ) : scene === 'discover' ? (
@@ -131,7 +148,7 @@ createRoot(document.getElementById('root')!).render(
       ) : scene === 'phone' ? (
         // A frame has its own viewport, so the page inside lays out at phone width.
         // Sized by style: a class named only under capture/ is not in the built CSS.
-        <iframe title="phone" src={`first-run-cards.html?theme=${theme}`} style={{ width: 390, height: 760 }} className="block mx-auto border border-border" />
+        <iframe title="phone" src={`first-run-cards.html?theme=${theme}${params.get('github') === 'on' ? '&github=on' : ''}`} style={{ width: 390, height: 760 }} className="block mx-auto border border-border" />
       ) : scene === 'settings' ? (
         // The width mirrors the Settings content column.
         <div className="bg-bg text-text" style={{ minHeight: '100vh', padding: 32 }}>

@@ -89,6 +89,7 @@ rules in [README.md](README.md).
 | D4 | accept | repository owner | 2026-10-20 | None. |
 | D5 | accept | repository owner | 2026-10-20 | None. The RFC text already matches: class sweep every fix round, strategy switch on the 3rd fix of one span, narrow or defer with an issue forced on the 5th, no human stop. |
 | D6 | accept | repository owner | 2026-10-20 | None. |
+| D6 | amend | repository owner | 2026-12-28 | Amended 2026-12-28: the hint moves from 50 to 150 files and the stop level from 80 to 250, keeping the hint at about three fifths of the stop as before, because the maintainer lands one theme as one pull request rather than a chain of small ones that wait on each other. The age level, the shadow switch and the approval rules are unchanged. Decision: [#60997](https://github.com/kirodotdev/KiroCrew/issues/60997). |
 | D7 | accept | repository owner | 2026-10-20 | None. The RFC text already matches: optional and advisory, no `require` mode. |
 | D8 | accept | repository owner | 2026-10-20 | None. |
 
@@ -575,6 +576,7 @@ because of either.
 | Rollout | Ships as a tool with a `--test` self-test. No shadow or enforce stage exists for it. |
 | Rollback | Delete the tool. Nothing depends on it. |
 | Owner (proposed) | Skill owners. |
+| After it shipped | The runner is now the profile's one gate, so a prepare-pr round runs it instead of 77 commands one after the other. It starts gates side by side inside a memory and processor limit, and its last gate is `scripts/local-gate.py` with a budget of 20 CPU minutes. `--check-body` also returns 26 to 31 for body rules CI already enforces (`references/scripts.md`). It stays advisory: none of the refusals above were added. |
 | Success metric | Adoption, report only: agent pushes with a proof or a coded skip, 0% today. Waste measures M1 to M3 (section 4.8) show the effect. Design F's targets for M1 to M3 assumed `require` and do not apply; set new ones after eight weeks of data. |
 
 ### 4.8 D8: measure whether it worked

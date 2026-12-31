@@ -474,6 +474,8 @@ X_FEATURE_SETS: dict[str, frozenset[str] | None] = {
     "ACP_BACKENDS_HARNESS_MANAGED_COMPACTION": None,
     # Every member: kiro-cli and KAS credits, claude/opencode/goose prompt-result tokens.
     "ACP_BACKENDS_REPORT_USAGE": None,
+    # kiro-cli 2.32.0 meteringUsage and KAS 0.66.70 promptTurnSummaries, both unit=credit.
+    "ACP_BACKENDS_BILL_CREDITS": None,
     # Strands CLI 0.2.3: the -32603 a disposed backend answers, then a load in a
     # second process.
     "ACP_BACKENDS_RELOAD_DISPOSED_SESSION": None,
@@ -529,6 +531,7 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_CHAT_RUNTIME_SHARING": "Crew-side: which chats Crew places on one AcpRuntime process",
     "ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS": "routing-only: AcpRuntime only for a shared dashboard chat",
     "ACP_BACKENDS_HARNESS_OWNED_SESSIONS": "standard ACP: a restore by id",
+    "ACP_BACKENDS_SUBAGENT_CONTINUATION": "standard ACP: a restore of a finished run",
     "ACP_BACKENDS_RESUME_WITHOUT_LOAD": "standard ACP: session/resume capability",
     "ACP_BACKENDS_LOAD_WITHOUT_MODES": "standard ACP: session/load result shape",
     "ACP_BACKENDS_CREW_NAMES_SESSION": (
@@ -539,6 +542,17 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_SESSION_MCP_ARRAY": "standard ACP: session/new mcpServers array",
     "ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY": (
         "Crew-side: which servers Crew puts in the standard session/new array"
+    ),
+    "ACP_BACKENDS_MCP_SSE_BY_TYPE": "standard ACP: a mcpServers element's sse type",
+    "ACP_BACKENDS_MCP_SSE_RELAY": "Crew-side: an SSE server is carried by Crew's own stdio relay",
+    "ACP_BACKENDS_MCP_FAILURE_ENDS_START": (
+        "standard ACP: a session/new error when one mcpServers element does not connect"
+    ),
+    "ACP_BACKENDS_MCP_FAILURE_ENDS_TURN": (
+        "standard ACP: an end_turn naming one mcpServers element that did not load"
+    ),
+    "ACP_BACKENDS_MCP_SILENCE_HOLDS_START": (
+        "standard ACP: session/new is not answered while one mcpServers element is silent"
     ),
     "ACP_BACKENDS_NO_MCP_INIT_FRAMES": "Crew-side: how long Crew drains after session/new",
     "ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS": (
@@ -562,6 +576,7 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_MODEL_SELECT_UNCHECKED": "standard ACP: session/set_config_option result",
     "ACP_BACKENDS_UNASKED_NATIVE_TOOLS": "standard ACP: tool_call with no request_permission",
     "ACP_BACKENDS_INLINE_COMPACTION": "standard ACP: session/prompt terminal frame",
+    "ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION": "Crew-side: what an automatic /compact that does not help is answered with",
     "ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR": "standard ACP: agent_message_chunk shape",
     "ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR": "standard ACP: a text chunk, then the prompt error",
     "ACP_BACKENDS_PLAN_CHECKLIST": "standard ACP: legacy plan session update entries",

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Wrench, Shield, Save, Check, X as XIcon } from 'lucide-react';
 import { SendBtn, Badge } from '../../components/ui';
 import DetailPanel from '../../components/DetailPanel';
@@ -59,7 +59,13 @@ export default function TaskDetailPanel({ task, allTasks = [], onClose, onRetry,
   const saveError = saveFailed !== null && (saveFailed === task.index || !smartNotificationOn())
     ? i18nT('pages.aidlc.taskDetailPanel.save_failed_try_again') : '';
 
-  useEffect(() => {
+  // The first render already holds this step's fields; the effect resets them only when
+  // another step opens, so a key typed before it runs is kept. It runs before the browser
+  // paints that step: later, it would take back what is typed at once.
+  const shownIndex = useRef(task.index);
+  useLayoutEffect(() => {
+    if (shownIndex.current === task.index) return;
+    shownIndex.current = task.index;
     const p = pendingEdits[task.index];
     setEditTitle(p?.title ?? task.title);
     setEditDesc(p?.description ?? task.description);
@@ -70,7 +76,8 @@ export default function TaskDetailPanel({ task, allTasks = [], onClose, onRetry,
   }, [task.index]);
 
   const descriptionRef = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
+  // Before the browser paints: once the step is on screen, what is typed goes into it.
+  useLayoutEffect(() => {
     const field = answer ? descriptionRef.current : null;
     if (!field) return;
     // The panel is still sliding in: a scroll into view would shift it sideways.

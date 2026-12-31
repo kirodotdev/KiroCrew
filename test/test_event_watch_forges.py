@@ -36,14 +36,19 @@ def _pull(number: int, sha: str = "aaa", **fields) -> dict:
 @pytest.fixture
 def github(monkeypatch):
     """Answers by the part of the path that names the list; records every path read."""
+    # fmt: off
     answers = SimpleNamespace(
-        pulls=[], open=[], comments=[], runs=[], checks=[], statuses=[], read=[]
+        pulls=[], open=[], comments=[], talk=[], reviews=[],
+        runs=[], checks=[], statuses=[], read=[],
     )
+    # fmt: on
 
     def api(path: str, jq: str) -> list[dict]:
-        assert "body" not in jq
+        assert "body" not in jq.replace('((.body // "") != "")', "")
         answers.read.append(path)
         for mark, rows in (
+            ("/reviews", answers.reviews),
+            ("/issues/", answers.talk),
             ("/comments", answers.comments),
             ("/check-runs", answers.checks),
             ("/status?", answers.statuses),
@@ -264,6 +269,61 @@ async def test_a_review_comment_is_an_id_and_a_link(github) -> None:
     assert "SECRET" not in repr(second)
 
 
+def _said(number: int, kind: str, at: str, **fields) -> dict:
+    url = f"https://github.com/o/r/pull/12#{kind}-{number}"
+    return {"id": number, "html_url": url, "created_at": at, "updated_at": at, "login": "ann",
+            **fields}  # fmt: skip
+
+
+@pytest.mark.asyncio
+async def test_conversation_comments_and_review_texts_of_one_pull_request_are_news(github) -> None:
+    params = GitHubSource().validate({"repo": "o/r", "pull_request": "12", "events": "comments"})
+    github.pulls = [_pull(12, updated_at="2026-01-02T00:00:00Z")]
+    github.talk = [_said(1, "issuecomment", "2026-01-01T00:00:00Z")]
+    draft = _said(6, "review", "", state="PENDING", said=True)
+    github.reviews = [draft]
+    first = await GitHubSource().poll(params, "")
+    later = "2026-01-03T00:00:00Z"
+    github.talk += [
+        # Past the first poll's pages, yet older than the watch.
+        _said(2, "issuecomment", "2026-01-01T12:00:00Z"),
+        _said(3, "issuecomment", later),
+    ]
+    github.reviews = [
+        _said(4, "review", later, state="CHANGES_REQUESTED", said=True),
+        _said(5, "review", later, state="COMMENTED", said=False),
+        # Sent now, and it keeps the id it had as a draft.
+        {**draft, "created_at": later, "state": "APPROVED"},
+    ]
+    second = await GitHubSource().poll(params, first.cursor)
+    assert _new(second, first) == ["conversation:3", "review:4", "review:6"]
+    comment, review = second.items[-3:-1]
+    assert comment.title == "New comment by ann on pull request 12"
+    assert (review.title, review.status) == (
+        "New review by ann on pull request 12",
+        "changes_requested",
+    )
+    assert "repos/o/r/issues/12/comments?per_page=100&since=2025-12-31T23:59:59Z" in github.read
+    third = await GitHubSource().poll(params, second.cursor)
+    assert _new(third, second) == []
+
+
+@pytest.mark.asyncio
+async def test_a_repository_watch_reads_the_conversation_but_not_issues(github) -> None:
+    params = GitHubSource().validate({"repo": "o/r", "events": "comments"})
+    first = await GitHubSource().poll(params, "")
+    later = "2099-01-01T00:00:00Z"
+    issue = "https://github.com/o/pull/issues/3#issuecomment-8"
+    github.talk = [
+        _said(8, "issuecomment", later, html_url=issue),
+        _said(7, "issuecomment", later),
+    ]
+    second = await GitHubSource().poll(params, first.cursor)
+    assert _new(second, first) == ["conversation:7"]
+    assert second.items[-1].title == "New comment by ann on pull request 12"
+    assert not any("/reviews" in path for path in github.read)
+
+
 @pytest.mark.asyncio
 async def test_a_run_that_fails_again_is_news_again(github) -> None:
     params = GitHubSource().validate({"repo": "o/r", "events": "failed_checks"})
@@ -317,7 +377,7 @@ async def test_one_pull_request_reads_only_its_own_lists(github) -> None:
     result = await GitHubSource().poll(params, "")
     assert [i.id for i in result.items] == ["pr:12", "check:1", "status:7"]
     assert github.read[0] == "repos/o/r/pulls/12"
-    assert all("pulls/12" in p or "commits/abc" in p for p in github.read)
+    assert all("/12" in p or "commits/abc" in p for p in github.read)
 
 
 @pytest.mark.parametrize(
@@ -364,15 +424,27 @@ async def test_a_github_failure_has_the_watchs_code(monkeypatch, stderr: str, co
 
 
 @pytest.mark.asyncio
-async def test_a_missing_gh_asks_for_the_sign_in(monkeypatch) -> None:
+async def test_a_missing_gh_asks_to_install_it_not_to_sign_in(monkeypatch) -> None:
     def missing() -> str:
         raise github_runner.SetupError("gh is not installed")
 
     monkeypatch.setattr(provider_cli, "resolve_monitor_gh", missing)
     with pytest.raises(WatchError) as failed:
         await GitHubSource().poll({"repo": "o/r", "events": "comments"}, "")
-    assert failed.value.code == "auth"
-    assert "gh auth login" in str(failed.value)
+    assert failed.value.code == "setup"
+    assert "Install `gh`" in str(failed.value) and "sign-in" not in str(failed.value)
+
+
+@pytest.mark.asyncio
+async def test_a_missing_glab_asks_to_install_it_not_to_sign_in(gitlab, monkeypatch) -> None:
+    def missing(host: str, endpoint: str) -> object:
+        raise github_runner.SetupError("no usable `glab` CLI found")
+
+    monkeypatch.setattr(gitlab_merge_request, "read_gitlab_api", missing)
+    with pytest.raises(WatchError) as failed:
+        await GitLabSource().poll({"project": "https://gitlab.com/g/p", "events": "comments"}, "")
+    assert failed.value.code == "setup"
+    assert "Install `glab`" in str(failed.value) and "sign-in" not in str(failed.value)
 
 
 # -- GitLab --

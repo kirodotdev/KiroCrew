@@ -1,7 +1,7 @@
 """The bot messaging cases ``test_crew_api_contract.py`` runs with the preview on.
 
-``bot_messaging`` is on by default, so this gateway sets nothing. The module's main
-gateway reads the same routes with the preview off (their ``CASES``); here each
+This gateway turns the ``bot_messaging`` preview on in its overlay. The module's main
+gateway reads the same routes with it off, its default (their ``CASES``); here each
 route answers once the chat server listens: a read of what exists, a write, and
 an unknown id that answers 404 ``not_found``. Not collected: the contract module
 imports it, so the CI step that runs that module runs these too.
@@ -14,6 +14,7 @@ import itertools
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from e2e import crew_api_contract_spec as spec
@@ -153,10 +154,18 @@ ON_CASES: list[tuple[str, Case]] = [
 ]
 
 
+def _preview_on(env: dict[str, str], _cwd: Path) -> None:
+    """Turn ``bot_messaging`` on, merged into any overlay the harness wrote."""
+    path = Path(env["KIROCREW_HOME"]) / "config.local.json"
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    data.setdefault("dashboard", {}).setdefault("feature_previews", {})["bot_messaging"] = True
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
 @contextmanager
 def booted_with_the_preview_on() -> Iterator[Gateway]:
     """A contract gateway with bot messaging on, handed over once its server listens."""
-    with _booted("minimal") as (handle, _client):
+    with _booted("minimal", before_spawn=_preview_on) as (handle, _client):
         served = Gateway(handle)
 
         def listening() -> bool:

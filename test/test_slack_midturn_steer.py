@@ -331,6 +331,21 @@ class TestNativeSession:
         hm.assert_not_called()
         assert _reactions(orch) == [midturn.STEER_REACTION]
 
+    @pytest.mark.asyncio
+    async def test_a_steered_turn_is_noted_before_the_steer_so_it_raises_no_change_card(self):
+        from kiro_crew.slack import permission_cards
+
+        order: list[str] = []
+        provider = _provider()
+        provider.steer.side_effect = lambda text: order.append("steer") or True
+        orch = _busy_orch(provider)
+        task = orch._session_tasks["100.0"]
+        with patch.object(
+            permission_cards, "note_steered", side_effect=lambda t: order.append(("noted", t))
+        ):
+            await _route(orch, "also check the tests")
+        assert order == [("noted", task), "steer"]
+
     @pytest.mark.parametrize("opener", ["U_SHARED", ""], ids=["shared-user", "unknown"])
     @pytest.mark.asyncio
     async def test_a_turn_a_shared_user_or_nobody_known_opened_takes_no_steer(self, opener):

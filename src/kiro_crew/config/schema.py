@@ -13,6 +13,7 @@ import dataclasses
 import typing
 from dataclasses import dataclass, fields
 
+from kiro_crew.config.component_parts import applies_in_place
 from kiro_crew.config.loader import KiroCrewConfig
 
 # ---------------------------------------------------------------------------
@@ -71,6 +72,10 @@ class ConfigEntry:
     # re-exec jail). Declared per field with ``_meta(..., restart=True)``; every
     # other field is hot-applied by the config watcher (``config.live``).
     requires_restart: bool = False
+    # The part of Kiro Crew that restarts alone to adopt a new value, a
+    # ``config.component_parts.PARTS`` key. Declared per field with
+    # ``_meta(..., component="<name>")``; ``None`` for every other field.
+    restarts_component: str | None = None
     # The other non-null JSON types of a scalar union (``int | str`` gives
     # type "integer" and ``("string",)`` here). Empty for a single-type field.
     other_types: tuple[str, ...] = ()
@@ -120,7 +125,8 @@ def _optional_inner(tp: type) -> tuple[type, bool]:
     origin = typing.get_origin(tp)
     if origin is typing.Union or (
         # ``X | None`` (PEP 604) has origin ``types.UnionType`` on 3.10+
-        origin is not None and getattr(origin, "__name__", "") == "UnionType"
+        origin is not None
+        and getattr(origin, "__name__", "") == "UnionType"
     ):
         args = [a for a in typing.get_args(tp) if a is not type(None)]  # noqa: E721
         if len(args) == 1 and len(typing.get_args(tp)) == 2:
@@ -178,6 +184,7 @@ def _build_field_schema(
     sensitive: bool = meta.get("sensitive", False)
     deprecated: bool = meta.get("deprecated", False)
     requires_restart: bool = bool(meta.get("restart", False))
+    component: str | None = meta.get("component")
     enum_values: list | None = meta.get("enum", None)
 
     tp: type = resolved_type if resolved_type is not None else str
@@ -268,6 +275,8 @@ def _build_field_schema(
         # Emitted only when set so the schema baseline of every hot field is
         # byte-identical to before the flag existed.
         schema["x-meta"]["restart"] = True
+    if component:
+        schema["x-meta"]["component"] = component
 
     return schema
 
@@ -379,6 +388,7 @@ def _flatten_recurse(
     sensitive: bool = x_meta.get("sensitive", False)
     deprecated: bool = x_meta.get("deprecated", False)
     requires_restart: bool = bool(x_meta.get("restart", False))
+    restarts_component: str | None = x_meta.get("component")
     enum_values: list | None = node.get("enum", None)
     default_value: object = node.get("default", None)
 
@@ -405,6 +415,7 @@ def _flatten_recurse(
             default_value=default_value,
             nullable=nullable,
             requires_restart=requires_restart,
+            restarts_component=restarts_component,
             other_types=other_types,
         )
         out.append(entries_entry)
@@ -454,6 +465,16 @@ def config_entry_to_dict(entry: ConfigEntry) -> dict:
         "defaultValue": entry.default_value,
         **({"nullable": True} if entry.nullable else {}),
         **({"requiresRestart": True} if entry.requires_restart else {}),
+        # The part's name only: the dashboard words it from its own catalog, and the
+        # English label and interrupts text go where English is read (find_settings,
+        # change cards: ``config.component_restart``). None for a setting its part's
+        # restarter applies in place.
+        **(
+            {"restartsComponent": entry.restarts_component}
+            if entry.restarts_component
+            and not applies_in_place(entry.restarts_component, entry.path)
+            else {}
+        ),
     }
 
 
@@ -484,3 +505,25 @@ def requires_restart(path: str) -> bool:
             return True
         p = p.rpartition(".")[0]
     return False
+
+
+_COMPONENT_PATHS: dict[str, str] = {
+    e.path: e.restarts_component for e in SCHEMA_REGISTRY if e.restarts_component
+}
+
+
+def restarts_component(path: str) -> str | None:
+    """The part whose restarter a change to dotted *path* reaches, or ``None``.
+
+    Resolved like :func:`requires_restart`: the exact registry entry or its
+    nearest ancestor that names a part. A setting the part's restarter applies in
+    place names its part here too, as the restarter subscribes to it;
+    ``component_restart.restarts_part`` answers whether a change restarts the part.
+    """
+    p = path.strip(".")
+    while p:
+        found = _COMPONENT_PATHS.get(p)
+        if found is not None:
+            return found
+        p = p.rpartition(".")[0]
+    return None

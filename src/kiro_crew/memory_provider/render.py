@@ -134,8 +134,10 @@ def lesson_applies(item: MemoryItem, project: str | None) -> bool:
 
 def lesson_text(item: MemoryItem) -> str:
     """The rule with its negative clause, as Crew renders its own lessons."""
+    from kiro_crew.vector_memory_runtime.lessons import _LESSON_NEGATIVE_SEP
+
     negative = item.meta.get("negative")
-    return f"{item.text} — {negative}" if negative else item.text
+    return f"{item.text}{_LESSON_NEGATIVE_SEP}{negative}" if negative else item.text
 
 
 def crew_document_parts(blocks: Any, documents: list[tuple[str, str]], caps: Any) -> None:

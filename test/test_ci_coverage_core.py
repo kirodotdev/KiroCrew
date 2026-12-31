@@ -37,8 +37,8 @@ from pathlib import Path
 
 import coverage
 import pytest
-import yaml
 from coverage.exceptions import ConfigError, CoverageWarning
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from scripts.ci import coverage_core
@@ -46,7 +46,7 @@ from scripts.ci import coverage_core
 ROOT = Path(__file__).resolve().parents[1]
 SETUP_CFG = ROOT / "setup.cfg"
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "ci.yml"
-WORKFLOW = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+WORKFLOW = load_yaml_file(WORKFLOW_PATH)
 JOBS = WORKFLOW["jobs"]
 # PyYAML reads the workflow's bare `on` key as the boolean True.
 TRIGGERS = sorted(WORKFLOW.get("on") or WORKFLOW[True])
@@ -489,7 +489,7 @@ def test_every_combine_download_has_exactly_one_uploading_lane():
 def test_no_env_block_sets_a_switch_variable():
     """An ``env:`` expression can evaluate to '', which coverage.py refuses."""
     for path in sorted(WORKFLOW_PATH.parent.glob("*.yml")):
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        document = load_yaml_file(path)
         for block in _env_blocks(document):
             assert not set(block) & set(coverage_core.SWITCH_ENV), path.name
 

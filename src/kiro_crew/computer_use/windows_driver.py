@@ -105,6 +105,7 @@ from kiro_crew.computer_use import (
     floors,
     keymap,
     launch_windows,
+    line_breaks,
     live_capture_windows,
     point_click_windows,
     point_hit_windows,
@@ -125,7 +126,6 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_AUTO,
     CLICK_METHOD_GLOBAL,
     CLICK_METHOD_SKY_CLICK,
-    DEFAULT_TEXT_LIMIT,
     DRAG_SHAPE_NOTE,
     ERR_LAUNCH_RUNNING_PARKED,
     ERR_POINT_REQUIRED,
@@ -149,10 +149,12 @@ from kiro_crew.computer_use.types import (
     AppRef,
     BackendStatus,
     ClickRequest,
+    ComputerUseError,
     DragRequest,
     DriverResult,
     ElementRec,
     LaunchIdentity,
+    NoSuchLaunchTarget,
     PermissionProbe,
     SnapshotRequest,
 )
@@ -579,7 +581,6 @@ class WindowsBackend(ComputerUseBackend):
         point: "tuple[float, float]",
         *,
         origin: "tuple[float, float, float, float]",
-        text_limit: int,
     ) -> "PointHit | str":
         """The control UI Automation's hit test finds on top at *point*, or the refusal.
 
@@ -597,7 +598,7 @@ class WindowsBackend(ComputerUseBackend):
             with windows_ffi.dpi_awareness_scope():
                 if not apps_windows.hwnd_owns_point(app, x, y):
                     return DriverResult(ok=False, text=_point_refusal(app, x, y))
-                answer = point_hit_windows.hit(app, point, origin=origin, text_limit=text_limit)
+                answer = point_hit_windows.hit(app, point, origin=origin)
             if isinstance(answer, str):
                 return DriverResult(ok=False, text=answer)
             found.append(answer)
@@ -640,6 +641,12 @@ class WindowsBackend(ComputerUseBackend):
         That list leaves out a minimized window and one on another virtual desktop, so
         ``running_unread`` asks :func:`apps_windows.find_parked_window_for` about those
         before the spawn: the app is running, and a launch would start a second copy.
+
+        The catalog does not name every program: Notepad has no ``App Paths`` entry. A
+        query it cannot resolve gets the same answer when a parked window's app has that
+        name and none of its windows is on screen, so the reply does not say that a
+        minimized Notepad is not there. The policy is asked about the program and about
+        the window, whose title a deny rule can name.
         """
 
         def running_parked(who: LaunchIdentity) -> "str | None":
@@ -647,10 +654,27 @@ class WindowsBackend(ComputerUseBackend):
                 return None
             return ERR_LAUNCH_RUNNING_PARKED.format(app=who.display, tool=TOOL_LIST_APPS)
 
+        def resolve(name: str) -> "tuple[str, str]":
+            try:
+                return launch_windows.resolve_target(name)
+            except NoSuchLaunchTarget:
+                parked = apps_windows.find_parked_window_for(name)
+                shown = apps_windows.find_window_for(name)
+                if parked is None or (shown and shown.bundle_id == parked.bundle_id):
+                    raise
+                who = LaunchIdentity(display=parked.name, key=parked.bundle_id)
+                refusal = permit(who) if permit is not None else None
+                if not refusal and refuse_launched is not None:
+                    refusal = refuse_launched(parked)
+                raise ComputerUseError(
+                    refusal
+                    or ERR_LAUNCH_RUNNING_PARKED.format(app=parked.name, tool=TOOL_LIST_APPS)
+                ) from None
+
         def run() -> DriverResult:
             return run_launch(
                 query,
-                resolve=launch_windows.resolve_target,
+                resolve=resolve,
                 find=apps_windows.find_window_for,
                 spawn=launch_windows.spawn_detached,
                 permit=permit,
@@ -678,7 +702,7 @@ class WindowsBackend(ComputerUseBackend):
 
         return _guarded("snapshot", run)
 
-    def app_windows(self, app: AppRef) -> DriverResult:
+    def app_windows(self, app: AppRef, *, max_secs: "float | None" = None) -> DriverResult:
         """The windows of *app*'s program (:func:`apps_windows.windows_of`), never its pid's."""
 
         def run() -> DriverResult:
@@ -755,17 +779,10 @@ class WindowsBackend(ComputerUseBackend):
         cap each position holds the element the model's walk put there. With no *budget*
         the cap is the ceiling. ``want_image`` is off, since a lookup never captures
         pixels.
-
-        The text limit is the model's. The lookup compares the name it reads with
-        ``rec.title``, which the model's walk clipped at that limit, so a name clipped
-        at any other length differs from the title of every control whose name is
-        longer than the shorter of the two, and the press is refused as drift. With no
-        *budget* the default limit is used.
         """
         return SnapshotRequest(
             max_nodes=MAX_TREE_NODES_LIMIT,
             max_depth=MAX_TREE_DEPTH_LIMIT if budget is None else budget.max_depth,
-            text_limit=DEFAULT_TEXT_LIMIT if budget is None else budget.text_limit,
             want_image=False,
         )
 
@@ -1229,24 +1246,30 @@ class WindowsBackend(ComputerUseBackend):
 
         def run() -> DriverResult:
             nonlocal focused
+            words, left_out = line_breaks.without_edges(
+                line_breaks.typed(text), line_breaks.WHY_LINES_UNKNOWN
+            )
             if rec is not None:
                 refusal, focused = self._focus(app, rec, budget, instead=_SET_VALUE_STILL_WRITES)
                 if refusal is not None:
                     return refusal
             with windows_ffi.dpi_awareness_scope():
                 # Raises when Windows accepted none of the records: nothing was typed.
-                sent = windows_ffi.send_text(text)
+                sent = windows_ffi.send_text(words)
             target = "the focused element" if rec is None else f"element {rec.index}"
-            if sent < len(text):
+            if sent < len(words):
                 # A short accept means the system input queue rejected the tail, so
                 # the field may hold a PARTIAL value, even at 0 whole characters.
                 # Reporting success would leave the model believing it typed something
                 # it did not.
-                return DriverResult(
-                    ok=False, text=_ERR_TEXT_SHORT.format(sent=sent, total=len(text))
-                )
+                short = _ERR_TEXT_SHORT.format(sent=sent, total=len(words))
+                counted = line_breaks.counted(text, words)
+                return DriverResult(ok=False, text=f"{short}. {counted}" if counted else short)
             return DriverResult(
-                ok=True, text=f"typed {len(text)} character(s) into {target}", app=app
+                ok=True,
+                text=f"typed {len(words)} character(s) into {target}"
+                f"{left_out}{line_breaks.as_characters(words)}",
+                app=app,
             )
 
         result = _guarded("type_text", run)

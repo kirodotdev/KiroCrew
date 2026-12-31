@@ -634,6 +634,21 @@ describe('applyNavIntentInMain', () => {
     expect(navigate).not.toHaveBeenCalled()
   })
 
+  it('goes on with the whole jump once the page on screen has discarded its work', () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem')
+    const [navigate, switchSlot] = [vi.fn(), vi.fn()]
+    let goOn: (() => void) | undefined
+    applyNavIntentInMain(
+      { path: '/chat', slotKey: 'new-1', prefill: { slotKey: 'new-1', prompt: 'do it' } },
+      { navigate, switchSlot, mayLeave: resume => { goOn = resume; return false } },
+    )
+    expect(navigate).not.toHaveBeenCalled()
+    goOn!()
+    expect(setItem).toHaveBeenCalledWith(PREFILL_STORAGE_KEY, expect.stringContaining('do it'))
+    expect(switchSlot.mock.calls).toEqual([['new-1']])
+    expect(navigate.mock.calls).toEqual([['/chat']])
+  })
+
   it('navigates once the page on screen agrees to be left', () => {
     const navigate = vi.fn()
     const mayLeave = vi.fn(() => true)

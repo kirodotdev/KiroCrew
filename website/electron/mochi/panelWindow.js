@@ -240,6 +240,10 @@ function createPanelWindow(baseUrl, token = "") {
     trafficLightPosition: { x: -100, y: -100 },
     transparent: false,
     backgroundColor: "#0f1117",
+    // Not fullscreenable: a fullscreenable window created while the app is in native
+    // full screen gets a full-screen Space of its own on macOS, and the display
+    // switches to it, hiding the main window. snipWindow.js does the same.
+    fullscreenable: false,
     resizable: true,
     // Below ~300px the chat header's toggle row and the composer's send button
     // start overlapping; the docked side panels have their own widths on top.

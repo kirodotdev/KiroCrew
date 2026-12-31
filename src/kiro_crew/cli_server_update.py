@@ -28,9 +28,10 @@ from kiro_crew import dep_sync, platform_compat
 from kiro_crew._bootstrap import _source_checkout_root
 from kiro_crew.beacon import distribution
 from kiro_crew.cli_server_peer import (
-    _CLI_LOOPBACK,
     _GatewayPeerRefused,
     _owner_verified_secret_urlopen,
+    loopback_dial_host,
+    loopback_url_host,
 )
 from kiro_crew.config.loader import read_local_secret
 from kiro_crew.env import node_augmented_path, node_bin_dirs
@@ -376,7 +377,8 @@ def _update(force: bool = False, release: str | None = None) -> None:
             if commands_refused_here():
                 print(f"\n❌ {EXTERNALLY_MANAGED_MESSAGES[UNAVAILABLE_COMMANDS_UNSUPPORTED]}")
             else:
-                print("\n❌ The policy-defined update command failed — see the log above.")
+                print("\n❌ The policy-defined update command failed.")
+                print("  The log above says why.")
             print("  Not falling back to the built-in updater: this host's policy")
             print("  selects its own update mechanism.")
             sys.exit(1)
@@ -461,6 +463,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
     branch = branch_result.stdout.strip()
     if branch == "HEAD":
         branch = ""
+    detached = not branch
 
     # Source pin, checked before the fetch so a blocked update never touches the
     # tree. A human at a terminal is not the authorization: the fleet decides
@@ -695,6 +698,17 @@ def _update(force: bool = False, release: str | None = None) -> None:
         return
     if verdict == "diverged":
         if not force:
+            # --release moves only a checkout on no branch.
+            at_release = _release_tag_checkout(proj, _git_env) if detached else None
+            if at_release is not None:
+                # The commits ahead are the release's own, not work done here.
+                print(f"  ⚠️  This checkout is on release {', '.join(at_release[1])}, and")
+                print(f"      {ahead} of that release's commit(s) are not on {upstream}.")
+                print("  To move to a newer release:")
+                print("      kirocrew update --release VERSION")
+                print(f"  To follow {upstream} instead (the release tag stays in the checkout):")
+                print("      kirocrew update --force")
+                sys.exit(1)
             print(f"  ⚠️  This checkout has diverged from {upstream}:")
             print(f"      {ahead} local commit(s) not on {upstream}, {behind} behind.")
             print("  A hard reset would discard the local commits. Reconcile instead:")
@@ -958,7 +972,7 @@ def _build_and_install(proj: str) -> None:
     Exits 1 when the install or the build fails.
     """
     # Ensure a supported Node.js for frontend builds
-    from kiro_crew.cli import _ensure_node  # circular import: cli -> cli_server -> cli
+    from kiro_crew.cli_gateway_boot import _ensure_node  # read here: a patch seam
     from kiro_crew.platform.update_governance import git_command_env
     from kiro_crew.platform.update_stale_dashboard import dashboard_is_stale
 
@@ -1048,13 +1062,13 @@ def _revalidate_gateway_update_check() -> None:
         # checked on one connection and sent on another, which would leave the
         # gateway free to die and a foreign listener free to bind the port in
         # between.
-        secret = read_local_secret(port, dial_host=_CLI_LOOPBACK)
+        secret = read_local_secret(port, dial_host=loopback_dial_host(port))
         if not secret:
             # No gateway running (or no secret to reach one) -- the next boot
             # re-checks anyway, so there is nothing to reconcile.
             return
         req = urllib.request.Request(
-            f"http://{_CLI_LOOPBACK}:{port}/api/update/revalidate",
+            f"http://{loopback_url_host(port)}:{port}/api/update/revalidate",
             method="POST",
             headers={"X-Local-Secret": secret, "Content-Type": "application/json"},
             data=b"{}",

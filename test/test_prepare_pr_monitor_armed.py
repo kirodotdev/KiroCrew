@@ -231,3 +231,50 @@ class TestABrieflyHeldStore:
         else:
             raise AssertionError("POSIX: a permission error is a real access fault")
         assert calls["n"] == 1
+
+
+def _write_loop_job(home: Path, *, enabled: bool = True, replaced: bool = False) -> None:
+    """A plain dashboard loop on the quiet-time schedule, as the gateway stores one."""
+    store = home / "channel-host" / "scheduling-store"
+    (store / "cron-store").mkdir(parents=True, exist_ok=True)
+    target = "wakes-loop:" + json.dumps(["chat-7", "dashboard_chat-7", "2026-12-30T00:00:00"])
+    job = {
+        "id": "job-1",
+        "enabled": enabled,
+        "target_session_key": target,
+        "message": "Re-poll PR #6712 " + CANARY,
+        "schedule": {"kind": "every", "every_secs": 300},
+    }
+    (store / "cron-store" / "crons.json").write_text(
+        json.dumps({"version": 1, "jobs": [job]}), encoding="utf-8"
+    )
+    row = {"loop_id": "loop-7", "max_cycles": 24, "replaced": replaced}
+    (store / "loops.json").write_text(json.dumps({"job-1": row}), encoding="utf-8")
+    (store / "idle.json").write_text(json.dumps({"job-1": {"end": 1.0, "wakes": 4}}))
+
+
+class TestALoopOnTheQuietTimeSchedule:
+    """A plain dashboard loop runs as a loop job: its old row, if any, reads stopped
+    ``moved_to_schedule``. Reading ``autonudge.json`` alone would say nothing is armed and
+    send the agent to arm a second loop."""
+
+    def test_a_loop_job_naming_the_pr_is_armed(self, tmp_path: Path) -> None:
+        moved = _store(active=False, stopped_reason="moved_to_schedule")
+        _write_store(tmp_path, moved)
+        _write_loop_job(tmp_path)
+        rc, out = _run(tmp_path, "--pr", "6712", "--json")
+        assert rc == 0, out
+        (loop,) = json.loads(out)["loops"]
+        assert (loop["id"], loop["slot_key"], loop["cycle_count"]) == ("loop-7", "chat-7", 4)
+        assert CANARY not in out
+
+    def test_a_loop_job_with_no_auto_nudge_store_is_armed(self, tmp_path: Path) -> None:
+        _write_loop_job(tmp_path)
+        rc, out = _run(tmp_path, "--pr", "6712")
+        assert rc == 0, out
+
+    def test_a_stopped_or_replaced_loop_job_is_not_armed(self, tmp_path: Path) -> None:
+        _write_loop_job(tmp_path, enabled=False)
+        assert _run(tmp_path, "--pr", "6712")[0] == 20
+        _write_loop_job(tmp_path, replaced=True)
+        assert _run(tmp_path, "--pr", "6712")[0] == 20

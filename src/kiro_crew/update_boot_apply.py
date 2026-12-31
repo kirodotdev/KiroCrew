@@ -17,11 +17,20 @@ An armed update is applied when the running version is not the armed one:
   output goes to the log.
 
 A git checkout behind its upstream arms with that distance, so it is applied even
-when its version equals the running one (a pull need not bump ``__version__``) and
-it re-execs after a successful apply whether or not the version moved.
+when its version equals the running one (a pull need not bump ``__version__``).
 
-Then it re-execs onto the interpreter a restart would use. A failure clears the
-arm, keeps the old version, and leaves ``pending_apply_error`` for the dashboard.
+Then it re-execs onto what a restart would run. An install whose restart runs a
+launcher does so after every apply that worked: only the launcher knows which version
+is current there, and this process may be unable to read it. An install that starts
+through its own interpreter can be read, so one the apply left as it was is not
+started again. A failure clears the arm, keeps the old version, and leaves
+``pending_apply_error`` for the dashboard.
+
+An apply can report success and install nothing (a command that exits 0 when there is
+nothing to do). So the version it should have brought in stays in the record over the
+re-exec, and the start that follows either runs another version than the one that
+applied it, or says that the update did not come in (:func:`_settle_applied`). It
+applies nothing a second time.
 
 A gateway the desktop app hosts is skipped: the desktop owns the apply, at its
 own quit and before it spawns the gateway.
@@ -36,7 +45,7 @@ import os
 import signal
 import sys
 
-from kiro_crew import platform_compat, update_next_start
+from kiro_crew import late_imports, platform_compat, update_next_start
 from kiro_crew.platform.update_provider import INSTALLER_TIMEOUT_TERM_GRACE_SECS
 
 logger = logging.getLogger(__name__)
@@ -258,7 +267,9 @@ def _failure_reason(tail: str) -> str:
         # could answer at boot.
         return "The update needs your confirmation. Run `kirocrew update` in a terminal."
     lines = [line.strip() for line in tail.splitlines() if line.strip()]
-    return lines[-1] if lines else "the update command failed"
+    # ``kirocrew update`` marks the line that says what failed; advice can follow it.
+    said = [line.removeprefix("❌").strip() for line in lines if line.startswith("❌")]
+    return (said or lines or ["the update command failed"])[-1]
 
 
 async def _resolve_exec_target() -> tuple[str | None, str | None]:
@@ -357,12 +368,58 @@ def _running_reaches(running: str, armed: str) -> bool:
     return _is_newer(armed, running) is False
 
 
+def _same_release(one: str, other: str) -> bool:
+    """Whether the two names are one version, in whatever spelling."""
+    return _running_reaches(one, other) and _running_reaches(other, one)
+
+
+async def _settle_applied(state: update_next_start.NextStartState, running: str) -> None:
+    """The first start after an apply that worked: end its record, with the reason to show
+    when this is still the version that applied it."""
+    wanted = state.applied_version
+    if running != state.applied_by or _same_release(running, wanted):
+        logger.info("Update to %s applied; running %s", wanted, running)
+        await _clear_arm_best_effort()
+        return
+    logger.error("Update to %s ran, but this start still runs %s", wanted, running)
+    await _record_failure_best_effort(
+        f"The update to {wanted} ran, but Kiro Crew is still {running}. Run `kirocrew update`."
+    )
+
+
 async def _clear_arm_best_effort() -> None:
     """Clear an arm nothing needs to install; a record that will not clear must not stop the start."""
     try:
         await asyncio.to_thread(update_next_start.finish)
     except Exception:
         logger.warning("Could not clear the armed update record; starting anyway", exc_info=True)
+
+
+async def settle_last_update() -> None:
+    """End the record of an update that is over. Installs nothing, and leaves an armed one.
+
+    For a staged start, which serves by the time :func:`apply_armed_update_at_boot` would
+    run. Never raises.
+    """
+    from kiro_crew import __version__ as running
+
+    try:
+        state = await asyncio.to_thread(update_next_start.read)
+        if not state.armed:
+            await _settle(state, running)
+    except Exception:
+        logger.warning("Could not settle the last update's record", exc_info=True)
+
+
+async def _settle(state: update_next_start.NextStartState, running: str) -> None:
+    """End what an unarmed *state* says about an update of the past."""
+    if state.applied_version:
+        await _settle_applied(state, running)
+    elif state.pending_apply_error and state.error_version and state.error_version != running:
+        # The failure was about the version that ran then. The install moved
+        # since (the person ran `kirocrew update` themselves), so the notice
+        # would otherwise outlive the state it describes.
+        await asyncio.to_thread(update_next_start.clear_error)
 
 
 async def _apply_armed_update_at_boot() -> bool:
@@ -379,11 +436,7 @@ async def _apply_armed_update_at_boot() -> bool:
         logger.warning("Armed update unreadable; starting without applying", exc_info=True)
         return False
     if not state.armed:
-        if state.pending_apply_error and state.error_version and state.error_version != running:
-            # The failure was about the version that ran then. The install moved
-            # since (the person ran `kirocrew update` themselves), so the notice
-            # would otherwise outlive the state it describes.
-            await asyncio.to_thread(update_next_start.clear_error)
+        await _settle(state, running)
         return False
     if not state.armed_version:
         # No arm names a version any more; one left by an older build would install
@@ -453,6 +506,9 @@ async def _apply_armed_update_at_boot() -> bool:
                 state.armed_version or "-",
                 running,
             )
+            # The install may replace or remove the folder this process runs from, and
+            # everything below still has to run.
+            late_imports.load()
             await asyncio.to_thread(update_next_start.mark_applying)
             try:
                 ok, tail = await _run_apply_child()
@@ -465,18 +521,18 @@ async def _apply_armed_update_at_boot() -> bool:
                 return False
             installed = await asyncio.to_thread(update_next_start.installed_version)
             moved = bool(installed) and installed != running
-        # Cleared BEFORE the exec: a restart that lands on this version again must
+        # Ended BEFORE the exec: a restart that lands on this version again must
         # not apply again, for ever.
-        await asyncio.to_thread(update_next_start.finish)
+        await asyncio.to_thread(lambda: update_next_start.finish(applied=state.armed_version))
         if moved:
             # The boot apply installs the followed channel's release, so the
             # install now came from that channel: settle the channel move record
             # the one-click update reads (`platform.update_channel_move`).
             await asyncio.to_thread(_settle_channel_move_best_effort)
-        if not moved and not git_ahead:
-            logger.info("Update applied, and this install already runs it")
-            return False
         launcher, exe = await _resolve_exec_target()
+        if launcher is None and installed == running and not git_ahead:
+            await _settle_applied(await asyncio.to_thread(update_next_start.read), running)
+            return False
         if launcher is None and exe is None:
             await asyncio.to_thread(
                 lambda: update_next_start.finish(
@@ -489,9 +545,9 @@ async def _apply_armed_update_at_boot() -> bool:
         # running for the error below if the exec fails. Looked up, not imported:
         # the apply may have removed the install tree this image imports from,
         # and only the CLI starts that listener.
-        cli_module = sys.modules.get("kiro_crew.cli")
-        if cli_module is not None:
-            await cli_module.flush_log_queue_before_exec()
+        cli_logging = sys.modules.get("kiro_crew.cli_logging")
+        if cli_logging is not None:
+            await cli_logging.flush_log_queue_before_exec()
         try:
             _reexec(launcher, exe)
         except OSError as exc:

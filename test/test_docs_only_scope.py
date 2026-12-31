@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import source_corpus
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -326,6 +327,8 @@ def test_the_import_search_and_the_pattern_agree_on_every_test_file_of_the_tree(
     assert 0 < hits < len(tests)
 
 
+@source_corpus.untraced()
+@pytest.mark.xdist_group(name="tree_scan_test_docs_only_scope")
 def test_readers_lists_what_the_whole_text_search_lists_for_docs_of_the_tree(module, monkeypatch):
     root = str(ROOT)
     docs = sorted(

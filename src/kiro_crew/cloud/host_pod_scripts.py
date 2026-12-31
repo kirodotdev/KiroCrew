@@ -117,7 +117,9 @@ _CLEAN_FAILED = '{ echo \'KCHP-RESULT {"ok": false, "code": "clean_failed"}\'; e
 #: when the folder's path is a symlink or anything else but a folder, and when a pod's
 #: record is still in ``pods/`` (a pod an earlier detach could not stop, which the gateway
 #: does not list), and answers ``clean_failed`` when a removal fails, so a unit file it
-#: could not remove keeps the folder.
+#: could not remove keeps the folder. Where the attachment's check ran before it
+#: (``attach_engine.owner_check``), it asks once more right before it takes the folder:
+#: a clean whose answer was given up runs on, and the next attachment may have claimed it.
 CLEAN_SCRIPT = (
     "set -u\n"
     'D="$HOME/kirocrew-host-pods"\n'
@@ -142,6 +144,11 @@ CLEAN_SCRIPT = (
     # makes a new one (``attach_engine.owner_check``), which stays. Every folder moved aside
     # goes, one an earlier clean was cut short over included.
     'G="$D.gone-$$"\n'
+    'if [ -n "${kchp_me:-}" ] && [ -e "$D" ]; then\n'
+    '  if [ "$(cat "$D/attachment" 2>/dev/null)" != "$kchp_me" ]; then\n'
+    '    echo \'KCHP-RESULT {"ok": false, "code": "clean_refused"}\'; exit 1\n'
+    "  fi\n"
+    "fi\n"
     f'[ ! -e "$D" ] || mv -- "$D" "$G" || {_CLEAN_FAILED}\n'
     f'rm -rf -- "$D".gone-* || {_CLEAN_FAILED}\n'
     "echo 'KCHP-RESULT {\"ok\": true}'\n"

@@ -62,11 +62,16 @@ class PointerState:
     previous: str | None = None
     live_verified: bool = True
     #: The pointer names a checkout (usable or not): the gateway's next start is
-    #: decided by the cutover, not the installer. Gates "Restore installed build".
+    #: decided by the cutover, not the installer. ``restorable`` below is what gates
+    #: "Restore installed build" (level 123; before it, this field did).
     pinned: bool = False
     #: A staged-only restore cleared the pointer in this gateway process, which still
     #: runs the checkout until it restarts. Keeps the restart command on the page.
     restore_restart_pending: bool = False
+    #: Restore installed build has something to clear: the pointer is pinned, or the
+    #: service definition a cutover staged still boots a checkout (a pointer cleared
+    #: by hand, a drop-in an uninstall left). Gates "Restore installed build".
+    restorable: bool = False
 
 
 class PointerUnavailable(RuntimeError):
@@ -123,17 +128,23 @@ async def pointer_state(*, fresh: bool = False) -> PointerState:
     # await, so it describes the path just returned.
     live_verified = _LIVE_VERIFIED
 
-    def _pointer_fields() -> tuple[str | None, str | None, bool]:
+    def _pointer_fields() -> tuple[str | None, str | None, bool, bool]:
         # Staged target and undo history come from the same pointer read: one hop,
         # one document, so the two fields cannot describe different pointers.
+        from kiro_crew.gateway_cutover import restore_installed
+
         previous = live_target.read_previous_target()
+        pinned = live_target.is_pinned()
         return (
             service._staged_target(),
             (str(previous) if previous is not None else None),
-            live_target.is_pinned(),
+            pinned,
+            pinned or restore_installed.leftover_definition(),
         )
 
-    staged, previous, pinned = await loop.run_in_executor(subprocess_executor(), _pointer_fields)
+    staged, previous, pinned, restorable = await loop.run_in_executor(
+        subprocess_executor(), _pointer_fields
+    )
     # The cancel-availability probe reaches the service manager (a subprocess). A
     # view that consumes this polls it, so it is only paid while a stage exists —
     # with none, the control it gates cannot render and the answer is False.
@@ -147,6 +158,7 @@ async def pointer_state(*, fresh: bool = False) -> PointerState:
         pinned=pinned,
         # A later cutover pins again, and its own controls take over.
         restore_restart_pending=_RESTORE_RESTART_PENDING and not pinned,
+        restorable=restorable,
     )
 
 
@@ -1042,8 +1054,9 @@ async def _make_live_inner(
         if can_restart and isinstance(svc, backends.LaunchdBackend):
             # The launcher about to be rewritten may be the installer's; keep it for
             # the restore, which cannot re-derive it from a checkout. A failed record
-            # never blocks the cutover: the restore then answers
-            # restore_no_installer_record and the owner reinstalls by hand.
+            # never blocks the cutover: the write also deletes any older record, so
+            # the restore answers restore_no_installer_record and the owner
+            # reinstalls by hand.
             try:
                 await _off(
                     subprocess_executor(),
@@ -1054,7 +1067,8 @@ async def _make_live_inner(
             except OSError as exc:
                 host_tools.logger.warning(
                     "make-live: the installed build's launchd launcher could not be "
-                    "recorded, so a restore will not be able to put it back: %s",
+                    "recorded (an older record is deleted when it can be), so a restore "
+                    "will not be able to put it back: %s",
                     redact_log_via_context(str(exc)),
                 )
 

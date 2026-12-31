@@ -76,7 +76,9 @@ async def test_a_send_the_schema_cleaned_is_still_claimed_by_its_call(raw, monke
         handler.work_ledger_routes, "read_send_handback", AsyncMock(return_value=None)
     )
     monkeypatch.setattr(
-        handler.sc, "revive_own_archived_worker", AsyncMock(side_effect=lambda s, k, t, **_: t)
+        handler.sc,
+        "revive_own_archived_worker",
+        AsyncMock(side_effect=lambda s, k, t, **_: (t, False)),
     )
     monkeypatch.setattr(
         handler.sc,

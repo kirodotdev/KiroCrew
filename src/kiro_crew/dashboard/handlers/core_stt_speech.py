@@ -201,7 +201,9 @@ def _polish_split(text: str) -> tuple[str, set[int], set[int]]:
             pending = False
             pending_mark = False
             pending_space = False
-            letters.append(ch.lower())
+            # One character per letter, since divisions are offsets ("İ".lower() has two), and
+            # the same one for each pair that _polish_only_marks_differ takes.
+            letters.append("i" if ch in "İı" else ch.lower())
         else:
             pending = True
             if ch.isspace():
@@ -214,12 +216,13 @@ def _polish_split(text: str) -> tuple[str, set[int], set[int]]:
 def _polish_only_marks_differ(original: str, candidate: str) -> bool:
     """Whether every character *candidate* adds or drops is punctuation or whitespace.
 
-    Case is folded first, so a capitalised word reads as unchanged; then the
-    characters a correction pass may insert or remove are left out of both strings and
-    everything that remains must be equal, in order. Those are the ONLY characters left
-    out. A symbol or a combining mark stays in, because a character this dropped would
-    be one the model may change unobserved. Where the words divide is lost with the
-    whitespace, so :func:`_polish_preserves_words` checks that separately.
+    The characters a correction pass may insert or remove are left out of both strings
+    and everything that remains must be equal but for its case, in order, so a
+    capitalised word reads as unchanged. Punctuation and whitespace are the ONLY
+    characters left out. A symbol or a combining mark stays in, because a character
+    this dropped would be one the model may change unobserved. Where the words divide
+    is lost with the whitespace, so :func:`_polish_preserves_words` checks that
+    separately.
 
     Order is what catches MOVING one, which a check on presence cannot: ``"$100 fee"``
     returned as ``"100$ fee"`` holds the same letters and the same symbol, and the
@@ -229,10 +232,12 @@ def _polish_only_marks_differ(original: str, candidate: str) -> bool:
     aligning the strings instead is quadratic on text that repeats a few words.
     """
     left, right = (
-        [ch for ch in text.casefold() if not _polish_is_ignorable(ch)]
-        for text in (original, candidate)
+        [ch for ch in text if not _polish_is_ignorable(ch)] for text in (original, candidate)
     )
-    return left == right
+    # In Turkish "İ" is the capital of "i" and "I" that of "ı"; case folding knows neither.
+    return len(left) == len(right) and all(
+        a.casefold() == b.casefold() or a + b in ("iİ", "İi", "ıI") for a, b in zip(left, right)
+    )
 
 
 def _polish_preserves_words(original: str, candidate: str) -> bool:

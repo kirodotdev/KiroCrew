@@ -61,6 +61,9 @@ from datetime import datetime, time, timedelta, timezone, tzinfo
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
+# ``service.live_target`` is read at the end of a night, when an installer may have removed
+# the files this gateway runs from, so it is loaded with the gateway.
+import kiro_crew.service.live_target  # noqa: F401
 from kiro_crew import quiescence, shutdown_event, update_ownership
 from kiro_crew.log_gate import info_past_default_gate
 
@@ -859,7 +862,9 @@ async def run_night(
         # ends this task with the process. From here it owns the admission: it
         # reopens it when it stops short.
         handed = True
-        restarted = await updates._restart_gateway(state, force=True, admission_held=held)
+        restarted = await updates._restart_gateway(
+            state, force=True, admission_held=held, overnight=True
+        )
     finally:
         # A restart past its point of no return (it closed the sessions) leaves its
         # arm and attempt to the next start. One that never got there, refused or

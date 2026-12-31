@@ -40,7 +40,7 @@ const {
 } = require("./external-scheme");
 const { sanitizeWindowState, trackFrameDrift, captureWindowState } = require("./window-state");
 const { stepZoomFactor } = require("./zoom");
-const { registerCaptureSurface } = require("./capture-trust");
+const { isPopoutUrl, registerCaptureSurface } = require("./capture-trust");
 const { isLoopbackUrl } = require("./browser-view");
 const { shownRelayPane } = require("./relay-crew-window");
 const { runAnnotateOp } = require("./browser-annotate");
@@ -91,6 +91,7 @@ const { injectLinuxCaptionControls } = require("./runtime/window/linux-captions"
 const { wireWillDownloadOnce } = require("./download-handler");
 const { attachBrowserPanels } = require("./runtime/window/browser-panels");
 const { createRelaunchWindows } = require("./runtime/window/relaunch-windows");
+const { showBehind } = require("./opened-behind");
 
 const BROWSER_PARTITION = "persist:kirocrew-browser";
 const FULLSCREEN_SETTLE_MS = [250, 1500];
@@ -167,6 +168,9 @@ function createWindowLifecycle(options) {
     fetchRemoteToken,
     isQuitting = () => false,
     requestQuit,
+    // Runs the quit it is handed, after asking when a window holds an unsaved
+    // edit (unsaved-edits.js). Only the roads a person starts go through it.
+    quitAsking = (quit) => quit(),
     stopsGatewayOnQuit = () => false, // a gateway this app started is running
     connectWindow,
     // Re-apply the launch port's managed-tunnel choice after a save here, so
@@ -187,6 +191,8 @@ function createWindowLifecycle(options) {
     // Another shell owner's tray menu items, read on every tray rebuild
     // (close-hide-notice.js places them).
     trayExtraItems = () => [],
+    // Called once the person turned the menu bar icon off.
+    onTrayRemoved = () => {},
     // Whether a webContents's mic request may raise macOS's one-shot prompt
     // (runtime/window/session-security.js).
     mayAskForMic = () => true,
@@ -415,6 +421,7 @@ function createWindowLifecycle(options) {
       get IS_MAC() { return IS_MAC; },
       get IS_WIN() { return IS_WIN; },
       get isGatewayLocalForWindow() { return isGatewayLocalForWindow; },
+      get isPopoutUrl() { return isPopoutUrl; },
       get LINUX_FRAMELESS() { return LINUX_FRAMELESS; },
       get Menu() { return Menu; },
       get menuBarCanOverlap() { return menuBarCanOverlap; },
@@ -498,8 +505,11 @@ function createWindowLifecycle(options) {
   // (noteShowRequest). Its saved maximized or fullscreen frame then waits for
   // its first show, since either one would show it now, and nothing saves its
   // state before then.
-  function createWindow({ show = true } = {}) {
+  // `behind` shows it behind every other window (opened-behind.js), with the same
+  // exception. What would bring it in front waits until the person comes to it.
+  function createWindow({ show = true, behind = false } = {}) {
     const hidden = show === false && !showRequestedBeforeWindow;
+    const back = behind && !hidden && !showRequestedBeforeWindow;
     showRequestedBeforeWindow = false;
     const state = sanitizeWindowState(store.get("windowState"), {
       displays: screen.getAllDisplays().map((display) => ({
@@ -521,16 +531,16 @@ function createWindowLifecycle(options) {
 
     // Restore fullscreen/always-on-top as constructor options so the window
     // never flashes in the wrong state. Normal bounds remain the restore frame.
-    if (state.fullScreen && !hidden) opts.fullscreen = true;
-    if (state.alwaysOnTop) opts.alwaysOnTop = true;
+    if (state.fullScreen && !hidden && !back) opts.fullscreen = true;
+    if (state.alwaysOnTop && !back) opts.alwaysOnTop = true;
     if (typeof state.x === "number" && typeof state.y === "number") {
       opts.x = state.x;
       opts.y = state.y;
     }
-    if (hidden) opts.show = false;
+    if (hidden || back) opts.show = false;
 
     mainWindow = new BaseWindow(opts);
-    mainWindowShown = !hidden;
+    mainWindowShown = !hidden && !back;
     correctMainFrame = IS_WINDOWS
       ? trackFrameDrift(mainWindow, state, (frame) => screen.getDisplayMatching(frame).scaleFactor)
       : null;
@@ -540,12 +550,14 @@ function createWindowLifecycle(options) {
       glog("main window: created hook failed: " + (error && error.message));
     }
     // Maximized has no constructor option; the bounds above stay its restore frame.
-    if (hidden) {
+    if (hidden || back) {
       const win = mainWindow;
-      win.once("show", () => {
+      if (back) showBehind(win, { maximized: state.maximized, osPlatform: platform, BaseWindow });
+      win.once(back ? "focus" : "show", () => {
         if (win.isDestroyed()) return;
         if (win === mainWindow) mainWindowShown = true;
-        if (state.maximized) win.maximize();
+        if (back && state.alwaysOnTop) win.setAlwaysOnTop(true);
+        if (hidden && state.maximized) win.maximize();
         if (state.fullScreen) win.setFullScreen(true);
       });
     } else if (state.maximized) mainWindow.maximize();
@@ -779,7 +791,7 @@ function createWindowLifecycle(options) {
         glog("close: quitting (closeAction=quit)");
         cancelPendingTrayHide(mainWindow);
       },
-      requestQuit,
+      requestQuit: () => quitAsking(requestQuit),
       hide: () => {
         // macOS must leave its native fullscreen Space before hiding or the Space
         // becomes an orphaned black surface, and the hide that follows is an
@@ -874,7 +886,7 @@ function createWindowLifecycle(options) {
   const showFromTray = () => { showMainWindow({ focus: true }); }; // tray Show item and icon click
   const closeHide = createCloseHideWiring({
     app, Menu, Notification: electron.Notification, store, platform, log: glog, stopsGatewayOnQuit,
-    getMainWindow: () => mainWindow, getTray: () => tray, showMainWindow, onShow: showFromTray, onQuit: requestQuit,
+    getMainWindow: () => mainWindow, getTray: () => tray, showMainWindow, onShow: showFromTray, onQuit: () => quitAsking(requestQuit),
     onNewConnection: () => openNewConnectionWindow(), onOpenConfig: () => openPathHardened(shell, store.path),
     trayExtraItems,
   });
@@ -914,6 +926,7 @@ function createWindowLifecycle(options) {
     } else if (!show && tray) {
       tray.destroy();
       tray = null;
+      onTrayRemoved();
     }
   }
 
@@ -955,6 +968,7 @@ function createWindowLifecycle(options) {
       get retireLegacyEmptyPortHost() { return retireLegacyEmptyPortHost; },
       get saveRemoteCrewConfig() { return saveRemoteCrewConfig; },
       get setRemoteHostConfig() { return setRemoteHostConfig; },
+      get stopsGatewayOnQuit() { return stopsGatewayOnQuit; },
       get store() { return store; },
       get syncTunnel() { return syncTunnel; },
       get onConnectionEdited() { return onConnectionEdited; },
@@ -1217,6 +1231,10 @@ function createWindowLifecycle(options) {
       appName: app.name,
       openSettings: () => openSettingsPage(),
       openAbout: () => openSettingsPage("about"),
+      // The quit role's own quit (`app.quit()`), asked first when a window
+      // holds an unsaved edit.
+      quitApp: () => quitAsking(() => app.quit()),
+      isWindows: IS_WINDOWS,
       // A relay Crew tab in front takes Reload, as its own window did,
       // instead of the dashboard reloading and closing every tab.
       reload: () => {
@@ -1518,6 +1536,7 @@ function createWindowLifecycle(options) {
     createConnectionWindow,
     connectionWindows: {
       rememberOnQuit: relaunchWindows.rememberOnQuit,
+      keepForSuccessor: relaunchWindows.keepForSuccessor,
       restore: restoreConnectionWindows,
     },
     openNewSessionWindow,

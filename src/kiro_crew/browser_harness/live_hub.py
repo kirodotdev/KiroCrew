@@ -279,6 +279,9 @@ class LiveSession:
     #: Where the cursor drawn over the live view points (:meth:`LiveHub.aim`):
     #: ``{"x", "y", "label", "seq"}`` in viewport CSS px, or ``None`` before any aim.
     aim: dict[str, Any] | None = None
+    #: The chat is a read-only app's own (``permissions.browserReadOnly``): the card
+    #: offers no control that hands the tab to the person (the routes refuse them).
+    read_only: bool = False
 
     @property
     def relay(self) -> Relay | None:
@@ -370,6 +373,7 @@ def live_event(sess: LiveSession) -> dict[str, Any]:
         "ended_at_ms": int(sess.ended_ms),
         # Only once something aimed: older readers see the fields they always had.
         **({"aim": dict(sess.aim)} if sess.aim is not None else {}),
+        **({"read_only": True} if sess.read_only else {}),
     }
 
 
@@ -1062,6 +1066,10 @@ class LiveHub:
         sess = self._session(session_key)
         sess.context = context
         sess.bound_relay = relay
+
+    def set_read_only(self, session_key: str, read_only: bool) -> None:
+        """Mark the session as a read-only app's own; the next event carries it."""
+        self._session(session_key).read_only = read_only
 
     def bound_relay(self, session_key: str) -> Any:
         """The relay the session's isolated op is pinned to, or ``None``."""

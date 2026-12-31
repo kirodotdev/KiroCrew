@@ -187,11 +187,11 @@ def test_a_session_with_no_token_admits_no_crew_stub(agents_dir, server):
 @pytest.mark.parametrize(
     "entry,granted",
     [
-        ({"command": "/opt/kirocrew", "disabledTools": ["some_tool"]}, True),
+        ({"command": "/opt/kirocrew", "disabledTools": ["some_[ab]*"]}, True),
         ({"command": "/opt/kirocrew", "disabled": True}, True),
         ({"command": "/opt/kirocrew"}, False),
     ],
-    ids=["tool switched off", "server disabled", "not granted"],
+    ids=["a tool pattern the relay cannot match", "server disabled", "not granted"],
 )
 def test_crew_stub_keeps_the_spec_restrictions(agents_dir, server, entry, granted):
     _grant(agents_dir, server)
@@ -199,6 +199,24 @@ def test_crew_stub_keeps_the_spec_restrictions(agents_dir, server, entry, grante
     tools = [f"@{server}"] if granted else ["@kirocrew-core"]
     _write_spec(agents_dir, servers={server: entry}, tools=tools)
     assert server not in _mounted([_stub(server)])
+
+
+@pytest.mark.parametrize("server", [_WORK, _GUIDE])
+def test_a_crew_stub_with_a_tool_switched_off_stays_and_hides_it(agents_dir, server):
+    _write_spec(
+        agents_dir,
+        servers={server: {"command": "/opt/kirocrew", "disabledTools": ["some_tool"]}},
+        tools=[f"@{server}"],
+    )
+    projection = codex_projection(
+        "kirocrew",
+        session_key="worker:one",
+        session_token=_TOKEN,
+        stub_server_names=(server,),
+        stub_elements=[_stub(server)],
+    )
+    assert server in _by_name(projection.params["mcpServers"])
+    assert (server, "some_tool") in projection.hidden_tools
 
 
 def test_spec_described_crew_entries_stay_withheld(agents_dir, monkeypatch):
