@@ -403,7 +403,9 @@ def test_core_counts_per_harness_are_pinned(no_agent_socket: pytest.MonkeyPatch)
         card.policy_id: sum(1 for line in card.capabilities if line.available)
         for card in _every_card()
     }
-    assert with_a_socket == {**counts, "strands": 5}
+    # With an agent socket served, on this fixture's host (not native Windows, a
+    # gateway pid above 1): strands' five lines above and its member dispatch line.
+    assert with_a_socket == {**counts, "strands": 6}
 
 
 def test_crew_tools_are_available_on_both_channels_and_absent_on_neither() -> None:

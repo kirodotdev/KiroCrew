@@ -52,6 +52,7 @@ from kiro_crew.agent_sdk import backend_cards as cards_mod
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION
 from kiro_crew.agent_sdk.capabilities import UNKNOWN_BACKEND_CAPABILITIES, capabilities_for
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.dashboard import agent_ipc
 from kiro_crew.messaging import commands as messaging_commands
 from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.session import SessionManager
@@ -1147,7 +1148,10 @@ def test_the_other_harness_commands_are_still_answered_by_the_dashboard() -> Non
     assert ACP_BACKEND_STRANDS in ACP_BACKENDS_LOCAL_HARNESS_COMMANDS
 
 
-def test_the_card_counts_compact_for_strands() -> None:
+def test_the_card_counts_compact_for_strands(monkeypatch) -> None:
+    # Counted with no agent socket served: strands' member dispatch line asks for
+    # one, so it is off here on any host and the count is of the other lines.
+    monkeypatch.setattr(agent_ipc, "agent_socket_bound", lambda: False)
     card = cards_mod.card_for(ACP_BACKEND_STRANDS)
     lines = {line.id: line.available for line in card.capabilities}
     assert lines[cards_mod.LINE_MANUAL_COMPACT] is True
