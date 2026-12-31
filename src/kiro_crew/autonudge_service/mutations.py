@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import autonudge_stop_log
-from kiro_crew.autonudge_service import schedule_bridge
+from kiro_crew.autonudge_service import event_bridge, schedule_bridge
 from kiro_crew.autonudge_service.gate import _clear_short_reading_hold
 from kiro_crew.autonudge_service.maintenance import (
     _assert_mutation_lock_owned,
@@ -1623,6 +1623,7 @@ async def remove_by_slot(self: AutoNudgeService, slot_key: str) -> NudgeLoop | N
             _unclaim_mutation_lock(lock)
 
 
+@event_bridge.routed("clear")
 async def clear_terminal_monitor(self: AutoNudgeService, monitor_id: str) -> bool:
     """Remove a structured monitor row ONLY while it is still terminal.
 

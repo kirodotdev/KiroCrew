@@ -69,6 +69,11 @@ HELD = "held"
 #: only when that wake's own start stamped a verdict delivered (``confirm_delivery``),
 #: so a label can only reach that verdict (:func:`turn_labelled`).
 LABEL_DUE = "label_due"
+#: The row state's key for a person's Pause, ``{"at": wall time}``
+#: (``events.watch_controls``): a paused row ticks nothing until Resume, and its budget
+#: does not end it while paused; the paused time still counts. Not the row's
+#: ``paused`` health, which says the policy paused it until a time.
+PAUSED = "paused"
 #: The tool whose ceiling a gated row is judged by (``mcp_owned_watch``).
 TOOL = "kirocrew-core/monitor_start"
 #: How soon after a turn a row at its cycle cap settles, as the loop's
@@ -474,7 +479,10 @@ async def _tick(
     from kiro_crew.metrics import monitor_loops
 
     loop = _loop_of(state)
-    if loop is None or loop.monitor.outcome is not None:
+    if loop is None or loop.monitor.outcome is not None or is_paused(state):
+        # Paused, it reads nothing and sends nothing, as a paused loop has no timer. Its
+        # runtime clock still runs, as a paused loop's does; Resume ticks at the next page
+        # (``watch_controls.gated_resumed``).
         return Step(dict(state))
     monitor = loop.monitor
     flight = state.get(FLIGHT) if isinstance(state.get(FLIGHT), dict) else None
@@ -651,7 +659,7 @@ def runtime_spent(state: Mapping[str, Any]) -> Step | None:
     loop = _loop_of(state) if is_gated(state) else None
     if loop is None or loop.monitor.outcome is not None or not loop.max_runtime_secs:
         return None
-    if is_held(state) or _elapsed(loop) < loop.max_runtime_secs:
+    if is_held(state) or is_paused(state) or _elapsed(loop) < loop.max_runtime_secs:
         return None
     return _stopped(state, loop, RUNTIME_BUDGET_REASON, MonitorOutcome.BUDGET)
 
@@ -959,6 +967,11 @@ def streak_cleared(state: Mapping[str, Any]) -> Step | None:
         return None
     loop.consecutive_failed_cycles = loop.consecutive_start_failures = 0
     return Step(_kept(state, loop))
+
+
+def is_paused(state: Mapping[str, Any]) -> bool:
+    """Whether a person paused this gated row."""
+    return is_gated(state) and isinstance(state.get(PAUSED), dict)
 
 
 def is_held(state: Mapping[str, Any]) -> bool:

@@ -247,6 +247,134 @@ def test_a_stop_kept_as_evidence_leaves_no_row(
     assert state._mcp_events.source.calls == []
 
 
+@pytest.mark.parametrize("by", ["user_stop", "agent_stop"])
+def test_a_watch_a_person_stopped_holds_the_chat_as_a_loop_does(
+    wired: None, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    """A watch on MCP events holds no place in the chat, but a person's stop of it is
+    still kept: the agent cannot arm over it by itself. Its own stop does not hold it."""
+    import kiro_crew.autonudge as autonudge
+    from kiro_crew.autonudge_service import event_bridge
+    from kiro_crew.dashboard.session_directive_apply_outcome import _DirectiveDenied
+    from kiro_crew.monitoring.models import MonitorOutcome
+
+    monitor = SimpleNamespace(outcome=MonitorOutcome.USER_STOP, stopped_reason=by)
+    watch = SimpleNamespace(id="evs_9", active=False, stopped_reason=by, monitor=monitor)
+    svc = SimpleNamespace(get_by_slot=lambda key: None)
+    monkeypatch.setattr(autonudge, "get_instance", lambda: svc)
+    monkeypatch.setattr(
+        event_bridge,
+        "person_stopped",
+        lambda _svc, key: watch if key == SLOT and by == "user_stop" else None,
+    )
+    state = _state(_slot())
+    if by == "user_stop":
+        with pytest.raises(_DirectiveDenied) as denied:
+            _apply(state, EVENTS)
+        assert "retained as evidence" in str(denied.value)
+        assert state._mcp_events.source.calls == []
+    else:
+        _apply(state, EVENTS)
+        assert len(state._mcp_events.source.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "beside", ["nothing", "a live watch", "an own loop", "an own stopped loop", "a newer stop"]
+)
+async def test_the_agent_cannot_arm_over_a_watch_its_owner_stopped(
+    wired: None, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, beside: str
+) -> None:
+    """Real watch rows, a real bridge: after the owner's Stop the agent's arm is refused,
+    alone in the chat, beside a watch still running there, beside the chat's own running
+    loop or its own loop a person stopped, or beside a newer watch the owner stopped too;
+    the owner's Restart of that very watch still arms it."""
+    from test_events_watch_turn_limits import _World
+
+    import kiro_crew.autonudge as autonudge
+    from kiro_crew.autonudge import AutoNudgeService
+    from kiro_crew.autonudge_service import event_bridge
+    from kiro_crew.dashboard.session_directive_apply_monitor import (
+        _monitor_watch_events,
+        restart_events_watch,
+    )
+    from kiro_crew.dashboard.session_directive_apply_outcome import _DirectiveDenied
+
+    world = _World(tmp_path / "events")
+    ids = [await world.arm_typed(60)]
+    if beside in ("a live watch", "a newer stop"):
+        ids.append(await world.arm_typed(120))
+    for n, row_id in enumerate(ids):
+        kept = dict(world.row(row_id)["state"])
+        kept["watch"] = {**kept["watch"], "created_ts": kept["watch"]["created_ts"] + n}
+        world.source._events.set_state(row_id, {**kept, "slot": SLOT})  # The second is newer.
+    svc = AutoNudgeService(base_dir=tmp_path / "nudges")
+    monkeypatch.setattr(autonudge, "get_instance", lambda: svc)
+    try:
+        bridge = await event_bridge.bind(svc, world.source)
+        assert bridge is not None
+        bridge._find = lambda: world.source
+        stopped = ids[0]
+        for row_id in ids if beside == "a newer stop" else [stopped]:
+            assert await bridge.stop_monitor(row_id, by_agent=False) is not None
+            bridge.changed(world.row(row_id))
+        if beside == "a live watch":
+            assert event_bridge.slot_or_watch(svc, SLOT).id == ids[1], "the live one shows"
+        if beside == "an own loop":
+            own = await svc.add(slot_key=SLOT, message="check the build", idle_secs=3600)
+            assert svc.get_by_slot(SLOT).id == own.id and own.active
+        if beside == "an own stopped loop":
+            own = await svc.add(slot_key=SLOT, message="check the build", idle_secs=3600)
+            own.active, own.stopped_reason = False, "manual"  # A person's pause, kept.
+            assert svc.get_by_slot(SLOT).id == own.id
+        state = _state(_slot())
+        with pytest.raises(_DirectiveDenied, match="retained as evidence"):
+            await _monitor_watch_events(state, KEY, EVENTS, slot=None, self_arm_ok=False)
+        assert state._mcp_events.source.calls == [], "no row armed again"
+        view = bridge.by_id(stopped)
+        assert view is not None and view.monitor is not None
+        await restart_events_watch(state, KEY, view.monitor, stopped, 60)
+        assert len(state._mcp_events.source.calls) == 1, "the owner's Restart arms it"
+    finally:
+        svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_agents_arm_is_held_while_the_watches_are_not_read(
+    wired: None, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the switch on and the watch rows not read (their source not running, or
+    still being read), a stop a person kept cannot be seen: the agent's arm is held with
+    the same plain answer the stop tools give, and no row is armed."""
+    import kiro_crew.autonudge as autonudge
+    from kiro_crew.autonudge import AutoNudgeService
+    from kiro_crew.autonudge_service import event_bridge
+    from kiro_crew.dashboard import mcp_wake_held
+    from kiro_crew.dashboard.session_directive_apply_monitor import _monitor_watch_events
+    from kiro_crew.dashboard.session_directive_apply_outcome import _DirectiveDenied
+
+    monkeypatch.setattr(mcp_wake_held, "_events_on", lambda: True)
+    svc = AutoNudgeService(base_dir=tmp_path / "nudges")
+    monkeypatch.setattr(autonudge, "get_instance", lambda: svc)
+    try:
+        state = _state(_slot())
+        with pytest.raises(_DirectiveDenied) as held:
+            await _monitor_watch_events(state, KEY, EVENTS, slot=None, self_arm_ok=False)
+        assert event_bridge.NOT_RUNNING_NOTE in str(held.value)
+        bridge = event_bridge.EventBridge(svc)
+        svc._bridges.append(bridge)
+        bridge.binding = object()  # Bound, its rows still being read.
+        with pytest.raises(_DirectiveDenied) as loading:
+            await _monitor_watch_events(state, KEY, EVENTS, slot=None, self_arm_ok=False)
+        assert event_bridge.LOADING_NOTE in str(loading.value)
+        assert state._mcp_events.source.calls == []
+        bridge.seed([])
+        await _monitor_watch_events(state, KEY, EVENTS, slot=None, self_arm_ok=False)
+        assert len(state._mcp_events.source.calls) == 1, "read, and none stopped: it arms"
+    finally:
+        svc.stop()
+
+
 def test_an_arm_that_cannot_be_audited_leaves_no_row(
     wired: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

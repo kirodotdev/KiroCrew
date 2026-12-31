@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import asyncio
+    import sys
     import time
 
     from kiro_crew.slack.gateway import (
@@ -199,6 +200,11 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
         if controller is not None:
             await controller.tick(loop, now=time.time())
 
+    def _event_watch(loop_id: str) -> bool:
+        # Read where the service bound it: this owner imports no service module.
+        bridge = sys.modules.get("kiro_crew.autonudge_service.event_bridge")
+        return bridge is not None and bridge.is_watch(self.autonudge_svc, loop_id)
+
     def _observer(event: str, loop: NudgeLoop | None) -> None:
         if event == "expired" and loop is not None:
             self._notify_nudge_expired(loop)
@@ -209,6 +215,8 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
             and is_structured_monitor_loop(loop)
             and loop.monitor is not None
             and not loop.active
+            # A watch on MCP events tells its own stop (``stop_notice``).
+            and not _event_watch(loop.id)
         ):
             state = loop.monitor
             if state.outcome in {
@@ -740,6 +748,11 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
     # terminal replay.
     self.autonudge_svc.subscribe(_observer)
     await self.autonudge_svc.start()
+    # A source of watches on MCP events that bound first is joined now; one that binds
+    # later joins the service itself (``mcp_watch_turns.bind``).
+    watch_turns = sys.modules.get("kiro_crew.dashboard.mcp_watch_turns")
+    if watch_turns is not None:
+        await watch_turns.service_started(self.autonudge_svc)
     # Its store is loaded: once the schedule runs too, a chat with a loop in each is settled
     # and its plain loops move there.
     join_loop_jobs(self.autonudge_svc, lambda: getattr(self, "_wakes", None), started=True)

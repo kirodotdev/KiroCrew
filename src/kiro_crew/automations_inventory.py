@@ -388,21 +388,25 @@ def _loop_rows(
 
 
 def _loop_job_rows(jobs: list[Mapping[str, Any]]) -> list[AutomationRow]:
-    """The plain loops on the quiet-time schedule, as the service reads them (its
-    ``list_all`` views, in the saved row's field names): rows of the same kind as a saved
-    loop's, which they read as on the page."""
+    """The loops other stores keep, as the service reads them (its bridges' views, in the
+    saved row's field names): the plain loops on the quiet-time schedule and the watches
+    on MCP events, rows of the same kind as a saved loop's or monitor's."""
     rows = []
     for job in jobs:
         slot = job.get("slot_key") if isinstance(job.get("slot_key"), str) else ""
         state = _loop_state(job)
+        # A watch carries its monitor's kind and target, as a saved monitor row does.
+        raw = job.get("monitor")
+        monitor: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
+        target = monitor.get("target") if isinstance(monitor.get("target"), str) else ""
         rows.append(
             AutomationRow(
                 source="autonudge",
                 id=_row_id(job.get("id")),
-                kind="loop",
+                kind=_loop_kind(dict(job)),
                 name=_text(job.get("banner") or ""),
                 owner=_text(slot),
-                target=_text(slot),
+                target=_text(target or slot),
                 next_fire=_stamp(job.get("next_due_ts")) if state == "on" else None,
                 last_fire=_stamp(job.get("last_fire_ts")),
                 state=state,

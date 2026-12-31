@@ -43,6 +43,7 @@ from kiro_crew.autonudge_authz import (  # noqa: F401 - re-exported
     resolve_stop_sentinel,
     slack_thread_hosting_refusal,
 )
+from kiro_crew.autonudge_service import event_bridge
 from kiro_crew.autonudge_service.model import SERVICE_SHUTTING_DOWN_MESSAGE
 from kiro_crew.autonudge_service.store_loader import ADDRESSING_FIELDS
 from kiro_crew.dashboard.body_numbers import body_int
@@ -760,7 +761,7 @@ async def api_autonudge_list(request: web.Request) -> web.Response:
     svc = _autonudge_get()
     if svc is None:
         return web.json_response({"enabled": False, "loops": [], **_starting(svc)})
-    loops = [_serialize_for_legacy_reader(lp) for lp in svc.list_all()]
+    loops = [_serialize_for_legacy_reader(lp) for lp in event_bridge.with_watches(svc)]
     return web.json_response({"enabled": True, "loops": loops})
 
 
@@ -776,7 +777,7 @@ async def api_autonudge_get(request: web.Request) -> web.Response:
     slot_key = request.match_info["slot_key"]
     if svc is None:
         return web.json_response({"enabled": False, "loop": None, **_starting(svc)})
-    loop = svc.get_by_slot(slot_key)
+    loop = event_bridge.slot_or_watch(svc, slot_key)
     return web.json_response(
         {
             "enabled": True,
@@ -830,12 +831,29 @@ async def api_session_monitor_get(request: web.Request) -> web.Response:
             getattr(request.app.get("state"), "sessions", None), binding
         )
 
+    loop = event_bridge.slot_or_watch(svc, binding)
+
     def _reading(payload: dict[str, Any]) -> web.Response:
         if hosting_refusal:
             payload["hosting_refusal"] = hosting_refusal
+        # A watch on MCP events beside the chat's own loop, which is the one read: named,
+        # so the caller knows it is there. Each key is added only when it says something,
+        # so every other reading keeps its exact shape.
+        beside = event_bridge.other_summary(svc, binding)
+        if beside is not None:
+            payload["event_watch"] = beside
+        note = event_bridge.loading_note(svc) if loop is None else ""
+        if note == event_bridge.LOADING_NOTE:
+            payload["event_watches_loading"] = True
+        elif note:
+            # Not running: no read will come by itself, so "loading" would never end.
+            payload["event_watches_unavailable"] = True
+        if loop is not None and event_bridge.is_watch(svc, loop.id):
+            # The reading is the chat's watch on MCP events, which holds no place: an
+            # old-engine arm reads it as nothing armed (``_arming_preflight_refusal``).
+            payload["on_events"] = True
         return web.json_response(payload)
 
-    loop = svc.get_by_slot(binding)
     if loop is None:
         # Nothing is armed on this session. This is the ONLY case that reads as
         # "not armed", and it is DISTINCT from an armed auto-nudge loop below.
@@ -874,7 +892,11 @@ async def api_monitors_list(request: web.Request) -> web.Response:
     monitors = (
         []
         if svc is None
-        else [_serialize_monitor(lp) for lp in svc.list_all() if is_structured_monitor_loop(lp)]
+        else [
+            _serialize_monitor(lp)
+            for lp in event_bridge.with_watches(svc)
+            if is_structured_monitor_loop(lp)
+        ]
     )
     return web.json_response({"enabled": svc is not None, "monitors": monitors, **_starting(svc)})
 
@@ -885,7 +907,9 @@ async def api_monitor_slot_get(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     svc = _autonudge_get()
-    loop = svc.get_by_slot(request.match_info["slot_key"]) if svc is not None else None
+    loop = (
+        event_bridge.slot_or_watch(svc, request.match_info["slot_key"]) if svc is not None else None
+    )
     return web.json_response(
         {
             "enabled": svc is not None,
@@ -1130,6 +1154,13 @@ async def api_monitor_restart(request: web.Request) -> web.Response:
         also_wake_state={},
         also_wake_claim={},
     )
+    on_events = await event_bridge.restart(svc, state, loop.id, restart_monitor)
+    if on_events is not None:
+        watch, why, code_status = on_events
+        if watch is None:
+            code = "monitor_not_found" if code_status == 404 else "monitor_restart_denied"
+            return _monitor_error(why, code, status=code_status)
+        return web.json_response({"ok": True, "monitor": _serialize_monitor(watch)})
     try:
         restarted, error, status = await authorize_and_add_nudge(
             svc=svc,
