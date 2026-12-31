@@ -34,17 +34,17 @@ while the row is running:
 
 | Row | Button | In **More** |
 |---|---|---|
-| Schedule | **Run now**, or **Resume** when paused | Pause, Stop and remove |
-| Goal loop | **Run now** while active (it also releases an approval hold), else **Resume** | Pause, Edit, Stop and remove |
-| Pull request watch | **Resume** when stopped | Pause, Edit, Stop and remove |
+| Schedule | **Run now** while on and not running, **Resume** when paused | Pause, Stop and remove |
+| Goal loop | **Run now** while active (it also releases an approval hold), **Resume** when stopped before its goal; none once finished | Pause, Edit, Stop and remove |
+| Pull request watch | **Resume** when stopped and it can go on | Pause, Edit, Stop and remove |
 
 A schedule has no Edit: to change its time or text, remove it and ask the agent
 for a new one. **Stop and remove** asks you to confirm. While the chat holds
 neither a loop nor a watch, the list has an **Add a wake-up** line that offers
-both. A chat with no schedule keeps the views above: you type a goal in the
-editor, and its **Add a wake-up** line offers the pull request watch. **All
-wake-ups** goes back from the editor to the list. On a phone the views open as
-a sheet at the bottom.
+both. An editor opened from the list has **All wake-ups**, which goes back to
+it. A chat with no schedule keeps the views above: you type a goal in the
+editor, and its **Add a wake-up** line offers the pull request watch. On a
+phone the views open as a sheet at the bottom.
 
 ## Timing
 
