@@ -103,6 +103,16 @@ def responder(body: Any):
     return scenario_env._use(LOAD_ID, "load_resource", {"id": TOOL_ID})
 
 
+def ready(registry):
+    """The check the prompt waits on: every catalog server answered ``tools/list``,
+    and the engine reports the user's catalog server ready."""
+
+    def check(handle) -> bool:
+        return registry.listed_all() and SERVER in handle.mcp_session_report().payload()["ready"]
+
+    return check
+
+
 def findings(registry, calls: list[dict], logs: Path) -> dict[str, Any]:
     prompts = [c["body"] for c in calls if c["operation"] == "GenerateAssistantResponse"]
     mine = [json.dumps(b) for b in prompts if PROMPT in json.dumps(b)]

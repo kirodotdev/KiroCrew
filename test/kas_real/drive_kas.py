@@ -58,6 +58,8 @@ def refuse_a_real_home() -> None:
         WORK,
         ROOT / "engine-wrap",
         ROOT / "out.json",
+        ROOT / "tls" / "registry-cert.pem",
+        ROOT / "tls" / "registry-key.pem",
         Path(os.environ["KIRO_HOME"]) / "settings" / "mcp.json",
     )
 
@@ -134,7 +136,7 @@ async def one_turn(prompt: str, server: str | None, ready=None) -> dict:
         if server is not None:
             seen["server_listed"] = await wait_for_server(server)
         if ready is not None:
-            seen["servers_ready"] = await _until(ready)
+            seen["servers_ready"] = await _until(lambda: ready(handle))
         await _prompt(handle, prompt, seen)
         if SCENARIO == "registry":
             seen.update(_report(handle))
@@ -259,7 +261,7 @@ def main() -> None:
         if SCENARIO == "load":
             turns = two_turns_across_a_load(LOAD_FIRST, scenario_env.PROMPT, server)
         else:
-            ready = registry.listed_all if SCENARIO == "registry" else None
+            ready = scenario_registry.ready(registry) if SCENARIO == "registry" else None
             turns = one_turn(prompt, server, ready)
         out.update(asyncio.run(turns))
         out["ok"] = True

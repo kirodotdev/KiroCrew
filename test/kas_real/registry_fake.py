@@ -46,7 +46,7 @@ def write_certificate(folder: Path) -> tuple[Path, Path]:
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.oid import NameOID
 
-    key = ec.generate_private_key(ec.SECP256R1())
+    key = ec.generate_private_key(ec.SECP384R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "kas e2e registry")])
     now = datetime.datetime.now(datetime.timezone.utc)
     certificate = (
@@ -135,9 +135,13 @@ class RegistryFake:
             self.calls.append(entry)
 
     def listed_all(self) -> bool:
-        """Whether every catalog server has answered a ``tools/list``."""
+        """Whether every catalog server has sent its ``tools/list`` answer."""
         with self._lock:
-            listed = {c.get("server") for c in self.calls if c.get("rpc") == "tools/list"}
+            listed = {
+                c.get("server")
+                for c in self.calls
+                if c.get("rpc") == "tools/list" and c.get("answered")
+            }
         return listed >= set(self.servers)
 
     def catalog(self) -> dict[str, Any]:
@@ -188,7 +192,12 @@ class RegistryFake:
                 entry["rpc"] = msg.get("method") if isinstance(msg, dict) else None
                 fake._record(entry)
                 answer = _rpc(name, msg) if isinstance(msg, dict) else None
-                return self._send(202) if answer is None else self._send(200, answer)
+                if answer is None:
+                    self._send(202)
+                else:
+                    self._send(200, answer)
+                # Set once the answer is written, so a wait on it never runs ahead.
+                entry["answered"] = True
 
             do_GET = do_POST = do_DELETE = _handle
 
