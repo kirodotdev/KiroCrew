@@ -2544,7 +2544,7 @@
 "pages.settings.importPanel.back_up_restore_configuration": "कॉन्फ़िगरेशन का बैकअप और पुनर्स्थापना",
 "pages.settings.importPanel.import_from_another_agent": "किसी अन्य एजेंट से आयात करें",
 "pages.settings.instancesPanel.enable_remote_crew_management": "रिमोट क्रू प्रबंधन चालू करें",
-"pages.settings.notificationsLearnedRules.toggle_label": "मुझे चुनने दो कि Bots मुझे कैसे सूचित करें",
+"pages.settings.notificationsLearnedRules.toggle_label": "मुझे चुनने दो कि हर Bot मुझे कैसे सूचित करे",
 "pages.settings.notificationsPanel.category_agent": "एजेंट के अपने आप भेजे गए संदेश",
 "pages.settings.notificationsPanel.category_all": "डिफ़ॉल्ट (सभी श्रेणियाँ)",
 "pages.settings.notificationsPanel.category_approval": "मंज़ूरी और सवाल",
