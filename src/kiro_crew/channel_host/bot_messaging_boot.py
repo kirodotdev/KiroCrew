@@ -41,6 +41,7 @@ CHANNELS_RULE_IGNORED = (
     "(Settings > Developer > Feature previews) instead"
 )
 
+
 def app_sender_admitted(bot: str, event: dict[str, Any]) -> bool:
     """Whether a message an installed app posted may still start Bot *bot*'s turn. Blocking.
 
