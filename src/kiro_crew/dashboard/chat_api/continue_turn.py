@@ -12,6 +12,7 @@ from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_handlers import (
+        _AUTO_RESUME_MSG,
         _MANUAL_CONTINUE_MSG,
         _MANUAL_RESUME_MSG,
         _SESSION_START_REPEAT_REFUSAL_AT,
@@ -29,6 +30,9 @@ if TYPE_CHECKING:
         _subagents_attached_response,
         deny_app_slot_access,
         effective_session_key,
+        holds_conversation,
+        holds_spoken_row,
+        is_gateway_subagent_card,
         is_stop_event_row,
         is_system_notice,
         is_turn_interrupted,
@@ -36,7 +40,9 @@ if TYPE_CHECKING:
         read_bounded_json,
         relay_archive_refusal,
         sel,
+        unspoken_request_rows,
     )
+    from kiro_crew.shared_crew.turn_sender import Senders
 
 
 async def api_chat_slot_continue(request: web.Request) -> web.Response:
@@ -114,14 +120,18 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
     from kiro_crew import bot_pause, crew_pause
     from kiro_crew.dashboard.handlers.crew_pause import (
         _ROOT_LOCKS,
+        continues_first,
         drain_held_queue,
         memory_ready_for_drain,
     )
+    from kiro_crew.dashboard.outside_text import asked_by_owner
+    from kiro_crew.shared_crew.turn_sender import sender_of
 
     paused_text = bot_pause.paused_text(slot, "turn")
     if crew_pause.root_paused(slot.key) and crew_pause.slot_is_pause_root(slot):
         return web.json_response({"error": paused_text, "code": "crew_paused"}, status=409)
     released: dict[str, dict[str, Any]] = {}
+    past_automatic = False
     async with contextlib.AsyncExitStack() as root_locks:
         if not request.get("app", "") and crew_pause.holds_turn(slot.key):
             # The release, the Continue and its rollback take the lock Pause all
@@ -149,7 +159,11 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
             queue = list(slot._queue or [])
             owed = any("stopped" in taken.get("fields", []) for taken in released.values())
             restored = bool(queue) and all(e.get(RESTORED_QUEUE_KEY) for e in queue)
-            if queue and not slot.running and (owed or not restored):
+            if owed and not slot.running:
+                # As on Resume all: the stopped turn goes on before what queued by itself.
+                past_automatic = await continues_first(state, slot)
+                queue = list(slot._queue or [])
+            if queue and not slot.running and (owed or not restored) and not past_automatic:
                 # What queued while it was paused carries the thread on, as on resume.
                 # A member the pause stopped sends its first restored card too (a
                 # restart during the pause); otherwise Continue below runs over a
@@ -167,11 +181,15 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
                 state,
                 slot,
                 directive_user_origin=not bool(request.get("app", "")),
+                directive_owner_origin=asked_by_owner(request),
+                directive_teammate_origin=sender_of(request),
                 # The dashboard Resume button is a human-initiated action: allow
                 # the recovery on a slot whose queue is fully restored. The
                 # restored cards stay queued for the user to send; the drain never
                 # sends them on its own. Agent tools keep the default False.
                 allow_restored_queue=True,
+                past_automatic_queue=past_automatic,
+                below_wakes=True,
                 # Same-name registration can change while the lock or child probe waits.
                 replaced=lambda: _slot_replaced_while_queued(
                     state, slot, name, request, "chat.slot_continue"
@@ -222,15 +240,20 @@ async def continue_slot_turn(
     slot: _ChatSlot,
     *,
     directive_user_origin: bool,
+    directive_owner_origin: bool | None = None,
+    directive_teammate_origin: Senders = (),
     directive_channel_origin: bool = False,
     via: str = "",
     require_interrupted: bool = False,
     allow_restored_queue: bool = False,
+    past_automatic_queue: bool = False,
     before_dispatch: Callable[[], None] | None = None,
     prepare_dispatch: Callable[[], Awaitable[None]] | None = None,
     dispatch_guard: Callable[[], AbstractContextManager[Any]] | None = None,
     extra_meta: dict[str, Any] | None = None,
     replaced: Callable[[], bool] | None = None,
+    below_wakes: bool = False,
+    person_asked: bool | None = None,
 ) -> str:
     """Queue the Resume/Continue body at the head of *slot* and dispatch it.
 
@@ -248,12 +271,22 @@ async def continue_slot_turn(
     (``turn_not_failed``); Continue leaves it off. ``allow_restored_queue``
     allows Resume on an interrupted slot whose queue was fully restored from
     disk (``RESTORED_QUEUE_KEY=True``); agent tools leave it off to keep the
-    original refusal. ``before_dispatch`` runs
+    original refusal. ``past_automatic_queue`` (Resume all) goes ahead of a queue that
+    holds nothing a person sent (``crew_pause.only_automatic_queued``); those entries
+    follow this turn. ``before_dispatch`` runs
     synchronously under the slot lock immediately before the queue insert and
     may raise :class:`SlotContinueRefusal`. ``prepare_dispatch`` is awaited
     under the lock after the sub-agent probe, for a re-check that cannot run on
     the event loop, and may raise it too. ``dispatch_guard`` wraps the final
     synchronous stretch (before_dispatch, containment snapshot, insert).
+    ``directive_owner_origin`` says whether the machine owner's own request asked for
+    this, and ``None`` that no person's did (a usage limit that reset, Resume all): the
+    turn then takes the chat's Trust or YOLO as the continued request did, while no
+    teammate exists (``deny_override.turn_opens_in_chat_mode``). Another
+    person's or an app's Continue takes neither, and nor does anyone's of a request that
+    took neither (``dashboard/outside_text.py``). ``directive_teammate_origin`` says a
+    Shared Crew teammate's own request asked for it: in a session their Continue is the
+    owner's (``deny_override.is_teammate_session``).
     ``directive_channel_origin`` stamps the recovery entry as channel text, so a
     resumed turn keeps the channel's narrower authority. ``via`` is recorded on the
     ``dashboard_continue`` audit line when set. ``extra_meta`` is merged into
@@ -261,7 +294,11 @@ async def continue_slot_turn(
     so a drain-time drop is reported back to it). ``replaced`` is checked after
     each await (the lock, the sub-agent probe) and refuses with a 404
     ``slot_not_found`` when it returns True: the Continue endpoint passes
-    ``_slot_replaced_while_queued`` for its slot name.
+    ``_slot_replaced_while_queued`` for its slot name. ``below_wakes``, for a person's
+    press only, goes on with the turn a restart cut although wake-ups ran after it
+    (``cut_turn.cut_turn_end``); every other caller goes on with the newest turn.
+    ``person_asked`` says whether a person pressed Resume, for the words of the body
+    only; left out, it is ``directive_user_origin``.
     """
     async with slot._lock:
         # Same-name registration can change while the lock or child probe waits.
@@ -279,15 +316,11 @@ async def continue_slot_turn(
         from kiro_crew.dashboard.crew_api_app_turn import (
             APP_ROW_REPLAY_CODE,
             APP_ROW_REPLAY_MESSAGE,
+            app_request_replay_refused,
             app_row_replay_refused,
         )
 
-        latest_user = next(
-            (row for row in reversed(slot.messages) if row.get("role") == "user"), None
-        )
-        if app_row_replay_refused(slot, latest_user) or any(
-            app_row_replay_refused(slot, item) for item in slot._queue
-        ):
+        if any(app_row_replay_refused(slot, item) for item in slot._queue):
             raise SlotContinueRefusal(APP_ROW_REPLAY_MESSAGE, APP_ROW_REPLAY_CODE)
         from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
 
@@ -319,14 +352,38 @@ async def continue_slot_turn(
             # session_retry, session_continue): any queue is refused, matching
             # the pre-PR behavior. Restored cards must not be auto-dispatched
             # by an agent call without explicit human choice.
-            if (
+            # Imported here: this body runs on chat_handlers' globals.
+            from kiro_crew import crew_pause
+
+            if not (past_automatic_queue and crew_pause.only_automatic_queued(slot)) and (
                 not allow_restored_queue
-                or not _is_interrupted(slot)
+                or not _is_interrupted(slot, below_wakes=below_wakes)
                 or not (put_back or all(e.get(RESTORED_QUEUE_KEY) for e in slot._queue))
             ):
                 raise SlotContinueRefusal("queued messages pending", "slot_queue_pending")
-        if any(not f.done() for f in slot._approval_futures.values()):
+        # Imported here: this body runs on chat_handlers' globals.
+        from kiro_crew.dashboard.deferred_approvals import turn_waits_on_approval
+
+        if turn_waits_on_approval(slot):
             raise SlotContinueRefusal("approval pending", "slot_approval_pending")
+        # A long turn can push the request it continues out of the window. The guard
+        # below counts its tool rows over the older saved rows, as the slot row's
+        # has_conversation does, and the older rows are read here only for that
+        # request's marks. Read before the probes, so prepare_dispatch stays the last await.
+        _owner_id = str(getattr(state, "owner_id", "") or "")
+        counts = (slot._disk_older_count, slot._disk_older_durable_count)
+        # Imported here: this module's functions run on chat_handlers' globals.
+        from kiro_crew.dashboard import archived_prefix
+
+        # Asked again at the insert, for a newer row. Not only there: an idle chat's window
+        # may let go of its first rows during the awaits below, and this request with them.
+        marks, older_unread = await archived_prefix.continued_request_marks(
+            getattr(state, "conversation_log", None), slot, _owner_id, below_wakes=below_wakes
+        )
+        if replaced is not None and replaced():
+            raise SlotContinueRefusal("not found", "slot_not_found", status=404)
+        if app_request_replay_refused(slot, marks):
+            raise SlotContinueRefusal(APP_ROW_REPLAY_MESSAGE, APP_ROW_REPLAY_CODE)
         # Background sub-agents are still running (or waiting to start) for this
         # slot. `slot.running` is False here — the parent turn ENDS while its
         # children keep going — so nothing above catches this, and the widened
@@ -350,11 +407,32 @@ async def continue_slot_turn(
         # `f"dashboard:{slot.key}"`: a channel-born slot's children register
         # under the channel key, and the dashboard-prefixed form silently
         # matches nothing — `_history_key_for`'s own docstring says as much.
+        # After a crash, until the boot registers or refuses this chat's cut runs, a
+        # Resume would repeat their spawn: refused as if they ran. Read before the probe
+        # too: a hold released while it awaits is a run registered after its snapshot.
+        from kiro_crew import subagent_crash_resume
+
+        subs = getattr(state, "subagents", None)
+        held = subagent_crash_resume.holds(subs, effective_session_key(slot))
         subagents_denied = await _subagents_attached_response(
             state, slot, effective_session_key(slot), "continue"
         )
         if replaced is not None and replaced():
             raise SlotContinueRefusal("not found", "slot_not_found", status=404)
+        if subagents_denied is None and (
+            held or subagent_crash_resume.holds(subs, effective_session_key(slot))
+        ):
+            subagents_denied = web.json_response(
+                {
+                    "error": "sub-agents are running",
+                    "code": "slot_subagents_running",
+                    "runs": [],
+                    "queued": [],
+                    "queued_partial": False,
+                    "deliveries_inflight": 0,
+                },
+                status=409,
+            )
         if subagents_denied is not None:
             raise SlotContinueRefusal(
                 "sub-agents are running", "slot_subagents_running", response=subagents_denied
@@ -367,7 +445,18 @@ async def continue_slot_turn(
             await prepare_dispatch()
             if replaced is not None and replaced():
                 raise SlotContinueRefusal("not found", "slot_not_found", status=404)
-        if not _has_conversation(slot):
+        # A failed read or a moved count leaves the window to decide whether there is
+        # something to continue. The marks a read found stand. A request that could not be
+        # found takes every limit the marks leave open (``RequestMarks``). A chat with no
+        # request at all, which only the older rows make continuable, is taken as a
+        # card's: its limits, never a person's authority.
+        window_decides = older_unread or (
+            (slot._disk_older_count, slot._disk_older_durable_count) != counts
+        )
+        floor = holds_conversation(slot.messages, older_rows=False)
+        if not older_unread and not marks.opened and not floor:
+            marks = marks._replace(card=True)
+        if not (floor if window_decides else _has_conversation(slot)):
             raise SlotContinueRefusal("nothing to continue", "slot_empty")
         # The same session start has already failed twice in a row with nothing
         # but Resume presses between the attempts. Continue would re-issue the
@@ -394,7 +483,24 @@ async def continue_slot_turn(
         # getting this wrong is not cosmetic: telling a model that finished
         # cleanly that it was "interrupted before it finished" sends it looking
         # for half-done work that does not exist.
-        interrupted = _is_interrupted(slot)
+        interrupted = _is_interrupted(slot, below_wakes=below_wakes)
+        # Imported here: this body runs on chat_handlers' globals.
+        from kiro_crew.dashboard.cut_turn import resume_meta, rows_to_continue
+
+        turn_rows = rows_to_continue(slot.messages, below_wakes=below_wakes)
+        # In a chat where nobody has spoken yet, the request is a message no person typed (a
+        # webhook's). Its own rows alone say how its turn ran, never those of the message
+        # before it, and one that does not say takes a card's limits. The press adds no
+        # person's rights to it (below): the sender of that text would get them.
+        unspoken_rows = (
+            []
+            if marks.opened or holds_spoken_row(slot.messages)
+            else unspoken_request_rows(turn_rows)
+        )
+        if unspoken_rows:
+            marks = archived_prefix.request_marks(reversed(unspoken_rows), _owner_id, slot)
+            if marks.crew is None:
+                marks = marks._replace(card=True)
         if require_interrupted and not interrupted:
             # session_retry's own refusal: a turn that finished, or that the user
             # ended with Stop, is not a failure to re-run. Continue would carry on
@@ -404,10 +510,13 @@ async def continue_slot_turn(
                 "the last turn did not fail; there is nothing to retry",
                 "turn_not_failed",
             )
-        resume = _MANUAL_RESUME_MSG if interrupted else _MANUAL_CONTINUE_MSG
+        resume = _MANUAL_CONTINUE_MSG
+        if interrupted:
+            asked = directive_user_origin if person_asked is None else person_asked
+            resume = _MANUAL_RESUME_MSG if asked else _AUTO_RESUME_MSG
         resume_payload = ""
         resend_meta: dict[str, Any] = {}
-        unsent = unsent_resend(slot.messages, slot._unsent_resends) if interrupted else None
+        unsent = unsent_resend(turn_rows, slot._unsent_resends) if interrupted else None
         if unsent is not None:
             # Function-local: this owner runs on chat_handlers' globals, which do
             # not carry this name.
@@ -430,6 +539,7 @@ async def continue_slot_turn(
                 before_dispatch()
             # circular import: session_control imports this package's modules at module level.
             from kiro_crew.dashboard import card_send
+            from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
             from kiro_crew.dashboard.session_control import containment_meta
 
             # Admission stamp + provenance: recovery-kind entries are subject
@@ -439,31 +549,80 @@ async def continue_slot_turn(
             # authenticated-human flag that gates session-mutating effects.
             # The request being continued is a Dashboard card's: so is the continuation, with
             # the same limits (the drain reads the mark off the entry).
-            _card_meta = (
-                {card_send.CARD_ORIGIN_META_KEY: True}
-                if card_send.latest_user_row_is_card(slot.messages)
-                else {}
+            _now = archived_prefix.request_marks(
+                reversed(unspoken_rows or turn_rows), _owner_id, slot
+            )
+            _is_card = _now.card or marks.is_card()
+            _card_meta = {card_send.CARD_ORIGIN_META_KEY: True} if _is_card else {}
+            from kiro_crew.dashboard.deny_override import (
+                is_teammate_session,
+                teammate_wrote_in_slot,
+            )
+            from kiro_crew.shared_crew import turn_sender as _senders
+
+            _teammate = bool(directive_teammate_origin) and is_teammate_session(slot)
+            # Who pressed joins the turn's senders, but for a request nobody typed.
+            _presser = directive_teammate_origin if _teammate and not unspoken_rows else ()
+            # Everyone whose words the continued turn ran, which it runs again; None
+            # when this process cannot name them all (a restart), so no chat mode.
+            # A request the older rows could not show may be a teammate's too.
+            _unread = marks.unknown and teammate_wrote_in_slot(state, slot)
+            _reached = (
+                None
+                if _now.unnamed or marks.unnamed or _unread
+                else _senders.merge(_now.senders, marks.senders)
+            )
+            _outside = (
+                (directive_owner_origin is False and not _teammate)
+                or _reached is None
+                or (marks.is_outside() if _now.outside is None else _now.outside)
             )
             _resume_meta = {
                 **containment_meta(state, slot),
                 **(extra_meta or {}),
                 **resend_meta,
+                **resume_meta(slot.messages, turn_rows),
                 **_card_meta,
+                OUTSIDE_TEXT_META_KEY: _outside,
             }
+            from kiro_crew import crew_pause as _crew_pause
             from kiro_crew.dashboard import stop_report_hold
 
             # A Continue ends a Stop's hold: the reports it kept follow this turn.
             stop_report_hold.release(state, slot)
+            # And its mark: only a Stop pressed from here on ends this recovery.
+            _crew_pause.forget_stop(slot)
             if not put_back:
-                slot.queue_insert(
+                _queue_id = slot.queue_insert(
                     0,
                     resume,
                     kind=SYNTHETIC_RECOVERY_KIND,
                     payload=resume_payload,
                     meta=_resume_meta,
-                    directive_user_origin=directive_user_origin and not _card_meta,
+                    directive_user_origin=(
+                        directive_user_origin and not (_card_meta or unspoken_rows)
+                    ),
+                    directive_owner_origin=(
+                        directive_owner_origin is True
+                        and not (_card_meta or _outside or unspoken_rows)
+                    ),
+                    directive_teammate_origin=(
+                        _senders.UNNAMED
+                        if _reached is None
+                        else (
+                            _senders.merge(_presser, _reached)
+                            if not (_card_meta or _outside)
+                            else ()
+                        )
+                    ),
                     directive_channel_origin=directive_channel_origin,
                 )
+                if (_outside or _card_meta) and _reached:
+                    # A turn that takes no mode still runs their words: whatever it
+                    # starts rests on them too (``turn_sender.RESTS_ON_KEY``).
+                    for _item in slot._queue:
+                        if _item.get("id") == _queue_id:
+                            _item[_senders.RESTS_ON_KEY] = _senders.merge(_presser, _reached)
 
     # The queue entry is already committed; audit failure must not strand it.
     try:
@@ -532,6 +691,8 @@ def session_start_failure_streak(messages: list[dict]) -> int:
             isinstance(meta, dict) and meta.get("injectKind") in _TURN_OPENING_INJECT_KINDS
         ):
             break
+        if is_gateway_subagent_card(m):
+            continue
         if role in ("user", "assistant") and m.get("content") and not is_system_notice(role, meta):
             break
     return streak
@@ -558,9 +719,16 @@ def unsent_resend(
         return None
     error_row, text, meta = record
     # Rows that open, answer or end a turn. Any other row (a preparation chip, a
-    # skill load, a wire-only marker) is passed over on the way back.
+    # skill load, a wire-only marker, a sub-agent card) is passed over on the way back.
     anchor_roles = ("user", "inject", "nudge", "subagent", "assistant", "tool", "error")
-    anchor = next((m for m in reversed(messages) if m.get("role") in anchor_roles), None)
+    anchor = next(
+        (
+            m
+            for m in reversed(messages)
+            if m.get("role") in anchor_roles and not is_gateway_subagent_card(m)
+        ),
+        None,
+    )
     if anchor is not error_row:
         return None
     return text, dict(meta)
@@ -576,15 +744,21 @@ def _is_stop_event(m: dict) -> bool:
     return is_stop_event_row(m)
 
 
-def _is_interrupted(slot: _ChatSlot) -> bool:
+def _is_interrupted(slot: _ChatSlot, *, below_wakes: bool = False) -> bool:
     """True when the transcript shows a turn that ended without a reply.
 
-    Thin adapter over ``state.is_turn_interrupted``, which owns the scan and
-    its contract (see its docstring). Shared with the slot-summary builder so
+    Thin adapter over ``state.is_turn_interrupted``, which owns the scan of the newest
+    turn, and with *below_wakes* over ``cut_turn.cut_turn_end``, which finds a turn a
+    restart cut that only wake-ups have followed. Shared with the slot-summary builder so
     the Continue endpoint, the composer's Resume gate, and the sidebar's
     ``interrupted`` field can never disagree about what an interruption is.
     """
-    return is_turn_interrupted(slot.messages)
+    # Imported here: this module's functions run on chat_handlers' globals.
+    from kiro_crew.dashboard.cut_turn import cut_turn_end
+
+    return is_turn_interrupted(slot.messages) or (
+        below_wakes and cut_turn_end(slot.messages) is not None
+    )
 
 
 async def api_chat_slot_end_wait(request: web.Request) -> web.Response:

@@ -428,7 +428,9 @@ def _redirect_between(root: Path, path: Path) -> Path | None:
     return None
 
 
-def _walk_no_reparse(root: Path, *, match: str | None = None) -> "list[Path]":
+def _walk_no_reparse(
+    root: Path, *, match: str | None = None, any_name: bool = False
+) -> "list[Path]":
     """Every descendant of ``root``, like ``root.rglob(match or '*')``, but NEVER descending
     a reparse point.
 
@@ -449,6 +451,10 @@ def _walk_no_reparse(root: Path, *, match: str | None = None) -> "list[Path]":
     directory that EXISTS but cannot be listed -- or whose entry cannot be stat'd to decide
     whether to descend -- fails closed with ``ExportRefused`` rather than reading as empty or
     as a leaf, so an unreadable selected directory cannot ship a silently incomplete bundle.
+
+    A returned entry whose name below ``root`` is not valid UTF-8 is refused, because every
+    caller that reads a tree goes on to encode those names. ``any_name`` is for the one
+    caller that only sorts a leftover tree before deleting it and never encodes a name.
     """
     found: list[Path] = []
     stack: list[Path] = [root]
@@ -476,6 +482,23 @@ def _walk_no_reparse(root: Path, *, match: str | None = None) -> "list[Path]":
         for entry in entries:
             p = Path(entry.path)
             if match is None or entry.name == match:
+                # A POSIX name is bytes and Python carries an undecodable byte as a lone
+                # surrogate. The name below ``root`` is what the hash rows, the candidate ids
+                # and the staged writes encode, so an entry that reaches the result with such
+                # a name is refused here, naming it, not left to end as a ``UnicodeEncodeError``
+                # far from the entry.
+                if not any_name:
+                    rel = os.fspath(p.relative_to(root))
+                    try:
+                        rel.encode("utf-8")
+                    except UnicodeEncodeError:
+                        # ``!r`` escapes the undecodable byte and any control character, so
+                        # the name cannot add a line or a terminal sequence to the refusal.
+                        raise ExportRefused(
+                            f"the entry {rel!r} under {os.fspath(root)!r} has a name that is "
+                            f"not valid UTF-8, so it cannot be hashed or written into a "
+                            f"bundle. Rename or remove it."
+                        ) from None
                 found.append(p)
             # Recurse only into a REAL directory, never a reparse point. ``follow_symlinks``
             # is False so ``is_dir`` answers about the link itself; ``_is_redirecting_entry``

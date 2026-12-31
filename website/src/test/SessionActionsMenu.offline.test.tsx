@@ -11,7 +11,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
-import { createTestStore } from './helpers'
+import { createTestStore, openSessionSubmenu } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
 
 vi.mock('../api/client', () => ({
@@ -168,10 +168,10 @@ describe('SessionActionsMenu – offline affordance is not rename-only', () => {
       // Asserted on a SIBLING row, not on Pin: the pin label flips to "Unpin"
       // optimistically, so a query for it goes null whether or not we dismissed.
       expect(screen.getByRole('menu')).toBeInTheDocument()
-      expect(screen.getByText(/^Copy link$/)).toBeInTheDocument()
+      expect(screen.getByText(/^Tags…$/)).toBeInTheDocument()
       fireEvent.click(screen.getByText(/^Pin$/))
       expect(screen.queryByRole('menu')).toBeNull()
-      expect(screen.queryByText(/^Copy link$/)).toBeNull()
+      expect(screen.queryByText(/^Tags…$/)).toBeNull()
     } finally {
       alerted.mockRestore()
     }
@@ -202,11 +202,13 @@ describe('SessionActionsMenu – offline affordance is not rename-only', () => {
     expect(reason.textContent).toMatch(/dimmed/i)
   })
 
-  it('a natively disabled row still gets a reason, since it can fire no event at all', () => {
+  it('a natively disabled row still gets a reason, since it can fire no event at all', async () => {
     // These rows carry pointer-events-none, so no click-triggered explanation
     // could ever reach them; the standing reason is why they clear.
     renderMenu(false)
     expect(screen.getByTestId('menu-offline-reason')).toBeInTheDocument()
+    await openSessionSubmenu('session-menu-export')
+    await screen.findByText(/^Export for import \(JSON\)$/)
     expect(itemFor(/^Export for import \(JSON\)$/)?.getAttribute('aria-disabled')).toBe('true')
   })
 

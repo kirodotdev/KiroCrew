@@ -98,7 +98,7 @@ describe('InitialPromptSubmenu', () => {
     await openSubmenu()
     expect(await screen.findByTestId('initial-prompt-text')).toHaveTextContent('Fix the flaky test')
     expect(loadMock).toHaveBeenCalledWith(SLOT.key, expect.any(Function))
-    expect(detail).toHaveBeenCalledWith(SLOT.key, 50, 50)
+    expect(detail).toHaveBeenCalledWith(SLOT.key, 50, 50, expect.any(AbortSignal))
     detail.mockRestore()
   })
 

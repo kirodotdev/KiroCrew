@@ -72,6 +72,12 @@ async def test_missing_or_stale_stamp_heals_without_operator_action(
         "model_download_manager",
         lambda: SimpleNamespace(status={"step": "idle", "error": "", "attempt": 0}),
     )
+    # ``server_healthy`` also reads the native runtime's import result, an
+    # lru_cache shared by the whole worker. An earlier test on the same xdist
+    # worker can leave it cached as None, and then the healed status reads
+    # unhealthy although the stamp healed. This test is about the stamp, so it
+    # pins the runtime as importable instead of reading the worker's cache.
+    monkeypatch.setattr(handlers, "_load_llama_class", lambda: object)
     emb._model_content_digest.cache_clear()
     hashing, release = threading.Event(), threading.Event()
     digest = emb._sha256_file

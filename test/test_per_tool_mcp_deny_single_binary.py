@@ -598,20 +598,41 @@ class TestOpencodeDeniesInForce:
         assert "lost = settle_opencode_denies(session, self._config_content)" in source
         assert source.count("read_back.denies_in_force = ") == 1
 
-    def test_a_narrowed_server_and_the_control_plane_are_withheld(self, agents_dir):
+    def test_a_relayed_harness_keeps_a_narrowed_server_and_the_control_plane(self, agents_dir):
         _write_spec(
             agents_dir,
             {
                 "narrowed": {"command": "/bin/x", "disabledTools": ["danger"]},
                 "kirocrew-core": {"command": "/x", "disabledTools": ["spawn_run"]},
+                "odd": {"command": "/bin/z", "disabledTools": ["danger_[ab]*"]},
                 "plain": {"command": "/bin/y"},
             },
-            ["@narrowed", "@kirocrew-core", "@kirocrew-cron", "@plain"],
+            ["@narrowed", "@kirocrew-core", "@kirocrew-cron", "@odd", "@plain"],
         )
         projection = goose_projection("kirocrew")
-        assert set(_names(projection)) == {"plain", "kirocrew-cron"}
+        assert set(_names(projection)) == {"plain", "narrowed", "kirocrew-core", "kirocrew-cron"}
         assert projection.denied_tools == frozenset()
-        assert projection.unhonoured_servers == {"narrowed", "kirocrew-core"}
+        assert projection.hidden_tools == {("narrowed", "danger"), ("kirocrew-core", "spawn_run")}
+        # A pattern the relay cannot match withholds its server.
+        assert projection.unhonoured_servers == {"odd"}
+        assert dict(projection.withheld_servers) == {"odd": "tool_limit"}
+
+    @pytest.mark.parametrize("pooled", [False, True], ids=["direct", "pooled"])
+    def test_only_a_server_the_agent_selects_is_reported_left_out(self, agents_dir, pooled):
+        """The chat row and the "missing tools" report name what this agent lost. A
+        limit on a server its ``tools`` never names took nothing from it."""
+        odd = {"command": "/bin/z", "disabledTools": ["danger_[ab]*"]}
+        _write_spec(agents_dir, {"picked": odd, "unpicked": odd}, ["@picked"])
+        stubs = [
+            {"name": name, "command": "/opt/stub", "args": [], "env": []}
+            for name in ("picked", "unpicked")
+            if pooled
+        ]
+        projection = goose_projection(
+            "kirocrew", stub_server_names=[s["name"] for s in stubs], stub_elements=stubs
+        )
+        assert _names(projection) == []
+        assert dict(projection.withheld_servers) == {"picked": "tool_limit"}
 
     def test_a_zero_tools_spec_carries_the_total_ban(self, agents_dir):
         """``"tools": []`` must reach the client on goose too, as it does on opencode."""
@@ -619,10 +640,10 @@ class TestOpencodeDeniesInForce:
         assert session_mcp.session_mcp_projection("kirocrew").zero_tools is True
         assert goose_projection("kirocrew").zero_tools is True
 
-    def test_a_stub_of_a_narrowed_server_is_not_re_added(self, agents_dir):
+    def test_a_stub_of_a_withheld_server_is_not_re_added(self, agents_dir):
         _write_spec(
             agents_dir,
-            {"narrowed": {"command": "/bin/x", "disabledTools": ["danger"]}},
+            {"narrowed": {"command": "/bin/x", "disabledTools": ["danger_[ab]*"]}},
             ["@narrowed"],
         )
         stub = {"name": "narrowed", "command": "/opt/stub", "args": [], "env": []}
@@ -1045,8 +1066,12 @@ def test_real_opencode_a_native_mount_with_an_outranked_deny_refuses(agents_dir,
     seed = oc_harness._opencode_routing_config(
         ACP_BACKEND_OPENCODE, client._session_harness_deny_rules
     )
+    # The project config loads only for a folder the owner turned ON for opencode;
+    # pass that posture (disable_project_config=False) so `probe` mounts and the
+    # native-mount-with-outranked-deny refusal is exercised. An unapproved folder
+    # would hold the project config entirely, which is covered by the gate tests.
     issue, _remedy = oc_harness._verify_opencode_routing(
-        client, ACP_BACKEND_OPENCODE, [binary, "debug", "config"], seed
+        client, ACP_BACKEND_OPENCODE, [binary, "debug", "config"], seed, False
     )
     assert issue and "probe" in issue and "own config" in issue
 

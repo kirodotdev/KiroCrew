@@ -34,6 +34,7 @@ from kiro_crew.session_lifecycle import (
 )
 from kiro_crew.slack.handler import is_allowed_user, is_owner, is_shared_listed, is_shared_user
 from kiro_crew.slack.interactions_context import _orch, ack_button
+from kiro_crew.slack.reconnect import client_after_reconnect
 
 logger = logging.getLogger("kiro_crew.slack.interactions")
 
@@ -150,6 +151,10 @@ async def _handle_stop_confirm(payload: dict, channel: str, msg_ts: str, user_id
                 on_hard=_on_hard,
                 **_kw,
             )
+            # ``idle`` with the session still held is most often a turn still building
+            # its prompt, which the Stop ``stop_turn`` recorded ends unprompted. Read
+            # before the awaits below, which that turn's ending may outpace.
+            held = outcome == "idle" and _orch.sessions.is_busy(thread_ts)
             if outcome != "compacting":
                 _unmark_dropped(_orch, dropping)
                 # Pop only the task this Stop ended. A successor dispatched from
@@ -184,9 +189,10 @@ async def _handle_stop_confirm(payload: dict, channel: str, msg_ts: str, user_id
 
             await decline_stop(thread_ts, user_id, _say_declined)
         # If stop_turn returned "idle" (no active turn), neither callback
-        # fired — dismiss the stale ephemeral with a "Nothing running" message.
+        # fired — dismiss the stale ephemeral: stopped while the session is
+        # still held, "Nothing running" once it is released.
         if outcome == "idle":
-            await _update_ephemeral([], "Nothing running.")
+            await _update_ephemeral([], "⏹ Execution stopped." if held else "Nothing running.")
         sel().log_tool_invocation(
             session_key=thread_ts,
             source="slack",
@@ -356,7 +362,8 @@ async def _handle_session_resume(
     # the user's DM channel so the choice buttons land somewhere visible.
     if not channel:
         try:
-            dm_id = await _orch.slack.open_dm(user_id)
+            slack = await client_after_reconnect(_orch)
+            dm_id = await slack.open_dm(user_id)
         except Exception:
             logger.exception("session_resume: open_dm failed for user %s", user_id)
             dm_id = ""
@@ -379,7 +386,8 @@ async def _handle_session_resume(
                 logger.exception("session_resume: response_url POST failed")
         elif channel:
             try:
-                await _orch.slack.post_message(channel, label)
+                slack = await client_after_reconnect(_orch)
+                await slack.post_message(channel, label)
             except Exception:
                 logger.exception("session_resume: post_message to %s failed", channel)
         return
@@ -432,7 +440,8 @@ async def _handle_session_resume(
             logger.exception("session_resume: response_url POST failed")
     elif channel:
         try:
-            await _orch.slack.post_blocks(
+            slack = await client_after_reconnect(_orch)
+            await slack.post_blocks(
                 channel, blocks, f"Resume {title} \u2014 choose Thread or DM"  # type: ignore[arg-type]
             )
         except Exception:
@@ -547,7 +556,7 @@ async def _handle_session_end(
                 )
         # Soft-remove: kill process but preserve session_map for future resume
         try:
-            await _orch.sessions.remove(key_to_remove)
+            await _orch.sessions.remove(key_to_remove, forget_unused_start=True)
         except Exception:
             logger.debug("session end remove failed for %s", key_to_remove, exc_info=True)
 
@@ -731,6 +740,8 @@ async def _handle_inline_stop(
             on_hard=_on_hard,
             **_kw,
         )
+        # Read before the release's awaits, as the confirm button does.
+        held = outcome == "idle" and _orch.sessions.is_busy(session_key)
         if outcome != "compacting":
             _unmark_dropped(_orch, dropping)
     if outcome == "compacting":
@@ -752,8 +763,9 @@ async def _handle_inline_stop(
 
         await decline_stop(session_key, user_id, _say_declined)
     elif outcome == "idle" and _orch.slack and channel and msg_ts:
+        notice = "⏹ Execution stopped." if held else "⏹ Nothing running."
         try:
-            await _orch.slack.update_message(channel, msg_ts, text="⏹ Nothing running.")
+            await _orch.slack.update_message(channel, msg_ts, text=notice)
         except Exception:
             # The status text is cosmetic.
             pass

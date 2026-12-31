@@ -43,6 +43,15 @@ def _safe_url_for_prompt(url: str) -> str:
     return f"{p.scheme}://{p.netloc}{p.path}"
 
 
+def _url_parses(url: str) -> bool:
+    """Whether ``urlparse`` reads ``url``; it raises on a bracketed host that is no IP."""
+    try:
+        urlparse(url)
+    except ValueError:
+        return False
+    return True
+
+
 def _normalize_link(raw: object) -> dict[str, str]:
     """Coerce a raw link entry to ``{"url": str, "context": str}``.
 
@@ -67,6 +76,7 @@ def _normalize_link(raw: object) -> dict[str, str]:
 #: nothing they hold grows with the request.
 _LINK_URL_MAX = 500
 _LINK_CONTEXT_MAX = 300
+_MAX_LINKS_PER_REQUEST = 20
 
 
 def _bounded_link(link: dict) -> dict[str, str]:
@@ -367,14 +377,19 @@ async def api_chat_nav_resolve_links(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "links array required", "code": "links_required"}, status=400
         )
-    # Cap at 20 links per request, then normalize each entry to a string
-    # url/context at this boundary — a non-dict entry or non-string field would
-    # otherwise raise during prompt construction and surface as a spurious 500.
-    links = [_normalize_link(x) for x in links[:20]]
+    # Normalize each entry to a string url/context at this boundary — a non-dict
+    # entry or non-string field would otherwise raise during prompt construction
+    # and surface as a spurious 500.
+    links = [_normalize_link(x) for x in links[:_MAX_LINKS_PER_REQUEST]]
 
     # A pull request, issue or ticket link is labeled from its parsed ref; only
     # the other links cost a model turn, and none at all when every link parses.
     parsed = await _parsed_link_labels_off_loop(links)
+    # A url the prompt cannot read gets no label, so it cannot fail the batch's call.
+    parsed = [
+        "" if label is None and not _url_parses(_bounded_link(link)["url"]) else label
+        for link, label in zip(links, parsed, strict=True)
+    ]
     unparsed = [link for link, label in zip(links, parsed, strict=True) if label is None]
     model_labels: list[str] = []
     try:

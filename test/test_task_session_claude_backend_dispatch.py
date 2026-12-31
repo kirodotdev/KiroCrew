@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from kiro_crew.acp.types import ACP_BACKEND_KIRO
+from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.session import SessionManager
 
@@ -97,8 +97,8 @@ class TestTaskSessionClaudeBackendDispatch:
 
     @pytest.mark.asyncio
     async def test_runtime_capable_backend_still_uses_shared_runtime(self, cfg):
-        """The default kiro backend takes the shared-runtime path."""
-        cfg.agent.acp_backend = ACP_BACKEND_KIRO  # "" == kiro, in ACP_BACKENDS_ACP_RUNTIME
+        """The default KAS backend takes the shared-runtime path."""
+        cfg.agent.acp_backend = ACP_BACKEND_KAS
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
         try:
             boundary = mgr._allocation_boundary()

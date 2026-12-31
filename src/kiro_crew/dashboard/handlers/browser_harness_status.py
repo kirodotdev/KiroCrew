@@ -45,6 +45,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.browser_harness import desktop_session
 from kiro_crew.browser_harness import install as harness_install
 from kiro_crew.browser_harness.governance import HOST_KEY, browse_denied_async
 from kiro_crew.browser_harness.supervisor import CONNECTED, HarnessSupervisor, get_supervisor
@@ -283,7 +284,9 @@ async def api_browser_harness_test(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     report = await _supervisor(request).test(TEST_WAIT_SECS)
-    report["ok"] = report.get("connection") == CONNECTED
+    # A connected browser whose tab count failed cannot run anything: not ok, and
+    # the probe's error stays in ``detail`` for the panel to show.
+    report["ok"] = report.get("connection") == CONNECTED and report.get("tabs") is not None
     return web.json_response(report)
 
 
@@ -341,14 +344,14 @@ def _start_install_job(
     venv, the job holds starts and ends the browser session, whose daemon and worker
     run from it (``HarnessSupervisor.stop_for_harness_rebuild``). A repair stops
     nothing; an install that leaves the venv as it is, and the Chromium download
-    after it, hold and stop nothing.
+    after it, hold and stop nothing. A job that succeeds drops the supervisor's last
+    connect failure, which described the browser before this install.
     """
     loop = asyncio.get_running_loop()
     job = InstallJob.start(components)
     state._browser_harness_install_job = job
-    holding: HarnessSupervisor | None = None
-    if harness_install.COMPONENT_HARNESS in components:
-        holding = supervisor if supervisor is not None else get_supervisor(config_dir())
+    owner = supervisor if supervisor is not None else get_supervisor(config_dir())
+    holding = owner if harness_install.COMPONENT_HARNESS in components else None
 
     def _on_stage(stage: str, _detail: str) -> None:
         # Set here, on the install's thread and before the step runs, so the hold is
@@ -375,7 +378,7 @@ def _start_install_job(
             job.finish(job.id, STATUS_INTERRUPTED, "interrupted: the gateway stopped this install")
             raise
         except harness_install.InstallError as exc:
-            job.finish(job.id, STATUS_FAILED, f"{exc.stage}: {exc.detail}")
+            job.finish(job.id, STATUS_FAILED, exc.message)
             return
         except Exception as exc:  # noqa: BLE001 - surfaced to the operator
             job.finish(job.id, STATUS_FAILED, str(exc)[-harness_install.ERROR_DETAIL_CAP :])
@@ -385,6 +388,7 @@ def _start_install_job(
                 replacing.replacing_chromium = False
             if holding is not None:
                 holding.installing_harness = False
+        owner.forget_failed_try()
         job.finish(job.id, STATUS_SUCCEEDED)
 
     state._browser_harness_install_task = asyncio.create_task(_run())
@@ -435,7 +439,10 @@ def _auto_components(sup: HarnessSupervisor) -> tuple[str, ...]:
     wanted: list[str] = []
     if not harness_install.harness_current(sup.home):
         wanted.append(harness_install.COMPONENT_HARNESS)
-    status = sup.status()
+    # A service's desktop comes and goes with the login, and its Chrome may refuse
+    # debugging: such a host gets the fallback whether or not someone is signed in.
+    with desktop_session.login_ignored():
+        status = sup.status()
     browser = status.get("browser") or {}
     chromium = status.get("chromium") or {}
     if browser.get("kind") == "kiro_chromium" and not chromium.get("present"):
@@ -512,7 +519,8 @@ async def auto_setup_browser_harness(
                 return AUTO_INSTALL_FAILED
         if not await asyncio.to_thread(_warm_wanted, sup):
             return AUTO_READY
-        await sup.test(TEST_WAIT_SECS)
+        with desktop_session.login_ignored():  # a login meanwhile opens nothing unasked
+            await sup.test(TEST_WAIT_SECS)
         return AUTO_WARMED
     except asyncio.CancelledError:
         raise

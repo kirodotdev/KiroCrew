@@ -80,6 +80,7 @@ _READ_UNCHANGED = {
     # ``broadcast_side_result``, chat_threads.py module docstring).
     "chat.side_result": "side chat is ephemeral and kept out of the transcript",
     "chat.thread_reply": "thread replies live in a sidecar, not slot.messages",
+    "chat.turn.completed": "ids of a turn that ended; its rows arrived as their own frames",
     # The row each of these writes reaches clients as its own chat_message.
     "slot_agent_switch": "the read carries no agent; the reply row is a chat_message",
     "workflow_result_injected": "the injected row is surfaced as a chat_message",
@@ -94,6 +95,11 @@ _READ_UNCHANGED = {
     "voice_complete": "voice playback",
     "voice_error": "voice playback",
     "autonudge_state": "autonudge chip",
+    "background_task_update": "background-task panel",
+    "background_tasks_reset": "background-task panel",
+    "background_wake_state": "background-task panel",
+    "background_wake_turn": "background-task panel",
+    "background_wake_turn_end": "background-task panel",
     "spawn_batch_started": "subagent batch progress",
     "batch_finished": "subagent batch progress",
     # The task-runner refine panel; its payload names no slot at all.

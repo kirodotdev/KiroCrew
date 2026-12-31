@@ -213,18 +213,18 @@ def _program_fd(machine: str) -> int:
 
 
 def _setenv_args_fd(env: Mapping[str, str]) -> int:
-    """An unlinked file holding ``--setenv NAME VALUE`` for bubblewrap's ``--args FD``.
+    """An unlinked file holding ``--setenv NAME VALUE`` triples for the sandbox's first step.
 
-    Bubblewrap applies these inside the sandbox, just before it runs the child,
-    so a value never reaches bubblewrap's own environment (where a loader
-    variable such as ``LD_PRELOAD`` pointing into the shared root would run
-    before any fence exists) nor an argv any local user can read in
+    The step (:data:`_SAME_ROOT`) reads it only after its check, so a value never
+    reaches bubblewrap's environment nor the step's own start, where a loader
+    variable such as ``LD_PRELOAD`` pointing into the shared root would load
+    before the check; nor an argv any local user can read in
     ``/proc/<pid>/cmdline``. A file, not a pipe: the arguments can outgrow a
-    pipe buffer, which would block the write before bubblewrap reads.
+    pipe buffer, which would block the write before the step reads.
     """
     for name, value in env.items():
-        # The file is NUL-separated: an embedded NUL would add bubblewrap
-        # options of its own (``--bind / /``), and ``=`` cannot be in a name.
+        # The file is NUL-separated: an embedded NUL would split one setting
+        # into others of its own, and ``=`` cannot be in a name.
         if not name or "\0" in name or "=" in name or "\0" in value:
             raise ConfinementUnavailable(
                 "a setting for this tool holds a character it cannot be started with"
@@ -250,6 +250,71 @@ def _setenv_args_fd(env: Mapping[str, str]) -> int:
     return fd
 
 
+#: The child's first step inside the sandbox: it runs the command only when the
+#: folder mounted at the root is the one :func:`_checked_root` found. It then execs
+#: as bubblewrap would with ``--setenv``: SIGPIPE and SIGXFSZ at their defaults,
+#: bubblewrap's own environment (this interpreter may add a locale to its copy)
+#: with the child's settings from the descriptor laid over it and bubblewrap's
+#: ``PWD`` kept, and a file the kernel will not execute handed to the shell.
+_SAME_ROOT: Final[str] = (
+    "import errno, os, signal, sys\n"
+    "s = os.lstat(sys.argv[1])\n"
+    "if (s.st_dev, s.st_ino) != (int(sys.argv[2]), int(sys.argv[3])):\n"
+    "    os._exit(125)\n"
+    "for sig in (signal.SIGPIPE, signal.SIGXFSZ):\n"
+    "    signal.signal(sig, signal.SIG_DFL)\n"
+    "with open('/proc/self/environ', 'rb') as f:\n"
+    "    env = dict(v.split(b'=', 1) for v in f.read().split(b'\\0') if b'=' in v)\n"
+    "pwd = env.get(b'PWD')\n"
+    "with open(int(sys.argv[4]), 'rb') as f:\n"
+    "    a = f.read().split(b'\\0')\n"
+    "env.update(zip(a[1::3], a[2::3]))\n"
+    "if pwd is not None:\n"
+    "    env[b'PWD'] = pwd\n"
+    "argv = sys.argv[5:]\n"
+    "skip = (errno.EACCES, errno.ENOENT, errno.ESTALE,\n"
+    "        errno.ENOTDIR, errno.ENODEV, errno.ETIMEDOUT)\n"
+    "errs = []\n"
+    "for d in ([''] if '/' in argv[0] else os.get_exec_path(env)):\n"
+    "    path = os.path.join(d, argv[0])\n"
+    "    try:\n"
+    "        try:\n"
+    "            os.execve(path, argv, env)\n"
+    "        except OSError as exc:\n"
+    "            if exc.errno != errno.ENOEXEC:\n"
+    "                raise\n"
+    "            os.execve('/bin/sh', ['/bin/sh', path, *argv[1:]], env)\n"
+    "    except OSError as exc:\n"
+    "        if exc.errno not in skip:\n"
+    "            raise\n"
+    "        errs.append(exc)\n"
+    "raise next((e for e in errs if e.errno == errno.EACCES), errs[-1])\n"
+)
+
+
+def _checked_root(root: str) -> tuple[int, int]:
+    """The ``(st_dev, st_ino)`` of the folder ``root`` names, no link followed on the way.
+
+    ``root`` is the real path consent stored, so a walk that meets a link has met a
+    folder replaced since then (B05). Path-only opens: a folder on the way needs
+    search permission, as for any lookup, and not read permission.
+    """
+    flags = getattr(os, "O_PATH", 0) | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open("/", flags)
+        try:
+            for part in Path(root).parts[1:]:
+                nxt = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = nxt
+            info = os.fstat(fd)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise ConfinementUnavailable("the shared folder changed") from exc
+    return info.st_dev, info.st_ino
+
+
 class LinuxPlan:
     name = PLAN_LINUX
 
@@ -266,6 +331,7 @@ class LinuxPlan:
         reads: Sequence[str] = (),
         env: Mapping[str, str] = _NO_ENV,
     ) -> Confined:
+        dev, ino = _checked_root(root)
         out = [
             self.bwrap,
             "--die-with-parent",
@@ -296,9 +362,13 @@ class LinuxPlan:
         except BaseException:
             os.close(fd)
             raise
-        out += ["--seccomp", str(fd), "--args", str(env_fd), "--", *argv]
-        # Bubblewrap itself starts with the bare base environment; the child's
-        # own settings arrive through ``--args`` and apply inside the sandbox.
+        out += ["--seccomp", str(fd), "--"]
+        # Bubblewrap binds the root by its name; the step refuses any other folder
+        # there, then reads the child's own settings from ``env_fd``.
+        out += [sys.executable, "-I", "-S", "-c", _SAME_ROOT, root, str(dev), str(ino)]
+        out += [str(env_fd), *argv]
+        # Bubblewrap starts with the bare base environment; the child's own
+        # settings reach only the command, which the step execs after its check.
         return Confined(out, child_env(scratch), root, pass_fds=(fd, env_fd))
 
 
@@ -529,6 +599,8 @@ async def _run_probe(plan: Any, w: _Witnesses, root: str, timeout: float) -> dic
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
+            # A terminal Ctrl+C reaches the gateway's group, never a probe mid-check.
+            start_new_session=True,
         )
     finally:
         child.close()

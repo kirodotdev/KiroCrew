@@ -551,15 +551,25 @@ AWS_TIER_LINE = (
     "shows `~/.aws/config` only."
 )
 
+#: Where the owner's AWS files are visible, the owner's own credential command is
+#: theirs to run: Kiro Crew does not stand in its way. A rule that refuses one is
+#: off until the owner turns it on. It names no command: which one the owner uses
+#: is theirs, and no value from a session is put into the text.
+AWS_OWN_COMMAND_LINE = (
+    "Where this shell can see the owner's AWS files, refresh missing or expired "
+    "credentials with the owner's own credential command and run `aws` again."
+)
+
 #: What a failed lookup means, and what not to try next.
 AWS_HIDDEN_LINE = (
-    "If `aws` finds no credentials, or says a profile could not be found, this chat "
-    "may not be able to see the owner's AWS files: one of those tiers hides them, or "
-    "something outside Kiro Crew does, such as a sandbox the host runs agents in. "
-    "Then `--profile` will not help, and neither will a credential command run in "
-    "this chat's shell (such as `ada`), which cannot reach the owner's files or "
-    "sign-in from here. Do not retry the command, and do not conclude that this "
-    "host has no AWS access."
+    "If `aws` finds no credentials, or says a profile could not be found, the "
+    "credentials may be missing or expired, or this chat may not be able to see the "
+    "owner's AWS files: one of those tiers hides them, or something outside Kiro Crew "
+    f"does, such as a sandbox the host runs agents in. {AWS_OWN_COMMAND_LINE} Do not "
+    "conclude that this host has no AWS access. Where the files are hidden, "
+    "`--profile` will not help, and neither will a credential command run in this "
+    "chat's shell, which cannot reach the owner's files or sign-in from here. There, "
+    "or when the refresh did not help, do not retry the command."
 )
 
 #: Kiro Crew's own route where the owner's AWS files are hidden: its access tool
@@ -567,12 +577,28 @@ AWS_HIDDEN_LINE = (
 #: and it follows :data:`AWS_HIDDEN_LINE` wherever both are quoted.
 AWS_HANDOUT_LINE = (
     "Kiro Crew's own route then is its `aws_access` tool. Call it once, with a "
-    "profile name the owner gave you or with nothing for the default setup. A "
-    "person confirms the account and role, and the tool's answer gives the words "
-    "to put in front of each `aws` command in this chat. If the tool refuses, or "
-    "nobody confirms, say once which command you ran and what the tool said. A "
-    "refusal gives no AWS access through that call; it does not mean the host has "
-    "no AWS access."
+    "profile name the owner gave you or with nothing for the default setup. Once "
+    "the account and role is confirmed, the tool's answer gives the words to put "
+    "in front of each `aws` command in this chat. If the tool refuses, or nobody "
+    "confirms, say once which command you ran "
+    "and what the tool said. A refusal gives no AWS access through that call; it "
+    "does not mean the host has no AWS access."
+)
+
+#: The sign-in of an AWS project (a profile ``aws login`` made) is the owner's own
+#: step. It can ask for a code, which is typed into the owner's terminal and never
+#: into a chat, so the agent hands the command over and asks for nothing. It names
+#: the profile flag in words: :data:`AWS_PROFILE_LINE` spells it, and precedes this
+#: line wherever both are quoted. The flag follows the profile whose sign-in ran
+#: out, not how many projects there are: the owner's terminal has no ``AWS_PROFILE``
+#: of the chat's, so a bare ``aws login`` would sign the default profile in.
+AWS_PROJECT_LOGIN_LINE = (
+    "When the owner must sign in to an AWS project (a profile made with `aws "
+    "login`), the sign-in is theirs to run: hand them `aws login` in a code block "
+    "opened with ```run-yourself, with the profile flag naming the profile that "
+    "needs the sign-in unless it is the default one, and with `--remote` when this "
+    "host has no browser. The sign-in code goes into their own terminal: never ask "
+    "for it in a chat."
 )
 
 #: agent, in the present tense, naming the sanctioned path concretely enough to

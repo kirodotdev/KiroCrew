@@ -28,6 +28,7 @@ from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
     _commit_in,
     _git,
     _init,
+    _Slot,
     edition_runtime_fixture,
     git_here_fixture,
     repo_fixture,
@@ -53,7 +54,7 @@ class _Log:
     def __init__(self, project: str) -> None:
         self.meta = {"project": project}
 
-    def update_metadata_if(self, _key, fields, guard) -> bool:
+    def update_metadata_if(self, _key, fields, guard, **_kw) -> bool:
         if not guard(dict(self.meta)):
             return False
         self.meta.update(fields)
@@ -61,13 +62,6 @@ class _Log:
 
     def get_metadata(self, _key) -> dict:
         return dict(self.meta)
-
-
-class _Slot(SimpleNamespace):
-    """A slot stand-in compared by identity and held weakly, as the scope holds a ``_ChatSlot``."""
-
-    __eq__ = object.__eq__
-    __hash__ = object.__hash__
 
 
 def _closed_worker(key: str, project: str, **extra):
@@ -272,6 +266,35 @@ async def test_a_worker_reopened_at_any_point_of_its_cleanup_is_back_in_its_work
     """Reopened while the cleanup is queued, about to move the project, removing, or done."""
     async with _lifecycle(lifecycle_env) as lifecycle:
         await _reopen_at(lifecycle, point)
+
+
+@pytest.mark.asyncio
+async def test_a_reopened_worker_settled_in_its_rebuilt_worktree_runs_no_git(
+    lifecycle_env, monkeypatch
+):
+    """The close's record of the move stays, yet only a missing worktree is looked at again."""
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    monkeypatch.setattr(wt, "_GIT_TIMEOUT", 30)  # a stalled git is named before a wait's limit
+    async with _lifecycle(lifecycle_env) as lifecycle:
+        await _reopen_at(lifecycle, "finished")
+        slot = lifecycle.slots["w1"]
+        await lifecycle.turn(slot)  # found in place
+        assert lifecycle.log.meta[lifecycle.scope._MOVED_FROM_REPO]
+        ran: list[list[str]] = []
+        real_run_git = wt._run_git
+
+        def counting_run_git(args, cwd, **kw):
+            ran.append(args)
+            return real_run_git(args, cwd, **kw)
+
+        monkeypatch.setattr(wt, "_run_git", counting_run_git)
+        await lifecycle.turn(slot)
+        assert ran == []
+        shutil.rmtree(lifecycle.own.path)
+        await lifecycle.turn(slot)
+        assert ran
+        lifecycle.assert_back_in_its_worktree(slot)
 
 
 async def _reopen_at(lifecycle, point: str) -> None:
@@ -649,7 +672,7 @@ class _KeyedLog:
     def __init__(self) -> None:
         self.meta: dict[str, dict] = {}
 
-    def update_metadata_if(self, key, fields, guard) -> bool:
+    def update_metadata_if(self, key, fields, guard, **_kw) -> bool:
         current = self.meta.setdefault(key, {})
         if not guard(dict(current)):
             return False
@@ -681,7 +704,7 @@ async def test_two_workers_closing_at_once_on_the_same_folder_each_resume_in_the
         await lifecycle.settle()
         assert lifecycle.removals == 2
         for worker, tree in own.items():
-            slot = SimpleNamespace(
+            slot = _Slot(
                 key=worker, project=log.meta[f"dashboard:{worker}"]["project"], _dirty=False
             )
             lifecycle.slots[worker] = slot
@@ -779,7 +802,7 @@ async def test_another_workers_close_mid_cleanup_keeps_the_first_workers_move(li
         await lifecycle.settle()
         # A resume that read the old project during the removal and published its
         # slot only after both cleanups finished: the kept move is still there.
-        slot = SimpleNamespace(key="w1", project=old, _dirty=False)
+        slot = _Slot(key="w1", project=old, _dirty=False)
         lifecycle.slots["w1"] = slot
         await lifecycle.turn(slot)
         lifecycle.assert_back_in_its_worktree(slot)
@@ -1059,9 +1082,11 @@ def test_kept_moves_are_bounded(monkeypatch):
 #: first read of it: ``(module, function, read)``, where ``read`` is a call name or
 #: ``slot.project``. A worker turn reads it in ``scope_worker_turn`` itself.
 _PROJECT_READERS_AHEAD_OF_A_TURN = [
-    ("kiro_crew.dashboard.chat_turn.eager_spawn", "_eager_spawn", "_slot_binding"),
+    # Its first read is in the start it shares with the Kiro Workflows launch route.
+    ("kiro_crew.dashboard.chat_turn.eager_spawn", "_eager_spawn", "_slot_session_start"),
     ("kiro_crew.dashboard.chat_threads", "_thread_turn_body", "slot.project"),
     ("kiro_crew.dashboard.handlers.side", "_run_side_turn", "slot.project"),
+    ("kiro_crew.dashboard.handlers.kas_workflows", "api_kas_run_start", "slot.project"),
 ]
 
 
@@ -1447,7 +1472,8 @@ def test_a_worker_turn_looks_up_its_worktree_holding_the_workers_key(monkeypatch
 
     monkeypatch.setattr(scope, "_worker_crewmate", lambda _c, _e: "Atlas")
     monkeypatch.setattr(scope, "resolve_worker_project", lookup)
-    slot = SimpleNamespace(project="/r", key="w1", _project_picked=False)
+    monkeypatch.setattr(scope, "_settled_place", lambda *_a: None)  # the path is made up
+    slot = _Slot(project="/r", key="w1", _project_picked=False)
     assert asyncio.run(scope.scope_worker_turn(state, slot, None, None, "")) == ""
     assert held == [True] and not state._worker_key_holders
 

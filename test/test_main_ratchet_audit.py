@@ -427,6 +427,8 @@ class TestGateParityWithCi:
             # Compares the base ref's ledger entries with the head's, so main's
             # own tree has nothing to be judged against.
             "check_decisions_history.py",
+            # Compares the base ref's level files with the head's, the same way.
+            "check_app_sdk_level_files.py",
             # Compares the metric manifest with its copy at the base ref.
             "check_metrics_schema_history.py",
             "check_per_file_coverage.py",

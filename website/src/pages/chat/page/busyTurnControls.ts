@@ -1,10 +1,11 @@
+import { passExternalPrefillReview } from '../../../utils/externalPrefill'
 import { useCallback, useMemo, type MutableRefObject, type RefObject } from 'react'
 
 import type { ComposerHandle } from '../../../chat-core/composer/Composer'
 import type { ComposerDraftStore } from '../../../chat-core/composer/draftStore'
 import type { MessageQuote } from '../../../chat-core/composer/messageQuote'
 import { buildOutgoingTurn, isEmptyTurn } from '../../../chat-core/composer/outgoingTurn'
-import { takeDictated, wantsDictationNote } from '../../../chat-core/composer/dictationProvenance'
+import { noteDictatedSend, takeDictated, wantsDictationNote } from '../../../chat-core/composer/dictationProvenance'
 import { mintSendId, type SendReceipt } from '../../../chat-core/transport/sendTurn'
 import type { UseMessageQuote } from '../../../chat-core/composer/useMessageQuote'
 import { isNonInteractiveQueued, isSystemDelivery } from '../../../components/QueueStack'
@@ -12,7 +13,7 @@ import { useQueuedMessageActions } from '../../../hooks/useQueuedMessageActions'
 import { useSteerRetract } from '../../../hooks/useSteerRetract'
 import { drainPendingChunks } from '../../../lib/pendingChunkDrain'
 import { store, type AppDispatch } from '../../../store'
-import { appendMessage, appendSlotMessage, capturePendingAskId, requestStop, selectComposerBusy, selectSendConfirmed, type pendingQuestionFor } from '../../../store/chatSlice'
+import { appendMessage, appendSlotMessage, capturePendingAskId, requestStop, selectComposerBusy, selectNewChatOpening, selectSendConfirmed, type pendingQuestionFor } from '../../../store/chatSlice'
 import type { ChatMessage, ChatSlot } from '../../../types'
 import { mergeIntoDraft, mergeRecoveredDraft, setDraft, takeDraftApplied } from '../../../utils/chatDrafts'
 import { forgetSendRecovery, markSendRecoveryResent } from '../../../utils/sendRecoveryStore'
@@ -167,6 +168,17 @@ export function useBusyTurnControls({
     // A follow-up chip's own text, steered as-is: like an option send, it
     // leaves the composer draft, attachments and staged quote alone.
     const optionText = opts?.text
+    // As in send(): while a new chat is being made, the typed text is on its way there.
+    if (!optionText && selectNewChatOpening(store.getState())) {
+      composerRef.current?.voice()?.disarmForSend()
+      return false
+    }
+    // Text an external link put in the composer goes out only through the review dialog.
+    if (!optionText && !passExternalPrefillReview([activeSlot], () => steer(opts), inputRef.current)) {
+      // As in send(): dictation stops, so the held text stays the text the dialog shows.
+      composerRef.current?.voice()?.disarmForSend()
+      return false
+    }
     // Nothing to inject into: the composer is busy purely because background
     // sub-agents are still running for this slot (spawn_run is fire-and-forget,
     // so the parent turn already ended). The intent is the same — act on this
@@ -290,6 +302,7 @@ export function useBusyTurnControls({
     // races chat_done falls onto — so the bubble is resolvable by id identity
     // whichever path the server took (#6075).
     const steerSendId = mintSendId()
+    if (wasDictated) noteDictatedSend(steerSendId)
     // Drain the per-frame chunk buffer first: a pre-steer chunk still pending
     // in useWebSocket's buffer means appendMessage's finalize-on-steer finds
     // no streaming row to freeze, so that text would flush BELOW this card

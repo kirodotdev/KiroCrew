@@ -14,9 +14,9 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from io import StringIO
+from io import BytesIO, StringIO
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import pytest
 
@@ -241,12 +241,12 @@ class TestTrigger:
                 f"full avg10=37.50 avg60=15.00 avg300=4.00 total={total}\n"
             )
 
-        def read(path: object, **_kwargs: object) -> StringIO:
+        def read(path: object, mode: str = "r", **_kwargs: object) -> IO[Any]:
             threads.append(threading.get_ident())
             value = files.get(str(path))
             if value is None:
                 raise FileNotFoundError(path)
-            return StringIO(value)
+            return BytesIO(value.encode()) if "b" in mode else StringIO(value)
 
         monkeypatch.setattr(subagent, "open", read, raising=False)
         monkeypatch.setattr(subagent.platform_compat, "IS_LINUX", True)

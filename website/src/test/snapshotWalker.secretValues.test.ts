@@ -5,11 +5,14 @@
  * no quick-ask marker, yet its digits would be in the pixels. The gateway refuses
  * a screenshot while `secretValues()` is not 0. A password input renders as dots
  * and `type=hidden` never renders, so neither counts.
+ *
+ * `activeField().secretish` applies the same rule to the focused field, filled or
+ * not: what the agent types there is kept out of the turn replay.
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setHtml } from './domFixture'
 
 const HARNESS_DIR = join(__dirname, '../../../src/kiro_crew/browser_harness')
@@ -119,5 +122,45 @@ describe('secretValues', () => {
     setHtml(root, '<input id="c" name="cvv">')
     fill('c', '999', root)
     expect(walker().secretValues()).toBe(1)
+  })
+})
+
+describe('passwordBoxes', () => {
+  it('counts drawn password and filled secret fields, through shadow roots and frames', () => {
+    setHtml(
+      document.body,
+      '<input type="password"><input name="passcode" value="1"><input name="otp"><input name="email" value="a">' +
+        '<div id="host"></div><iframe id="f"></iframe>',
+    )
+    setHtml(document.getElementById('host')!.attachShadow({ mode: 'open' }), '<input type="password">')
+    const doc = document.implementation.createHTMLDocument('inner')
+    setHtml(doc.body, '<input name="cvv" value="1">')
+    Object.defineProperty(document.getElementById('f')!, 'contentDocument', { get: () => doc, configurable: true })
+    const box = { width: 9, height: 9 } as DOMRect
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(box)
+    const boxes = () => (walker() as unknown as { passwordBoxes: () => number }).passwordBoxes()
+    expect(boxes()).toBe(4)
+    rect.mockReturnValue({ width: 0, height: 0 } as DOMRect)
+    expect(boxes()).toBe(0)
+    rect.mockRestore()
+  })
+})
+
+describe('activeField names a secret field before it holds a value', () => {
+  const active = () =>
+    (
+      new Function(`return (${walkerSource()})`)() as {
+        activeField: () => { secret: boolean; secretish: boolean }
+      }
+    ).activeField()
+
+  it.each([
+    ['<input id="f" autocomplete="one-time-code">', true],
+    ['<input id="f" name="api_token">', true],
+    ['<input id="f" name="email">', false],
+  ])('%s is secretish: %s', (html, named) => {
+    setHtml(document.body, html)
+    document.getElementById('f')!.focus()
+    expect(active()).toMatchObject({ secretish: named, secret: false })
   })
 })

@@ -20,21 +20,26 @@ for the rest of the turn. Two consequences are covered here:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from kiro_crew.acp import session_handle_dispatch, session_handle_turn
+from kiro_crew import platform_compat
+from kiro_crew.acp import session_handle, session_handle_dispatch, session_handle_turn
 from kiro_crew.acp.session_handle import AcpSessionHandle, WatchdogSettings
 from kiro_crew.acp.types import (
+    EVENT_STEER_CLEARED,
     METHOD_REQUEST_PERMISSION,
     METHOD_SESSION_UPDATE,
     STOP_REASON_TOOL_STALL,
+    AcpEvent,
     JsonRpcMessage,
 )
 from kiro_crew.testing.clock import ManualClock
-from kiro_crew.testing.wait import default_timeout
+from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 # Windows tight enough that a park of a few hundred ms is many multiples of the
 # suspect window: without the correction the arm would act well inside the test.
@@ -177,7 +182,7 @@ async def test_park_state_does_not_carry_across_turns():
     turn died would mask every later stall."""
     handle = _make_handle()
     handle._parked_total = 12.0
-    handle._parked_since = time.monotonic() - 5.0
+    handle._parked_since = platform_compat.awake_now() - 5.0
     handle._awaiting_permission = True
     _feed_on_prompt(handle, _tool_call_frame())
 
@@ -231,6 +236,7 @@ async def test_a_long_consumer_park_does_not_trip_the_tool_stall_arm(
     # polls below are measured.
     manual_clock.install(monkeypatch, session_handle_dispatch)
     manual_clock.install(monkeypatch, session_handle_turn)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     wd = WatchdogSettings(
         check_after_secs=0.05,
         stale_window_secs=0.9,
@@ -325,7 +331,7 @@ async def test_answering_restarts_the_park_clock_so_the_human_wait_is_not_report
     ev = await agen.__anext__()
 
     # Backdate the park to stand in for a long human wait.
-    handle._parked_since = time.monotonic() - 600.0
+    handle._parked_since = platform_compat.awake_now() - 600.0
     assert handle.parked_for_secs() >= 600.0
 
     await handle.approve_tool(ev.request_id)
@@ -348,6 +354,82 @@ async def test_rejecting_also_ends_the_human_wait():
 
     assert handle.awaiting_permission is False
     await agen.aclose()
+
+
+# ── A host sleep is neither a park nor a wait ───────────────────────────────
+
+#: A host sleep far past every window, then the awake time after it; binary-exact.
+_SLEEP = 3600.0
+_AWAKE = 0.25
+
+
+@pytest.fixture
+def sleep_then_wake(manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch):
+    """The host's two clocks as on Windows: the handle's ``time.monotonic()`` counts a
+    sleep, ``platform_compat.awake_now()`` does not. The call sleeps the host for
+    ``_SLEEP``, then lets ``_AWAKE`` of awake time pass."""
+    manual_clock.install(monkeypatch, session_handle)
+    slept = [0.0]
+    monkeypatch.setattr(platform_compat, "awake_now", lambda: manual_clock.monotonic() - slept[0])
+
+    def _sleep_then_wake() -> None:
+        manual_clock.advance(_SLEEP)
+        slept[0] += _SLEEP
+        manual_clock.advance(_AWAKE)
+
+    return _sleep_then_wake
+
+
+@pytest.mark.asyncio
+async def test_a_host_sleep_inside_a_park_is_not_consumer_time(sleep_then_wake):
+    """The consumer holds an event across the sleep. Only the awake time is park:
+    what an observer reads, the baseline a keepalive takes, and what the turn banks
+    when the consumer is done. Counted with the sleep, the observer would report at
+    wake a turn nobody pulled for an hour."""
+    handle = _make_handle()
+    _feed_on_prompt(handle, _tool_call_frame())
+    agen = handle.prompt("hi", timeout=default_timeout())
+    await agen.__anext__()
+
+    sleep_then_wake()
+
+    assert handle.parked_for_secs() == pytest.approx(_AWAKE)
+    handle.note_keepalive()
+    assert handle._keepalive_parked == pytest.approx(_AWAKE)
+    await agen.aclose()
+    assert handle._parked_total == pytest.approx(_AWAKE)
+
+
+@pytest.mark.asyncio
+async def test_a_host_sleep_before_the_first_event_is_not_waited_time(sleep_then_wake):
+    """The prompt went out and nothing came back across the sleep: the wait an
+    observer reads is the awake time alone."""
+    handle = _make_handle()
+    agen = handle.prompt("hi", timeout=default_timeout())
+    first = asyncio.ensure_future(agen.__anext__())
+    await async_wait_until(lambda: handle.first_event_due_since is not None)
+
+    sleep_then_wake()
+
+    assert handle.first_event_wait_secs() == pytest.approx(_AWAKE)
+    first.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await first
+    await agen.aclose()
+
+
+def test_a_host_sleep_inside_a_hold_is_not_held_time(sleep_then_wake):
+    """A hook holds every call's silence timer across the sleep: the hold banks the
+    awake time alone, on the clock of the parks it is netted against."""
+    handle = _make_handle()
+    handle._hook_tasks = {MagicMock()}
+    assert handle._sync_silence_hold() is True
+
+    sleep_then_wake()
+
+    handle._hook_tasks = set()
+    assert handle._sync_silence_hold() is False
+    assert handle._silence_held_total == pytest.approx(_AWAKE)
 
 
 # ── The out-of-band stuck_turn hook ─────────────────────────────────────────
@@ -384,7 +466,7 @@ def _registered(manager, handle, *, busy: bool) -> None:
 async def test_stuck_turn_reports_a_parked_consumer(caplog):
     manager = _make_manager()
     handle = _make_handle()
-    handle._parked_since = time.monotonic() - 600.0  # parked past the threshold
+    handle._parked_since = platform_compat.awake_now() - 600.0  # parked past the threshold
     _registered(manager, handle, busy=True)
 
     seen: list[tuple[str, float]] = []
@@ -404,7 +486,7 @@ async def test_stuck_turn_excludes_a_turn_waiting_on_a_human():
     would put two components on different budgets racing the same wait."""
     manager = _make_manager()
     handle = _make_handle()
-    handle._parked_since = time.monotonic() - 600.0
+    handle._parked_since = platform_compat.awake_now() - 600.0
     handle._awaiting_permission = True
     _registered(manager, handle, busy=True)
 
@@ -422,7 +504,7 @@ async def test_stuck_turn_skips_a_session_with_no_turn_in_flight():
     meaningless without one."""
     manager = _make_manager()
     handle = _make_handle()
-    handle._parked_since = time.monotonic() - 600.0
+    handle._parked_since = platform_compat.awake_now() - 600.0
     _registered(manager, handle, busy=False)
 
     seen: list[str] = []
@@ -437,7 +519,7 @@ async def test_stuck_turn_skips_a_session_with_no_turn_in_flight():
 async def test_stuck_turn_ignores_a_short_park():
     manager = _make_manager()
     handle = _make_handle()
-    handle._parked_since = time.monotonic() - 1.0
+    handle._parked_since = platform_compat.awake_now() - 1.0
     _registered(manager, handle, busy=True)
 
     seen: list[str] = []
@@ -456,7 +538,7 @@ async def test_the_same_park_is_reported_once_not_every_tick():
     user would inherit that dedup burden."""
     manager = _make_manager()
     handle = _make_handle()
-    handle._parked_since = time.monotonic() - 600.0
+    handle._parked_since = platform_compat.awake_now() - 600.0
     _registered(manager, handle, busy=True)
 
     seen: list[str] = []
@@ -475,7 +557,7 @@ async def test_a_new_park_on_the_same_session_reports_again():
     silence a genuinely new park later in the session's life."""
     manager = _make_manager()
     handle = _make_handle()
-    handle._parked_since = time.monotonic() - 600.0
+    handle._parked_since = platform_compat.awake_now() - 600.0
     _registered(manager, handle, busy=True)
 
     seen: list[str] = []
@@ -483,7 +565,7 @@ async def test_a_new_park_on_the_same_session_reports_again():
 
     await manager._stuck_turn_check()
     # Consumer came back, then parked again on a later event.
-    handle._parked_since = time.monotonic() - 700.0
+    handle._parked_since = platform_compat.awake_now() - 700.0
     await manager._stuck_turn_check()
 
     assert len(seen) == 2
@@ -495,7 +577,7 @@ async def test_the_latch_is_dropped_once_the_park_ends():
     parking, nor silence it if it parks again."""
     manager = _make_manager()
     handle = _make_handle()
-    handle._parked_since = time.monotonic() - 600.0
+    handle._parked_since = platform_compat.awake_now() - 600.0
     _registered(manager, handle, busy=True)
     manager.on_stuck_turn = lambda key, parked: None
 
@@ -513,7 +595,7 @@ async def test_stuck_turn_survives_a_raising_callback(caplog):
     manager = _make_manager()
     for key in ("dashboard:a", "dashboard:b"):
         handle = _make_handle()
-        handle._parked_since = time.monotonic() - 600.0
+        handle._parked_since = platform_compat.awake_now() - 600.0
         _registered(manager, handle, busy=True)
         manager._sessions[key] = manager._sessions.pop("dashboard:1")
 
@@ -550,6 +632,128 @@ async def test_stuck_turn_tolerates_a_provider_without_a_handle():
     await manager._stuck_turn_check()
 
     assert seen == []
+
+
+def _registered_as_kiro_chat(manager, handle) -> None:
+    """Register a busy session shaped like a default Kiro chat.
+
+    There the session's provider is ``AcpProvider``, which has no ``_handle`` of
+    its own: it keeps an ``AcpSessionProvider`` on ``_client``, and the handle
+    sits on that (``provider.client._handle``).
+    """
+    sess = MagicMock()
+    sess.semaphore = MagicMock()
+    sess.semaphore.locked.return_value = True
+    sess.provider = SimpleNamespace(_client=SimpleNamespace(_handle=handle))
+    manager._sessions["dashboard:1"] = sess
+
+
+@pytest.mark.asyncio
+async def test_stuck_turn_finds_the_handle_under_a_kiro_chat_provider():
+    manager = _make_manager()
+    handle = _make_handle()
+    handle._parked_since = platform_compat.awake_now() - 600.0
+    _registered_as_kiro_chat(manager, handle)
+
+    seen: list[str] = []
+    manager.on_stuck_turn = lambda key, parked: seen.append(key)
+
+    await manager._stuck_turn_check()
+
+    assert seen == ["dashboard:1"]
+
+
+async def _start_turn(handle: AcpSessionHandle, *frames: JsonRpcMessage):
+    """Send a prompt and leave the consumer waiting for its next event.
+
+    Default watchdog windows, so the in-band arm stays out of the way the
+    way it does in a real chat for far longer than this test runs.
+    """
+    _feed_on_prompt(handle, *frames)
+    agen = handle.prompt("hi", timeout=default_timeout())
+    if frames:
+        await agen.__anext__()
+    task = asyncio.create_task(agen.__anext__())
+    # Pulling again ends the park the first event started.
+    await async_wait_until(lambda: handle._prompt_written and handle._parked_since is None)
+    return agen, task
+
+
+async def _end_turn(agen, task: asyncio.Task) -> None:
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+        await task
+    await agen.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stuck_turn_reports_a_turn_whose_engine_sends_nothing():
+    """The engine never answers the prompt: no event, so no park either.
+
+    The chat shows "Thinking..." while the in-band model-wait arm may wait
+    for hours, so the sweep must report the wait for the first event.
+    """
+    manager = _make_manager()
+    handle = _make_handle(WatchdogSettings())
+    agen, task = await _start_turn(handle)
+    try:
+        assert handle.parked_for_secs() == 0.0
+        assert handle.first_event_due_since is not None, "the send starts the wait"
+        # Backdate the wait instead of sleeping through the threshold.
+        handle._first_event_due_since -= 600.0
+        _registered_as_kiro_chat(manager, handle)
+        seen: list[tuple[str, float]] = []
+        manager.on_stuck_turn = lambda key, secs: seen.append((key, secs))
+
+        await manager._stuck_turn_check()
+        await manager._stuck_turn_check()  # the same wait is latched
+
+        assert [k for k, _ in seen] == ["dashboard:1"]
+        assert seen[0][1] >= 600.0
+    finally:
+        await _end_turn(agen, task)
+    assert handle.first_event_wait_secs() == 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_co_tenant_event_does_not_end_the_first_event_wait():
+    """A frame the shared runtime fans out to every session is not this turn's
+    engine answering, so the silent turn stays reportable."""
+    handle = _make_handle(WatchdogSettings())
+
+    async def _co_tenant_then_silence(*_a: object, **_k: object):
+        yield AcpEvent(kind=EVENT_STEER_CLEARED, runtime_global=True)
+        await asyncio.Event().wait()
+
+    handle._dispatch_events = _co_tenant_then_silence  # type: ignore[method-assign]
+    agen, task = await _start_turn(handle, _tool_call_frame())
+    try:
+        assert handle.first_event_due_since is not None
+    finally:
+        await _end_turn(agen, task)
+
+
+@pytest.mark.asyncio
+async def test_stuck_turn_stays_quiet_for_a_turn_that_streams(monkeypatch):
+    """A turn whose first event arrived and whose consumer keeps pulling is
+    working, however long it runs: no notice, even at a zero threshold."""
+    from kiro_crew import session as session_facade
+
+    monkeypatch.setattr(session_facade, "_STUCK_TURN_REPORT_SECS", 0.0)
+    manager = _make_manager()
+    handle = _make_handle(WatchdogSettings())
+    agen, task = await _start_turn(handle, _tool_call_frame())
+    try:
+        assert handle.first_event_wait_secs() == 0.0
+        _registered_as_kiro_chat(manager, handle)
+        seen: list[str] = []
+        manager.on_stuck_turn = lambda key, secs: seen.append(key)
+
+        await manager._stuck_turn_check()
+
+        assert seen == []
+    finally:
+        await _end_turn(agen, task)
 
 
 # ── The signal reaches a user, not just the journal ─────────────────────────

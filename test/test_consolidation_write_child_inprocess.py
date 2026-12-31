@@ -10,8 +10,13 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import random
 import sys
+import threading
+import time
+from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -44,10 +49,17 @@ class _Gateway:
     gets the next scripted job (or ``exit`` when none is left).
     """
 
-    def __init__(self, jobs: list[dict[str, Any]], *, embed_vectors: bool = True) -> None:
+    def __init__(
+        self,
+        jobs: list[dict[str, Any]],
+        *,
+        embed_vectors: bool = True,
+        on_embed: Callable[[str], object] | None = None,
+    ) -> None:
         self.jobs = [dict(job, op="job", id=n) for n, job in enumerate(jobs, start=1)]
         self.out = io.BytesIO()
         self.embed_vectors = embed_vectors
+        self.on_embed = on_embed
         self.started = False
 
     def frames(self) -> list[dict[str, Any]]:
@@ -60,6 +72,8 @@ class _Gateway:
             self.started = True
             return self._line(self.jobs.pop(0))
         if last.get("op") == "embed":
+            if self.on_embed is not None:
+                self.on_embed(last["text"])
             if not self.embed_vectors:
                 return self._line({"op": "embed_result", "vector": None, "generation": 0})
             return self._line(
@@ -333,6 +347,93 @@ def test_a_store_error_is_relayed_for_the_gateway_to_rerun(world, monkeypatch) -
     }
 
 
+def test_a_store_error_after_a_lesson_was_retired_still_reports_it(world, monkeypatch) -> None:
+    from kiro_crew.lesson_validation import LESSON_APPLIES_ON_TOPIC
+    from kiro_crew.vector_memory import _lesson_key
+
+    rule = "in repo foo the flaky timing test needs a wider bound"
+    assert world.store.write_lesson(
+        rule, "knowledge", source="consolidation", applies=LESSON_APPLIES_ON_TOPIC
+    )
+
+    def full_disk(self, *args, **kwargs):
+        raise RuntimeError("database or disk is full")
+
+    monkeypatch.setattr(VectorMemoryStore, "write_episodic", full_disk)
+    result = {
+        "semantic": [{"key": _lesson_key(rule), "delete": True}],
+        "episodic": [{"text": "an episode the pass saw", "importance": 0.5}],
+    }
+    gateway = _Gateway([world.job("structured", {"result": result})])
+
+    _serve(gateway)
+
+    (frame,) = _results(gateway)
+    assert frame["kind"] == "error" and frame["committed"] is True
+    assert frame["lesson_changes"] == {"removed": 1}
+    assert world.store.get_semantic(_lesson_key(rule)) is None
+
+
+def _retirable_lesson(world) -> str:
+    from kiro_crew.lesson_validation import LESSON_APPLIES_ON_TOPIC
+    from kiro_crew.vector_memory import _lesson_key
+
+    rule = "in repo foo the flaky timing test needs a wider bound"
+    assert world.store.write_lesson(
+        rule, "knowledge", source="consolidation", applies=LESSON_APPLIES_ON_TOPIC
+    )
+    return _lesson_key(rule)
+
+
+def _retire_then_record(lesson: str) -> dict[str, Any]:
+    """A structured result that retires ``lesson``, then records an episode."""
+    return {
+        "semantic": [{"key": lesson, "delete": True}],
+        "episodic": [{"text": "an episode the pass saw", "importance": 0.5}],
+    }
+
+
+def _retire_then_set(lesson: str) -> dict[str, Any]:
+    """A structured result that retires ``lesson``, then sets a fact in the same list."""
+    return {
+        "semantic": [
+            {"key": lesson, "delete": True},
+            {"key": "user.editor", "value": "emacs", "confidence": 0.9},
+        ]
+    }
+
+
+# What the pass writes after the retirement, where the lease is lost.
+_STOPPED_ON = pytest.mark.parametrize(
+    "then", [_retire_then_record, _retire_then_set], ids=["episode", "fact"]
+)
+
+
+def _hold_the_lease(world) -> Callable[..., object]:
+    """Name "mine" as the span's lease holder; the returned call hands it to a peer."""
+    from kiro_crew.history_consolidation import _LEASE_TOKEN
+
+    world.log.update_metadata_if(_KEY, {_LEASE_TOKEN: "mine"}, lambda _meta: True)
+    return lambda *_: world.log.update_metadata_if(
+        _KEY, {_LEASE_TOKEN: "a-peer"}, lambda _meta: True
+    )
+
+
+@_STOPPED_ON
+def test_a_job_that_loses_the_lease_after_retiring_a_lesson_still_reports_it(world, then) -> None:
+    lesson = _retirable_lesson(world)
+    job = world.job("structured", {"result": then(lesson)}, lease_token="mine")
+    # The next write's embedding is the job's first: a peer takes the span over then.
+    gateway = _Gateway([job], on_embed=_hold_the_lease(world))
+
+    _serve(gateway)
+
+    (frame,) = _results(gateway)
+    assert frame["kind"] == "lease_lost" and frame["committed"] is True
+    assert frame.get("lesson_changes") == {"removed": 1}
+    assert world.store.get_semantic(lesson) is None
+
+
 def test_the_committed_latch_is_only_announced_once(world) -> None:
     gateway = _Gateway(
         [
@@ -384,14 +485,119 @@ def test_the_parent_watch_exits_when_the_gateway_is_gone(monkeypatch) -> None:
         exited.append(code)
         raise SystemExit(code)
 
-    monkeypatch.setattr(cwc, "_parent_gone", lambda parent: True)
+    monkeypatch.setattr(cwc, "_parent_gone", lambda parent, started: True)
     monkeypatch.setattr(cwc, "_PARENT_POLL_SECS", 0)
     monkeypatch.setattr(cwc.os, "_exit", fake_exit)
 
     with pytest.raises(SystemExit):
-        cwc._watch_parent(1)
+        cwc._watch_parent(1, None)
 
     assert exited == [0]
+
+
+# Fake pids for the parent watch, distinct from this process and its parent, so
+# a fake liveness or token answer never stands for a real process here.
+_GATEWAY = max(os.getpid(), os.getppid()) + 1_000_000
+_LAUNCHER = _GATEWAY + 1
+
+
+def _windows_gateway(monkeypatch, alive: set[int], tokens: list[str | None]) -> list[float]:
+    """Look like Windows, the gateway pid reading *tokens* in turn; the watcher's sleeps."""
+    import kiro_crew.embeddings_child as child_mod
+    import kiro_crew.platform_compat as platform_compat
+
+    reads = iter(tokens)
+    monkeypatch.setattr(child_mod, "_IS_WINDOWS", True)
+    monkeypatch.setattr(platform_compat, "pid_exists", lambda pid: pid in alive)
+    monkeypatch.setattr(
+        platform_compat,
+        "process_start_time",
+        lambda pid: next(reads, None) if pid == _GATEWAY else None,
+    )
+    watcher = threading.get_ident()
+    sleeps: list[float] = []
+
+    class _Clock:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(time, name)
+
+        def sleep(self, secs: float) -> None:
+            if threading.get_ident() != watcher:
+                time.sleep(secs)
+                return
+            if len(sleeps) == 3:
+                raise AssertionError("the watch kept a gateway that is gone")
+            sleeps.append(secs)
+
+    def fake_exit(code: int) -> None:
+        raise SystemExit(code)
+
+    monkeypatch.setattr(cwc, "time", _Clock())
+    monkeypatch.setattr(cwc.os, "_exit", fake_exit)
+    return sleeps
+
+
+def test_the_parent_watch_exits_when_windows_reuses_the_gateway_pid(monkeypatch) -> None:
+    # The gateway exited and Windows gave its pid to another process.
+    sleeps = _windows_gateway(monkeypatch, {_GATEWAY}, ["1000", "2000"])
+
+    with pytest.raises(SystemExit) as exited:
+        cwc._watch_parent(_GATEWAY, "1000")
+
+    assert exited.value.code == 0
+    assert len(sleeps) == 1
+
+
+def test_a_live_venv_launcher_does_not_keep_a_gone_gateway(monkeypatch) -> None:
+    # The child's own parent is a venv redirector that outlives the gateway.
+    sleeps = _windows_gateway(monkeypatch, {_GATEWAY, _LAUNCHER}, ["1000", "2000"])
+    monkeypatch.setattr(os, "getppid", lambda: _LAUNCHER)
+
+    parent = cwc._watched_parent(["consolidation_write_child.py", str(_GATEWAY), "1000"])
+    with pytest.raises(SystemExit):
+        cwc._watch_parent(*parent)
+
+    assert parent == (_GATEWAY, "1000")
+    assert len(sleeps) == 1
+
+
+def test_the_spawn_names_the_gateway_on_the_child_command_line(monkeypatch) -> None:
+    import subprocess
+
+    import kiro_crew.platform_compat as platform_compat
+
+    seen: list[list[str]] = []
+
+    class _Subprocess:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(subprocess, name)
+
+        def Popen(self, argv: list[str], **kwargs: Any) -> Any:  # noqa: N802 - stands in for Popen
+            seen.append(argv)
+            raise OSError("not started")
+
+    monkeypatch.setattr(cwc, "subprocess", _Subprocess())
+    with pytest.raises(OSError):
+        WriteChild()._spawn()
+
+    assert seen == [
+        platform_compat.isolated_python_argv(
+            "-P", "-m", cwc._CHILD_MODULE, *cwc.parent_identity_argv()
+        )
+    ]
+    assert seen[0][-2] == str(os.getpid())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="reads a real Windows creation token")
+def test_a_live_windows_gateway_keeps_its_token_across_checks() -> None:
+    import kiro_crew.embeddings_child as child_mod
+    import kiro_crew.platform_compat as platform_compat
+
+    me = os.getpid()
+    started = platform_compat.process_start_time(me)
+
+    assert started
+    assert [child_mod._parent_gone(me, started) for _ in range(3)] == [False, False, False]
 
 
 def test_a_kept_store_is_closed_when_the_cap_is_passed(tmp_path) -> None:
@@ -628,6 +834,75 @@ def test_a_busy_frame_is_raised_as_the_transcript_busy_error(world, client, monk
             world.store,
             commit_state=_RunCommitState(),
         )
+
+
+@pytest.mark.parametrize("kind", ["error", "lease_lost"])
+def test_a_stopped_child_job_announces_what_it_retired_once(
+    world, client, monkeypatch, kind
+) -> None:
+    from kiro_crew import lesson_events
+    from kiro_crew.history_consolidation_span import _LeaseLostMidRun
+    from kiro_crew.vector_memory import _lesson_key
+
+    # The child retired the lesson before the job stopped: the row is already gone.
+    result = {"semantic": [{"key": _lesson_key("a retired rule"), "delete": True}]}
+    frame = {"op": "result", "ok": False, "kind": kind, "message": "m", "committed": True}
+    frame["lesson_changes"] = {"removed": 1}
+    monkeypatch.setattr(client, "run_job", lambda job, **kw: frame)
+    consolidator = _consolidator(world)
+    real = consolidator._write_structured_memory
+    reran: list[int] = []
+
+    def rerun(*a, **k):
+        reran.append(1)
+        return real(*a, **k)
+
+    consolidator._write_structured_memory = rerun
+    stops = pytest.raises(_LeaseLostMidRun) if kind == "lease_lost" else nullcontext()
+    seen: list[dict] = []
+    lesson_events.set_lessons_changed_hook(seen.append)
+    try:
+        with stops:
+            offload.write_structured_memory(
+                consolidator, result, _KEY, world.store, commit_state=_RunCommitState()
+            )
+    finally:
+        lesson_events.set_lessons_changed_hook(None)
+
+    # Once: the gateway's own run of an errored job finds nothing left to retire.
+    assert seen == [{"action": "removed", "source": "consolidation", "count": 1}]
+    assert reran == ([1] if kind == "error" else [])
+
+
+@_STOPPED_ON
+def test_a_pass_here_that_loses_the_lease_after_retiring_a_lesson_announces_it(world, then) -> None:
+    from kiro_crew import lesson_events
+    from kiro_crew.history_consolidation_span import _LeaseLostMidRun
+
+    lesson = _retirable_lesson(world)
+    peer_takes_over = _hold_the_lease(world)
+
+    def embed(text: str) -> list[float]:
+        peer_takes_over()
+        return _vector(text)
+
+    world.store.embed_fn = embed
+    seen: list[dict] = []
+    lesson_events.set_lessons_changed_hook(seen.append)
+    try:
+        with pytest.raises(_LeaseLostMidRun):
+            offload.write_structured_memory(
+                _consolidator(world),
+                then(lesson),
+                _KEY,
+                world.store,
+                commit_state=_RunCommitState(lease_token="mine"),
+            )
+    finally:
+        lesson_events.set_lessons_changed_hook(None)
+
+    assert world.store.get_semantic(lesson) is None
+    assert seen == [{"action": "removed", "source": "consolidation", "count": 1}]
 
 
 def test_a_committed_flag_on_the_result_reaches_the_run_state(world, client, monkeypatch) -> None:

@@ -25,11 +25,17 @@ CAPTURED = ExecutionContext("alpha", MemoryStoreRef("member-alpha", "alpha"), "m
 THREAD = "member-alpha"
 
 
+class _Thread(SimpleNamespace):
+    """A stand-in chat that, like a real one, can be the key of a weak map."""
+
+    __hash__ = object.__hash__
+
+
 class _State:
     """One Bot thread, busy with its own turn."""
 
     def __init__(self):
-        self.thread = SimpleNamespace(
+        self.thread = _Thread(
             key=THREAD,
             agent="alpha",
             mode=members_mod.DM_SLOT_MODE,
@@ -53,7 +59,7 @@ def wakes_sent(monkeypatch):
         return True
 
     monkeypatch.setattr(mate_welcome, "app_is_stopping", lambda state: False)
-    monkeypatch.setattr(mate_welcome, "hidden_turn_language", lambda: "")
+    monkeypatch.setattr(mate_welcome, "hidden_turn_language", lambda *a: "")
     monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", _dispatch)
     monkeypatch.setattr(wakes, "page_line", lambda slug: "")
     monkeypatch.setattr(mate_worker, "cron_worker_execution", lambda execution, config=None: True)

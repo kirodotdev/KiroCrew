@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import abc
 import asyncio
+import gc
 import heapq
 import logging
 import queue
@@ -19,7 +20,9 @@ import threading
 import time
 import weakref
 from pathlib import Path
+from typing import Callable
 
+from kiro_crew._llama_lib_path import operator_lib_path_override
 from kiro_crew.embeddings_blas import blas_safe_ubatch, runtime_has_blas_backend
 from kiro_crew.embeddings_child import ChildLlama, is_vendored_llama_class
 from kiro_crew.embeddings_gguf import (
@@ -38,7 +41,7 @@ from kiro_crew.embeddings_model import (
 from kiro_crew.embeddings_native import _load_llama_class
 from kiro_crew.embeddings_preempt import PreemptFlag, install_preempt_flag
 from kiro_crew.embeddings_prefix import install_query_prefix_cache
-from kiro_crew.embeddings_rest import rest_if_idle, wake_embedder
+from kiro_crew.embeddings_rest import populate_weight_pages, rest_if_idle, wake_embedder
 from kiro_crew.embeddings_settings import (
     _COLD_LOAD_WAIT_SECS,
     _DEFAULT_DIM,
@@ -236,16 +239,54 @@ def _construct_llama(llama_cls: object, kwargs: dict, stamp: "tuple[int, ...] | 
     """
     if embedding_child_process_enabled() and is_vendored_llama_class(llama_cls):
         try:
-            return ChildLlama(kwargs, stamp=stamp)
+            return _offload_or_cpu(lambda kw: ChildLlama(kw, stamp=stamp), kwargs, stamp)
         except Exception:  # noqa: BLE001 - any child failure keeps embeddings in-process
-            path = Path(str(kwargs["model_path"]))
-            if _is_sensitive_model_path(path) or _model_file_stamp_unaliased(path) != stamp:
+            if _refused_model(kwargs, stamp):
                 raise
             logger.warning(
                 "Embedding child could not start; loading the model in this process instead",
                 exc_info=True,
             )
-    return llama_cls(**kwargs)  # type: ignore[operator]
+            # Main's call: the offload already failed in a child.
+            return llama_cls(**kwargs)  # type: ignore[operator]
+    return _offload_or_cpu(lambda kw: llama_cls(**kw), kwargs, stamp)  # type: ignore[operator]
+
+
+def _refused_model(kwargs: dict, stamp: "tuple[int, ...] | None") -> bool:
+    """Whether a failed load is a refusal of the model path, never to be retried."""
+    path = Path(str(kwargs["model_path"]))
+    return _is_sensitive_model_path(path) or _model_file_stamp_unaliased(path) != stamp
+
+
+def _offload_or_cpu(
+    build: Callable[[dict], object], kwargs: dict, stamp: "tuple[int, ...] | None"
+) -> object:
+    """``build(kwargs)``, offloading every layer when the operator chose the runtime.
+
+    ``LLAMA_CPP_LIB_PATH`` (:func:`operator_lib_path_override`) is the documented way
+    to load a GPU build, and the vendored constructor would otherwise pass
+    ``n_gpu_layers=0``. The bundled CPU runtime gets the call it always got. A load
+    the offload breaks (a device too small for the model) is built again with the
+    CPU call in the same place, so a model the CPU can hold still loads under an
+    override; a refusal of the model path is raised as it is.
+    """
+    if operator_lib_path_override() is None:
+        return build(kwargs)
+    try:
+        return build({**kwargs, "n_gpu_layers": -1})
+    except Exception:  # noqa: BLE001 - the CPU build below decides what fails
+        if _refused_model(kwargs, stamp):
+            raise
+        logger.warning(
+            "Embedding model %s did not load with its layers offloaded to the device; "
+            "loading it on the CPU instead",
+            Path(str(kwargs["model_path"])).name,
+            exc_info=True,
+        )
+    # A half-built model is freed only by the cycle collector; free it before the
+    # CPU copy loads beside it.
+    gc.collect()
+    return build(kwargs)
 
 
 def _chars_bucket(chars: int) -> str:
@@ -871,6 +912,7 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 self._load_failed_at = time.monotonic()
                 self._llm = None
                 return
+            populate_weight_pages(self._model_path)
             logger.info(
                 "Loaded embedding model %s in %.1fs",
                 self._model_path.name,

@@ -8,9 +8,11 @@ judges it, with no governance installed.
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, HookManager, HooksConfig, ToolCall
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
@@ -207,6 +209,34 @@ def test_a_confirm_pattern_on_the_whole_command_asks():
 def test_a_confirm_pattern_reads_a_command_that_cannot_be_split():
     call = _shell("Clean the build", "rm -rf build $(true)")
     assert not _approved(call, auto_approve_tools=["*"], confirm_tools=["rm *"])
+
+
+# ── Windows: PowerShell runs a ``( )`` or ``@( )`` argument first ─────────────
+
+
+def test_on_windows_a_grouping_argument_asks():
+    cmd = "npm (Get-Date)"
+    with patch.object(platform_compat, "IS_WINDOWS", True):
+        assert not _approved(_shell(f"Running: {cmd}", cmd), auto_approve_tools=["npm *"])
+
+
+def test_on_windows_a_quoted_paren_keeps_its_grant():
+    cmd = 'npm run "a (b)"'
+    with patch.object(platform_compat, "IS_WINDOWS", True):
+        assert _approved(_shell(f"Running: {cmd}", cmd), auto_approve_tools=["npm *"])
+
+
+@pytest.mark.parametrize(
+    ("cmd", "confirm"),
+    [
+        ("npm ci; git push origin (git branch --show-current)", "git push*"),
+        ('npm ci; make deploy "C:\\x\\" (x)', "make deploy*"),
+    ],
+)
+def test_on_windows_a_confirm_pattern_on_a_later_segment_of_a_grouping_line_asks(cmd, confirm):
+    with patch.object(platform_compat, "IS_WINDOWS", True):
+        assert _approved(_shell(cmd, cmd), auto_approve_tools=["*"])
+        assert not _approved(_shell(cmd, cmd), auto_approve_tools=["*"], confirm_tools=[confirm])
 
 
 # ── one place answers for every reader that judges a call ────────────────────

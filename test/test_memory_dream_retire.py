@@ -257,8 +257,9 @@ def test_a_listed_retire_proposal_drops_once_the_row_is_used(store, tmp_path) ->
     assert "lesson.idle" not in _retired(store)
 
 
-def test_the_gate_refuses_to_retire_a_safety_rule(store) -> None:
-    _put(store, "lesson.safety", {"applies": "on_topic", "rule": "Do not force-push."})
+@pytest.mark.parametrize("rule", ["Do not force-push.", "Don\u2019t delete the release branch."])
+def test_the_gate_refuses_to_retire_a_safety_rule(store, rule) -> None:
+    _put(store, "lesson.safety", {"applies": "on_topic", "rule": rule})
     with store._db_lock:
         live = md._live_rows(store.db, ["lesson.safety"])
     proposal = md.Proposal(md.KIND_RETIRE, ["lesson.safety"], ["lesson.safety"])
@@ -274,10 +275,45 @@ def test_the_gate_refuses_to_retire_a_safety_rule(store) -> None:
         ({"rule": "Use a grid icon.", "negative": "Do not git push --force here."}, True),
         ({"rule": "Use a grid icon.", "negative": "A line of dots looks like a menu."}, False),
         ("Prefer a defect matrix when comparing papers.", False),
+        # A typographic apostrophe spells the same word as the straight one.
+        ("Don\u2019t delete the release branch.", True),
+        ({"rule": "DON\u2019T reformat vendored code."}, True),
+        ("Mustn\u2019t rename files the installer ships.", True),
+        ("Don\u2018t delete the release branch.", True),
+        ("Don\u02bct delete the release branch.", True),
+        ("Use the team\u2019s grid icon.", False),
     ],
 )
 def test_safety_rules_are_recognised(value, safety) -> None:
     assert mr.is_safety_rule(value) is safety
+
+
+def test_a_typographic_apostrophe_safety_rule_is_held_like_the_straight_one(
+    store, tmp_path
+) -> None:
+    exp = {"applies": "on_topic", "category": "x", "negative": ""}
+    _put(store, "lesson.curly", {**exp, "rule": "Don\u2019t delete the release branch."})
+    _put(store, "lesson.straight", {**exp, "rule": "Don't delete the release branch."})
+    _put(store, "lesson.idle", {**exp, "rule": "Prefer a grid of dots for drag handles."})
+    receipt = _run(store, _receipts(tmp_path / "inj", []))
+    assert _retired(store) == ["lesson.idle"]
+    assert receipt.held == {mr.HOLD_SAFETY: 2}
+
+
+def test_a_safety_rule_listed_by_an_older_check_drops_on_the_next_run(
+    store, tmp_path, monkeypatch
+) -> None:
+    exp = {"applies": "on_topic", "category": "x", "negative": ""}
+    _put(store, "lesson.curly", {**exp, "rule": "Don\u2019t delete the release branch."})
+    folder = _receipts(tmp_path / "inj", [])
+    with monkeypatch.context() as patched:
+        # A build whose check did not read this spelling listed the rule.
+        patched.setattr(mr, "is_safety_rule", lambda value: False)
+        _run(store, folder)
+    assert _retired(store) == ["lesson.curly"]
+    receipt = _run(store, folder)
+    assert receipt.dropped == {md.DROP_RULES: 1}
+    assert _retired(store) == []
 
 
 def test_read_usage_keeps_only_the_store_and_the_span(tmp_path) -> None:

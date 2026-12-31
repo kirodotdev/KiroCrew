@@ -1,4 +1,5 @@
 import { i18nT } from '../i18n/t'
+import { showInvisible } from '../utils/invisibleText'
 
 // The markdown pieces, named rather than inlined into a template literal. The
 // i18n gate validates template literals at `mode: 'all'`, which reports a
@@ -23,9 +24,13 @@ export const APPROVAL_COMMAND_TAG = 'approval-command'
  * the detail panel), and `tool_input` is raw shell text whose `*`, `_`, `~` and
  * backticks would otherwise read as markdown — displaying `rm -rf *cache*` as
  * `rm -rf cache`, a narrower command than the one being authorized. Inside a
- * fence there is nothing to guess: `stripMd` keeps the contents verbatim.
+ * fence there is nothing to guess: `stripMd` keeps the contents verbatim. The
+ * command and purpose draw hidden characters as their code (`showInvisible`),
+ * for the same reason: a bidi control would reorder the command on screen.
  */
-export function approvalNotificationBody(source?: string, toolInput?: string, purpose?: string): string {
+export function approvalNotificationBody(source?: string, rawToolInput?: string, rawPurpose?: string): string {
+  const toolInput = rawToolInput && showInvisible(rawToolInput)
+  const purpose = rawPurpose && showInvisible(rawPurpose)
   let command = ''
   if (toolInput) {
     // Longer than any backtick run in the command, so it cannot close its own

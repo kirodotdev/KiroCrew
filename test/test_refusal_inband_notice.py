@@ -296,7 +296,8 @@ class TestFloorDenialExplainsItself:
 
     def test_regex_tier_denial_carries_no_explanation_line(self):
         # Unchanged for a real pattern match: there the identifier IS accurate.
-        out = self._deny("rm -rf /")
+        # under ``/``, not ``/`` itself: the root-wipe floor is not a regex tier
+        out = self._deny("rm -rf /opt")
         assert out
         assert len(out.splitlines()) == 1
 

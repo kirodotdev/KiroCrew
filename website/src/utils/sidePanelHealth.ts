@@ -32,7 +32,7 @@ export type SidePanelFault =
 
 export const SIDE_PANEL_COLUMN_SELECTOR = '[data-testid="side-panel-column"]'
 export const SIDE_PANEL_INLINE_SELECTOR = '[data-testid="side-panel-inline"]'
-const SIDE_PANEL_ROOT_SELECTOR = '[data-testid="side-panel-root"]'
+const SIDE_PANEL_ROOT_SELECTOR = '[data-testid="side-panel-root"], [data-testid="side-panel-loading"]'
 
 /** The panel inside a column, wherever in it the kept host that each form's
  *  surface adopts (ChatSidePanels) has put it. */

@@ -8,7 +8,9 @@ import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from test_unused_start_is_not_resumed import _manager_with, _stored_sid
 
+from kiro_crew.session import FirstTurnState
 from kiro_crew.slack.interactions import _handle_session_end, _handle_session_resume
 
 
@@ -91,11 +93,34 @@ async def test_end_records_dismissal_for_a_live_row_too(_mock_owner):
             msg_ts="1234",
             user_id="U_OWNER",
         )
-    orch.sessions.remove.assert_awaited_once_with("dashboard:chat-1-100")
+    orch.sessions.remove.assert_awaited_once_with("dashboard:chat-1-100", forget_unused_start=True)
     orch.sessions.destroy.assert_not_called()
     # The resolved session key, never the sid the button carried.
     assert _dismissed_key(orch) == "dashboard:chat-1-100"
     assert _dismissal(orch)["closed"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_turn", "sid_after"),
+    [(FirstTurnState.FRESH, None), (FirstTurnState.RESUMED, "sid-of-the-start")],
+    ids=["an-unused-start", "a-resumed-conversation"],
+)
+@patch("kiro_crew.slack.interactions.is_owner", return_value=True)
+async def test_end_forgets_only_an_unused_start(_mock_owner, first_turn, sid_after):
+    manager = _manager_with(first_turn, "dashboard:chat-1-100")
+    orch = _make_orch(find_key="dashboard:chat-1-100")
+    orch.sessions.remove = manager.remove
+    with patch("kiro_crew.slack.interactions._orch", orch):
+        await _handle_session_end(
+            payload={},
+            action={"value": "abc-123-sid"},
+            channel="C1",
+            msg_ts="1234",
+            user_id="U_OWNER",
+        )
+    assert "dashboard:chat-1-100" not in manager._sessions
+    assert _stored_sid(manager, "dashboard:chat-1-100") == sid_after
 
 
 @pytest.mark.asyncio
@@ -108,7 +133,7 @@ async def test_closed_at_is_stamped_after_the_teardown(_mock_owner):
     """
     torn_down_at: list[float] = []
 
-    async def _slow_remove(_key):
+    async def _slow_remove(_key, **_kw):
         await asyncio.sleep(0.05)
         torn_down_at.append(time.time())
 

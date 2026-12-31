@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
+import { ApiError, apiErrorCode } from '../api/apiError'
 import { withoutPaneBase } from '../lib/basePath'
 import type { SandboxDocMcpAppPolicy } from '../api/client/artifacts'
 
@@ -14,7 +15,7 @@ import type { SandboxDocMcpAppPolicy } from '../api/client/artifacts'
  * `stalled && !url` as "no document is coming" instead of waiting forever.
  * When the ceiling releases the flag the attempt may still settle later; both
  * settle paths are idempotent, so a late arrival is harmless. */
-const MINT_PENDING_CEILING_MS = 15_000
+export const MINT_PENDING_CEILING_MS = 15_000
 
 /** Mint a gateway-served document URL for model-authored HTML shown in an iframe.
  *
@@ -45,31 +46,44 @@ export function useSandboxDoc(srcdoc: string | null | undefined, mcpApp?: Sandbo
   url: string | null
   /** The last mint attempt failed. `url` may still hold a working document. */
   failed: boolean
+  /** The last mint was refused as too large (413 `too_large`). Set only with
+   *  `failed`; a retry of the same document cannot succeed, so a caller offers
+   *  another way to the content instead of Retry. */
+  tooLarge: boolean
   /** A mint is in flight. Callers use this to disable their recovery action:
    *  a re-mint can resolve with the SAME url string (a React no-op that fires
    *  no new `load`), so a caller that hides its notice at click time can end up
    *  with no affordance at all if nothing observable changes. Disabling on
    *  `pending` acknowledges the click without removing the notice. */
   pending: boolean
-  /** A mint outlived `MINT_PENDING_CEILING_MS` without settling. Clears on a
-   *  successful settle or when `srcdoc` goes away, like `failed`. */
+  /** A mint outlived `MINT_PENDING_CEILING_MS` and the newest mint has not settled
+   *  since, so it may still land. Clears when the newest mint settles, or when
+   *  `srcdoc` goes away. */
   stalled: boolean
-  /** Mint again. Required for recovery: the URL is single-use server-side, so
-   *  re-rendering a spent one recovers nothing. */
+  /** Mint again, even while a mint is out. Required for recovery: the URL is
+   *  single-use server-side, so re-rendering a spent one recovers nothing. */
   retry: () => void
+  /** `retry`, unless a mint is still out (not settled, not past the ceiling). For
+   *  an automatic re-mint that must not replace a mint a person started. */
+  retryIfIdle: () => void
 } {
   const [url, setUrl] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
+  const [tooLarge, setTooLarge] = useState(false)
   const [pending, setPending] = useState(false)
   const [stalled, setStalled] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  // Written synchronously, so a `retryIfIdle` before `pending` renders still sees the mint.
+  const minting = useRef(false)
   // A stable key, so a caller passing a fresh object each render mints once.
   const appKey = mcpApp ? JSON.stringify([mcpApp.connect, mcpApp.base_uri]) : ''
 
   useEffect(() => {
     if (!srcdoc) {
+      minting.current = false
       setUrl(null)
       setFailed(false)
+      setTooLarge(false)
       setPending(false)
       setStalled(false)
       return
@@ -77,12 +91,14 @@ export function useSandboxDoc(srcdoc: string | null | undefined, mcpApp?: Sandbo
     let alive = true
     // Deliberately NOT setFailed(false) here: failed clears only on a
     // successful settle. See the third rule in the header comment.
+    minting.current = true
     setPending(true)
     // A wedged POST would otherwise pin `pending` (and the caller's disabled
     // recovery button) for the life of the mount. Releasing the flag does not
     // abort the attempt; the settle paths below remain valid if it lands late.
     const ceiling = setTimeout(() => {
       if (!alive) return
+      minting.current = false
       setPending(false)
       setStalled(true)
     }, MINT_PENDING_CEILING_MS)
@@ -95,17 +111,22 @@ export function useSandboxDoc(srcdoc: string | null | undefined, mcpApp?: Sandbo
       .then((r) => {
         if (!alive) return
         clearTimeout(ceiling)
+        minting.current = false
         setUrl(r.url)
         setFailed(false)
+        setTooLarge(false)
         setPending(false)
         setStalled(false)
       })
-      .catch(() => {
+      .catch((e: unknown) => {
         if (!alive) return
         clearTimeout(ceiling)
+        minting.current = false
         // The previous url is deliberately left in place — see the contract above.
         setFailed(true)
+        setTooLarge(e instanceof ApiError && e.status === 413 && apiErrorCode(e) === 'too_large')
         setPending(false)
+        setStalled(false)
       })
     return () => {
       alive = false
@@ -113,6 +134,12 @@ export function useSandboxDoc(srcdoc: string | null | undefined, mcpApp?: Sandbo
     }
   }, [srcdoc, appKey, attempt])
 
-  const retry = useCallback(() => setAttempt((n) => n + 1), [])
-  return { url, failed, pending, stalled, retry }
+  const retry = useCallback(() => {
+    minting.current = true
+    setAttempt((n) => n + 1)
+  }, [])
+  const retryIfIdle = useCallback(() => {
+    if (!minting.current) retry()
+  }, [retry])
+  return { url, failed, tooLarge, pending, stalled, retry, retryIfIdle }
 }

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.launch_approval import LaunchApprovals
@@ -59,6 +59,33 @@ _REFRESH_VOLATILE_INPUTS = frozenset(
         "roots_excluded",
     }
 )
+
+
+#: Rewrite inputs that decide only WHICH servers get a stub: the routed set, and each
+#: server's "does it use the chat's folder" answer. Their whole effect on the daemon is
+#: which targets it holds, which a change of the routed set in place compares entry by
+#: entry (``target_replace.plan_swap``), so they may differ from the start's.
+_ROUTED_SET_INPUTS = frozenset({"stub_servers", "per_chat", "cwd_answers", "cwd_bindings"})
+
+#: The same inputs as the pass fingerprint spells them.
+_ROUTED_SET_POLICY = frozenset({"stub_servers", "managed_control_plane", "folder_answers"})
+
+
+def same_start_inputs(started: Mapping[str, Any], now: Mapping[str, Any]) -> bool:
+    """Whether two ``rewrite_kwargs`` differ at most in which servers get a stub."""
+    return _without(started, _ROUTED_SET_INPUTS) == _without(now, _ROUTED_SET_INPUTS)
+
+
+def same_start_policy(started: Mapping[str, Any] | None, now: Mapping[str, Any] | None) -> bool:
+    """:func:`same_start_inputs` for two :func:`rewrite_policy` answers; an unknown one is
+    never the same."""
+    if started is None or now is None:
+        return False
+    return _without(started, _ROUTED_SET_POLICY) == _without(now, _ROUTED_SET_POLICY)
+
+
+def _without(inputs: Mapping[str, Any], names: frozenset[str]) -> dict[str, Any]:
+    return {k: v for k, v in inputs.items() if k not in names}
 
 
 def set_overlay_refresher(refresher: _Refresher | None) -> None:

@@ -526,6 +526,69 @@ describe('screen lock stops the recording as a draft', () => {
   })
 })
 
+describe('the desktop agent panel takes the microphone', () => {
+  // The panel's bridge, faked: the shell tells every dashboard window to stop
+  // its dictation when the panel starts listening.
+  let listeners: Array<() => void> = []
+  const panelListens = () => act(() => { for (const fn of [...listeners]) fn() })
+  beforeEach(() => {
+    listeners = []
+    ;(window as unknown as { desktopAgentAPI?: unknown }).desktopAgentAPI = {
+      onStopOtherVoice: (cb: () => void) => {
+        listeners.push(cb)
+        return () => { listeners = listeners.filter(fn => fn !== cb) }
+      },
+    }
+  })
+  afterEach(() => {
+    delete (window as unknown as { desktopAgentAPI?: unknown }).desktopAgentAPI
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI
+  })
+
+  it('stops the dictation this composer owns as a draft', async () => {
+    const t = mount({ submit: true })
+    await t.startRecording()
+    panelListens()
+    t.render()
+    expect(t.e.stop).toHaveBeenCalledTimes(1)
+    t.batchAnswers('half a thought')
+    t.render(); t.render()
+    expect(t.inputRef.current).toBe('half a thought')
+    expect(t.onAutoSubmit).not.toHaveBeenCalled()
+  })
+
+  it('does nothing when nothing is recording', () => {
+    const t = mount()
+    panelListens()
+    expect(t.e.stop).not.toHaveBeenCalled()
+  })
+
+  it('leaves a recording another composer owns to that composer', async () => {
+    const t = mount()
+    await t.startRecording()
+    t.e.sessionOwner = 'slot-b'
+    t.render()
+    panelListens()
+    expect(t.e.stop).not.toHaveBeenCalled()
+  })
+
+  it('keeps the screen-lock subscription beside it, and drops both on unmount', () => {
+    let locks: Array<() => void> = []
+    ;(window as unknown as { electronAPI?: unknown }).electronAPI = {
+      onSessionLocked: (cb: () => void) => {
+        locks.push(cb)
+        return () => { locks = locks.filter(fn => fn !== cb) }
+      },
+    }
+    const t = mount()
+    expect(listeners).toHaveLength(1)
+    expect(locks).toHaveLength(1)
+    t.view.unmount()
+    expect(listeners).toHaveLength(0)
+    expect(locks).toHaveLength(0)
+  })
+})
+
 describe('mute shortcut', () => {
   const press = () => act(() => { requestDictationMuteToggle() })
 

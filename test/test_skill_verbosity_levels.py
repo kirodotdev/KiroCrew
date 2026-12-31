@@ -28,7 +28,7 @@ _TICKED = re.compile(r"`([a-z_]+)`")
 
 # Shrink-only: (repo-relative file, retired level) pairs named on main today.
 # Rewording the skill means deleting its row.
-RETIRED_BASELINE = frozenset({("builtin_skills/explain-for/SKILL.md", "ultra")})
+RETIRED_BASELINE: frozenset[tuple[str, str]] = frozenset()
 
 
 def _retired_levels_named(text: str) -> set[str]:

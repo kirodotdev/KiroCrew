@@ -209,9 +209,10 @@ def _child(dump: Path, hold: bool) -> str:
             time.sleep(0.1)
             if time.monotonic() > give_up:
                 sys.exit(4)
-        print("beating", flush=True)
         prev = time.monotonic()
         resumed = None
+        # The parent may stop us as soon as it reads this line.
+        print("beating", flush=True)
         while resumed is None or prev - resumed < 2.0:
             wd.beat()
             time.sleep(0.1)

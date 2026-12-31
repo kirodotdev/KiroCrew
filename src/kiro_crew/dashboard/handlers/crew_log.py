@@ -275,7 +275,8 @@ def _unit_id(request: web.Request, given: str) -> tuple[str, bool]:
     read itself goes to a thread.
 
     An unresolvable key -- a slot that never ran a turn, one whose ACP session was
-    torn down -- keeps the given id and reads back an empty fold. What this function
+    torn down -- keeps the given id and reads back an empty fold (a slot-keyed fold
+    reads the open slot the key names instead: :func:`_open_slot_key`). What this function
     ALSO reports is whether the resolver answered, because that is the difference
     between "this unit holds no entries" and "no unit is addressable for this id
     right now", and only the caller of the second kind can be told the truth. A
@@ -328,10 +329,7 @@ def _session_key_of(state: Any, given: str) -> str:
     read. An id naming no live slot is returned unchanged, which is what an ACP
     unit id is.
     """
-    get_slot = getattr(state, "get_slot", None)
-    if not callable(get_slot):
-        return given
-    slot = get_slot(given.removeprefix("dashboard:"))
+    slot = _slot_named(state, given)
     if slot is None:
         return given
     from kiro_crew.dashboard.chat_utils import effective_session_key
@@ -343,6 +341,24 @@ def _session_key_of(state: Any, given: str) -> str:
     # exact lookup into a guaranteed miss, which reads as "this session has no
     # log" rather than as the wiring problem it is.
     return key if isinstance(key, str) and key else given
+
+
+def _slot_named(state: Any, given: str) -> Any:
+    """The open dashboard slot *given* names (bare or ``dashboard:``), or ``None``."""
+    get_slot = getattr(state, "get_slot", None)
+    return get_slot(given.removeprefix("dashboard:")) if callable(get_slot) else None
+
+
+def _open_slot_key(request: web.Request, given: str) -> str:
+    """The slot name the open slot *given* names files its crew log under, or ``""``.
+
+    A dashboard turn records ``slot.key`` as its unit's slot, so this is the slot a
+    slot-keyed fold reads when no live unit's header can name one. A pure attribute
+    read, like :func:`_session_key_of`.
+    """
+    state = request.app.get("state") if hasattr(request.app, "get") else None
+    key = getattr(_slot_named(state, given), "key", "")
+    return key if isinstance(key, str) else ""
 
 
 async def api_session_crew_log(request: web.Request) -> web.Response:
@@ -362,6 +378,8 @@ async def api_session_crew_log(request: web.Request) -> web.Response:
         payload = await asyncio.to_thread(_read_page, unit_id, start, end)
     except CrewLogError as exc:
         return _crew_log_refusal(exc)
+    except OSError as exc:
+        return _crew_log_read_failed(exc)
     # The page read builds its payload around the unit it opened, so answering
     # with that would hand a slot-addressed caller back an ACP id it never sent --
     # both a broken comparison and an internal identity on the wire. Same rule as
@@ -412,10 +430,14 @@ async def api_session_crew_log_projection(request: web.Request) -> web.Response:
         if name in projections.SLOT_PROJECTION_NAMES:
             # SLOT-keyed: this fold joins every unit the slot ran under, so it is
             # addressed through the slot its resolved unit's HEADER names rather than
-            # folded from that one unit. Routed through the same resolution as the
-            # per-unit read above, so a caller holding a slot key reaches its own
-            # record either way.
-            result, published = await asyncio.to_thread(_read_slot_fold_labelled, unit_id, name)
+            # folded from that one unit. No header names the slot while its ACP session
+            # is not live (an idle timeout, a restart before its next turn) or has not
+            # run a turn yet, so the open slot the key names is read then, and a caller
+            # holding a slot key reaches its own record either way.
+            fallback = _open_slot_key(request, session_id)
+            result, published = await asyncio.to_thread(
+                _read_slot_fold_labelled, unit_id, name, fallback
+            )
         else:
             # SESSION-keyed, which is what is LEFT: a registered name that is not
             # tree-keyed and not slot-keyed. Every registered fold is in exactly one
@@ -425,6 +447,8 @@ async def api_session_crew_log_projection(request: web.Request) -> web.Response:
             result = await asyncio.to_thread(projections.read_projection, unit_id, name)
     except CrewLogError as exc:
         return _crew_log_refusal(exc)
+    except OSError as exc:
+        return _crew_log_read_failed(exc)
     # ``session_id`` is what the CALLER asked about, not the unit the fold read:
     # a client polling by slot key compares this against the id it sent, and
     # answering with the resolved ACP id would both break that comparison and put
@@ -482,6 +506,8 @@ async def api_session_crew_log_projections(request: web.Request) -> web.Response
         warm = await asyncio.to_thread(projections.fold_session_warm, unit_id)
     except CrewLogError as exc:
         return _crew_log_refusal(exc)
+    except OSError as exc:
+        return _crew_log_read_failed(exc)
     folded = {name: warm.projection(name).to_dict() for name in projections.PROJECTION_NAMES}
     # ``session_id`` names what the CALLER asked about, the same rule the two older
     # reads follow: a client polling by slot key compares this against the id it
@@ -559,13 +585,16 @@ def _settle_writes() -> bool:
     return emit.flush(timeout=_SETTLE_SECONDS)
 
 
-def _read_slot_fold_labelled(unit_id: str, name: str) -> "tuple[Any, int | None]":
+def _read_slot_fold_labelled(
+    unit_id: str, name: str, fallback_slot: str = ""
+) -> "tuple[Any, int | None]":
     """One slot-keyed fold for the slot *unit_id*'s header names and, for a delta fold,
     its ``published_revision``. Blocking.
 
     Takes the resolved UNIT id rather than the caller's spelling, because the slot is
     read off that unit's own header -- a slot key handed straight to the header lookup
-    would miss and answer with the empty fold.
+    would miss and answer with the empty fold. *fallback_slot* is read only when the
+    header names no slot: the open slot the caller named (:func:`_open_slot_key`).
 
     ``published_revision`` is the base the next pushed delta applies on. The value and
     the label come from ``eager.read_labelled``, which folds outside the publisher's
@@ -576,7 +605,7 @@ def _read_slot_fold_labelled(unit_id: str, name: str) -> "tuple[Any, int | None]
     from kiro_crew.crew_log import eager, fold_delta
 
     projections = _crew_log()
-    slot = projections.slot_of_session(unit_id)
+    slot = projections.slot_of_session(unit_id) or fallback_slot
     if name not in fold_delta.DELTA_FOLDS:
         return projections.read_slot_projection(slot, name), None
     if not slot:
@@ -601,6 +630,20 @@ def _crew_log_refusal(exc: "CrewLogError") -> web.Response:
         return web.json_response({"error": exc.message, "code": code}, status=409)
     logger.debug("crew log read refused (%s): %s", code, exc)
     return web.json_response({"error": exc.message, "code": code}, status=422)
+
+
+def _crew_log_read_failed(exc: OSError) -> web.Response:
+    """A segment the reader could not open, such as one another process holds
+    open without read sharing on Windows: 503, because the same read can succeed
+    once that handle closes. The message names no path."""
+    logger.warning("crew log read could not open the log: %s", exc, exc_info=True)
+    return web.json_response(
+        {
+            "error": "the crew log could not be read right now; try again",
+            "code": "crew_log_read_failed",
+        },
+        status=503,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -649,6 +692,8 @@ async def _offload_then_recheck(
         payload = await asyncio.to_thread(work)
     except CrewLogError as exc:
         return _crew_log_refusal(exc)
+    except OSError as exc:
+        return _crew_log_read_failed(exc)
     stale = await _stale_grant_refusal(request, operation, unit=unit, listing=listing)
     if stale is not None:
         return stale
@@ -1205,7 +1250,9 @@ class CrewLogPublisher:
             logger.debug("crew work summary arrived after the loop closed")
 
     def _push_crew_work(self, slot: str) -> None:
-        """Send one row's ``crew_work`` as a ``slot_patch``. On the loop. Never raises.
+        """Send one row's ``crew_work`` and ``person_asks`` as a ``slot_patch``.
+
+        On the loop. Never raises.
 
         The summary is read here, against the live slots, so its closed and looping
         answers are the ones the side board would give now.
@@ -1217,14 +1264,18 @@ class CrewLogPublisher:
             if slot not in (getattr(state, "_slots", None) or {}):
                 return
             summary = crew_work.summary_for_state(slot, state)
-            if summary is None:
+            asks = crew_work.asks_for(slot)
+            if summary is None and asks is None:
                 return
             if state._has_legacy_slots_audience():
                 state.push_slots_update(legacy_only=True)
             if state._has_slot_patch_clients():
-                state._send_slot_patch(
-                    {"slots": [{"key": slot, crew_work.CREW_WORK_FIELD: summary}]}
-                )
+                row: dict[str, Any] = {"key": slot}
+                if summary is not None:
+                    row[crew_work.CREW_WORK_FIELD] = summary
+                if asks is not None:
+                    row[crew_work.PERSON_ASKS_FIELD] = asks
+                state._send_slot_patch({"slots": [row]})
         except Exception:
             logger.debug("crew work push failed for %s", slot, exc_info=True)
 

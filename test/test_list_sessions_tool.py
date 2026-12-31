@@ -248,4 +248,7 @@ class TestRepeatListingReads:
             if row["key"] == oldest
         )
         row_line = after.split(f"`{oldest}`", 1)[1].splitlines()[1]
-        assert f"~{fresh['messages']} msgs" in row_line
+        size = os.stat(sessions / f"{oldest}.jsonl").st_size
+        assert fresh["size_bytes"] == size
+        assert f"transcript {size / 1000:.1f} KB" in row_line
+        assert "msgs" not in after

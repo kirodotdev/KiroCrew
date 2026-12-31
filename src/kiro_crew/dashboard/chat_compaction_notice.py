@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
@@ -39,6 +40,7 @@ from kiro_crew.session_compaction import (
     COMPACT_OUTCOME_CANCELLED,
     COMPACT_OUTCOME_COMPACTED,
     COMPACT_OUTCOME_RECYCLED,
+    COMPACT_OUTCOME_RESET,
     COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE,
     COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS,
 )
@@ -66,6 +68,13 @@ CHANNEL_COMPACT_WAITING_NOTICE = (
 CHANNEL_COMPACT_FAILED_NOTICE = (
     "Context reached {pct:.0f}% but auto-compact failed. It retries after a "
     "cooldown — send {cmd} to compact now, or {new_cmd} to start fresh."
+)
+#: The restart of a backend that cannot compact did not start its new session, so
+#: the old one was kept. Only {new_cmd} is offered: this backend has no compaction.
+CHANNEL_RESTART_UNCOMPACTABLE_FAILED_NOTICE = (
+    "Context reached {pct:.0f}% and this backend cannot compact, but the session "
+    "could not be restarted, so it was kept. The restart retries after a cooldown — "
+    "send {new_cmd} to start fresh."
 )
 #: Shared tail of both restart notices. The successor's first turn IS built from a
 #: recent excerpt of the transcript (``ContextBuilder`` thread history), so the
@@ -97,6 +106,16 @@ CHANNEL_RESTART_NOTICE = (
 CHANNEL_RESTART_UNCOMPACTABLE_NOTICE = (
     "Context reached {pct:.0f}% and this backend cannot compact at all, so this "
     "session was restarted. " + _CHANNEL_RESTART_MEMORY_TAIL
+)
+#: The compaction ran but freed too little, so the session was reset with its
+#: conversation cleared. No excerpt is replayed, so unlike the restart notices this
+#: one promises no memory of the conversation. The reset ends the conversation, so
+#: it drops what was queued during the compaction: the sender is asked to resend.
+CHANNEL_COMPACT_RESET_NOTICE = (
+    "Context reached {pct:.0f}% and compaction freed too little room, so this session "
+    "was reset. The agent's next reply starts without the earlier conversation, and a "
+    "message sent while it was compacting may not have been delivered: if it got no "
+    "answer, send it again."
 )
 
 #: Manual fallbacks differ per channel: the bang-prefixed transports own their
@@ -135,6 +154,9 @@ def notice_text(
     if outcome == COMPACT_OUTCOME_CANCELLED:
         _, new_cmd = _MANUAL_COMMANDS.get(namespace, _DEFAULT_COMMANDS)
         return CHANNEL_COMPACT_CANCELLED_NOTICE.format(pct=pct, new_cmd=new_cmd)
+    if not success and outcome == COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE:
+        _, new_cmd = _MANUAL_COMMANDS.get(namespace, _DEFAULT_COMMANDS)
+        return CHANNEL_RESTART_UNCOMPACTABLE_FAILED_NOTICE.format(pct=pct, new_cmd=new_cmd)
     if not success:
         compact_cmd, new_cmd = _MANUAL_COMMANDS.get(namespace, _DEFAULT_COMMANDS)
         return CHANNEL_COMPACT_FAILED_NOTICE.format(pct=pct, cmd=compact_cmd, new_cmd=new_cmd)
@@ -144,6 +166,8 @@ def notice_text(
     if outcome == COMPACT_OUTCOME_RECYCLED:
         _, new_cmd = _MANUAL_COMMANDS.get(namespace, _DEFAULT_COMMANDS)
         return CHANNEL_RESTART_NOTICE.format(pct=pct, new_cmd=new_cmd)
+    if outcome == COMPACT_OUTCOME_RESET:
+        return CHANNEL_COMPACT_RESET_NOTICE.format(pct=pct)
     return CHANNEL_COMPACT_NOTICE.format(pct=pct)
 
 
@@ -173,18 +197,27 @@ async def deliver_channel_compaction_notice(
     await _deliver_via_transport(state, key, pct, success=success, outcome=outcome)
 
 
-async def deliver_channel_text(state: Any, key: str, text: str, *, tool_name: str) -> None:
+async def deliver_channel_text(
+    state: Any,
+    key: str,
+    text: str,
+    *,
+    tool_name: str,
+    ready: Callable[[str], Awaitable[bool]] | None = None,
+) -> None:
     """Post *text*, as is, into the conversation behind *key*, for a session with no tab.
 
     The same governed legs as the compaction notice; ``tool_name`` is the audit name
     of the Slack leg's governance record. A silent no-op for a key that is not
     channel-originated, and for a channel session whose reply target cannot be resolved.
+    *ready*: the Slack leg's last check, given the channel id as the post goes out
+    (:func:`_deliver_slack`); the other legs ignore it.
     """
     namespace = channel_namespace_of(key)
     if not namespace:
         return
     if namespace == SLACK_NAMESPACE:
-        await _deliver_slack(state, key, text, tool_name)
+        await _deliver_slack(state, key, text, tool_name, ready=ready)
         return
     await _deliver_via_transport(state, key, 0.0, success=True, text=text)
 
@@ -229,9 +262,18 @@ def _channel_egress_permitted(
 
 
 async def _deliver_slack(
-    state: Any, key: str, text: str, tool_name: str = _COMPACTION_TOOL_NAME
+    state: Any,
+    key: str,
+    text: str,
+    tool_name: str = _COMPACTION_TOOL_NAME,
+    *,
+    ready: Callable[[str], Awaitable[bool]] | None = None,
 ) -> None:
-    """Post into the Slack thread the session is bound to."""
+    """Post into the Slack thread the session is bound to.
+
+    *ready*, given the channel id, is the last await before the post: after the
+    reconnect wait and the egress check, so a False it reads then posts nothing.
+    """
     sessions = getattr(state, "sessions", None)
     if sessions is None:
         return
@@ -244,12 +286,17 @@ async def _deliver_slack(
         return
     # A reconnect may have taken the client: post through the one it publishes.
     await wait_for_slack_reconnect(state)
-    client = getattr(state, "slack_client", None)
-    if client is None:
+    if getattr(state, "slack_client", None) is None:
         return
     # Off-loop: the gate walks the profile directory (iterdir + stat, with a
     # possible reload), which is unbounded on slow or networked storage.
     if not await asyncio.to_thread(_channel_egress_permitted, key, SLACK_NAMESPACE, tool_name):
+        return
+    if ready is not None and not await ready(channel_id):
+        return
+    # Read after the last await, so a reconnect that ended meanwhile posts through its client.
+    client = getattr(state, "slack_client", None)
+    if client is None:
         return
     try:
         # thread_ts is optional: a session bound to a channel without a thread

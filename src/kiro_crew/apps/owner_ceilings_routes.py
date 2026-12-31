@@ -142,11 +142,14 @@ async def handle_write_ceiling(request: web.Request) -> web.Response:
         _audit(request, _WRITE_OPERATION, "denied", resources, code)
         return _refused(code, error, status)
 
-    if request.content_length is not None and request.content_length > MAX_BODY_BYTES:
+    from kiro_crew.dashboard.handlers._shared import read_capped_body  # noqa: PLC0415
+
+    raw = await read_capped_body(request, MAX_BODY_BYTES)
+    if raw is None:
         return refuse("body_too_large", "the request is too large", 413)
     try:
-        payload = json.loads(await request.text())
-    except (json.JSONDecodeError, UnicodeDecodeError):
+        payload = json.loads(raw.decode(request.charset or "utf-8"))
+    except (LookupError, RecursionError, ValueError):
         return refuse("bad_request", "the body must be JSON", 400)
     if not isinstance(payload, dict):
         return refuse("bad_request", "the body must be a JSON object", 400)

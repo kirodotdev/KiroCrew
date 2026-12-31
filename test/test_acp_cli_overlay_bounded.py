@@ -16,7 +16,7 @@ import os
 import threading
 import tracemalloc
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, call, patch
 
 import pytest
 
@@ -191,6 +191,136 @@ class TestProviderLeavesAnOversizedFileAlone:
         provider = _provider(tmp_path)
         await provider._recover_effort_overlay()
         assert provider._effort_per_model == {}
+
+
+class TestTheLevelGoesLivePastTheCeiling:
+    """A file past the ceiling never takes the level, so it goes live and each start pushes it."""
+
+    @staticmethod
+    def _oversized(work_dir: Path) -> Path:
+        return _padded(work_dir, _CLI_JSON_MAX_BYTES + 1, {"keep": "me"})
+
+    @staticmethod
+    def _kiro(work_dir: Path, **kwargs: object) -> AcpProvider:
+        provider = AcpProvider(acp_backend=ACP_BACKEND_KIRO, work_dir=work_dir, **kwargs)
+        # The model kiro-cli reports serving once the session is ready.
+        provider._client._resolved_model_id = MODEL
+        provider._client.send_command = AsyncMock()
+        return provider
+
+    @staticmethod
+    async def _start(provider: AcpProvider, times: int = 1) -> None:
+        with (
+            patch.object(AcpProvider, "_start_kiro_runtime", _noop),
+            patch.object(AcpProvider, "_note_zero_tool_servers", _noop),
+        ):
+            for _ in range(times):
+                await provider.start()
+
+    @pytest.mark.asyncio
+    async def test_an_unpinned_pick_is_pushed_and_stored_and_the_file_kept(self, tmp_path):
+        path = self._oversized(tmp_path)
+        before = path.read_bytes()
+        provider = self._kiro(tmp_path, model="", unbound_effort="high")
+        await self._start(provider)
+        provider._client.send_command.assert_awaited_once_with("/effort", args={"level": "high"})
+        assert provider._effort_per_model == {MODEL: "high"}
+        assert path.read_bytes() == before
+
+    @pytest.mark.asyncio
+    async def test_a_restart_of_the_same_provider_pushes_it_again(self, tmp_path):
+        self._oversized(tmp_path)
+        provider = self._kiro(tmp_path, model="", unbound_effort="high")
+        await self._start(provider, times=2)
+        push = call("/effort", args={"level": "high"})
+        assert provider._client.send_command.await_args_list == [push, push]
+
+    @pytest.mark.asyncio
+    async def test_a_refused_push_stores_nothing_and_leaves_the_file(self, tmp_path):
+        path = self._oversized(tmp_path)
+        before = path.read_bytes()
+        provider = self._kiro(tmp_path, model="", unbound_effort="high")
+        provider._client.send_command = AsyncMock(side_effect=RuntimeError("refused"))
+        await self._start(provider)
+        assert provider._effort_per_model == {}
+        assert path.read_bytes() == before
+
+    @pytest.mark.asyncio
+    async def test_a_pinned_start_pushes_its_level_after_the_spawn(self, tmp_path):
+        path = self._oversized(tmp_path)
+        before = path.read_bytes()
+        provider = self._kiro(tmp_path, model=MODEL, effort_per_model={MODEL: "max"})
+        await self._start(provider)
+        provider._client.send_command.assert_awaited_once_with("/effort", args={"level": "max"})
+        assert path.read_bytes() == before
+
+    @pytest.mark.asyncio
+    async def test_a_restart_that_loses_the_lock_still_pushes_its_level(self, tmp_path):
+        self._oversized(tmp_path)
+        provider = self._kiro(tmp_path, model=MODEL, effort_per_model={MODEL: "max"})
+        await self._start(provider)
+        with patch.object(acp_cli_overlay, "_write_cli_overlay", side_effect=TimeoutError("held")):
+            await self._start(provider)
+        push = call("/effort", args={"level": "max"})
+        assert provider._client.send_command.await_args_list == [push, push]
+
+    @pytest.mark.asyncio
+    async def test_a_refused_restart_push_leaves_no_level_stored(self, tmp_path):
+        self._oversized(tmp_path)
+        provider = self._kiro(tmp_path, model="", unbound_effort="high")
+        await self._start(provider)
+        provider._client.send_command = AsyncMock(side_effect=RuntimeError("refused"))
+        await self._start(provider)
+        assert provider._effort_per_model == {}
+
+    @pytest.mark.asyncio
+    async def test_a_live_level_is_not_cleared_to_its_model_default(self, tmp_path):
+        """The unread file may still name a level for the model, so a reset could run it."""
+        path = self._oversized(tmp_path)
+        before = path.read_bytes()
+        provider = self._kiro(tmp_path, model=MODEL)
+        await self._start(provider)
+        assert await provider.change_effort("high") is True
+        assert provider._effort_per_model == {MODEL: "high"}
+        assert await provider.clear_effort(every_model=True) is None
+        assert provider._effort_per_model == {MODEL: "high"}
+        assert path.read_bytes() == before
+
+    @pytest.mark.asyncio
+    async def test_a_default_recorded_during_a_turn_keeps_the_live_level(self, tmp_path):
+        path = self._oversized(tmp_path)
+        before = path.read_bytes()
+        provider = self._kiro(tmp_path, model=MODEL)
+        await self._start(provider)
+        assert await provider.change_effort("high") is True
+        assert await provider.forget_effort() is False
+        assert provider._effort_per_model == {MODEL: "high"}
+        assert path.read_bytes() == before
+
+    @pytest.mark.asyncio
+    async def test_a_fresh_conversation_in_place_pushes_the_unpinned_level_again(self, tmp_path):
+        """An in-place swap opens a fresh session, and the file holds no level for it."""
+        self._oversized(tmp_path)
+        provider = self._kiro(tmp_path, model="", unbound_effort="high")
+        await self._start(provider)
+        provider._client.new_conversation = AsyncMock()  # type: ignore[method-assign]
+        await provider.new_conversation()
+        push = call("/effort", args={"level": "high"})
+        assert provider._client.send_command.await_args_list == [push, push]
+
+    @pytest.mark.asyncio
+    async def test_a_clear_to_the_workspace_default_pushes_it_live(self, tmp_path):
+        path = self._oversized(tmp_path)
+        before = path.read_bytes()
+        provider = self._kiro(tmp_path, model=MODEL, effort_per_model={MODEL: "max"})
+        provider._effort_defaults = {MODEL: "low"}
+        await self._start(provider)
+        assert await provider.clear_effort() is True
+        assert provider._client.send_command.await_args_list == [
+            call("/effort", args={"level": "max"}),
+            call("/effort", args={"level": "low"}),
+        ]
+        assert path.read_bytes() == before
 
 
 class TestConstructionOpensNoFile:

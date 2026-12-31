@@ -84,6 +84,7 @@ import pytest
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import read_bytes_with_retry
+from kiro_crew.testing.fake_kas_engine import fake_kas_engine_env
 from kiro_crew.testing.harness import _terminate_process_group
 from kiro_crew.testing.wait import wait_until
 
@@ -492,6 +493,9 @@ def fresh_windows_gateway(fresh_windows_home, tmp_path):
         "KIRO_HOME": str(fresh_windows_home / "kiro"),
         "KIROCREW_WORKSPACE": str(tmp_path / "workspace"),
         "KIROCREW_KIRO_BIN": str(launcher),
+        # The default chat runs KAS on Kiro Crew's own engine, never the binary
+        # above: the fake engine root makes that engine the same fake backend.
+        **fake_kas_engine_env(tmp_path / "kas-engine"),
         # Marks this as a test rig; grants no launch privilege. The launcher above
         # is exec'd by the ordinary in-place path like any other runnable file.
         "KIROCREW_FAKE_ACP_TEST_MODE": "1",
@@ -501,6 +505,11 @@ def fresh_windows_gateway(fresh_windows_home, tmp_path):
         # Embeddings are default-on; never let a test kick the ~610MB download.
         "KIROCREW_SKIP_MODEL_DOWNLOAD": "1",
         "PYTHONUTF8": "1",
+        # A test-owned adoption pin table, absent so empty, as the harness gateway
+        # gets (``harness_environment``): the boot fetches no shipped pin from
+        # GitHub, so teardown never ends the gateway inside a clone that holds
+        # temp directories under this run's temp base.
+        "KIROCREW_HARNESS_ADOPTION_PINS": str(fresh_windows_home / "harness-adoption-pins.json"),
     }
     cmd = [
         sys.executable,

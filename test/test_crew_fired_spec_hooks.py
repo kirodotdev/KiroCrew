@@ -747,7 +747,7 @@ def test_a_stored_hook_edited_while_it_runs_still_injects_its_script_once(tmp_pa
         {"name": "stored", "event": HOOK_EVENT_AGENT_SPAWN, "command": commands["a"]}
     )
 
-    def edit_then_allow(sk=""):
+    def edit_then_allow(sk="", agent="", spec_origin="", command=None):
         # The dashboard's edit, on the worker thread the governance check runs on.
         store.update(stored.id, {"command": commands["b"]})
         return None
@@ -763,7 +763,7 @@ def test_a_stored_hook_edited_while_it_runs_still_injects_its_script_once(tmp_pa
 
 def test_a_spec_pre_tool_use_hook_exit_2_blocks(tmp_path, agents_dir, monkeypatch, notices):
     _passthrough_sandbox(monkeypatch)
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda *_a, **_k: None)
     script = tmp_path / "deny.py"
     script.write_text(
         "import os, sys\nsys.stderr.write(os.getcwd())\nsys.exit(2)\n", encoding="utf-8"
@@ -842,7 +842,7 @@ def test_every_spec_hook_event_gets_the_session_id_as_kiro_cli_names_it(
     the hook even when the gateway's env has none, as kiro-cli's hooks inherit it.
     """
     _passthrough_sandbox(monkeypatch)
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda *_a, **_k: None)
     monkeypatch.setenv("KIRO_SESSION_ID", "ambient_bogus")
     monkeypatch.setenv("KC_TEST_HOOK_SECRET", "s3cret")
     monkeypatch.delenv("KIROCREW_SPAWNED", raising=False)
@@ -861,7 +861,7 @@ def test_every_spec_hook_event_gets_the_session_id_as_kiro_cli_names_it(
 def test_no_session_id_means_no_key_and_no_env_on_every_event(tmp_path, monkeypatch, event, sid):
     """No id: both stdin keys absent, KIRO_SESSION_ID unset, the ambient one not leaked."""
     _passthrough_sandbox(monkeypatch)
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda *_a, **_k: None)
     monkeypatch.setenv("KIRO_SESSION_ID", "ambient_bogus")
     seen = _fire_one(tmp_path, event, sid)
     assert seen["env"] is None
@@ -872,7 +872,7 @@ def test_no_session_id_means_no_key_and_no_env_on_every_event(tmp_path, monkeypa
 def test_a_spec_hook_gets_the_acp_session_id_and_a_stored_hook_does_not(tmp_path, monkeypatch):
     """On KAS a spec hook sees the session id kiro-cli gives it as KIRO_SESSION_ID."""
     _passthrough_sandbox(monkeypatch)
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda *_a, **_k: None)
     monkeypatch.delenv("KIRO_SESSION_ID", raising=False)
     store = ScriptHookStore(tmp_path)
     store._hooks["stored"] = ScriptHook(
@@ -908,7 +908,7 @@ def test_a_spec_hook_gets_the_acp_session_id_and_a_stored_hook_does_not(tmp_path
 
 def test_an_unknown_acp_session_id_leaves_kiro_session_id_unset(tmp_path, monkeypatch):
     _passthrough_sandbox(monkeypatch)
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda *_a, **_k: None)
     monkeypatch.delenv("KIRO_SESSION_ID", raising=False)
     spec = ScriptHook(
         id="spec:a1:x",
@@ -1134,7 +1134,7 @@ def test_a_subagent_run_hands_its_spec_hooks_its_own_session_id(sid, expected):
 
 
 def test_a_governance_denied_spec_hook_does_not_spawn(tmp_path, monkeypatch):
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": "off")
+    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda *_a, **_k: "off")
 
     async def no_spawn(*a, **k):
         raise AssertionError("a denied hook must not spawn")
@@ -1154,65 +1154,6 @@ def test_a_governance_denied_spec_hook_does_not_spawn(tmp_path, monkeypatch):
     assert "governance" in results[0].error
 
 
-@pytest.mark.asyncio
-async def test_an_in_turn_agent_switch_reloads_the_new_agents_spec_hooks(tmp_path, monkeypatch):
-    """After a provider-side switch, the turn's remaining tool calls meet the NEW
-    agent's spec hooks: the runner re-prepares them for the agent it switched to."""
-    from chat_test_helpers import pin_kiro_cli_harness
-
-    pin_kiro_cli_harness()
-    from unittest.mock import AsyncMock, MagicMock
-
-    from chat_test_helpers import _make_state
-
-    from kiro_crew.agent_discovery import clear_list_agents_cache
-    from kiro_crew.config.loader import refresh_materialized_agents
-    from kiro_crew.config.paths import kiro_agents_dir
-    from kiro_crew.providers.base import EVENT_AGENT_SWITCHED, EVENT_COMPLETE, LLMEvent
-
-    d = kiro_agents_dir()
-    d.mkdir(parents=True, exist_ok=True)
-    for name in ("helper", "other"):
-        (d / f"{name}.json").write_text(json.dumps({"name": name}), encoding="utf-8")
-    clear_list_agents_cache()
-    refresh_materialized_agents()
-
-    seen: list[str] = []
-
-    async def spy(state, slot, client, agent, *, is_new):
-        seen.append(agent)
-        return [], False, None
-
-    monkeypatch.setattr(chat_runner, "_prepare_spec_hooks", spy)
-    state = _make_state(tmp_path)
-    client = MagicMock()
-    client.context_usage_pct = MagicMock(return_value=50.0)
-    client.shutdown = AsyncMock()
-    state.sessions.get_or_create = AsyncMock(return_value=(client, False, False))
-    state.sessions.release = MagicMock()
-    state.sessions.reset = AsyncMock()
-    state.sessions.set_approval_policy = MagicMock()
-    state.sessions.check_context_usage = MagicMock()
-    state.sessions.record_success = MagicMock()
-    state.sessions.record_failure = AsyncMock()
-    state.sessions.get_slack_link = MagicMock(return_value=(None, None))
-    state.broadcast_ws = MagicMock()
-    state.push_slots_update = MagicMock()
-    state.is_yolo_active = MagicMock(return_value=False)
-    state._background_tasks = set()
-    slot = state.get_or_create_slot("spec-hooks-switch-slot")
-    slot.agent = "helper"
-
-    async def _stream(msg):
-        yield LLMEvent(kind=EVENT_AGENT_SWITCHED, text="other")
-        yield LLMEvent(kind=EVENT_COMPLETE)
-
-    client.stream = _stream
-    client.stream_command = _stream
-    await _run_switch_turn(state, slot)
-    assert seen == ["helper", "other"]
-
-
 async def _run_switch_turn(state, slot) -> None:
     try:
         # A kiro-cli subcommand, so it reaches the harness: Crew answers a bare
@@ -1224,88 +1165,6 @@ async def _run_switch_turn(state, slot) -> None:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-
-
-@pytest.mark.asyncio
-async def test_an_in_turn_switch_that_leaves_the_session_stale_stops_the_turn(
-    tmp_path, monkeypatch
-):
-    """A switch to an agent whose hooks cover what the session auto-approves ends
-    the turn before anything after it is handled: those calls would never reach the
-    permission request, so the hooks could not see them."""
-    from chat_test_helpers import pin_kiro_cli_harness
-
-    pin_kiro_cli_harness()
-    from unittest.mock import AsyncMock, MagicMock
-
-    from chat_test_helpers import _make_state
-
-    from kiro_crew.agent_discovery import clear_list_agents_cache
-    from kiro_crew.agent_sdk import spec_hooks
-    from kiro_crew.config.loader import refresh_materialized_agents
-    from kiro_crew.config.paths import kiro_agents_dir
-    from kiro_crew.providers.base import (
-        EVENT_AGENT_SWITCHED,
-        EVENT_COMPLETE,
-        EVENT_PERMISSION_REQUEST,
-        LLMEvent,
-    )
-
-    d = kiro_agents_dir()
-    d.mkdir(parents=True, exist_ok=True)
-    for name in ("helper", "other"):
-        (d / f"{name}.json").write_text(json.dumps({"name": name}), encoding="utf-8")
-    clear_list_agents_cache()
-    refresh_materialized_agents()
-
-    async def no_hooks(state, slot, client, agent, *, is_new):
-        return [], False, None
-
-    async def stale(provider, agent_id):
-        return agent_id == "other"
-
-    monkeypatch.setattr(chat_runner, "_prepare_spec_hooks", no_hooks)
-    monkeypatch.setattr(spec_hooks, "hook_projection_stale", stale)
-    state = _make_state(tmp_path)
-    client = MagicMock()
-    client.context_usage_pct = MagicMock(return_value=50.0)
-    client.shutdown = AsyncMock()
-    client.cancel = AsyncMock()
-    client.approve_tool = AsyncMock()
-    client.reject_tool = AsyncMock()
-    state.sessions.get_or_create = AsyncMock(return_value=(client, False, False))
-    state.sessions.release = MagicMock()
-    state.sessions.reset = AsyncMock()
-    state.sessions.set_approval_policy = MagicMock()
-    state.sessions.check_context_usage = MagicMock()
-    state.sessions.record_success = MagicMock()
-    state.sessions.record_failure = AsyncMock()
-    state.sessions.get_slack_link = MagicMock(return_value=(None, None))
-    state.broadcast_ws = MagicMock()
-    state.push_slots_update = MagicMock()
-    state.is_yolo_active = MagicMock(return_value=False)
-    state._background_tasks = set()
-    slot = state.get_or_create_slot("spec-hooks-stale-switch-slot")
-    slot.agent = "helper"
-
-    async def _stream(msg):
-        yield LLMEvent(kind=EVENT_AGENT_SWITCHED, text="other")
-        yield LLMEvent(kind=EVENT_PERMISSION_REQUEST, title="Fetch URL", request_id="r-1")
-        yield LLMEvent(kind=EVENT_COMPLETE)
-
-    client.stream = _stream
-    client.stream_command = _stream
-    recorded: list = []
-    monkeypatch.setattr(
-        chat_runner, "record_provider_agent_switch", lambda *a, **k: recorded.append(a) or None
-    )
-    await _run_switch_turn(state, slot)
-    client.cancel.assert_awaited()
-    client.approve_tool.assert_not_awaited()
-    client.reject_tool.assert_not_awaited()
-    # Refused BEFORE the switch is recorded: the slot keeps its agent.
-    assert recorded == []
-    assert slot.agent == "helper"
 
 
 # --- `file://` steering nothing loads on a mirrored harness ----------------------
@@ -1369,6 +1228,13 @@ def test_no_unread_steering_notice_where_resources_are_read_or_nothing_is_ruled(
 def test_the_default_agent_gets_no_unread_steering_notice(agents_dir, notices, project):
     _write_spec(agents_dir, "kirocrew", resources=["file://.kiro/steering/**/*.md"])
     _prepare(_in(ACP_BACKEND_CODEX, project), "kirocrew", is_new=True)
+    assert not any(_UNREAD_STEERING in t for t in notices)
+
+
+@pytest.mark.parametrize("agent", ["kirocrew-team-lead", "kirocrew-conductor"])
+def test_an_agent_crew_ships_gets_no_unread_steering_notice(agent, agents_dir, notices, project):
+    _write_spec(agents_dir, agent, resources=["file://.kiro/steering/**/*.md"])
+    _prepare(_in(ACP_BACKEND_CLAUDE, project), agent, is_new=True)
     assert not any(_UNREAD_STEERING in t for t in notices)
 
 

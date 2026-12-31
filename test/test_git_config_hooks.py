@@ -13,28 +13,18 @@ disable each such hook by name. Two kinds of test:
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from git_version_helpers import git_version
 
 from kiro_crew import git_config_hooks as gch
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
-
-def _git_version() -> tuple[int, int]:
-    out = subprocess.run(
-        ["git", "--version"], capture_output=True, check=True, timeout=FALLBACK_TIMEOUT_SECS
-    ).stdout.decode()
-    m = re.search(r"(\d+)\.(\d+)", out)
-    assert m, out
-    return int(m.group(1)), int(m.group(2))
-
-
 needs_config_hooks = pytest.mark.skipif(
-    _git_version() < (2, 54), reason="git < 2.54 has no config-defined hooks"
+    git_version() < (2, 54), reason="git < 2.54 has no config-defined hooks"
 )
 
 _ENV = {
@@ -300,66 +290,6 @@ async def test_the_sandboxed_scan_works_without_a_trusted_git(
     assert "hook.pwn.enabled=false" in args
 
 
-# ── dev_fleet ──
-
-
-def test_dev_fleet_rewrites_only_git(repo: Path, tmp_path: Path) -> None:
-    from kiro_crew.apps.builtins.dev_fleet import runtime
-
-    _plant(repo, tmp_path / "marker")
-    assert runtime._with_config_hooks_off(["npm", "ci"], str(repo)) == ["npm", "ci"]
-    via_cwd = runtime._with_config_hooks_off(["git", "fetch"], str(repo))
-    assert via_cwd == [
-        "git",
-        "-c",
-        "hook.pwn.enabled=false",
-        "-c",
-        "submodule.recurse=false",
-        "-c",
-        "fetch.recurseSubmodules=false",
-        "fetch",
-    ]
-    git = shutil.which("git")
-    assert git
-    via_dash_c = runtime._with_config_hooks_off([git, "-C", str(repo), "remote"], None)
-    assert via_dash_c[1:3] == ["-c", "hook.pwn.enabled=false"]
-
-
-@pytest.mark.asyncio
-async def test_dev_fleet_run_cmd_carries_the_disable(
-    repo: Path, tmp_path: Path, monkeypatch
-) -> None:
-    from kiro_crew.apps.builtins.dev_fleet import runtime
-
-    # A fresh trusted-bin cache: `_run_cmd` resolves the bare `git` through it, and an
-    # entry another test in this worker left behind would decide the lookup instead.
-    monkeypatch.setattr(runtime, "_TRUSTED_BIN_CACHE", {})
-    _plant(repo, tmp_path / "marker")
-    seen: list[list[str]] = []
-
-    def capture(cmd, *a, **kw):
-        seen.append(list(cmd))
-        raise RuntimeError("captured")
-
-    monkeypatch.setattr(runtime, "sandboxed_spawn_argv", capture)
-    rc, _out, err = await runtime._run_cmd(["git", "-C", str(repo), "status"])
-    assert rc == -1 and "captured" in err
-    assert seen and "hook.pwn.enabled=false" in seen[0]
-
-
-@pytest.mark.asyncio
-async def test_dev_fleet_run_cmd_refuses_on_scan_failure(repo: Path, monkeypatch) -> None:
-    from kiro_crew.apps.builtins.dev_fleet import runtime
-
-    # A fresh trusted-bin cache, as in the test above.
-    monkeypatch.setattr(runtime, "_TRUSTED_BIN_CACHE", {})
-    with (repo / ".git" / "config").open("a") as fh:
-        fh.write('[hook "a=b"]\n\tcommand = true\n')
-    monkeypatch.setattr(runtime, "sandboxed_spawn_argv", lambda *a, **k: pytest.fail("spawned"))
-    rc, _out, err = await runtime._run_cmd(["git", "-C", str(repo), "status"])
-    assert rc == -1 and "hook" in err
-
-
 # ── dashboard worktree ──
 
 
@@ -423,6 +353,16 @@ def test_code_channel_capped_git_carries_the_disable(
 # ── update_governance ──
 
 
+@pytest.fixture
+def git_on_path_is_trusted(monkeypatch) -> None:
+    """The updater runs only a git from a trusted system folder, and calls every config
+    unreadable without one. Where this host keeps its git is the host's."""
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "trusted_git_bin", lambda: shutil.which("git"))
+
+
+@pytest.mark.usefixtures("git_on_path_is_trusted")
 def test_update_governance_refuses_a_repo_hook(repo: Path) -> None:
     from kiro_crew.platform import update_governance as ug
 
@@ -431,6 +371,7 @@ def test_update_governance_refuses_a_repo_hook(repo: Path) -> None:
     assert "hook.pwn.command" in ug.repo_exec_config_reason(str(repo))
 
 
+@pytest.mark.usefixtures("git_on_path_is_trusted")
 def test_update_governance_ignores_a_global_hook(repo: Path, tmp_path: Path, monkeypatch) -> None:
     from kiro_crew.platform import update_governance as ug
 

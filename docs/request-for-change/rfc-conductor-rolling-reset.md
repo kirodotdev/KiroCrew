@@ -136,8 +136,14 @@ but not yet bound and seeded, or a verdict recorded on an item not yet closed.
 It no longer means "other items are still open". The original non-goal,
 "Resetting mid-round", stands with this meaning.
 
-The skill's other uses of "round" keep theirs: re-planning waits for a round
-to finish, and a changed goal is applied at the round boundary.
+This RFC does not change the skill's other uses of "round". (Amended 2026-12-14 to match
+[#52138](https://github.com/kirodotdev/KiroCrew/pull/52138): this sentence
+used to say that re-planning waits for a round to finish and that a changed
+goal is applied at the round boundary. Main no longer says either:
+`goal-conductor/SKILL.md:343-344` reads "Re-planning is expected at any point,
+mid-round as well as between rounds", and `:390-391` says a goal change is
+recorded "FIRST, then re-plan what it touches at once". Both quotes read at
+`c7c4a2e741d`.)
 
 ### 3.3 Skill and prompt
 

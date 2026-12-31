@@ -43,13 +43,19 @@
 import { parseCssColor, relativeLuminance } from './iconContrast'
 import { TAILWIND_RUNTIME_PATH as TAILWIND_RUNTIME_PATH_ROOT } from './vendorPaths'
 import { frameDocumentBase, withBase } from './basePath'
+// The pop-out tab's link bridge, emitted as written (see popoutLinkBridge.js).
+// no-inline: a small asset would otherwise become a data: URL, which a policy
+// admitting only 'self' refuses.
+import POPOUT_LINK_BRIDGE_URL from './popoutLinkBridge.js?url&no-inline'
+// The pop-out tab's frame loader (see popoutFrameLoader.js), emitted the same way.
+import POPOUT_FRAME_LOADER_URL from './popoutFrameLoader.js?url&no-inline'
 /** The runtime's served path under this build's base (the bare path in the stock
  *  build). Never the relayed pane's base: this path is written into the frame
  *  document, which must not carry the pane capability (frameDocumentBase). */
 const TAILWIND_RUNTIME_PATH = withBase(TAILWIND_RUNTIME_PATH_ROOT, frameDocumentBase())
 import { sanitizeCssValue } from './cssSanitize'
 import { SWIPE_GESTURE_IDLE_MS } from './trackpadGesture'
-import { HEIGHT_REPORTER_BODY } from './widgetHeightReporter'
+import { HEIGHT_REPORTER_BODY, MEASURE_BODY } from './widgetHeightReporter'
 import { FRAGMENT_SCROLL_BODY } from './widgetFragmentScroll'
 
 /** The sandbox grants for every frame that holds an agent-written page: saved
@@ -60,6 +66,10 @@ import { FRAGMENT_SCROLL_BODY } from './widgetFragmentScroll'
  * link bridge (`linkBridge` here, `useFrameLinkBridge` in the host). Mirrored by
  * the `/sandbox-doc/` response header in `dashboard/handlers/sandbox_doc.py`. */
 export const AGENT_PAGE_SANDBOX = 'allow-scripts'
+
+/** Marks the widget frame of a popped-out widget's wrapper page, the frame
+ * `openMintedPopout` (lib/widgetPopoutWindow.ts) loads the minted document into. */
+export const POPOUT_FRAME_ATTR = 'data-popout-frame'
 
 /** How long a click or key press stays a live user activation: 5 s in Chromium,
  * and so in the desktop app. Within this long of a click or key outside the
@@ -500,13 +510,18 @@ export const FRAME_ALIVE_MESSAGE_TYPE = 'mc-frame-alive'
  * URL is single-use, so such a reload gets the gateway's 404, which has no
  * script and cannot answer (see `useFrameAliveRecovery`). Replies only to the
  * parent, and carries nothing but its type. */
-const FRAME_ALIVE_REPLY_BODY = `(function(){
+export const FRAME_ALIVE_REPLY_BODY = `(function(){
   window.addEventListener('message',function(e){
     var d=e.data;
     if(e.source!==parent||!d||d.type!=='${FRAME_PING_MESSAGE_TYPE}')return;
     try{parent.postMessage({type:'${FRAME_ALIVE_MESSAGE_TYPE}'},'*');}catch(_){}
   });
 })();`
+/** The same reply, with how tall the body is now: the height reporter waits for an animation
+ * frame, which WebKit gives a frame off the screen only once it is seen. */
+const FRAME_ALIVE_HEIGHT_REPLY_BODY = FRAME_ALIVE_REPLY_BODY
+  .replace('(function(){', `(function(){\n  ${MEASURE_BODY}`)
+  .replace(`'${FRAME_ALIVE_MESSAGE_TYPE}'}`, `'${FRAME_ALIVE_MESSAGE_TYPE}',height:measure()}`)
 
 /** A static page's links do nothing when clicked. Installed (with the nonce) ahead
  * of the page, as capture-phase listeners on the window that the page has no
@@ -528,26 +543,29 @@ const STATIC_LINK_GUARD_BODY = `(function(){function stop(e){` +
  * declarative shadow root, which the host's parsers keep as a `template` and the
  * frame's attaches, so markup inside it is out of the host's reach. */
 const STATIC_PAGE_DROPPED = 'meta, link, noscript, template[shadowrootmode], template[shadowroot]'
+/** A page that is a picture (`bareCss`) also loses what names a host the browser may look up
+ * before the policy stops the load: a document of its own inside it, and a link. */
+const PICTURE_PAGE_DROPPED = `${STATIC_PAGE_DROPPED}, iframe, object, embed, area, a[href], base`
 /** Rounds of parse, drop and re-serialize before the page is given up. */
 const STATIC_PAGE_SETTLE_ROUNDS = 3
 
 /** The finished document, parsed exactly as the frame will parse it, with every
- * {@link STATIC_PAGE_DROPPED} element in the body removed until a parse finds
+ * *dropped* ({@link STATIC_PAGE_DROPPED}) element in the body removed until a parse finds
  * none. Checked on the final string rather than on the fragment, because markup
  * can re-parse into a different tree than the one first built. A page that has
  * not settled after {@link STATIC_PAGE_SETTLE_ROUNDS} keeps only the host's own
  * scripts: the check fails closed. */
-function settleStaticPage(serialized: string, nonce: string): string {
+function settleStaticPage(serialized: string, nonce: string, dropped = STATIC_PAGE_DROPPED): string {
   let out = serialized
   for (let round = 0; round < STATIC_PAGE_SETTLE_ROUNDS; round++) {
     const parsed = new DOMParser().parseFromString(out, 'text/html')
-    const found = Array.from(parsed.body.querySelectorAll(STATIC_PAGE_DROPPED))
+    const found = Array.from(parsed.body.querySelectorAll(dropped))
     if (found.length === 0) return out
     for (const el of found) el.remove()
     out = `<!DOCTYPE html>\n${parsed.documentElement.outerHTML}`
   }
   const parsed = new DOMParser().parseFromString(out, 'text/html')
-  if (parsed.body.querySelectorAll(STATIC_PAGE_DROPPED).length === 0) return out
+  if (parsed.body.querySelectorAll(dropped).length === 0) return out
   for (const child of Array.from(parsed.body.childNodes)) {
     const host = child.nodeName === 'SCRIPT' && (child as Element).getAttribute('nonce') === nonce
     if (!host) child.remove()
@@ -753,77 +771,37 @@ const LINK_BRIDGE_SHIM_BODY = `(function(){
  * when the click is tied to the frame: focus came into it from the tab, and no
  * click or key in the tab itself (a Tab into the frame) is still live. Otherwise
  * it shows the same "Open <host>" button as the dashboard (`FrameLinkChip`),
- * whose click is the person's own in the tab. */
-const POPOUT_LINK_BRIDGE_BODY = `(function(){
-  var T = 'kirocrew-dashboard:open';
-  var LIFE = ${ACTIVATION_LIFESPAN_MS};
-  // The tab's own clicks and keys, never the frame's. This script runs as the
-  // tab loads, before any input in it.
-  var last = -Infinity, entered = false, chip = null;
-  ['keydown', 'mousedown', 'pointerdown', 'pointerup', 'touchend'].forEach(function(t){
-    window.addEventListener(t, function(e){
-      last = Date.now();
-      if (chip && (t === 'keydown' || t === 'pointerdown') && !chip.contains(e.target)) drop();
-    }, true);
-  });
-  // Focus coming into the frame from the tab blurs the tab's window.
-  window.addEventListener('blur', function(){ entered = document.activeElement === document.querySelector('iframe'); });
-  window.addEventListener('focus', function(){ entered = false; });
-  function drop(){ if (chip) { chip.remove(); chip = null; } }
-  function offer(href, host){
-    drop();
-    var b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = LABEL.split('%HOST%').join(host);
-    b.title = href;
-    b.setAttribute('data-frame-link-chip', '');
-    b.setAttribute('style', 'position:fixed;top:8px;right:8px;z-index:2147483647;padding:4px 10px;' +
-      'border-radius:6px;border:1px solid GrayText;background:Canvas;color:CanvasText;' +
-      'font:13px system-ui,sans-serif;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.25)');
-    b.addEventListener('click', function(){ drop(); window.open(href, '_blank', 'noopener,noreferrer'); });
-    b.addEventListener('keydown', function(e){ if (e.key === 'Escape') drop(); });
-    document.body.appendChild(b);
-    chip = b;
-    // Focus leaves the frame, so the page cannot ask again on the same click.
-    try { b.focus(); } catch (_) {}
-  }
-  function clicked(){
-    var f = document.querySelector('iframe');
-    var ua = navigator.userActivation;
-    return f && ua && ua.isActive && document.activeElement === f ? f : null;
-  }
-  function go(f, href){
-    // Once per click: focus leaves the frame, so a frame posting again from the
-    // same click fails the focus check until the next real click.
-    try { f.blur(); } catch (_) {}
-    window.open(href, '_blank', 'noopener,noreferrer');
-  }
-  window.addEventListener('message', function(e){
-    var f = document.querySelector('iframe');
-    if (!f || !e.source || e.source !== f.contentWindow) return;
-    var d = e.data;
-    if (!d || typeof d !== 'object' || d.type !== T || typeof d.url !== 'string') return;
-    if (!d.url) return;
-    // A dashboard path (/schedule) resolves against the dashboard, as in chat, and
-    // a dashboard URL takes its base, as the dashboard's window.open adds it (rebaseUrl).
-    var u;
-    try { u = new URL(d.url, ORIGIN); } catch (_) { return; }
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
-    if (u.username || u.password) return;
-    if (BASE && u.origin === ORIGIN && u.pathname !== BASE && u.pathname.indexOf(BASE + '/') !== 0) u.pathname = BASE + u.pathname;
-    if (!clicked()) return;
-    if (entered && Date.now() - last >= LIFE) go(f, u.href);
-    else offer(u.href, u.host);
-  });
-})();`
+ * whose click is the person's own in the tab.
+ *
+ * The script is a fixed file (lib/popoutLinkBridge.js) the tab loads from the
+ * dashboard's origin, so the tab carries no inline script. Its *label* (in
+ * which `%HOST%` stands for the link's host) and the dashboard's *origin* and
+ * *base* ride on the element as `data-` attributes. No widget content. */
+export function appendPopoutLinkBridge(doc: Document, label: string, origin: string = window.location.origin, base: string = frameDocumentBase()): void {
+  const script = doc.createElement('script')
+  // Absolute: a blob: page cannot resolve a path against its own URL.
+  script.setAttribute('src', new URL(POPOUT_LINK_BRIDGE_URL, document.baseURI).href)
+  script.setAttribute('data-popout-link-bridge', '')
+  script.setAttribute('data-label', label)
+  script.setAttribute('data-origin', origin)
+  script.setAttribute('data-base', base)
+  script.setAttribute('data-activation-ms', String(ACTIVATION_LIFESPAN_MS))
+  doc.body.appendChild(script)
+}
 
-/** The popped-out widget tab's link bridge: fixed first-party text, the
- * button's localized *label*, in which `%HOST%` stands for the link's host, and
- * the *origin* and *base* of the dashboard that builds the tab. No widget
- * content. */
-export function popoutLinkBridgeScript(label: string, origin: string = window.location.origin, base: string = frameDocumentBase()): string {
-  const literal = (s: string) => JSON.stringify(s).replace(/</g, '\\u003c')
-  return `var LABEL = ${literal(label)}, ORIGIN = ${literal(origin)}, BASE = ${literal(base)};\n${POPOUT_LINK_BRIDGE_BODY}`
+/** The popped-out widget tab's frame loader: a fixed file the tab loads from
+ * the dashboard's origin (lib/popoutFrameLoader.js), which tells the dashboard
+ * the tab is ready and loads the minted URL it answers with into the tab's
+ * widget frame. *origin* is the origin that URL must be on; *severOpener* makes
+ * the tab drop `window.opener` before the widget loads. No widget content. */
+export function appendPopoutFrameLoader(doc: Document, { severOpener = false, origin = window.location.origin }: { severOpener?: boolean; origin?: string } = {}): void {
+  const script = doc.createElement('script')
+  // Absolute: a blob: page cannot resolve a path against its own URL.
+  script.setAttribute('src', new URL(POPOUT_FRAME_LOADER_URL, document.baseURI).href)
+  script.setAttribute('data-popout-frame-loader', '')
+  script.setAttribute('data-origin', origin)
+  if (severOpener) script.setAttribute('data-sever-opener', '')
+  doc.body.appendChild(script)
 }
 
 /** In-iframe comment bridge. Vanilla JS string — no LLM/user
@@ -1357,12 +1335,20 @@ interface BuildSrcdocOptions {
    * able to run over the frame. Off by default. */
   relayWheel?: boolean
   /** Answer the host's ping (see FRAME_ALIVE_REPLY_BODY), for a host that
-   * re-mints a frame whose document stopped answering. Off by default. */
-  aliveReply?: boolean
+   * re-mints a frame whose document stopped answering. Off by default.
+   * 'height': the answer says the page's height too. */
+  aliveReply?: boolean | 'height'
   /** The Tailwind runtime's own text, written inline instead of the same-origin
    *  `<script src>`, for a document opened away from the dashboard (a saved file).
    *  Unset by default, so no rendered surface changes. */
   inlineRuntime?: string
+  /** Swaps the page's `[data-lucide]` elements for icon SVG before the page is
+   *  added (see `lib/widgetIcons.ts`). Set by the `<mcwidget>` frame only. */
+  inlineIcons?: (root: ParentNode, doc: Document) => void
+  /** The document's whole base style, for a page that is a picture in a host's own card
+   *  (`decisionCards/CardFrame.tsx`): no Tailwind runtime, so its policy names no script address
+   *  at all, no clipboard shim, no body padding, and no theme but what this text says. */
+  bareCss?: string
 }
 
 /** *js* with every casing of `</script` written `<\/script`, so it cannot end the
@@ -1399,6 +1385,8 @@ export function buildSrcdoc({
   relayWheel = false,
   aliveReply = false,
   inlineRuntime,
+  inlineIcons,
+  bareCss,
 }: BuildSrcdocOptions): string {
   // A widget hardcoded for a light canvas renders on a light canvas even when
   // the dashboard is dark -- see resolveWidgetTheme. Resolved once here so the
@@ -1449,18 +1437,22 @@ export function buildSrcdoc({
   // <meta CSP>
   const csp = doc.createElement('meta')
   csp.setAttribute('http-equiv', 'Content-Security-Policy')
-  csp.setAttribute('content', nonce
+  const bare = bareCss !== undefined
+  const policy = nonce
     ? withScriptNonce(cspFor(scriptOrigin, offlineScripts), nonce)
-    : cspFor(scriptOrigin, offlineScripts))
+    : cspFor(scriptOrigin, offlineScripts)
+  csp.setAttribute('content', bare ? policy.replace(` ${scriptOrigin}${TAILWIND_RUNTIME_PATH}`, '') : policy)
   head.appendChild(csp)
 
   // Tailwind v4 dark-mode directives (compiled by the runtime on load). Placed
   // Directives precede the runtime script so the dark variant registers before
   // first paint.
-  const tailwindCfg = doc.createElement('style')
-  tailwindCfg.setAttribute('type', 'text/tailwindcss')
-  tailwindCfg.textContent = TAILWIND_V4_DIRECTIVES
-  head.appendChild(tailwindCfg)
+  if (!bare) {
+    const tailwindCfg = doc.createElement('style')
+    tailwindCfg.setAttribute('type', 'text/tailwindcss')
+    tailwindCfg.textContent = TAILWIND_V4_DIRECTIVES
+    head.appendChild(tailwindCfg)
+  }
 
   // <style> with base body styles + theme vars.
   //
@@ -1473,7 +1465,7 @@ export function buildSrcdoc({
   // putting it first makes the first paint already themed.
   const style = doc.createElement('style')
   const themeCss = buildThemeCss(themeVars, mode)
-  style.textContent = themeCss ? `${BASE_BODY_CSS} ${themeCss}` : BASE_BODY_CSS
+  style.textContent = bareCss ?? (themeCss ? `${BASE_BODY_CSS} ${themeCss}` : BASE_BODY_CSS)
   head.appendChild(style)
 
   // Same-origin Tailwind v4 browser runtime (replaces public cdn.tailwindcss.com).
@@ -1491,7 +1483,7 @@ export function buildSrcdoc({
     const runtime = hostScript()
     runtime.textContent = escapeScriptClose(inlineRuntime)
     head.appendChild(runtime)
-  } else {
+  } else if (!bare) {
     const tailwindPlaceholder = doc.createElement('meta')
     tailwindPlaceholder.setAttribute('name', 'x-script-placeholder')
     tailwindPlaceholder.setAttribute('data-src', scriptOrigin + TAILWIND_RUNTIME_PATH)
@@ -1534,9 +1526,11 @@ export function buildSrcdoc({
   // on-load attempt sees the wrapper too; without user activation its fallback
   // still fails rather than gaining an ambient clipboard-write path.
   // textContent assignment only — no LLM/user content interpolated.
-  const clipboardShim = hostScript()
-  clipboardShim.textContent = CLIPBOARD_FALLBACK_SHIM_BODY
-  body.appendChild(clipboardShim)
+  if (!bare) {
+    const clipboardShim = hostScript()
+    clipboardShim.textContent = CLIPBOARD_FALLBACK_SHIM_BODY
+    body.appendChild(clipboardShim)
+  }
 
   // Bare absolute links open outside the frame (see
   // EXTERNAL_LINK_TARGET_SHIM_BODY). Installed before the LLM html so its
@@ -1577,7 +1571,7 @@ export function buildSrcdoc({
   }
   if (aliveReply) {
     const reply = hostScript()
-    reply.textContent = FRAME_ALIVE_REPLY_BODY
+    reply.textContent = aliveReply === 'height' ? FRAME_ALIVE_HEIGHT_REPLY_BODY : FRAME_ALIVE_REPLY_BODY
     body.appendChild(reply)
   }
 
@@ -1589,6 +1583,7 @@ export function buildSrcdoc({
   const fragment = range.createContextualFragment(html)
   // Re-clone <script> elements so they execute when the iframe parses srcdoc.
   recloneScripts(fragment, doc)
+  inlineIcons?.(fragment, doc)
   body.appendChild(fragment)
 
   // Progress indicator while the Tailwind runtime compiles. Hidden when the
@@ -1702,7 +1697,7 @@ export function buildSrcdoc({
       : `<script src="${src}" crossorigin="anonymous" onerror="${TW_ERROR_INLINE_HANDLER}"></script>`,
   )
   // A static page also loses what navigates the frame without a script.
-  return nonce ? settleStaticPage(finished, nonce) : finished
+  return nonce ? settleStaticPage(finished, nonce, bare ? PICTURE_PAGE_DROPPED : STATIC_PAGE_DROPPED) : finished
 }
 
 /** SSR fallback for environments without a DOM. Used only by unit tests

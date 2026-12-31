@@ -66,6 +66,7 @@ from typing import Callable
 from kiro_crew.constants import md_link_destination
 from kiro_crew.messaging.display_safety import redact_for_display, strip_ansi
 from kiro_crew.messaging.markup import (
+    INLINE_CODE_RE,
     MERMAID_INFO,
     flatten_mermaid_body,
     flatten_pipe_tables,
@@ -118,10 +119,6 @@ _LINK_RE = re.compile(
     rf"!?\[([^\[\]\n]+)\]\((https?://{md_link_destination(_LINK_DESTINATION_CHAR_CLASS)}+)\)"
 )
 _BULLET_RE = re.compile(r"^(\s*)[-*+]\s+")
-#: A single-backtick inline-code span, matching the Telegram renderer's shape.
-#: The dialect has ONE code marker, so a longer run carries no distinct meaning
-#: here, and a span containing a backtick cannot be expressed at all.
-_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 #: A bare url, for the emphasis passes to leave alone. Built from the link
 #: destination unit, so it keeps a balanced ``(...)`` (``?q=(draft)+*+x+*``) and
 #: stops at whitespace, a bracket or an unbalanced paren. :func:`_bare_url_spans`
@@ -210,7 +207,9 @@ def _sub_outside_code(
     per pass because a substitution shifts every later offset; the spans
     themselves never move, since nothing here rewrites inside one.
     """
-    spans = [match.span() for match in _INLINE_CODE_RE.finditer(line)]
+    # The dialect has ONE code marker, so a longer backtick run carries no distinct
+    # meaning here, and a span containing a backtick cannot be expressed at all.
+    spans = [match.span() for match in INLINE_CODE_RE.finditer(line)]
     # A url is not prose either: an emphasis pass reading ``*`` or ``_`` inside one
     # rewrites the address the reader follows (``?q=*+x+*`` -> ``?q=_+x+_``).
     spans += [match.span(2) for match in _LINK_RE.finditer(line)]
@@ -257,6 +256,30 @@ def _convert_line(line: str) -> str:
     return f"*{line}*" if heading else line
 
 
+def screened_text(content: str) -> str:
+    """*content* as :func:`to_whatsapp_text` reads it before its first reduction.
+
+    For a caller that has to know where a reduction such as the thinking cut
+    starts in what conversion sees: ANSI stripped, display-screened and
+    normalised, as the authored text is before anything is removed from it.
+    """
+    # Normalise BEFORE anything reads line structure. Everything after this is
+    # line-shaped or anchored, so a colour escape in front of a ``#`` hides the
+    # heading from ``_convert_line`` and the reader gets a literal hash; the strip
+    # also reassembles a credential the escapes had split, which is why it belongs
+    # on the scanned side of a screen rather than after one.
+    #
+    # ``redact_for_display`` strips ANSI itself, so the explicit call is belt: it
+    # keeps the ordering visible here instead of resting on another function's
+    # internals. The screen is what the ANSI guarantee is PINNED against.
+    text = strip_ansi(content or "")
+    # The belt half of the screen (see the module docstring): the only scan that
+    # reads the authored text as one piece, before a reduction removes a span from
+    # it. It also carries the normalisation the conversion depends on.
+    text, _ = redact_for_display(text, _redact_all)
+    return text
+
+
 def to_whatsapp_text(content: str) -> str:
     """The text WhatsApp will show: dialect-converted and display-screened.
 
@@ -269,20 +292,7 @@ def to_whatsapp_text(content: str) -> str:
     runs once on the authored form and once on the delivered form, with every
     rewrite in between.
     """
-    # Normalise BEFORE anything reads line structure. Everything below is
-    # line-shaped or anchored, so a colour escape in front of a ``#`` hides the
-    # heading from ``_convert_line`` and the reader gets a literal hash; the strip
-    # also reassembles a credential the escapes had split, which is why it belongs
-    # on the scanned side of a screen rather than after one.
-    #
-    # ``redact_for_display`` strips ANSI itself, so the explicit call is belt: it
-    # keeps the ordering visible here instead of resting on another function's
-    # internals. The screen is what the ANSI guarantee is PINNED against.
-    text = strip_ansi(content or "")
-    # The belt half of the screen (see the module docstring): the only scan that
-    # reads the authored text as one piece, before a reduction removes a span from
-    # it. It also carries the normalisation the conversion below depends on.
-    text, _ = redact_for_display(text, _redact_all)
+    text = screened_text(content)
     # No closing tag arrives mid-stream, so an opener owns the remainder: on this
     # channel a live frame is a real send, and its notification would carry the
     # model's scratchpad.

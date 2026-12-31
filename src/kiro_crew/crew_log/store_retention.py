@@ -29,7 +29,12 @@ from pathlib import Path
 from kiro_crew.crew_log.entry_types import SUPERSEDED_CLOSE_REASON
 from kiro_crew.crew_log.errors import CrewLogError
 from kiro_crew.crew_log.schema import KIND_SESSION, MAX_ENTRY_BYTES, Entry
-from kiro_crew.crew_log.store_paths import _checked_crew_log_root, _segment_first_seq, logger
+from kiro_crew.crew_log.store_paths import (
+    _checked_crew_log_root,
+    _segment_first_seq,
+    logger,
+    newest_segment,
+)
 from kiro_crew.crew_log.store_removal import REMOVE_FAILED, REMOVE_REMOVED, _is_held, remove_unit
 from kiro_crew.crew_log.store_segment_reads import (
     _TAIL_WINDOW,
@@ -407,6 +412,9 @@ def _expired_unit(
     oldest = segments[0][1]
     newest = segments[-1][1]
     try:
+        # The writer appends to the newest NON-EMPTY segment, so a rolled-but-empty
+        # highest segment must not hide the close written behind it.
+        newest = newest_segment(directory, nonempty=True) or newest
         raw_header = _read_header_line(oldest)
         if raw_header is None:
             return None, None, None
@@ -416,6 +424,12 @@ def _expired_unit(
             return None, None, None
         if _store_name(unit_id) != directory.name:
             return None, None, None
+        if newest != oldest:
+            # A close that authorizes a removal must come from a segment with the unit header.
+            raw_newest = _read_header_line(newest)
+            parsed_newest = _parses_to_object(raw_newest) if raw_newest else None
+            if parsed_newest != parsed:
+                return None, None, None
         tail = _scan_tail(newest)
     except FileNotFoundError:
         # A segment listed a moment ago is gone: another remover -- the delete
@@ -464,14 +478,10 @@ def _newest_close(directory: Path, *, strict: bool = False) -> "Entry | None":
     ``None`` too for anything it cannot read, unless *strict*: then a failed read raises.
     """
     try:
-        segments = [
-            (first, child)
-            for child in directory.iterdir()
-            if (first := _segment_first_seq(child)) is not None
-        ]
-        if not segments:
+        newest = newest_segment(directory, nonempty=True)
+        if newest is None:
             return None
-        tail = _scan_tail(max(segments, key=lambda pair: pair[0])[1])
+        tail = _scan_tail(newest)
     except (OSError, ValueError):
         if strict:
             raise

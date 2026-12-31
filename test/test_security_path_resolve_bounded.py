@@ -53,7 +53,7 @@ from security_path_resolve_bounded_helpers import (  # noqa: F401 -- the autouse
 
 import kiro_crew.executors as ex
 from kiro_crew import security
-from kiro_crew.agent_sdk import host_auth
+from kiro_crew.security import paths_targets
 from kiro_crew.subprocess_pool import OP_REALPATH_MANY, SubprocessPoolTimeout
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import wait_until
@@ -1194,16 +1194,17 @@ class _AnsweringRealpath(_StalledRealpath):
 
 
 def _clear_override_roots(monkeypatch) -> None:
-    """Unset every anchor variable, the host's own AND each harness's.
+    """Unset every anchor variable, the host's own AND each one an anchored row names.
 
-    A harness credential home is declared rather than listed in
-    ``_OVERRIDE_ROOT_ENVS``, so iterating that tuple alone would leave a developer
-    machine's exported ``CODEX_HOME`` anchoring a real extra root -- and a case that
-    counts resolutions would then count one the assertion does not expect.
+    A harness credential home or a store's root variable is declared rather than
+    listed in ``_OVERRIDE_ROOT_ENVS``, so iterating that tuple alone would leave a
+    developer machine's exported ``CODEX_HOME``, or a Windows host's ``LOCALAPPDATA``,
+    anchoring a real extra root -- and a case that counts resolutions would then
+    count one the assertion does not expect.
     """
     for _field, env in security._OVERRIDE_ROOT_ENVS:
         monkeypatch.delenv(env, raising=False)
-    for env in host_auth.home_override_env_vars():
+    for env in paths_targets._ADAPTER_ROOT_ENVS:
         monkeypatch.delenv(env, raising=False)
 
 

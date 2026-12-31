@@ -69,10 +69,11 @@ async def _deny_non_owner(request: web.Request, operation: str) -> web.Response 
 
 def _listing() -> dict:
     owner = store.owner_rows()
+    reviewed = store.reviewed_rows()
     allowed = {(r["server"], r["tool"], r["field"]) for r in owner}
-    allowed.update((r.server, r.tool, r.field) for r in store.DEFAULT_BODY_FIELDS)
+    allowed.update((r.server, r.tool, r.field) for r in reviewed)
     return {
-        "defaults": [r.to_dict() for r in store.DEFAULT_BODY_FIELDS],
+        "defaults": [r.to_dict() for r in reviewed],
         "owner": owner,
         "refused": [
             r for r in store.size_refusals() if (r["server"], r["tool"], r["field"]) not in allowed

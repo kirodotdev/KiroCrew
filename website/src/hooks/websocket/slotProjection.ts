@@ -25,6 +25,7 @@
  *  frame, so a value it never received can never be below its own floor. */
 import type { QueryClient } from '@tanstack/react-query'
 import { slotKey } from '../../pages/chat/command-center/model'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** One valued frame, after the shape check and the revision gate. */
 export type FoldedSlotProjection = {
@@ -56,6 +57,7 @@ const accepted = new Map<string, Map<string, number>>()
 export function resetSlotProjectionRevisions(): void {
   accepted.clear()
 }
+registerModuleStateReset(resetSlotProjectionRevisions)
 
 /** What a `slot_projection` frame turned out to be.
  *

@@ -70,10 +70,12 @@ untouched and the operator keeps the manual-restart advisory.
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Awaitable, Callable, Protocol, TypeVar
 
@@ -81,12 +83,16 @@ from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import config_dir
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.owner_only_files import ensure_directory, owner_only_opener_for
+from kiro_crew.owner_only_files import (
+    ensure_directory,
+    open_append_only,
+    owner_only_opener_for,
+)
 from kiro_crew.security import redact
 
 # service.* is import-safe on every platform (it only touches launchctl/systemctl
 # when called) and never imports apps.*, so there is no cycle to dodge here.
-from kiro_crew.service.common import launchd_live_program
+from kiro_crew.service.common import inheritable_path_entry, launchd_live_program
 from kiro_crew.service.macos import (
     PLIST_PATH,
     loaded_restart_contract_current,
@@ -135,7 +141,10 @@ Which = Callable[[str], "str | None"]
 #   agent_restart_contract_outdated
 #               (launchd)  the plist lacks KeepAlive=true or the expected
 #                          ExitTimeOut value for detached graceful restart
+#   not_live_gateway       the running unit/agent does not run this gateway,
+#                          e.g. one started beside it with its own data home
 STATUS_OK = "ok"
+STATUS_NOT_LIVE_GATEWAY = "not_live_gateway"
 #: The foreground gateway is the desktop app's: the CLI refuses to restart it,
 #: and the app restarts it itself.
 STATUS_DESKTOP_SUPERVISED = "desktop_app_supervised"
@@ -183,11 +192,10 @@ def cutover_path(venv_bin: Path) -> list[str]:
     in the gateway process, which the live service started, so this ``PATH``
     holds the service's own entries (a version manager's ``node``, a toolbox): a
     fixed list would take them away from the restarted gateway. An entry that
-    comes again keeps its first place. An inherited entry that is not absolute is
-    dropped, because it names a directory relative to the working directory of
-    the process that searches it, which for the gateway is the target checkout.
-    An inherited entry with a control character is dropped too: no service
-    definition can carry it, and the renderers would refuse the whole cutover.
+    comes again keeps its first place. An inherited entry that is not absolute,
+    or that has a control character, is dropped (:func:`inheritable_path_entry`):
+    a relative one names a directory relative to the working directory of the
+    process that searches it, which for the gateway is the target checkout.
     The venv bin of the checkout that the cutover replaces (:func:`_running_venv_bin`)
     is dropped as well, so the ``PATH`` does not grow by one entry per cutover.
     """
@@ -196,7 +204,7 @@ def cutover_path(venv_bin: Path) -> list[str]:
     inherited = [
         entry
         for entry in os.environ.get("PATH", "").split(":")
-        if entry.startswith("/") and not _CTRL_RE.search(entry) and entry != replaced
+        if inheritable_path_entry(entry) and entry != replaced
     ]
     kept: list[str] = []
     for entry in [str(venv_bin), *inherited, *tail]:
@@ -242,6 +250,9 @@ class GatewayServiceBackend(Protocol):
         legacy reload-on-first-response behaviour rather than waiting forever.
         """
 
+    async def main_pid(self) -> int | None:
+        """The pid of the unit/agent's main process; ``None`` when none is known."""
+
     async def restart_detached(self) -> tuple[bool, str]:
         """Schedule a restart that survives our own death. ``(ok, error)``."""
 
@@ -261,8 +272,9 @@ class GatewayServiceBackend(Protocol):
     async def stage(self, worktree: Path, kcbin: Path) -> tuple[bool, str, str]:
         """Point the service at *worktree*. ``(ok, code, error)``."""
 
-    async def reload(self) -> None:
-        """Re-read service definitions from disk (a no-op where meaningless)."""
+    async def reload(self) -> bool:
+        """Re-read service definitions from disk. False when the manager refused
+        (True where it is meaningless)."""
 
     def rollback(self, prior: str | None) -> bool:
         """Best-effort restore of a :meth:`snapshot`. False on any OSError."""
@@ -351,26 +363,27 @@ class SystemdBackend:
         ExecStart main-PID spawn, so it changes the instant the NEW process
         starts (a unit can enter ``active`` before its replacement main PID
         exists) and can never repeat or go backwards if NTP steps the clock."""
-        if not await self._available():
-            return None
-        rc, out, _err = await self._run(
-            [
-                "systemctl",
-                "--user",
-                "show",
-                await self._unit_name(),
-                "--property=ExecMainStartTimestampMonotonic",
-                "--value",
-            ],
-            timeout=5,
-        )
-        if rc != 0:
-            return None
-        val = out.strip()
+        val = await self._show("ExecMainStartTimestampMonotonic")
         # "0" == no recorded main-start stamp; "" == property absent. Both are
         # indistinguishable from "unknown" for a handshake, and comparing
         # against a stamp that can never change would hang the UI.
         return None if not val or val == "0" else val
+
+    async def main_pid(self) -> int | None:
+        val = await self._show("MainPID")
+        # systemd prints "0" for a unit with no main process.
+        return int(val) or None if val.isdecimal() else None
+
+    async def _show(self, prop: str) -> str:
+        """The unit's *prop*, ``""`` when it cannot be read. Parses ``Key=value``:
+        systemd 219 has no ``--value``."""
+        if not await self._available():
+            return ""
+        unit = await self._unit_name()
+        rc, out, _err = await self._run(
+            ["systemctl", "--user", "show", unit, f"--property={prop}"], timeout=5
+        )
+        return out.strip().removeprefix(f"{prop}=") if rc == 0 else ""
 
     async def restart_detached(self) -> tuple[bool, str]:
         """The restart tears down THIS backend, so hand it to a transient
@@ -427,11 +440,14 @@ class SystemdBackend:
             return False, "reload_failed", (redact(stderr.strip())[-200:] or "daemon-reload failed")
         return True, "", ""
 
-    async def reload(self) -> None:
+    async def reload(self) -> bool:
         """Re-read unit files. Called on the rollback path so the loaded config
-        matches the restored disk state rather than the rejected override."""
-        if await self._available():
-            await self._run(["systemctl", "--user", "daemon-reload"], timeout=10)
+        matches the restored disk state rather than the rejected override. False
+        when ``daemon-reload`` failed, so the manager still holds the old definition."""
+        if not await self._available():
+            return True
+        rc, _out, _err = await self._run(["systemctl", "--user", "daemon-reload"], timeout=10)
+        return rc == 0
 
     def rollback(self, prior: str | None) -> bool:
         dropin = self._dropin_path()
@@ -574,6 +590,10 @@ class LaunchdBackend:
         rc, out = await self._print()
         return None if rc != 0 else self._parse_pid(out)
 
+    async def main_pid(self) -> int | None:
+        pid = await self.start_id()
+        return None if pid is None else int(pid)
+
     async def restart_detached(self) -> tuple[bool, str]:
         """Schedule a bounded graceful restart through launchd.
 
@@ -654,9 +674,10 @@ class LaunchdBackend:
             return False, "write_failed", f"failed to write live launcher: {exc}"
         return True, "", ""
 
-    async def reload(self) -> None:
+    async def reload(self) -> bool:
         """No-op: launchd has no ``daemon-reload``. The plist is never rewritten
         by staging, so there is nothing to re-read."""
+        return True
 
     def rollback(self, prior: str | None) -> bool:
         try:
@@ -677,7 +698,8 @@ class LaunchdBackend:
 #: (``user_unit_inactive``, ``agent_not_indirected``,
 #: ``agent_restart_contract_outdated``, ``live_program_missing``): those hosts
 #: have a named remedy, and a foreground kill-and-respawn behind the manager's
-#: back would leave the manager's view of its own job wrong.
+#: back would leave the manager's view of its own job wrong. Also excludes
+#: :data:`STATUS_NOT_LIVE_GATEWAY`, which the cutover refuses.
 FOREGROUND_ELIGIBLE = frozenset({"no_systemd", "no_user_unit", "no_launchd", "no_agent"})
 
 #: ``(port) -> pid | None`` — the pid sidecar the gateway writes beside its
@@ -768,9 +790,19 @@ def default_detached_spawn(argv: list[str]) -> None:
     try:
         log_path = config_dir() / "gateway.log"
         ensure_directory(log_path.parent)
+        # Windows: an append-only handle that shares delete, as
+        # ``cli_server._spawn_detached_gateway`` gives its child, so the restart
+        # holding it as stdout never blocks the new gateway's rename of this file.
+        append_only: "IO[str] | None" = open_append_only(
+            log_path, "a", encoding="utf-8", share_delete=True
+        )
         # 0600 if this creates it: the same file the gateway's own handler writes.
-        stdout = open(  # noqa: SIM115 — closed below
-            log_path, "a", encoding="utf-8", opener=owner_only_opener_for(log_path)
+        stdout = (
+            append_only
+            if append_only is not None
+            else open(  # noqa: SIM115 — closed below
+                log_path, "a", encoding="utf-8", opener=owner_only_opener_for(log_path)
+            )
         )
     except OSError:
         stdout = subprocess.DEVNULL
@@ -1024,7 +1056,10 @@ def backend(
     """
     if platform == "linux":
         return SystemdBackend(
-            run_cmd,
+            # Every call this backend makes is the gateway's own ``systemctl --user`` /
+            # ``systemd-run --user`` on its own unit, so its child keeps the user
+            # service manager the sandbox hides from every other sandboxed child.
+            functools.partial(run_cmd, keep_session_services=True),
             unit,
             platform=platform,
             which=which,
@@ -1035,3 +1070,56 @@ def backend(
     if platform == "darwin":
         return LaunchdBackend(run_cmd, label, platform=platform, which=which)
     return None
+
+
+@dataclass(frozen=True)
+class RestartCheck:
+    """Whether a restart from the gateway runs by itself, and through which backend."""
+
+    #: The host's backend while its live service is ``ok``, so a restart runs through it.
+    backend: GatewayServiceBackend | None
+    #: The foreground last resort while no manager restarts the gateway and it may.
+    foreground: ForegroundBackend | None
+    #: The desktop app supervises the gateway, so the foreground restart refuses it.
+    desktop_app: bool
+
+    @property
+    def manager(self) -> str | None:
+        """The ``kind`` a restart runs through, or ``None`` when a restart is manual."""
+        if self.backend is not None:
+            return self.backend.kind
+        if self.foreground is not None:
+            return self.foreground.kind
+        return None
+
+
+async def restart_check(
+    svc: GatewayServiceBackend | None,
+    status: str,
+    *,
+    foreground_eligible: Callable[[str], bool],
+    foreground_backend: Callable[[], ForegroundBackend | None],
+) -> RestartCheck:
+    """Whether a restart from the gateway runs by itself: systemd > launchd > foreground.
+
+    *svc* is the host's backend (:func:`backend`) and *status* its live service's
+    status code. The service restarts the gateway when *status* is ``ok``. Otherwise
+    the foreground backend is the last resort, but only when *foreground_eligible*
+    passes *status* (a :data:`FOREGROUND_ELIGIBLE` code, so a mis-set-up manager keeps
+    its named remedy instead of being bounced behind its back) and the backend's
+    ``status()`` is ``ok``. The cutover asks this right before it acts, and the
+    pointer read's service facts (``kiro_crew.gateway_service_facts``) report it; both
+    pass ``gateway_cutover.service``'s probes, resolved through that module's globals
+    so the tests' patches reach them. Uncached: each call asks again.
+    """
+    if svc is not None and status == STATUS_OK:
+        return RestartCheck(backend=svc, foreground=None, desktop_app=False)
+    if not foreground_eligible(status):
+        return RestartCheck(backend=None, foreground=None, desktop_app=False)
+    fg = foreground_backend()
+    fg_status = None if fg is None else await fg.status()
+    return RestartCheck(
+        backend=None,
+        foreground=fg if fg_status == STATUS_OK else None,
+        desktop_app=fg_status == STATUS_DESKTOP_SUPERVISED,
+    )

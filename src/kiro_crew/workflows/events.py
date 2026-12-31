@@ -74,12 +74,14 @@ class EventStream:
         run_id: str,
         *,
         starting_seq: int = 0,
+        starting_phase_index: int = 0,
         clock: Optional[Callable[[], str]] = None,
     ) -> None:
         self.run_id = run_id
         self._seq = starting_seq
         #: The 1-based ordinal of the last ``phase_started`` emitted; 0 before any.
-        self.phase_index = 0
+        #: A stream that continues a stored journal starts at the journal's count.
+        self.phase_index = starting_phase_index
         # Optional HOST per-event clock. When ``None`` each event keeps the
         # caller-supplied ``ts``; when set (the runner path) every event is
         # stamped from it, so the fixed script-visible ``ctx.now`` never becomes

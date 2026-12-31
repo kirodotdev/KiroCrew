@@ -72,6 +72,43 @@ def test_claude_code_runs_dont_ask_with_only_the_case_tools_and_no_mcp(monkeypat
     assert "bypassPermissions" not in argv and "--dangerously-skip-permissions" not in argv
 
 
+def test_claude_code_runs_on_the_pinned_model_at_the_batchs_effort():
+    import copy
+
+    arm = copy.copy(ARMS["claude-code"])
+    assert "--effort" not in arm.argv("fix it", "/repo", CAPS, "", TOOLS)
+    arm.effort = "xhigh"
+    argv = arm.argv("fix it", "/repo", CAPS, arms.CLAUDE_MODEL, TOOLS)
+    assert (_flag(argv, "--model"), _flag(argv, "--effort")) == ("claude-opus-5-5", "xhigh")
+    # A resumed round asks for the same model and effort.
+    stream = json.dumps({"type": "result", "session_id": "s-1"})
+    again = arm.followup_argv("more", stream, "/repo", CAPS, arms.CLAUDE_MODEL, TOOLS)
+    assert (_flag(again, "--model"), _flag(again, "--effort")) == ("claude-opus-5-5", "xhigh")
+
+
+@pytest.mark.parametrize(
+    ("pin", "served", "ok"),
+    [
+        ("claude-opus-5.5", ["claude-opus-5.5"], True),
+        ("claude-opus-5-5", ["global.anthropic.claude-opus-5-5"], True),
+        ("claude-opus-5-5", ["anthropic.claude-opus-5-5"], True),
+        ("claude-opus-5-5", ["global.anthropic.claude-opus-5-5[1m]"], True),
+        ("claude-opus-5-5[1m]", ["claude-opus-5-5[1m]"], True),
+        ("global.anthropic.claude-opus-5-5[1m]", ["global.anthropic.claude-opus-5-5[1m]"], True),
+        ("claude-opus-5-5[1m]", ["global.anthropic.claude-opus-5-5"], True),
+        ("auto", ["auto"], False),  # an alias is never a match, even for itself
+        ("claude-opus-5.5", ["auto"], False),
+        ("claude-opus-5.5", [""], False),
+        ("claude-opus-5.5", [], False),
+        ("claude-opus-5.5", ["claude-opus-5.5", "claude-sonnet-5.5"], False),
+        ("claude-opus-5-5", ["xanthropic.claude-opus-5-5"], False),
+        ("", [], True),  # no pin: nothing to hold the run to
+    ],
+)
+def test_a_run_must_serve_its_pinned_model_on_every_turn(pin, served, ok):
+    assert (arms.model_fault(pin, served) == "") is ok
+
+
 @pytest.mark.parametrize("name", ["kiro-cli-v3", "codex"])
 def test_an_arm_not_built_yet_says_so(name):
     assert "not available" in ARMS[name].unavailable()
@@ -245,14 +282,12 @@ def test_operator_checks_run_whoami_and_say_ok(monkeypatch, tmp_path):
     crew = ARMS["crew-chat"]
     found = {"bin": str(good)}
     monkeypatch.setattr(kiro_cli, "resolve_kiro_cli", lambda environ=None: found["bin"])
-    assert crew.operator_check({"PATH": "/bin", "KIRO_HOME": "/real"}) == ""
-    assert seen.read_text() not in ("", "/real")  # a fresh KIRO_HOME, as each run gets
-    found["bin"] = str(bad)
-    assert crew.operator_check({"PATH": "/bin"}) == (
-        "`bad-kiro-cli whoami` failed (exit 1): Not logged in"
-    )
-    found["bin"] = None
-    assert crew.operator_check({"PATH": "/bin"}) == "kiro-cli is not installed"
+    # A Crew arm's gateway never reads kiro-cli's sign-in, so operator mode is refused
+    # whatever kiro-cli says, and no kiro-cli runs.
+    for found["bin"] in (str(good), str(bad), None):
+        refusal = crew.operator_check({"PATH": "/bin", "KIRO_HOME": "/real"})
+        assert "--use-operator-credentials is not supported" in refusal
+    assert not seen.exists()
     cc = arms.ClaudeCodeArm()
     claude = {"bin": str(_script(tmp_path / "claude-ok", 0))}
     monkeypatch.setattr(cc, "binary", lambda: claude["bin"])

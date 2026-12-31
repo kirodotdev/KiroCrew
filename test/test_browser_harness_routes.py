@@ -238,6 +238,29 @@ async def test_test_and_disconnect_answer_with_the_status(sel, sup, monkeypatch)
     assert {r["operation"] for r in sel.rows} >= {routes.OP_TEST, routes.OP_DISCONNECT}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("probe", "ok"),
+    [
+        ({"connection": "connected", "tabs": 2, "detail": ""}, True),
+        ({"connection": "connected", "tabs": 0, "detail": ""}, True),
+        ({"connection": "connected", "tabs": None, "detail": "keepalive ping timeout"}, False),
+        ({"connection": "disconnected", "tabs": None, "detail": ""}, False),
+        ({"connection": "disconnected", "tabs": 1, "detail": ""}, False),
+    ],
+)
+async def test_test_is_ok_only_when_connected_and_the_tab_probe_answered(
+    sel, sup, monkeypatch, probe, ok
+) -> None:
+    async def fake_test(wait_secs: float) -> dict[str, Any]:
+        return dict(probe)
+
+    monkeypatch.setattr(sup, "test", fake_test)
+    tested = _payload(await routes.api_browser_harness_test(_owner("/api/browser/test", sup)))
+    assert tested["ok"] is ok
+    assert tested["detail"] == probe["detail"]
+
+
 def test_the_routes_are_registered_on_the_contract_paths() -> None:
     from aiohttp import web
 
@@ -387,6 +410,19 @@ async def test_a_failed_harness_install_opens_the_start_gate_again(sel, sup, mon
     assert routes._job(req.app["state"]).status == routes.STATUS_FAILED
     assert during == [True]
     assert sup.installing_harness is False
+    assert routes._job(req.app["state"]).error == f"{harness_install.STAGE_CREATING_VENV}: boom"
+
+
+@pytest.mark.asyncio
+async def test_a_plain_install_failure_is_shown_without_its_stage(sel, sup, monkeypatch) -> None:
+    async def failing_install(home, progress, *, components, refresh=False, before_clear=None):
+        raise harness_install.InstallError("downloading_browser", "Couldn't download.", plain=True)
+
+    monkeypatch.setattr(harness_install, "install", failing_install)
+    req = _owner("/api/browser/install", sup, body={"components": ["chromium"]})
+    assert (await routes.api_browser_harness_install(req)).status == 202
+    await asyncio.wait_for(req.app["state"]._browser_harness_install_task, timeout=30)
+    assert routes._job(req.app["state"]).error == "Couldn't download."
 
 
 @pytest.mark.asyncio

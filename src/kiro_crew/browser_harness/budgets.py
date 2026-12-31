@@ -48,10 +48,11 @@ SIGN_IN_WORST_S = SIGN_IN_PROVIDER_S + SIGN_IN_NAV_S
 #: How long an op waits for the browser to come up (Kiro's Chromium launch, or
 #: the owner's Allow click) before answering ``browser_error``.
 ENSURE_TIMEOUT_S = 60.0
-#: How long an op waits for another chat's op to leave the gateway-wide lock
-#: before answering ``browser_busy``. One slow op's worth, so a fast op behind a
-#: navigate (and the sign-in it may finish) is served; two would push the total past
-#: the shim's budget.
+#: How long an op waits, from arrival, for a free chat window under
+#: ``browser.windows.max_open`` and then for its own chat's earlier op to leave the
+#: window's lock (``browser_harness.windows``), before answering ``browser_busy``.
+#: One slow op's worth, so a fast op behind a navigate (and the sign-in it may
+#: finish) is served; two would push the total past the shim's budget.
 LOCK_WAIT_S = SLOW_OP_TIMEOUT_S + SIGN_IN_WORST_S + DECISION_HEADROOM_S
 #: Added to the gateway's worst case so the shim always hears the gateway's
 #: answer rather than inventing its own.

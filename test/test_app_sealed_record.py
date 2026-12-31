@@ -367,9 +367,6 @@ class _DirectStore:
             return {}
         return data if isinstance(data, dict) else {}
 
-    def exists(self) -> bool:
-        return self.path.exists()
-
     def write(self, data: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(data, sort_keys=True, indent=1), encoding="utf-8")
@@ -392,12 +389,6 @@ class _SeamStore:
         except SealedRecordUnreadable:
             return {}
 
-    def exists(self) -> bool:
-        try:
-            return self.record.read() is not None
-        except SealedRecordUnreadable:
-            return True
-
     def write(self, data: dict[str, Any]) -> None:
         self.record.write(data)
 
@@ -407,36 +398,23 @@ class _SeamStore:
 
 
 class _Trust:
-    """The baseline and adoption steps of an app's registered-checkout trust.
+    """The record steps of an app's registered-checkout trust.
 
-    The logic of ``mark_fresh_baseline``, ``adopt_existing`` and the registered-checkout
-    check in the Dev Fleet app's ``backend/pod_trust.py``, over a store, so the same
-    steps run against the direct file and against the seam.
+    The logic of ``mark_fresh_baseline`` (which ``ensure_baseline`` runs again before a
+    start) and the registered-checkout check in the Dev Fleet app's
+    ``backend/pod_trust.py``, over a store, so the same steps run against the direct file
+    and against the seam. No step reads the owner's grant: a missing record is a first
+    run, however the app was turned on.
     """
 
     def __init__(self, app: str, store: Any) -> None:
         self.app = app
         self.store = store
-        self.baseline_pending = False
 
     def mark_fresh_baseline(self) -> None:
         try:
-            if self.store.exists() or host_exec_grants.host_exec_granted(self.app):
-                return
             if self.store.read() is None:
                 self.store.write({})
-        except OSError:
-            self.baseline_pending = True
-
-    def adopt_existing(self, checkout: str) -> None:
-        if self.store.exists() or not host_exec_grants.host_exec_granted(self.app):
-            return
-        if self.store.read() is not None:
-            return
-        try:
-            self.store.write(
-                {} if self.baseline_pending else {"checkout": os.path.realpath(checkout)}
-            )
         except OSError:
             pass
 
@@ -447,33 +425,30 @@ class _Trust:
         )
 
 
-def _first_enable_after_a_start(trust: _Trust, checkout: str) -> bool:
-    trust.mark_fresh_baseline()  # the gateway starts with the app off
-    host_exec_grants.grant_host_exec(trust.app)  # the owner enables it
+def _first_run_with_the_grant_already_there(trust: _Trust, checkout: str) -> bool:
+    host_exec_grants.grant_host_exec(trust.app)  # the enable wrote the grant first
     trust.mark_fresh_baseline()
-    trust.adopt_existing(checkout)
     return trust.registered(checkout)
 
 
-def _upgrade_with_the_app_on(trust: _Trust, checkout: str) -> bool:
-    host_exec_grants.grant_host_exec(trust.app)  # on before the upgrade, no record yet
+def _record_written_before_the_grant(trust: _Trust, checkout: str) -> bool:
     trust.mark_fresh_baseline()
-    trust.adopt_existing(checkout)
-    return trust.registered(checkout)
-
-
-def _upgrade_then_a_moved_checkout(trust: _Trust, checkout: str) -> bool:
-    _upgrade_with_the_app_on(trust, checkout)
-    moved = os.path.join(os.path.dirname(checkout), "moved")
-    os.makedirs(moved, exist_ok=True)
-    trust.adopt_existing(moved)  # adoption runs once: a later checkout is not recorded
-    return trust.registered(checkout) and not trust.registered(moved)
-
-
-def _baseline_that_could_not_be_written(trust: _Trust, checkout: str) -> bool:
-    trust.baseline_pending = True  # the start's empty record did not land
     host_exec_grants.grant_host_exec(trust.app)
-    trust.adopt_existing(checkout)
+    trust.mark_fresh_baseline()
+    return trust.registered(checkout)
+
+
+def _grant_and_no_record(trust: _Trust, checkout: str) -> bool:
+    host_exec_grants.grant_host_exec(trust.app)  # on since before the record, none yet
+    trust.mark_fresh_baseline()
+    trust.mark_fresh_baseline()
+    return trust.registered(checkout)
+
+
+def _record_that_names_a_checkout(trust: _Trust, checkout: str) -> bool:
+    trust.store.write({"checkout": os.path.realpath(checkout)})
+    host_exec_grants.grant_host_exec(trust.app)
+    trust.mark_fresh_baseline()
     return trust.registered(checkout)
 
 
@@ -481,18 +456,20 @@ def _unreadable_record(trust: _Trust, checkout: str) -> bool:
     trust.store.corrupt()
     host_exec_grants.grant_host_exec(trust.app)
     trust.mark_fresh_baseline()
-    trust.adopt_existing(checkout)
     return trust.registered(checkout)
 
 
 _SCENARIOS: dict[str, tuple[Callable[[_Trust, str], bool], bool]] = {
-    "first enable after a start trusts no discovered checkout": (
-        _first_enable_after_a_start,
+    "a first run with the grant already there trusts no discovered checkout": (
+        _first_run_with_the_grant_already_there,
         False,
     ),
-    "an upgrade with the app on keeps its checkout": (_upgrade_with_the_app_on, True),
-    "adoption records the checkout once": (_upgrade_then_a_moved_checkout, True),
-    "a baseline that did not land adopts nothing": (_baseline_that_could_not_be_written, False),
+    "a record written before the grant stays empty after it": (
+        _record_written_before_the_grant,
+        False,
+    ),
+    "the grant with no record gets the empty record": (_grant_and_no_record, False),
+    "a record that names a checkout is kept": (_record_that_names_a_checkout, True),
     "an unreadable record trusts nothing and is left alone": (_unreadable_record, False),
 }
 

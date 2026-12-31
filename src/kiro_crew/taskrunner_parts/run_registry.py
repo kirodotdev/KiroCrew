@@ -32,7 +32,7 @@ from kiro_crew.task_reporter import (
     save_progress,
 )
 from kiro_crew.taskrunner_log import logger
-from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX, _auto_approve_scope
+from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX, _auto_approve_scope, is_saved_run
 from kiro_crew.workflow_memory import TaskSnapshotError
 
 if TYPE_CHECKING:
@@ -51,7 +51,13 @@ def _home_runs_file(work_dir: Path, default: str) -> str:
     if override is not None and override != _paths._default_home().resolve():
         # Both macOS bases count (``/Volumes/workplace`` and ``~/workplace``), so a
         # volume mounting after start never changes which name a folder gets.
-        for base in {_paths._default_workspace_base(), Path.home() / "workplace"}:
+        bases = {Path.home() / "workplace"}
+        try:
+            bases.add(_paths._default_workspace_base())
+        except OSError:
+            # A base that cannot even be probed holds no work dir of this process.
+            pass
+        for base in bases:
             shared_root = _resolve_workspace_root(base / _paths._WORKSPACE_DIR_NAME, create=False)
             if work_dir.is_relative_to(shared_root):
                 return f"runs-{data_home_id()}.json"
@@ -154,9 +160,7 @@ def _serialize_runs(self: TaskRunner) -> str:
     """
     data: list[dict] = []
     for run in self._runs.values():
-        if run.source == "cron" or (
-            run.execution_context and run.execution_context.memory_mode != "persistent"
-        ):
+        if not is_saved_run(run):
             continue
         if run.status in (
             "planning",
@@ -197,6 +201,7 @@ def _serialize_runs(self: TaskRunner) -> str:
                     "worktree_path": run.worktree_path,
                     "repo_root": run.repo_root,
                     "git_enabled": run.git_enabled,
+                    **({"keep_worktree": True} if run.keep_worktree else {}),
                     "commit_hashes": run.commit_hashes,
                     # Produced once by `_extract_lesson` during the run and
                     # NOT recomputable: the lesson text is separately
@@ -211,6 +216,7 @@ def _serialize_runs(self: TaskRunner) -> str:
                     "source": run.source,
                     "spec_content": run.spec_content,
                     "auto_approve": run.auto_approve,
+                    "owner_grants_withheld": run.owner_grants_withheld,
                     "agent": run.agent,
                     "include_memory": run.include_memory,
                     "memory_default": run.memory_default,
@@ -248,6 +254,9 @@ def _serialize_runs(self: TaskRunner) -> str:
                             # possibly-executed step.
                             "resume_hint": t.resume_hint or "",
                             "superseded": t.superseded,
+                            # Written only when set: a passed step's work that no
+                            # commit took keeps the worktree after a restart too.
+                            **({"uncommitted_work": True} if t.uncommitted_work else {}),
                             "verification": t.verification,
                         }
                         for t in run.tasks
@@ -464,6 +473,7 @@ def _load_runs(self: TaskRunner) -> None:
                     result=t.get("result", ""),
                     resume_hint=t.get("resume_hint", ""),
                     superseded=t.get("superseded", False) is True,
+                    uncommitted_work=t.get("uncommitted_work") is True,
                     verification=str(t.get("verification", "")),
                     attempts=t.get("attempts", 1),
                     depends_on=t.get("depends_on", []),
@@ -505,12 +515,14 @@ def _load_runs(self: TaskRunner) -> None:
                 # coordination" behaviour instead of committing into a path
                 # that is not identified.
                 git_enabled=bool(item.get("git_enabled", bool(_worktree_path))),
+                keep_worktree=item.get("keep_worktree") is True,
                 commit_hashes=list(item.get("commit_hashes", [])),
                 lessons_learned=list(item.get("lessons_learned", [])),
                 original_input=item.get("original_input", ""),
                 source=item.get("source", ""),
                 tasks=tasks,
                 auto_approve=item.get("auto_approve", False),
+                owner_grants_withheld=item.get("owner_grants_withheld") is True,
                 agent=item.get("agent", ""),
                 # A run persisted before the flag existed keeps memory.
                 include_memory=item.get("include_memory") is not False,

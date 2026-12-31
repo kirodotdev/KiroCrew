@@ -19,9 +19,11 @@ from pathlib import Path
 from kiro_crew import platform_compat
 from kiro_crew.apps.manager import copy_app_tree_as_installed, preserved_data_awaits
 from kiro_crew.apps.manifest import (
+    REQUIREMENTS_TXT_MAX_BYTES,
     AppManifest,
     is_module_style_entry_point,
     requirements_in_tree,
+    requirements_verdict,
     runtime_provisions_requirements,
     spawn_launches_entry_point_as_python,
 )
@@ -172,6 +174,81 @@ _DESKTOP_BUILD_REFUSAL = (
 )
 
 
+def _packaging_file_refusal(files: list[str], *, final: bool) -> str:
+    """The refusal for a ``pyproject.toml`` or ``setup.py`` at the top of the checkout.
+
+    Names the files the gate matched, and the way past it, because the shared
+    :data:`_DESKTOP_BUILD_REFUSAL` speaks of ``requirements.txt`` and ``backend.hooks``
+    and names neither. The build would run ``pip install .`` for either file, and
+    only the top of the build directory selects that build, so a file moved below
+    it, or an app in a folder of its own that the registry entry's ``subdirectory``
+    points at, is no build step. The *final* pass meets such a file only when the
+    build or ``setup.onInstall`` changed the layout the build pass let through: one
+    of them wrote the file, or removed a ``package.json`` beside it. That form names
+    the change, and both layouts that pass: no such file, or the ``package.json`` kept.
+    """
+    named = " and ".join(files)
+    interpreter = (
+        "In Kiro Crew's desktop build that interpreter is inside the signed application "
+        "bundle and cannot be installed into."
+    )
+    if final:
+        return (
+            "When this app's build and its setup.onInstall script, if it has one, had run, "
+            f"the top of its app directory had {named} and no package.json. That layout "
+            "selects the build step that installs the app as a Python package into Kiro "
+            "Crew's own interpreter, and the layout before they ran did not. "
+            f"{interpreter} If the app does not need that build step, change whichever of "
+            f"them wrote {named} or removed package.json, so that when they finish the top "
+            f"of the app directory has no {' or '.join(files)}, or keeps its package.json."
+        )
+    return (
+        f"This app has {named} at the top of its app directory, so installing it would "
+        "build the app as a Python package and install that package into Kiro Crew's own "
+        f"interpreter. {interpreter} If the app does not need that build step, move "
+        f"{named} out of the top of the app directory, or put the app in a folder of its "
+        "own and point the subdirectory field of the app's registry entry at that folder."
+    )
+
+
+def _unreadable_requirements_refusal(cause: str) -> str:
+    """The refusal for a root ``requirements.txt`` the runtime would not read.
+
+    Only an app the desktop exception covers reaches it -- one with a consumer the
+    runtime provisions and no ``backend.hooks`` -- so the shared
+    :data:`_DESKTOP_BUILD_REFUSAL`, which sends the author to those rules, names
+    nothing they can fix. *cause* is
+    :func:`~kiro_crew.apps.manifest.requirements_verdict`'s for the checkout's file,
+    the clause the provisioner logs when it refuses a file, and it names no path.
+    It is ``""`` when that file passes the rule and only the install's copy of the
+    app fails it, as a link into a name the copy leaves out does. That copy is a
+    preview, not the app directory: it sits elsewhere, and without the gateway's own
+    ``data`` and ``.app_secret``, so its clause can misname what the link meets
+    there, and the message gives the reason every such layout shares instead.
+    """
+    rule = (
+        "Kiro Crew's desktop build installs a requirements.txt only for an app's backend "
+        "or stdio MCP server, into the app's own dependency folder, from the installed app "
+        "directory. The install-time build step cannot install it instead: that step "
+        "installs into Kiro Crew's own interpreter, which is inside the signed application "
+        "bundle and cannot be installed into. The runtime reads a requirements.txt of at "
+        f"most {REQUIREMENTS_TXT_MAX_BYTES} bytes that is a regular file in the app "
+        "directory, or a link to one inside it."
+    )
+    if cause:
+        return f"This app's requirements.txt cannot be installed, because {cause}. {rule}"
+    return (
+        "This app's requirements.txt cannot be installed, because it does not lead to a "
+        "file the install copies into the app directory. The install leaves some names "
+        "out, puts the app's preserved data at data/ when it keeps data from an earlier "
+        "install, keeps .app_secret for itself, and keeps a link's text as written, so a "
+        "link that works in the repository can lead elsewhere once the app is installed. "
+        f"{rule} The install accepts a requirements.txt link only when it leads to a file "
+        "the install copies from the repository; the backend.hooks section of "
+        "docs/app-kit/manifest-reference.md gives examples of the links it refuses."
+    )
+
+
 def _desktop_build_refusal(
     build_dir: Path, manifest: AppManifest, *, self_managed: bool, final: bool
 ) -> str:
@@ -242,8 +319,9 @@ def _desktop_build_refusal(
         return ""
     if (build_dir / "package.json").is_file():
         return ""
-    if (build_dir / "pyproject.toml").is_file() or (build_dir / "setup.py").is_file():
-        return _DESKTOP_BUILD_REFUSAL
+    packaging = [name for name in ("pyproject.toml", "setup.py") if (build_dir / name).is_file()]
+    if packaging:
+        return _packaging_file_refusal(packaging, final=final)
     requirements = build_dir / "requirements.txt"
     if not os.path.lexists(requirements):
         return ""
@@ -266,7 +344,12 @@ def _desktop_build_refusal(
                 # its window to create the target; the final pass judges the
                 # post-script checkout and refuses if it is still dangling there.
                 return ""
-            return _DESKTOP_BUILD_REFUSAL
+            # The checkout's own verdict names what the author wrote: a link out of
+            # the app directory, which the copy omits, fails there. A file that
+            # passes it fails only in the copy, and gets the copy's shared reason.
+            return _unreadable_requirements_refusal(
+                requirements_verdict(build_dir, requirements)[1]
+            )
     return ""
 
 

@@ -121,7 +121,7 @@ describe('Modal — keyboard isolation', () => {
 
   it('keeps the image Lightbox keyboard alive above a Modal', () => {
     // The Lightbox is an App-level singleton rendered OUTSIDE any modal, but a
-    // README image inside a Modal body (SkillBrowserModal, McpBrowserModal,
+    // README image inside a Modal body (SkillBrowserModal, McpAddServerDialog,
     // SteeringTab) opens it while focus stays inside the dialog panel — the
     // panel is tabIndex={-1}, so even clicking the image focuses the panel,
     // not body. The viewer's keydown listener is window CAPTURE

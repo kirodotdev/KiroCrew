@@ -88,7 +88,7 @@ def visible_agent_names(
 
     Order is the CALLER's: this returns names in the order it received them, so
     each surface keeps the presentation its own copy promises. *exclude* defaults
-    to the reserved pair (reached by omitting ``agent``, never by naming one);
+    to :data:`UNADVERTISED_AGENTS` (reached by omitting ``agent``, never by naming one);
     ``spawn_list`` passes an empty set on purpose, because the two bounded
     rosters point at it as the surface that lists everything.
     """

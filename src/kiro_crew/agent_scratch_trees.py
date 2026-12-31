@@ -10,6 +10,7 @@ which re-validates it and falls back to a fresh directory when it is gone.
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import os
@@ -54,6 +55,14 @@ _FORMER_ROW = "\x00former"
 #: spawn's own knowledge, and read only as a claim the resolver must corroborate
 #: once the subagent's run record is gone.
 _PARENTS_ROW = "\x00parents"
+
+#: The index row naming, for a key whose bound tree was gone when a write pruned
+#: its binding, the tree it had: ``{key: tree name}``. Read only to tell a resumed
+#: chat which directory it lost (:func:`previous_tree`); it mounts nothing.
+#: A key's entry goes when the key is bound again, and the oldest go past
+#: :data:`_RECLAIMED_MAX`.
+_RECLAIMED_ROW = "\x00reclaimed"
+_RECLAIMED_MAX = 512
 
 #: Largest index this module will read. A row is a session key plus a directory
 #: name, and rows whose tree is gone are pruned on every write.
@@ -134,12 +143,14 @@ def _index_payload(
     *,
     parent: tuple[str, str] | None = None,
     former: dict[str, frozenset[str]] | None = None,
+    reclaimed: dict[str, str] | None = None,
 ) -> str:
     """The index text for *rows*, carrying the marks unless *marks* replaces them.
 
     A mark row this module cannot parse is carried unchanged, so a rewrite of
     the bindings never erases evidence that a directory was refused. The former
-    owners row is carried the same way unless *former* replaces it.
+    owners row is carried the same way unless *former* replaces it, and the
+    reclaimed row unless *reclaimed* replaces it.
 
     OSError when the index exists but cannot be read: it may hold marks and
     former-owner rows a rewrite from the lenient read would erase, so every
@@ -177,11 +188,17 @@ def _index_payload(
         owned = set(rows).union(*marks.values(), *former.values())
         parents = {k: v for k, v in parents.items() if k in owned}
     # An unreadable mark or former row keeps every recorded parent: it may name any key.
-    return _document(rows, carried, parents, former_row)
+    if reclaimed is None:
+        reclaimed = _read_reclaimed(root)
+    return _document(rows, carried, parents, former_row, reclaimed)
 
 
 def _document(
-    rows: dict[str, str], marks_row: object, parents: dict[str, str], former_row: object = None
+    rows: dict[str, str],
+    marks_row: object,
+    parents: dict[str, str],
+    former_row: object = None,
+    reclaimed: dict[str, str] | None = None,
 ) -> str:
     document: dict[str, object] = dict(rows)
     if marks_row is not None:
@@ -190,7 +207,40 @@ def _document(
         document[_FORMER_ROW] = former_row
     if parents:
         document[_PARENTS_ROW] = parents
+    if reclaimed:
+        # Only the room the other rows leave, newest first: the row is advice, and it
+        # must never push a binding's write past the size cap. Insertion order is age.
+        room = _TREE_INDEX_MAX_BYTES - len(json.dumps(document, sort_keys=True).encode()) - 64
+        kept: list[list[str]] = []
+        for item in reversed(list(reclaimed.items())[-_RECLAIMED_MAX:]):
+            room -= len(json.dumps(list(item)).encode()) + 2
+            if room < 0:
+                break
+            kept.append(list(item))
+        if kept:
+            document[_RECLAIMED_ROW] = kept[::-1]
     return json.dumps(document, sort_keys=True)
+
+
+def _read_reclaimed(root: Path) -> dict[str, str]:
+    """The reclaimed row, oldest first; a row this module did not write reads as empty.
+
+    Dropping it loses only the notice a resume would show, never a binding or a mark.
+    """
+    value = _read_index_document(root).get(_RECLAIMED_ROW)
+    if not isinstance(value, list):
+        return {}
+    out: dict[str, str] = {}
+    for item in value:
+        if (
+            isinstance(item, list)
+            and len(item) == 2
+            and isinstance(item[0], str)
+            and _is_tree_name(item[1])
+        ):
+            out.pop(item[0], None)
+            out[item[0]] = item[1]
+    return out
 
 
 def _read_parents(root: Path) -> dict[str, str]:
@@ -408,8 +458,17 @@ def record_tree(key: str, tree: Path, *, ticket: int | None = None, parent: str 
                     return False
                 rows = _read_tree_index(root)
                 rows[key] = tree.name
-                rows = {k: v for k, v in rows.items() if agent_scratch._is_plain_dir(root / v)}
-                payload = _index_payload(root, rows, parent=(key, parent) if parent else None)
+                reclaimed = _read_reclaimed(root)
+                reclaimed.pop(key, None)  # bound again: nothing left to tell
+                # One look per row, so a row is either kept or recorded as reclaimed.
+                gone = {k for k, v in rows.items() if not agent_scratch._is_plain_dir(root / v)}
+                for gone_key in gone:
+                    reclaimed.pop(gone_key, None)
+                    reclaimed[gone_key] = rows[gone_key]
+                rows = {k: v for k, v in rows.items() if k not in gone}
+                payload = _index_payload(
+                    root, rows, parent=(key, parent) if parent else None, reclaimed=reclaimed
+                )
                 if len(payload.encode("utf-8")) > _TREE_INDEX_MAX_BYTES:
                     logger.warning(
                         "agent-scratch: tree index would exceed %d bytes; keeping existing "
@@ -545,6 +604,7 @@ def abandon_tree_all(tree: Path, owners: frozenset[str]) -> bool:
     """
     root = agent_scratch.scratch_root()
     with _TREE_INDEX_LOCK:
+        _revoke_admissions(tree.name)
         # Every owner known under the lock, not only the caller's snapshot: a key
         # recorded while the caller awaited the lineage also owns what it staged.
         merged = owners | _REFUSED_UNPERSISTED.get(tree.name, frozenset())
@@ -718,6 +778,7 @@ def _hold_refusal(root: Path, name: str, owners: frozenset[str]) -> bool:
     all its owners and refuses it again.
     """
     global _HOLDS_FULL_WARNED
+    _revoke_admissions(name)  # refused either way: held here, or every owner stays bound
     if not _fits_held(root, name, owners):
         # Warned once while holds do not fit; each later miss is a debug line.
         log = logger.debug if _HOLDS_FULL_WARNED else logger.warning
@@ -1066,15 +1127,102 @@ def refused_across_trees(tree: Path) -> bool:
     # One acquisition, disk first: a hold that landed before it is seen, and none
     # can land during it.
     with _TREE_INDEX_LOCK:
-        try:
-            marks = _marks_locked(root)
-            if _refused_markers(root, tree) is not None:
-                return True
-        except OSError:
+        return _refused_locked(root, tree)
+
+
+def _refused_locked(root: Path, tree: Path) -> bool:
+    """:func:`refused_across_trees` for *tree* under *root*. Lock held."""
+    try:
+        marks = _marks_locked(root)
+        if _refused_markers(root, tree) is not None:
             return True
-        if tree.name in _REFUSED_UNPERSISTED:
-            return True
-        return tree.name in marks
+    except OSError:
+        return True
+    if tree.name in _REFUSED_UNPERSISTED:
+        return True
+    return tree.name in marks
+
+
+#: Mounts of a shared directory admitted to a spawn that has not been recorded yet:
+#: ``{admission: (directory name, lineage moved)}``. A refusal of the directory
+#: written while one is pending (:func:`quarantine_tree`, :func:`abandon_tree_all`,
+#: a held refusal) removes it, so the spawn that holds it stops its child instead of
+#: keeping the mount (``acp.launch_child_stop``). A session-tree lineage move sets
+#: the flag, and the spawn weighs the directory's ownership again before it ends
+#: the admission (:func:`lineage_moved`). Bounded like the bindings: past the bound
+#: the oldest admission is dropped, which refuses it.
+_MOUNT_ADMISSIONS: dict[int, tuple[str, bool]] = {}  # process-cache-ok: spawns in flight only
+_MOUNT_ADMISSION_IDS = itertools.count(1)
+_MOUNT_ADMISSIONS_MAX = _TREE_INDEX_MAX_ENTRIES
+
+
+def admit_mount(tree: Path) -> int | None:
+    """Admit *tree* to a spawn about to mount it, or None when it is refused. Blocking.
+
+    The refusal check of :func:`refused_across_trees` and the admission are one
+    acquisition of the index lock, so a refusal written after the check finds the
+    admission and revokes it. The caller ends it with :func:`end_admission` once the
+    spawn is recorded, or drops it with :func:`forget_admission`.
+    """
+    root = agent_scratch.scratch_root()
+    with _TREE_INDEX_LOCK:
+        if tree.parent == root and _refused_locked(root, tree):
+            return None
+        while len(_MOUNT_ADMISSIONS) >= _MOUNT_ADMISSIONS_MAX:
+            del _MOUNT_ADMISSIONS[next(iter(_MOUNT_ADMISSIONS))]
+        admission = next(_MOUNT_ADMISSION_IDS)
+        _MOUNT_ADMISSIONS[admission] = (tree.name, False)
+        return admission
+
+
+def end_admission(admission: int | None, keep: bool = False) -> str:
+    """End *admission* once its spawn is recorded. Blocking.
+
+    ``"released"`` when nothing refused the directory while it was pending (None,
+    no admission, is released); *keep* leaves it pending for a later end, as a
+    suspended Windows child's does until its resume. ``"revoked"`` when a refusal
+    removed it. ``"moved"`` when a lineage move landed since it was taken or last
+    ended: the flag is cleared and the admission stays pending, and the caller
+    weighs the directory's ownership again before it ends it once more.
+    """
+    if admission is None:
+        return "released"
+    with _TREE_INDEX_LOCK:
+        held = _MOUNT_ADMISSIONS.get(admission)
+        if held is None:
+            return "revoked"
+        if held[1]:
+            _MOUNT_ADMISSIONS[admission] = (held[0], False)
+            return "moved"
+        if not keep:
+            del _MOUNT_ADMISSIONS[admission]
+        return "released"
+
+
+def forget_admission(admission: int | None) -> None:
+    """Drop *admission* without ending it: its spawn failed or was refused. Blocking."""
+    if admission is None:
+        return
+    with _TREE_INDEX_LOCK:
+        _MOUNT_ADMISSIONS.pop(admission, None)
+
+
+def lineage_moved() -> None:
+    """Flag every pending admission after a session-tree lineage move. Blocking.
+
+    A move (an adoption or a release) writes no scratch row, so it cannot revoke an
+    admission the way a mark does: it flags them all, and each spawn weighs its
+    directory's owners again before it ends its admission (:func:`end_admission`).
+    """
+    with _TREE_INDEX_LOCK:
+        for admission, (name, _moved) in list(_MOUNT_ADMISSIONS.items()):
+            _MOUNT_ADMISSIONS[admission] = (name, True)
+
+
+def _revoke_admissions(name: str) -> None:
+    """Revoke every pending admission of directory *name*: it is being refused. Lock held."""
+    for admission in [a for a, (held, _moved) in _MOUNT_ADMISSIONS.items() if held == name]:
+        del _MOUNT_ADMISSIONS[admission]
 
 
 def quarantined_keys(tree: Path) -> frozenset[str] | None:
@@ -1202,6 +1350,7 @@ def quarantine_tree(tree: Path, keys: frozenset[str]) -> bool:
     if tree.parent != root or not _is_tree_name(tree.name):
         return False
     with _TREE_INDEX_LOCK:
+        _revoke_admissions(tree.name)
         try:
             agent_scratch._refuse_linked(root, f"managed root {agent_scratch._SUBDIR!r}")
             marks = _read_marks(root)
@@ -1325,6 +1474,42 @@ def keys_on_tree(tree: Path) -> frozenset[str]:
                 # quarantined_keys raises for the same file, so the caller refuses.
                 logger.debug("agent-scratch: unreadable scratch owner file", exc_info=True)
     return frozenset(keys)
+
+
+def bound_tree_names() -> frozenset[str] | None:
+    """Names of the trees a binding names now, or None when the index cannot be read.
+
+    The persisted rows and this process's own bindings under the current root. The
+    sweep keeps such a tree past its dead owner for the longer idle wait, so a chat
+    resumed later finds its directory (``agent_scratch.sweep_dead_scratch``).
+    """
+    root = agent_scratch.scratch_root()
+    with _TREE_INDEX_LIVE_LOCK:
+        live = {tree.name for tree in _TREE_INDEX_LIVE.values() if tree.parent == root}
+    with _TREE_INDEX_LOCK:
+        try:
+            rows = _read_index_document(root, strict=True)
+        except (OSError, agent_scratch.ScratchBoundaryError):
+            logger.debug("agent-scratch: could not read the tree index", exc_info=True)
+            return None
+    names = {v for v in rows.values() if isinstance(v, str) and _is_tree_name(v)}
+    return frozenset(names | live)
+
+
+def previous_tree(key: str) -> Path | None:
+    """The directory *key* was last bound to, there or not, or None.
+
+    The binding row first, then the reclaimed row a later write moved it to. Only
+    for telling a resumed chat which directory it had: it is never mounted.
+    """
+    root = agent_scratch.scratch_root()
+    with _TREE_INDEX_LOCK:
+        try:
+            name = _read_tree_index(root).get(key) or _read_reclaimed(root).get(key)
+        except (OSError, agent_scratch.ScratchBoundaryError):
+            logger.debug("agent-scratch: could not read the tree index", exc_info=True)
+            return None
+    return root / name if name else None
 
 
 def recorded_tree(key: str) -> Path | None:

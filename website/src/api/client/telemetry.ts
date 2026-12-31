@@ -257,6 +257,8 @@ export function createTelemetryEndpoints({ get, post, j, jfetch: fetch }: Client
     // A graceful no-op on a public install, where Kiro usage is stubbed; the
     // panels render empty when the feature is absent.
     kiroUsage: () => fetch('/api/usage/kiro').then(j),
+    /** One calendar year's totals for the Wrapped story and share images. */
+    usageWrapped: (year: number) => fetch(`/api/usage/wrapped?year=${year}`).then(j),
   }
 
   return { usageReadouts, privacyPosture, creditUsage, kiroUsage }

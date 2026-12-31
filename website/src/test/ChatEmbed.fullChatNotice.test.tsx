@@ -104,6 +104,23 @@ describe('ChatEmbed full-chat notice', () => {
     expect(notice.textContent).toBe(i18nT('appSdk.chatEmbed.waits_on_full_chat', { page: i18nT('nav.sessions') }))
   })
 
+  it('keeps the question copy when the read says that question is the only wait', async () => {
+    mockGet.mockResolvedValue({
+      messages: [USER_ROW, question()], running: true, title: 'Demo', needs_full_chat: true, full_chat_question_only: true,
+    })
+    await mount()
+    const notice = screen.getByTestId(NOTICE)
+    expect(notice.textContent).toBe(i18nT('appSdk.chatEmbed.question_waits_on_full_chat', { page: i18nT('nav.sessions') }))
+  })
+
+  it('keeps the general copy for a question-only wait whose question is not on the page', async () => {
+    mockGet.mockResolvedValue({
+      messages: [USER_ROW], running: true, title: 'Demo', needs_full_chat: true, full_chat_question_only: true,
+    })
+    await mount()
+    expect(screen.getByTestId(NOTICE).textContent).toBe(i18nT('appSdk.chatEmbed.waits_on_full_chat', { page: i18nT('nav.sessions') }))
+  })
+
   it('shows nothing for an answered question', async () => {
     mockGet.mockResolvedValue({ messages: [USER_ROW, question({ resolved: 'accept' })], running: true, title: 'Demo' })
     await mount()

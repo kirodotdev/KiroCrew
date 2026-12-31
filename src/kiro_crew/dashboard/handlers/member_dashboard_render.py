@@ -20,7 +20,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["_render"]
+__all__ = ["_render", "_template_read"]
 
 
 def _render(
@@ -32,8 +32,56 @@ def _render(
     slot: str | None = None,
     last_user_at: str = "",
     state: Any = None,
+    scrubbed: tuple[object, object] | None = None,
 ) -> str | None:
     """The live page with its values filled in -- the frame's half of contract v3 part 5.
+
+    :func:`_template_read` does the read; this composes it. *scrubbed* is ``(text, scrubbed
+    text)`` for the record's own copy of the page, which the read's body already scrubbed.
+    That copy is the catalog page whenever the record is current, and the scrub costs about
+    200 ms of CPU on a 180 KB page, so it is reused for the catalog page when the two are
+    the same text, not run again. ``None`` on any failure, so the raw page still renders.
+    """
+    read = _template_read(
+        slug, member, record, locale, slot=slot, last_user_at=last_user_at, state=state
+    )
+    if read is None:
+        return None
+    page, payload, _manifest = read
+    try:
+        from kiro_crew import dashboard_frame
+        from kiro_crew.dashboard.handlers.member_dashboard import _template_text_safe
+
+        # The catalog's page, redacted like the values that go into it. The scrub is
+        # kept because this is the one step producing both the raw body and the
+        # composed document, and it guards a hand-edited checkout rather than a page
+        # an attacker chose: the bytes here came out of the repository.
+        if scrubbed is not None and scrubbed[0] == page and isinstance(scrubbed[1], str):
+            safe_page = scrubbed[1]
+        else:
+            safe_page = _template_text_safe(page)
+        return dashboard_frame.compose_body(safe_page, payload)
+    except Exception:
+        logger.warning("dashboard: could not fill %r's page", slug, exc_info=True)
+        return None
+
+
+def _template_read(
+    slug: str,
+    member: str,
+    record: Any,
+    locale: str = "",
+    *,
+    slot: str | None = None,
+    last_user_at: str = "",
+    state: Any = None,
+) -> tuple[str, dict[str, Any], Any] | None:
+    """``(catalog page, read payload, manifest)`` of a template instance, or ``None``.
+
+    The tab's own template read, called by :func:`_render` and by the cron read door
+    (``agent_panel_read_door``), so the two cannot drift. The page is UNSCRUBBED.
+
+    The live page with its values filled in -- the frame's half of contract v3 part 5.
 
     Fold values come through :class:`~kiro_crew.dashboard_feed.DashboardFeed`, which
     subscribes with a baseline -- the bus hands the CURRENT fold value through the
@@ -59,7 +107,6 @@ def _render(
         from kiro_crew.dashboard.handlers.member_dashboard import (
             _dashboard_slot,
             _page_safe,
-            _template_text_safe,
             _trusted_page,
             page_safe_for,
             read_fields,
@@ -84,7 +131,8 @@ def _render(
         page = _trusted_page(slug, record)
         if page is None:
             return None
-        read = read_fields(slug, member, manifest, slot=slot)
+        # *state* so the session folds are the live session's, as on the package page.
+        read = read_fields(slug, member, manifest, slot=slot, state=state)
         # The slot the folds were read from, so each work item can say whether its
         # main chat is still open; ``read_fields`` resolves a crewmate's the same way.
         safe = page_safe_for(state, slot if slot is not None else _dashboard_slot(member, slug))
@@ -105,14 +153,10 @@ def _render(
             subject="crewmate" if slot is None else "session",
             # Through the same mask as the write times it is compared with.
             last_user_at=str(_page_safe(last_user_at)),
-            # Preview `dashboard_stale_fields` only; `None` leaves the key out.
+            # Never in an LTS build; `None` leaves the key out.
             stale_after=dashboard_agentic.page_stale_after(manifest, read.written_at),
         )
-        # The catalog's page, redacted like the values that go into it. The scrub is
-        # kept because this is the one step producing both the raw body and the
-        # composed document, and it guards a hand-edited checkout rather than a page
-        # an attacker chose: the bytes here came out of the repository.
-        return dashboard_frame.compose_body(_template_text_safe(page), payload)
+        return page, payload, manifest
     except Exception:
         logger.warning("dashboard: could not fill %r's page", slug, exc_info=True)
         return None

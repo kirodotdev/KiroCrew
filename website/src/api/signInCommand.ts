@@ -1,4 +1,5 @@
 import { i18nT } from '../i18n/t'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * The sign-in sentences name the catalog's `api.client.reauth_command`
@@ -7,10 +8,17 @@ import { i18nT } from '../i18n/t'
  * `sign_in_command`; this holds the last one this tab heard. '' until a status
  * arrives, so a tab that never loaded one keeps the catalog's command.
  *
- * Its own module, importing nothing but the translator: suites that mock
- * `./client` wholesale still render the gate's sentences through it.
+ * Its own module, importing nothing but the translator and the test reset
+ * list: suites that mock `./client` wholesale still render the gate's
+ * sentences through it.
  */
 let gatewayCommand = ''
+
+/** Test seam: no status heard yet, as at load. */
+function __resetSignInCommandForTests(): void {
+  gatewayCommand = ''
+}
+registerModuleStateReset(__resetSignInCommandForTests)
 
 /** Called with each status the tab receives from the gateway. */
 export function noteSignInCommand(command: string | undefined): void {

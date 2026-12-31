@@ -7,6 +7,7 @@ test module can import it without each test's ``app_env`` parameter shadowing th
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 
@@ -78,3 +79,15 @@ def _stub_venv_probe(_floor_monkeypatch):
         "_venv_is_usable",
         lambda root: _interp._runnable(_interp.venv_python_path(root)),
     )
+
+
+def app_mcp_env(name: str) -> dict[str, str]:
+    """The two variables registration sets on a stdio MCP server of app *name*."""
+    from kiro_crew.apps.manager import app_data_dir
+
+    return {"KIROCREW_APP_NAME": name, "KIROCREW_APP_DATA_DIR": str(app_data_dir(name))}
+
+
+def app_server(name: str, command: str) -> dict[str, Any]:
+    """A stdio entry of app *name* that declares only *command*, as registration writes it."""
+    return {"command": command, "env": app_mcp_env(name)}

@@ -124,7 +124,6 @@ class TestBug2RevertOnFailedStep:
         runner = TaskRunner(sessions=sessions, auto_test=False, work_dir=tmp_path)
         run = TaskRun(spec_path=str(tmp_path / "t.md"), spec_content="s", status="running")
         run.branch_name = "kirocrew/task/test"
-        # Simulate a previous step's commit
         run.commit_hashes = ["abc123"]
 
         step = Step(index=2, title="Failing step", description="d")
@@ -169,14 +168,14 @@ class TestBug3DoubleCommitOnReviewRetry:
             r.commit_hashes.append(f"sha_{len(commit_calls)}")
             return f"sha_{len(commit_calls)}"
 
-        async def _mock_revert(r):
+        async def _mock_revert(r, _step=None):
             revert_calls.append("revert")
             if r.commit_hashes:
                 r.commit_hashes.pop()
 
         review_count = 0
 
-        async def _review_fail_then_pass(r, s, sessions, agent, session_key="", *, ctx=None):
+        async def _review_fail_then_pass(r, s, sessions, agent, session_key="", *, ctx=None, **_kw):
             nonlocal review_count
             review_count += 1
             if review_count == 1:
@@ -589,6 +588,8 @@ class TestScenarioReplanWithGitState:
 
         with (
             patch.object(git_coord, "get_state_summary", return_value=git_summary),
+            patch.object(git_coord, "on_run_branch", AsyncMock(return_value=True)),
+            patch.object(git_coord, "ignored_paths", AsyncMock(return_value=[])),
             patch.object(runner, "self_review", return_value=True),
         ):
             result = await runner._try_replan(run, failed)
@@ -691,7 +692,6 @@ class TestScenarioIndexBasedLookup:
         s1 = Step(index=1, title="Original", description="d")
         run.tasks = [s1]
 
-        # Simulate replan adding a step
         s2 = Step(index=2, title="Replanned", description="d")
         run.tasks.append(s2)
 
@@ -1037,7 +1037,12 @@ class TestScenarioProcessCrashWithGit:
         step = Step(index=1, title="Crashy", description="d")
         run.tasks = [step]
 
-        success = await runner._execute_single_task(run, step)
+        # No git answers there, so what a step needs git to say is said here.
+        with (
+            patch("kiro_crew.git_coord.on_run_branch", AsyncMock(return_value=True)),
+            patch("kiro_crew.git_coord.ignored_paths", AsyncMock(return_value=[])),
+        ):
+            success = await runner._execute_single_task(run, step)
         assert success
         assert step.status == StepStatus.PASSED
         # Branch should still be set (not cleared by crash recovery)
@@ -1158,14 +1163,14 @@ class TestBug5ReviewFailRevertBeforeRetry:
             r.commit_hashes.append(f"sha_{len(commit_calls)}")
             return f"sha_{len(commit_calls)}"
 
-        async def _mock_revert(r):
+        async def _mock_revert(r, _step=None):
             revert_calls.append("revert")
             if r.commit_hashes:
                 r.commit_hashes.pop()
 
         review_count = 0
 
-        async def _review_fail_once(r, s, sessions, agent, session_key="", *, ctx=None):
+        async def _review_fail_once(r, s, sessions, agent, session_key="", *, ctx=None, **_kw):
             nonlocal review_count
             review_count += 1
             return review_count > 1  # fail first, pass second

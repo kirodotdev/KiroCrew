@@ -146,8 +146,10 @@ _KEEPALIVE_TOOL_NAMES: frozenset[str] = frozenset({"spawn_sub_agents", "mcp_serv
 # never a surprise cancel — but the fast-detection this list exists for is
 # lost). No handshake advertises the model-wrapping property today, so a
 # name list is the only attribution available; update it alongside any
-# kiro-cli subagent-tool surface change.
-_MODEL_WRAPPING_TOOLS: frozenset[str] = frozenset({"use_subagent"})
+# kiro-cli subagent-tool surface change. kiro-cli's engine stamps its sub-agent
+# tool ``subagent`` on the wire (``test/fixtures/acp_frames/kiro/
+# tool-classes-b-live.jsonl``); ``use_subagent`` is the spec spelling.
+_MODEL_WRAPPING_TOOLS: frozenset[str] = frozenset({"use_subagent", "subagent"})
 
 # ── Tunables (contract constants, not config — config governs the caller) ──
 

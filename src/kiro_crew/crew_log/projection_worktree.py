@@ -147,13 +147,15 @@ def _worktree_step(state: dict[str, Any], entry: Entry) -> None:
             state["omitted"] += 1
             return
         if conductor and row["generation"]:
-            # Header only. ``owner`` is deliberately NOT cleared: see the module note
-            # above this fold and "Deliberate limitations" in the evidence -- an item id
-            # from a superseded generation still identifies the board that created it,
-            # which is the board a ``parent_item`` citing that id meant.
-            fresh = _worktree_new_board(slot)
-            for key in ("parent_item", "depth", "goal"):
-                row[key] = fresh[key]
+            # The whole row but its slot and the generation set below: the header and
+            # the count are the board's. ``owner`` is deliberately NOT cleared: see the
+            # module note above this fold and "Deliberate limitations" in the evidence
+            # -- an item id from a superseded generation still identifies the board
+            # that created it, which is the board a ``parent_item`` citing that id
+            # meant. It does not count as the new board's own item.
+            for key, value in _worktree_new_board(slot).items():
+                if key not in ("board", "generation"):
+                    row[key] = value
         row["generation"] = generation
     elif not generation and row["generation"]:
         # A stamped board is live, so an entry with no generation cannot be its.
@@ -196,15 +198,16 @@ def _worktree_step(state: dict[str, Any], entry: Entry) -> None:
         # newest WORKTREE_RECENT_LIMIT rows are the window, and the first
         # WORKTREE_OWNER_LIMIT rows never leave. If every window row is cited, the new
         # id is refused. Read from the newest end, so the cost is the window's size.
+        # The dropped row's creator keeps its ``items``: that counts the creates this
+        # fold accepted for the creator's current board, and the map cannot tell which
+        # board of that slot created the dropped id.
         cited = {row["parent_item"] for row in state["boards"].values()}
         window = list(itertools.islice(reversed(owner), WORKTREE_RECENT_LIMIT))
         stale = next((old for old in reversed(window) if old not in cited), None)
         state["omitted"] += 1
         if stale is None:
             return
-        creator = state["boards"].get(owner.pop(stale))
-        if creator is not None:
-            creator["items"] -= 1
+        del owner[stale]
     owner[item_id] = slot
     row["items"] += 1
 

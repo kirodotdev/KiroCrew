@@ -506,7 +506,7 @@ def test_the_security_notes_are_the_confinement_and_credential_facts() -> None:
 
 def test_the_payload_carries_every_field_the_panel_reads() -> None:
     """The projection owns its own wire shape, so the shape is pinned here."""
-    payload = cards_mod.card_payload(ACP_BACKEND_KIRO)
+    payload = cards_mod.card_payload(ACP_BACKEND_KAS)
     assert set(payload) == {
         "capabilities",
         # The folded detail lines, same entry shape, outside the card's count.
@@ -646,8 +646,11 @@ def test_no_declared_unmeasured_entry_names_a_member() -> None:
         assert rendered.measured is False
 
 
-def test_every_cell_on_every_card_is_measured() -> None:
-    """No cell on any card is unmeasured, and the two compaction answers stay apart.
+def test_only_the_declared_continuation_cells_are_unmeasured() -> None:
+    """Two detail cells are unmeasured, and the two compaction answers stay apart.
+
+    The two are the subagent-continuation line on deepseek and goose: Crew tries
+    their restore, and no driven capture shows a conversation coming back yet.
 
     pi was driven through ``/compact`` (``test/fixtures/acp_frames/pi/compact-live.jsonl``),
     so its cell is measured and available. A plain cross means something else: deepseek
@@ -661,7 +664,10 @@ def test_every_cell_on_every_card_is_measured() -> None:
         for line in (*card.capabilities, *card.details)
         if not line.measured
     }
-    assert unmeasured == set()
+    assert unmeasured == {
+        (ACP_BACKEND_DEEPSEEK, cards_mod.LINE_SUBAGENT_CONTINUATION),
+        (sdk_backends.ACP_BACKEND_GOOSE, cards_mod.LINE_SUBAGENT_CONTINUATION),
+    }
     pi = cards_mod.card_for(ACP_BACKEND_PI)
     pi_compact = next(line for line in pi.capabilities if line.id == cards_mod.LINE_MANUAL_COMPACT)
     assert (pi_compact.available, pi_compact.measured) == (True, True)
@@ -719,3 +725,50 @@ def test_the_payload_is_json_native() -> None:
     for backend in sorted(sdk_backends.ACP_BACKENDS_KNOWN):
         payload = cards_mod.card_payload(backend)
         assert json.loads(json.dumps(payload)) == payload, backend
+
+
+def _continuation(backend: str) -> cards_mod.CardLine:
+    card = cards_mod.card_for(backend)
+    return next(line for line in card.details if line.id == cards_mod.LINE_SUBAGENT_CONTINUATION)
+
+
+def test_subagent_continuation_reads_its_own_set_not_session_sharing() -> None:
+    """ "A subagent chat can be picked up later" asks whether a finished run goes on.
+
+    ``ACP_BACKENDS_SESSION_SHARING`` answers a different question -- several
+    subagents on one process -- so the line reads a set of its own. Every harness
+    with a driven restore is ticked; the two whose restore is read in code only are
+    not measured, never crossed.
+    """
+    spec = next(s for s in cards_mod.DETAIL_LINES if s.id == cards_mod.LINE_SUBAGENT_CONTINUATION)
+    assert spec.sets == ("ACP_BACKENDS_SUBAGENT_CONTINUATION",)
+    ticked = {
+        card.backend
+        for card in _every_card()
+        if next(line for line in card.details if line.id == spec.id).available
+    }
+    assert ticked == set(sdk_backends.ACP_BACKENDS_SUBAGENT_CONTINUATION)
+    for backend in (ACP_BACKEND_DEEPSEEK, sdk_backends.ACP_BACKEND_GOOSE):
+        line = _continuation(backend)
+        assert (line.available, line.measured) == (False, False), backend
+        assert line.unmeasured_reason == cards_mod.REASON_NO_DRIVEN_CAPTURE
+    for backend in (ACP_BACKEND_OPENCODE, ACP_BACKEND_PI, sdk_backends.ACP_BACKEND_ANTIGRAVITY):
+        assert _continuation(backend).available, backend
+
+
+def test_every_continuation_member_is_one_whose_restore_crew_tries() -> None:
+    """A tick is only true where the runtime really sends a restore.
+
+    ``spawn_continue`` reaches a finished run through ``session/load`` (or
+    ``session/resume``): the kiro family from Crew's transcript, every other harness
+    from its own records (``ACP_BACKENDS_HARNESS_OWNED_SESSIONS``). A member outside
+    both would be a tick on a harness whose continuation starts fresh.
+    """
+    tried = {ACP_BACKEND_KIRO, ACP_BACKEND_KAS} | set(
+        sdk_backends.ACP_BACKENDS_HARNESS_OWNED_SESSIONS
+    )
+    assert set(sdk_backends.ACP_BACKENDS_SUBAGENT_CONTINUATION) <= tried
+    # Every selectable harness is either ticked or declared unmeasured: none is crossed.
+    for backend in sdk_backends.BASELINE_SELECTABLE_BACKENDS | {ACP_BACKEND_KIRO}:
+        line = _continuation(backend)
+        assert line.available or not line.measured, backend

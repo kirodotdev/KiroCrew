@@ -98,7 +98,7 @@ describe('WidgetFrame toolbar actions', () => {
     fireEvent.click(
       screen.getByRole('button', { name: i18nT('components.widgetFrame.open_in_new_tab') }),
     )
-    expect(open).toHaveBeenCalledWith('blob:zzq-widget', '_blank')
+    await waitFor(() => expect(open).toHaveBeenCalledWith('blob:zzq-widget', '_blank'))
   })
 
   it('says so when the new tab is refused, and clears the notice once one opens', async () => {
@@ -110,11 +110,16 @@ describe('WidgetFrame toolbar actions', () => {
     expect(screen.queryByText(blocked)).toBeNull()
 
     fireEvent.click(popout)
-    expect(screen.getByText(blocked)).toBeInTheDocument()
+    expect(await screen.findByText(blocked)).toBeInTheDocument()
 
-    open.mockReturnValue({} as Window)
+    // A tab that opens; its frame loader says it is ready once it has loaded.
+    const tab = { closed: false, postMessage: vi.fn(), close: () => {} }
+    open.mockImplementation(() => {
+      queueMicrotask(() => window.dispatchEvent(new MessageEvent('message', { source: tab as unknown as Window, data: { type: 'kirocrew-popout:ready' } })))
+      return tab as unknown as Window
+    })
     fireEvent.click(popout)
-    expect(screen.queryByText(blocked)).toBeNull()
+    await waitFor(() => expect(screen.queryByText(blocked)).toBeNull())
   })
 
   it('leaves the toolbar buttons without a native title, so each shows its label tip', async () => {
@@ -206,11 +211,16 @@ describe('WidgetFrame toolbar actions', () => {
     vi.useFakeTimers()
     try {
       vi.spyOn(window, 'open').mockReturnValue(null)
+      // A real anchor click navigates happy-dom's window to the blob: URL, and
+      // every later test in the file would then run on a blob: page.
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
       wrap(<WidgetFrame html="<p>zzq</p>" title="zzq widget" />)
       await settleMint()
       fireEvent.click(
         screen.getByRole('button', { name: i18nT('components.widgetFrame.open_in_new_tab') }),
       )
+      // The pop-out mints its own document before it opens.
+      await act(async () => {})
       fireEvent.click(
         screen.getByRole('button', { name: i18nT('components.widgetFrame.download_as_html') }),
       )
@@ -365,6 +375,20 @@ describe('WidgetFrame widget actions', () => {
     await post(container, { type: 'mc-widget-action', action: 'zzq-act', payload: { a: 1 } })
     expect(sent).toHaveLength(1)
     expect(sent[0].detail).toEqual({ text: '[UI] zzq-act: {"a":1}', action: 'zzq-act' })
+    expect(screen.getByRole('status')).toHaveTextContent("This button can't fill the message box here.")
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('shows an error for a payload JSON cannot hold, and sends nothing', async () => {
+    const { container } = wrap(<WidgetFrame html="<p>zzq</p>" title="zzq widget" />)
+    const payload: Record<string, unknown> = {}
+    payload.self = payload
+    await post(container, { type: 'mc-widget-action', action: 'zzq-act', payload })
+    expect(sent).toHaveLength(0)
+    expect(screen.getByRole('alert')).toHaveTextContent('Write to the agent in a chat instead.')
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('omits the payload segment when there is nothing to carry', async () => {

@@ -10,7 +10,8 @@ neither) is refused 403 ``owner_only``.
 
 The second half covers the follow-up families: approvals, lessons, cron reads and
 folders, sub-agent runs, notification writes, theme writes, speech, the owner's
-configuration reads, chat uploads, logs, saved workflows, task reads, and the
+configuration reads, chat uploads, logs, saved workflows, task reads, the artifact
+library reads, the config document, the MCP server list, the chat list, and the
 strict internal paths' cookie arm.
 """
 
@@ -45,6 +46,7 @@ from kiro_crew.shared_crew.contracts import (
     principal_id_for,
 )
 from kiro_crew.shared_crew.identity import KIRO_ISSUER, PROVIDER_KIRO, ssm_principal
+from kiro_crew.shared_crew.teammate_rules import owner_rule_for
 
 pytestmark = pytest.mark.usefixtures("host_isolation")
 
@@ -61,6 +63,9 @@ def _fresh(tmp_path, _floor_monkeypatch: pytest.MonkeyPatch):
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     people.reset_for_tests()
     owner.set_owner_subject(OWNER)
+    from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+
+    _floor_monkeypatch.setattr(mcp_handlers, "_mcp_probe_in_progress", True)  # arms no re-probe
     with patch("kiro_crew.sel.sel", return_value=MagicMock()):
         yield
     people.reset_for_tests()
@@ -237,7 +242,11 @@ async def test_the_owner_passes(method: str, path: str, handler, match_info: dic
 async def test_a_teammate_passes(
     who: str, method: str, path: str, handler, match_info: dict
 ) -> None:
+    """A teammate passes too, except on a route the owner-only rule table holds."""
     request = _request(_app(), who, method, path, match_info)
+    if owner_rule_for(method, path) is not None:
+        assert await _refused(handler, request)
+        return
     assert await _admitted(handler, request)
 
 
@@ -316,6 +325,7 @@ FOLLOWUP_ACTIONS: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/lessons"),
         ("DELETE", "/api/lessons"),
         ("PATCH", "/api/lessons"),
+        ("PUT", "/api/lessons/trigger"),
         # cron reads and folders
         ("GET", "/api/crons"),
         ("GET", "/api/crons/history"),
@@ -324,6 +334,7 @@ FOLLOWUP_ACTIONS: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/crons/{job_id}/history"),
         ("GET", "/api/crons/{job_id}/history/{run_id}"),
         ("GET", "/api/crons/{job_id}/script"),
+        ("GET", "/api/crons/{job_id}/background-jobs"),
         ("GET", "/api/cron-folders"),
         ("POST", "/api/cron-folders"),
         ("PATCH", "/api/cron-folders/{folder_id}"),
@@ -340,16 +351,20 @@ FOLLOWUP_ACTIONS: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/spawn/{agent_id}/continue"),
         ("POST", "/api/spawn/{agent_id}/steer"),
         ("POST", "/api/spawn/{agent_id}/release"),
+        ("GET", "/api/spawn/{agent_id}/background-jobs"),
+        ("POST", "/api/spawn/{agent_id}/background-jobs/{task_id}/stop"),
     }
 )
 
 #: The owner's data and settings: feed writes, themes, speech, configuration
-#: reads, uploads, logs, saved workflows, tasks and task-runner plans.
+#: reads, uploads, logs, saved workflows, tasks, task-runner plans, the artifact
+#: library, the config document, the MCP server list and the chat list.
 FOLLOWUP_OWNER_DATA: frozenset[tuple[str, str]] = frozenset(
     {
         # notification writes
         ("DELETE", "/api/notifications"),
         ("POST", "/api/notifications/clear"),
+        ("POST", "/api/notifications/inbox/dismiss"),
         ("POST", "/api/notifications/ack"),
         ("POST", "/api/notifications/unack"),
         ("POST", "/api/notifications/ack-all"),
@@ -371,6 +386,7 @@ FOLLOWUP_OWNER_DATA: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/hooks"),
         ("GET", "/api/webhooks"),
         ("GET", "/api/security/denied-commands"),
+        ("GET", "/api/security/soft-confirm"),
         ("GET", "/api/security/tool-grants"),
         ("GET", "/api/security/posture"),
         ("GET", "/api/governance/policy"),
@@ -388,6 +404,28 @@ FOLLOWUP_OWNER_DATA: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/taskrunner/refine"),
         ("GET", "/api/taskrunner/{task_id}/plan-context"),
         ("GET", "/api/taskrunner/{task_id}/plan.yaml"),
+        # the artifact library reads: what an artifact holds, its files, versions,
+        # comments and history
+        ("GET", "/api/artifacts"),
+        ("GET", "/api/artifacts/session-docs"),
+        ("GET", "/api/artifacts/{slug}"),
+        ("GET", "/api/artifacts/{slug}/app-preview"),
+        ("GET", "/api/artifacts/{slug}/asset"),
+        ("GET", "/api/artifacts/{slug}/assets/{name}"),
+        ("GET", "/api/artifacts/{slug}/comments"),
+        ("GET", "/api/artifacts/{slug}/docx"),
+        ("GET", "/api/artifacts/{slug}/events"),
+        ("GET", "/api/artifacts/{slug}/upstream-status"),
+        ("GET", "/api/artifacts/{slug}/versions"),
+        ("GET", "/api/artifacts/{slug}/versions/{version}"),
+        # the config document, the MCP server list and what it reports, the chat list
+        ("GET", "/api/config/kirocrew"),
+        ("GET", "/api/mcp"),
+        ("GET", "/api/mcp/active"),
+        ("GET", "/api/mcp/measure"),
+        ("GET", "/api/mcp/probe"),
+        ("GET", "/api/chat/slots"),
+        ("GET", "/api/chat/slots/unrestored"),
     }
 )
 
@@ -673,7 +711,8 @@ async def test_the_load_reading_answers_a_session_that_is_neither_owner_nor_team
 # ── The remaining reads: live streams, run snapshots, speech status, milestones ──
 #
 # Rows from the real route table, judged like the families above. The two
-# WebSocket routes are stopped where they would open the socket: reaching that
+# WebSocket routes are stopped where they would open the socket, and the SSE
+# stream ends where it would start, as for a client that has left: reaching that
 # point means the caller got past the gate. The workflow rows run against a stub
 # service whose run scope admits everyone, so only the owner gate can refuse.
 
@@ -686,12 +725,17 @@ def _reached(*_args, **_kwargs):
     raise _Reached
 
 
+async def _client_left(*_args, **_kwargs):
+    raise ConnectionResetError
+
+
 #: Refused to a session that is neither the owner nor a teammate.
 REMAINING_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         # live streams
         ("GET", "/api/ws"),
         ("GET", "/api/ws/stt"),
+        ("GET", "/api/stream"),
         # speech status reads
         ("GET", "/api/stt/status"),
         ("GET", "/api/stt/vocabularies"),
@@ -764,6 +808,7 @@ def _streams_stopped(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
 
     _floor_monkeypatch.setattr(dashboard_ws, "_check_ws_origin", lambda _request: None)
     _floor_monkeypatch.setattr(dashboard_ws, "LagTolerantWebSocketResponse", _reached)
+    _floor_monkeypatch.setattr(web.StreamResponse, "prepare", _client_left)
     _floor_monkeypatch.setattr(stt_stream, "check_origin", lambda *_a, **_k: True)
     _floor_monkeypatch.setattr(stt_stream.KiroCrewConfig, "load", _reached)
     _floor_monkeypatch.setattr("kiro_crew.workflow_memory.authorize_run", AsyncMock())
@@ -1022,6 +1067,7 @@ def _in_walked_family(method: str, canonical: str) -> bool:
         "/api/config/stt",
         "/api/stt",
         "/api/ws",
+        "/api/stream",
         "/api/workflows/runs",
         "/api/milestones",
     ):
@@ -1029,6 +1075,7 @@ def _in_walked_family(method: str, canonical: str) -> bool:
     if under("/api/notifications", "/api/themes"):
         return method != "GET"  # the writes: the feed and the themes stay readable
     return method == "GET" and under(
+        "/api/artifacts",
         "/api/crons",
         "/api/hooks",
         "/api/webhooks",
@@ -1056,6 +1103,7 @@ ELSEWHERE: dict[tuple[str, str], str] = {
     # app tokens and internal callers too.
     ("GET", "/api/tasks/{task_id}/timeline"): "stricter owner check",
     ("GET", "/api/security/config-pending"): "stricter owner check",
+    ("GET", "/api/security/bots-missing"): "stricter owner check",
     ("GET", "/api/security/safety-switches"): "stricter owner check",
     ("GET", "/api/security/mcp-body-fields"): "stricter owner check",
     ("GET", "/api/sel/events"): "stricter owner check",
@@ -1068,6 +1116,8 @@ ELSEWHERE: dict[tuple[str, str], str] = {
     ("POST", "/api/notifications/push/unsubscribe"): "stricter owner check",
     ("POST", "/api/notifications/own/ack"): "stricter owner check on its dashboard leg; an "
     "app acks only its own notes",
+    ("POST", "/api/notifications/feedback"): "stricter owner check",
+    ("DELETE", "/api/notifications/bot-rules"): "stricter owner check",
     # The machine owner alone: teammates are refused too.
     ("GET", "/api/security/credential-redaction"): "the machine owner alone",
     ("GET", "/api/ws/terminal/{session_id}"): "the machine owner alone",
@@ -1087,6 +1137,7 @@ ELSEWHERE: dict[tuple[str, str], str] = {
     ("GET", "/api/security/trusted-apps"): "open: test_r6_owner_gate_regression keeps it so",
     ("GET", "/api/security/trusted-registries"): "open: test_r6_owner_gate_regression keeps it so",
     ("POST", "/api/voice/cancel"): "stops one synthesis its caller names; reads nothing",
+    ("GET", "/api/artifacts/publish-providers"): "open: the share panel's provider list",
 }
 
 

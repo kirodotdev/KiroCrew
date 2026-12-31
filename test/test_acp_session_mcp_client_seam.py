@@ -46,10 +46,14 @@ from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 _RAW_SDK_FILTER = list(RAW_SDK_MESSAGE_FILTER)
 #: The ask rules every Crew seed carries for Claude Code's own scheduler tools.
 _SCHEDULER_ASKS = ("CronCreate", "CronDelete", "ScheduleWakeup")
+#: The shell, file-write and web-fetch asks every session that did not request
+#: Claude's ``auto`` mode carries after them (``_CLAUDE_GATE_ASK_RULES``).
+_GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
+_CREW_ASKS = [*_SCHEDULER_ASKS, *_GATE_ASKS]
 #: The options of an ordinary claude session envelope: the scheduler ask rules alone.
 _SCHEDULER_ONLY_OPTIONS = {
     "settingsDelivery": "argv",
-    "settings": {"permissions": {"ask": list(_SCHEDULER_ASKS)}},
+    "settings": {"permissions": {"ask": list(_CREW_ASKS)}, "idleCompaction": False},
 }
 
 
@@ -429,7 +433,7 @@ class TestClientSeam:
         ask = client._claude_session_meta()["claudeCode"]["options"]["settings"]["permissions"][
             "ask"
         ]
-        assert ask == [*_SCHEDULER_ASKS, "Bash(git push:*)", "mcp__foo__write"]
+        assert ask == [*_CREW_ASKS, "Bash(git push:*)", "mcp__foo__write"]
 
     @pytest.mark.asyncio
     async def test_an_ask_rule_gained_before_the_first_prompt_stops_the_session(
@@ -727,16 +731,16 @@ class TestClientSeam:
         assert killed == []
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("mode", ["default", "plan", "acceptEdits", "dontAsk"])
+    @pytest.mark.parametrize("mode", ["default", "plan", "acceptEdits"])
     async def test_a_mode_that_still_asks_about_crew_tools_is_kept(
         self, tmp_path, agents_dir, monkeypatch, mode
     ):
         """An operator's stricter or narrower mode is never widened to ``default``.
 
         ``plan`` is read-only and ``acceptEdits`` approves only file edits; each
-        still asks the host about an MCP call. ``dontAsk`` refuses what is not
-        pre-approved, so it runs nothing ``default`` would not. Each is left
-        exactly as the session started it.
+        still asks the host about an MCP call. Each is left exactly as the session
+        started it. ``dontAsk`` would refuse the shell and edit asks every such
+        session carries, so it is moved (``test_claude_gate_ask_rules.py``).
         """
         client = self._excluded_client(tmp_path, agents_dir, {"permissions": {}})
         sent, killed = self._pin_harness(client, monkeypatch)
@@ -1133,6 +1137,8 @@ class TestClientSeam:
             json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}), encoding="utf-8"
         )
         monkeypatch.setenv("HOME", str(home))
+        # Windows resolves the home from USERPROFILE, so name the user tier directly.
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
         _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
         work = tmp_path / "work"
         work.mkdir()
@@ -1402,8 +1408,7 @@ class TestClientSeam:
         permissions = options["settings"]["permissions"]
         assert "Read(./secrets/**)" in permissions["deny"]
         assert permissions["ask"] == [
-            *_SCHEDULER_ASKS,
-            "WebFetch",
+            *_CREW_ASKS,
             "Read",
             "Grep",
             "Glob",
@@ -1544,7 +1549,8 @@ class TestClientSeam:
         monkeypatch.setenv("USERPROFILE", str(home))
         work = tmp_path / "work"
         work.mkdir()
-        monkeypatch.setattr(harness_claude, "_claude_acp_argv_cache", (["/x/claude-agent-acp"], ""))
+        # A file that exists: a cached path that is gone is resolved again.
+        monkeypatch.setattr(harness_claude, "_claude_acp_argv_cache", ([__file__], ""))
         monkeypatch.setattr(
             harness_claude, "_claude_adapter_installed_version", lambda _argv: "0.84.0"
         )
@@ -1581,7 +1587,7 @@ class TestClientSeam:
         def _unresolvable():
             raise RuntimeError("roots could not be canonicalised")
 
-        monkeypatch.setattr(client_mod, "sandbox_credential_targets", _unresolvable)
+        monkeypatch.setattr(client_mod, "credential_rule_targets", _unresolvable)
         side = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE, side_read_only=True)
         with pytest.raises(client_mod.AcpError, match="could not be built"):
             await side._prepare_claude_side_read_denies()
@@ -1622,7 +1628,7 @@ class TestClientSeam:
         from kiro_crew.acp.harness import claude as claude_mod
         from kiro_crew.agent_sdk.drivers.acp import claude_adapter_honours_session_options
 
-        monkeypatch.setattr(client_mod, "_claude_acp_argv_cache", (["/x/claude-agent-acp"], ""))
+        monkeypatch.setattr(client_mod, "_claude_acp_argv_cache", ([__file__], ""))
         monkeypatch.setattr(client_mod, "_claude_adapter_installed_version", lambda argv: version)
         monkeypatch.setattr(claude_mod, "_claude_adapter_handshake_versions", {})
         assert claude_adapter_honours_session_options() is expected
@@ -1641,7 +1647,7 @@ class TestClientSeam:
         from kiro_crew.acp.harness import claude as claude_mod
         from kiro_crew.agent_sdk.drivers.acp import claude_adapter_honours_session_options
 
-        argv = ["/x/claude-agent-acp"]
+        argv = [__file__]
         monkeypatch.setattr(client_mod, "_claude_acp_argv_cache", (argv, ""))
         monkeypatch.setattr(client_mod, "_claude_adapter_installed_version", lambda argv: "")
         monkeypatch.setattr(claude_mod, "_claude_adapter_handshake_versions", {})

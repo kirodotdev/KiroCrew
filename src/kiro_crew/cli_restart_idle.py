@@ -36,9 +36,10 @@ from dataclasses import dataclass
 from typing import NoReturn
 
 from kiro_crew.cli_server_peer import (
-    _CLI_LOOPBACK,
     _GatewayPeerRefused,
     _owner_verified_secret_urlopen,
+    loopback_dial_host,
+    loopback_url_host,
 )
 from kiro_crew.config.loader import read_local_secret
 from kiro_crew.loopback_http import deadline_expired
@@ -127,9 +128,9 @@ def _ask_gate(
     *commit*: an idle answer also pauses and fences admission for the restart
     that follows. *release* reopens it when that restart did not happen.
     """
-    url = f"http://{_CLI_LOOPBACK}:{port}/api/restart/when-idle"
+    url = f"http://{loopback_url_host(port)}:{port}/api/restart/when-idle"
     headers = {"Content-Type": "application/json"}
-    secret = read_local_secret(port, dial_host=_CLI_LOOPBACK)
+    secret = read_local_secret(port, dial_host=loopback_dial_host(port))
     if secret:
         headers["X-Internal-Secret"] = secret
     flags = {
@@ -189,11 +190,22 @@ def _ask_gate(
     background = body.get("background")
     if not isinstance(turns, int) or not isinstance(background, int):
         raise _GateFailed("the gateway's idle check answered without its counts")
+    idle = body.get("idle") is True
+    claims = body.get("cron_claims")
+    if idle and isinstance(claims, int) and claims > 0:
+        # A gateway that answers idle over claimed cron runs (an older one counts
+        # them in `cron_claims` only): a restart's cron stop cancels them and
+        # nothing reruns them, so they are background work, and the hold this
+        # committing ask took is given back.
+        idle = False
+        background += claims
+        if commit:
+            _release_gate(port)
     identity = body.get("service_identity")
     named = _read_holders(body.get("holders"), body.get("holders_more", 0))
     holders, holders_more = named if named is not None else ([], 0)
     return _Verdict(
-        "idle" if body.get("idle") is True else "busy",
+        "idle" if idle else "busy",
         turns,
         background,
         service_managed=body.get("service_managed") is True,

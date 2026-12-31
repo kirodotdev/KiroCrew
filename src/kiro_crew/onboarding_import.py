@@ -334,6 +334,9 @@ def _write_memory(
             source="import",
             preserve_existing=True,
             defer_embedding=True,
+            # The import dedups by exact text: an edited chunk is a new row, not a
+            # v1 repeat of the older version that shares its first 80 characters.
+            exact_text=True,
         )
         if written:
             return _WriteOutcome("imported")
@@ -756,7 +759,6 @@ def apply_import(
 #: Mirrored name -> the module that holds it, the one place its value lives. Read
 #: from here by ``__getattr__``, so the facade binds none of these names itself.
 _EXPORTS: dict[str, str] = {
-    # onboarding_scan
     "_MAX_FILES": "kiro_crew.onboarding_scan",
     "_MAX_WALK_ENTRIES": "kiro_crew.onboarding_scan",
     "_MAX_DB_BYTES": "kiro_crew.onboarding_scan",
@@ -764,17 +766,14 @@ _EXPORTS: dict[str, str] = {
     "_sqlite_columns": "kiro_crew.onboarding_scan",
     "_toml": "kiro_crew.onboarding_scan",
     "_is_link_like": "kiro_crew.onboarding_scan",
-    # onboarding_plan
     "_MAX_SKILL_BYTES": "kiro_crew.onboarding_plan",
     "_MAX_MCP_SERVERS": "kiro_crew.onboarding_plan",
     "_MAX_IMPORTED_LESSONS": "kiro_crew.onboarding_plan",
-    # onboarding_apply
     "_has_symlink_component": "kiro_crew.onboarding_apply",
     "_install_skill_tree": "kiro_crew.onboarding_apply",
     "_preserve_replaced_tree": "kiro_crew.onboarding_apply",
     "_preserve_replaced_json": "kiro_crew.onboarding_apply",
     "_write_json": "kiro_crew.onboarding_apply",
-    # onboarding_sources.lineage
     "_MAX_DB_ROWS": "kiro_crew.onboarding_sources.lineage",
     "_scan_lineage_install": "kiro_crew.onboarding_sources.lineage",
     # The standard library defines this one. Its owner here is the Gemini adapter,

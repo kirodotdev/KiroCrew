@@ -24,15 +24,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import json
 import logging
 import sys
 import time
 from collections.abc import Iterable, Iterator
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
 from aiohttp import web
 
+from kiro_crew.dashboard import crew_api_chat_list_events, short_list
+from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.state_parts import refresh_coalesce as _refresh_coalesce
 from kiro_crew.dashboard.state_parts.dashboard_services import _persistence_for, _websocket_for
 from kiro_crew.dashboard.state_parts.sidebar_stores import _safe_folder_tree
@@ -51,10 +54,12 @@ from kiro_crew.dashboard.state_parts.slots_frame import (
     _SLOTS_BROADCAST_INTERVAL_S,
     _attach_slot_parents,
     _published_queued_by_slot,
+    _running_by_slot,
     _slots_broadcast_interval_for,
     _slots_serialization_note,
     _slots_ws_envelope,
     _slots_ws_frame,
+    _subagent_row_fields,
 )
 from kiro_crew.dashboard.state_parts.transcript_rows import chat_message_frame
 from kiro_crew.dashboard.websocket_hub import SLOT_DIFF_WS_FLAG, SLOT_PATCH_WS_FLAG, WsPayload
@@ -69,7 +74,8 @@ logger = logging.getLogger("kiro_crew.dashboard.state")
 #: Fields a ``push_slot_patch`` row may carry. Each reads the same in a one-row
 #: patch as in the full frame because its projection is identical for every
 #: audience; per-audience fields such as ``source_links`` require a full frame.
-#: The sub-agent counts (``subagents_running`` / ``subagents_queued``)
+#: The sub-agent counts (``subagents_running`` / ``subagents_running_routed`` /
+#: ``subagents_queued``)
 #: are deliberately NOT here: they are derived from the sub-agent manager rather
 #: than the slot row, so ``push_subagent_patch`` re-states them on lifecycle flushes.
 _SLOT_PATCH_FIELDS = frozenset(
@@ -191,6 +197,57 @@ def suspend_slots_push(self: DashboardState) -> "Iterator[Callable[[str], None]]
                     )
 
 
+class _DroppedPushes:
+    """One :func:`drop_slots_push` block: what it covers is dropped until it ends."""
+
+    __slots__ = ("ended",)
+
+    def __init__(self) -> None:
+        self.ended = False
+
+
+_DROPPED: contextvars.ContextVar[_DroppedPushes | None] = contextvars.ContextVar(
+    "dropped_slots_pushes", default=None
+)
+
+
+@contextlib.contextmanager
+def drop_slots_push(self: DashboardState) -> "Iterator[None]":
+    """Drop the slot lists this block's own code asks for, and nobody else's.
+
+    For the startup restore, which builds many chats in a row and sends the list itself,
+    at a pace (:meth:`publish_restored_slots`) and once more at its end: a list per chat
+    is O(N²) work. What else runs meanwhile, a turn or an approval card, reaches the
+    page as always. The caller owes one list after the block. A task the block started is
+    covered only while the block is open.
+    """
+    block = _DroppedPushes()
+    token = _DROPPED.set(block)
+    try:
+        yield
+    finally:
+        block.ended = True
+        _DROPPED.reset(token)
+
+
+def publish_restored_slots(self: DashboardState) -> bool:
+    """Send the slots restored so far, while the startup restore goes on.
+
+    Returns whether a list was sent. Not while a request's :meth:`suspend_slots_push`
+    block is open (a create, a fork): it holds a half-built slot this list would show,
+    so the batch waits for the next call. The mint counter moves first, so no client
+    sees a slot whose index a new chat could take.
+    """
+    if self._slots_push_suspend:
+        return False
+    try:
+        self.reseed_slot_counter()
+        self._do_slots_broadcast()
+    except Exception:
+        logger.error("Slots broadcast failed during the startup restore", exc_info=True)
+    return True
+
+
 def _deferred_slots_flush(self: DashboardState, operation: str, retries_remaining: int) -> None:
     """Publish one fresh snapshot, retrying a deferred failure once.
 
@@ -277,6 +334,9 @@ def push_slots_update(self: DashboardState, *, legacy_only: bool = False) -> Non
     broadcast. An ordinary call absorbed into the same window widens the
     broadcast back to everyone.
     """
+    dropped = _DROPPED.get()
+    if dropped is not None and not dropped.ended:
+        return
     self._complete_slot_list_rebuild_if_ready()
     lock = self._slots_broadcast_lock
     if lock is not None:
@@ -491,7 +551,11 @@ def _do_slots_broadcast(self: DashboardState) -> None:
         self._emit_member_slot_transitions()
         return
 
-    yolo_active = self.is_yolo_active()  # expire first if needed
+    from kiro_crew.safety_override import safety_override
+
+    # The gateway grant only (expired first if needed): the frame's ``yolo`` is
+    # the app-wide switch, and a chat's own YOLO rides on its row (``chat_yolo``).
+    yolo_active = safety_override().is_active()
     # PUBLIC-repo chip status rides the general frame so any authenticated
     # dashboard user (SSE and WS both run on dashboard-user tokens) sees the
     # merged/closed/CI glyph for a repo whose lifecycle is already
@@ -601,6 +665,7 @@ def _do_slots_broadcast(self: DashboardState) -> None:
         "slots_partial": self.slot_list_rebuilding,
         "slots_held_keys": held_keys,
         "slots_hold_channels": hold_channels,
+        "slots_restoring": self.restore_progress if self.slot_list_rebuilding else None,
     }
     # Built once: the generic note, the owner frame and the diff senders all
     # carry this key set, so a field added to the envelope reaches each of them.
@@ -678,6 +743,10 @@ def _do_slots_broadcast(self: DashboardState) -> None:
             self._slots_broadcast_interval = _slots_broadcast_interval_for(frame_len)
 
     self._emit_member_slot_transitions()
+    # The Crew API's chat list events, from the rows this pass sent.
+    crew_api_chat_list_events.observe(self, slots_data)
+    # The same rows, for the short list a page reads before its socket's own.
+    short_list.observe(self, slots_data)
 
 
 def answer_slots_resync(self: DashboardState, ws: web.WebSocketResponse) -> None:
@@ -796,9 +865,12 @@ def push_slot_patch(self: DashboardState, key: str, fields: Iterable[str]) -> No
         raise ValueError(f"unsupported slot patch fields: {', '.join(unsupported)}")
     slot = self._slots.get(key)
     under_construction = getattr(self, "_slots_under_construction", None) or ()
-    if slot is None or key in under_construction:
+    if slot is None or key in under_construction or key in unlisted_ready_workers(self):
         self.push_slots_update()
         return
+    if "title" in field_names:
+        # A rename can reach every socket as a patch, with no slots pass after it.
+        crew_api_chat_list_events.observe_soon(self)
     row: dict[str, Any] | None = None
     if "title" in field_names:
         # A renamed title must also be the name a closed-creator label reads once this
@@ -859,22 +931,33 @@ def push_lineage_patch(self: DashboardState) -> None:
     for row in rows:
         crew = stamps.get(row["key"], _NO_CREW)
         mate = mate_stamps.get(row["key"], _NO_MATE)
-        value = (row.get("parent"), bool(row.get("lineage_pending")), crew, mate)
+        value = _LineageSent(
+            parent=row.get("parent"),
+            lineage_pending=bool(row.get("lineage_pending")),
+            crew_stamps=crew,
+            mate_stamps=mate,
+        )
         before = sent.get(row["key"])
         if before == value:
             continue
         sent[row["key"]] = value
-        patch = {"key": row["key"], "parent": value[0], "lineage_pending": value[1]}
+        patch = {
+            "key": row["key"],
+            "parent": value.parent,
+            "lineage_pending": value.lineage_pending,
+        }
         # An adoption or a release can move a row into or out of a Crew Mode tree;
         # its two stamps ride along only when they moved.
-        if crew != (before[2] if before is not None and len(before) > 2 else _NO_CREW):
+        if crew != (before.crew_stamps if before is not None else _NO_CREW):
             patch["crew_root"], patch["crew_mode_root"] = crew
         # The same for a mate tree's two stamps (inert: no client reads them yet).
-        if mate != (before[3] if before is not None and len(before) > 3 else _NO_MATE):
+        if mate != (before.mate_stamps if before is not None else _NO_MATE):
             patch["mate_root"], patch["mate_dispatched_by"] = mate
         changed.append(patch)
     if not changed:
         return
+    # A moved parent is a chat row's ``parent_id``; no slots pass may follow.
+    crew_api_chat_list_events.observe_soon(self)
     if self._has_legacy_slots_audience():
         self.push_slots_update(legacy_only=True)
     if self._has_slot_patch_clients():
@@ -900,13 +983,20 @@ def push_subagent_patch(self: DashboardState) -> None:
     subs = getattr(self, "subagents", None)
     under_construction = getattr(self, "_slots_under_construction", None) or ()
     queued_by_slot = _published_queued_by_slot(subs)
+    running_by_slot = _running_by_slot(subs)
+    ready = unlisted_ready_workers(self)
     rows: list[dict[str, Any]] = []
     for s in self._slots.values():
-        if s.key in under_construction:
+        if s.key in under_construction or s.key in ready:
             continue
-        running = bool(subs and subs.running_agents_for(effective_session_key(s)))
-        queued = queued_by_slot.get(s.key, 0)
-        rows.append({"key": s.key, "subagents_running": running, "subagents_queued": queued})
+        rows.append(
+            {
+                "key": s.key,
+                **_subagent_row_fields(
+                    s, subs, running_by_slot, queued_by_slot, effective_session_key(s)
+                ),
+            }
+        )
     if self._has_legacy_slots_audience():
         self.push_slots_update(legacy_only=True)
     if self._has_slot_patch_clients():
@@ -977,12 +1067,23 @@ def push_slot_removed(self: DashboardState, key: str) -> None:
         ]
         self._send_slot_patch({"slots": restated, "removed": [key]})
     self._emit_member_slot_transitions()
+    # A close can reach every socket as a patch, with no slots pass after it.
+    crew_api_chat_list_events.observe_soon(self)
 
 
 #: A row outside every Crew Mode tree: no root to name, not a root itself.
 _NO_CREW: tuple[str, bool] = ("", False)
 #: A row outside every mate tree: no ``mate_root``, no ``mate_dispatched_by``.
 _NO_MATE: tuple[str, str] = ("", "")
+
+
+class _LineageSent(NamedTuple):
+    """What :func:`push_lineage_patch` last sent for one row."""
+
+    parent: Any
+    lineage_pending: bool
+    crew_stamps: tuple[str, bool]
+    mate_stamps: tuple[str, str]
 
 
 def _crew_stamps(
@@ -1120,7 +1221,8 @@ def push_refresh(self: DashboardState, *kinds: str) -> None:
     client guessing on a timer.
 
     Supported kinds: ``crons``, ``lessons``, ``agents``, ``history``,
-    ``turn_end``, ``taskrunner``, ``mcp_servers``.
+    ``turn_end``, ``taskrunner``, ``mcp_servers``, ``artifact_folders``,
+    ``voice``, ``cloud_launches``.
 
     A lone ``turn_end`` goes through ``refresh_coalesce``, at most one frame per window.
     """
@@ -1130,6 +1232,10 @@ def push_refresh(self: DashboardState, *kinds: str) -> None:
     if kinds == (_refresh_coalesce.TURN_END_KIND,):
         _refresh_coalesce.coalescer_for(self).push()
         return
+    if "crons" in kinds:
+        from kiro_crew.dashboard.inbox_settle import settle_jobs
+
+        settle_jobs(self)
     self._broadcast({"_type": "refresh", "kinds": ",".join(kinds)})
 
 
@@ -1207,6 +1313,7 @@ def _broadcast(self: DashboardState, note: dict[str, Any]) -> None:
                 "slotsPartial": note.get("slotsPartial", False),
                 "slotsHeldKeys": note.get("slotsHeldKeys", ()),
                 "slotsHoldChannels": note.get("slotsHoldChannels", False),
+                "slotsRestoring": note.get("slotsRestoring"),
                 # Consumed by ``_send_ws_all``; never serialized to a client.
                 "_legacy_only": bool(note.get("_legacy_only", False)),
             }
@@ -1231,6 +1338,7 @@ def _broadcast(self: DashboardState, note: dict[str, Any]) -> None:
                     slots_partial=bool(ws_data["slotsPartial"]),
                     slots_held_keys=ws_data["slotsHeldKeys"],
                     slots_hold_channels=bool(ws_data["slotsHoldChannels"]),
+                    slots_restoring=ws_data["slotsRestoring"],
                 )
             )
         elif msg_type == "slot_title":
@@ -1337,6 +1445,11 @@ def _send_ws_owners(
 
 def broadcast_ws(self: DashboardState, msg_type: str, data: WsPayload) -> None:
     _websocket_for(self).broadcast_ws(msg_type, data)
+    # A chat's own Crew API stream reads its tool and plan frames here, after the
+    # frame is sent: a type check first, no await and nothing raised.
+    from kiro_crew.dashboard import crew_api_chat_events
+
+    crew_api_chat_events.on_frame(self, msg_type, data)
 
 
 def broadcast_context_usage(self: DashboardState, slot_key: str, payload: dict) -> None:
@@ -1349,6 +1462,14 @@ async def deliver_ws_owners(self: DashboardState, msg_type: str, data: WsPayload
 
 async def deliver_ws_owners_bytes(self: DashboardState, payload: bytes) -> int:
     return await _websocket_for(self).deliver_ws_owners_bytes(payload)
+
+
+async def deliver_ws_host_owners(self: DashboardState, msg_type: str, data: WsPayload) -> int:
+    return await _websocket_for(self).deliver_ws_host_owners(msg_type, data)
+
+
+async def deliver_ws_host_owners_bytes(self: DashboardState, payload: bytes) -> int:
+    return await _websocket_for(self).deliver_ws_host_owners_bytes(payload)
 
 
 def broadcast_ws_owners(self: DashboardState, msg_type: str, data: WsPayload) -> None:

@@ -252,10 +252,10 @@ async def test_discover_install_refuses_a_builtin_name(
 ) -> None:
     from kiro_crew.dashboard.handlers import mcp_discover
 
-    async def _plan(_server_id: str) -> tuple[str, dict, str, list[str]]:
-        return _BUILTIN, {"command": "x"}, "npm", []
+    async def _plan(_server_id: str, _provider: str = "") -> tuple[str, dict, str, list[str]]:
+        return _BUILTIN, {"command": "x"}, "npm", [], "Docker"
 
-    monkeypatch.setattr(mcp_discover, "official_install_plan", _plan)
+    monkeypatch.setattr(mcp_discover, "registry_install_plan", _plan)
     resp = await mcp_discover.api_mcp_discover_install(
         _request({"provider": "official", "id": "io.example/kirocrew-core"})
     )

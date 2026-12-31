@@ -330,9 +330,9 @@ jobs:
       - name: Build desktop app
         # bash (Git Bash): the build script is bash, and `make` is not on the
         # Windows runner image -- the Makefile target only adds a local-dev
-        # node-bin-dir PATH nicety that CI's setup-node already covers. No
-        # bundled kiro-cli (BUNDLE_KIRO_CLI defaults to 0 in the script): the
-        # app detects the user's own install.
+        # node-bin-dir PATH nicety that CI's setup-node already covers. The
+        # app carries no kiro-cli: every chat runs the KAS engine the script
+        # stages into backend-dist/kas/.
         shell: bash
         run: bash packaging/build-desktop.sh
         env:

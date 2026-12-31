@@ -46,6 +46,9 @@ _ROW_RE = re.compile(r"\*\*(?P<display>[^*]+)\*\* \(`(?P<slug>[a-z0-9-]+)`\)")
 #: Crew accepts no new built-in app), so only the counts it can still reach are listed;
 #: a count outside them fails loudly rather than silently passing an unspelled number.
 _COUNT_WORDS = {
+    1: "One",
+    2: "Two",
+    3: "Three",
     4: "Four",
     5: "Five",
     6: "Six",
@@ -167,11 +170,12 @@ def test_both_pages_state_the_shipped_count(doc_text: str, index_text: str) -> N
         f"{total} apps ship and this test has no spelling for that; extend `_COUNT_WORDS` "
         "and update both pages."
     )
+    ship = "app ships" if total == 1 else "apps ship"
     assert (
-        f"{expected} apps ship inside the Kiro Crew package" in doc_text
+        f"{expected} {ship} inside the Kiro Crew package" in doc_text
     ), f"apps.md's lead paragraph must say {expected!r} — {total} apps ship today."
     assert (
-        f"{expected} apps ship in the package" in index_text
+        f"{expected} {ship} in the package" in index_text
     ), f"index.md's Apps row must say {expected!r} — {total} apps ship today."
 
 
@@ -251,7 +255,8 @@ def test_the_agents_bullet_names_every_app_and_its_count(doc_text: str) -> None:
 @pytest.mark.parametrize(
     ("label", "field", "end"),
     [
-        ("Skills", "skills", " each add"),
+        # "<A> and <B> each add their own", or "<A> adds its own" for one app.
+        ("Skills", "skills", r" (?:each add|adds) "),
         # "<A> and <B> each run their own", or "<A> runs its own" for one app.
         ("MCP tools", "mcpServers", r" (?:each run|runs) "),
         ("Scheduled jobs", "crons", " declares crons"),

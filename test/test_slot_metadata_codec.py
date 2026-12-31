@@ -68,6 +68,7 @@ _POPULATED: dict = {
     "context_withheld": frozenset({"lessons", "memory"}),
     "crew_mode_agent": "kirocrew-conductor",
     "app_agent_owner": "pr-bulk-ops/agent-a",
+    "reply_language": "zh",
     "session_title_notice": {"app": "ws-app", "item_id": "new-workspace", "project_dir": "/srv/p"},
     "project": "/srv/p",
     "_project_picked": True,
@@ -78,6 +79,7 @@ _POPULATED: dict = {
     "_turn_in_flight_prompt": PROMPT,
     "mode": "focus",
     "_created_by": "member-x",
+    "_nest_parent": "chat-parent",
     "folder_id": "folder-1",
     "_channel_folder_filed": True,
     "_origin": "cron",
@@ -97,6 +99,7 @@ _POPULATED: dict = {
     "_session_notice_marks": ["0123456789abcdef", "fedcba9876543210"],
     "forked_from": "parent-slot",
     "forked_from_created_at": "2026-01-01T00:00:00",
+    "fork_copy_end_mid": "mid-child-last-copy",
     "fork_point_mid": "mid-parent-3",
     "fork_point_ts": "2026-10-29T12:00:00Z",
     "fork_direction": "tail",
@@ -117,6 +120,9 @@ _APPLIED = {
     "turn_in_flight_generation": "turn_generation",
     "turn_in_flight_prompt": "turn_prompt",
 }
+#: Fields a save never puts on the line, whatever the slot holds: the running turn is
+#: kept in ``history_turn_state``. With the cleared value a merge writes.
+_BESIDE = {"turn_in_flight_generation": 0, "turn_in_flight_prompt": None}
 
 
 #: The key order each save form writes for the keys saved files already carry: the
@@ -159,6 +165,7 @@ _BASE_LINE_ORDER = (
     "app",
     "origin",
     "created_by",
+    "nest_parent",
     "attribution",
     "participants",
     "artifact",
@@ -220,6 +227,7 @@ _BASE_MERGE_ORDER = (
     "app",
     "origin",
     "created_by",
+    "nest_parent",
     "attribution",
     "participants",
     "linked_session_key",
@@ -321,6 +329,8 @@ def _value(slot, applied, row):
 
 
 def _expected(source, row):
+    if row.key in _BESIDE:
+        return _BESIDE[row.key]
     if row.key == "queued_prompts":
         return durable_queue_entries(source._queue)
     return _value(source, None, row) if row.key not in _APPLIED else getattr(source, row.attr)
@@ -399,6 +409,7 @@ def test_the_table_declares_every_asymmetry_the_readers_had():
         "instance_id": ["recent", "restore"],
         "remote_slot": ["recent", "restore"],
         "created_by": ["recent", "restore"],
+        "nest_parent": ["recent", "restore"],
         "app": ["recent", "restore"],
         "theme_consent": ["resume"],
         "theme_consent_sha": ["resume"],
@@ -467,9 +478,16 @@ def test_both_save_forms_write_every_slot_owned_key(tmp_path, monkeypatch):
     slot = _populated(state)
     line = codec.encode(slot, folds=_full_folds(slot))
     merge = codec.encode(slot, merge=True, folds=_full_folds(slot))
-    assert sorted(SLOT_OWNED_META_KEYS - set(line)) == []
+    beside = {*_BESIDE, "turn_in_flight_anchor"}
+    assert not beside & set(line)
+    assert sorted(SLOT_OWNED_META_KEYS - beside - set(line)) == []
+    assert {key: merge[key] for key in _BESIDE} == _BESIDE
     assert (
-        sorted(SLOT_OWNED_META_KEYS - {"_type", "created_at", "last_consolidated"} - set(merge))
+        sorted(
+            SLOT_OWNED_META_KEYS
+            - {"_type", "created_at", "last_consolidated", "turn_in_flight_anchor"}
+            - set(merge)
+        )
         == []
     )
     # Each form writes in the codec's declared order...
@@ -526,7 +544,8 @@ def test_the_full_save_clears_by_absence_and_the_merge_by_a_falsy_value(tmp_path
     assert {key: merge[key] for key in cleared} == cleared
     assert not set(cleared) & set(line)
     # Identity and once-flags are never written as cleared values by either form.
-    for key in ("agent", "app", "origin", "created_by", "auto_tagged", "human_seen", "executor"):
+    identity = ("agent", "app", "origin", "created_by", "nest_parent", "auto_tagged", "human_seen")
+    for key in (*identity, "executor"):
         assert key not in merge and key not in line, key
     # The two forms differ on the default workspace.
     assert merge["workspace"] == "default" and "workspace" not in line

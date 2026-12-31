@@ -50,7 +50,8 @@ from kiro_crew.task_reporter import build_status
 
 #: These tests start background helper turns, which are skipped while the host's
 #: memory posture is critical (see ``ample_host_free_memory``).
-pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
+# Some tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory", "task_runner_on")
 
 # doubles
 
@@ -162,7 +163,7 @@ class FakeSessions:
     async def close_all(self):
         pass
 
-    async def remove(self, key):
+    async def remove(self, key, *, forget_unused_start=False):
         pass
 
     async def destroy(self, key):
@@ -587,8 +588,8 @@ class TestAutoTitleToolRejection:
             "C1",
             "slack:t2",
             None,
-            "hi",
-            "hello",
+            "review the deploy plan",
+            "on it",
             pin=_PRESENT_PIN,
         )
         assert "slack:t2" not in h._titled_threads

@@ -19,6 +19,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import served_dist
+from kiro_crew.dashboard.persistence_watchdog import not_saving_cause
 from kiro_crew.platform.update_capability import runs_in_container
 from kiro_crew.release_channel import channel as _release_channel_of_build
 from kiro_crew.safety_override import cached_disabled_approval_modes
@@ -40,7 +42,7 @@ _CONTAINER_SIGN_IN_COMMAND = "docker exec kirocrew kirocrew token"
 
 
 #: The entry point the gateway serves (``server.py``'s ``_DIST_DIR``).
-_SERVED_INDEX = Path(__file__).resolve().parent.parent.parent / "static" / "dist" / "index.html"
+_SERVED_INDEX = served_dist.dist_dir() / "index.html"
 
 
 def served_bundle_id(index: Path | None = None) -> str:
@@ -84,17 +86,33 @@ def served_bundle_id(index: Path | None = None) -> str:
 
 
 def _count_lessons(self: DashboardState) -> int | None:
-    """Count available Global lessons without blocking the recovery dashboard."""
+    """Count available Global lessons without blocking the recovery dashboard.
+
+    One tier answers, the tier ``GET /api/lessons`` reads: the vector store
+    once it holds a lesson that decodes (a V2 store always), else the global
+    JSONL file. The boot migration copies ``lessons.jsonl`` into the vector
+    store and keeps the file, so the file's rows are not added to the store's.
+    Global rows only: the list's JSONL tier also shows workspace files, which
+    this does not read. On a V1 store with lessons the list's decode check
+    also runs; like the count, the store keeps its answer until a write.
+    Callers run this off the loop.
+    """
     from kiro_crew.memory_startup import MemoryStartupUnavailable
 
     try:
-        count = len(self.lessons.load_all())
-        if self.context_builder:
-            vs = self.context_builder.memory.vector_store
-            if vs:
-                # COUNT(*) keeps status polling from materializing lessons.
-                count += vs.count_lessons()
-        return count
+        # Read first: it raises MemoryStartupUnavailable for a store in recovery.
+        jsonl_count = len(self.lessons.load_all())
+        vs = self.context_builder.memory.vector_store if self.context_builder else None
+        if vs:
+            # COUNT(*) keeps status polling from materializing lessons.
+            count = vs.count_lessons()
+            if vs.algorithm_version == "v2":
+                return count
+            # The list's own test (cron_lessons._vector_tier_populated): a V1 store
+            # whose lesson rows all fail to decode leaves the list on the JSONL file.
+            if count > 0 and vs.has_any_decodable_lesson():
+                return count
+        return jsonl_count
     except MemoryStartupUnavailable:
         # The selected store's Recovery view supplies the diagnostic. Keep
         # the dashboard shell usable and do not misreport unavailable as 0.
@@ -146,7 +164,7 @@ def status_snapshot(
     computed here: the only production caller is
     ``status_counts.cached_status_snapshot``, which loads both counts off
     the event loop through the shared count cache. Computing them inline
-    would run ``_count_lessons`` (a JSONL read plus a SQLite ``COUNT(*)``)
+    would run ``_count_lessons`` (a JSONL read plus SQLite reads)
     and ``crons.count_enabled_from_disk`` (a ``crons.json`` parse) on the
     loop thread -- the ``no-blocking-call-on-event-loop`` freeze class this
     emitter path exists to avoid. ``None`` means the count is unknown and
@@ -336,6 +354,10 @@ def status_snapshot(
         "background_turns": (
             background_turns if background_turns is not None else self.background_turn_stats()
         ),
+        # Why new messages are not being saved ("disk_full", "quota",
+        # "read_only"), or None while saving works. Set by the persistence
+        # watchdog; the page shows it as a banner. An in-memory read.
+        "data_home_not_saving": not_saving_cause(),
     }
 
 

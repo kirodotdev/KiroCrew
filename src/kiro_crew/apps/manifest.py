@@ -12,7 +12,6 @@ app-specific fields.
 from __future__ import annotations
 
 import json
-import os
 import posixpath
 import re
 import sys  # noqa: F401 -- callers patch manifest.sys.platform, which PlatformConfig reads
@@ -136,6 +135,18 @@ from kiro_crew.apps.manifest_contributes import (  # noqa: F401
     _normalize_status_path,
     _strict_int,
 )
+from kiro_crew.apps.manifest_guide_targets import (  # noqa: F401
+    _CONTROL_RE,
+    _GUIDE_TARGET_KEYS,
+    GUIDE_TARGET_ID_RE,
+    MAX_GUIDE_TARGET_ID,
+    MAX_GUIDE_TARGET_LABEL,
+    MAX_GUIDE_TARGET_PAGE,
+    MAX_GUIDE_TARGETS_PER_APP,
+    GuideTarget,
+    GuideTargetsConfig,
+    normalize_page,
+)
 from kiro_crew.apps.manifest_memory_providers import (  # noqa: F401
     _MEMORY_PROVIDER_KEYS,
     MAX_MEMORY_PROVIDERS_PER_APP,
@@ -231,6 +242,7 @@ from kiro_crew.user_json import loads_user_json
 #   ``manifest_sections`` -- the typed ``app.json`` blocks other than ``contributes``
 #   ``manifest_contributes`` -- the ``contributes`` block and its caps
 #   ``manifest_session_create`` -- the ``contributes.sessionCreateItems`` rows
+#   ``manifest_guide_targets`` -- the ``contributes.guideTargets`` controls
 
 
 # Expected JSON type per CronEntry field that from_dict type-gates; turns a
@@ -241,12 +253,14 @@ _CRON_FIELD_JSON_TYPES = {
     "command": "a string command",
     "env": "an object of string keys to string values",
     "script": "a string script path",
+    "hook": 'the string "on_schedule"',
     "timezone": "a string IANA zone name",
     "skip_dates": "an array of YYYY-MM-DD strings",
     "timeout": "a whole number of seconds",
     "timeout_secs": "a whole number of seconds",
     "strict_schedule": "a boolean",
     "auto_pause_after_failures": "a whole number of failed runs",
+    "alert_after_failures": "a whole number of failed runs",
 }
 
 #: Refusal for a manifest that schedules ``crons`` without the ``permissions.cron``
@@ -258,6 +272,32 @@ CRON_PERMISSION_REQUIRED_ERROR = (
     'crons is declared but permissions.cron is not: add "cron": true under '
     '"permissions" in app.json'
 )
+
+
+def _hook_cron_errors(manifest: AppManifest, cron: CronEntry) -> list[str]:
+    """Why hook cron *cron* cannot be scheduled, as ``check_hook_job`` will judge it."""
+    from kiro_crew.cron_service.fields import (
+        HOOK_JOB_UNKNOWN_HOOK,
+        check_hook_timeout_secs,
+        hook_job_field_refusal,
+    )
+    from kiro_crew.cron_service.model import APP_SCHEDULE_HOOK
+
+    if cron.hook != APP_SCHEDULE_HOOK:
+        return [f"cron entry {cron.name!r}: {HOOK_JOB_UNKNOWN_HOOK}"]
+    errors = [
+        f"cron entry {cron.name!r}: {hook_job_field_refusal(k)}" for k in cron.hook_refused_keys
+    ]
+    if not manifest.backend.hooks.on_schedule:
+        errors.append(
+            f"cron entry {cron.name!r}: hook {APP_SCHEDULE_HOOK!r} needs "
+            f"backend.hooks.{APP_SCHEDULE_HOOK} declared"
+        )
+    try:
+        check_hook_timeout_secs(cron.timeout_secs)
+    except ValueError as exc:
+        errors.append(f"cron entry {cron.name!r}: {exc}")
+    return errors
 
 
 def cron_permission_error(manifest: AppManifest) -> str:
@@ -286,6 +326,7 @@ def cron_permission_error(manifest: AppManifest) -> str:
 #:   ``update``, ``enable``, ``disable``, ``open``, ``dev``, ``migrate-cleanup``,
 #:   ``bot-grants``; ``apps/owner_ceilings_routes.py`` -- ``owner-ceilings``
 #: * ``apps/routes_kiro.py`` -- ``kiro``; ``apps/own_artifacts_routes.py`` -- ``artifacts``
+#: * ``apps/connection_call_routes.py`` -- ``connections``
 #: * ``dashboard/routes/system.py`` -- ``token``
 #: * ``apps/job_routes.py`` -- ``_jobs``
 #: * ``apps/sel_routes.py`` -- ``_sel``
@@ -303,6 +344,7 @@ CORE_APP_ROUTE_SEGMENTS = frozenset(
         "bot-grants",
         "browser-sites",
         "config",
+        "connections",
         "dev",
         "disable",
         "enable",
@@ -430,6 +472,34 @@ def app_endpoint_allowed(
         segment = _SEGMENT_BOUNDARY_RE.split(normalized.removeprefix(prefix), 1)[0]
         return segment not in reserved
     return False
+
+
+#: The separator of a URL path (never a filesystem path), as the router splits it.
+_URL_PATH_SEP = "/"
+
+
+def api_entry_errors(app_name: str, entries: list[str]) -> list[str]:
+    """Refuse a ``permissions.api`` prefix entry that names fewer than two path
+    segments before its first ``*``.
+
+    ``dashboard.token_auth_app_scope._api_pattern_matches`` reads such an entry
+    (``*``, ``/*``, ``/api``, ``/api/*``, ``/api*``, ``/a*``, ``/*/*``) as a grant of
+    every dashboard route. An ``=`` exact entry names one path and is kept, and so is
+    an inner one-segment ``*`` after two literal segments (``/api/crons/*/enable``).
+    """
+    errors: list[str] = []
+    for entry in entries:
+        pattern = entry.strip()
+        # A blank entry matches nothing at runtime, and an ``=`` entry names one path.
+        if not pattern or pattern.startswith("="):  # EXACT_API_ENTRY_MARK
+            continue
+        literal = pattern.split("*", 1)[0]
+        if len([seg for seg in literal.split(_URL_PATH_SEP) if seg]) < 2:
+            errors.append(
+                f"permissions.api entry {entry!r} covers too wide a prefix: name at "
+                f"least two path segments before any '*', such as '/api/apps/{app_name}/*'"
+            )
+    return errors
 
 
 #: Bounds for top-level config ownership declarations. These mirror the generic
@@ -750,19 +820,20 @@ class AppManifest:
         # UI overlay validation
         errors.extend(self.ui.frame_source_errors())
         errors.extend(self.permissions.list_errors())
+        errors.extend(api_entry_errors(self.name, self.permissions.api))
         seen_overlay_ids: set[str] = set()
         for overlay in self.ui.overlays:
             if not overlay.id:
                 errors.append("ui overlay missing required field: id")
                 continue
-            if not _OVERLAY_SLUG_RE.match(overlay.id):
+            if not _OVERLAY_SLUG_RE.fullmatch(overlay.id):
                 errors.append(f"ui overlay id must be kebab-case: {overlay.id!r}")
             if overlay.id in seen_overlay_ids:
                 errors.append(f"ui overlay duplicate id: {overlay.id!r}")
             seen_overlay_ids.add(overlay.id)
             if not overlay.replaces:
                 errors.append(f"ui overlay {overlay.id!r} missing required field: replaces")
-            elif not _OVERLAY_SLUG_RE.match(overlay.replaces):
+            elif not _OVERLAY_SLUG_RE.fullmatch(overlay.replaces):
                 errors.append(
                     f"ui overlay {overlay.id!r}: replaces must be kebab-case: "
                     f"{overlay.replaces!r}"
@@ -815,7 +886,10 @@ class AppManifest:
             from kiro_crew.cron import is_valid_skip_date, is_valid_timezone
             from kiro_crew.cron_reserved_env import CRON_RESERVED_ENV_KEYS
             from kiro_crew.cron_service.fields import validate_create_timeouts
-            from kiro_crew.cron_service.model import validate_auto_pause_after_failures
+            from kiro_crew.cron_service.model import (
+                validate_alert_after_failures,
+                validate_auto_pause_after_failures,
+            )
         for cron in self.crons:
             if not cron.name:
                 errors.append("cron entry missing required field: name")
@@ -829,6 +903,8 @@ class AppManifest:
                 )
             if script_error := cron.script_spec_error():
                 errors.append(script_error)
+            if cron.hook:
+                errors.extend(_hook_cron_errors(self, cron))
             # Calendar fields are validated HERE as well as at the persistence
             # owner. register_app_crons_with_service catches a per-job
             # ValueError, logs it and moves on, so a bad zone shipped in a
@@ -864,7 +940,7 @@ class AppManifest:
                     )
             # Same create-time rule build_job enforces, so a bad pair is
             # reported at install/validate time instead of only as a logged
-            # per-job registration failure.
+            # per-job registration failure. A hook job's own range is checked above.
             try:
                 validate_create_timeouts(
                     cron.timeout, cron.timeout_secs, command=cron.command, script=cron.script
@@ -876,17 +952,27 @@ class AppManifest:
                     validate_auto_pause_after_failures(cron.auto_pause_after_failures)
                 except ValueError as exc:
                     errors.append(f"cron entry {cron.name!r}: {exc}")
+            if cron.alert_after_failures is not None:
+                try:
+                    validate_alert_after_failures(cron.alert_after_failures)
+                except ValueError as exc:
+                    errors.append(f"cron entry {cron.name!r}: {exc}")
             if cron.enabled_type_invalid:
                 errors.append(
                     f"cron entry {cron.name!r}: 'enabled' must be a JSON boolean "
                     "(true/false) — got a non-boolean value"
                 )
             if not (
-                cron.agent or cron.agent_sequence or cron.message or cron.command or cron.script
+                cron.agent
+                or cron.agent_sequence
+                or cron.message
+                or cron.command
+                or cron.script
+                or cron.hook
             ):
                 errors.append(
                     f"cron entry {cron.name!r}: must specify at least one of "
-                    "'agent', 'agent_sequence', 'message', 'command', or 'script'"
+                    "'agent', 'agent_sequence', 'message', 'command', 'script', or 'hook'"
                 )
         cron_grant_error = cron_permission_error(self)
         if cron_grant_error:
@@ -915,6 +1001,10 @@ class AppManifest:
         from kiro_crew.apps.app_frame import process_backed
 
         errors.extend(self.agentTools.validate(self.name, process_backed(self)))
+        # The ``ownerActions`` block (kept in ``extra``): its kinds and the app's own.
+        from kiro_crew.apps.owner_actions_manifest import block_of as owner_actions_block
+
+        errors.extend(owner_actions_block(self).errors)
         errors.extend(self.contributes.memoryProviders.validate(process_backed(self)))
 
         # A contributed command's `agent` is contained to the agents THIS app ships.
@@ -1328,7 +1418,9 @@ class AppManifest:
 
         perms_raw = data.get("permissions", {})
         permissions = (
-            Permissions.from_dict(perms_raw) if isinstance(perms_raw, dict) else Permissions()
+            Permissions.from_dict(perms_raw, str(data.get("name", "")))
+            if isinstance(perms_raw, dict)
+            else Permissions()
         )
 
         setup_raw = data.get("setup", {})
@@ -1455,7 +1547,12 @@ class AppManifest:
     @classmethod
     def from_json_file(cls, path: Path) -> AppManifest:
         """Parse from an ``app.json`` file."""
-        data = loads_user_json(read_bytes_with_retry(path).decode("utf-8"))
+        return cls.from_json_bytes(read_bytes_with_retry(path))
+
+    @classmethod
+    def from_json_bytes(cls, content: bytes) -> AppManifest:
+        """Parse the content of an ``app.json`` file."""
+        data = loads_user_json(content.decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError(f"app.json must be a JSON object, got {type(data).__name__}")
         return cls.from_dict(data)
@@ -1485,7 +1582,7 @@ NODE_ENTRY_POINT_SUFFIXES: tuple[str, ...] = (".js", ".mjs", ".cjs")
 
 #: The suffix the backend spawn launches as a shell script (``backend.type:
 #: "exec"`` chooses the same branch by declaration, and so does an extensionless
-#: executable whose first line is a shebang naming no ``python``).
+#: file whose first line is a shebang naming no ``python``).
 SHELL_ENTRY_POINT_SUFFIX = ".sh"
 
 
@@ -1500,28 +1597,29 @@ def spawn_launches_entry_point_as_python(manifest: AppManifest, app_root: Path) 
     transport block after the launch is built) -- and a node or shell child gets
     none of the three: its dependencies land beside it, unreachable. Mirrors the
     spawn's own dispatch (``_start_app_backend_body``, ``_is_shell_entry``): an
-    explicit ``backend.type`` of ``node`` or ``exec``, a node suffix, or ``.sh``
-    is not Python; an extensionless EXECUTABLE whose first line is a shebang
-    naming no ``python`` is a shell launcher; everything else -- ``.py``, a dotted
+    explicit ``backend.type`` alone decides, and only ``node`` and ``exec`` are
+    not Python. With none, a node suffix or ``.sh`` is not Python; an
+    extensionless file whose first line is a shebang naming no ``python`` is a
+    shell launcher, executable or not; everything else -- ``.py``, a dotted
     file name such as ``server.main``, an extensionless script the spawn feeds
     to the interpreter -- is Python. Asked of the tree the spawn will resolve
-    the name under, like :func:`file_entry_point_refusal`; an extensionless
-    entry that is not there yet is judged by name alone.
+    the name under; an extensionless entry :func:`file_entry_point_refusal`
+    refuses, one that is not there yet included, is judged by name alone.
     """
     entry_point = manifest.backend.entryPoint
-    if manifest.backend.type in ("node", "exec"):
-        return False
+    if manifest.backend.type:
+        return manifest.backend.type not in ("node", "exec")
     if entry_point.endswith(NODE_ENTRY_POINT_SUFFIXES) or entry_point.endswith(
         SHELL_ENTRY_POINT_SUFFIX
     ):
         return False
     if "." in entry_point.rsplit("/", 1)[-1]:
         return True
-    entry = app_root / entry_point
+    # Never open what the spawn would refuse: a FIFO with no writer blocks the open.
+    if file_entry_point_refusal(entry_point, app_root):
+        return True
     try:
-        if not os.access(entry, os.X_OK):
-            return True
-        with open(entry, "rb") as fh:
+        with open(app_root / entry_point, "rb") as fh:
             first_line = fh.readline(256)
     except OSError:
         return True

@@ -36,8 +36,10 @@ from kiro_crew.dashboard.chat_utils import (
     _MANUAL_RESUME_MSG,
     SESSION_START_FAILED_KIND,
     SYNTHETIC_RECOVERY_KIND,
+    subagent_event_slot,
 )
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
+from kiro_crew.session_surface import set_dashboard_surfaced
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 _START_TIMEOUT = "Request initialize timed out after 90s"
@@ -341,6 +343,138 @@ def test_a_live_queue_on_an_interrupted_session_is_still_left_to_the_runner(tmp_
     assert out["skipped"] == [{"slot": "live", "code": "slot_queue_pending"}]
 
 
+def _cut_long_turn(state, meta: dict | None = None, role: str = "user"):
+    """One request and 600 tool rows, cut by a restart and restored twice.
+
+    A restore keeps the newest 500 rows, so the window holds tool rows and the
+    restart's error row, and the request is among the rows older than it.
+    """
+    from kiro_crew.dashboard.chat_persistence import (
+        _rehydrate_slot_from_history,
+        _save_slot_to_history,
+    )
+
+    slot = state.get_or_create_slot("long")
+    slot.append(role, "audit every page", "msg msg-u", meta=meta)
+    for i in range(600):
+        slot.append("tool", f"read page {i}", "tool", meta={"done": True})
+    slot._turn_in_flight_generation = 7
+    for _ in range(2):
+        assert _save_slot_to_history(state, slot, force=True)
+        del state._slots["long"]
+        slot = _rehydrate_slot_from_history(state, "long")
+    assert not any(m["role"] == "user" for m in slot.messages)
+    assert slot._disk_older_durable_count > 0
+    return slot
+
+
+@pytest.mark.parametrize("card", [False, True])
+def test_a_turn_longer_than_the_window_is_resumed_as_its_request_ran(tmp_path, dispatched, card):
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+
+    state = _make_state(tmp_path)
+    slot = _cut_long_turn(state, {CARD_ORIGIN_META_KEY: True} if card else None)
+
+    out = _run(state)
+
+    assert out["resumed"] == ["long"]
+    # The row the in-chat Resume button reads gives the guard's answer.
+    assert slot.to_dict().get("has_conversation") is True
+    (entry,) = list(slot._queue)
+    assert entry["content"] == _MANUAL_RESUME_MSG
+    # A card's request continues as a card turn, with no person's authority.
+    assert entry["meta"].get(CARD_ORIGIN_META_KEY) is (True if card else None)
+    assert bool(entry.get("_directive_user_origin")) is not card
+
+
+@pytest.mark.parametrize(
+    ("outside", "card"),
+    [(False, False), (True, False), (None, True)],
+    ids=["ran-in-the-chats-mode", "ran-as-an-outside-text", "does-not-say"],
+)
+def test_a_webhook_chat_cut_in_its_first_turn_goes_on_as_that_turn_ran(
+    tmp_path, dispatched, outside, card
+):
+    """The webhook's message is the only request in the chat. The continuation keeps the
+    mode its turn ran with, and never gets a person's authority."""
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+    from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("hook")
+    said = {} if outside is None else {OUTSIDE_TEXT_META_KEY: outside}
+    slot.append("inject", "report the build", "msg", meta={"injectKind": "webhook", **said})
+    slot.append("tool", "echo a", "tool", meta={"done": True})
+    slot.append("error", "cut", "msg", meta={"kind": "gateway_restart_interruption"})
+    assert slot.to_dict().get("has_conversation") is True
+
+    out = _run(state)
+
+    assert out["resumed"] == ["hook"]
+    (entry,) = list(slot._queue)
+    assert entry["content"] == _MANUAL_RESUME_MSG
+    assert entry["meta"].get(CARD_ORIGIN_META_KEY) is (True if card else None)
+    assert entry["meta"][OUTSIDE_TEXT_META_KEY] is bool(outside)
+    assert not entry.get("_directive_user_origin")
+
+
+def test_a_long_turn_with_no_request_on_disk_continues_with_a_cards_limits(tmp_path, dispatched):
+    """A heartbeat prompt opened the turn, so no request row is among the older rows:
+    the chat resumes as its row says, and the continuation has no person's authority."""
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+
+    state = _make_state(tmp_path)
+    slot = _cut_long_turn(state, {"injectKind": "heartbeat"}, role="inject")
+
+    out = _run(state)
+
+    assert out["resumed"] == ["long"]
+    assert slot.to_dict().get("has_conversation") is True
+    (entry,) = list(slot._queue)
+    assert entry["meta"].get(CARD_ORIGIN_META_KEY) is True
+    assert not entry.get("_directive_user_origin")
+
+
+def test_a_long_turn_whose_request_cannot_be_read_keeps_the_window_answer(
+    tmp_path, dispatched, monkeypatch
+):
+    from kiro_crew.dashboard import card_send
+
+    def unreadable(*_args):
+        raise OSError("transcript unreadable")
+
+    monkeypatch.setattr(card_send, "older_request_is_card", unreadable)
+    state = _make_state(tmp_path)
+    slot = _cut_long_turn(state)
+
+    out = _run(state)
+
+    assert out["skipped"] == [{"slot": "long", "code": "slot_empty"}]
+    assert slot.queue_depth == 0
+    dispatched.started.assert_not_awaited()
+
+
+def test_a_long_turn_whose_older_rows_moved_meanwhile_keeps_the_window_answer(
+    tmp_path, dispatched, monkeypatch
+):
+    from kiro_crew.dashboard import card_send
+
+    state = _make_state(tmp_path)
+    slot = _cut_long_turn(state)
+
+    def moved(*_args):
+        slot._disk_older_count += 1
+        return False
+
+    monkeypatch.setattr(card_send, "older_request_is_card", moved)
+
+    out = _run(state)
+
+    assert out["skipped"] == [{"slot": "long", "code": "slot_empty"}]
+    assert slot.queue_depth == 0
+    dispatched.started.assert_not_awaited()
+
+
 def test_a_refused_slot_is_reported_by_code_and_the_rest_resume(tmp_path, dispatched):
     state = _make_state(tmp_path)
     _interrupted(state.get_or_create_slot("fine"))
@@ -547,8 +681,9 @@ _COUNT_ROW_FIELDS = frozenset(
         "executor",
     }
 )
-#: Fields a fixture row names only where they are set.
-_OPTIONAL_ROW_FIELDS = frozenset({"crew_root", "cron_run_read_only"})
+#: Fields a fixture row names only where they are set. ``subagents_running_routed``
+#: is what the row SHOWS (lane, delegated pill), never what the count reads.
+_OPTIONAL_ROW_FIELDS = frozenset({"crew_root", "cron_run_read_only", "subagents_running_routed"})
 _TRANSCRIPTS = {
     "interrupted": _interrupted,
     "interrupted_long_ago": _interrupted_long_ago,
@@ -566,6 +701,8 @@ def _build_from_facts(state, entries: list[dict], monkeypatch) -> None:
     linked: set[str] = set()
     children: set[str] = set()
     building: set[str] = set()
+    running: list[SimpleNamespace] = []
+    surfaced: set[str] = set()
     for entry in entries:
         facts = entry["facts"]
         slot = state.get_or_create_slot(entry["key"])
@@ -578,6 +715,16 @@ def _build_from_facts(state, entries: list[dict], monkeypatch) -> None:
             linked.add(slot.key)
         if facts.get("subagents_running"):
             children.add(ch.effective_session_key(slot))
+        if "linked_session_key" in facts:
+            slot.linked_session_key = facts["linked_session_key"]
+            surfaced.add(facts["linked_session_key"])
+        if "run_subagent_parent" in facts:
+            # A child its cron run started: parented under the run's key, not the tab's.
+            running.append(
+                SimpleNamespace(
+                    parent_session_key=facts["run_subagent_parent"], root_session_key=""
+                )
+            )
         if facts.get("under_construction"):
             building.add(slot.key)
         if "executor" in facts:
@@ -592,7 +739,12 @@ def _build_from_facts(state, entries: list[dict], monkeypatch) -> None:
             slot._created_by = facts["created_by"]
     slot_type = type(next(iter(state._slots.values())))
     monkeypatch.setattr(slot_type, "linked_turn_running", property(lambda s: s.key in linked))
+    set_dashboard_surfaced(surfaced)
+    for parent in (agent.parent_session_key for agent in running):
+        # The routed case's precondition: the run's frames reach an open tab.
+        assert subagent_event_slot(parent) in state._slots, parent
     state.subagents = SimpleNamespace(
+        running=running,
         running_agents_for=lambda key: ["child"] if key in children else [],
         published_queued_depths=lambda: {},
         published_queued_labels=lambda: {},
@@ -600,6 +752,14 @@ def _build_from_facts(state, entries: list[dict], monkeypatch) -> None:
     state._slots_under_construction = building
 
 
+@pytest.fixture(name="surface_registry")
+def _surface_registry():
+    set_dashboard_surfaced(())
+    yield
+    set_dashboard_surfaced(())
+
+
+@pytest.mark.usefixtures("surface_registry")
 @pytest.mark.parametrize("case", _count_cases(), ids=lambda case: case["name"])
 def test_the_server_total_is_the_count_the_sidebar_reads_from_the_shared_fixture(
     case, tmp_path, dispatched, monkeypatch
@@ -632,7 +792,13 @@ def test_the_server_total_is_the_count_the_sidebar_reads_from_the_shared_fixture
         got = {field: payload[entry["key"]].get(field) for field in _COUNT_ROW_FIELDS}
         got["crew_root"] = payload[entry["key"]].get("crew_root") or None
         got["cron_run_read_only"] = payload[entry["key"]].get("cron_run_read_only")
-        assert got == {"crew_root": None, "cron_run_read_only": False, **want}, entry["key"]
+        got["subagents_running_routed"] = payload[entry["key"]].get("subagents_running_routed")
+        assert got == {
+            "crew_root": None,
+            "cron_run_read_only": False,
+            "subagents_running_routed": want["subagents_running"],
+            **want,
+        }, entry["key"]
 
     crew = case.get("crew_mode", False)
     picked = mod.collect_interrupted_idle(state, crew_mode=crew)
@@ -733,8 +899,9 @@ def test_a_failed_slots_push_fails_only_its_own_slot(tmp_path, dispatched, monke
     state = _make_state(tmp_path)
     _interrupted(state.get_or_create_slot("a"))
     _interrupted(state.get_or_create_slot("b"))
+    # The first push fails; every later one, the failed slot's own row push included, lands.
     monkeypatch.setattr(
-        state, "push_slots_update", MagicMock(side_effect=[RuntimeError("ws"), None])
+        state, "push_slots_update", MagicMock(side_effect=[RuntimeError("ws"), None, None])
     )
 
     out = _run(state)
@@ -836,6 +1003,7 @@ def test_a_second_press_during_a_run_is_refused_and_dispatches_nothing(
             "code": mod.RESUME_ALL_RUNNING_CODE,
             "run_id": first[1]["run_id"],
             "total": 3,
+            "wake": False,
         },
     )
     assert sorted(starts_after_first) == ["s0", "s1", "s2"], "one run, one start per slot"

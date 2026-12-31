@@ -22,9 +22,10 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import aclosing
 from typing import TYPE_CHECKING, Any, cast
 
-from kiro_crew.acp import relaunch_reload, stale_compaction
+from kiro_crew.acp import relaunch_reload, request_limit_gate, stale_compaction
 from kiro_crew.acp.client import AcpClient, AcpError
 from kiro_crew.acp.launch_tuning import switch_barrier
+from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import (
     ACP_BACKENDS_KIRO_SLASH_COMMANDS,
     EVENT_COMPACTION_STATUS,
@@ -43,6 +44,8 @@ if TYPE_CHECKING:
 #: The provider's own logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.providers.acp")
 
+_COMPACT_PROMPT_CONTEXT_MAX_CHARS = 4000
+
 
 def _to_llm_event(e: Any) -> LLMEvent:
     return LLMEvent(
@@ -57,8 +60,13 @@ def _to_llm_event(e: Any) -> LLMEvent:
         tool_purpose=e.tool_purpose,
         context_usage_pct=e.context_usage_pct,
         stop_reason=e.stop_reason,
+        # What the engine itself said and offered, for the owner's Crew API.
+        engine_stop_reason=e.engine_stop_reason,
+        engine_options=e.engine_options,
+        tool_facts=e.tool_facts,
         refusal=e.refusal,
         synthetic_completion=e.synthetic_completion,
+        tool_interrupted=getattr(e, "tool_interrupted", False),
         # Set only by the stale-turn watchdog. Dropping it here hides the stalled-turn
         # warning from every consumer that reads the stream through the provider.
         stale_idle_secs=e.stale_idle_secs,
@@ -102,6 +110,10 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # consumer never reads a contradicted call as an ordinary one.
         tool_call_id_reused=e.tool_call_id_reused,
         shell_classified=e.shell_classified,
+        # Dropping this refuses a codex read that breaks an owner's rule with no card.
+        stated_commands=e.stated_commands,
+        stated_input=e.stated_input,
+        judged_as=e.judged_as,
         # Dropping this would let a KAS spawn reach the prompt unvetted
         # against the spawn policy on this surface.
         spawn_target=e.spawn_target,
@@ -115,6 +127,9 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # Dropping this would let trust answer KAS's ask on an organisation's web
         # rule when the policy record is missing (``web_ask_rule``).
         kas_managed_ask=e.kas_managed_ask,
+        # Dropping this would let the folder's path replace the command a call's
+        # PostToolUse hooks are shown (``AcpEvent.folder_round``).
+        folder_round=e.folder_round,
         # Dropping it hides the reason box on a KAS card, and the reason with it.
         takes_rejection_reason=e.takes_rejection_reason,
         # Dropping this would leave every spec-granted KAS built-in prompting on
@@ -131,6 +146,10 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # spec-write-allowlist row reads this.
         spec_write_allowlist=e.spec_write_allowlist,
         spec_write_cwd=e.spec_write_cwd,
+        session_cwd=e.session_cwd,
+        asking_session=e.asking_session,
+        # The self-kill floor's real ``$KIROCREW_SCRATCH``; dropping it only refuses.
+        scratch_binding=e.scratch_binding,
         # Same row as spec_granted_builtins, with the denies it is checked against.
         spec_denied_grant=e.spec_denied_grant,
         # Dropping this would let a Bot worker run a command its spec's unjudged
@@ -179,9 +198,12 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # the answer a backend produced after compacting, and without
         # ``control_notice`` it counts the adapter's "Compacting..." notice
         # as the turn's reply, which shadows the post-compaction
-        # continuation and leaves the request unanswered.
+        # continuation and leaves the request unanswered. Without
+        # ``notice_proven`` the notice text shows beside the compaction card.
         synthesized=e.synthesized,
         control_notice=e.control_notice,
+        notice_proven=e.notice_proven,
+        job_notice=e.job_notice,
         # The fork point a later rewind cuts the native conversation at.
         message_id=e.message_id,
         runtime_global=e.runtime_global,
@@ -287,6 +309,9 @@ async def stream(
                 send,
                 lambda: self.context_incarnation,
                 cancel_keeps_history=lambda: self.capabilities.keeps_history_on_cancel,
+                unanswered_failure_keeps_history=lambda: (
+                    self.capabilities.keeps_history_on_unanswered_failure
+                ),
             )
         ) as events:
             async for e in events:
@@ -385,7 +410,8 @@ async def stream_unsolicited(
     """Yield the events of the turn the agent started on its own, sending nothing.
 
     Yields nothing when no such turn is pending or a prompt took its frames. No
-    prompt is sent, so the essential-context receipts are left as they are.
+    prompt is sent, so no essential-context receipt is earned; a compaction in the
+    turn voids them all, on each layer that keeps its own.
     """
     client = self._client
     if not isinstance(client, AcpClient):
@@ -394,6 +420,7 @@ async def stream_unsolicited(
         if isinstance(client, AcpSessionProvider):
             async with aclosing(client.stream_unsolicited(timeout)) as shared_events:
                 async for e in shared_events:
+                    self.essential_delivery.note_event(e)
                     yield self._to_llm_event(e)
         return
     try:
@@ -401,9 +428,25 @@ async def stream_unsolicited(
         unsolicited = cast("AsyncGenerator[Any, None]", client.stream_unsolicited(timeout))
         async with aclosing(unsolicited) as events:
             async for e in events:
+                self.essential_delivery.note_event(e)
                 yield self._to_llm_event(e)
     finally:
         await record_live_children_after_turn(client)
+
+
+async def stream_observe(self: AcpProvider) -> AsyncIterator[LLMEvent]:
+    """Yield a turn the engine started on this session itself (KAS's wake).
+
+    Sends nothing (:meth:`AcpSessionProvider.stream_observe`). Only a session
+    on a shared runtime can be observed, which is the only kind a KAS
+    workflow run is parented by; any other client is refused.
+    """
+    if not isinstance(self._client, AcpSessionProvider):
+        raise AcpError("This session cannot observe an engine-started turn.")
+    async with aclosing(self._client.stream_observe()) as events:
+        async for e in events:
+            self.essential_delivery.note_event(e)
+            yield self._to_llm_event(e)
 
 
 async def compact(self: AcpProvider, context: str = "") -> None:
@@ -418,8 +461,7 @@ async def compact(self: AcpProvider, context: str = "") -> None:
     await self._ready_confirmed_session()
     self.essential_delivery.invalidate()
     if context:
-        # Truncate to avoid overwhelming the compact prompt
-        prompt = context[:4000] if len(context) > 4000 else context
+        prompt = context[:_COMPACT_PROMPT_CONTEXT_MAX_CHARS]
         message = f"/compact Preserve this session context in the summary:\n{prompt}"
     else:
         message = "/compact"
@@ -452,7 +494,18 @@ async def compact(self: AcpProvider, context: str = "") -> None:
 
 
 async def cancel(self: AcpProvider, *, wait_ack_timeout: float = 0.0) -> CancelOutcome:
-    """Cancel in-flight operation via ACP session/cancel."""
+    """Cancel in-flight operation via ACP session/cancel.
+
+    A prompt still waiting at the request limit gate is ended there, with nothing
+    sent; the stream then ends on a cancelled completion, which is the ack.
+    """
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+
+    # The prompt's owner at the gate: the shared handle, or this direct client.
+    client: Any = self._client
+    owner = client._handle if isinstance(client, AcpSessionProvider) else client
+    if request_limit_gate.abort_waiting(owner):
+        return "acked"
     if not self._client.has_active_turn():
         from kiro_crew.acp.session_provider import AcpSessionProvider
 
@@ -532,6 +585,20 @@ def _inline_turn_finished_cleanly(self: AcpProvider) -> bool:
     return bool(probe()) if callable(probe) else False
 
 
+def take_compaction_verdict(self: AcpProvider) -> dict | None:
+    """The result :func:`compact` left, consumed once, without waiting.
+
+    A refused :func:`compact`'s ``failed`` first, then the terminal status it
+    captured mid-turn; ``None`` when it left neither.
+    """
+    refusal = stale_compaction.take_provider_compaction_refusal(self)
+    if refusal is not None:
+        return refusal
+    cached = getattr(self, "_compact_result", None)
+    self._compact_result = None
+    return cached
+
+
 async def wait_for_compaction(
     self: AcpProvider, timeout: float = COMPACT_WAIT_TIMEOUT_SECS
 ) -> dict:
@@ -542,16 +609,16 @@ async def wait_for_compaction(
     delegates to the client's queue wait (async-after-end_turn case).
     On a cached ``completed``, still grace-drains the inner client for
     kiro's post-compaction metadata so the mid-turn path reports real
-    numbers too — mirrors ``AcpSessionHandle.wait_for_compaction``.
+    numbers too — mirrors ``AcpSessionHandle.wait_for_compaction`` — except
+    on a ``compacts_inline`` backend, which sends no such metadata.
     A refused :func:`compact` is answered first, with its ``failed`` result.
     """
-    refusal = stale_compaction.take_provider_compaction_refusal(self)
-    if refusal is not None:
-        return refusal
-    cached = getattr(self, "_compact_result", None)
+    cached = take_compaction_verdict(self)
     if cached is not None:
-        self._compact_result = None
-        if cached.get("type") == "completed":
+        # An inline harness's compaction ended inside the turn that reported it,
+        # and that turn already carried the post-compaction reading; it sends no
+        # kiro-cli metadata after it, so a drain would only spend its whole grace.
+        if cached.get("type") == "completed" and not self.capabilities.compacts_inline:
             drain = getattr(self._client, "_drain_post_compaction_metadata", None)
             if drain is not None:
                 await drain()

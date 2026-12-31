@@ -20,7 +20,7 @@ We default to **arm64 / Graviton** (cheaper per GB; both Kiro Crew and ``kiro-cl
 ship aarch64 Linux builds), with an x86_64 lane for users who need it.
 
 Prices are us-east-1 Linux on-demand USD/hour, shown only as "approximate" — by
-the CLI and on the dashboard's size cards (``remoteCrewPanelModel.ts`` carries the
+the CLI and on the dashboard's size cards (``utils/crewSizeTiers.ts`` carries the
 same figure, held equal by ``test_cloud_sizes_ui_parity.py``) — and never used for
 anything but display. There is no per-Region price table, so for any other Region
 both surfaces say the figure is the us-east-1 rate and that other Regions may
@@ -30,10 +30,12 @@ differ, rather than show it as that Region's.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Final, Literal
 
 # CloudFormation architecture parameter values (also select the AMI alias).
-ARCH_ARM64 = "arm64"
-ARCH_X86_64 = "x86_64"
+Arch = Literal["arm64", "x86_64"]
+ARCH_ARM64: Final = "arm64"
+ARCH_X86_64: Final = "x86_64"
 
 
 @dataclass(frozen=True)
@@ -43,7 +45,7 @@ class SizeTier:
     key: str  # stable id used on the CLI (--size) and in config
     label: str  # short human label
     instance_type: str  # EC2 instance type
-    arch: str  # ARCH_ARM64 | ARCH_X86_64
+    arch: Arch
     vcpu: int
     ram_gb: int
     disk_gb: int  # gp3 root volume size

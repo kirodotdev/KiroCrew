@@ -488,7 +488,7 @@ def test_a_copy_of_crew_memory_carries_the_v1_file_lessons_and_documents() -> No
 
     vectors = SimpleNamespace(
         algorithm_version="v1",
-        get_lessons=lambda limit=None, offset=0: [],
+        get_lessons=lambda limit=None, offset=0, after_key=None: [],
         get_all_semantic=lambda **_k: [],
         get_episodic_list=lambda **_k: [],
     )
@@ -939,6 +939,36 @@ async def test_learn_add_measures_the_lesson_after_redaction(served) -> None:
     assert served.items("default") == []
     assert (await create("x" * MAX_SHORT_STRING))["ok"] is True
     assert len(served.items("default")) == 1
+
+
+@pytest.mark.asyncio
+async def test_learn_add_passes_on_the_save_time_scope_check(served) -> None:
+    # The route judges the scope against the saving session's project; a provider's
+    # lessons load through the same gate, so its answer carries the same flag.
+    from kiro_crew.memory_provider import lesson_routes
+
+    set_provider("replace", FIXTURE_ID)
+
+    async def create(rule: str, unmatched: bool) -> dict:
+        response = await lesson_routes.create(
+            served.env.state,
+            resolver.route_for("default"),
+            store="",
+            session_key="dashboard:ui",
+            rule=rule,
+            category="tool",
+            negative=None,
+            repo_scope="MyRepo",
+            applies=None,
+            scope_unmatched=unmatched,
+        )
+        return json.loads(response.text)
+
+    flagged = await create("Bump the manifest version.", True)
+    assert flagged["ok"] is True and flagged.get("scope_unmatched") is True
+    plain = await create("Run the gate first.", False)
+    assert plain["ok"] is True and "scope_unmatched" not in plain
+    assert len(served.items("default")) == 2
 
 
 @pytest.mark.asyncio

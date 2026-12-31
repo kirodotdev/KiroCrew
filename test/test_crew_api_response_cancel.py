@@ -12,7 +12,6 @@ import json
 from typing import Any
 
 import pytest
-import yaml
 from test_crew_api_approvals import _background
 from test_crew_api_approvals import _cancel as _end_tasks
 from test_crew_api_approvals import _native
@@ -28,6 +27,7 @@ from test_crew_api_responses import (
     _valid,
 )
 from test_crew_api_responses import client as _responses_client
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.acp.types import STOP_REASON_END_TURN
 from kiro_crew.dashboard import crew_api_approval_records as approval_records
@@ -42,9 +42,7 @@ from kiro_crew.dashboard.crew_api_response_records import STORE_KEY
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 client = _responses_client  # the route fixture of the POST tests
-OPERATION = yaml.safe_load((SPEC_DIR / "crew-public.yaml").read_text(encoding="utf-8"))["paths"][
-    cancel.CANCEL_PATH
-]["post"]
+OPERATION = load_yaml_file(SPEC_DIR / "crew-public.yaml")["paths"][cancel.CANCEL_PATH]["post"]
 DOCUMENTED = {int(status) for status in OPERATION["responses"]}
 UNKNOWN = "resp_" + "0" * 32
 APPROVALS = "/v1/crew/owner/approvals"
@@ -129,6 +127,28 @@ async def _running(client, ask: Any = None) -> _Running:
     running = _Running(client, asking, client.turn.entered[-1]["slot"], response_id)
     running.engine()
     return running
+
+
+def _stops_asked(client) -> list[dict[str, Any]]:
+    """Each engine stop's arguments, from here on."""
+    sessions = client.state.sessions
+    asked: list[dict[str, Any]] = []
+    engine_stop = sessions.stop_turn
+
+    async def _stop_turn(key: str, **kwargs: Any) -> str:
+        asked.append(kwargs)
+        return await engine_stop(key, **kwargs)
+
+    sessions.stop_turn = _stop_turn
+    return asked
+
+
+def _compacting(client) -> list[dict[str, Any]]:
+    """The running turn's session compacts from here on; each engine stop's arguments."""
+    sessions = client.state.sessions
+    sessions.is_compacting = lambda _key: True
+    sessions.compaction_waits_for_turn = lambda _key: False
+    return _stops_asked(client)
 
 
 async def _approval(client, running: _Running, request_id: str = "rid") -> tuple[Any, str]:

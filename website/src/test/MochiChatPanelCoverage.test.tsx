@@ -69,7 +69,8 @@ const openLightbox = vi.fn()
 const previewFile = vi.fn()
 const unpinFile = vi.fn()
 const markPinnedSeen = vi.fn()
-const openWidgetExternal = vi.fn()
+// Resolves whether the pop-out opened, as the real one does.
+const openWidgetExternal = vi.fn(async (_srcdoc: string, _title?: string) => true)
 const readLocalImage = vi.fn(async (_path: string): Promise<string | null> => null)
 
 // The reveal action on a file chip exists only inside the Electron shell (it
@@ -90,7 +91,9 @@ vi.mock('../apps/mochi/src/mochiApi', () => ({
       },
     }),
     getPetStateInfo: async () => ({ state: 'idle', mood: 'neutral' }),
-    getChatHistory: async () => history,
+    // A stored row carries the gateway's `ts`, never a `timestamp`.
+    getChatHistory: async () => (history as { timestamp: number }[]).map(({ timestamp, ...row }) =>
+      ({ ...row, ts: new Date(timestamp).toISOString() })),
     getBackendStatus: async () => backendOnline,
     onStateChange: subscribe('onStateChange'),
     onMood: subscribe('onMood'),
@@ -679,8 +682,8 @@ describe('ChatPanel copy confirmation', () => {
   })
 
   it('brings the edit action forward under the pointer', async () => {
-    history = [turn('user', 'my question')]
     await renderPanel()
+    emit('onChatMessage', turn('user', 'my question'))
     const edit = await screen.findByRole('button', { name: 'Edit & resend' })
     fireEvent.mouseEnter(edit)
     expect(edit.style.transform).toBe('scale(1.2)')
@@ -776,8 +779,8 @@ describe('ChatPanel pointer feedback', () => {
   })
 
   it('fades the edit-cancel action under the pointer', async () => {
-    history = [turn('user', 'never mind')]
     await renderPanel()
+    emit('onChatMessage', turn('user', 'never mind'))
     await userEvent.click(await screen.findByRole('button', { name: 'Edit & resend' }))
     const cancel = screen.getByRole('button', { name: 'Cancel' })
     fireEvent.mouseEnter(cancel)

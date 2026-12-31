@@ -38,7 +38,7 @@ function approvalLabel(mode: string): string {
 }
 
 /** What the picked mode does. Normal reuses the dashboard picker's words; Reads
- *  and Trust have their own, because the picker's say "In this chat" and this
+ *  and Trust have their own, because the picker's say "This chat" and this
  *  page sets the defaults new code channels start with. */
 const APPROVAL_DESC_KEY: Record<string, string> = {
   ask: 'components.approvalModePicker.normal_desc',

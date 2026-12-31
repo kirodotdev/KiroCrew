@@ -103,6 +103,7 @@ from typing import Any, Callable, Iterator
 from kiro_crew import conductor_board_contract, pipeline_board_contract, platform_compat
 from kiro_crew.atomic_write import atomic_write, read_json_or
 from kiro_crew.config.paths import data_home
+from kiro_crew.lock_deadline_record import try_lock_at_deadline
 from kiro_crew.platform_compat import release_lock, try_acquire_lock
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.validation import sanitize_string
@@ -604,6 +605,8 @@ def _locked(lock_path: Path) -> Iterator[None]:
         deadline = time.monotonic() + _LOCK_TIMEOUT_SECS
         while not try_acquire_lock(fd, exclusive=True):
             if time.monotonic() >= deadline:
+                if try_lock_at_deadline(fd, lock_path.name, _LOCK_TIMEOUT_SECS, logger):
+                    break
                 raise OSError("panel lock is held by another process; try again")
             time.sleep(_LOCK_POLL_SECS)
         try:

@@ -1,5 +1,7 @@
 import { useCallback, useRef, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
+import { HEIGHT_REST_MS, afterQuiet } from '../../utils/afterQuiet'
+import { isHiddenBox } from '../../utils/hiddenBox'
 
 /**
  * The composer dock that floats over the bottom of a transcript scroller (the
@@ -40,10 +42,7 @@ export const DOCK_CLEARANCE_PX = 16
  * first one binds, so the card leaves the conversation in view; in a short
  * pane the second does. Where no dock root sets the variables, the second
  * falls back to the small viewport height and a composer of 7rem.
- * `DOCK_CARD_CAP_H` is the same length as a height, for an element that
- * measures the cap (the override card's mirror does: it gives way first, and
- * a mirror with no room for its title line and one row of details is not
- * drawn). Both stay literals so Tailwind reads them from source.
+ * It stays a literal so Tailwind reads it from source.
  *
  * shortcut: the card never goes under 6rem, the room its buttons and one line
  * need. When the rest of the dock alone leaves less than that, the dock is
@@ -53,7 +52,6 @@ export const CHAT_PANE_HEIGHT_VAR = '--chat-pane-h'
 export const CHAT_DOCK_REST_VAR = '--chat-dock-rest'
 export const DOCK_CARD_ATTR = 'data-dock-card'
 export const DOCK_CARD_MAX_H = 'max-h-[max(6rem,min(50svh,calc(var(--chat-pane-h,100svh)_-_var(--chat-dock-rest,7rem)_-_4rem)))]'
-export const DOCK_CARD_CAP_H = 'h-[max(6rem,min(50svh,calc(var(--chat-pane-h,100svh)_-_var(--chat-dock-rest,7rem)_-_4rem)))]'
 
 /**
  * The dock's measured height and scrollbar gutter, plus the composer box ref
@@ -83,10 +81,12 @@ export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | n
   const [dockGutter, setDockGutter] = useState(0)
   const dockObserverRef = useRef<ResizeObserver | null>(null)
   const dockFrameRef = useRef(0)
+  const restedRef = useRef(afterQuiet(HEIGHT_REST_MS))
   const dockRef = useCallback((el: HTMLDivElement | null) => {
     dockObserverRef.current?.disconnect()
     dockObserverRef.current = null
     cancelAnimationFrame(dockFrameRef.current)
+    restedRef.current.cancel()
     if (!el) { setDockH(0); setDockGutter(0); return }
     // The card the observer watches, found at measure time: a card that swaps
     // height with a sibling in one frame leaves the dock's own box unchanged.
@@ -105,18 +105,25 @@ export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | n
       const pane = heights.length ? `${Math.min(...heights)}px` : ''
       const card = el.querySelector<HTMLElement>(`[${DOCK_CARD_ATTR}]`)
       const rest = `${Math.max(0, el.offsetHeight - (card?.offsetHeight ?? 0))}px`
-      if (`${pane} ${rest}` !== published) {
+      // A card that has just come reads them now, also when the last measurement is still waiting to be written.
+      if (`${pane} ${rest}` !== published || (card && card !== watchedCard)) {
         published = `${pane} ${rest}`
         // Written on the next frame, never inside the observer's callback: the
         // write resizes the card and the dock this observer watches, and the
         // browser reports the second delivery it then owes in one frame as a
         // resize-loop error.
         cancelAnimationFrame(dockFrameRef.current)
-        dockFrameRef.current = requestAnimationFrame(() => {
+        restedRef.current.cancel()
+        const write = () => {
           if (pane) el.style.setProperty(CHAT_PANE_HEIGHT_VAR, pane)
           else el.style.removeProperty(CHAT_PANE_HEIGHT_VAR)
           el.style.setProperty(CHAT_DOCK_REST_VAR, rest)
-        })
+        }
+        // Everything in the dock inherits the two, so a write restyles all of it, and a pane
+        // that opens or closes over some frames asks for one on each. With no card there to
+        // read them, only the height the pane comes to rest at is written.
+        if (card || !el.style.getPropertyValue(CHAT_DOCK_REST_VAR)) dockFrameRef.current = requestAnimationFrame(write)
+        else restedRef.current.ask(write)
       }
       if (card !== watchedCard) {
         if (watchedCard) dockObserverRef.current?.unobserve(watchedCard)
@@ -133,6 +140,9 @@ export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | n
     // frame still carries the right padding.
     let first = true
     const ro = new ResizeObserver(() => {
+      // Nothing is read while the page is hidden: the transcript, the dock and a
+      // capped card come back with the sizes they had.
+      if (isHiddenBox(el)) return
       if (first) { first = false; flushSync(measure); return }
       measure()
     })

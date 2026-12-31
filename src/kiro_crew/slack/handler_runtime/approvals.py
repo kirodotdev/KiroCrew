@@ -16,7 +16,7 @@ Composed onto :mod:`kiro_crew.slack.handler`; see
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from kiro_crew.slack.handler import (
@@ -54,7 +54,7 @@ class _PendingApproval:
     answer it).
     """
 
-    __slots__ = ("provider", "request_id", "session_key", "future", "requester")
+    __slots__ = ("provider", "request_id", "session_key", "future", "requester", "one_time")
 
     def __init__(
         self,
@@ -62,11 +62,15 @@ class _PendingApproval:
         request_id: str | int,
         session_key: str = "",
         requester: str = "",
+        one_time: bool = False,
     ) -> None:
         self.provider = provider
         self.request_id = request_id
         self.session_key = session_key
         self.requester = requester
+        #: A start held for a backend guard (``subagent_backend_guards``): a Trust
+        #: press on it approves this call only and grants nothing.
+        self.one_time = one_time
         self.future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
 
 
@@ -255,6 +259,7 @@ def _grant_linked_trust(linked_entry: _LinkedApproval, sessions: SessionManager 
         add_trusted_session(linked_entry.session_key, sessions, strict=True)
         for slot in slots:
             slot._trust = True
+            slot._trust_owner_set = False
             # A person chose this slot's mode: its creator's changes stop reaching it.
             slot._posture_inherited = False
     except Exception:
@@ -319,7 +324,9 @@ async def post_linked_approval(
     future: asyncio.Future[str] | None = None,
     channel_trust: bool = False,
     thread_trust: bool = False,
+    offer_trust: bool = True,
     requester: str = "",
+    withdrawn: Callable[[], bool] | None = None,
 ) -> str | None:
     """Mirror a dashboard tool-approval prompt into a linked Slack thread.
 
@@ -336,9 +343,13 @@ async def post_linked_approval(
     "Trust this channel" button, answered by
     :mod:`kiro_crew.slack.code_channels.approval_picker` with that module's
     owner gates; this function grants nothing for it. With ``thread_trust`` too
-    (a Conductor thread's conductor) the button reads "Trust this thread".
+    (a Conductor thread's conductor) the button reads "Trust this thread". With
+    ``offer_trust`` False (Approve already covers the session) neither is drawn.
 
-    Returns the Slack message ts on success, or ``None`` if the post failed.
+    A post Slack refuses with a 429 waits and is sent again (:func:`retry.post_card`),
+    unless *future* is answered or *withdrawn* says not to ask in the thread any more.
+
+    Returns the Slack message ts on success, or ``None`` if no card was posted.
     The caller (``_on_permission_prompt`` in chat_turn/permission_prompt.py) treats ``None``
     as "delivery failed" and surfaces it rather than silently parking on an unanswerable prompt.
 
@@ -391,10 +402,17 @@ async def post_linked_approval(
         is_dm=trust_grantable,
         channel_trust=channel_trust and not trust_grantable,
         thread_trust=thread_trust,
+        offer_trust=offer_trust,
     )
+    from kiro_crew.slack.retry import post_card
+
+    def _unwanted() -> bool:
+        return (future is not None and future.done()) or (withdrawn is not None and withdrawn())
+
     try:
-        approval_ts = await slack.post_blocks(
-            channel, blocks, "Manual approval required", thread_ts
+        approval_ts = await post_card(
+            lambda: slack.post_blocks(channel, blocks, "Manual approval required", thread_ts),
+            unwanted=_unwanted,
         )
     except Exception:
         logger.warning(
@@ -403,6 +421,8 @@ async def post_linked_approval(
             request_id,
             exc_info=True,
         )
+        return None
+    if approval_ts is None:
         return None
     _linked_approvals[f"{channel}:{approval_ts}"] = _LinkedApproval(
         request_id, session_key, trust_grantable, slot_key, future, requester
@@ -433,6 +453,8 @@ def _build_approval_blocks(
     *,
     channel_trust: bool = False,
     thread_trust: bool = False,
+    offer_trust: bool = True,
+    notice: str = "",
 ) -> list[dict]:
     """Build Block Kit blocks for tool approval prompt.
 
@@ -447,6 +469,10 @@ def _build_approval_blocks(
             stays the one primary button).
         thread_trust: With *channel_trust*, a Conductor thread's conductor: the
             button reads "Trust this thread" and its dialog names the thread.
+        offer_trust: False for a card whose Approve covers its kind for the session
+            (``dashboard/session_approvals.py``): it has no Trust button.
+        notice: The host's warning line above the buttons (a held irreversible
+            cloud command's high-risk line, ``person_ask.soft_card_line``).
 
     Shows the full command text (from tool_input) in a code block so users
     can see exactly what will run before approving.  Falls back to the
@@ -475,7 +501,7 @@ def _build_approval_blocks(
             "value": req_value,
         },
     ]
-    if is_dm:
+    if is_dm and offer_trust:
         buttons.append(
             {
                 "type": "button",
@@ -484,7 +510,7 @@ def _build_approval_blocks(
                 "value": req_value,
             },
         )
-    elif channel_trust:
+    elif channel_trust and offer_trust:
         from kiro_crew.slack.code_channels.approval_picker import (
             TRUST_CALL_ACTION_ID,
             TRUST_CALL_CONFIRM,
@@ -524,9 +550,9 @@ def _build_approval_blocks(
     from kiro_crew.slack.format import escape_mrkdwn
 
     def _esc(text: str) -> str:
-        # A code channel's card lands in a shared channel: agent-authored text
-        # must not carry <!channel>/<@U…> entities into it.
-        return escape_mrkdwn(text) if channel_trust else text
+        # Agent-authored text must not carry <!channel>/<@U…> entities into any
+        # card, a DM's included, as approval_card.py's cards already escape.
+        return escape_mrkdwn(text)
 
     footer = f":lock: {tag}*{_esc(title_safe)}*"
     if event.tool_purpose:
@@ -555,6 +581,8 @@ def _build_approval_blocks(
 
             command, extra = command_and_rest(sanitized)
         parts = [command, extra] if command is not None else [sanitized]
+        from kiro_crew.slack.approval_card import input_hidden_block, input_is_hidden
+
         for part in parts:
             if part is None:
                 continue
@@ -563,15 +591,17 @@ def _build_approval_blocks(
                 # redactors ran on above, so each rebuilt part is redacted again.
                 part, _ = redact_exfiltration_urls(part)
                 part, _ = redact_credentials(part)
-            # The input can close the code fence itself, so on a code channel's
-            # card its entities are escaped too, not only the footer's.
+            if input_is_hidden(part):
+                blocks.append(input_hidden_block())
+                continue
+            # The input can close the code fence itself, so its entities are
+            # escaped too, not only the footer's.
             part = _esc(part)
-            if channel_trust:
-                # A literal fence in the input would end the code block, and the
-                # rest would render as formatted text styled like the card's own.
-                from kiro_crew.slack.format import CODE_FENCE_STAND_IN
+            # A literal fence in the input would end the code block, and the
+            # rest would render as formatted text styled like the card's own.
+            from kiro_crew.slack.format import CODE_FENCE_STAND_IN
 
-                part = part.replace("```", CODE_FENCE_STAND_IN)
+            part = part.replace("```", CODE_FENCE_STAND_IN)
             # Truncate with marker if exceeds Slack limit
             if len(part) > _SLACK_SECTION_TEXT_LIMIT:
                 part = (
@@ -592,6 +622,9 @@ def _build_approval_blocks(
                 # UNVERIFIED warning above all) stays.
                 footer = f":lock: {tag}{_esc(purpose)}" if event.tool_purpose else ""
 
+    from kiro_crew.slack.approval_card import approval_notice_blocks
+
+    blocks.extend(approval_notice_blocks(notice))
     blocks.append({"type": "actions", "elements": buttons})
     # A code channel's card drops an empty lock line; the identity line stays.
     footer_elements = [{"type": "mrkdwn", "text": footer}] if footer else []
@@ -651,6 +684,11 @@ def _resolve_linked_click(
             resources=linked_entry.session_key,
             error="" if trusted else "trust_grant_unavailable",
         )
+    if action_id == _ACTION_APPROVE:
+        # The prompt says what a yes covers for the session; a Trust press is no such yes.
+        from kiro_crew.dashboard.session_approvals import note_session_yes
+
+        note_session_yes(linked_entry.future)
     resolved = False
     slot = (getattr(_dashboard_state, "_slots", None) or {}).get(linked_entry.slot_key)
     if _dashboard_state is not None and slot is not None:

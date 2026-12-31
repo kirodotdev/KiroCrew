@@ -1,10 +1,14 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, type MutableRefObject } from 'react'
 
 import { useLatchedRunning } from '../../../hooks/useLatchedRunning'
+import { useLiveWakeTurn } from '../backgroundTasks/backgroundTasksData'
 import { useSlotDeferredValue } from '../../../hooks/useSlotDeferredValue'
-import { mcpAppKey } from '../../../store/chatSlice'
+import { getCrewItemsPreviewGeneration, mcpAppKey } from '../../../store/chatSlice'
+import type { RootState } from '../../../store'
 import type { ChatMessage } from '../../../types'
 import { anchorAltIdFor, stableAnchorIdFor, uniqueRowKeys, virtualKeyFor } from '../ChatPageMessageContent'
+import type { DrivingRun } from '../../../types/drivingRun'
+import { useTurnLive } from '../turnLiveCards'
 import { applyRunningState, createTurnGrouper, isTurnEnd, opensDisplayTurn, opensRunTurn } from '../groupDisplayItems'
 import type { DisplayItem, TurnItem } from '../types'
 import { useBubbleVanishProbe } from '../useBubbleVanishProbe'
@@ -71,14 +75,23 @@ export function isFirstTurnOfEmptyChat(
   return true
 }
 
+const NO_DRIVING_RUNS: readonly DrivingRun[] = []
+
 interface TranscriptRowsOptions {
   messages: ChatMessage[]
   /** False while the active session's transcript is still loading. */
   transcriptLoaded: boolean
   slotRunning: boolean
   activeSlot: string | null
+  crewItemsPreview?: boolean
+  /** The Crew API items overlay `messages` were drawn with. It rides in the
+   *  deferred frame, so the tool rows build their indexes with the overlay
+   *  of the rows on screen. */
+  crewItemsOverlay?: RootState['chat']['crewItemsOverlay']
   /** Tool-call ids with a live MCP App payload in this slot. */
   appToolCallIds: ReadonlySet<string>
+  /** This slot's sub-agents that drove a window (`useDrivingRuns`). */
+  drivingRuns?: readonly DrivingRun[]
   /** Kept on the rendered rows for the pinned-prompt recompute. */
   displayItemsRef: MutableRefObject<DisplayItem[]>
   scrollerRef: ReturnType<typeof useScrollManager>['scrollerRef']
@@ -90,7 +103,7 @@ interface TranscriptRowsOptions {
  * typing responsive while a landed page renders, and the promotion that keeps an
  * MCP App iframe in one stable turn.
  */
-export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, activeSlot, appToolCallIds, displayItemsRef, scrollerRef }: TranscriptRowsOptions) {
+export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, activeSlot, crewItemsPreview, crewItemsOverlay, appToolCallIds, drivingRuns = NO_DRIVING_RUNS, displayItemsRef, scrollerRef }: TranscriptRowsOptions) {
   // Grouping depends ONLY on `messages`; `slotRunning` decides one boolean on the
   // trailing turn. Bundling both in one memo re-ran the whole O(N) grouping pass on
   // every turn start/stop just to flip that flag, and the new identity cascaded into
@@ -101,7 +114,13 @@ export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, act
   // streaming flush replaces `messages`, so this memo re-runs per flush — the
   // grouper reconciles against the previous result so settled turns keep their
   // object identity and memo(TurnBlock) / mergeTurnThinking bail out.
-  const groupTurns = useMemo(() => createTurnGrouper(), [])
+  // A wake turn announced and still running splits off, divider included,
+  // before its first reply. Read only while the chat runs: a missed
+  // `chat_done` must not move an idle chat's rows. A new grouper twice per
+  // wake turn (start, end) costs one regroup each.
+  const announcedWake = useLiveWakeTurn(activeSlot)
+  const liveWake = slotRunning ? announcedWake : null
+  const groupTurns = useMemo(() => createTurnGrouper({ backgroundTasks: true, liveWake }), [liveWake])
   const groupedTurns = useMemo(() => groupTurns(messages), [groupTurns, messages])
 
   // LATCHED running for the DISPLAY layer only, scoped to the slot that raised
@@ -137,8 +156,10 @@ export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, act
   // `loaded` rides along so the first turn of an empty chat (a send) is told
   // apart from the first rows of a chat still loading (its page): the first
   // turn is drawn at once, see isFirstTurnOfEmptyChat.
-  const liveTranscript = useMemo(() => ({ messages, displayItems, loaded: transcriptLoaded }), [messages, displayItems, transcriptLoaded])
-  const renderedTranscript = useSlotDeferredValue(activeSlot, liveTranscript, grewOnlyAtTail, isFirstTurnOfEmptyChat)
+  const liveTranscript = useMemo(() => ({ messages, displayItems, loaded: transcriptLoaded, crewItemsOverlay }), [messages, displayItems, transcriptLoaded, crewItemsOverlay])
+  // A preview toggle must discard old frames, even if React batches off and on.
+  const itemsGeneration = crewItemsPreview ? getCrewItemsPreviewGeneration() : null
+  const renderedTranscript = useSlotDeferredValue(JSON.stringify([activeSlot, !!crewItemsPreview, itemsGeneration]), liveTranscript, grewOnlyAtTail, isFirstTurnOfEmptyChat)
   // MCP App payloads live outside the message list, so promote after the
   // transcript defer: the FIRST render that can draw an iframe must already use
   // the same TurnBlock subtree that later grouping will keep. Short turns are
@@ -216,7 +237,9 @@ export function useTranscriptRows({ messages, transcriptLoaded, slotRunning, act
     [displayItemsRef],
   )
   useBubbleVanishProbe(scrollerRef, bubbleProbeCounts, activeSlot)
-  return { renderedTranscript, renderedDisplayItems }
+  // The live cards that outlive their own rows' turn, or that a sub-agent's window has.
+  const turnLive = useTurnLive(renderedDisplayItems, runningLatched, drivingRuns)
+  return { renderedTranscript, renderedDisplayItems, turnLive }
 }
 
 /**

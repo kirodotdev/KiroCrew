@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { safeSetItem } from '../utils/safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Where the tabbed side panel docks: 'right' (default — a full-height column
@@ -13,13 +14,16 @@ export type SidePanelDock = 'right' | 'bottom'
 
 const KEY = 'mc-side-panel-dock'
 
-let current: SidePanelDock = (() => {
+function readDock(): SidePanelDock {
   try {
     return localStorage.getItem(KEY) === 'bottom' ? 'bottom' : 'right'
   } catch {
     return 'right'
   }
-})()
+}
+
+let current: SidePanelDock = readDock()
+registerModuleStateReset(() => { current = readDock() })
 
 const listeners = new Set<() => void>()
 

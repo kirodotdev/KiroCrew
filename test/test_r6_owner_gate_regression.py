@@ -63,6 +63,7 @@ _GATED_MODULES = frozenset(
         "kiro_crew.dashboard.handlers.hooks",
         "kiro_crew.dashboard.handlers.hooks_scripts",
         "kiro_crew.dashboard.handlers.hooks_webhooks",
+        "kiro_crew.dashboard.handlers.webhook_connections",
         "kiro_crew.dashboard.handlers.mcp_custom",
         "kiro_crew.dashboard.handlers.mcp",
         "kiro_crew.dashboard.handlers.security",
@@ -77,8 +78,8 @@ _GATED_MODULES = frozenset(
     | {mcp_handlers.__name__, *mcp_handlers._OWNERS}
 )
 
-#: The inbound agent webhook authenticates itself and must not acquire the gate.
-_SELF_AUTHED = ("POST", "/api/hooks/agent")
+#: The inbound webhook routes authenticate themselves and must not acquire the gate.
+_SELF_AUTHED = frozenset({("POST", "/api/hooks/agent"), ("POST", "/api/hooks/send")})
 
 #: aiohttp reports the wildcard proxy route with this method; it is covered
 #: directly through ``_guard`` instead, since driving it would open a peer socket.
@@ -93,6 +94,7 @@ _MUST_BE_WALKED = frozenset(
         ("PATCH", "/api/webhooks/tokens/{token_id}"),
         ("DELETE", "/api/webhooks/tokens/{token_id}"),
         ("POST", "/api/webhooks/tokens"),
+        ("POST", "/api/webhooks/tokens/{token_id}/rotate"),
         ("POST", "/api/mcp/custom"),
         ("PUT", "/api/mcp/custom/{name}"),
         ("POST", "/api/mcp/apply"),
@@ -290,7 +292,7 @@ async def test_every_mutating_route_in_the_five_modules_refuses_a_non_owner() ->
     status, so a 403 raised for some other reason cannot pass as the gate.
     """
     app = _build_app()
-    routes = _walk(app, _MUTATING) - {_SELF_AUTHED}
+    routes = _walk(app, _MUTATING) - _SELF_AUTHED
     assert _MUST_BE_WALKED <= routes, f"walk lost named routes: {sorted(_MUST_BE_WALKED - routes)}"
 
     async with TestClient(TestServer(app)) as client:
@@ -303,20 +305,20 @@ async def test_every_mutating_route_in_the_five_modules_refuses_a_non_owner() ->
 
 
 async def test_the_inbound_agent_webhook_does_not_acquire_the_gate() -> None:
-    """CONTROL: ``POST /api/hooks/agent`` keeps its own bearer check.
+    """CONTROL: ``/api/hooks/agent`` and ``/api/hooks/send`` keep their own bearer check.
 
     Its callers hold a webhook token and nothing else, so the owner body here
     would break every CI runner and review bot pointed at this gateway. The
-    assertion is on the refusal SHAPE: whatever this route answers an anonymous
+    assertion is on the refusal SHAPE: whatever a route answers an anonymous
     caller, it must not be the owner gate's.
     """
     app = _build_app()
-    method, path = _SELF_AUTHED
-    assert (method, path) in _walk(app, _MUTATING), "the self-authed route left the walk"
+    assert _SELF_AUTHED <= _walk(app, _MUTATING), "a self-authed route left the walk"
 
     async with TestClient(TestServer(app)) as client:
-        resp = await _drive(client, method, path, user=_NON_OWNER)
-        assert resp.status != 403 or await resp.json() != _REFUSAL
+        for method, path in sorted(_SELF_AUTHED):
+            resp = await _drive(client, method, path, user=_NON_OWNER)
+            assert resp.status != 403 or await resp.json() != _REFUSAL, path
 
 
 async def test_reads_in_the_same_modules_stay_open(gate_recorder) -> None:
@@ -349,12 +351,17 @@ async def test_reads_in_the_same_modules_stay_open(gate_recorder) -> None:
     # inside ``_guard``, which the stand-in does not replace, so those surface by
     # status rather than through the recorder. The script and agent hooks, the
     # webhook registry, the denied-command and tool-grant lists, the posture view,
-    # the governance ceiling and the custom MCP server editor are the owner's own
+    # the governance ceiling, the MCP server list with its three read-only
+    # companions and the custom MCP server editor are the owner's own
     # configuration, read gated one route at a time
     # (``test_owner_or_teammate_route_gates``), never by a module guard.
     owner_reads = {
         "/api/hooks",
         "/api/kiro-hooks",
+        "/api/mcp",
+        "/api/mcp/active",
+        "/api/mcp/measure",
+        "/api/mcp/probe",
         "/api/mcp/custom/{name}",
         "/api/webhooks",
         "/api/security/denied-commands",
@@ -373,14 +380,14 @@ async def test_the_probe_seal_is_load_bearing(no_operator_config_and_no_spawn) -
 
     ``GET /api/mcp`` and ``GET /api/mcp/probe`` arm a background re-probe whenever
     the probe cache is stale, and a fresh process is always stale, so driving them
-    reaches the one seam that creates that task. A non-empty record proves the
+    as the owner reaches the one seam that creates that task. A non-empty record proves the
     hazard this module seals is real and live: without the seal these same drives
     would spawn the operator's own MCP servers.
     """
     app = _build_app()
     async with TestClient(TestServer(app)) as client:
         for path in ("/api/mcp", "/api/mcp/probe"):
-            await _drive(client, "GET", path, user=_NON_OWNER)
+            await _drive(client, "GET", path, user=_OWNER)
 
     assert no_operator_config_and_no_spawn, (
         "the re-probe seam was never reached, so the seal proves nothing -- check "
@@ -403,14 +410,14 @@ async def test_every_mutating_route_reaches_the_gate_before_any_side_effect(
     ``_GATE_REACHED``.
     """
     app = _build_app()
-    mutating = _walk(app, _MUTATING) - {_SELF_AUTHED}
+    mutating = _walk(app, _MUTATING) - _SELF_AUTHED
     shared = {
         (r.method, r.resource.canonical)
         for r in app.router.routes()
         if getattr(r.handler, "__module__", "") in _SHARED_GATE_MODULES
         and r.resource is not None
         and r.method in _MUTATING
-    } - {_SELF_AUTHED}
+    } - _SELF_AUTHED
     assert shared, "the shared-gate walk found nothing, so it proves nothing"
 
     async with TestClient(TestServer(app)) as client:
@@ -453,7 +460,7 @@ async def test_an_app_token_never_passes_the_gate() -> None:
     manifest from silently inheriting the owner's authority.
     """
     app = _build_app()
-    routes = sorted(_walk(app, _MUTATING) - {_SELF_AUTHED})
+    routes = sorted(_walk(app, _MUTATING) - _SELF_AUTHED)
 
     async with TestClient(TestServer(app)) as client:
         admitted = []
@@ -511,14 +518,14 @@ async def test_the_instances_guard_refuses_a_non_owner_and_admits_the_owner(
         classmethod(lambda _cls: SimpleNamespace(instances=SimpleNamespace(enabled=True))),
     )
 
-    denied = handlers_instances._guard(_req(_NON_OWNER), "proxy")
+    denied = await handlers_instances._guard(_req(_NON_OWNER), "proxy")
     assert denied is not None, "_guard admitted an authenticated non-owner"
     assert denied.status == 403
     assert json.loads(denied.body) == _REFUSAL
 
-    assert handlers_instances._guard(_req(_OWNER), "proxy") is None
-    assert handlers_instances._guard(_req(_LOCAL_SUBJECT, owner_id=""), "proxy") is None
-    assert handlers_instances._guard(_req(_OWNER, app_token="some-app"), "proxy") is not None
+    assert await handlers_instances._guard(_req(_OWNER), "proxy") is None
+    assert await handlers_instances._guard(_req(_LOCAL_SUBJECT, owner_id=""), "proxy") is None
+    assert await handlers_instances._guard(_req(_OWNER, app_token="some-app"), "proxy") is not None
 
 
 async def test_the_instances_guard_still_refuses_an_unauthenticated_caller(
@@ -536,7 +543,7 @@ async def test_the_instances_guard_still_refuses_an_unauthenticated_caller(
         classmethod(lambda _cls: SimpleNamespace(instances=SimpleNamespace(enabled=True))),
     )
 
-    denied = handlers_instances._guard(_req(None), "list")
+    denied = await handlers_instances._guard(_req(None), "list")
     assert denied is not None
     assert denied.status == 401
 
@@ -567,9 +574,9 @@ async def test_every_instances_route_runs_the_guard() -> None:
     assert len(routes) >= 14, f"the instances walk found only {len(routes)} routes"
 
     source = inspect.getsource(handlers_instances) + inspect.getsource(handlers_instances_peer)
-    assert source.count("= _guard(request,") == len(routes), (
+    assert source.count("= await _guard(request,") == len(routes), (
         f"{len(routes)} instances routes but "
-        f"{source.count('= _guard(request,')} _guard call sites"
+        f"{source.count('= await _guard(request,')} _guard call sites"
     )
 
 

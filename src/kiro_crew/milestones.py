@@ -866,6 +866,30 @@ def record(milestone_id: str) -> None:
         feature_days.record_feature(feature)
 
 
+def explore_use(st: dict[str, Any]) -> dict[str, tuple[str, float | None]]:
+    """Each counted feature that has an Explore row: ``(row state, first event time)``.
+
+    The row state is ``done``, ``skipped`` or ``open``, read from *st* with no
+    probe. The time is when the row was first reached by a real use (``event``),
+    and ``None`` for a row marked done by hand, backfilled or not yet reached.
+    """
+    out: dict[str, tuple[str, float | None]] = {}
+    for row in feature_rows():
+        feature = _FEATURE_OF_MILESTONE.get(row.id)
+        if feature is None:
+            continue
+        reached = st["reached"].get(row.id)
+        at = reached["at"] if reached and reached["source"] == "event" else None
+        if _feature_done(st, row):
+            state = "done"
+        elif row.id in st["skipped"]:
+            state = "skipped"
+        else:
+            state = "open"
+        out[feature] = (state, at)
+    return out
+
+
 def record_recommended(channel: str, feature_key: object) -> None:
     """Remember that *channel* recommended *feature_key*, for ``recommended_by``.
 
@@ -903,6 +927,18 @@ def record_user_turn(*, mate_thread: bool, crew_mode: bool) -> None:
         record("mate")
     if crew_mode:
         record("crew-mode")
+
+
+def no_message_sent_yet() -> bool:
+    """Whether the count of sent messages says that this install has sent none. Blocking.
+
+    False when the policy has the count off or the file cannot be read.
+    """
+    try:
+        sent = load(strict=True)["counters"].get("turns-sent", {}).get("count", 0)
+    except (OSError, ValueError, RecursionError):
+        return False
+    return sent == 0 and _policy_permits()
 
 
 def record_when(milestone_id: str, signal: str) -> None:

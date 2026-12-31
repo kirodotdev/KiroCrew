@@ -4,7 +4,8 @@ What is pinned, per ruling D8 A ("the snapshot is made by the gateway and redact
 is written into the app's data folder"): each export needs its own declared, approved and
 enabled ``permissions.hostData`` entry; the snapshot is always redacted, whatever the
 operator's upload switch says, and a redaction that cannot complete writes nothing; the
-sessions walk follows no link, takes no hard link and redacts every file it archives; the
+sessions walk follows no link, takes no hard link and redacts every file it archives, and
+every reader leaves out text the redactor cannot read (UTF-16 with no byte order mark); the
 chat pictures (level 67) are carried byte for byte only when asked for under their own
 entry, only for a session whose transcript the same call archived and may travel, a file
 among them that reads as text redacted like a transcript, and are otherwise left out and
@@ -19,8 +20,10 @@ import gzip
 import io
 import json
 import os
+import shutil
 import sqlite3
 import struct
+import sys
 import tarfile
 import tempfile
 from pathlib import Path
@@ -39,6 +42,8 @@ from kiro_crew.apps import host_exports_sdk as ex
 from kiro_crew.apps.context import build_app_context
 from kiro_crew.apps.official_catalog import _disclosed_permissions_manifest
 from kiro_crew.apps.permissions import format_permissions_summary
+from kiro_crew.identity_stores import state_db_candidates
+from kiro_crew.snapshot_left_out import LeftOut
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.synthetic_credentials import github_classic
 
@@ -184,6 +189,7 @@ def bundle(monkeypatch) -> dict[str, Any]:
 
     class _Report:
         total = 3
+        left_out = LeftOut(["b.png", "a.png"])
 
     def _redact(outfile, workdir, *, for_app=False):
         seen["redacted"].append(Path(outfile).name)
@@ -205,7 +211,11 @@ def test_the_snapshot_is_always_redacted_and_only_the_copy_reaches_the_app(
     result = _sdk(homes).snapshot()
     assert bundle["redacted"] == ["kirocrew-snapshot-20261201-000000.tar.gz"]
     assert bundle["for_app"] is True, "the app's copy runs the active credential policy"
-    assert bundle["argv"][1:] == ["--keep", "1"]
+    from kiro_crew import snapshot
+
+    defaults = snapshot.resolve_components(None, snapshot.Purpose.BACKUP)
+    carried = ",".join(c for c in defaults if c != snapshot.APP_DATA)
+    assert bundle["argv"][1:] == ["--keep", "1", "--components", carried]
     # The snapshot's own staging tree is made inside this export's masked directory.
     assert bundle["scratch_was_dir"] and Path(bundle["scratch"]).parent == Path(bundle["argv"][0])
     (name,) = _exports(homes)
@@ -213,6 +223,8 @@ def test_the_snapshot_is_always_redacted_and_only_the_copy_reaches_the_app(
     exported = homes["app"] / out.EXPORTS_DIR / name
     assert exported.read_bytes() == b"redacted-bytes"
     assert result["size"] == len(b"redacted-bytes") and result["redactions"] == 3
+    assert result["leftOut"] == 2
+    assert result["leftOutNames"] == ["a.png", "b.png"]
     assert Path(result["path"]) == exported
     assert rows[-1]["outcome"] == "allowed" and rows[-1]["operation"] == "host_export_snapshot"
     staging = homes["data"] / "transfer-staging"
@@ -297,6 +309,103 @@ def test_no_file_the_snapshot_export_makes_lands_outside_its_staging_directory(
     assert all(SECRET.encode() not in body for body in _members(result["path"]).values())
 
 
+@_PINNED_WALK
+def test_app_snapshot_omits_session_favorites_from_both_config_files(
+    granted, homes, monkeypatch
+) -> None:
+    from kiro_crew import snapshot
+
+    data = homes["data"]
+    monkeypatch.setattr(snapshot, "_mc_dir", lambda: data)
+    config = {
+        "dashboard": {
+            "theme_color": "emerald",
+            "session_favorites": [{"label": "Content-Length: review", "model": "m-small"}],
+        },
+        "note": SECRET,
+    }
+    leaves = ("config.json", "config.local.json")
+    for leaf in leaves:
+        (data / leaf).write_text(json.dumps(config), encoding="utf-8-sig")
+
+    files = _members(_sdk(homes).snapshot()["path"])
+    for leaf in leaves:
+        exported = next(raw for name, raw in files.items() if name.endswith("/" + leaf))
+        assert json.loads(exported)["dashboard"] == {"theme_color": "emerald"}
+        assert SECRET.encode() not in exported
+        assert json.loads((data / leaf).read_bytes()) == config
+
+
+@_PINNED_WALK
+@pytest.mark.parametrize("marker", ["Content-Length: review", "startxref"])
+@pytest.mark.parametrize(
+    "kept, dropped", [("config.json", "config.local.json"), ("config.local.json", "config.json")]
+)
+def test_app_snapshot_keeps_extent_text_when_only_favorites_are_removed(
+    granted, homes, monkeypatch, marker, kept, dropped
+) -> None:
+    from kiro_crew import snapshot
+
+    data = homes["data"]
+    monkeypatch.setattr(snapshot, "_mc_dir", lambda: data)
+    dashboard = {"user_role_other": marker, "session_favorites": [{"model": "m-small"}]}
+    (data / kept).write_text(json.dumps({"dashboard": dashboard}), encoding="utf-8")
+    with_secret = {"dashboard": dashboard, "note": SECRET}
+    (data / dropped).write_text(json.dumps(with_secret), encoding="utf-8")
+
+    files = {Path(name).name: raw for name, raw in _members(_sdk(homes).snapshot()["path"]).items()}
+    assert json.loads(files[kept]) == {"dashboard": {"user_role_other": marker}}
+    assert json.loads(files["MANIFEST.json"])["redaction"]["replacements"][kept] == 1
+    assert dropped not in files
+    assert all(SECRET.encode() not in raw for raw in files.values())
+
+
+@_PINNED_WALK
+@pytest.mark.parametrize(
+    "source",
+    [
+        '{"dashboard":{"session_favorites":[{"label":"discarded","model":"m-small"}]},'
+        '"dashboard":{"theme_color":"blue"}}',
+        '{"dashboard":{"theme_color":"discarded","theme_color":"blue"}}',
+    ],
+    ids=["repeated-dashboard", "repeated-nested-key"],
+)
+def test_app_snapshot_keeps_effective_config_with_duplicate_keys(
+    granted, homes, monkeypatch, source
+) -> None:
+    from kiro_crew import snapshot
+
+    data = homes["data"]
+    monkeypatch.setattr(snapshot, "_mc_dir", lambda: data)
+    (data / "config.json").write_text(source, encoding="utf-8")
+    untouched = b'\xef\xbb\xbf{\r\n  "dashboard" : { "theme_color" : "green" }\r\n}\r\n'
+    (data / "config.local.json").write_bytes(untouched)
+
+    files = {Path(name).name: raw for name, raw in _members(_sdk(homes).snapshot()["path"]).items()}
+    assert json.loads(files["config.json"]) == {"dashboard": {"theme_color": "blue"}}
+    assert b"discarded" not in files["config.json"]
+    assert b"session_favorites" not in files["config.json"]
+    assert files["config.local.json"] == untouched
+
+
+@_PINNED_WALK
+def test_a_snapshot_export_carries_no_apps_data_folder(granted, rows, homes, monkeypatch) -> None:
+    """No app's data folder rides in an app's snapshot, so a second export still works."""
+    from kiro_crew import snapshot
+
+    data = homes["data"]
+    other = data / "apps" / "other-app" / "data"
+    other.mkdir(parents=True)
+    (other / "notes.txt").write_text("another app's own notes\n", encoding="utf-8")
+    monkeypatch.setattr(snapshot, "_mc_dir", lambda: data)
+    first = _sdk(homes).snapshot()
+    # The first export now sits in this app's own data folder, as a gzip file.
+    second = _sdk(homes).snapshot()
+    for result in (first, second):
+        names = list(_members(result["path"]))
+        assert names and not [n for n in names if "/apps/" in n], names
+
+
 def test_an_export_whose_staging_cannot_be_made_still_writes_its_row(
     granted, rows, homes, monkeypatch
 ) -> None:
@@ -348,6 +457,9 @@ def test_the_sessions_walk_redacts_and_follows_no_link(granted, homes, tmp_path)
     os.link(outside, sessions / "hard.txt")
     (sessions / "dirlink").symlink_to(tmp_path, target_is_directory=True)
     (homes["cli"] / "x.json").write_text(f'{{"t": "{SECRET}"}}')
+    # What this gateway is running now is no part of a copy, nor counted as left out.
+    (sessions / ".turn-state").mkdir()
+    (sessions / ".turn-state" / "a.json").write_text("{}")
 
     result = _sdk(homes).sessions()
     members = _members(result["path"])
@@ -628,6 +740,68 @@ def test_bytes_that_are_not_an_image_are_left_out_and_counted(granted, homes) ->
     archive = gzip.decompress(Path(result["path"]).read_bytes())
     for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
         assert SECRET.encode(encoding) not in archive, encoding
+
+
+@_PINNED_WALK
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_wide_text_is_left_out_by_every_reader(granted, homes, encoding) -> None:
+    """UTF-16 text with no byte order mark is left out and counted by every reader.
+
+    It decodes as UTF-8 around its NULs, yet no redactor reads a credential spread across
+    them: the chat sessions walk, kiro-cli's session files and the pictures each leave it
+    out, while UTF-8 text beside it is still redacted and carried.
+    """
+    note = f"notes {SECRET}\n"
+    wide = note.encode(encoding)
+    assert "\x00" in wide.decode("utf-8"), "a UTF-8 decode lets it through"
+    sessions = homes["data"] / "sessions"
+    (sessions / "wide.txt").write_bytes(wide)
+    (sessions / "plain.txt").write_text(note)
+    (homes["cli"] / "wide.json").write_bytes(wide)
+    (homes["cli"] / "plain.json").write_text(note)
+    _session(homes, "s1", {"0000000000000000-a.png": wide, "1111111111111111-b.png": PNG})
+
+    result = _sdk(homes).sessions(cli=True, attachments=True)
+    members = _members(result["path"])
+    assert sorted(members) == [
+        "cli/plain.json",
+        "crew/plain.txt",
+        "crew/s1.attachments/1111111111111111-b.png",
+        "crew/s1.jsonl",
+    ]
+    for name in ("crew/plain.txt", "cli/plain.json"):
+        assert members[name].startswith(b"notes ") and SECRET.encode() not in members[name]
+    assert result["files"] == 4 and result["attachments"] == 1 and result["leftOut"] == 3
+    archive = gzip.decompress(Path(result["path"]).read_bytes())
+    for spelling in ("utf-8", "utf-16-le", "utf-16-be"):
+        assert SECRET.encode(spelling) not in archive, spelling
+
+
+@_PINNED_WALK
+@pytest.mark.parametrize("opening", [b"BM", b"GIF89a"])
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_the_session_walks_leave_out_any_file_holding_a_nul(
+    granted, homes, opening, encoding
+) -> None:
+    """The ``crew/`` and ``cli/`` walks never carry an image, so a raster opening exempts nothing.
+
+    UTF-16 text behind a BMP or GIF signature still decodes as UTF-8 around its NULs, and is
+    still text no redactor reads: both walks leave it out and count it.
+    """
+    body = opening + f"notes {SECRET}\n".encode(encoding)
+    assert "\x00" in body.decode("utf-8"), "a UTF-8 decode lets it through"
+    sessions = homes["data"] / "sessions"
+    (sessions / "wide.txt").write_bytes(body)
+    (sessions / "plain.txt").write_text("plain notes\n")
+    (homes["cli"] / "wide.json").write_bytes(body)
+    (homes["cli"] / "plain.json").write_text("plain notes\n")
+
+    result = _sdk(homes).sessions(cli=True)
+    assert sorted(_members(result["path"])) == ["cli/plain.json", "crew/plain.txt"]
+    assert result["files"] == 2 and result["leftOut"] == 2
+    archive = gzip.decompress(Path(result["path"]).read_bytes())
+    for spelling in ("utf-8", "utf-16-le", "utf-16-be"):
+        assert SECRET.encode(spelling) not in archive, spelling
 
 
 def _bmp24(pixels: bytes) -> bytes:
@@ -1097,6 +1271,202 @@ def test_a_linked_store_is_refused(granted, homes, store, tmp_path, shape) -> No
     assert conv.store_location() == (None, "store_rejected_link")
     store["db"] = real
     assert conv.store_location() == (real, "")
+
+
+def _store_under(home: Path) -> Path:
+    """A one-row kiro-cli store at the platform's fixed location below *home*."""
+    db = state_db_candidates(sys.platform, home, {})[0]
+    db.parent.mkdir(parents=True)
+    with sqlite3.connect(db) as c:
+        c.execute("CREATE TABLE conversations_v2 (key TEXT, conversation_id TEXT, value TEXT)")
+        c.execute("INSERT INTO conversations_v2 VALUES ('k', 'c1', 'hello')")
+    return db
+
+
+def _use_home(monkeypatch, home: Path | str) -> None:
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    for name in ("XDG_DATA_HOME", "LOCALAPPDATA"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.parametrize("shape", ["at_home", "above_home", "trailing_slash", "dotdot"])
+def test_a_home_behind_a_link_is_followed_except_on_windows(tmp_path, monkeypatch, shape) -> None:
+    """The owner's own layout: ``/home/u`` -> ``/data/u``, or ``/home`` -> ``/data``."""
+    db = _store_under(tmp_path / "data" / "u")
+    link = tmp_path / "link"
+    make_dir_link(link, tmp_path / "data" / "u" if shape == "at_home" else tmp_path / "data")
+    home = {
+        "at_home": f"{link}",
+        "above_home": f"{link}/u",
+        "trailing_slash": f"{link}/u/",
+        "dotdot": f"{link}/u/../u",
+    }[shape]
+    _use_home(monkeypatch, home)
+    refused = (None, "store_rejected_link")
+    assert conv.store_location() == (refused if os.name == "nt" else (db, ""))
+
+
+@_PINNED_WALK
+@pytest.mark.parametrize(
+    "folder",
+    [
+        b"data",
+        pytest.param(
+            b"data-\xff",
+            id="not_utf8",
+            marks=pytest.mark.skipif(
+                sys.platform in ("win32", "darwin"), reason="file names are always Unicode there"
+            ),
+        ),
+    ],
+)
+def test_a_home_behind_a_link_exports_its_conversations(
+    granted, rows, homes, tmp_path, monkeypatch, folder
+) -> None:
+    data = tmp_path / os.fsdecode(folder)  # not in the list above: Windows cannot decode it
+    _store_under(data / "u")
+    make_dir_link(tmp_path / "link", data)
+    _use_home(monkeypatch, tmp_path / "link" / "u")
+    monkeypatch.setattr("kiro_crew.hooks.emit_internal_read_audit", lambda *_a: True)
+    (homes["data"] / "sessions" / "a.jsonl").write_text("{}\n")
+    result = _sdk(homes).sessions(conversations=True)
+    assert (result["conversationRows"], result["conversationsSkipped"]) == (1, "")
+    assert conv.DB_ARCNAME in _members(result["path"])
+
+
+@pytest.mark.parametrize("linked_home", [False, True])
+@pytest.mark.parametrize(
+    "shape", [pytest.param("file", marks=requires_symlinks), "folder", "inside_home", "top"]
+)
+def test_a_link_below_the_home_is_refused(tmp_path, monkeypatch, shape, linked_home) -> None:
+    """At the store's name, its folder or the first folder, whatever the home itself is."""
+    real = tmp_path / "data" / "u"
+    planted = (real if shape == "inside_home" else tmp_path) / "planted"
+    store = _store_under(planted).relative_to(planted)
+    linked = {"file": store, "top": Path(store.parts[0])}.get(shape, store.parent)
+    (real / linked).parent.mkdir(parents=True, exist_ok=True)
+    if shape == "file":
+        (real / linked).symlink_to(planted / linked)
+    else:
+        make_dir_link(real / linked, planted / linked)
+    if linked_home:
+        make_dir_link(tmp_path / "link", tmp_path / "data")
+    _use_home(monkeypatch, tmp_path / "link" / "u" if linked_home else real)
+    assert conv.store_location() == (None, "store_rejected_link")
+    # Naming the default folder in the setting does not skip the link test.
+    monkeypatch.setenv("XDG_DATA_HOME", str(real / ".local" / "share"))
+    assert conv.store_location() == (None, "store_rejected_link")
+
+
+@pytest.mark.skipif(
+    sys.platform in ("win32", "darwin"), reason="XDG_DATA_HOME moves the store on Linux only"
+)
+@pytest.mark.parametrize(
+    ("named", "reason", "on_windows"),
+    [
+        ("link/u/.local/share", "", "store_rejected_link"),
+        ("data/u/.local/share", "", "store_relocated_outside_fence"),
+        *(
+            (named, "store_relocated_outside_fence", "store_relocated_outside_fence")
+            for named in ("link/u/below", "data/u/below", "outside", "moved")
+        ),
+    ],
+)
+def test_xdg_data_home_must_name_the_default_folder_itself(
+    tmp_path, monkeypatch, named, reason, on_windows
+) -> None:
+    """By the home as written or by its real path; a link that leads there is not its name."""
+    db = _store_under(tmp_path / "data" / "u")
+    default = db.parents[1]
+    make_dir_link(tmp_path / "link", tmp_path / "data")
+    make_dir_link(tmp_path / "data" / "u" / "below", default)
+    make_dir_link(tmp_path / "outside", default)
+    shutil.copytree(default, tmp_path / "moved")
+    _use_home(monkeypatch, tmp_path / "link" / "u")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / named))
+    assert conv.store_location() == (None if reason else db, reason)
+    monkeypatch.setattr(conv, "os", SimpleNamespace(name="nt", environ=os.environ))
+    assert conv.store_location() == (None, on_windows)
+
+
+_REFUSED = "store_rejected_link"
+_NOT_ON_WINDOWS = pytest.mark.skipif(os.name == "nt", reason="Windows folds `..` by name")
+
+
+@requires_symlinks
+@pytest.mark.parametrize(
+    ("old", "want"),
+    [
+        ("missing", _REFUSED),
+        ("file", _REFUSED),
+        ("folder", "data"),
+        ("link_to_a_folder_without_u", _REFUSED),
+        ("link_to_a_folder_with_u", "elsewhere"),
+        pytest.param(
+            "unsearchable",
+            _REFUSED,
+            marks=pytest.mark.skipif(
+                os.name == "nt" or os.geteuid() == 0, reason="root passes any folder"
+            ),
+        ),
+        ("dangling", _REFUSED),
+        ("relative", "data"),
+        ("two_links", "data"),
+        pytest.param("home_spelled_through_missing", "store_absent", marks=_NOT_ON_WINDOWS),
+    ],
+)
+def test_a_home_link_is_followed_only_to_where_the_system_goes(
+    tmp_path, monkeypatch, old, want
+) -> None:
+    """A home link to ``data/old/../u``: ``realpath`` names ``data/u`` whatever ``old`` is."""
+    stores = {"data": _store_under(tmp_path / "data" / "u")}
+    old_dir, home = tmp_path / "data" / "old", tmp_path / "home"
+    target: Path | str = f"{old_dir}/../u"
+    if old == "file":
+        old_dir.write_text("")
+    elif old in ("folder", "unsearchable", "relative"):
+        old_dir.mkdir()
+    elif old.startswith("link_to"):
+        (tmp_path / "elsewhere" / "x").mkdir(parents=True)
+        old_dir.symlink_to(tmp_path / "elsewhere" / "x", target_is_directory=True)
+        if old.endswith("with_u"):
+            stores["elsewhere"] = _store_under(tmp_path / "elsewhere" / "u")
+    if old == "relative":
+        target = "data/old/../u"
+    elif old == "dangling":
+        target = tmp_path / "gone"
+    elif old == "two_links":
+        make_dir_link(tmp_path / "hop", tmp_path / "data")
+        target = tmp_path / "hop" / "u"
+    if old == "home_spelled_through_missing":
+        home = Path(target)
+    else:
+        home.symlink_to(target, target_is_directory=True)
+    _use_home(monkeypatch, home)
+    if old == "unsearchable":
+        old_dir.chmod(0)
+    try:
+        got = conv.store_location()
+    finally:
+        if old == "unsearchable":
+            old_dir.chmod(0o700)
+    # Windows tests the whole path, and every home here but the skipped one is a link.
+    expected = (stores[want], "") if want in stores else (None, want)
+    assert got == ((None, _REFUSED) if os.name == "nt" else expected)
+
+
+def test_a_missing_home_is_skipped_not_raised(tmp_path, monkeypatch) -> None:
+    _use_home(monkeypatch, tmp_path / "missing")
+    assert conv.store_location() == (None, "store_absent")
+
+
+@requires_symlinks
+def test_a_link_loop_at_the_home_is_refused_not_raised(tmp_path, monkeypatch) -> None:
+    (tmp_path / "a").symlink_to(tmp_path / "b", target_is_directory=True)
+    (tmp_path / "b").symlink_to(tmp_path / "a", target_is_directory=True)
+    _use_home(monkeypatch, tmp_path / "a")
+    assert conv.store_location() == (None, "store_rejected_link")
 
 
 def test_the_audit_id_is_registered() -> None:

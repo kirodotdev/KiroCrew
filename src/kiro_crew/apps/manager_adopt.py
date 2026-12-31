@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import logging
 import os
 import re
@@ -25,11 +26,13 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kiro_crew.apps import protected_app_state
 from kiro_crew.apps.execution import APP_NAME_RE
 from kiro_crew.apps.manager_builtins import _builtin_owns_install
 from kiro_crew.apps.manager_install import AdoptionProvenance, app_lifecycle_lock, update_app
 from kiro_crew.apps.manager_records import (
     INSTALLED_META_FILENAME,
+    UPDATE_STAGING_DIRNAME,
     UPDATE_TREE_PHASES,
     AppResult,
     _read_installed,
@@ -43,6 +46,7 @@ from kiro_crew.apps.manager_records import (
     holds_app_record_locks,
 )
 from kiro_crew.apps.manager_tree import (
+    _keep_mark,
     _owned_data_dir,
     _pin,
     _pinned_app_dir,
@@ -51,7 +55,7 @@ from kiro_crew.apps.manager_tree import (
     _update_trees,
 )
 from kiro_crew.atomic_write import rename_with_retry
-from kiro_crew.platform_compat import is_link_or_junction, pid_exists
+from kiro_crew.platform_compat import is_link_or_junction, pid_exists, pinned_directory
 
 if TYPE_CHECKING:
     from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
@@ -72,7 +76,9 @@ def adopt_builtin_record(
 
     Refuses (``not_builtin_owned``) a record a user installed under the name, and
     (``adoption_would_widen``, from ``update_app``) a tree whose manifest would hold
-    back a grant or add ``sessionApproval``. Nothing is mutated on a refusal.
+    back a grant the adoption does not carry
+    (``builtin_adoption_checks.held_outside_carried``) or widen session control. Nothing
+    is mutated on a refusal.
     *baseline* is the pin row's frozen copy once the wheel copy is gone, compared
     and carried in place of the record's copy and approved set, as E9 compared it.
     """
@@ -93,17 +99,69 @@ def adopt_builtin_record(
     )
 
 
+@holds_app_record_locks
+def readopt_record(
+    name: str,
+    source: Path,
+    *,
+    repository: str,
+    commit: str,
+    baseline: GrantBaseline | None = None,
+    keep_old: Path,
+    kept: list[str],
+) -> AppResult:
+    """:func:`adopt_builtin_record` again, for a record already on *repository*. Blocking.
+
+    For ``builtin_adoption_heal``: the record lost its trust, and the verified tree
+    replaces whatever its directory holds before it is granted again. The old app files
+    are moved to *keep_old*; *kept* receives the path they ended up at.
+    """
+    from kiro_crew.apps.builtin_adoption import record_is_adopted_from
+
+    hold_app_record_lock(name)
+    if not record_is_adopted_from(_read_installed(name), repository):
+        return AppResult(
+            ok=False,
+            name=name,
+            error=f"app {name!r} is not installed from its pinned repository",
+            error_code="not_adopted_record",
+        )
+    return update_app(
+        source,
+        expected_name=name,
+        source_repository=repository,
+        _adoption=AdoptionProvenance(
+            repository=repository, commit=commit, baseline=baseline, keep_old=keep_old, kept=kept
+        ),
+    )
+
+
 #: The ``<pid>-<8 hex>`` stem ``update_app`` gives its sibling trees and its token.
 _LEFTOVER_STEM_RE = re.compile(r"(\d+)-[0-9a-f]{8}")
 
 
-def _retired_trees(name: str, phases: tuple[str, ...] = UPDATE_TREE_PHASES) -> list[Path]:
+def _retired_trees(
+    name: str,
+    phases: tuple[str, ...] = UPDATE_TREE_PHASES,
+    *,
+    legacy: bool = False,
+    strict: bool = False,
+) -> list[Path]:
     """*name*'s update sibling trees in *phases*: a phase prefix, then exactly a generated stem.
 
     A bare prefix match would also take another app's sidecars when that app's
-    name is *name* plus ``-update-old-<digits>``.
+    name is *name* plus ``-update-old-<digits>``. *legacy* looks beside the app
+    directory instead, where a version before the sealed staging folder left them.
+    With *strict*, a folder that cannot be inspected (a link at the staging name, a
+    listing error other than absence) raises ``OSError`` instead of reading as empty.
     """
     parent = app_dir(name).parent
+    if not legacy:
+        parent = parent / UPDATE_STAGING_DIRNAME
+        if is_link_or_junction(parent):
+            if strict:
+                raise OSError(f"{parent} is a link: not inspected")
+            return []  # a link at the gateway's name is not ours to list or sweep
     prefixes = [_update_tree_prefix(name, phase) for phase in phases]
     try:
         return sorted(
@@ -112,7 +170,11 @@ def _retired_trees(name: str, phases: tuple[str, ...] = UPDATE_TREE_PHASES) -> l
             for prefix in prefixes
             if p.name.startswith(prefix) and _LEFTOVER_STEM_RE.fullmatch(p.name[len(prefix) :])
         )
+    except FileNotFoundError:
+        return []
     except OSError:
+        if strict:
+            raise
         return []
 
 
@@ -144,6 +206,20 @@ def recover_interrupted_adoption(name: str) -> bool:
     retired = _retired_trees(name, ("out", "old"))
     tmp_data = dest.parent / f".{name}-data-tmp"
     tmp_secret = dest.parent / f".{name}-secret-tmp"
+    legacy = _retired_trees(name, ("out", "old"), legacy=True)
+    if legacy:
+        # A tree from before the sealed staging folder sat where a sandboxed
+        # session could write, so it is not restored on trust; the marker stays.
+        logger.warning("recovery_needs_operator: %s has a pre-upgrade tree %s", name, legacy)
+        return False
+    # Only the tree the swap recorded in gateway-protected state: one merely found in the
+    # staging folder may predate its seal. No record leaves the marker and the files.
+    stem = protected_app_state.read_update_stem(name)
+    if stem is None:
+        logger.warning("recovery_needs_operator: %s has no recorded update tree", name)
+        return False
+    named = {f"{_update_tree_prefix(name, phase)}{stem}" for phase in ("out", "old")}
+    retired = [t for t in retired if t.name in named]
     if len(retired) != 1 or not (retired[0] / INSTALLED_META_FILENAME).is_file():
         logger.warning("recovery_ambiguous: %s has %d retired trees", name, len(retired))
         return False
@@ -174,6 +250,8 @@ def recover_interrupted_adoption(name: str) -> bool:
     elif not _recover_whole_tree_swap(name, retired[0]):
         return False
     shutil.rmtree(_update_marker_dir(name), ignore_errors=True)
+    with contextlib.suppress(OSError):
+        protected_app_state.write_update_stem(name, None)
     logger.info("Recovered the tree of an interrupted adoption of %s", name)
     return True
 
@@ -226,11 +304,17 @@ def _leftover_owner_dead(stem: str) -> bool:
 
 
 def swap_leftover_names() -> list[str]:
-    """App names that have an update marker or a sibling tree beside their directory."""
+    """App names that have an update marker beside their directory or a staged tree."""
     try:
         entries = [entry.name for entry in apps_dir().iterdir()]
     except OSError:
         return []
+    staging = apps_dir() / UPDATE_STAGING_DIRNAME
+    try:
+        if not is_link_or_junction(staging):
+            entries += [entry.name for entry in staging.iterdir()]
+    except OSError:
+        pass
     names = {match.group(1) for match in map(_SWAP_LEFTOVER_RE.fullmatch, entries) if match}
     return sorted(name for name in names if APP_NAME_RE.fullmatch(name))
 
@@ -269,12 +353,18 @@ def sweep_completed_swap_leftovers(name: str) -> bool:
 def _sweep_dead_leftovers(name: str) -> bool:
     """The removal half of :func:`sweep_completed_swap_leftovers`; raises ``OSError``."""
     dest = app_dir(name)
-    retired = _retired_trees(name)
+    # A pre-upgrade tree beside the app is removed under the same checks; it is
+    # never restored (see recover_interrupted_adoption), only deleted.
+    retired = _retired_trees(name) + _retired_trees(name, legacy=True)
     if is_link_or_junction(dest):
         return False
     if _read_installed(name) is None:
         set_aside = (dest.parent / f".{name}-data-tmp", dest.parent / f".{name}-secret-tmp")
-        if _retired_trees(name, ("out", "old")) or any(map(os.path.lexists, set_aside)):
+        if (
+            _retired_trees(name, ("out", "old"), strict=True)
+            or _retired_trees(name, ("out", "old"), legacy=True, strict=True)
+            or any(map(os.path.lexists, set_aside))
+        ):
             return False
         retired = []
     removed = False
@@ -292,12 +382,54 @@ def _sweep_dead_leftovers(name: str) -> bool:
             return removed  # a live update still holds a token: it owns the rest
         removed = True
     for tree in retired:
+        # Re-checked at deletion: the folder a tree was listed from must still be ours.
+        # shortcut: a path check, not a pinned dir fd; the staging name is sealed from
+        # sandboxed spawns, so only an unsandboxed local process could swap it in between.
+        if is_link_or_junction(tree.parent):
+            continue
         if _leftover_owner_dead(_tree_stem(tree)):
-            _remove_any_shape(tree)
+            # "new" is the fetched tree; under a mark the others are the only copy.
+            mark = _keep_mark(tree.parent, name, _tree_stem(tree))
+            if os.path.lexists(mark) and not tree.name.startswith(_update_tree_prefix(name, "new")):
+                # Phase and stem only: the full tree name would read as a leftover again.
+                phase = "old" if tree.name.startswith(_update_tree_prefix(name, "old")) else "out"
+                kept = tree.with_name(f".{name}-kept-{phase}-{_tree_stem(tree)}")
+                rename_with_retry(tree, kept)
+                logger.warning("The old files of %s are kept in %s", name, kept)
+            else:
+                _remove_any_shape(tree)
             removed = True
+    _sweep_dead_keep_marks(name)
     if removed:
         logger.info("Removed what an interrupted update of %s left beside its directory", name)
     return removed
+
+
+def _sweep_dead_keep_marks(name: str) -> None:
+    """Remove *name*'s keep marks that no dead or live swap's old tree needs any more."""
+    staging = app_dir(name).parent / UPDATE_STAGING_DIRNAME
+    try:
+        # Held open across the listing and the deletes: both act on this folder, not its name.
+        pin = pinned_directory(staging, links_only=True)
+    except OSError as exc:
+        # Absent, or a link at the name (the errno differs by platform): nothing of ours.
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EMLINK):
+            return
+        raise
+    with pin:
+        entries = pin.names()
+        held = {
+            entry[len(tree) :]
+            for tree in (_update_tree_prefix(name, phase) for phase in ("out", "old"))
+            for entry in entries
+            if entry.startswith(tree) and _LEFTOVER_STEM_RE.fullmatch(entry[len(tree) :])
+        }
+        prefix = _keep_mark(staging, name, "").name
+        for entry in entries:
+            stem = entry[len(prefix) :]
+            if entry.startswith(prefix) and stem not in held and _leftover_owner_dead(stem):
+                with contextlib.suppress(FileNotFoundError):
+                    pin.unlink(entry)
 
 
 async def sweep_interrupted_updates(names: Iterable[str] | None = None) -> None:

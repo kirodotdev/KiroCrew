@@ -34,7 +34,14 @@ class AcpRuntimeDead(AcpRuntimeError):
     ``AcpSessionProvider._translate_dead`` onto the ``AcpProcessDied`` the caller
     recovers from. False for every other death, including a lock-phase stall that
     wrote nothing.
+
+    ``scope_start_refused`` is True when the child exited during scope admission
+    while the user manager was not up (``acp.user_manager_exit``), so no scope could
+    be made, the agent never ran, and one more start is safe. Set only by
+    ``_admit_scope``.
     """
+
+    scope_start_refused = False
 
     def __init__(self, *args: object, ambiguous_delivery: bool = False) -> None:
         super().__init__(*args)
@@ -338,6 +345,7 @@ class AcpRuntimeProtocol(Protocol):
         method: str,
         params: dict[str, Any],
         on_registered: "Callable[[asyncio.Future[dict[str, Any]]], None] | None" = None,
+        on_answered: "Callable[[], None] | None" = None,
     ) -> "asyncio.Future[dict[str, Any]]": ...
 
     def forget_request(self, future: "asyncio.Future[dict[str, Any]]") -> None: ...

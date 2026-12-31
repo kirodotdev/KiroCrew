@@ -31,6 +31,8 @@ from dashboard_approval_helpers import (
 from named_cases_helpers import named_cases
 from redaction_structured_cases import PEM_BEGIN, PEM_BODY, github_classic
 
+from kiro_crew.acp import _dispatch
+from kiro_crew.acp.types import JsonRpcMessage
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_UNDELIVERABLE
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.chat import _run_chat
@@ -1278,6 +1280,26 @@ class TestHookToolInputFromRawParams:
         assert inputs == [params] * len(inputs)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("site", ["auto_approve", "allow_then_card", "trusted_slot"])
+    async def test_a_deferred_mcp_call_hands_the_hook_its_arguments(self, tmp_path, site):
+        """A KAS Tool Search call's params are the ``{tool_id, arguments}`` envelope
+        (``kas/mcp-live-apply-live.jsonl``); the hook reads the server's arguments."""
+        raw = {"tool_id": "probe-a::probe_a_echo", "arguments": {"text": "one"}}
+        event = LLMEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            title="@probe-a/probe_a_echo",
+            request_id="req-1",
+            tool_input=json.dumps(raw, indent=2),
+            raw_tool_params=raw,
+            raw_params_trusted=True,
+            tool_name="probe_a_echo",
+            mcp_server_name="probe-a",
+            mcp_identity_trusted=True,
+        )
+        inputs = await self._pre_fire_inputs(tmp_path, "", site=site, event=event)
+        assert inputs == [{"text": "one"}] * len(inputs)
+
+    @pytest.mark.asyncio
     async def test_the_tool_call_frames_informational_fire_carries_the_params(
         self, tmp_path, monkeypatch
     ):
@@ -1829,3 +1851,76 @@ class TestApprovalAnswerersDoNotRaceTheStream:
             "reusing _answer_approval, so the wait discipline has to be "
             "re-derived at each site: " + ", ".join(offenders)
         )
+
+
+class TestLongClaudeSearchTitle:
+    """claude-agent-acp names a built-in only in ``_meta.claudeCode.toolName``.
+
+    Its ``Grep`` title is the whole search, and such an event carries no
+    ``tool_name``: the stamp, as ``harness_tool_id``, is its identity.
+    """
+
+    _TITLE = 'grep "' + "|".join(f"pattern_{i:02d}" for i in range(30)) + '" /work'
+
+    def _grep_event(self, meta: dict) -> LLMEvent:
+        names: dict = {}
+        _dispatch.parse_session_update(
+            {
+                "_meta": meta,
+                "toolCallId": "toolu_1",
+                "sessionUpdate": "tool_call",
+                "rawInput": {},
+                "status": "pending",
+                "title": "grep",
+                "kind": "search",
+                "content": [],
+            },
+            harness_tool_name_cache=names,
+        )
+        event, _ = _dispatch.build_permission_event(
+            JsonRpcMessage(
+                id="req-1",
+                method="session/request_permission",
+                params={
+                    "toolCall": {
+                        "toolCallId": "toolu_1",
+                        "title": self._TITLE,
+                        "kind": "search",
+                        "rawInput": {},
+                    },
+                    "options": [
+                        {"optionId": "allow-once", "name": "Yes", "kind": "allow_once"},
+                        {"optionId": "reject-once", "name": "No", "kind": "reject_once"},
+                    ],
+                },
+            ),
+            harness_tool_name_cache=names,
+            harness_backend="claude",
+        )
+        assert event is not None and len(event.title) > MAX_TOOL_NAME_LEN
+        return event
+
+    async def _run(self, tmp_path, meta: dict):
+        state, client = _make_state(
+            tmp_path, context_builder=_context_builder(ToolHookResult.auto_approve())
+        )
+        slot = _make_slot()
+        _set_stream(client, [self._grep_event(meta), _complete_event()])
+        with _patch_stats():
+            await _run_chat(state, slot, "hello")
+        return client, [m.get("content", "") for m in slot.messages]
+
+    @pytest.mark.asyncio
+    async def test_stamped_call_is_not_refused(self, tmp_path):
+        client, rows = await self._run(tmp_path, {"claudeCode": {"toolName": "Grep"}})
+
+        client.approve_tool.assert_called_once_with("req-1")
+        client.reject_tool.assert_not_called()
+        assert not any("(invalid:" in row for row in rows), rows
+
+    @pytest.mark.asyncio
+    async def test_unstamped_call_keeps_the_refusal(self, tmp_path):
+        client, rows = await self._run(tmp_path, {"claudeCode": {}})
+
+        client.approve_tool.assert_not_called()
+        assert any("exceeds max length" in row for row in rows), rows

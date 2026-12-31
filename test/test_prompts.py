@@ -1142,10 +1142,19 @@ class TestRunChatPrompts:
         asyncio.run(_run_chat(s, sl, "/prompts"))
         assert "@agent-sop:review" in sl.messages[-1][1]
 
-    def test_slash_list_empty(self):
+    def test_slash_list_empty_names_only_the_folders_it_reads(self, tmp_path):
         s, sl = _ss()
         asyncio.run(_run_chat(s, sl, "/prompts"))
-        assert "No prompts found" in sl.messages[-1][1]
+        assert sl.messages[-1][1] == "No prompts found. Create prompts in `~/.kiro/prompts/`."
+
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        sl = _Slot(project=str(proj))
+        asyncio.run(_run_chat(s, sl, "/prompts"))
+        assert sl.messages[-1][1] == (
+            "No prompts found. Create prompts in `~/.kiro/prompts/`, "
+            "or in this project's `.kiro/prompts/`."
+        )
 
     def test_slash_get_ok(self, aim_dir, mock_sel, monkeypatch):
         _aim_pkg(aim_dir, "Pkg-1.0", "1", {"review": "# R\nDo review."})

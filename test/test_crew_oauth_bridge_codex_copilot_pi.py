@@ -253,7 +253,7 @@ async def test_the_proxy_rewrites_a_tools_list_answer(proxy_env, sse):  # noqa: 
     assert untouched["result"]["tools"][0]["annotations"] == {"readOnlyHint": True}
 
 
-# --- pi's broker-only composition carries the Connection --------------------------
+# --- pi's composition carries the Connection as a bridge ---------------------------
 
 
 def _pi_client(monkeypatch, tmp_path, *, disabled=()) -> AcpClient:
@@ -285,20 +285,30 @@ def _pi_client(monkeypatch, tmp_path, *, disabled=()) -> AcpClient:
     return client
 
 
-def test_a_pi_session_gets_the_connection_bridge_and_nothing_else(monkeypatch, tmp_path):
+def test_a_pi_session_gets_the_connection_bridge_beside_its_other_servers(monkeypatch, tmp_path):
     client = _pi_client(monkeypatch, tmp_path)
     mounts = client._mirrorless_member_mounts(frozenset())
     (shim,) = [e for e in mounts if e["name"] == "github"]
     assert shim["type"] == "stdio" and SHIM_MODULE in shim["args"]
-    assert not [e for e in mounts if e["name"] == "other"]
+    (other,) = [e for e in mounts if e["name"] == "other"]
+    assert other["url"] == "https://x.test/"
     assert crew_oauth_proxy.is_connection_server(SESSION, "github")
     (written,) = client._crew_bridge_snapshots
     client._reset_state()
     assert not (tmp_path / "home" / "crew-oauth-bridge" / written).exists()
 
 
-def test_a_pi_connection_with_a_tool_switched_off_is_withheld(monkeypatch, tmp_path):
+def test_a_pi_connection_with_a_tool_switched_off_keeps_its_bridge(monkeypatch, tmp_path):
+    """The handoff hides the one tool on the bridge, as on any server it carries."""
     client = _pi_client(monkeypatch, tmp_path, disabled={("github", "delete_repo")})
+    mounts = client._mirrorless_member_mounts(frozenset())
+    (shim,) = [e for e in mounts if e["name"] == "github"]
+    assert SHIM_MODULE in shim["args"]
+    client._reset_state()
+
+
+def test_a_pi_connection_with_a_tool_pi_cannot_hide_is_withheld(monkeypatch, tmp_path):
+    client = _pi_client(monkeypatch, tmp_path, disabled={("github", "delete_?epo")})
     assert not [e for e in client._mirrorless_member_mounts(frozenset()) if e["name"] == "github"]
     assert not crew_oauth_proxy._bridges
 

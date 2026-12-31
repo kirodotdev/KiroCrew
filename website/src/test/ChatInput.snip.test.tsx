@@ -15,13 +15,6 @@ const base = { value: '', onChange: vi.fn(), onSend: vi.fn(), onUploadFiles: vi.
 const openPlusMenu = () => fireEvent.click(screen.getByTitle('Add files & options'))
 const snipItem = () => screen.queryByRole('button', { name: /screenshot/i })
 
-function expectDirectFilePicker(container: HTMLElement) {
-  const fileInput = screen.getByLabelText('Attach files', { selector: 'input[type="file"]' })
-  const picker = container.querySelector('label[aria-label="Attach files"]')
-  expect(picker).toHaveAttribute('for', fileInput.id)
-  expect(container.querySelector('button[title="Add files & options"]')).toBeNull()
-}
-
 beforeEach(() => {
   h.supported = true
   h.mobile = false
@@ -53,27 +46,17 @@ describe('ChatInput screenshot action', () => {
     expect(snipItem()).toBeNull()
   })
 
-  it('uses the accessible direct file picker on mobile instead of Screenshot', () => {
-    h.mobile = true
-    const { container } = renderWithProviders(<ChatInput {...base} collapsible onScreenshot={vi.fn()} isMac={true} />)
-    expectDirectFilePicker(container)
-    expect(snipItem()).toBeNull()
-  })
-
-  it('uses the accessible direct file picker on touch devices', () => {
-    h.touch = true
-    const { container } = renderWithProviders(<ChatInput {...base} collapsible onScreenshot={vi.fn()} isMac={true} />)
-    expectDirectFilePicker(container)
-    expect(snipItem()).toBeNull()
-  })
-
-  // A host without the collapse keeps the "+" menu on touch (Sketch is a row
-  // in it), and the menu still offers no Screenshot there.
-  it.each([['mobile'], ['touch']] as const)('keeps the + menu without Screenshot on %s for a non-collapsible host', (kind) => {
+  // "+" is one menu on every host. On touch it offers no Screenshot,
+  // and its upload tile is named for the phone's own picker.
+  it.each([
+    ['mobile', true], ['touch', true], ['mobile', false], ['touch', false],
+  ] as const)('keeps the + menu without Screenshot on %s (collapsible: %s)', (kind, collapsible) => {
     h[kind] = true
-    renderWithProviders(<ChatInput {...base} onScreenshot={vi.fn()} isMac={true} />)
+    const { container } = renderWithProviders(<ChatInput {...base} collapsible={collapsible} onScreenshot={vi.fn()} isMac={true} />)
+    expect(container.querySelector('label[aria-label="Attach files"]')).toBeNull()
     openPlusMenu()
-    expect(screen.getByText('Upload file')).toBeInTheDocument()
+    expect(screen.getByText('Photo or file')).toBeInTheDocument()
+    expect(screen.queryByText('Upload file')).toBeNull()
     expect(snipItem()).toBeNull()
   })
 })

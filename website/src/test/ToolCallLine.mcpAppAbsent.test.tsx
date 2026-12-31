@@ -13,12 +13,20 @@
  * inputs -- that flag, and whether a live payload is present -- across all four
  * combinations, so neither one alone decides what appears.
  */
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { screen } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from './helpers'
 import ToolCallLine from '../pages/chat/ToolCallLine'
 import type { RootState } from '../store'
 import type { ChatMessage } from '../types'
+
+// The app document is stashed to a /sandbox-doc/ URL before its frame mounts;
+// here the URL lands at once (McpAppFrame.sandboxDoc.test.tsx covers the mint).
+vi.mock('../hooks/useSandboxDoc', () => ({
+  useSandboxDoc: (srcdoc: string | null) => ({
+    url: srcdoc ? '/sandbox-doc/d1/t1' : null, failed: false, pending: false, stalled: false, retry: () => {},
+  }),
+}))
 
 type ChatState = RootState['chat']
 

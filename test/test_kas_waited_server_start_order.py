@@ -83,22 +83,63 @@ def test_a_waited_server_moves_first_when_every_server_of_the_block_moves():
     assert not [e for e in array[1:] if _waits(e)]
 
 
-def test_no_user_server_moves_while_a_waited_one_keeps_the_block():
+def test_a_waited_server_with_named_tools_held_back_moves_and_carries_them():
+    # A disabledTools list reaches the hoist as @<server>/<tool> refs. Left in the
+    # block, the waited server queued behind every pooled stub of the array.
     servers = {"waited": _waited(), **_PLAIN}
-    block, moved, start_agent = _hoist(servers, excludedTools=["@waited/login"])
+    held = ["@waited/login", "@waited/share_link", "@waited/login"]
+    agents, array = _hoist_raw(servers, excludedTools=held)
+    assert "mcpServers" not in agents[0]
+    assert [e["name"] for e in array] == ["waited", *sorted(_PLAIN)]
+    kiro = array[0]["_meta"]["kiro"]
+    assert kiro["disabledTools"] == ["login", "share_link"], "off for every agent, sub-agents too"
+    assert kiro["waitForReady"] is True
+    assert agents[0]["excludedTools"] == held, "the agent's own list is unchanged"
+    assert not [e for e in array[1:] if "disabledTools" in e["_meta"]["kiro"]]
+
+
+@pytest.mark.parametrize("ref", ["@waited/share_*", "@waited", "@mcp", "mcp_*"])
+def test_no_user_server_moves_while_a_waited_one_keeps_the_block(ref):
+    servers = {"waited": _waited(), **_PLAIN}
+    block, moved, start_agent = _hoist(servers, excludedTools=["@waited/login", ref])
     assert start_agent
     assert moved == [], f"{moved} would connect before the server every prompt waits for"
     assert list(block) == list(servers)
     assert block["waited"] == servers["waited"]
 
 
+def test_a_server_the_agent_launches_starts_before_every_pooled_stub():
+    crew = {"name": "kirocrew-core", "command": "kc", "args": [], "env": []}
+    servers = {"waited": _waited(), "u0": _PLAIN["u0"]}
+    _agents, array = _hoist_raw(
+        servers, excludedTools=["@waited/login"], session_servers=[_stub("aa"), crew, _stub("bb")]
+    )
+    assert [e["name"] for e in array] == ["kirocrew-core", "waited", "u0", "aa", "bb"]
+
+
 def test_the_block_starts_its_waited_servers_first_wherever_they_sit_in_the_map():
     stuck = {"command": "s-mcp", "cwd": "/w"}
-    servers = {"u0": _PLAIN["u0"], "w1": _waited(), "s": stuck, "u1": _PLAIN["u1"], "w2": _waited()}
-    block, moved, _start_agent = _hoist(servers)
-    assert moved == [], "a server that cannot move keeps them all in the block"
-    assert list(block) == ["w1", "w2", "u0", "s", "u1"]
-    assert block == servers, "the same entries, in another order"
+    servers = {"u0": _PLAIN["u0"], "w1": _waited(), "s": stuck, "w2": _waited(), "u1": _PLAIN["u1"]}
+    block, moved, _start_agent = _hoist({**servers, "w2": {**_waited(), "cwd": "/w"}})
+    assert moved == ["w1"], "a server that cannot move keeps the others in the block"
+    assert list(block) == ["w2", "u0", "s", "u1"]
+    assert block["s"] == stuck and block["u0"] == servers["u0"]
+
+
+def test_a_waited_server_moves_alone_ahead_of_the_stubs_when_another_cannot_move():
+    # The internal default agent's shape: a credential vendor's env holds a ${NAME}
+    # reference, so it cannot leave the block, and the session starts in the start
+    # agent, which queues the array, pooled stubs included, before the block.
+    crew = {"name": "kirocrew-core", "command": "kc", "args": [], "env": []}
+    vendor = {"command": "creds", "env": {"URL": "${CREDS_URL}"}}
+    servers = {"vendor": vendor, "waited": _waited(), "u0": _PLAIN["u0"]}
+    agents, array = _hoist_raw(
+        servers, excludedTools=["@waited/login"], session_servers=[_stub("aa"), crew]
+    )
+    assert [e["name"] for e in array] == ["kirocrew-core", "waited", "aa"]
+    assert array[1]["_meta"]["kiro"]["disabledTools"] == ["login"] and _waits(array[1])
+    assert agents[0]["mcpServers"] == {"vendor": vendor, "u0": _PLAIN["u0"]}
+    assert with_start_agent(agents) is not None, "the block still queues behind the array"
 
 
 def _stub(name, **keys):
@@ -118,6 +159,16 @@ def test_a_pooled_waited_server_is_waited_for_and_goes_right_after_crews_own():
     assert _waits(array[1]) is True, "KAS reads the key only in _meta.kiro"
     assert [_waits(e) for e in array[2:]] == [None, None]
     assert waited_start_secs({"mcpServers": array}) == 150.0, "the agent block's default"
+
+
+def test_crews_two_longest_lists_start_last_of_crews_own():
+    """A Bot chat's seven: dashboard and panel arrive pooled ahead of the rest, and KAS
+    would start dashboard and core in its first four slots without the rank."""
+    names = ["dashboard", "panel", "core", "cron", "guide", "mate", "work"]
+    crew = [{"name": f"kirocrew-{n}", "command": "kc", "args": [], "env": []} for n in names]
+    _agents, array = _hoist_raw({}, session_servers=[_stub("aa"), *crew])
+    order = ["panel", "cron", "guide", "mate", "work", "dashboard", "core"]
+    assert [e["name"] for e in array] == [*(f"kirocrew-{n}" for n in order), "aa"]
 
 
 def test_a_pooled_waited_server_the_active_agent_does_not_load_holds_nothing_back():

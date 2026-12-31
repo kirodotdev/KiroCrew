@@ -7,8 +7,11 @@ frames of its own. Before, any frame the top page could not read refused the
 screenshot even with the live view open. Now each such frame, nested ones
 included, is walked in its own session, and the refusal stands whenever the proof
 falls short: a frame with no session, a count that cannot be taken, a field or
-frame in a closed shadow root, a same-site frame with no session of its own, or
-a frame on a URL the browse gate refuses.
+frame in a closed shadow root, or a frame on a URL the browse gate refuses.
+
+A same-site frame (``b.lvh.me`` in ``a.lvh.me``, or the hidden frames of a cloud
+console page) never gets a session of its own: Chrome keeps it in the tab's
+process. It is read through the tab's session instead, under the same rules.
 """
 
 from __future__ import annotations
@@ -87,11 +90,18 @@ def _closed(*kids: dict[str, Any]) -> dict[str, Any]:
 
 
 class Relay:
-    """Answers the CDP calls each frame session makes, from a table per session."""
+    """Answers the CDP calls each frame session makes, from a table per session.
+
+    A same-process frame's isolated world on a session reads that session's
+    ``frames[<frame id>]`` table instead of the session's own; a frame with such a
+    table is one the session's own document cannot read.
+    """
 
     def __init__(self, sessions: dict[str, dict[str, Any]]) -> None:
         self.sessions = sessions
         self.calls: list[tuple[str, str]] = []
+        self.worlds: dict[int, dict[str, Any]] = {}
+        self.owners: dict[int, str] = {}
 
     async def send(self, method: str, params: dict[str, Any], sid: str) -> dict[str, Any]:
         self.calls.append((method, sid))
@@ -99,17 +109,21 @@ class Relay:
         if method in s.get("fail", ()):
             raise RuntimeError(f"{method}: gone")
         if method == "Page.getFrameTree":
-            kids = [{"frame": {"id": c}} for c in s.get("children", ())]
-            return {
-                "frameTree": {
-                    "frame": {"id": "F-" + sid, "url": s.get("url", "")},
-                    "childFrames": kids,
-                }
-            }
+            kids = [
+                {"frame": c if isinstance(c, dict) else {"id": c}} for c in s.get("children", ())
+            ]
+            frame = {"id": "F-" + sid, "url": s.get("url", ""), "securityOrigin": s.get("origin")}
+            return {"frameTree": {"frame": frame, "childFrames": kids}}
         if method == "Page.createIsolatedWorld":
-            return {"executionContextId": 7}
+            inner = s.get("frames", {}).get(params.get("frameId"))
+            if inner is None:
+                return {"executionContextId": 7}
+            ctx = 100 + len(self.worlds)
+            self.worlds[ctx] = inner
+            return {"executionContextId": ctx}
         if method == "Runtime.evaluate":
-            for name, value in s.get("walker", {}).items():
+            table = self.worlds.get(params.get("contextId"), s)
+            for name, value in table.get("walker", {}).items():
                 if f".{name}(" in params["expression"]:
                     return {"result": {"value": value}}
             return {"result": {"value": 0}}
@@ -118,7 +132,16 @@ class Relay:
         if method == "DOM.disable":
             return {}
         if method == "DOM.getFrameOwner":
-            return {"backendNodeId": 9}
+            node = 9 + len(self.owners)
+            self.owners[node] = params.get("frameId", "")
+            return {"backendNodeId": node}
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "owner:" + self.owners[params["backendNodeId"]]}}
+        if method == "Runtime.callFunctionOn":
+            frame_id = params["objectId"].split(":", 1)[1]
+            return {"result": {"value": frame_id in s.get("frames", {})}}
+        if method == "Runtime.releaseObject":
+            return {}
         if method == "DOM.getBoxModel":
             return {"model": {"content": s["quad"]}}
         raise AssertionError(method)
@@ -147,6 +170,31 @@ def _word_page(**over: Any) -> tuple[fr.FrameOps, fr.FrameRegistry]:
     top.update(over.pop("top", {}))
     relay = Relay({TOP: top, "s-editor": editor, "s-proxy": proxy})
     return fr.FrameOps(relay, TOP, reg, "W"), reg
+
+
+TOP_ORIGIN = "http://a.lvh.me:8080"
+
+
+def _same_site_page(*, sessions: Any = (), **frame: Any) -> tuple[fr.FrameOps, fr.FrameRegistry]:
+    """The tab holds one hidden same-site frame (``b.lvh.me`` in ``a.lvh.me``),
+    which no session holds; its own walk reads clean. *sessions* attach to the
+    tab's session as ``(frame id, session id, table)``."""
+    walker = {"unreadableFrames": 0, "framesSeen": 0}
+    walker.update(frame.pop("walker", {}))
+    child = {
+        "id": "same-site",
+        "url": "http://b.lvh.me:8080/",
+        "securityOrigin": "http://b.lvh.me:8080",
+    }
+    child.update(frame)
+    top = {"origin": TOP_ORIGIN, "children": [child], "frames": {"same-site": {"walker": walker}}}
+    reg = fr.FrameRegistry()
+    reg.parent = TOP
+    tables: dict[str, dict[str, Any]] = {TOP: top}
+    for frame_id, sid, table in sessions:
+        reg.handle(_attach(TOP, frame_id, sid))
+        tables[sid] = table
+    return fr.FrameOps(Relay(tables), TOP, reg, "W"), reg
 
 
 # ── the registry tracks frames nested at any depth ─────────────────────────
@@ -337,10 +385,86 @@ async def test_a_frame_that_cannot_be_counted_is_not_covered(editor: dict[str, A
     assert await ops_.coverage(1, _allow_all) != ""
 
 
-async def test_a_same_site_frame_with_no_session_is_not_covered() -> None:
-    ops_, reg = _word_page(top={"children": ["editor", "same-site"]})
-    reg.local.add("same-site")
-    assert "same-site" in await ops_.coverage(1, _allow_all)
+async def test_a_same_site_frame_is_read_through_the_tab_and_covered() -> None:
+    ops_, reg = _same_site_page()
+    assert await ops_.coverage(1, _allow_all) == ""
+    assert reg.local == {"same-site"}
+
+
+async def test_a_same_origin_frame_is_left_to_the_top_walk() -> None:
+    # The top walk reads a same-origin frame itself: adopting it would count it twice.
+    same_origin = {"id": "same-origin", "securityOrigin": TOP_ORIGIN}
+    ops_, reg = _word_page(top={"origin": TOP_ORIGIN, "children": ["editor", same_origin]})
+    assert await ops_.coverage(1, _allow_all) == ""
+    assert reg.local == set()
+
+
+async def test_an_out_of_process_frame_inside_a_same_site_frame_is_covered() -> None:
+    # The cross-site frame inside the same-site one attaches to the tab's session;
+    # the top count holds the same-site frame and that frame's owner.
+    clean = {"url": "https://x.example/", "walker": {}, "root": _doc(_el("BODY"))}
+    ops_, _reg = _same_site_page(
+        walker={"unreadableFrames": 1, "framesSeen": 1}, sessions=[("x", "s-x", clean)]
+    )
+    assert await ops_.coverage(2, _allow_all) == ""
+
+
+async def test_an_about_blank_frame_beside_a_cross_site_frame_is_left_to_the_top_walk() -> None:
+    # An about:blank frame takes the top page's origin, so the top walk reads it,
+    # whatever origin the frame tree reports for it: counting it too would refuse.
+    blank = {"id": "blank", "url": "about:blank", "securityOrigin": "://"}
+    ops_, reg = _word_page(top={"origin": TOP_ORIGIN, "children": ["editor", blank]})
+    assert await ops_.coverage(1, _allow_all) == ""
+    assert reg.local == set()
+
+
+async def test_a_frame_the_top_walk_reads_never_stands_in_for_one_nothing_reads() -> None:
+    # The one frame the top walk cannot read is a same-site frame inside the
+    # same-origin frame, which nothing reads: the about:blank frame beside it
+    # must not make up the count.
+    blank = {"id": "blank", "url": "about:blank", "securityOrigin": "://"}
+    same_origin = {"id": "same-origin", "url": TOP_ORIGIN + "/inner", "securityOrigin": TOP_ORIGIN}
+    reg = fr.FrameRegistry()
+    reg.parent = TOP
+    relay = Relay({TOP: {"origin": TOP_ORIGIN, "children": [blank, same_origin]}})
+    ops_ = fr.FrameOps(relay, TOP, reg, "W")
+    assert "holds 1 frame(s)" in await ops_.coverage(1, _allow_all)
+    assert reg.local == set()
+
+
+@pytest.mark.parametrize(
+    "method",
+    ["Page.createIsolatedWorld", "DOM.getFrameOwner", "DOM.resolveNode", "Runtime.callFunctionOn"],
+)
+async def test_a_same_site_frame_the_top_cannot_be_asked_about_is_not_covered(method: str) -> None:
+    ops_, reg = _same_site_page()
+    ops_.relay.sessions[TOP]["fail"] = (method,)
+    assert "holds 1 frame(s)" in await ops_.coverage(1, _allow_all)
+    assert reg.local == set()
+
+
+async def test_a_same_site_frame_on_a_refused_site_is_not_adopted() -> None:
+    # Adopting it would let later ops read the frame through the tab.
+    ops_, reg = _same_site_page(url="http://ext.example:8080/")
+    assert await ops_.coverage(1, _refuse_ext)
+    assert reg.local == set()
+
+
+@pytest.mark.parametrize(
+    "frame, top_unchecked, expected",
+    [
+        ({"url": "http://ext.example:8080/"}, 1, "ext.example: a site the browser may not read"),
+        # A frame inside it that no walk or session reads: the top count is one short.
+        ({"walker": {"unreadableFrames": 1, "framesSeen": 1}}, 2, "1 read through the tab"),
+        ({"walker": {"unreadableFrames": None}}, 1, "b.lvh.me: could not be counted"),
+        ({"walker": {"framesSeen": True}}, 1, "b.lvh.me: could not be counted"),
+    ],
+)
+async def test_a_same_site_frame_that_cannot_be_proven_is_not_covered(
+    frame: dict[str, Any], top_unchecked: int, expected: str
+) -> None:
+    ops_, _reg = _same_site_page(**frame)
+    assert expected in await ops_.coverage(top_unchecked, _refuse_ext)
 
 
 async def test_a_same_site_frame_that_navigates_cross_site_gets_its_screenshot(
@@ -554,6 +678,25 @@ async def test_the_refusal_says_which_frame_was_not_checked(tmp_path: Path) -> N
     out = await ops.run_op("screenshot", {}, _ctx(tmp_path, ops_))
     assert out.get("code") == "unreadable_frame_on_page", out
     assert "usc-word-edit.officeapps.live.com" in out["error"]
+    assert not list(tmp_path.glob("shot-*.png"))
+
+
+async def test_a_page_with_a_hidden_same_site_frame_gets_its_screenshot(tmp_path: Path) -> None:
+    ops_, _reg = _same_site_page()
+    out = await ops.run_op("screenshot", {}, _ctx(tmp_path, ops_))
+    assert out.get("ok") is True, out
+
+
+@pytest.mark.parametrize(
+    "walker, code",
+    [({"secretValues": 1}, "secret_value_on_page"), ({"askedValues": 1}, "asked_value_on_page")],
+)
+async def test_a_filled_field_in_a_same_site_frame_still_refuses(
+    tmp_path: Path, walker: dict[str, Any], code: str
+) -> None:
+    ops_, _reg = _same_site_page(walker=walker)
+    out = await ops.run_op("screenshot", {}, _ctx(tmp_path, ops_))
+    assert out.get("code") == code, out
     assert not list(tmp_path.glob("shot-*.png"))
 
 

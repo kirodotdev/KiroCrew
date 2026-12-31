@@ -108,7 +108,7 @@ def test_a_legacy_page_title_finds_its_explicit_canonical_location() -> None:
 def test_the_tasks_alias_keeps_the_task_runner_gate() -> None:
     d = ui_index.find_ui("tasks", "en")
     projects = next(r for r in d["results"] if r["id"] == "page.projects")
-    assert projects["placements"][0]["requires"][0]["id"] == "page_switched_on"
+    assert projects["placements"][0]["requires"][0]["id"] == "page_turned_on"
 
 
 def test_no_result_hands_out_a_redirecting_route() -> None:
@@ -372,10 +372,28 @@ def test_a_zh_answer_found_by_a_term_is_labelled_in_chinese() -> None:
                 ("无痕模式在哪里", "zh-CN", "chat.memory-mode"),
             ],
         ),
+        # The side panel's Context breakdown row, by its label and by the words for
+        # the "Steering in this chat" list it opens.
+        *named_cases(
+            "test_the_per_chat_steering_list_is_found",
+            ("query", "lang", "target"),
+            [
+                ("Context breakdown", "en", "chat.side-panel.context"),
+                ("Steering in this chat", "en", "chat.side-panel.context"),
+                ("is my project steering loaded", "en", "chat.side-panel.context"),
+                ("上下文构成", "zh-CN", "chat.side-panel.context"),
+                ("此聊天中的 Steering", "zh-CN", "chat.side-panel.context"),
+            ],
+        ),
     ],
 )
 def test_newcomer_words_find_their_target(query: str, lang: str, target: str) -> None:
     assert _top(ui_index.find_ui(query, lang))["id"] == target
+
+
+def test_steering_files_names_the_tab_then_the_per_chat_list() -> None:
+    ids = [r["id"] for r in ui_index.find_ui("Steering files", "en")["results"]]
+    assert ids[:2] == ["tab.capabilities.steering", "chat.side-panel.context"]
 
 
 def test_every_setting_has_english_search_words() -> None:
@@ -453,12 +471,8 @@ def test_schedule_creation_names_the_state_each_host_is_drawn_in() -> None:
 
 def test_add_mcp_server_walks_through_the_mcp_servers_page_in_both_languages() -> None:
     en = {r["id"]: r for r in ui_index.find_ui("add an MCP server", "en")["results"]}
-    assert _path(en["mcp.add-custom"]["placements"][0]) == [
-        "Customize",
-        "MCP Servers",
-        "Servers",
-        "Add Custom",
-    ]
+    assert _path(en["mcp.add-custom"]["placements"][0]) == ["Customize", "MCP Servers", "Add"]
+    assert _path(en["mcp.add-server"]["placements"][0]) == ["Customize", "MCP Servers", "Browse"]
     assert en["mcp.add-server"]["placements"][0]["route"] == "/capabilities?tab=mcp-servers"
     assert en["mcp.add-custom"]["guide_ref"] == {"action_id": "mcp.open_add"}
     # No action of its own: the generic pointer covers it.
@@ -467,12 +481,7 @@ def test_add_mcp_server_walks_through_the_mcp_servers_page_in_both_languages() -
         "params": {"location_id": "mcp.add-server"},
     }
     zh = {r["id"]: r for r in ui_index.find_ui("添加 MCP", "zh-CN")["results"]}
-    assert _path(zh["mcp.add-server"]["placements"][0]) == [
-        "自定义",
-        "MCP 服务器",
-        "服务器",
-        "添加服务器",
-    ]
+    assert _path(zh["mcp.add-server"]["placements"][0]) == ["自定义", "MCP 服务器", "浏览"]
 
 
 def test_new_chat_in_chinese_is_labelled_in_chinese_and_reached_like_the_sidebar() -> None:
@@ -738,6 +747,20 @@ def test_a_generic_word_inside_a_longer_label_is_dropped() -> None:
 def test_another_languages_question_words_are_dropped_in_that_language() -> None:
     top = _top(ui_index.find_ui("¿dónde están las conversaciones anteriores?", "es"))
     assert top["id"] == "chat.older-sessions"
+
+
+def test_turkish_question_words_are_dropped_in_turkish() -> None:
+    asked = ui_index.find_ui("Ayarlar nerede?", "tr")
+    assert asked["status"] != "no_match"
+    bare = ui_index.find_ui("Ayarlar", "tr")
+    assert [r["id"] for r in asked["results"]] == [r["id"] for r in bare["results"]]
+
+
+def test_a_turkish_label_with_a_capital_dotted_i_is_found_in_lowercase() -> None:
+    lower = ui_index.find_ui("izinler nerede", "tr")
+    assert lower["status"] != "no_match"
+    upper = ui_index.find_ui("İzinler nerede", "tr")
+    assert lower["results"][0]["id"] == upper["results"][0]["id"]
 
 
 def test_malformed_terms_make_the_index_unavailable(tmp_path: Path) -> None:
@@ -1265,16 +1288,16 @@ def test_find_setting_rows_carry_the_dashboard_label() -> None:
     from kiro_crew.dashboard.change_cards import localize_setting_rows
 
     rows = [
-        {"setting_id": "developer.webhooks", "label": "Webhooks"},
+        {"setting_id": "webhooks.accept-webhooks", "label": "Accept webhooks"},
         {"setting_id": "not.a-setting", "label": "Kept"},
     ]
-    shown = ui_index.setting_labels(["developer.webhooks"], "zh-CN")
+    shown = ui_index.setting_labels(["webhooks.accept-webhooks"], "zh-CN")
     out = localize_setting_rows(rows, "zh-CN")
-    assert out[0]["label"] == shown["developer.webhooks"]["label"] != "Webhooks"
-    assert out[0]["path"] == shown["developer.webhooks"]["path"]
+    assert out[0]["label"] == shown["webhooks.accept-webhooks"]["label"] != "Accept webhooks"
+    assert out[0]["path"] == shown["webhooks.accept-webhooks"]["path"]
     assert out[0]["label_locale"] == "zh-CN"
     assert out[1] == rows[1]
-    assert localize_setting_rows(rows, "")[0]["label"] == "Webhooks"
+    assert localize_setting_rows(rows, "")[0]["label"] == "Accept webhooks"
 
 
 # ── where-is questions whose first answer must carry a guide ──

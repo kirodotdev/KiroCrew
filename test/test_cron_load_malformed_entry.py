@@ -440,12 +440,13 @@ def test_non_string_metadata_fields_coerce_and_warn(tmp_path, caplog) -> None:
     window, mirroring the malformed-entry skip warning)."""
     import logging
 
-    mgr = CronService(base_dir=tmp_path)
     good = {**_good("ok"), "approval_mode": "auto", "channel": "slack"}
-    _write_store(mgr._path, [_corrupted_metadata("bad"), good])
+    # Written before the first load, as a store from before the approval record was
+    # (``auto_vouch``), so its auto is recorded once rather than refused.
+    _write_store(tmp_path / "crons.json", [_corrupted_metadata("bad"), good])
 
     with caplog.at_level(logging.WARNING, logger="kiro_crew.cron"):
-        mgr._load()
+        mgr = CronService(base_dir=tmp_path)
 
     by_id = {j.id: j for j in mgr._jobs}
     assert set(by_id) == {"bad", "ok"}
@@ -712,10 +713,13 @@ _NUMERIC_FIELD_DEFAULTS = {
     "last_failure_at": 0.0,
     "secret_env_pending_ts": 0.0,
     "last_retry_run_ts": 0.0,
+    "crew_api_run_at": 0.0,
     "run_generation": 0,
     "user_pause_generation": 0,
     "consecutive_dupes": 0,
     "consecutive_failures": 0,
+    "limit_hold_until": 0.0,
+    "usage_hold_until": 0.0,
     "last_retry_count": 0,
     "timeout_secs": 1800,  # _JOB_TIMEOUT_SECS
     "auto_pause_after_failures": 5,  # _AUTO_PAUSE_THRESHOLD

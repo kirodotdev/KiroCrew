@@ -84,6 +84,10 @@ PATH_CLI_LEARN_ADD: Final = "cli_learn_add"
 #: in every authority check (``lesson_write._outranks_write``).
 LESSON_SOURCE_AGENT_LEARN_ADD: Final = "agent_learn_add"
 
+#: The ``source`` of a lesson a Slack shared ``member`` saved in their own turn (a
+#: tip). Not ``user_explicit``, so the owner's typed rule outranks it the same way.
+LESSON_SOURCE_MEMBER_TIP: Final = "slack_member_tip"
+
 #: Roles the gateway writes for turns no person typed.
 _AUTOMATIC_ROLES: Final = frozenset({"nudge", "inject", "subagent", "system"})
 
@@ -223,6 +227,37 @@ def gate_consolidation_lessons(
     fenced = {id(i) for i in lessons}
     kept_window = [_demoted(i) if id(i) in fenced else i for i in window]
     return gate._replace(result={**result, "lessons": kept_window})
+
+
+def gate_shared_span(result: dict, rows: list[dict]) -> dict:
+    """*result* without what would speak for the owner, for a span a shared person wrote in.
+
+    With Slack shared access on, a person the owner shares with writes in the
+    owner's sessions. A span such a person wrote in
+    (``slack.turn_requester.span_has_listed_sender``) gives no lesson, no ``pref.*``
+    or ``user.*`` fact and no preferences update: each would be stored as the owner's
+    own. A provider answer loses all its ``facts``: they carry no key that tells a
+    fact about the person from a project fact. History notes, episodes and Crew's
+    keyed project facts stay.
+    Every other span, and every span while nobody is on the list, returns *result*
+    itself. Not a mode of ``memory.lesson_origin_gate``, and a channel session key
+    is judged like any other.
+    """
+    from kiro_crew.slack.turn_requester import span_has_listed_sender
+
+    if not isinstance(result, dict) or not span_has_listed_sender(rows):
+        return result
+
+    def _speaks_for_owner(item: object) -> bool:
+        if not isinstance(item, dict):
+            return False
+        key = item.get("key")
+        return isinstance(key, str) and key.startswith(("pref.", "user."))
+
+    kept = {k: v for k, v in result.items() if k not in ("lessons", "preferences_update", "facts")}
+    if isinstance(result.get("semantic"), list):
+        kept["semantic"] = [i for i in result["semantic"] if not _speaks_for_owner(i)]
+    return kept
 
 
 def _demoted(item: dict) -> dict:

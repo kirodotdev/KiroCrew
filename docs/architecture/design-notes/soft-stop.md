@@ -35,6 +35,20 @@ logs a WARNING. `config/schema.py` picks the field up automatically by dataclass
 introspection, so it is editable from the CLI and from Settings with no extra
 plumbing.
 
+A caller that knows its turn acknowledges late passes `ack_budget` to
+`stop_turn`, which replaces the budget for that one stop. The dashboard Stop
+button's first press on a typed `/compact` (`slot._compact_command_turn`) passes
+the compaction wait budget (`SessionManager.compact_wait_budget_secs()`, 300 s
+unless `session.compact_wait_secs` sets it). KAS acknowledges a cancel during a
+compaction only when its summary call returns, which can take longer than the
+soft-stop budget, and the hard reset at the end of that budget restarts the
+session. The chat shows the stop as pending until the engine reports the
+compaction cancelled; a second press still kills. The press's request stays open
+for that wait, and the wait applies on every backend: one whose compaction never
+acknowledges a cancel keeps the first press pending until the compaction wait
+ends, where it used to reset after the soft-stop budget. The second press is the
+way out.
+
 The budget is also handed down into the ACP client, and that matters: the client's
 read loop abandons a cancelled turn as unresponsive once its own grace window
 elapses, so a grace shorter than the caller's budget would make the loop bail
@@ -148,7 +162,9 @@ The sequence:
    they are parked (bounded per key by `PARKED_QUEUE_MAX`, across keys by
    `PARKED_QUEUE_TOTAL_MAX`, keys by `STOP_DECLINED_KEY_MAX_CHARS`, each entry's
    message id, text and kwargs by `PARKED_ENTRY_*_MAX_CHARS`; refusals and evictions counted
-   and logged) rather than dropped, and the next session registered or claimed
+   and logged) rather than dropped, ahead of anything `stop_turn` parked during the
+   stop, so they keep the order a successor that starts gets (the oldest is still the
+   one a bound evicts), and the next session registered or claimed
    under the key adopts them (`adopt_parked_queue`, called from the allocation
    layer), so the hard stop's respawn or any later ordinary start delivers them.
    With `preserve_queue`, `stop_turn` parks whatever landed on the session after
@@ -378,7 +394,10 @@ than new CSS keyframes.
 `on_hard` callbacks that post a thread reply on resolution: a soft "Execution
 stopped." or a hard "Execution stopped, session reset." If `stop_turn` returns
 `"idle"` neither callback fires, so the caller explicitly dismisses the stale
-"Stopping" ephemeral with "Nothing running."
+"Stopping" ephemeral. While the session is still held, most often by a turn still
+building its prompt that the recorded Stop ends, the reply is "⏹ Execution
+stopped."; once the session is released it is "Nothing running." The Stop button
+and the inline Stop button answer the same way.
 
 The resolution reply is a normal thread message, not ephemeral, so the audit trail
 is visible to other thread participants and to the context builder.
@@ -470,7 +489,27 @@ the backend's state.
 
 **`context.build_cancelled_turn_preamble`** scans backwards for a `stop_event`
 marker, takes the user message that opened the turn plus any assistant text in
-between, caps each at 2000 characters, and renders:
+between, caps each at 2000 characters, and renders the block below. Its row read,
+`context_assembly/cancelled_turn_rows.py`, keeps at least the newest 20 rows, and
+further back (at most `CANCELLED_TURN_MAX_ROWS`, 1000) until they hold the stopped
+turn's opener, so a turn whose tool calls wrote many rows still reaches its request.
+When a wake opened the stopped turn (a `nudge` or `subagent` row), the read starts
+at it and names no earlier request, which was already answered. A turn opener newer
+than the newest marker opens the stopped turn when its own run (an `assistant` or
+`tool` row) follows it, since a channel Stop writes no marker and the marker is then
+an older Stop's; an opener with nothing after it, such as a report saved after the
+Stop or a queued row, leaves the marker as this Stop's. A `user` row whose only
+reply is a locally answered command's (`meta.localCommand`, which
+`_append_command_reply` writes) is neither an opener nor a run, since the model
+never saw it, and the command's rows are left out of the rows the restore reads. A
+dashboard notice about the session (`meta.kind` in
+`system_notice_kinds.SYSTEM_NOTICE_KINDS`: a compaction, a session reload or switch,
+a memory change, a Task Runner notice) is no run either and is left out too, so a
+`/compact`, a reload or a notice after the Stop still leaves the marker as this
+Stop's. A locally answered reply that carries no `meta.localCommand` mark still
+reads as a run. An `inject` row that does not continue a request (a cron delivery,
+not a recovery or replay) is not read as an opener, and the read keeps to the newest
+20 rows past it:
 
 ```
 [PREVIOUS TURN WAS CANCELLED BY THE USER — context restore]

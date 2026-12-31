@@ -193,8 +193,9 @@ def _assert_spawn_run_denied(backend: str, checkout: Path) -> None:
         assert "kirocrew-core_spawn_run" in face.harness_deny_rules
         assert "kirocrew-core" not in face.unhonoured_servers
     else:
-        # goose has no safe per-tool deny channel: the server is withheld.
-        assert "kirocrew-core" not in names
+        # goose takes no per-tool rule: Crew's relay hides the tool.
+        assert "kirocrew-core" in names
+        assert ("kirocrew-core", "spawn_run") in face.hidden_tools
 
 
 @pytest.mark.parametrize("backend", _MIRRORED)

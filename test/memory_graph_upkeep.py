@@ -20,7 +20,8 @@ from kiro_crew import memory_graph_service
 
 async def after_upkeep(send: Callable[[], Awaitable[Any]], db_path: Any) -> Any:
     """*send()*'s reply once no background pass of the store at *db_path* runs or
-    is asked for, and no build child of it runs."""
+    is asked for, no build child of it runs, and the pass that send asked for
+    changed nothing in the layout file."""
     graph = memory_graph_service.graph_for(Path(db_path))
     adopting = graph.exited()
     response = await send()
@@ -31,8 +32,13 @@ async def after_upkeep(send: Callable[[], Awaitable[Any]], db_path: Any) -> Any:
         return response
     for _ in range(3):
         await asyncio.to_thread(graph.wait_for_upkeep, 50)
+        layout = await asyncio.to_thread(graph.sidecar.meta)
         response = await send()
-        if graph._worker is None and not graph._want and not graph.exited():
+        # This send may ask for a pass too (a forced one always does): the reply
+        # holds once that pass has left the layout file as the reply read it.
+        await asyncio.to_thread(graph.wait_for_upkeep, 50)
+        settled = graph._worker is None and not graph._want and not graph.exited()
+        if settled and await asyncio.to_thread(graph.sidecar.meta) == layout:
             return response
     raise AssertionError("the layout's upkeep did not settle after three passes")
 

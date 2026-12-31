@@ -183,6 +183,7 @@ class TestHooksConfigFromDict:
     def test_denied_commands_non_dict_degrades(self):
         cfg = HooksConfig.from_dict({"denied_commands": ["nope"]})
         assert cfg.denied_commands_state() == {
+            "enabled_ids": [],
             "disabled_ids": [],
             "disable_all": False,
             "user_added": [],
@@ -205,6 +206,7 @@ class TestHooksConfigFromDict:
         out = cfg.to_dict()
         assert out["auto_approve_tools"] == ["mine"]
         assert out["denied_commands"] == {
+            "enabled_ids": [],
             "disabled_ids": [],
             "disable_all": False,
             "user_added": [],
@@ -251,16 +253,15 @@ class TestDeniedCommandsState:
         monkeypatch.setattr(hooks_mod, "load_denied_commands_state", lambda: {})
         assert hooks_config_from_config_dict(None).auto_deny_tools == []  # type: ignore[arg-type]
 
-    def test_effective_set_fails_closed_when_load_raises(self, monkeypatch):
+    def test_effective_set_falls_back_to_the_default_when_load_raises(self, monkeypatch):
         def _boom():
             raise RuntimeError("keystone unreadable")
 
         monkeypatch.setattr(hooks_mod, "load_denied_commands_state", _boom)
         result = effective_denied_regexes_from_config()
-        expected = security.compute_effective_denied(
-            security.BUILTIN_DENIED_RULES, (), False, (), ()
-        )
-        assert result == expected
+        # The default: no built-in turned on, only the pins in force (none here).
+        assert result == security.default_effective_denied()
+        assert not set(result) & set(security.BUILTIN_DENY_PATTERNS)
 
     def test_effective_set_from_disk_includes_user_pattern(self, monkeypatch):
         monkeypatch.setattr(

@@ -54,6 +54,9 @@ function createManagedLane({
   // for that gateway; a remote crew's arm is its own business. A host that injects
   // none owns nothing, so the sync leaves every arm alone.
   isOwnGateway = async () => false,
+  // Is the OS ending the session (main.js, from powerMonitor `shutdown`)? Such a
+  // quit runs no update command.
+  isOsSessionEnding = () => false,
 }) {
   // Whether a security policy provider owns this install's updates right now.
   // A live verdict is also recorded in the app's store, so a start-time apply
@@ -187,6 +190,13 @@ function createManagedLane({
       log.info("[update] policy governed: the managed apply on quit is left to the policy provider");
       return;
     }
+    // The OS waits on this quit for as long as the command runs, and a command
+    // it cuts short can leave a half-installed app. As on Windows, where a
+    // session end never reaches this handler, the arm stays for the next start.
+    if (isOsSessionEnding()) {
+      log.info("[update] the OS is ending the session: not running the update command; an armed update applies at the next start");
+      return;
+    }
     event.preventDefault();
     managedInstalling = true;
     app.once("before-quit", managedInstallOnQuit);
@@ -215,6 +225,12 @@ function createManagedLane({
       // marker's command is spent.
       if (governed()) {
         log.info("[update] policy governed (post-gateway-stop managed): quitting without applying");
+        app.exit(0);
+        return;
+      }
+      // So can the OS's session end.
+      if (isOsSessionEnding()) {
+        log.info("[update] the OS is ending the session (post-gateway-stop managed): quitting without applying; an armed update applies at the next start");
         app.exit(0);
         return;
       }
@@ -337,7 +353,8 @@ function createManagedLane({
   // the run in flight instead, mirroring the feed lane's `checking` guard while
   // still resolving only when that run has finished.
   let checkInFlight = null;
-  function managedCheck() {
+  let checkInFlightInstalledOnly = false;
+  function managedCheck({ installedOnly = false } = {}) {
     // Policy stand-down: if a security policy provider governs this install,
     // the managed lane's own check/apply must not run — both would otherwise
     // try to apply updates on the same install.
@@ -355,13 +372,21 @@ function createManagedLane({
       emit("installing", { version: foundVersion });
       return Promise.resolve();
     }
+    // A full check that arrives while an installed-only look runs cannot take
+    // that look's local-only verdict: it runs once the look settles. Callers
+    // of the same scope share one run.
+    if (checkInFlight && checkInFlightInstalledOnly && !installedOnly) {
+      const full = () => managedCheck();
+      return checkInFlight.then(full, full);
+    }
     if (!checkInFlight) {
-      checkInFlight = runManagedCheck().finally(() => { checkInFlight = null; });
+      checkInFlightInstalledOnly = installedOnly;
+      checkInFlight = runManagedCheck({ installedOnly }).finally(() => { checkInFlight = null; });
     }
     return checkInFlight;
   }
 
-  async function runManagedCheck() {
+  async function runManagedCheck({ installedOnly = false } = {}) {
     // The ready dialog renders only while the state is "downloaded", so a
     // "checking" here would close it for the whole run (and swallow an Install
     // click) even when the check then re-surfaces the same version. With a
@@ -392,6 +417,7 @@ function createManagedLane({
     }
     const { code, stdout, failed } = await runManagedCommand(managed.checkCommand, {
       timeout: MANAGED_CHECK_TIMEOUT_MS,
+      installedOnly,
     });
     // A check already running when Install was clicked (the launch timer, the
     // poll) must not replace "installing" with its verdict, nor change the
@@ -568,7 +594,7 @@ function createManagedLane({
   if (typeof managedPollTimer.unref === "function") managedPollTimer.unref();
 
   return {
-    check: () => managedCheck(),
+    check: (options) => managedCheck(options),
     download: () => managedDownload(),
     install: () => managedInstall(),
     relaunch: () => managedRelaunch(),

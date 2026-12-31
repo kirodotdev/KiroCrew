@@ -8,6 +8,8 @@ a scripted fake session, so no test touches a real IdP or Kiro's servers.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import socket
 import urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -17,6 +19,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew import http_proxy
 from kiro_crew.auth import refresh
 from kiro_crew.auth.login import external_idp, portal
 from kiro_crew.auth.login.external_idp import ExternalIdpAuthError, PortalIdpHandoff
@@ -40,10 +43,23 @@ _DISCOVERY = {
 _PROFILE_ARN = "arn:aws:codewhisperer:us-east-1:123456789012:profile/ABCDEF"
 
 
+class _FakeBody:
+    """The ``resp.content`` stream: the payload's JSON bytes, read in chunks."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+
+    async def iter_chunked(self, n: int):
+        for start in range(0, len(self._data), n):
+            yield self._data[start : start + n]
+
+
 class _FakeResp:
     def __init__(self, status: int, payload):
         self.status = status
         self._payload = payload
+        self.headers: dict[str, str] = {}
+        self.content = _FakeBody(json.dumps(payload).encode())
 
     async def __aenter__(self):
         return self
@@ -68,7 +84,7 @@ class _FakeSession:
         self.post_calls: list[tuple[str, dict, dict]] = []
         self.closed = False
 
-    def get(self, url, *, headers=None, proxy=None):
+    def get(self, url, *, proxy=None, **_options):
         self.get_calls.append(url)
         return self._gets.pop(0)
 
@@ -86,6 +102,11 @@ def loopback_shape(monkeypatch):
     monkeypatch.delenv("KIRO_AUTH_INSTALL_SHAPE", raising=False)
     # Ephemeral port, never one of the shared Cognito-allowlisted ports.
     monkeypatch.setattr(portal, "bind_allowed_port", _bind_ephemeral)
+    # The machine's own proxy settings never decide a test.
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {})
 
 
 def _bind_ephemeral() -> tuple[socket.socket, int]:
@@ -228,6 +249,39 @@ async def test_discover_refuses_a_document_that_does_not_match(doc):
 async def test_discover_refuses_a_non_200():
     with pytest.raises(ExternalIdpAuthError):
         await external_idp.discover(_handoff(), session=_FakeSession(gets=[_FakeResp(404, "x")]))
+
+
+@pytest.mark.asyncio
+async def test_discover_does_not_follow_a_redirect():
+    """The issuer host cannot bounce the discovery GET to another address."""
+    hits: list[str] = []
+
+    async def _well_known(request: web.Request) -> web.Response:
+        hits.append(request.path)
+        raise web.HTTPFound("/internal-target")
+
+    async def _target(request: web.Request) -> web.Response:
+        hits.append(request.path)
+        return web.json_response(dict(_DISCOVERY))
+
+    app = web.Application()
+    app.router.add_get("/.well-known/openid-configuration", _well_known)
+    app.router.add_get("/internal-target", _target)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        # http loopback issuer: discover() itself does not re-validate the handoff.
+        handoff = PortalIdpHandoff(
+            issuer_url=str(server.make_url("")).rstrip("/"), client_id="cid", scopes="openid"
+        )
+        with pytest.raises(ExternalIdpAuthError, match="HTTP 302"):
+            await external_idp.discover(handoff, session=session)
+    assert hits == ["/.well-known/openid-configuration"]
+
+
+@pytest.mark.asyncio
+async def test_discover_refuses_an_oversized_document():
+    doc = dict(_DISCOVERY, padding="x" * external_idp._MAX_DISCOVERY_BYTES)
+    with pytest.raises(ExternalIdpAuthError, match="too large"):
+        await external_idp.discover(_handoff(), session=_FakeSession(gets=[_FakeResp(200, doc)]))
 
 
 # ---- exchange keeps what the refresh needs --------------------------------------
@@ -443,12 +497,45 @@ async def test_begin_external_idp_refused_off_loopback(tmp_path, monkeypatch):
         ({"external_idp_domain": "a" * 250 + ".com"}, InvalidExternalIdpInputError),
         ({"external_idp_start_url": "http://kiro.dev/start/K-1"}, InvalidExternalIdpInputError),
         ({"external_idp_start_url": "https://a@kiro.dev/start"}, InvalidExternalIdpInputError),
+        # Only a kiro.dev start URL may come without its scheme.
+        ({"external_idp_start_url": "evil.com/start/K-1"}, InvalidExternalIdpInputError),
+        ({"external_idp_start_url": "kiro.dev.evil.com/start/K-1"}, InvalidExternalIdpInputError),
+        ({"external_idp_start_url": "user:pw@kiro.dev/start/K-1"}, InvalidExternalIdpInputError),
+        ({"external_idp_start_url": "kiro.dev:8443/start/K-1"}, InvalidExternalIdpInputError),
+        ({"external_idp_start_url": "kiro.dev/team@example.com"}, InvalidExternalIdpInputError),
+        ({"external_idp_start_url": "kiro.dev/start/a@example.com"}, InvalidExternalIdpInputError),
+        ({"external_idp_start_url": "kiro.dev/docs"}, InvalidExternalIdpInputError),
         ({"region": "evil.com/"}, InvalidRegionError),
     ],
 )
 async def test_begin_external_idp_refuses_malformed_hints(tmp_path, loopback_shape, kwargs, error):
     with pytest.raises(error):
         await _service(tmp_path, _FakeSession()).begin_loopback("external_idp", **kwargs)
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        # The form Kiro's profile page copies, with no scheme.
+        ("kiro.dev/start/K-ABC", "https://kiro.dev/start/K-ABC"),
+        (" KIRO.DEV/start/K-ABC ", "https://kiro.dev/start/K-ABC"),
+        ("https://kiro.dev/start/K-ABC", "https://kiro.dev/start/K-ABC"),
+    ],
+)
+def test_external_idp_start_url_adds_https_to_a_kiro_dev_url(value, expected):
+    from kiro_crew.auth.service import _clean_external_idp_start_url
+
+    try:
+        got = _clean_external_idp_start_url(value)
+    except InvalidExternalIdpInputError as err:
+        got = f"refused: {err}"
+    assert got == expected
+
+
+def test_external_idp_domain_keeps_the_domain_of_a_kiro_dev_looking_address():
+    from kiro_crew.auth.service import _clean_external_idp_domain
+
+    assert _clean_external_idp_domain("kiro.dev/team@example.com") == "example.com"
 
 
 @pytest.mark.parametrize("value", ["example.com", "a.b.co", "x-y.example.org", "a" * 63 + ".com"])
@@ -477,6 +564,26 @@ async def test_begin_external_idp_sends_the_hints_to_the_portal(tmp_path, loopba
         assert await service.poll_device(begin["login_id"]) == {"status": "pending"}
     finally:
         await service.cancel(begin["login_id"])
+
+
+@pytest.mark.asyncio
+async def test_the_organization_sign_in_url_does_not_ask_for_the_device_id(
+    tmp_path, loopback_shape
+):
+    """``state_ext`` is the Google and GitHub opt-in only: this leg never returns a device ID."""
+    service = _service(tmp_path, _FakeSession())
+    begin = await service.begin_loopback("external_idp", region="us-east-1")
+    try:
+        q = _query(begin["auth_url"])
+        assert q["signin_methods"] == "external_idp"
+        assert "state_ext" not in q
+    finally:
+        await service.cancel(begin["login_id"])
+
+
+def test_build_auth_url_drops_the_opt_in_only_when_told():
+    assert "state_ext" not in _query(portal.build_auth_url(3128, "S", "C", ask_device_id=False))
+    assert _query(portal.build_auth_url(3128, "S", "C"))["state_ext"] == "amp1"
 
 
 # ---- service: the two legs -------------------------------------------------------
@@ -519,6 +626,58 @@ async def test_external_idp_two_leg_sign_in_saves_the_token(tmp_path, loopback_s
     assert stored.profile_arn == _PROFILE_ARN
     assert stored.token_endpoint == _DISCOVERY["token_endpoint"]
     assert stored.region == "us-east-1"
+
+
+class _NoAnswer:
+    """A request that gets no answer: aiohttp raises where the response would start."""
+
+    async def __aenter__(self):
+        raise asyncio.TimeoutError()  # aiohttp's own total timeout carries no text
+
+    async def __aexit__(self, *a):
+        return False
+
+
+async def _both_legs(service) -> dict:
+    begin = await service.begin_loopback("external_idp", region="us-east-1")
+    state = _query(begin["auth_url"])["state"]
+    _, location = await _get(begin["port"], "/signin/callback", _portal_leg(state))
+    idp = _query(location)
+    await _get(begin["port"], "/oauth/callback", {"code": "c", "state": idp["state"]})
+    return await _poll_until_terminal(service, begin["login_id"])
+
+
+@pytest.mark.asyncio
+async def test_external_idp_signs_in_when_the_first_control_plane_does_not_answer(
+    tmp_path, loopback_shape
+):
+    session = _happy_session()
+    listed = session._posts[1]
+    session._posts[1:] = [_NoAnswer(), listed]
+    result = await _both_legs(_service(tmp_path, session))
+    assert result == {"status": "authorized", "provider": "ExternalIdp"}
+
+
+@pytest.mark.asyncio
+async def test_external_idp_says_why_when_no_control_plane_answers(tmp_path, loopback_shape):
+    session = _happy_session()
+    session._posts[1:] = [_NoAnswer(), _NoAnswer()]
+    result = await _both_legs(_service(tmp_path, session))
+    assert (result["status"], result["code"]) == ("error", "loopback_failed")
+    assert result["error"] == "The sign-in service did not answer in time."
+    assert TokenStore(tmp_path).load("external_idp") is None
+
+
+@pytest.mark.asyncio
+async def test_external_idp_names_a_proxy_it_cannot_use(tmp_path, loopback_shape, monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "socks5://alice:secret@proxy.example:1080")
+    service = _service(tmp_path, _happy_session())
+    begin = await service.begin_loopback("external_idp", region="us-east-1")
+    state = _query(begin["auth_url"])["state"]
+    await _get(begin["port"], "/signin/callback", _portal_leg(state))
+    result = await _poll_until_terminal(service, begin["login_id"])
+    assert "socks5://proxy.example:1080" in result["error"]
+    assert "secret" not in result["error"]
 
 
 @pytest.mark.asyncio
@@ -601,8 +760,8 @@ async def test_external_idp_portal_state_is_refused_on_the_idp_leg(tmp_path, loo
     status, _ = await _get(port, "/signin/callback", _portal_leg(state))
     assert status == 302
     await _get(port, "/oauth/callback", {"code": "c", "state": state})
-    result = await _poll_until_terminal(service, begin["login_id"])
-    assert result["status"] == "error"
+    assert await service.poll_device(begin["login_id"]) == {"status": "pending"}
+    await service.cancel(begin["login_id"])
     assert TokenStore(tmp_path).load("external_idp") is None
 
 
@@ -639,6 +798,125 @@ async def test_external_idp_without_profiles_is_not_saved(tmp_path, loopback_sha
     await _get(port, "/oauth/callback", {"code": "c", "state": _query(location)["state"]})
     result = await _poll_until_terminal(service, begin["login_id"])
     assert result["status"] == "error"
+    assert TokenStore(tmp_path).load("external_idp") is None
+
+
+_GOV_ARN = "arn:aws-us-gov:codewhisperer:us-gov-west-1:123456789012:profile/ABCDEF"
+_COMMERCIAL_HOSTS = [
+    "https://management.us-east-1.kiro.dev/",
+    "https://management.eu-central-1.kiro.dev/",
+]
+_GOV_WEST_HOSTS = [
+    "https://management.us-gov-west-1.kiro.dev/",
+    "https://management.us-gov-east-1.kiro.dev/",
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "typed, returned, region, hosts",
+    [
+        ("", "us-gov-west-1", "us-gov-west-1", _GOV_WEST_HOSTS),
+        ("", " US-GOV-EAST-1 ", "us-gov-east-1", _GOV_WEST_HOSTS[::-1]),
+        ("", "us-east-1", "us-east-1", _COMMERCIAL_HOSTS),
+        ("", "eu-central-1", "eu-central-1", _COMMERCIAL_HOSTS[::-1]),
+        ("", None, "us-east-1", _COMMERCIAL_HOSTS),
+        ("", "us-gov-west-1.evil.com/", "us-east-1", _COMMERCIAL_HOSTS),
+        # A Region with no control plane: its partition's default.
+        ("", "ap-south-1", "us-east-1", _COMMERCIAL_HOSTS),
+        ("", "us-gov-north-9", "us-gov-west-1", _GOV_WEST_HOSTS),
+        # Inside one partition the typed Region wins.
+        ("us-gov-east-1", "us-gov-west-1", "us-gov-east-1", _GOV_WEST_HOSTS[::-1]),
+        # A typed commercial Region needs no confirmation.
+        ("eu-central-1", None, "eu-central-1", _COMMERCIAL_HOSTS[::-1]),
+    ],
+)
+async def test_external_idp_token_goes_only_to_the_region_the_portal_found(
+    tmp_path, loopback_shape, typed, returned, region, hosts
+):
+    arn = _GOV_ARN if region.startswith("us-gov-") else _PROFILE_ARN
+    session = _FakeSession(
+        gets=[_FakeResp(200, dict(_DISCOVERY))],
+        posts=[
+            _FakeResp(200, {"access_token": "at", "refresh_token": "rt", "expires_in": 1800}),
+            _FakeResp(200, {"profiles": [{"arn": arn, "profileName": "org"}]}),
+            _FakeResp(200, {"profiles": []}),
+        ],
+    )
+    service = _service(tmp_path, session)
+    begin = await service.begin_loopback("external_idp", region=typed)
+    port = begin["port"]
+    state = _query(begin["auth_url"])["state"]
+    extra = {} if returned is None else {"external_idp_region": returned}
+    # Another sign-in's state is turned away before its Region is read.
+    other = "us-east-1" if region.startswith("us-gov-") else "us-gov-west-1"
+    status, _ = await _get(
+        port, "/signin/callback", _portal_leg("not-this-one", external_idp_region=other)
+    )
+    assert status == 200
+    assert session.get_calls == []
+
+    _, location = await _get(port, "/signin/callback", _portal_leg(state, **extra))
+    await _get(port, "/oauth/callback", {"code": "c", "state": _query(location)["state"]})
+    result = await _poll_until_terminal(service, begin["login_id"])
+    assert result == {"status": "authorized", "provider": "ExternalIdp"}
+    sent = [url for url, _, headers in session.post_calls if "Authorization" in headers]
+    assert sent == hosts
+    stored = TokenStore(tmp_path).load("external_idp")
+    assert stored is not None
+    assert (stored.region, stored.profile_arn) == (region, arn)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "typed, returned",
+    [
+        ("us-east-1", "us-gov-west-1"),
+        ("us-gov-west-1", "us-east-1"),
+        # No control plane of its own, but its partition is known.
+        ("us-gov-west-1", "ap-south-1"),
+    ],
+)
+async def test_external_idp_stops_when_the_typed_region_is_in_the_other_partition(
+    tmp_path, loopback_shape, typed, returned
+):
+    session = _happy_session()
+    service = _service(tmp_path, session)
+    begin = await service.begin_loopback("external_idp", region=typed)
+    port = begin["port"]
+    state = _query(begin["auth_url"])["state"]
+    status, page = await _get(
+        port, "/signin/callback", _portal_leg(state, external_idp_region=returned)
+    )
+    # A page, not a redirect to the organization's own sign-in.
+    assert (status, "Login failed" in page) == (200, True)
+    result = await _poll_until_terminal(service, begin["login_id"])
+    assert result["status"] == "error"
+    assert result["error"].endswith(
+        f"Your organization was found in {returned}, but you typed {typed}. Leave Region "
+        "empty, or enter the Region your organization uses together with your work e-mail."
+    )
+    assert session.get_calls == [] and session.post_calls == []
+    assert TokenStore(tmp_path).load("external_idp") is None
+
+
+@pytest.mark.asyncio
+async def test_external_idp_stops_when_the_portal_does_not_confirm_a_typed_govcloud_region(
+    tmp_path, loopback_shape
+):
+    session = _happy_session()
+    service = _service(tmp_path, session)
+    begin = await service.begin_loopback("external_idp", region="us-gov-west-1")
+    state = _query(begin["auth_url"])["state"]
+    status, page = await _get(begin["port"], "/signin/callback", _portal_leg(state))
+    assert (status, "Login failed" in page) == (200, True)
+    result = await _poll_until_terminal(service, begin["login_id"])
+    assert result["status"] == "error"
+    assert result["error"].endswith(
+        "Kiro could not confirm that your organization is in us-gov-west-1. Check the Region "
+        "and your work e-mail, then try again."
+    )
+    assert session.get_calls == [] and session.post_calls == []
     assert TokenStore(tmp_path).load("external_idp") is None
 
 
@@ -693,6 +971,7 @@ async def test_handler_threads_the_organization_hints(owner):
                 "external_idp_start_url": "https://kiro.dev/start/K-1",
                 "region": "us-east-1",
             },
+            headers={"Origin": "http://localhost:5476"},
         )
         assert resp.status == 200
     finally:
@@ -702,9 +981,11 @@ async def test_handler_threads_the_organization_hints(owner):
             "external_idp",
             {
                 "replaces": "",
+                "start_url": "",
                 "external_idp_domain": "example.com",
                 "external_idp_start_url": "https://kiro.dev/start/K-1",
                 "region": "us-east-1",
+                "page_origin": "http://localhost:5476",
             },
         )
     ]

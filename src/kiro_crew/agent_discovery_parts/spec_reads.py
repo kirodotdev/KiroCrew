@@ -63,10 +63,28 @@ def _unc_refused(spelling: str) -> bool:
     readers ask this BEFORE ``Path.resolve`` on the spelling they were handed
     (so a UNC-shaped spec never reaches the probe) and again on the resolved
     spelling (so a local link into a share is refused before the open). Only
-    the shares ``unc_probe_allowed`` names are admitted; every other platform
-    answers ``False`` here, exactly as the hooks gate does.
+    the shares ``unc_probe_allowed`` names are admitted, and a share a drive
+    letter is linked to is read through that letter (:func:`_through_drive`);
+    every other platform answers ``False`` here, exactly as the hooks gate does.
     """
     return _WINDOWS and is_unc_shape(spelling) and not unc_probe_allowed(spelling)
+
+
+def _through_drive(path: Path) -> Path:
+    """*path* in its drive letter's spelling when it names a share the UNC gate refuses.
+
+    A drive letter mapped to a share resolves to that share, so a project picked on it
+    is stored, and its specs listed, in the share's spelling. The drive spelling names
+    the same file over the connection the letter already holds; any other path is
+    returned as given.
+    """
+    if not _unc_refused(str(path)):
+        return path
+    # Imported here: the dashboard layer, aiohttp included, sits above agent discovery.
+    from kiro_crew.dashboard.chat_folders_paths import _drive_spelling
+
+    drive = _drive_spelling(str(path))
+    return path if drive is None else Path(drive)
 
 
 class _SpecReadRefused(OSError):
@@ -205,8 +223,7 @@ def _audit_denied(*, operation: str, source: str, resources: str, error: str) ->
     The REFUSAL always stands, so nothing unaudited is ever read or scanned;
     what is lost is the audit ROW. That is best-effort by the SEL API's own
     design: ``log_api_access`` reserves fail-closed behaviour for its explicit
-    ``critical=True`` callers (``apps/admission.py``, the auto-improvement
-    server) and no denial site in agent discovery is one -- the denial-side rule in
+    ``critical=True`` callers (such as ``apps/admission.py``) and no denial site in agent discovery is one -- the denial-side rule in
     ``docs/architecture/security-deep-dive.md`` says why a refusal must not be
     coupled to SEL health. WARNING, not debug, so an operator sees that the trail
     has a hole rather than finding out later.
@@ -244,6 +261,7 @@ def _read_agent_spec(
     fence: Callable[[Path], bool] | None = None,
     admit_hardlinked: Callable[[str, bytes], bool] | None = None,
     held: list[Path] | None = None,
+    unread: list[Path] | None = None,
 ) -> dict[str, Any] | None:
     """Parse an agent config file, or ``None`` when it is not usable.
 
@@ -291,9 +309,14 @@ def _read_agent_spec(
     *held*, when given, gets *path* appended when the read lost to another
     program's handle on Windows past the retry: a present spec whose content,
     and so the name it declares, could not be seen this time.
+
+    *unread*, when given, gets *path* appended when the disk failed the read (a
+    file gone or not permitted, an I/O error), as opposed to a file that was read
+    or looked at and refused.
     """
     if path.name.startswith("._"):
         return None
+    path = _through_drive(path)
     if _unc_refused(str(path)):
         # Refused BEFORE resolve: on Windows the resolve of a UNC spelling is
         # itself the outbound SMB probe.
@@ -315,8 +338,13 @@ def _read_agent_spec(
         # after the screen reach the share anyway. *path* still names the spec
         # for parsing and for the audit trail, and the pinned open below judges
         # the inode actually read.
-        screened = hooks._screen_windows_links(str(path))
+        # The collector is passed only when set, like the keywords below.
+        link_errors: list[OSError] = []
+        collect = () if unread is None else (link_errors,)
+        screened = hooks._screen_windows_links(str(path), *collect)
         if screened is None:
+            if unread is not None and link_errors:
+                unread.append(path)
             _audit_denied(
                 operation=operation,
                 source=source,
@@ -330,16 +358,19 @@ def _read_agent_spec(
             to_resolve = Path(screened)
     try:
         real = to_resolve.resolve(strict=True)
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError) as exc:
         # OSError: broken link / permission; RuntimeError: pathlib's signal for
         # a symlink LOOP (a self-referential agent symlink is one `ln -s` away
         # in a user-writable dir). Both mean "not a readable spec", and an
         # uncaught loop here crashes whichever surface asked — e.g. Slack's
         # `!agent` handler exits without replying.
+        if unread is not None and not isinstance(exc, RuntimeError):
+            unread.append(path)
         return None
-    if _unc_refused(str(real)):
+    if _unc_refused(str(_through_drive(real))):
         # A share the link screen admitted, or a resolve that still landed on
-        # one: the read must not load the remote document.
+        # one: the read must not load the remote document. A drive letter's own
+        # share, which its paths resolve to, is read over that letter's connection.
         _audit_denied(
             operation=operation,
             source=source,
@@ -410,10 +441,14 @@ def _read_agent_spec(
                 held.append(path)
         else:
             logger.debug("Skipping unreadable agent config: %r", path)
+        if unread is not None:
+            unread.append(path)
         return None
     except OSError:
         # Absent or unreadable: "not a readable spec".
         logger.debug("Skipping unreadable agent config: %r", path)
+        if unread is not None:
+            unread.append(path)
         return None
     try:
         data = parse_agent_spec_bytes(raw, path)
@@ -481,6 +516,7 @@ def read_agent_spec_strict(
     """
     if path.name.startswith("._"):
         raise ValueError(f"{path} is an AppleDouble sidecar, not an agent spec")
+    path = _through_drive(path)
     if _unc_refused(str(path)):
         _audit_denied(
             operation=operation,
@@ -493,7 +529,7 @@ def read_agent_spec_strict(
         real = path.resolve(strict=True)
     except RuntimeError as exc:
         raise OSError(errno.ELOOP, "symlink loop", str(path)) from exc
-    if _unc_refused(str(real)):
+    if _unc_refused(str(_through_drive(real))):
         _audit_denied(
             operation=operation,
             source=source,
@@ -613,6 +649,7 @@ def _probe_spec_head(path: Path) -> tuple[bytes, bool] | None:
 
     The gates and the bound :func:`plain_markdown_document` documents.
     """
+    path = _through_drive(path)
     if _unc_refused(str(path)):
         return None
     try:
@@ -621,7 +658,7 @@ def _probe_spec_head(path: Path) -> tuple[bytes, bool] | None:
         # RuntimeError: pathlib's signal for a symlink loop on the Pythons
         # that raise it as such.
         return None
-    if _unc_refused(str(real)) or _fence_refuses(real):
+    if _unc_refused(str(_through_drive(real))) or _fence_refuses(real):
         return None
     try:
         fd = open_fenced_for_read(
@@ -1004,11 +1041,15 @@ def agent_spec_stems(agents_dir: Path, *, operation: str, source: str) -> list[s
     the stem of each ``*.md`` that PARSES as a spec. A markdown file is a spec
     only when it opens with a frontmatter fence, so a ``README.md`` dropped into
     the directory is not listed as an agent; deciding that takes a read, which
-    goes through :func:`_read_agent_spec` under its guards. Propagates
-    ``OSError`` from the directory walk like the glob it replaces.
+    goes through :func:`_read_agent_spec` under its guards. An AppleDouble
+    sidecar (:func:`apple_double_sidecar`, judged by its bytes) is no spec and
+    takes no name, in either form. Propagates ``OSError`` from the directory
+    walk like the glob it replaces.
     """
     stems: dict[str, None] = {}
     for path in iter_agent_spec_files(agents_dir):
+        if apple_double_sidecar(path):
+            continue
         if is_markdown_spec(path) and (
             _read_agent_spec(path, operation=operation, source=source) is None
         ):

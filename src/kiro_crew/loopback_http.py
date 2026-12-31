@@ -25,8 +25,9 @@ would replay the secret to whatever host ``Location`` names.
 
 This module is a **stdlib-only leaf** and must stay one: it imports only
 standard-library modules (``urllib.request``, ``http.client``, ``json``,
-``os``, ``socket``, ``ipaddress``) and nothing from ``kiro_crew``. That is what lets the cheapest
-callers use it -- ``cron_trigger`` imports nothing from ``kiro_crew`` at all,
+``os``, ``socket``, ``stat``, ``ipaddress``, ``time``) and nothing from ``kiro_crew``.
+That is what lets the cheapest callers use it -- ``cron_trigger`` imports
+nothing from ``kiro_crew`` at all,
 and the MCP stdio proxies deliberately avoid importing the gateway, since
 reaching ``parse_dashboard_url`` through ``dashboard.origin`` costs ~605 ms and
 1124 modules (see the ``dashboard/urls.py`` docstring). Adding an import here
@@ -38,16 +39,22 @@ import ipaddress
 import json
 import os
 import socket
+import stat
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
 __all__ = [
     "build_loopback_opener",
     "deadline_expired",
     "http_error_reason",
     "loopback_urlopen",
+    "nothing_sent",
     "stale_socket_refused",
     "unix_socket_urlopen",
 ]
@@ -55,6 +62,46 @@ __all__ = [
 # (cli_server._owner_verified_secret_urlopen), which imports it by name. Keeping
 # it off __all__ avoids advertising a secret-bearing TCP sender as public API
 # until a second caller justifies the surface.
+
+
+# The attribute ``_connect_phase`` sets on an exception raised while connecting.
+_CONNECT_FAILED_ATTR = "_kiro_crew_connect_failed"
+
+
+@contextmanager
+def _connect_phase() -> Iterator[None]:
+    """Mark any exception raised inside as a connect-phase failure, then re-raise it.
+
+    ``urllib`` wraps a failed connect and a failed send in the same ``URLError``
+    (``do_open`` catches ``OSError`` around ``h.request``), so the exception's type
+    cannot tell "never connected" from "connected and part of the request written".
+    Every connection class here dials inside this block, before writing a byte.
+    """
+    try:
+        yield
+    except Exception as exc:
+        try:
+            setattr(exc, _CONNECT_FAILED_ATTR, True)
+        except AttributeError:  # an exception class with __slots__ cannot carry it
+            pass
+        raise
+
+
+def nothing_sent(exc: BaseException) -> bool:
+    """Whether a loopback request failed before any byte of it was written.
+
+    Then the gateway cannot have taken it: a refused or missing socket, a failed
+    name lookup, and any other failure while connecting through this module's
+    connections (``EACCES``, ``ENOTSOCK``, a connect timeout, a ``verify_peer``
+    hook's refusal). A failure after the connect (an
+    HTTP status, a send or read timeout, a reset) is not this case: the gateway may
+    have the request. *exc* is what the send raised; urllib's ``URLError.reason``
+    is read through.
+    """
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(reason, (FileNotFoundError, ConnectionRefusedError, socket.gaierror)):
+        return True
+    return getattr(reason, _CONNECT_FAILED_ATTR, False) is True
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -80,7 +127,13 @@ def _is_loopback_host(host: "str | None") -> bool:
         return False
 
 
-class _LoopbackOnly(urllib.request.HTTPSHandler):
+if TYPE_CHECKING or hasattr(urllib.request, "HTTPSHandler"):
+    _HttpsSlot = urllib.request.HTTPSHandler
+else:  # no OpenSSL (kiro_crew.mcp_no_openssl): no default HTTPSHandler to displace
+    _HttpsSlot = urllib.request.AbstractHTTPHandler
+
+
+class _LoopbackOnly(_HttpsSlot):
     """Refuse an ``https://`` URL or a non-loopback ``http://`` host before any connect.
 
     Subclasses ``HTTPSHandler`` so ``build_opener`` drops its default one. That
@@ -118,8 +171,123 @@ def build_loopback_opener() -> urllib.request.OpenerDirector:
     ``_LoopbackOnly`` displaces the default ``HTTPSHandler`` the same way.
     """
     return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), _NoRedirect(), _LoopbackOnly()
+        urllib.request.ProxyHandler({}), _NoRedirect(), _LoopbackOnly(), _AsciiHostHTTPHandler()
     )
+
+
+def ascii_host_connection(address: tuple[str, int], *args: Any, **kwargs: Any) -> socket.socket:
+    """``socket.create_connection`` with an ASCII host passed as bytes.
+
+    ``getaddrinfo`` encodes a str host with the ``idna`` codec, and importing it
+    (``encodings.idna`` and ``stringprep``) costs each helper server about 0.2 MB.
+    A loopback host is ASCII, so bytes resolve the same address without it.
+    """
+    host, port = address
+    if isinstance(host, str) and host.isascii():
+        # typeshed types the host as str; ``getaddrinfo`` takes bytes too.
+        return socket.create_connection(
+            (host.encode("ascii"), port), *args, **kwargs  # type: ignore[arg-type]
+        )
+    return socket.create_connection(address, *args, **kwargs)
+
+
+class _AsciiHostHTTPConnection(http.client.HTTPConnection):
+    """An ``HTTPConnection`` that dials through :func:`ascii_host_connection`."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: D107 -- contract inherited
+        super().__init__(*args, **kwargs)
+        self._create_connection = ascii_host_connection
+
+    def connect(self) -> None:  # noqa: D102 -- contract inherited
+        with _connect_phase():
+            super().connect()
+
+
+class _AsciiHostHTTPHandler(urllib.request.HTTPHandler):
+    """Displaces the default ``HTTPHandler``: the same request on that connection."""
+
+    def http_open(self, req):  # noqa: D102 -- contract inherited
+        return self.do_open(_AsciiHostHTTPConnection, req)
+
+
+class _DeadlineSocket(socket.socket):
+    """A socket whose every blocking call ends by one absolute deadline.
+
+    A timeout bounds one wait, not the request: a peer that sends a byte inside every
+    wait keeps the request open as long as it likes, in the status line and headers as
+    much as in the body. So each call here first takes the time left before *deadline*
+    (a ``time.monotonic()`` instant), raises ``TimeoutError`` when none is left, and
+    otherwise waits at most that or the socket's own timeout, whichever is shorter.
+    Only the calls ``http.client`` makes are covered: connect, send and receive.
+    """
+
+    __slots__ = ("_deadline", "_per_call")
+
+    def __init__(self, family: int, kind: int, proto: int = 0, *, deadline: float) -> None:
+        super().__init__(family, kind, proto)
+        self._deadline = deadline
+        self._per_call = self.gettimeout()
+
+    def settimeout(self, value: float | None) -> None:  # noqa: D102 -- contract inherited
+        self._per_call = value
+        super().settimeout(value)
+
+    def _arm(self) -> None:
+        left = self._deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the request ran past its deadline")
+        super().settimeout(left if self._per_call is None else min(self._per_call, left))
+
+    def connect(self, address: Any) -> None:  # noqa: D102 -- contract inherited
+        self._arm()
+        super().connect(address)
+
+    def send(self, data: Any, flags: int = 0) -> int:  # noqa: D102 -- contract inherited
+        self._arm()
+        return super().send(data, flags)
+
+    def sendall(self, data: Any, flags: int = 0) -> None:  # noqa: D102 -- contract inherited
+        self._arm()
+        super().sendall(data, flags)
+
+    def recv(self, bufsize: int, flags: int = 0) -> bytes:  # noqa: D102 -- contract inherited
+        self._arm()
+        return super().recv(bufsize, flags)
+
+    def recv_into(  # noqa: D102 -- contract inherited
+        self, buffer: Any, nbytes: int = 0, flags: int = 0
+    ) -> int:
+        self._arm()
+        return super().recv_into(buffer, nbytes, flags)
+
+
+def _deadline_tcp_connection(
+    address: tuple[str, int],
+    timeout: object = None,
+    source_address: "tuple[str, int] | None" = None,
+    *,
+    deadline: float,
+) -> socket.socket:
+    """``socket.create_connection`` for a send that must end by *deadline*."""
+    host, port = address
+    error: OSError | None = None
+    # An ASCII host as bytes, as in ascii_host_connection: no ``idna`` codec import.
+    asked = host.encode("ascii") if isinstance(host, str) and host.isascii() else host
+    for family, kind, proto, _name, sockaddr in socket.getaddrinfo(
+        asked, port, 0, socket.SOCK_STREAM
+    ):
+        sock = _DeadlineSocket(family, kind, proto, deadline=deadline)
+        try:
+            if isinstance(timeout, (int, float)):
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as exc:
+            sock.close()
+            error = exc
+    raise error if error is not None else OSError(f"no address to connect to for {host!r}")
 
 
 class _UnixHTTPConnection(http.client.HTTPConnection):
@@ -127,7 +295,8 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
 
     The ``host`` from the request URL is kept (so the ``Host`` header the
     gateway's host-validation middleware sees is identical to the TCP path);
-    only ``connect()`` is rerouted onto the unix socket.
+    only ``connect()`` is rerouted onto the unix socket. With *deadline* the
+    socket is a :class:`_DeadlineSocket`, so the whole exchange ends by it.
     """
 
     def __init__(
@@ -136,6 +305,7 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
         host: str,
         timeout=None,
         verify_peer: "Callable[[socket.socket], None] | None" = None,
+        deadline: "float | None" = None,
     ) -> None:
         if timeout is None:
             super().__init__(host)
@@ -143,23 +313,28 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
             super().__init__(host, timeout=timeout)
         self._socket_path = socket_path
         self._verify_peer = verify_peer
+        self._deadline = deadline
 
     def connect(self) -> None:  # noqa: D102 -- contract inherited
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        if self.timeout is not None:
-            sock.settimeout(self.timeout)
-        try:
-            sock.connect(self._socket_path)
-            if self._verify_peer is not None:
-                # Between connect() and the first send: a peer that fails
-                # verification must never see the request line, let alone the
-                # credential headers behind it. The callback raising is the
-                # refusal; BaseException so even an interrupt cannot leak the
-                # connected fd.
-                self._verify_peer(sock)
-        except BaseException:
-            sock.close()
-            raise
+        with _connect_phase():
+            if self._deadline is None:
+                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            else:
+                sock = _DeadlineSocket(socket.AF_UNIX, socket.SOCK_STREAM, deadline=self._deadline)
+            try:
+                if self.timeout is not None:
+                    sock.settimeout(self.timeout)
+                sock.connect(self._socket_path)
+                if self._verify_peer is not None:
+                    # Between connect() and the first send: a peer that fails
+                    # verification must never see the request line, let alone the
+                    # credential headers behind it. The callback raising is the
+                    # refusal; BaseException so even an interrupt cannot leak the
+                    # connected fd.
+                    self._verify_peer(sock)
+            except BaseException:
+                sock.close()
+                raise
         self.sock = sock
 
 
@@ -174,15 +349,21 @@ class _UnixHTTPHandler(urllib.request.HTTPHandler):
         self,
         socket_path: str,
         verify_peer: "Callable[[socket.socket], None] | None" = None,
+        deadline: "float | None" = None,
     ) -> None:
         super().__init__()
         self._socket_path = socket_path
         self._verify_peer = verify_peer
+        self._deadline = deadline
 
     def http_open(self, req):  # noqa: D102 -- contract inherited
         def _factory(host, timeout=None, **_kwargs):
             return _UnixHTTPConnection(
-                self._socket_path, host, timeout=timeout, verify_peer=self._verify_peer
+                self._socket_path,
+                host,
+                timeout=timeout,
+                verify_peer=self._verify_peer,
+                deadline=self._deadline,
             )
 
         return self.do_open(_factory, req)
@@ -191,13 +372,14 @@ class _UnixHTTPHandler(urllib.request.HTTPHandler):
 def _build_unix_opener(
     socket_path: str,
     verify_peer: "Callable[[socket.socket], None] | None" = None,
+    deadline: "float | None" = None,
 ) -> urllib.request.OpenerDirector:
     """Opener twin of :func:`build_loopback_opener` bound to a unix socket."""
     return urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         _NoRedirect(),
         _LoopbackOnly(),
-        _UnixHTTPHandler(socket_path, verify_peer),
+        _UnixHTTPHandler(socket_path, verify_peer, deadline),
     )
 
 
@@ -221,25 +403,30 @@ class _TCPVerifyHTTPConnection(http.client.HTTPConnection):
         host: str,
         timeout=None,
         verify_peer: "Callable[[socket.socket], None] | None" = None,
+        deadline: "float | None" = None,
     ) -> None:
         if timeout is None:
             super().__init__(host)
         else:
             super().__init__(host, timeout=timeout)
         self._verify_peer = verify_peer
+        if deadline is not None:
+            # The one socket ``HTTPConnection.connect`` makes, so the exchange ends by it.
+            self._create_connection = partial(_deadline_tcp_connection, deadline=deadline)
 
     def connect(self) -> None:  # noqa: D102 -- contract inherited
-        super().connect()
-        if self._verify_peer is not None:
-            try:
-                # Between connect() and the first send: a peer that fails
-                # verification must never see the request line, let alone the
-                # credential headers. BaseException so even an interrupt cannot
-                # leak the connected fd.
-                self._verify_peer(self.sock)
-            except BaseException:
-                self.close()
-                raise
+        with _connect_phase():
+            super().connect()
+            if self._verify_peer is not None:
+                try:
+                    # Between connect() and the first send: a peer that fails
+                    # verification must never see the request line, let alone the
+                    # credential headers. BaseException so even an interrupt cannot
+                    # leak the connected fd.
+                    self._verify_peer(self.sock)
+                except BaseException:
+                    self.close()
+                    raise
 
 
 class _TCPVerifyHTTPHandler(urllib.request.HTTPHandler):
@@ -248,13 +435,17 @@ class _TCPVerifyHTTPHandler(urllib.request.HTTPHandler):
     def __init__(
         self,
         verify_peer: "Callable[[socket.socket], None] | None" = None,
+        deadline: "float | None" = None,
     ) -> None:
         super().__init__()
         self._verify_peer = verify_peer
+        self._deadline = deadline
 
     def http_open(self, req):  # noqa: D102 -- contract inherited
         def _factory(host, timeout=None, **_kwargs):
-            return _TCPVerifyHTTPConnection(host, timeout=timeout, verify_peer=self._verify_peer)
+            return _TCPVerifyHTTPConnection(
+                host, timeout=timeout, verify_peer=self._verify_peer, deadline=self._deadline
+            )
 
         return self.do_open(_factory, req)
 
@@ -264,6 +455,7 @@ def tcp_verified_urlopen(
     timeout: float,
     *,
     verify_peer: "Callable[[socket.socket], None] | None" = None,
+    deadline: "float | None" = None,
 ):
     """Open ``req`` over TCP, verifying the peer on the connected socket first.
 
@@ -276,13 +468,13 @@ def tcp_verified_urlopen(
     own error type legible to the caller (to tell a refused-but-live gateway
     apart from an unreachable one) MUST raise a NON-``OSError`` exception, which
     propagates unwrapped. A hook that raises an ``OSError`` reaches the caller as
-    ``URLError``.
+    ``URLError``. *deadline* is as :func:`unix_socket_urlopen` takes it.
     """
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         _NoRedirect(),
         _LoopbackOnly(),
-        _TCPVerifyHTTPHandler(verify_peer),
+        _TCPVerifyHTTPHandler(verify_peer, deadline),
     )
     return opener.open(req, timeout=timeout)
 
@@ -293,6 +485,7 @@ def unix_socket_urlopen(
     *,
     socket_path: "str | os.PathLike[str]",
     verify_peer: "Callable[[socket.socket], None] | None" = None,
+    deadline: "float | None" = None,
 ):
     """Open ``req`` over *socket_path* and **only** over *socket_path*.
 
@@ -330,12 +523,18 @@ def unix_socket_urlopen(
     are the one channel that survives that swap, and they are only readable
     once connected -- which is why the hook lives here and not at the call
     site.
+
+    *deadline*, when given, is a ``time.monotonic()`` instant the whole exchange
+    must end by: connect, send, status line, headers and the body the caller
+    reads. *timeout* bounds one wait; past the deadline a wait raises
+    ``TimeoutError`` however recently the peer last sent a byte.
     """
     if not hasattr(socket, "AF_UNIX"):
         # Windows. Raised as OSError so callers' existing transport handling
         # catches it instead of an AttributeError escaping from connect().
         raise OSError("AF_UNIX sockets are not available on this platform")
-    return _build_unix_opener(os.fspath(socket_path), verify_peer).open(req, timeout=timeout)
+    opener = _build_unix_opener(os.fspath(socket_path), verify_peer, deadline)
+    return opener.open(req, timeout=timeout)
 
 
 def loopback_urlopen(
@@ -352,8 +551,8 @@ def loopback_urlopen(
     it explicit costs nothing -- every existing loopback site already passes
     one.
 
-    When *unix_socket_path* is given and the file exists, the request is sent
-    over that ``AF_UNIX`` socket instead of TCP (the URL -- and therefore the
+    When *unix_socket_path* is given and names a socket (:func:`is_socket_file`),
+    the request is sent over that ``AF_UNIX`` socket instead of TCP (the URL -- and therefore the
     ``Host`` header -- is unchanged). This lets the gateway kernel-verify the
     caller's identity via ``SO_PEERCRED``; see ``dashboard/token_auth_callers``. The
     TCP fallback triggers ONLY when nobody answers on the socket at connect
@@ -384,7 +583,7 @@ def loopback_urlopen(
     """
     if unix_socket_path is not None and hasattr(socket, "AF_UNIX"):
         sock_path = os.fspath(unix_socket_path)
-        if os.path.exists(sock_path):
+        if is_socket_file(sock_path):
             try:
                 return unix_socket_urlopen(req, timeout, socket_path=sock_path)
             except urllib.error.HTTPError:
@@ -400,8 +599,35 @@ def loopback_urlopen(
     return build_loopback_opener().open(req, timeout=timeout)
 
 
+def is_socket_file(path: "str | os.PathLike[str]") -> bool:
+    """Whether *path*, or what it links to, is a unix socket this process can see.
+
+    Any other kind of file, a broken link and a path that may not be read are all
+    "no socket here", never an error.
+    """
+    try:
+        return stat.S_ISSOCK(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
+def gateway_socket_kwargs(port: int) -> dict[str, "os.PathLike[str]"]:
+    """:func:`loopback_urlopen`'s ``unix_socket_path`` for the gateway on *port*, if it has one.
+
+    For a call that carries the internal secret and names no session: on the socket the
+    kernel names the caller, while a TCP caller the gateway cannot read is refused.
+    """
+    from kiro_crew.dashboard.urls import dashboard_socket_path
+
+    path = dashboard_socket_path(port)
+    return {"unix_socket_path": path} if is_socket_file(path) else {}
+
+
 def stale_socket_refused(exc: BaseException) -> bool:
-    """Whether a unix-socket send failed at ``connect()``, so nothing was sent.
+    """Whether a unix-socket send found no listener at ``connect()``: a stale socket file.
+
+    The narrow case of :func:`nothing_sent` that licenses a retry over TCP; use
+    :func:`nothing_sent` to ask whether the gateway can have taken a request.
 
     A socket file a dead gateway left behind refuses (``ConnectionRefusedError``)
     or has vanished (``FileNotFoundError``) at connect time, before any byte of
@@ -462,3 +688,32 @@ def http_error_reason(err: urllib.error.HTTPError) -> str:
     if len(reason) > _ERROR_REASON_MAX_CHARS:
         reason = reason[: _ERROR_REASON_MAX_CHARS - 3].rstrip() + "..."
     return reason
+
+
+def loopback_dial_host(port: int) -> str:
+    """The loopback literal a caller on this host dials to reach the gateway on *port*.
+
+    ``::1`` when the gateway that spawned this process exported
+    ``KIROCREW_BOUND_HOST=::1`` (an IPv6 loopback or wildcard bind, which
+    ``127.0.0.1`` may not reach) AND *port* is the ``KIROCREW_BOUND_PORT`` it
+    exported with it; else ``127.0.0.1``. The host is evidence about that one
+    listener, so a call aimed at a sibling gateway on another port keeps the IPv4
+    default. Always a literal, never ``localhost``, so a credential-bearing request
+    reaches the listener its peer proof and listener secret were checked against.
+    Any other exported value is a specific-interface bind, which loopback does not
+    reach at either literal, so it keeps the IPv4 default too.
+    """
+    bound_port = os.environ.get("KIROCREW_BOUND_PORT", "").strip()
+    if (
+        os.environ.get("KIROCREW_BOUND_HOST", "").strip() == "::1"
+        and bound_port.isdigit()
+        and int(bound_port) == int(port)
+    ):
+        return "::1"
+    return "127.0.0.1"
+
+
+def loopback_url_host(port: int) -> str:
+    """:func:`loopback_dial_host` spelled for a URL: an IPv6 literal is bracketed (RFC 3986)."""
+    host = loopback_dial_host(port)
+    return f"[{host}]" if ":" in host else host

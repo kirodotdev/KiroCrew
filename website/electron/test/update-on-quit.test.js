@@ -1,3 +1,4 @@
+const { readFileSync: readSource } = require("./source-with-owners");
 // Updates install on the user's quit, never while the app runs (D-a to D-d, and
 // the public lane). A click ARMS; the apply runs in Electron main after the
 // gateway has fully stopped; the app then exits without relaunching; an apply
@@ -441,7 +442,7 @@ test("D-c: with no arm the start path probes nothing, reads no policy and never 
 
 test("D-c: the start-time port probe only reads listeners; it never binds or listens on a port", () => {
   for (const file of ["gateway-probe.js", "policy-source.js"]) {
-    const source = fs.readFileSync(path.join(__dirname, "..", "runtime", "update", file), "utf8");
+    const source = readSource(path.join(__dirname, "..", "runtime", "update", file), "utf8");
     assert.doesNotMatch(source, /\b(?:createServer|listen|bind)\s*\(|require\("net"\)/, file);
   }
 });
@@ -468,9 +469,9 @@ test("D-d: relaunch() quits and relaunches without running any update command", 
 });
 
 test("D-d: the preload bridge and IPC registrar expose relaunch", () => {
-  const preload = fs.readFileSync(path.join(__dirname, "..", "preload.js"), "utf8");
+  const preload = readSource(path.join(__dirname, "..", "preload.js"), "utf8");
   assert.match(preload, /relaunch: \(\) => ipcRenderer\.invoke\("update:relaunch"\)/);
-  const registrar = fs.readFileSync(path.join(__dirname, "..", "ipc-registrar.js"), "utf8");
+  const registrar = readSource(path.join(__dirname, "..", "ipc-registrar.js"), "utf8");
   assert.match(registrar, /ipcMain\.handle\("update:relaunch"/);
 });
 
@@ -577,7 +578,7 @@ test("public lane: a plain quit whose install fails does not relaunch", async ()
 // A .deb or .rpm whose pkexec could not elevate: no dialog and no notification;
 // the log names the command that installs the staged package by hand, and the
 // quit finishes.
-for (const [format, command] of [["deb", "sudo dpkg -i"], ["rpm", "sudo rpm -U"]]) {
+for (const [format, command] of [["deb", "sudo dpkg -i"], ["rpm", "sudo dnf install"]]) {
   test(`public lane: a ${format} install that fails on quit logs the manual command and quits silently`, async () => {
     const f = feedFixture({ osPlatform: "linux", linuxInstall: { kind: "package", format, appImagePath: "" } });
     const file = `/home/u/.cache/kirocrew-desktop-updater/pending/KiroCrew-x86_64.${format}`;
@@ -594,6 +595,11 @@ for (const [format, command] of [["deb", "sudo dpkg -i"], ["rpm", "sudo rpm -U"]
     assert.strictEqual(f.events.at(-1), "quit");
   });
 }
+
+test("the install guide names the manual commands that the log names", () => {
+  const guide = fs.readFileSync(path.join(__dirname, "..", "..", "..", "docs", "guides", "install.md"), "utf8");
+  assert.ok(guide.includes("`sudo dpkg -i` / `sudo dnf install` command that installs the downloaded package"));
+});
 
 test("public lane: the logged manual command quotes a package path that has an apostrophe", async () => {
   const f = feedFixture({ osPlatform: "linux", linuxInstall: { kind: "package", format: "deb", appImagePath: "" } });
@@ -1021,6 +1027,18 @@ test("D-c: a stored ungoverned verdict does not bypass a policy provider install
   }
 });
 
+// The file the gateway creates when there is no policy (kiro_crew/home_policy_placeholder.py;
+// test_home_policy_placeholder.py holds the two to the same bytes).
+const POLICY_PLACEHOLDER = `{
+  "version": 1,
+  "description": "No security policy is set. Kiro Crew made this file; replace it to set one.",
+  "boot": {
+    "require_sandbox": false,
+    "fail_closed": false
+  }
+}
+`;
+
 test("the policy source reads a provider pin from the policy file, and a file it cannot read as unknown", () => {
   const files = new Map();
   const fs = {
@@ -1033,6 +1051,8 @@ test("the policy source reads a provider pin from the policy file, and a file it
   };
   const read = () => readPolicyGovernance({ home: "/h", fs, path: path.posix });
   assert.strictEqual(read(), "ungoverned", "no policy file");
+  files.set("/h/security_policy.json", POLICY_PLACEHOLDER);
+  assert.strictEqual(read(), "ungoverned", "the file created when there is no policy");
   files.set("/h/security_policy.json", JSON.stringify({ updates: { source: "https://x", min_version: "1.0.0" } }));
   assert.strictEqual(read(), "ungoverned", "source and floor pins leave the install's own updater in charge");
   files.set("/h/security_policy.json", JSON.stringify({ updates: { apply_command: "pkg up" } }));

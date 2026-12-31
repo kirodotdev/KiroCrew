@@ -7,6 +7,8 @@ The wipe is spelled so the regex rows miss it and only the floor can refuse it.
 
 from __future__ import annotations
 
+import gc
+
 import pytest
 
 from kiro_crew.security import rm_floor
@@ -264,7 +266,17 @@ def test_deep_heredoc_nesting_at_the_cap_stops_at_the_walk_budget(monkeypatch):
         raised = str(exc)
     assert sum(read) <= rm_floor._WALK_BUDGET_CHARS + len(cmd)
     assert raised is not None and "budget" in raised
-    assert is_denied(cmd) is not None
+    # The gate's masked reading recurses once per heredoc level, up to the recursion
+    # limit. A finalizer the cyclic collector ran on that stack would overflow it too,
+    # so garbage left by earlier tests is collected here and the collector is paused.
+    collecting = gc.isenabled()
+    gc.collect()
+    gc.disable()
+    try:
+        assert is_denied(cmd) is not None
+    finally:
+        if collecting:
+            gc.enable()
 
 
 def test_shallow_heredoc_nesting_is_refused_by_its_content():

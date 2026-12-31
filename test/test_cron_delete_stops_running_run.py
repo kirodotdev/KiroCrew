@@ -13,6 +13,7 @@ import asyncio
 import shlex
 import sys
 import threading
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
@@ -109,10 +110,25 @@ async def test_deleting_a_running_agent_job_ends_its_run(tmp_path: Any, route: s
         await asyncio.wait_for(svc.stop(), timeout=30)
 
 
+def _sleeper_command() -> str:
+    return shlex.join(plain_sleeper_argv(30))
+
+
+def _child_outliving_its_shell_command() -> str:
+    """The job's shell dies of the SIGTERM; the child it started ignores it and runs on."""
+    inner = "trap '' TERM; " + _sleeper_command()
+    return f"/bin/sh -c {shlex.quote(inner)}; true"
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="command crons run through a POSIX shell")
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command",
+    [_sleeper_command, _child_outliving_its_shell_command],
+    ids=["sleeper", "child-outliving-its-shell"],
+)
 async def test_deleting_a_running_command_job_kills_its_child(
-    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, command: Callable[[], str]
 ) -> None:
     monkeypatch.chdir(tmp_path)
     results: list[dict] = []
@@ -136,7 +152,7 @@ async def test_deleting_a_running_command_job_kills_its_child(
         patch("kiro_crew.sel.sel"),
     ):
         try:
-            jid = await _add_and_start(svc, command=shlex.join(plain_sleeper_argv(30)))
+            jid = await _add_and_start(svc, command=command())
             # A spawn that failed fast must fail here, not after the wait's bound.
             await async_wait_until(
                 lambda: jid in _RUNNING_PROCS or finished.is_set(),

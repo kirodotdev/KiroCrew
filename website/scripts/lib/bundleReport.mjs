@@ -355,6 +355,20 @@ export function findChunkCycles(summary) {
  * than certify a total of zero.
  */
 export function firstLoadBytes(summary, entryName = 'main') {
+  const files = firstLoadFiles(summary, entryName)
+  if (!files) return null
+  const byFile = new Map(summary.chunks.filter((c) => c && typeof c.fileName === 'string').map((c) => [c.fileName, c]))
+  let bytes = 0
+  for (const file of files) bytes += byFile.get(file).size || 0
+  return { bytes, chunkCount: files.length }
+}
+
+/**
+ * File names of the first-load chunks `firstLoadBytes` counts: the entry chunk
+ * whose logical name is `entryName` and every chunk it reaches through static
+ * `imports`. `null` when the report has no such entry chunk.
+ */
+export function firstLoadFiles(summary, entryName = 'main') {
   const chunks = summary && Array.isArray(summary.chunks) ? summary.chunks : []
   const byFile = new Map(chunks.filter((c) => c && typeof c.fileName === 'string').map((c) => [c.fileName, c]))
   const entry = chunks.find((c) => c && c.isEntry && logicalChunkName(c.fileName) === entryName)
@@ -367,9 +381,7 @@ export function firstLoadBytes(summary, entryName = 'main') {
     seen.add(file)
     for (const target of byFile.get(file).imports || []) stack.push(target)
   }
-  let bytes = 0
-  for (const file of seen) bytes += byFile.get(file).size || 0
-  return { bytes, chunkCount: seen.size }
+  return [...seen]
 }
 
 /**

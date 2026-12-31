@@ -1,7 +1,7 @@
 """Telemetry handlers — read the local OTEL metric shards for the dashboard.
 
-An OpenTelemetry recorder's default sink is per-process JSONL
-under ``~/.kiro/crew/metrics/metrics-YYYY-MM-DD-<pid>.jsonl`` (see
+An OpenTelemetry recorder's default sink is per-process gzip JSONL, one member per line,
+under ``~/.kiro/crew/metrics/metrics-YYYY-MM-DD-<pid>.jsonl.gz`` (see
 ``kiro_crew.metrics.local_exporter``). Each line is one export cycle serialized
 via ``MetricsData.to_json()`` — resource_metrics -> scope_metrics -> metrics ->
 data.data_points, where a histogram data point carries ``bucket_counts`` +
@@ -27,12 +27,12 @@ day-additive). mean/min/max are exact from the data point.
 from __future__ import annotations
 
 import asyncio
-import json
+import copy
 import logging
 import math
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from fractions import Fraction
 from pathlib import Path
 from typing import Any, Iterator, NamedTuple
 
@@ -43,7 +43,16 @@ from kiro_crew import sel as _sel_mod
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.chat_utils import slot_transcript_key
+from kiro_crew.dashboard.handlers.telemetry_closed_shards import (
+    closed_shards,
+    compact_lifetime_streams,
+    local_day_offsets,
+)
 from kiro_crew.dashboard.handlers.telemetry_folder_spend import _with_folder_spend_per_view
+from kiro_crew.dashboard.handlers.telemetry_gauge_cycle import newest_cycle
+from kiro_crew.dashboard.handlers.telemetry_percentile_range import clipped
+from kiro_crew.dashboard.handlers.telemetry_shard_reader import _iter_export_cycles
+from kiro_crew.dashboard.handlers.telemetry_values import _bound_ns, _finite, _finite_int
 from kiro_crew.dashboard.handlers.usage import (
     SPEND_WINDOW_DAYS,
     TimeWindow,
@@ -60,7 +69,6 @@ from kiro_crew.dashboard.handlers.usage_outcome import (
 )
 from kiro_crew.dashboard.state import NEW_SESSION_TITLE
 from kiro_crew.hooks import validate_file_path
-from kiro_crew.jsonl_util import bounded_records
 from kiro_crew.metrics import kiro_export
 from kiro_crew.metrics.product_metrics import HELD_FROM_EXPORT
 from kiro_crew.metrics.provider import (
@@ -224,6 +232,12 @@ _CACHE: dict[str, Any] | None = None
 _CACHE_KEY: tuple[tuple[str, float, int], ...] | None = None
 _CACHE_TS: float = 0.0
 _CACHE_TTL = 30.0
+# The closed shards' accumulators, kept between misses as (their fingerprint, _Acc).
+# One entry, replaced when that set changes. Only lifetime-total samples grow with
+# the export cycles read, so an entry holding more than _CLOSED_MAX_SAMPLES of them
+# (shards with no process identity, whose samples cannot be compacted) is not kept.
+_CLOSED: tuple[Any, _Acc] | None = None
+_CLOSED_MAX_SAMPLES = 20_000
 
 
 class _TelemetryState(NamedTuple):
@@ -375,14 +389,13 @@ def _shards_in_window(directory: Path, days: float, until: float | None = None) 
     cutoff = (end - timedelta(days=days)).date()
     last = end.date()
     out: list[Path] = []
-    for p in directory.glob("metrics-*.jsonl"):
+    for p in directory.glob("metrics-*.jsonl*"):
         # Parse the filename date first (cheap string work) and skip shards
         # outside the window before the path gate, so an unpruned directory does
         # not pay the full validate_file_path resolve for shards it never reads.
-        # filename: metrics-YYYY-MM-DD-<pid>.jsonl
-        stem = p.stem  # metrics-YYYY-MM-DD-<pid>
-        parts = stem.split("-")
-        if len(parts) < 4:
+        # filename: metrics-YYYY-MM-DD-<pid>.jsonl.gz, or .jsonl from older builds
+        parts = p.name.removesuffix(".gz").removesuffix(".jsonl").split("-")
+        if len(parts) < 4 or not p.name.endswith((".jsonl", ".jsonl.gz")):
             continue
         try:
             d = datetime.strptime("-".join(parts[1:4]), "%Y-%m-%d").date()
@@ -554,6 +567,7 @@ class _Hist:
                 "sum": 0.0,
                 "min": None,
                 "max": None,
+                "bounded": True,  # every point carried a finite min <= max
                 "buckets": [0] * len(bc_f) if bc_f else [],
                 "bounds": list(key),
                 "outcomes": {},
@@ -581,6 +595,7 @@ class _Hist:
             g["min"] = mn if g["min"] is None else min(g["min"], mn)
         if mx is not None:
             g["max"] = mx if g["max"] is None else max(g["max"], mx)
+        g["bounded"] = g["bounded"] and mn is not None and mx is not None and mn <= mx
         if bc_f:
             if not g["buckets"]:
                 g["buckets"] = [0] * len(bc_f)
@@ -673,8 +688,8 @@ class _Hist:
         return {
             "count": cnt,
             "mean_ms": round(float(g["sum"]) / cnt, 1) if cnt else 0.0,
-            "p50_ms": round(_pct_from_buckets(g["buckets"], g["bounds"], 0.50), 1),
-            "p90_ms": round(_pct_from_buckets(g["buckets"], g["bounds"], 0.90), 1),
+            "p50_ms": round(clipped(_pct_from_buckets(g["buckets"], g["bounds"], 0.50), g), 1),
+            "p90_ms": round(clipped(_pct_from_buckets(g["buckets"], g["bounds"], 0.90), g), 1),
             "min_ms": round(g["min"], 1) if g["min"] is not None else 0.0,
             "max_ms": round(g["max"], 1) if g["max"] is not None else 0.0,
             # >0 means the window straddles a bucket-boundary change and only the
@@ -682,67 +697,6 @@ class _Hist:
             "other_generations": self.other_generations,
             "total_count": self.total_count,
         }
-
-
-def _finite(raw: Any) -> float | None:
-    """Coerce a shard scalar to a finite float, or None.
-
-    THE single entry point for untrusted shard reads — the scalar branch in
-    ``_aggregate`` and every field ``_Hist.add`` consumes. Shards are
-    external input and Python's ``json`` accepts ``Infinity``/``NaN``
-    literals, so a bare ``float(...)`` admits values that poison sums and an
-    ``int(float(...))`` timestamp conversion raises ``OverflowError``. The
-    invariant: every scalar passes through here, and anything non-numeric or
-    non-finite becomes None.
-    """
-    try:
-        v = float(raw)
-    except (TypeError, ValueError, OverflowError):
-        # OverflowError: json accepts arbitrary-precision integers, and
-        # float(10**400) overflows rather than returning inf.
-        return None
-    if not math.isfinite(v):
-        return None
-    return v
-
-
-# OTel histogram count fields are uint64 on the wire; anything beyond this
-# scale is garbage, and the bound keeps accumulated counts far below float
-# range so downstream stats (float division in ``stats()``) cannot overflow.
-_INT_BOUND = 2**63
-
-
-def _finite_int(raw: Any) -> int | None:
-    """Coerce a shard integer field (count, bucket count, ns) EXACTLY, or None.
-
-    Integer inputs never roundtrip through float -- ``int(float(2**53 + 1))``
-    silently rounds to 2**53 and the API would emit corrupted counts.
-    Booleans (JSON ``true``/``false``) are garbage in an integer field, a
-    negative value is invalid for uint64-wire counts, and a fractional value
-    would silently truncate -- all three reject rather than coerce. Values
-    beyond the uint64-scale bound are rejected either way.
-    """
-    if isinstance(raw, bool):
-        return None
-    if isinstance(raw, int):
-        i = raw
-    elif isinstance(raw, str):
-        # protobuf JSON encodes uint64/int64 as STRINGS; parse them exactly
-        # ("9007199254740993" through float would round to ...992). A
-        # non-integer string falls through to the float path (e.g. "3.0").
-        try:
-            i = int(raw)
-        except ValueError:
-            f = _finite(raw)
-            if f is None or not f.is_integer():
-                return None
-            i = int(f)
-    else:
-        f = _finite(raw)
-        if f is None or not f.is_integer():
-            return None
-        i = int(f)
-    return i if 0 <= i <= _INT_BOUND else None
 
 
 def _day_of(dp: dict[str, Any], fallback: str) -> str:
@@ -766,41 +720,6 @@ def _day_of(dp: dict[str, Any], fallback: str) -> str:
     return fallback
 
 
-def _iter_export_cycles(
-    shard_paths: list[Path],
-) -> Iterator[tuple[dict[str, Any], str, str]]:
-    """Yield ``(export cycle, shard day, shard pid)`` per parseable shard line.
-
-    One JSONL line is one ``MetricsData.to_json()`` export cycle. Corruption is
-    skipped at the narrowest scope that can still be salvaged: one unparseable
-    line, or one shard that is unreadable / not valid UTF-8. Cycles already
-    yielded from a shard that then fails mid-read are kept — a torn tail must not
-    discard the cycles ahead of it.
-
-    Canonical shard names are ``metrics-YYYY-MM-DD-<pid>[-rotated…].jsonl``; the
-    PID scopes scalar samples to their owning process. A stem that doesn't carry
-    one aggregates under ``""`` rather than being dropped.
-    """
-    for p in shard_paths:
-        stem_parts = p.stem.split("-")
-        shard_day = "-".join(stem_parts[1:4])
-        shard_pid = stem_parts[4] if len(stem_parts) > 4 and stem_parts[4].isdigit() else ""
-        try:
-            with p.open("rb") as fh:
-                for line in bounded_records(fh, p, label="telemetry"):
-                    try:
-                        obj = json.loads(line)
-                    except (ValueError, RecursionError):  # past the nesting limit
-                        continue
-                    if not isinstance(obj, dict):
-                        # ``NaN``, ``[1, 2]`` or a bare number parses but is no
-                        # export cycle: skipped like an unparseable line.
-                        continue
-                    yield obj, shard_day, shard_pid
-        except (OSError, UnicodeDecodeError):
-            continue
-
-
 def _dict_items(value: Any) -> list[dict[str, Any]]:
     """The dict members of *value* when it is a list, else ``[]``.
 
@@ -813,19 +732,10 @@ def _dict_items(value: Any) -> list[dict[str, Any]]:
     return [item for item in value if isinstance(item, dict)]
 
 
-def _bound_ns(seconds: float) -> int:
-    """The first whole epoch nanosecond at or after *seconds*.
-
-    Exact: the float's own value is scaled as a fraction, so no float product
-    rounds the bound. A ``[start, end)`` cut in seconds is the same cut as
-    ``[_bound_ns(start), _bound_ns(end))`` over integer nanoseconds.
-    """
-    return math.ceil(Fraction(seconds) * 10**9)
-
-
 def _iter_metric_points(
     shard_paths: list[Path],
     span_ns: tuple[int, int | None] | None = None,
+    failed: list[Path] | None = None,
 ) -> Iterator[tuple[str, dict[str, Any], str, str, str, dict[str, Any]]]:
     """Yield ``(name, data point, shard day, shard pid, identity, data block)``.
 
@@ -888,7 +798,7 @@ def _iter_metric_points(
                 )
         return untimed_ok[shard_day]
 
-    for obj, shard_day, shard_pid in _iter_export_cycles(shard_paths):
+    for obj, shard_day, shard_pid in _iter_export_cycles(shard_paths, failed):
         for rm in _dict_items(obj.get("resource_metrics")):
             resource = rm.get("resource")
             res_attrs = resource.get("attributes") if isinstance(resource, dict) else None
@@ -922,14 +832,14 @@ def _daily_series(daily: dict[str, dict[str, _Hist]]) -> list[dict[str, Any]]:
     """Per-day startup percentiles (cold p50/p90, warm p50), oldest day first."""
     out: list[dict[str, Any]] = []
     for day in sorted(daily):
-        c, w = daily[day]["cold"], daily[day]["warm"]
+        c, w = daily[day]["cold"].stats(), daily[day]["warm"].stats()
         out.append(
             {
                 "date": day,
-                "count": c.count + w.count,
-                "cold_p50_ms": round(_pct_from_buckets(c.buckets, c.bounds, 0.50), 1),
-                "cold_p90_ms": round(_pct_from_buckets(c.buckets, c.bounds, 0.90), 1),
-                "warm_p50_ms": round(_pct_from_buckets(w.buckets, w.bounds, 0.50), 1),
+                "count": c["count"] + w["count"],
+                "cold_p50_ms": c["p50_ms"],
+                "cold_p90_ms": c["p90_ms"],
+                "warm_p50_ms": w["p50_ms"],
             }
         )
     return out
@@ -1024,8 +934,8 @@ def _amount_stats(
         "unit": unit,
         "total": round(float(g["sum"]), 6),
         "mean": round(float(g["sum"]) / cnt, 6) if cnt else 0.0,
-        "p50": round(_pct_from_buckets(g["buckets"], g["bounds"], 0.50), 6),
-        "p90": round(_pct_from_buckets(g["buckets"], g["bounds"], 0.90), 6),
+        "p50": round(clipped(_pct_from_buckets(g["buckets"], g["bounds"], 0.50), g), 6),
+        "p90": round(clipped(_pct_from_buckets(g["buckets"], g["bounds"], 0.90), g), 6),
         "min": round(g["min"], 6) if g["min"] is not None else 0.0,
         "max": round(g["max"], 6) if g["max"] is not None else 0.0,
         # Same disclosure the duration surfaces make: >0 means the window
@@ -1170,18 +1080,19 @@ def _gauge_series(
     out: list[dict[str, Any]] = []
     for name in sorted(other_gauge):
         samples = other_gauge[name]
+        current = newest_cycle(samples)
         pids = {pid for pid, _ in samples}
         if len(pids) <= 1:
             # One process in the window (the common case): same shape as before.
             latest = next((v for (_, k), v in samples.items() if k == ""), None)
-            by_attr = {k: round(v[1], 3) for (_, k), v in samples.items() if k}
+            by_attr = {k: round(v[1], 3) for (_, k), v in current.items() if k}
             headline = (
                 latest[1] if latest is not None else max(samples.values(), key=lambda t: t[0])[1]
             )
         else:
             # Concurrent processes exported this gauge. The headline is the
             # newest process's reading (after a restart that is the live one),
-            # and by_attr carries every process's own newest sample under a
+            # and by_attr carries every process's own newest cycle under a
             # pid= key so no process masquerades as another.
             newest_pid = max(
                 pids,
@@ -1200,7 +1111,7 @@ def _gauge_series(
                 )[1]
             )
             by_attr = {}
-            for (pid, k), v in sorted(samples.items()):
+            for (pid, k), v in sorted(current.items()):
                 sig = f"pid={pid or 'unknown'}" + (f",{k}" if k else "")
                 by_attr[sig] = round(v[1], 3)
         out.append(
@@ -1214,26 +1125,33 @@ def _gauge_series(
     return out
 
 
-def _aggregate(
-    shard_paths: list[Path], span_ns: tuple[int, int | None] | None = None
-) -> dict[str, Any]:
-    overall = _Hist()
-    cold = _Hist()  # spawned == True
-    warm = _Hist()  # spawned == False
-    daily: dict[str, dict[str, _Hist]] = {}  # day -> {"cold"|"warm": _Hist}
-    phases: dict[str, _Hist] = {}  # startup internal phase -> _Hist
-    by_channel: dict[str, _Hist] = {}  # conversation source -> _Hist
+@dataclass
+class _Acc:
+    """One scan's accumulators: :func:`_feed` fills them and :func:`_aggregate` reduces them.
+
+    Each one takes points in any order, since shards are not read in time order.
+    That is what lets a copy of the closed shards' accumulators be fed the live
+    shards' points (:func:`_parse_startup_metrics`).
+    """
+
+    overall: _Hist = field(default_factory=_Hist)
+    cold: _Hist = field(default_factory=_Hist)  # spawned == True
+    warm: _Hist = field(default_factory=_Hist)  # spawned == False
+    # day -> {"cold"|"warm": _Hist}
+    daily: dict[str, dict[str, _Hist]] = field(default_factory=dict)
+    phases: dict[str, _Hist] = field(default_factory=dict)  # startup internal phase -> _Hist
+    by_channel: dict[str, _Hist] = field(default_factory=dict)  # conversation source -> _Hist
     # generic surface for every other kirocrew.* metric
-    other_hist: dict[str, _Hist] = {}
+    other_hist: dict[str, _Hist] = field(default_factory=dict)
     # name -> "attr=value" -> _Hist, for _OTHER_SPLIT_ATTRS only
-    other_split: dict[str, dict[str, _Hist]] = {}
-    other_ctr: dict[str, dict[str, Any]] = {}  # name -> {total, by_attr}
+    other_split: dict[str, dict[str, _Hist]] = field(default_factory=dict)
+    other_ctr: dict[str, dict[str, Any]] = field(default_factory=dict)  # name -> {total, by_attr}
     # name -> (pid, attr-signature) -> (time_unix_nano, value): newest sample
     # wins WITHIN one process. Shards are per-PID and several kirocrew
     # processes (gateway, MCP daemons) can export the same gauge names
     # concurrently — collapsing them on timestamp alone would show whichever
     # process exported last as "the" process state.
-    other_gauge: dict[str, dict[tuple[str, str], tuple[int, float]]] = {}
+    other_gauge: dict[str, dict[tuple[str, str], tuple[int, float]]] = field(default_factory=dict)
     # Lifetime-total streams — CUMULATIVE sums, plus the lifetime-total gauges
     # named by _lifetime_total_gauge_names(): per (pid, process-identity,
     # attrs) stream, buffer (time_unix_nano, value) samples during the scan.
@@ -1244,29 +1162,47 @@ def _aggregate(
     # _cumulative_series once the scan is done, because shard iteration order
     # is not chronological and reset detection is only sound on a time-ordered
     # stream.
-    other_cum: dict[str, dict[tuple[str, str, str], list[tuple[int, float]]]] = {}
-    turn = _Hist()
+    other_cum: dict[str, dict[tuple[str, str, str], list[tuple[int, float]]]] = field(
+        default_factory=dict
+    )
+    turn: _Hist = field(default_factory=_Hist)
     # The turn's billed amount, claimed by name so it is reported inside the turn
     # block with its per-model attribution split, which the generic surface has no
     # shape for. Exactly one of the two is populated on a given host —
     # the acp backend bills credits, claude_code bills dollars — so the other
     # reports an empty stat block, which reads as "this host does not bill here"
     # rather than as a measured zero.
-    turn_credits = _Hist()
-    turn_cost = _Hist()
+    turn_credits: _Hist = field(default_factory=_Hist)
+    turn_cost: _Hist = field(default_factory=_Hist)
     # Spend per model, for the attribution split reported inside the turn block.
     # Keyed by the emitted ``model`` attribute; a turn served by a fallback model
     # blanks it, which _model_key folds to "unknown" rather than dropping the
     # sample -- spend that happened must appear in the split's total even when the
     # model that spent it cannot be named.
-    turn_credits_by_model: dict[str, _Hist] = {}
-    turn_cost_by_model: dict[str, _Hist] = {}
+    turn_credits_by_model: dict[str, _Hist] = field(default_factory=dict)
+    turn_cost_by_model: dict[str, _Hist] = field(default_factory=dict)
+
+
+def _feed(
+    acc: _Acc,
+    shard_paths: list[Path],
+    span_ns: tuple[int, int | None] | None = None,
+    failed: list[Path] | None = None,
+) -> None:
+    """Add every point of *shard_paths* inside *span_ns* to *acc*; *failed* gets unread shards."""
+    overall, cold, warm, turn = acc.overall, acc.cold, acc.warm, acc.turn
+    daily, phases, by_channel = acc.daily, acc.phases, acc.by_channel
+    other_hist, other_split, other_ctr = acc.other_hist, acc.other_split, acc.other_ctr
+    other_gauge, other_cum = acc.other_gauge, acc.other_cum
+    turn_credits, turn_cost = acc.turn_credits, acc.turn_cost
+    turn_credits_by_model, turn_cost_by_model = acc.turn_credits_by_model, acc.turn_cost_by_model
     # Resolved once per call rather than per datapoint: the first call imports the
     # instrument modules (deferred off the gateway boot path) and every later one
     # is a cached lookup.
     lifetime_totals = _lifetime_total_gauge_names()
 
-    for name, dp, shard_day, shard_pid, identity, data in _iter_metric_points(shard_paths, span_ns):
+    points = _iter_metric_points(shard_paths, span_ns, failed)
+    for name, dp, shard_day, shard_pid, identity, data in points:
         attrs = dp.get("attributes") or {}
         is_hist = "bucket_counts" in dp
         if name == _STARTUP_METRIC and is_hist:
@@ -1367,6 +1303,22 @@ def _aggregate(
                 if prev is None or ts >= prev[0]:
                     g[gkey] = (ts, val)
 
+
+def _aggregate(
+    shard_paths: list[Path],
+    span_ns: tuple[int, int | None] | None = None,
+    base: _Acc | None = None,
+) -> dict[str, Any]:
+    """The panel's answer for *shard_paths*, fed on from *base* (which it changes) when given."""
+    acc = base if base is not None else _Acc()
+    _feed(acc, shard_paths, span_ns)
+    overall, cold, warm, turn = acc.overall, acc.cold, acc.warm, acc.turn
+    daily, phases, by_channel = acc.daily, acc.phases, acc.by_channel
+    other_hist, other_split, other_ctr = acc.other_hist, acc.other_split, acc.other_ctr
+    other_gauge, other_cum = acc.other_gauge, acc.other_cum
+    turn_credits, turn_cost = acc.turn_credits, acc.turn_cost
+    turn_credits_by_model, turn_cost_by_model = acc.turn_credits_by_model, acc.turn_cost_by_model
+
     daily_out = _daily_series(daily)
     other = _other_series(other_hist, other_split, other_ctr)
     other.extend(_cumulative_series(other_cum))
@@ -1432,12 +1384,16 @@ def _parse_startup_metrics(window: TimeWindow, *, whole_shards: bool = False) ->
     ``whole_shards`` (the request named no window) reads main's way: the shard
     FILES are still picked by day, but every point in them counts, with no
     per-point cut at the window's start.
+
+    A miss reads only the shards ``closed_shards`` does not pick: it feeds
+    them into a copy of the closed shards' accumulators, which ``_CLOSED`` keeps
+    while their fingerprint holds. The TTL runs from the end of the scan.
     """
-    global _CACHE, _CACHE_KEY, _CACHE_TS
+    global _CACHE, _CACHE_KEY, _CACHE_TS, _CLOSED
     directory = _telemetry_cfg().directory
     shards = _shards_in_window(directory, window.days, window.until)
     if not shards:
-        _CACHE, _CACHE_KEY = None, None
+        _CACHE, _CACHE_KEY, _CLOSED = None, None, None
         return {"startup": None, "turn": None, "other": [], "shard_count": 0}
 
     try:
@@ -1464,10 +1420,29 @@ def _parse_startup_metrics(window: TimeWindow, *, whole_shards: bool = False) ->
         # so its end stays open; only a fixed range cuts at its end. The bounds
         # become whole nanoseconds once, here, so each point compares as an int.
         span_ns = (_bound_ns(window.start), None if window.rolling else _bound_ns(window.end))
-    result = _aggregate(shards, span_ns)
+    base, live = None, shards
+    today = datetime.now(timezone.utc).date()
+    closed, closed_span = closed_shards(shards, window, span_ns, today)
+    if key is not None and closed:
+        names = {str(p) for p in closed}
+        zone = local_day_offsets(closed)  # what the daily buckets (_day_of) depend on
+        closed_key = (closed_span, zone, tuple(f for f in key[3] if f[0] in names))
+        if (entry := _CLOSED) is not None and entry[0] == closed_key:  # read once: threads share it
+            base = copy.deepcopy(entry[1])
+        else:
+            base, failed = _Acc(), list[Path]()
+            _feed(base, closed, closed_span, failed)
+            # Kept only when every closed shard was read and the samples it holds fit
+            # the budget; otherwise this request uses it once, uncopied.
+            if not failed and compact_lifetime_streams(base.other_cum) <= _CLOSED_MAX_SAMPLES:
+                _CLOSED = (closed_key, copy.deepcopy(base))
+        live = [p for p in shards if str(p) not in names]
+    result = _aggregate(live, span_ns, base)
     result["shard_count"] = len(shards)
     if key is not None:
-        _CACHE, _CACHE_KEY, _CACHE_TS = result, key, now
+        # Stamped when the scan ends: stamped before it, a scan longer than the
+        # TTL stored an answer that had already expired, so every poll scanned.
+        _CACHE, _CACHE_KEY, _CACHE_TS = result, key, time.time()
     return result
 
 
@@ -1847,6 +1822,8 @@ async def _with_conversation_titles(request: web.Request, cost: dict[str, Any]) 
             safe, _ = redact_exfiltration_urls(title)
             safe, _ = redact_credentials(safe)
             row = {**row, "title": safe}
+            if get_slot(str(row["slot"])) is None:
+                row["closed"] = True  # no open chat has it, so the page does not link it
         rows.append(row)
     return {**cost, "conversations": rows}
 
@@ -1882,7 +1859,7 @@ async def api_beacon_status(request: web.Request) -> web.Response:
     ``config.local.json`` entry, which deep-merges OVER ``config.json`` at load —
     the toggle writes the base file, so an overlay entry would otherwise let the
     switch snap back with no explanation (the CLI reports this same case; see
-    ``cli_commands._telemetry``). ``governance_override`` reports the third and
+    ``cli_commands_telemetry._telemetry``). ``governance_override`` reports the third and
     strongest case: an enterprise ceiling pinning ``capabilities.telemetry`` off,
     where the PATCH route itself returns 403 — so the panel must disable the
     control AND say who pinned it, since this is the one the user cannot lift.

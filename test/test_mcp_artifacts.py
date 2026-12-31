@@ -155,7 +155,33 @@ class TestArtifactReferenceLink:
             },
         ):
             result = _call_tool_inner("artifact_get", {"slug": "doc"})
-        assert "[My Doc](/artifacts/doc)" in result
+        head, body = result.split("\n\n--- content ---\n", 1)
+        assert "\nlink: [My Doc](/artifacts/doc)" in head
+        # Nothing an agent could mistake for the document's last line follows it:
+        # a link there was saved back into the artifact on every edit.
+        assert body == "# hi\n--- end content ---"
+        assert ARTIFACT_ROUTE_PREFIX not in body
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "# notes\n",
+            "# notes\n\n",
+            "intro\n--- end content ---\nmore",
+            "# notes\n--- end content ---",
+        ],
+        ids=["trailing-newline", "two-trailing-newlines", "marker-inside", "marker-at-end"],
+    )
+    def test_get_document_content_is_the_reply_minus_its_final_end_line(self, content: str) -> None:
+        # The end line closes the content, so the content is everything between
+        # the opener and the reply's LAST end line, even when the document's own
+        # text holds that line or ends in newlines.
+        doc = {"slug": "doc", "name": "My Doc", "kind": "markdown", "content": content}
+        with patch("kiro_crew.mcp_core._get", return_value=doc):
+            result = _call_tool_inner("artifact_get", {"slug": "doc"})
+        _, body = result.split("\n\n--- content ---\n", 1)
+        assert body.endswith("\n--- end content ---")
+        assert body[: -len("\n--- end content ---")] == content
 
     def test_get_widget_omits_markdown_link(self) -> None:
         with patch(
@@ -625,7 +651,7 @@ class TestArtifactGetReplyBudget:
 
     ``sanitize_response`` keeps only the first ``MAX_RESPONSE_LEN`` characters,
     so an oversized reply loses its closing markup and the re-emit hint or
-    reference link, and only a trailing marker says so. A Bot that edits that
+    end-of-content line, and only a trailing marker says so. A Bot that edits that
     copy and saves it with ``artifact_update`` writes the artifact back cut.
     """
 
@@ -662,8 +688,9 @@ class TestArtifactGetReplyBudget:
         text = "\n    indented code\n" + "a line of notes\n" * 10_000
         out, sent = self._read(text, kind="markdown")
         assert len(out) <= MAX_RESPONSE_LEN
-        assert sent.endswith(_artifact_ref_link("big", "Big"))
+        assert sent.endswith("\n--- end content ---")
         head, shown = sent.split("\n\n--- content ---\n", 1)
+        assert f"link: {_artifact_ref_link('big', 'Big')}" in head
         assert f"of {len(text)} characters are shown" in head
         assert shown.startswith("\n    indented code\n")
 

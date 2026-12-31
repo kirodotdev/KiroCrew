@@ -46,6 +46,7 @@ import owner_import_scan
 import pytest
 import source_corpus
 from test_discord import _dispatcher, _drop_live_config_snapshot  # noqa: F401
+from transport_dispatch_class_only_scan import _class_only_constructs
 
 import kiro_crew.discord.transport_dispatch as td
 from kiro_crew.discord.client import DiscordInteraction
@@ -302,6 +303,7 @@ MOVED_MEMBERS = {
         "_spawn_chat_target",
         "_spawn_prompt_channel_permitted",
         "_spawn_prompt_destination_permitted",
+        "deliver_owner_question",
         "deliver_spawn_approval",
     ),
     "ledger": (
@@ -417,6 +419,7 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         True,
         ("(self, user_id: 'str', thread_id: 'str') -> 'bool'"),
     ),
+    "_is_owner": ("function", False, "(self, user_id: 'str') -> 'bool'"),
     "_interaction_reply": (
         "function",
         False,
@@ -430,8 +433,8 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         "function",
         True,
         (
-            "(self, channel_id: 'str', scope_id: 'str', session_key: 'str', provider: 'Any') "
-            "-> 'None'"
+            "(self, channel_id: 'str', scope_id: 'str', session_key: 'str', provider: 'Any', "
+            "*, gen: 'int') -> 'None'"
         ),
     ),
     "_model_choices": (
@@ -538,11 +541,20 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
     "_surface_own_session": ("function", True, "(self) -> 'None'"),
     "_uploads_restricted": ("function", True, "(self, session_key: 'str') -> 'bool'"),
     "current_session_key": ("function", False, "(self, user_id: 'str') -> 'str'"),
+    "deliver_owner_question": (
+        "function",
+        True,
+        (
+            "(self, request_id: 'str', text: 'str', session_key: 'str', on_posted: "
+            "'Callable[[], None] | None' = None) -> 'bool | str | None'"
+        ),
+    ),
     "deliver_spawn_approval": (
         "function",
         True,
         (
-            "(self, request_id: 'str', description: 'str', parent_session_key: 'str') -> "
+            "(self, request_id: 'str', description: 'str', parent_session_key: 'str', *, "
+            "header: 'str' = '', on_posted: 'Callable[[], None] | None' = None) -> "
             "'bool | HostSpawnDecision | None'"
         ),
     ),
@@ -687,22 +699,6 @@ def test_every_owner_function_taking_self_is_a_bound_member() -> None:
         assert sorted(fn.name for fn in _self_functions(source)) == sorted(
             MOVED_MEMBERS.get(stem, ())
         ), stem
-
-
-def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
-    """What breaks when a method body leaves its class: ``super()`` with no arguments, the
-    ``__class__`` cell, and a name-mangled ``__attr`` (``__x`` without a trailing ``__``)."""
-    found: list[str] = []
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            if node.func.id == "super" and not node.args:
-                found.append("super()")
-        if isinstance(node, ast.Name) and node.id == "__class__":
-            found.append("__class__")
-        spelled = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", None)
-        if isinstance(spelled, str) and spelled.startswith("__") and not spelled.endswith("__"):
-            found.append(spelled)
-    return found
 
 
 def test_the_class_only_scan_can_fail() -> None:

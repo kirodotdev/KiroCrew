@@ -66,6 +66,13 @@ class TestShareSites:
         _install_policy(monkeypatch, _allow(self._SCOPE, "sites", "linkedin"))
         assert social_share.permitted_sites() == ["linkedin"]
 
+    def test_native_needs_every_other_site(self, isolated_home, fake_sel, monkeypatch) -> None:
+        from kiro_crew.dashboard import social_share
+
+        deny_x = {"scopes": {"sites": {"mode": "deny", "deny": ["x", "linkedin"]}}}
+        _install_policy(monkeypatch, _policy(self._SCOPE, deny_x))
+        assert social_share.permitted_sites() == ["instagram"]
+
     def test_a_gate_pinned_off_offers_none(self, isolated_home, fake_sel, monkeypatch) -> None:
         from kiro_crew.dashboard import social_share
 
@@ -76,7 +83,13 @@ class TestShareSites:
         from kiro_crew.dashboard import social_share
 
         _install_policy(monkeypatch, None)
-        assert social_share.permitted_sites() == list(social_share.SHARE_SITES)
+        assert social_share.permitted_sites() == ["x", "linkedin", "instagram", "native"]
+
+    def test_no_sites_ruleset_offers_every_site(self, isolated_home, fake_sel, monkeypatch) -> None:
+        from kiro_crew.dashboard import social_share
+
+        _install_policy(monkeypatch, _policy(self._SCOPE, {"enabled": True}))
+        assert social_share.permitted_sites() == ["x", "linkedin", "instagram", "native"]
 
     def test_an_unexpected_probe_error_offers_none(
         self, isolated_home, fake_sel, monkeypatch

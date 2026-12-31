@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!--
+    The Ask app (Contents/Applications/*.app) holds no entitlement: it only
+    hides itself and opens a kirocrew:// link, under the hardened runtime.
+    Empty on purpose, because @electron/osx-sign always passes
+    `entitlements`, and without this file the nested app would inherit
+    entitlements.mac.plist (scripts/mac-sign.js points it here).
+
+    The release-lane twin is packaging/signing/AskApp.entitlements; both lanes
+    must stay empty. test/ask-app-packaging.test.js pins both.
+  -->
+</dict>
+</plist>

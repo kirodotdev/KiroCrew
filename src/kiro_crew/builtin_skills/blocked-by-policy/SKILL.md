@@ -67,33 +67,35 @@ such a floor, and the owner's settings do not lower a floor. On some agent
 harnesses Kiro Crew hides `~/.aws` on every tier, and on `codex` it shows
 `~/.aws/config` only.
 
-If `aws` finds no credentials, or says a profile could not be found, this chat
-may not be able to see the owner's AWS files: one of those tiers hides them, or
-something outside Kiro Crew does, such as a sandbox the host runs agents in.
-Then `--profile` will not help, and neither will a credential command run in
-this chat's shell (such as `ada`), which cannot reach the owner's files or
-sign-in from here. Do not retry the command, and do not conclude that this host
-has no AWS access.
+If `aws` finds no credentials, or says a profile could not be found, the
+credentials may be missing or expired, or this chat may not be able to see the
+owner's AWS files: one of those tiers hides them, or something outside Kiro
+Crew does, such as a sandbox the host runs agents in. Where this shell can see
+the owner's AWS files, refresh missing or expired credentials with the owner's
+own credential command and run `aws` again. Do not conclude that this host has
+no AWS access. Where the files are hidden, `--profile` will not help, and
+neither will a credential command run in this chat's shell, which cannot reach
+the owner's files or sign-in from here. There, or when the refresh did not
+help, do not retry the command.
 
-Destructive AWS operations are separately denied on purpose.
+Destructive AWS operations are denied separately, by a built-in rule the owner
+turned on (built-in rules ship off) or one policy pins.
 
 #### If the owner's AWS files are hidden: ask Kiro Crew for access
 
 Kiro Crew's own route then is its `aws_access` tool. Call it once, with a
-profile name the owner gave you or with nothing for the default setup. A person
-confirms the account and role, and the tool's answer gives the words to put in
-front of each `aws` command in this chat. If the tool refuses, or nobody
-confirms, say once which command you ran and what the tool said. A refusal
-gives no AWS access through that call; it does not mean the host has no AWS
-access.
+profile name the owner gave you or with nothing for the default setup. Once the
+account and role is confirmed, the tool's answer gives the words to put in front
+of each `aws` command in this chat. If the tool refuses, or nobody confirms, say
+once which command you ran and what
+the tool said. A refusal gives no AWS access through that call; it does not mean
+the host has no AWS access.
 
 Four things about it routinely mislead:
 
-- **A person answers the first ask for each account and role.** No approval
-  mode answers for them, so until a person has said yes a chat nobody is
-  watching gets no AWS access. That yes covers every chat until Kiro Crew
-  restarts: a later ask for the same account and role is an ordinary tool
-  call. Do not look for another way to get the call approved.
+- **The first ask for each account and role must be confirmed.** Until it is,
+  the call gets no AWS access. Do not look for another way to get the call
+  approved.
 - **The answer holds names, never a credential.** Credentials are handed to
   each `aws` command as it runs. Do not run the hand-out helper yourself, and
   do not print or copy what it returns.

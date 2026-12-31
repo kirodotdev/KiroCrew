@@ -8,15 +8,18 @@
  * CSS custom properties (`var(--bg)`, `var(--text)`, `var(--accent)`, …) or
  * Tailwind classes mapped to them, never a hardcoded literal.
  *
- * This is intentionally ADVISORY: the existing codebase (23 built-in themes,
- * SVG icons, session palettes, test mocks) contains many legitimate literals,
- * so the checker exits 0 by default and only reports. Pass `--strict` to exit
- * non-zero (for a future ratchet once the baseline is burned down). It is NOT
- * wired into the blocking CI gate yet — see website/docs/theming-contract.md.
+ * The report is ADVISORY: the existing codebase (23 built-in themes, SVG
+ * icons, session palettes, test mocks) contains many legitimate literals, so
+ * the checker exits 0 by default and only reports. Pass `--strict` to exit
+ * non-zero once the baseline is burned down. The blocking half is
+ * `src/test/themeColorsRatchet.test.ts`: it reads `--json` and holds each file
+ * to its count in `src/test/themeColors.baseline.json`. See
+ * website/docs/theming-contract.md.
  *
  * Usage:
  *   node scripts/check-theme-colors.mjs           # report, exit 0
  *   node scripts/check-theme-colors.mjs --strict  # report, exit 1 if any found
+ *   node scripts/check-theme-colors.mjs --json    # {file: literal lines}, exit 0
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
@@ -70,7 +73,7 @@ function excluded(rel) {
 const offenders = []
 for (const file of walk(SRC)) {
   if (!SCAN_EXT.test(file)) continue
-  const rel = relative(ROOT, file)
+  const rel = relative(ROOT, file).split('\\').join('/')
   if (excluded(rel)) continue
   const lines = readFileSync(file, 'utf8').split('\n')
   const hits = []
@@ -83,7 +86,9 @@ for (const file of walk(SRC)) {
 const total = offenders.reduce((n, o) => n + o.count, 0)
 const strict = process.argv.includes('--strict')
 
-if (total === 0) {
+if (process.argv.includes('--json')) {
+  console.log(JSON.stringify(Object.fromEntries(offenders.map((o) => [o.rel, o.count]))))
+} else if (total === 0) {
   console.log('✅ theme-colors: no raw color literals found in scanned files.')
 } else {
   offenders.sort((a, b) => b.count - a.count)

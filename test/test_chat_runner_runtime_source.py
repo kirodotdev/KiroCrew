@@ -17,7 +17,7 @@ import pytest
 from chat_test_helpers import _make_state, drain_background_tasks
 
 from kiro_crew.context import ContextBuilder
-from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard import chat_runner, chat_tag_grants
 from kiro_crew.memory import MemoryStore
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.skills import SkillsLoader
@@ -88,3 +88,21 @@ async def test_a_channel_hand_off_without_a_slack_channel_stays_dashboard(tmp_pa
         state, _directive_user_origin=True, _directive_channel_origin=True
     )
     assert source == "dashboard"
+
+
+@pytest.mark.asyncio
+async def test_a_linked_slack_threads_turn_gets_the_slots_board_line(tmp_path, monkeypatch):
+    state = _turn_state(tmp_path, monkeypatch)
+    monkeypatch.setattr(chat_tag_grants, "_load_rows", lambda: {})
+    monkeypatch.setattr(chat_tag_grants, "_cache", (None, {"review": ("add-remove", False)}, None))
+    state._tags = [{"id": "review"}]
+    state.get_or_create_slot(SLOT_NAME).tags = ["review"]
+    source = await _runtime_source_of_turn(
+        state,
+        _directive_user_origin=True,
+        _directive_channel_origin=True,
+        _directive_source_channels=("C0LINKED",),
+    )
+    assert source == "slack"
+    board = state.context_builder.build_message.call_args.kwargs["board_tags"]
+    assert board == [("review", "add-remove")]  # the [BOARD] line the tool texts name

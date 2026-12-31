@@ -1,7 +1,7 @@
 /**
  * Chat sidebar — a status chip's HIDE state.
  *
- * Unread and Pinned carry a hover EyeOff control beside their menu row that
+ * Unread, Pinned, Scheduled jobs and Conductor mode carry a hover EyeOff control beside their menu row that
  * drops matching sessions instead of keeping only them. In progress instead has
  * a named "Not in progress" row (data-testid="filter-not-running") immediately
  * below it. The include chips OR together, so a hide is its own filter
@@ -11,7 +11,7 @@
  * active hides always show as one aggregate chip under the header so no row
  * vanishes silently.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from 'vitest'
 import { render, fireEvent, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -19,6 +19,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
 import { requestSlotReveal } from '../store/chatSlice'
+import { LOCKED_FEATURE_PREVIEWS, __resetLockedControlsForTests, __setFeaturePreviewLockKnownForTests, applyLockedControls } from '../utils/editionLocks'
 
 // Render framer-motion elements as plain DOM (jsdom can't run projection).
 vi.mock('framer-motion', async () => {
@@ -397,5 +398,75 @@ describe('status chip hide state', () => {
       await waitFor(() => expect(shown('idle child')).toBe(true))
       expect(shown('running conductor')).toBe(true)
     })
+  })
+})
+
+describe('the Scheduled jobs chip', () => {
+  const CRON_ONLY = 'mc-session-cron-only'
+  const CRON_HIDDEN = 'mc-session-cron-hidden'
+  const WITH_CRON = [
+    ...SLOTS,
+    { key: 'cron-30b9206c', title: 'Cron: nightly digest', running: false, messages: 3, origin: 'cron' },
+    { key: 'cron-f2714755', title: 'Cron: reviewer tick', running: false, messages: 3, origin: 'cron' },
+  ]
+
+  it('is not offered while no job chat is listed', async () => {
+    renderSidebar()
+    await waitFor(() => expect(shown('idle read')).toBe(true))
+    openFilterMenu()
+    await screen.findByTestId('filter-not-running')
+    expect(screen.queryByTestId('filter-hide-cron')).toBeNull()
+    expect(screen.queryAllByRole('menuitem').some(el => el.textContent?.startsWith('Scheduled jobs'))).toBe(false)
+  })
+
+  it('its hide button drops every job chat, persisted, and names it in the hides chip', async () => {
+    renderSidebar(WITH_CRON)
+    await waitFor(() => expect(shown('Cron: nightly digest')).toBe(true))
+    openFilterMenu()
+    const row = (await screen.findAllByRole('menuitem')).find(el => el.textContent?.startsWith('Scheduled jobs'))!
+    expect(row.textContent).toContain('Scheduled jobs (2)')
+    const hide = screen.getByTestId('filter-hide-cron')
+    expect(hide).toHaveAttribute('aria-label', 'Hide sessions matching Scheduled jobs')
+    fireEvent.click(hide)
+    await waitFor(() => expect(shown('Cron: nightly digest')).toBe(false))
+    expect(shown('Cron: reviewer tick')).toBe(false)
+    expect(shown('idle read')).toBe(true)
+    expect(localStorage.getItem(CRON_HIDDEN)).toBe('1')
+    expect(screen.getByTestId('hidden-filter-chip').textContent).toContain('Hiding Scheduled jobs (2)')
+    // The row stays in the menu while hiding, so the hide can be undone there too.
+    fireEvent.click(screen.getByTestId('filter-hide-cron'))
+    await waitFor(() => expect(shown('Cron: nightly digest')).toBe(true))
+    expect(localStorage.getItem(CRON_HIDDEN)).toBe('0')
+  })
+
+  it('a stored hide survives a reload', async () => {
+    localStorage.setItem(CRON_HIDDEN, '1')
+    renderSidebar(WITH_CRON)
+    await waitFor(() => expect(shown('idle read')).toBe(true))
+    expect(shown('Cron: nightly digest')).toBe(false)
+    expect(screen.getByTestId('hidden-filter-chip').textContent).toContain('Hiding Scheduled jobs (2)')
+  })
+
+  it('show-only keeps the job chats, in a chip row of its own', async () => {
+    localStorage.setItem(CRON_ONLY, '1')
+    localStorage.setItem(UNREAD_ONLY, '1')
+    renderSidebar(WITH_CRON)
+    const chip = await screen.findByTestId('filter-chip-cron')
+    expect(chip.textContent).toContain('Scheduled jobs (2)')
+    expect(chip.parentElement).not.toBe(screen.getByTestId('filter-chip-unread').parentElement)
+    expect(chip.parentElement!.children).toHaveLength(1)
+  })
+})
+
+describe('the Conductor mode hide', () => {
+  it('a stored hide does not apply while conductor mode is off, so no chip names a row the menu lacks', async () => {
+    __setFeaturePreviewLockKnownForTests(true)
+    applyLockedControls([LOCKED_FEATURE_PREVIEWS])
+    onTestFinished(() => __resetLockedControlsForTests())
+    localStorage.setItem('mc-session-crew-hidden', '1')
+    renderSidebar([...SLOTS, { key: 'k-root', title: 'conductor root', running: false, messages: 3, crew_mode_root: true }])
+    await waitFor(() => expect(shown('conductor root')).toBe(true))
+    expect(screen.queryByTestId('hidden-filter-chip')).toBeNull()
+    expect(localStorage.getItem('mc-session-crew-hidden')).toBe('1')
   })
 })

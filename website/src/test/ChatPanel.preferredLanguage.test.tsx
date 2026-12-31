@@ -85,7 +85,7 @@ describe('ChatPanel settings – Preferred Reply Language', () => {
   // The backend accepts exactly '' plus these codes (config.sections.PREFERRED_LANGUAGES).
   it('offers auto first, then every shipped UI language by its own name', async () => {
     const row = await rowAfterLoad('')
-    expect(row.options).toEqual(['', 'en', 'zh-CN', 'hi', 'es', 'fr', 'bn', 'pt', 'ru', 'de', 'ja', 'ko', 'it'])
+    expect(row.options).toEqual(['', 'en', 'zh-CN', 'hi', 'es', 'fr', 'bn', 'pt', 'ru', 'de', 'ja', 'tr', 'ko', 'it'])
     expect(row.optionLabels?.[0]).toBe('Auto (match my message)')
     expect(row.optionLabels?.[2]).toBe('简体中文')
     expect(row.optionLabels).toHaveLength(row.options!.length)

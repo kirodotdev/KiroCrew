@@ -41,10 +41,10 @@ import random
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
-from types import SimpleNamespace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
+from kiro_crew.credential_cut import cut_head
 from kiro_crew.recovery.policy import LayerPolicy, RecoveryPolicy
 
 from .model import (
@@ -187,6 +187,8 @@ class DependencySignal:
     terminal kinds and for a quota exhaustion without a known reset.
     ``dependency_scope`` names the shared budget: every task that reports the
     same scope waits on the same schedule. ``source`` names the adapter.
+    ``as_of`` is set when the error did not state ``retry_at`` itself: the epoch
+    second it was looked up, so a recovery after that voids it.
     """
 
     kind: str
@@ -195,6 +197,7 @@ class DependencySignal:
     retry_at: float | None = None
     retryable: bool = True
     detail: str = ""
+    as_of: float | None = None
 
     def __post_init__(self) -> None:
         if self.kind not in SIGNAL_KINDS:
@@ -208,7 +211,7 @@ class DependencySignal:
         if self.retry_at is not None:
             object.__setattr__(self, "retry_at", float(self.retry_at))
         if len(self.detail) > 500:
-            object.__setattr__(self, "detail", self.detail[:500])
+            object.__setattr__(self, "detail", cut_head(self.detail, 500))
 
     @property
     def terminal(self) -> bool:
@@ -222,12 +225,13 @@ class DependencySignal:
             "retry_at": self.retry_at,
             "retryable": self.retryable,
             "detail": self.detail,
+            "as_of": self.as_of,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "DependencySignal | None":
         try:
-            retry_at = data.get("retry_at")
+            retry_at, as_of = data.get("retry_at"), data.get("as_of")
             return cls(
                 kind=str(data["kind"]),
                 dependency_scope=str(data["dependency_scope"]),
@@ -235,6 +239,7 @@ class DependencySignal:
                 retry_at=float(retry_at) if retry_at is not None else None,
                 retryable=bool(data.get("retryable", True)),
                 detail=str(data.get("detail", "")),
+                as_of=float(as_of) if as_of is not None else None,
             )
         except (KeyError, TypeError, ValueError):
             return None
@@ -360,6 +365,12 @@ class ScopeSchedule:
     #: Bumped by each ``waiting -> probe`` move in :meth:`DependencyCoordinator.tick`.
     wave: int = 0
 
+    def deadline_start(self) -> float:
+        """When the wall-clock budget starts: the first report, or a stated quota reset."""
+        if self.last_kind == KIND_QUOTA_EXHAUSTED and self.server_retry_at is not None:
+            return max(self.since, self.server_retry_at)  # down until then, by its own word
+        return self.since
+
     def public(self) -> dict[str, Any]:
         return {
             "scope": self.scope,
@@ -382,6 +393,7 @@ class ScopeSchedule:
             server_retry_at=self.server_retry_at,
             attempts=self.attempts,
             phase=self.phase,
+            deadline_start=self.deadline_start(),
         )
 
 
@@ -401,6 +413,7 @@ class ScopeInstant:
     server_retry_at: float | None
     attempts: int
     phase: str
+    deadline_start: float = 0.0  # ScopeSchedule.deadline_start at the snapshot
 
 
 @dataclass(frozen=True)
@@ -498,6 +511,8 @@ class DependencyCoordinator:
         self._fail_listeners: list[Callable[[str, str], None]] = []
         self._lock = threading.RLock()
         self._scopes: dict[str, ScopeSchedule] = {}
+        #: When :meth:`recovered` was last called for a scope, waiters or not.
+        self._recovered_at: dict[str, float] = {}
         #: Waiters held with ``hold_rowless``: no row exists for them, so their
         #: wake and give-up never touch the store.
         self._rowless: set[str] = set()
@@ -588,8 +603,9 @@ class DependencyCoordinator:
         the answer needs the loop. So the refusal lands HERE, one tick later, on a
         waiter its own caller already popped: without the requeue the row is never
         woken and no schedule holds it, so the live run sits on a resume event that
-        nothing will set until its deadline cancels it. Requeueing is the same
-        answer the inline arm reaches by testing the boolean, one tick later.
+        nothing will set until its deadline cancels it. The inline arm needs no
+        requeue: it tests the boolean in the same tick, and a ``False`` takes the
+        row path in :meth:`_wake_one` or the drop in :meth:`_wake_rowless`.
         """
         try:
             if bool(self._wake_through(task_id, generation)):  # type: ignore[misc]
@@ -721,7 +737,7 @@ class DependencyCoordinator:
         before :meth:`rebuild` runs, not the normal path.
         """
         if self._wait_deadline > 0:
-            return sched.since + self._wait_deadline
+            return sched.deadline_start + self._wait_deadline
         return sched.retry_at + self.backoff_max_secs
 
     # -- reporting -----------------------------------------------------------
@@ -748,7 +764,8 @@ class DependencyCoordinator:
         or a late member of an earlier wave, joins the wait and spends none of
         the scope's probe budget.
         A server-supplied ``retry_at`` is honoured exactly and only ever
-        extends the schedule. The attempts cap and the wall-clock deadline
+        extends the schedule, except one looked up (``as_of``) before the scope's
+        last :meth:`recovered`: that one is due now. The attempts cap and the wall-clock deadline
         both end every waiter in the scope as ``failed``.
 
         Answers ``unpersisted`` when no row records the wait (the store could not
@@ -765,6 +782,8 @@ class DependencyCoordinator:
         if signal.terminal:
             return self._terminal(task_id, signal, generation, now)
         with self._lock:
+            if signal.as_of is not None and signal.as_of <= self._recovered_at.get(scope, 0.0):
+                signal = replace(signal, retry_at=now)
             held_before = hold_rowless and task_id in self._rowless
             sched = self._scopes.get(scope)
             if sched is None:
@@ -906,7 +925,7 @@ class DependencyCoordinator:
         return now + self.backoff_delay(sched.attempts)
 
     def _deadline_passed(self, sched: ScopeSchedule, now: float) -> bool:
-        return self._wait_deadline > 0 and (now - sched.since) > self._wait_deadline
+        return self._wait_deadline > 0 and (now - sched.deadline_start()) > self._wait_deadline
 
     def _attempts_exhausted(self, sched: ScopeSchedule) -> bool:
         """The probe-count cap; our own infrastructure scopes have none.
@@ -941,9 +960,12 @@ class DependencyCoordinator:
             self._append_event(task_id, EVENT_FAILED, {**signal.to_dict(), "reason": reason})
         with self._lock:
             self._rowless.discard(task_id)
-            for sched in self._scopes.values():
+            for scope in list(self._scopes):
+                sched = self._scopes[scope]
                 sched.waiters.pop(task_id, None)
                 sched.in_flight.pop(task_id, None)
+                if not sched.waiters and not sched.in_flight:
+                    del self._scopes[scope]
         return Verdict(
             outcome=OUTCOME_TERMINAL, state=state, scope=signal.dependency_scope, reason=reason
         )
@@ -977,7 +999,13 @@ class DependencyCoordinator:
         """
         if self._store is None:
             return WAIT_STATE  # store-less by construction: the schedule is the record
-        deadline_at = sched.since + self._wait_deadline if self._wait_deadline > 0 else None
+        # A quota wait's reset can move out with a later report, which rewrites only
+        # that reporter's row: its row keeps no deadline, and the scope's own
+        # (``_deadline_passed``, from the latest reset) bounds every waiter at once.
+        quota = sched.deadline_start != sched.since
+        deadline_at = (
+            sched.since + self._wait_deadline if self._wait_deadline > 0 and not quota else None
+        )
         record = WaitRecord.dependency(
             sched.scope,
             since=sched.since,
@@ -1050,13 +1078,20 @@ class DependencyCoordinator:
     # -- waking --------------------------------------------------------------
 
     def recovered(self, scope: str) -> bool:
-        """An external recovery signal for *scope*: wake now, still staged."""
+        """An external recovery signal for *scope*: wake now, still staged.
+
+        A new probe goes first, also when an earlier wave is still out. The wait deadline
+        counts from here, not from the first report: a wait for a far stated reset may be
+        older than the whole budget, and would fail in place of waking.
+        """
         with self._lock:
+            now = self._recovered_at[scope] = self.now()
             sched = self._scopes.get(scope)
             if sched is None:
                 return False
-            sched.retry_at = self.now()
+            sched.since = sched.retry_at = now
             sched.server_retry_at = None
+            sched.phase = PHASE_WAITING
             return True
 
     def forget(self, task_id: str) -> None:
@@ -1171,28 +1206,28 @@ class DependencyCoordinator:
         reason = f"dependency {sched.scope} retry ({sched.phase}, attempt {sched.attempts})"
         if self._wake_through is not None:
             delegated = False
-            if callbacks is not None:
-                if (task_id, generation) in live_waiters:
-                    from functools import partial
-
-                    # The deferred seam cannot answer here, so its refusal is
-                    # handled where it arrives: the caller already popped this
-                    # waiter, and a `False` (the manager does not own the run, or
-                    # the resume was refused) or a raise would otherwise leave the
-                    # row unwoken with nobody holding it -- the run then waits on
-                    # a resume event until its deadline cancels it. `_requeue_waiter`
-                    # is what the INLINE arm gets for free by testing the boolean.
-                    callbacks.append(
-                        partial(self._wake_through_or_requeue, task_id, generation, sched.scope)
-                    )
-                    delegated = True
-            else:
+            if callbacks is None:
                 try:
                     delegated = bool(self._wake_through(task_id, generation))
                 except Exception:  # noqa: BLE001 - a broken seam falls back to the row path
                     logger.debug(
                         "dependency wake_through seam failed for %s", task_id, exc_info=True
                     )
+            elif (task_id, generation) in live_waiters:
+                from functools import partial
+
+                # The deferred seam cannot answer here, so its refusal is
+                # handled where it arrives: the caller already popped this
+                # waiter, and a `False` (the manager does not own the run, or
+                # the resume was refused) or a raise would otherwise leave the
+                # row unwoken with nobody holding it -- the run then waits on
+                # a resume event until its deadline cancels it. The INLINE arm
+                # needs no requeue: a `False` or a raise there falls through to
+                # the row path below in the same tick.
+                callbacks.append(
+                    partial(self._wake_through_or_requeue, task_id, generation, sched.scope)
+                )
+                delegated = True
             if delegated:
                 # A live run owns this wake: admission writes ``wake_wait``
                 # under the run's generation when the lane slot is granted,
@@ -1275,15 +1310,7 @@ class DependencyCoordinator:
         """:meth:`_wake_one` for a waiter no row holds: its live run takes the wake,
         or nobody does (an ended run drops it). Nothing is written either way."""
         if self._wake_through is not None:
-            if callbacks is not None:
-                if (task_id, generation) in live_waiters:
-                    from functools import partial
-
-                    callbacks.append(
-                        partial(self._wake_through_or_requeue, task_id, generation, sched.scope)
-                    )
-                    return True
-            else:
+            if callbacks is None:
                 try:
                     if bool(self._wake_through(task_id, generation)):
                         return True
@@ -1291,6 +1318,13 @@ class DependencyCoordinator:
                     logger.debug(
                         "dependency wake_through seam failed for %s", task_id, exc_info=True
                     )
+            elif (task_id, generation) in live_waiters:
+                from functools import partial
+
+                callbacks.append(
+                    partial(self._wake_through_or_requeue, task_id, generation, sched.scope)
+                )
+                return True
         logger.info("dependency coordinator: %s has no row or live run; dropped", task_id)
         self._drop_waiter(task_id, sched.scope)
         return False
@@ -1514,37 +1548,8 @@ def shared_retry_at(scope: str) -> float | None:
     return None if sched is None else float(sched.retry_at)
 
 
-def coordinator_from_config(
-    store: TaskStore | None,
-    agent_config: Any,
-    *,
-    capacity: Callable[[], int] | None = None,
-    on_wake: Callable[[str], None] | None = None,
-    wake_through: Callable[[str, int | None], bool] | None = None,
-    on_fail: Callable[[str, str], None] | None = None,
-    clock: Callable[[], float] = time.time,
-) -> DependencyCoordinator:
-    """Build a coordinator from an ``AgentConfig``: the ``dependency_*`` keys and
-    the shared ``recovery_backoff_*`` schedule."""
-
-    def _get(name: str, default: Any) -> Any:
-        return getattr(agent_config, name, default)
-
-    schedule = RecoveryPolicy.from_config(SimpleNamespace(agent=agent_config))
-    return DependencyCoordinator(
-        store,
-        clock=clock,
-        backoff=dependency_backoff(schedule),
-        max_attempts=_get("dependency_max_attempts", DEFAULT_MAX_ATTEMPTS),
-        wait_deadline_secs=_get("dependency_wait_deadline_secs", DEFAULT_WAIT_DEADLINE_SECS),
-        wake_per_tick=_get("dependency_wake_per_tick", DEFAULT_WAKE_PER_TICK),
-        wake_spacing_secs=_get("dependency_wake_spacing_secs", DEFAULT_WAKE_SPACING_SECS),
-        capacity=capacity,
-        on_wake=on_wake,
-        wake_through=wake_through,
-        on_fail=on_fail,
-    )
-
+# The config reader lives beside this module; bound here, its import path.
+from .dependency_config import coordinator_from_config  # noqa: E402
 
 __all__ = [
     "AUTH_STATE",

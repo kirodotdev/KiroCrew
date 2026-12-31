@@ -54,8 +54,9 @@ describe('sampleIsQuiet', () => {
     expect(sampleIsQuiet({ chars: 1, nodes: 1, inflight: 1 })).toBe(false)
   })
 
-  it('reads a straggler from an earlier surface as idle, not as a pending fetch', () => {
-    expect(sampleIsQuiet({ chars: 1, nodes: 1, inflight: -2 })).toBe(true)
+  it('is never quiet while the page shows a loading state', () => {
+    expect(sampleIsQuiet({ chars: 1, nodes: 1, inflight: 0, loading: true })).toBe(false)
+    expect(sampleIsQuiet({ chars: 1, nodes: 1, inflight: 0, loading: false })).toBe(true)
   })
 })
 
@@ -69,6 +70,11 @@ describe('createSettleTracker', () => {
   it('never settles a page that is still fetching, however still its DOM is', () => {
     // The `app-detail` skeleton: nothing moves, because the answer has not arrived.
     expect(settledAt(Array(20).fill(busy()))).toBe(null)
+  })
+
+  it('never settles a lazy chunk still loading, however idle and still the page is', () => {
+    // The `developer-memory` shell: nothing in flight, nothing moving, `<main>` empty.
+    expect(settledAt(Array(20).fill({ ...quiet(184, 387), loading: true }))).toBe(null)
   })
 
   it('never settles a page that is still mutating, however idle the network is', () => {

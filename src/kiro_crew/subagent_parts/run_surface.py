@@ -59,6 +59,23 @@ def has_live_shared_session(self: SubagentManager, session_key: str) -> bool:
     return False
 
 
+def running_shared_providers(self: SubagentManager) -> tuple[Any, ...]:
+    """The provider of every running run that shares its parent's runtime.
+
+    Read-only. These providers live on their run records, outside the session
+    manager's registry, so a fan-out over live session handles (the watchdog
+    re-bind on a config reload) reads them here.
+    """
+    return tuple(
+        info._shared_provider
+        for info in self._agents.values()
+        if not info.done
+        and not info.reaped
+        and info._session_sharing
+        and info._shared_provider is not None
+    )
+
+
 def shared_session_keys_on_pid(self: SubagentManager, pid: int) -> tuple[str, ...]:
     """The keys of the shared sessions that may still be resident on process *pid*.
 
@@ -343,10 +360,18 @@ def _sharing_plan(
     self: SubagentManager,
     info: SubagentInfo,
     *,
-    cfg: Any = None,
+    cfg: Any,
     child_aws_profile: ResolvedAwsProfile | None = None,
+    start_backend: str | None = None,
+    effort_dropped: bool = False,
 ) -> _SharingPlan:
-    return self._run_events._sharing_plan_impl(info, cfg=cfg, child_aws_profile=child_aws_profile)
+    return self._run_events._sharing_plan_impl(
+        info,
+        cfg=cfg,
+        child_aws_profile=child_aws_profile,
+        start_backend=start_backend,
+        effort_dropped=effort_dropped,
+    )
 
 
 async def _ensure_dedicated_start_priced(self: SubagentManager, info: SubagentInfo) -> None:

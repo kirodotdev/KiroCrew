@@ -1,6 +1,7 @@
 """The startup stale-reap of backends a prior gateway generation left running.
 
-Runs at gateway startup, BEFORE the new generation spawns. A recorded leader is
+Runs at gateway startup, BEFORE the whole application answers and the new generation
+spawns, on its own thread beside the resource pass (``startup.vet_enabled_apps``). A recorded leader is
 terminated only while its live start time POSITIVELY matches the recorded one; a dead
 leader's group is reaped through members vouched by the spawn's instance token; and a
 pidfile row, the orphan's only handle, is dropped only when a census taken at decision
@@ -134,8 +135,11 @@ def _reap_orphaned_backend_group(
 def _reap_stale_app_backends() -> int:
     """Reap app backends left running by a prior gateway generation.
 
-    Runs at gateway startup BEFORE the new generation spawns (off the event loop
-    — see start_enabled_app_backends' caller). A recorded pid is terminated only
+    Runs at gateway startup BEFORE the whole application answers and the new generation
+    spawns (off the event loop, see vet_enabled_apps). Finished before that because an
+    orphan still holds its app's secret: one whose app this start refuses would trade
+    it for a token on the new gateway. A staged start, which accepts earlier, signs
+    nobody in while such an orphan may live (``dashboard/leftover_app_backends.py``). A recorded pid is terminated only
     when it is still alive AND its current start_time POSITIVELY matches the
     recorded one (PID-reuse guard); if identity cannot be confirmed the pid is
     left alone — declining to reap leaks a recoverable orphan, whereas killing an
@@ -145,7 +149,10 @@ def _reap_stale_app_backends() -> int:
     A leader that is already DEAD is not the end of the story: its process group
     outlives it and its members can still hold the app's port, so that branch
     hands the group to :func:`_reap_orphaned_backend_group` instead of merely
-    dropping the row. The row is that orphan's ONLY handle, so retention follows a
+    dropping the row. A live leader that exits on the SIGTERM (the Linux sandbox
+    launcher's parent does, while the server it forked may not) lands in the same
+    state, so on a host that can vouch the group the escalation hands it the same
+    way. The row is that orphan's ONLY handle, so retention follows a
     census taken at DECISION time rather than the signals or the opening snapshot:
     the row is dropped once that final reading finds no live member, kept while it
     finds any (one no signal could reach, or one forked after the first census), and
@@ -170,9 +177,12 @@ def _reap_stale_app_backends() -> int:
     # different entry, which must survive (clobbering it would re-introduce the
     # orphan leak this feature prevents).
     handled: dict[str, Any] = {}
-    reaped: list[tuple[str, int, Any]] = []
+    # Leaders that took a SIGTERM, as ``(app, pid, start_time, entry, signalled_at)``.
+    # The grace is counted from the app's own signal, so orphans that all ignore it
+    # cost one grace window together rather than one each.
+    reaped: list[tuple[str, int, Any, dict[str, Any], float]] = []
     # Groups whose opening census found live members, as ``(app, pgid, instance,
-    # signalled, entry)``. Only the SIGNALLED set is carried: it is the escalation's
+    # signalled, entry, signalled_at)``. Only the SIGNALLED set is carried: it is the escalation's
     # target set, and it is the one thing a later pass cannot re-derive. The opening
     # census is deliberately NOT carried -- retention re-reads the group at decision
     # time, because a snapshot taken before the SIGTERM cannot contain a member the
@@ -180,7 +190,7 @@ def _reap_stale_app_backends() -> int:
     # drops a row only when it still equals the exact entry we acted on.
     # Escalated in the same second pass as the leaders, for the same reason: the
     # grace window is seconds long and must not be paid serially inside the scan.
-    group_reaped: list[tuple[str, int, str, dict[int, str | None], dict[str, Any]]] = []
+    group_reaped: list[tuple[str, int, str, dict[int, str | None], dict[str, Any], float]] = []
     for app_name, entry in data.items():
         if not isinstance(entry, dict):
             # A hand-edited or foreign row ({"app": 4242}, null) names no process
@@ -223,7 +233,14 @@ def _reap_stale_app_backends() -> int:
                 # A non-empty census proves the row carried a usable instance —
                 # the helper returns {} otherwise — so this read cannot be None.
                 group_reaped.append(
-                    (app_name, pid, str(entry["spawn_instance"]), group_signalled, entry)
+                    (
+                        app_name,
+                        pid,
+                        str(entry["spawn_instance"]),
+                        group_signalled,
+                        entry,
+                        time.monotonic(),
+                    )
                 )
             elif not keep_row:
                 handled[app_name] = entry
@@ -276,10 +293,12 @@ def _reap_stale_app_backends() -> int:
                 pid,
             )
             continue
-        handled[app_name] = entry
-        # Carry recorded_st so the delayed SIGKILL can re-confirm identity before
-        # signalling (PID-reuse guard, below).
-        reaped.append((app_name, pid, recorded_st))
+        # NOT marked handled yet: whether the row may go depends on what the
+        # escalation finds, because a leader that exits on SIGTERM can leave a live
+        # group behind it (below). Carry recorded_st so the delayed SIGKILL can
+        # re-confirm identity before signalling (PID-reuse guard, below), and the
+        # entry so the final merge drops only the exact row acted on.
+        reaped.append((app_name, pid, recorded_st, entry, time.monotonic()))
         try:
             sel().log_api_access(
                 caller="gateway",
@@ -290,15 +309,44 @@ def _reap_stale_app_backends() -> int:
         except Exception as exc:
             logger.debug("SEL audit failed for app_backend_stale_reap %s: %s", app_name, exc)
     # Escalate to SIGKILL for any matched orphan that ignored SIGTERM. Each pid
-    # gets its OWN grace window — a shared deadline would let the first slow
-    # exiter consume the whole budget and SIGKILL the rest instantly. No lock is
+    # gets its OWN full grace window, counted from its own SIGTERM. No lock is
     # held here: the kill/poll touches no shared file and can sleep for seconds.
-    for app_name, pid, recorded_st in reaped:
-        deadline = time.monotonic() + _REAP_SIGTERM_GRACE
+    for app_name, pid, recorded_st, entry, signalled_at in reaped:
+        deadline = signalled_at + _REAP_SIGTERM_GRACE
         while _facade()._pid_alive(pid) and time.monotonic() < deadline:
             time.sleep(_REAP_POLL_INTERVAL)
         if not _facade()._pid_alive(pid):
+            if not group_vouching_available():
+                # No vouch on this host, so nothing after the leader can be
+                # signalled safely, and no later start on this host could do
+                # better, so the row goes.
+                handled[app_name] = entry
+                continue
+            # The leader is gone but its GROUP may not be. On Linux the recorded
+            # leader is the sandbox launcher's parent, which dies on the group
+            # SIGTERM at once while the server it forked can ignore that signal and
+            # keep the app's port. From here the row is in exactly the dead-leader
+            # state, so it takes the dead-leader path: every further signal goes to
+            # instance-vouched members pinned to pid and start instant, never to the
+            # bare group number, and the row is kept while that census finds any.
+            group_vouched, group_signalled, keep_row = _reap_orphaned_backend_group(
+                app_name, pid, entry
+            )
+            if group_vouched:
+                group_reaped.append(
+                    (
+                        app_name,
+                        pid,
+                        str(entry["spawn_instance"]),
+                        group_signalled,
+                        entry,
+                        time.monotonic(),
+                    )
+                )
+            elif not keep_row:
+                handled[app_name] = entry
             continue
+        handled[app_name] = entry
         # Re-confirm identity before the destructive SIGKILL. The pid may have
         # exited and been recycled to an unrelated process during the grace
         # window (macOS's ~99998 PID space makes reuse materially likely within
@@ -349,11 +397,11 @@ def _reap_stale_app_backends() -> int:
     # start id. A member seen for the first time now is not escalated — it owes no
     # grace, and it is what a fresh occupant of the recycled group number would
     # look like.
-    for app_name, pgid, instance, group_signalled, entry in group_reaped:
+    for app_name, pgid, instance, group_signalled, entry, signalled_at in group_reaped:
         # The grace is owed to the members that actually TOOK a SIGTERM, so it is
         # waited out over ``group_signalled``; a member the signal never reached has
         # nothing to respond to, and waiting on it would just spend the window.
-        deadline = time.monotonic() + _REAP_SIGTERM_GRACE
+        deadline = signalled_at + _REAP_SIGTERM_GRACE
         while any(_facade()._pid_alive(m) for m in group_signalled) and time.monotonic() < deadline:
             time.sleep(_REAP_POLL_INTERVAL)
         # One call does both remaining jobs, and it must be made even when nothing

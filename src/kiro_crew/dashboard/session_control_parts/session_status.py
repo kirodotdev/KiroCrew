@@ -20,6 +20,7 @@ from kiro_crew.dashboard.session_control_parts.caller_access import (
     SessionControlError,
     _audit,
     _caller_is_ownership_fenced,
+    _creation_parent,
 )
 from kiro_crew.dashboard.session_control_parts.code_channel_exemption import (
     _defuse,
@@ -36,6 +37,8 @@ from kiro_crew.dashboard.session_control_parts.target_authorization import (
     refuse_caller_surface,
 )
 from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
+from kiro_crew.history_schema import HUMAN_TURN_META_KEY, is_retracted_steer_row
+from kiro_crew.history_search import _has_user_content
 from kiro_crew.metrics.sessions import END_REASON_REMOVED
 from kiro_crew.metrics.turns import turn_outcome
 from kiro_crew.security import redact, redact_and_truncate
@@ -206,6 +209,15 @@ def _gone_slot_lifecycles(slots: "Sequence[str]") -> dict[str, dict[str, Any]]:
 #: a lost worker finished, so it stops looking for it.
 _FINISHED_CLOSE_REASONS = frozenset({END_REASON_REMOVED})
 
+#: ``(last_stop_reason, last_error)`` of the turn a self-close cancels. ``_close_slot``
+#: cancels ``slot.task`` bare, so the turn's ``finally`` closes it with
+#: ``on_turn_failed`` (``failed``, ``CancelledError``); a turn whose agent answered
+#: the cancel itself completes ``cancelled`` with no error. Any other stop reason or
+#: error is a turn that went wrong before the close, and still reads ``lost``. The
+#: closer's error is pinned by ``test/test_chat_runner_turn_cancel.py`` and its
+#: ``failed`` default by ``test/test_session_status_self_close.py``.
+_SELF_CLOSE_CANCELLED_TURNS = frozenset({("failed", "CancelledError"), ("cancelled", None)})
+
 
 def _lifecycle_is_closed(value: "Mapping[str, Any]") -> bool:
     """Whether a folded slot status means the worker finished and closed its tab.
@@ -227,7 +239,11 @@ def _lifecycle_is_closed(value: "Mapping[str, Any]") -> bool:
     cleanly (:func:`turn_outcome` other than ``"ok"``) therefore reads ``lost``.
     A clean ``end_turn`` and the ``None`` of a tab closed before any turn ran both
     classify ``"ok"`` -- a session that genuinely finished (or never started work)
-    stays ``closed``.
+    stays ``closed``. The one exception is a session that closed ITSELF
+    (``close_by_self``, ``session/closed`` ``by: self``): its close always runs in
+    its own turn and cancels it, so a newest turn ended by that cancel
+    (:data:`_SELF_CLOSE_CANCELLED_TURNS`) is the close, not cut-off work. Any other
+    abnormal end still reads ``lost``.
 
     A close whose reason is a recycle, a close with a turn still open, a newest
     turn that did not end cleanly, or any non-closed lifecycle all read as
@@ -240,7 +256,10 @@ def _lifecycle_is_closed(value: "Mapping[str, Any]") -> bool:
         # torn down -- the projection leaves the open turn set on a close for
         # exactly this reader to see (crew_log/projection_side_panel.py::_status_render).
         return False
-    if turn_outcome(value.get("last_stop_reason")) != "ok":
+    self_cancelled = value.get("close_by_self") is True and (
+        (value.get("last_stop_reason"), value.get("last_error")) in _SELF_CLOSE_CANCELLED_TURNS
+    )
+    if turn_outcome(value.get("last_stop_reason")) != "ok" and not self_cancelled:
         # The newest completed turn did not end cleanly. A deliberate mid-turn
         # close cancels the running turn, whose ``finally`` records a
         # ``turn/completed`` with an abnormal ``stop_reason`` and clears
@@ -337,19 +356,6 @@ def _pending_approval_fields(state: "DashboardState", slot: Any) -> dict[str, An
     return fields
 
 
-def _creation_parent(slot_key: str) -> str:
-    """*slot_key*'s creator from the crew log's CREATION records, or ``""``. No I/O.
-
-    Never the sidebar parent: an adoption or a handoff moves that, and it says nothing
-    about who made the session.
-    """
-    from kiro_crew.crew_log.session_tree_projection import creator_of
-
-    if not crew_log_emit.enabled():
-        return ""
-    return creator_of(slot_key)
-
-
 def _created_history_roster(
     state: "DashboardState", caller_key: str, caller_workspace: str, ownership_fenced: bool
 ) -> tuple[dict[str, dict[str, Any]], str, int]:
@@ -399,6 +405,10 @@ def _created_history_roster(
         if str(meta.get("created_by", "")) != caller_key:
             continue
         if str(meta.get("workspace", "default")) != caller_workspace:
+            continue
+        if not _has_user_content(log, session, indexed=True):
+            # Never used: no title and no message, which is what a ready worker
+            # nobody took leaves behind. Older Sessions drops it by the same test.
             continue
         if ownership_fenced:
             creator = _creation_parent(slot_key)
@@ -762,6 +772,17 @@ async def created_session_status(
     }
 
 
+def _typed_by_person(row: Mapping[str, Any]) -> bool:
+    """Whether the gateway recorded that a person typed *row*: never read from its text."""
+    meta = row.get("meta")
+    return (
+        row.get("role") == "user"
+        and isinstance(meta, Mapping)
+        and meta.get(HUMAN_TURN_META_KEY) is True
+        and not is_retracted_steer_row(row)
+    )
+
+
 def read_messages(
     state: "DashboardState",
     *,
@@ -915,6 +936,8 @@ def read_messages(
         }
         if len(content) > MAX_READ_CONTENT_CHARS:
             row["truncated"] = True
+        if _typed_by_person(msg):
+            row["typed_by_person"] = True
         out.append(row)
 
     activity = session_activity(state, slot)

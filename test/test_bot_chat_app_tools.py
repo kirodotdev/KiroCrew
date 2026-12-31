@@ -1170,6 +1170,7 @@ def test_the_shared_runtime_entry_settles_the_record_from_what_it_hands_the_sess
     projection = SimpleNamespace(
         params={"mcpServers": handed},
         denied_tools=frozenset(),
+        hidden_tools=frozenset(),
         derived_spec_snapshot=None,
         agent_spec=dict(BASE),
         zero_tools=False,
@@ -1226,6 +1227,7 @@ def test_the_shared_runtime_withholds_the_array_when_the_seed_lags(tmp_path, wor
     projection = SimpleNamespace(
         params={"mcpServers": handed},
         denied_tools=frozenset(),
+        hidden_tools=frozenset(),
         derived_spec_snapshot=None,
         agent_spec=agent_spec_with_deny,
         zero_tools=False,
@@ -1262,6 +1264,9 @@ def test_the_shared_runtime_withholds_the_array_when_the_seed_lags(tmp_path, wor
     assert out is not None and out.servers == []
     # Record must reflect the withheld array.
     assert tools._MOUNTED.get("atlas") == {}
+    # Each server of the withheld array is named failed on the report, and why.
+    assert {s.name for s in out.spec_dropped} == {"kirocrew-core", f"{APP}:team"}
+    assert all("new session" in s.reason for s in out.spec_dropped)
 
 
 def test_the_shared_runtime_offloads_the_seed_check_so_the_lock_does_not_block_the_loop(
@@ -1297,6 +1302,7 @@ def test_the_shared_runtime_offloads_the_seed_check_so_the_lock_does_not_block_t
     projection = SimpleNamespace(
         params={"mcpServers": handed},
         denied_tools=frozenset(),
+        hidden_tools=frozenset(),
         derived_spec_snapshot=None,
         agent_spec=agent_spec_with_deny,
         zero_tools=False,
@@ -1371,6 +1377,7 @@ def test_the_preview_going_off_mid_projection_drops_the_app_servers_it_records_a
         return SimpleNamespace(
             params={"mcpServers": list(handed)},
             denied_tools=frozenset(),
+            hidden_tools=frozenset(),
             derived_spec_snapshot=None,
             agent_spec=dict(BASE),
             zero_tools=False,
@@ -1483,6 +1490,7 @@ def test_the_mirror_reads_the_preview_off_the_event_loop(tmp_path, world, monkey
     projection = SimpleNamespace(
         params={"mcpServers": list(handed)},
         denied_tools=frozenset(),
+        hidden_tools=frozenset(),
         derived_spec_snapshot=None,
         agent_spec=dict(BASE),
         zero_tools=False,

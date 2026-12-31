@@ -261,6 +261,10 @@ export interface CapacityResponse {
   retry_after_seconds: number | null
   queue_expiry_seconds: number | null
   run_deadline_seconds: number | null
+  /** Turns the owner started ahead of fair admission; absent from an older gateway. */
+  start_now?: { in_use: number; max: number }
+  /** `crew_concurrency` is set, so people share one Crew limit. */
+  crew_concurrency_set?: boolean
 }
 
 /** Refusal / conflict body: the dashboard's `{error, code}` envelope plus context. */
@@ -381,6 +385,8 @@ export type SharedCrewServerFrame =
   | { type: 'shared_crew.memory_change'; schema_version: number; change: MemoryChange }
   /** Someone changed a person's display name or picture: People refetches. */
   | { type: 'shared_crew.people'; user_id: string }
+  /** To this socket only: the gateway was full and did not hold that kept draft. */
+  | { type: 'shared_crew.kept_draft_refused'; session_key: string; reason: string }
 
 /** `memory_changes.MemoryChange.payload`: a lesson write that replaced stored
  *  ones (newest wins). Summaries are clipped and redacted by the server. */
@@ -401,4 +407,12 @@ export interface SharedCrewActivityFrame {
    *  `open` while it is not, so an app send that asked to wait for drafts
    *  waits. A content-free flag: the draft itself never leaves the tab. */
   draft?: 'empty' | 'open'
+}
+
+/** A draft a page keeps for a session it is not showing: held until `empty` or
+ *  until the socket closes. Content-free, like the activity frame. */
+export interface SharedCrewKeptDraftFrame {
+  type: 'shared_crew.kept_draft'
+  session_key: string
+  draft: 'empty' | 'open'
 }

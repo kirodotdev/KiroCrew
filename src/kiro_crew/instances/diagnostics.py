@@ -40,7 +40,9 @@ from kiro_crew.instances.ssm_token_mint import (
 from kiro_crew.instances.token_mint import (
     REMOTE_BIN_CANDIDATES,
     _build_ssh_argv,
+    communicate_capped,
     custom_remote_bin,
+    left_off_plugin_message,
     refused_plugin_message,
     spawn_one_shot_ssh,
     ssh_spawn_argv_env,
@@ -311,7 +313,7 @@ async def _run_ok(argv: list[str], timeout: float) -> tuple[bool, str]:
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        _, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        _, stderr_b = await asyncio.wait_for(communicate_capped(proc), timeout=timeout)
     except asyncio.TimeoutError:
         await kill_and_reap(proc)
         return False, ""
@@ -321,7 +323,7 @@ async def _run_ok(argv: list[str], timeout: float) -> tuple[bool, str]:
         await kill_and_reap(proc)
         raise
     if proc.returncode == 255:
-        return False, stderr_b.decode("utf-8", "replace")
+        return False, stderr_b.joined().decode("utf-8", "replace")
     return proc.returncode == 0, ""
 
 
@@ -340,7 +342,7 @@ async def _run_stdout(argv: list[str], timeout: float) -> str | None:
         stderr=asyncio.subprocess.DEVNULL,
     )
     try:
-        stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        stdout_b, _ = await asyncio.wait_for(communicate_capped(proc), timeout=timeout)
     except asyncio.TimeoutError:
         await kill_and_reap(proc)
         return None
@@ -349,7 +351,7 @@ async def _run_stdout(argv: list[str], timeout: float) -> str | None:
         raise
     if proc.returncode != 0:
         return None
-    return stdout_b.decode("utf-8", "replace")
+    return stdout_b.joined().decode("utf-8", "replace")
 
 
 async def diagnose_instance(
@@ -392,6 +394,15 @@ async def diagnose_instance(
             reason += (
                 " If this host's ssh config runs session-manager-plugin in a ProxyCommand,"
                 f" this is the cause: {refused}"
+            )
+            return DiagnosisResult(SSH_UNREACHABLE, reason, probes)
+        left_off = await asyncio.to_thread(left_off_plugin_message)
+        if left_off:
+            # Installed but left off ssh's PATH. A ProxyCommand that names the plugin by
+            # its full path still finds it, so this is only a possible cause too.
+            reason += (
+                " If this host's ssh config runs session-manager-plugin by name in a"
+                f" ProxyCommand, the gateway's folder check is the cause. {left_off}"
             )
         return DiagnosisResult(SSH_UNREACHABLE, reason, probes)
 

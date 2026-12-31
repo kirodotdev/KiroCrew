@@ -17,7 +17,7 @@ Names only, in both directions. The response carries profile NAMES and a
 closed-set health word -- never an account id, an ARN or the CLI's own failure
 text -- and the write stores a name the AWS profile-name charset admits. The
 health probe is ``sts:GetCallerIdentity`` through ``aws_consent.probe_identity``,
-the AWS Control app's own probe, so the two surfaces never disagree.
+the one probe every AWS surface of the gateway uses, so no two of them disagree.
 """
 
 from __future__ import annotations
@@ -51,8 +51,9 @@ _CODE_INVALID_JSON = "invalid_json"
 _CODE_INVALID_PATH = "invalid_project_path"
 _CODE_INVALID_PROFILE = "invalid_aws_profile"
 
-#: Health words the chip renders. ``expired`` is an SSO profile whose sign-in no
-#: longer resolves (``aws sso login`` fixes it); ``unavailable`` is any other
+#: Health words the chip renders. ``expired`` is a profile that does not resolve
+#: and whose sign-in is one that runs out: an SSO profile (``aws sso login`` fixes
+#: it) or an ``aws login`` one (``aws login`` does); ``unavailable`` is any other
 #: profile that does not resolve; ``ok`` resolved.
 STATUS_OK = "ok"
 STATUS_EXPIRED = "expired"
@@ -95,7 +96,7 @@ async def _deny(request: web.Request, operation: str) -> web.Response | None:
 
 
 def _registry_names() -> list[str]:
-    """Profile names the AWS Control registry holds, charset-checked."""
+    """Profile names the deploy profile registry holds, charset-checked."""
     from kiro_crew.deploy import profiles as deploy_profiles
 
     try:
@@ -131,9 +132,8 @@ async def _profile_status(profile: str) -> str:
     """``ok`` | ``expired`` | ``unavailable`` for *profile*, from the shared probe.
 
     The profile's region and sign-in kind come from the account policy an app
-    provides through the ``aws_account_policy`` seam (the aws-control app's). With
-    none, the probe runs in the default region and a failed probe is reported as
-    ``unavailable``, because nothing can say the sign-in is an SSO one that expired.
+    provides through the ``aws_account_policy`` seam, and with none from the profile's
+    own settings (``deploy.profiles``), so the answer needs no app.
 
     The whole check runs inside :data:`_STATUS_BUDGET_SECS`; past it the answer is
     ``unavailable``. The probe gets the budget too, so its CLI child is ended at it.
@@ -145,14 +145,20 @@ async def _profile_status(profile: str) -> str:
     policy = seams.aws_account_policy()
 
     async def _check() -> str:
-        region = await policy.configured_region(profile) if policy is not None else ""
+        if policy is not None:
+            region = await policy.configured_region(profile)
+        else:
+            region = await asyncio.to_thread(deploy_profiles.configured_region, profile)
         identity = await aws_consent.probe_identity(
             profile, region or deploy_profiles.DEFAULT_REGION, timeout=_STATUS_BUDGET_SECS
         )
         if identity.ok:
             return STATUS_OK
-        sso = await policy.is_sso_profile(profile) if policy is not None else False
-        return STATUS_EXPIRED if sso else STATUS_UNAVAILABLE
+        if policy is not None:
+            runs_out = await policy.is_sso_profile(profile)
+        else:
+            runs_out = await asyncio.to_thread(deploy_profiles.sign_in_runs_out, profile)
+        return STATUS_EXPIRED if runs_out else STATUS_UNAVAILABLE
 
     try:
         return await asyncio.wait_for(_check(), timeout=_STATUS_BUDGET_SECS)

@@ -36,8 +36,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 from test_docs_gate_table_matches_fast_gate import fast_gate_source_gate_scripts
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -53,7 +53,7 @@ _SOURCE_GATES_JOB = "source-gates"
 #: so needs a step of its own. Every other gate self-tests inside its own step.
 _SOURCE_GATE_SELF_TEST_STEPS = 1
 # Every job in fast-gate.yml, in file order: the stdlib gates share one job so
-# a push holds one runner slot for all sixteen instead of sixteen; the two
+# a push holds one runner slot for all seventeen instead of seventeen; the two
 # pytest-backed ratchets keep their own because each installs the package.
 # Explicit, not derived: a job added without the push/variable clause would be
 # the one job left running on a queue-landed push, and a file-derived list
@@ -314,7 +314,7 @@ _EDGE_EXEMPT: dict[str, str] = {
 
 
 def _workflow(path: Path) -> dict:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    return load_yaml_file(path)
 
 
 @pytest.fixture(scope="module")
@@ -519,7 +519,7 @@ class TestTheGatesLiveInTheGateWorkflow:
         assert not strays, f"gate(s) back in ci.yml, racing the matrix again: {strays}"
 
     def test_every_gate_step_runs_unless_the_run_was_cancelled(self, fast_gate: dict) -> None:
-        # One job, sixteen gates: without the condition the first red gate ends
+        # One job, seventeen gates: without the condition the first red gate ends
         # the job and the author learns about the others one push at a time.
         # Exactly `!cancelled()`, not `always()`: a cancelled run (a superseding
         # push) must not keep spending its runner on gates nobody will read.
@@ -1377,8 +1377,10 @@ class TestLintRunsBeforeTheHeavyJobs:
     def test_the_heavy_jobs_do_not_override_the_skip(self, ci: dict) -> None:
         # A heavy job carrying `always()` / `!cancelled()` would run on a skipped
         # gate unless it also requires the gate's success. Only the jobs that fail
-        # closed on skips may omit that, and each is checked.
-        fail_closed = {_LINT_GATE, "coverage-gate", "frontend-coverage-merge"}
+        # closed on skips may omit that, and each is checked. The held-head tests
+        # need the gate's `hold` output instead, which a skipped gate never writes.
+        fail_closed = {_LINT_GATE, "coverage-gate", "frontend-coverage-merge", "held-head-tests"}
+        assert "needs.lint-gate.outputs.hold == 'true'" in ci["jobs"]["held-head-tests"]["if"]
         for job, spec in ci["jobs"].items():
             guard = str(spec.get("if", ""))
             if job in fail_closed or not ("always()" in guard or "!cancelled()" in guard):

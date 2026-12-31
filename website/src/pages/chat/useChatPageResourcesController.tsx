@@ -10,6 +10,7 @@ import {
 import { type QueryClient, useQuery } from '@tanstack/react-query'
 
 import { api } from '../../api/client'
+import { usePanelFileIntake } from '../../app-sdk/chatPanelAttachContext'
 import { useChatFileDrop } from '../../components/ChatDropOverlay'
 import { makeRelative } from '../../components/FilePickerMenu'
 import { PREVIEW_SNIP_EVENT } from '../../components/WebPreviewPanel'
@@ -25,6 +26,7 @@ import {
 } from '../../hooks/useScreenSnip'
 import { useTheme } from '../../hooks/useTheme'
 import { i18nT } from '../../i18n/t'
+import { offlineUploadHint, readsOfflineNow, usePaneOnline } from '../../lib/offlineReading'
 import { store, type AppDispatch } from '../../store'
 import { openActivityPanel, switchSlot } from '../../store/chatSlice'
 import { openCrewSession } from './command-center/CrewWorkerList'
@@ -53,6 +55,7 @@ import {
   sourceSelection,
   type RevealedSources,
   type SourceLinkKind,
+  withGitlabUrlRoot,
   withSourceSelection,
 } from '../../utils/pullRequestLinks'
 import type { ResizeInfo } from '../../utils/resizeImage'
@@ -150,6 +153,12 @@ export function useChatPageResourcesController({
     snipSlotRef,
     setSnipFrame,
   } = capture
+  // An embedded pane offline declines a drop or paste before an upload that can
+  // only fail; the refusal goes once the pane is back.
+  const paneOnline = usePaneOnline()
+  useEffect(() => {
+    if (paneOnline) setUploadHint(prev => (prev === offlineUploadHint() ? '' : prev))
+  }, [paneOnline, setUploadHint])
   // Resolved here, inside the query provider, and handed to the strip model:
   // `usePanelTabs` stays provider-free so every other consumer of it does not
   // inherit a `QueryClientProvider` requirement.
@@ -202,7 +211,8 @@ export function useChatPageResourcesController({
     showActionError(i18nT('pages.chatPage.source_hosts_failed_reason', { reason: errMessage(sourceHostError) || i18nT('pages.chatPage.unknown_error') }))
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one notice per failure
   }, [sourceHostErrorAt])
-  const sourceHosts = sourceHostCfg?.gitlab_hosts ?? []
+  const gitlabSourceHosts = sourceHostCfg?.gitlab_hosts
+  const sourceHosts = useMemo(() => gitlabSourceHosts ?? [], [gitlabSourceHosts])
   const jiraSourceHosts = sourceHostCfg?.jira_hosts ?? []
   const githubSourceHosts = sourceHostCfg?.github_hosts ?? []
   const bitbucketServerSourceHosts = sourceHostCfg?.bitbucket_server_hosts ?? []
@@ -281,8 +291,18 @@ export function useChatPageResourcesController({
   // silent swap one page load later.
   const [revealedSources, setRevealedSources] = useState<RevealedSources>(loadRevealedSources)
   const revealedForSlot = activeSlot ? revealedSources[activeSlot] : undefined
-  const revealedChange = revealedForSlot?.change ?? null
-  const revealedIssue = revealedForSlot?.issue ?? null
+  // A reveal restored from storage was parsed without the allowlist, so its
+  // GitLab URL root is resolved here before its project path is read.
+  const storedChange = revealedForSlot?.change
+  const storedIssue = revealedForSlot?.issue
+  const revealedChange = useMemo(
+    () => (storedChange ? withGitlabUrlRoot(storedChange, sourceHosts) : null),
+    [storedChange, sourceHosts],
+  )
+  const revealedIssue = useMemo(
+    () => (storedIssue ? withGitlabUrlRoot(storedIssue, sourceHosts) : null),
+    [storedIssue, sourceHosts],
+  )
   // The pull requests the user closed from the Changes strip, per slot. A slot
   // this window has not written is read from storage when it is shown; a close
   // or a reopen writes storage and keeps the slot's new list here.
@@ -798,10 +818,12 @@ export function useChatPageResourcesController({
     // Locked by a memory-mode switch: a capture finishing after the upload
     // handover would land in the slot being deleted and vanish.
     if (!activeSlotRef.current || composerLockedRef.current) return
+    // An embedded pane offline refuses the upload this capture is for.
+    if (!paneOnline) { setUploadHint(offlineUploadHint()); return }
     snipSlotRef.current = activeSlotRef.current
     if (!screenSnipSupported) { takeScreenshot(); return }
     await snipFrom(() => captureScreen())
-  }, [composerLockedRef, snipSlotRef, activeSlotRef, takeScreenshot, snipFrom])
+  }, [composerLockedRef, snipSlotRef, activeSlotRef, takeScreenshot, snipFrom, paneOnline, setUploadHint])
 
   // The Web Preview tab's crop button asks for an area screenshot via a window
   // event. Same crop→attach pipeline as the composer button, but capture pre-
@@ -811,13 +833,15 @@ export function useChatPageResourcesController({
   useEffect(() => {
     const onSnip = async () => {
       if (!activeSlotRef.current || composerLockedRef.current) return
+      // Same refusal as handleCapture, before the browser asks to share.
+      if (readsOfflineNow(store.getState().dashboard)) { setUploadHint(offlineUploadHint()); return }
       snipSlotRef.current = activeSlotRef.current
       if (!screenSnipSupported) { takeScreenshot(); return }
       await snipFrom(() => captureScreen(currentTabCaptureDeps()))
     }
     window.addEventListener(PREVIEW_SNIP_EVENT, onSnip)
     return () => window.removeEventListener(PREVIEW_SNIP_EVENT, onSnip)
-  }, [composerLockedRef, snipSlotRef, activeSlotRef, takeScreenshot, snipFrom])
+  }, [composerLockedRef, snipSlotRef, activeSlotRef, takeScreenshot, snipFrom, setUploadHint])
 
   /** Upload files via browser File API (cross-platform) */
   // The client-side pre-checks that refuse a file set BEFORE anything is sent:
@@ -848,6 +872,9 @@ export function useChatPageResourcesController({
     const requestSlot = targetSlot !== undefined ? targetSlot : activeSlotRef.current
     setUploadError('')
     setUploadHint('')
+    // Read when it runs: a snip overlay holds the callback it got at release,
+    // and the link can come back while the crop encodes.
+    if (readsOfflineNow(store.getState().dashboard)) { setUploadHint(offlineUploadHint()); return true }
     const refusal = localUploadRefusal(files)
     if (refusal) { setUploadHint(refusal); return true }
     setUploading(true)
@@ -883,11 +910,14 @@ export function useChatPageResourcesController({
           setResizedInfo(prev => ({ ...prev, ...res.resizedByPath }))
         }
       } catch (err) {
-        // A cancel the user asked for is not a failure. Without this branch the
-        // blanket message blames file type and a 50 MB cap for a 150 MB
-        // recording the user deliberately stopped.
+        // A cancel the user asked for is not a failure. A refusal of the file
+        // itself returns as `res.error` above, so a throw here is the transport
+        // or the session, never the file's type or size. A transport reject is
+        // a TypeError reading "Failed to fetch", which is not user-facing copy.
         if ((err as Error | undefined)?.name !== 'AbortError') {
-          failure = i18nT('pages.chatPage.upload_failed_check_file_type_and_size_max_50_mb')
+          const message = (err as Error | undefined)?.message
+          const reason = !message || err instanceof TypeError ? i18nT('pages.chatPage.connection_error') : message
+          failure = i18nT('pages.chatPage.upload_failed_error', { error: reason })
         }
       } finally {
         // Where THIS upload lives now: the replacement when a memory-mode switch
@@ -907,14 +937,26 @@ export function useChatPageResourcesController({
     return false
   }, [activeSlotRef, localUploadRefusal, setUploadError, setUploadHint, setUploading, setResizedInfo, reportAttachmentFailure])
 
+  // An app's `ChatPanel` hands files in through its `attachRef`: for the session on screen
+  // at that moment, which in a panel with the sessions rail is the one the person chose. A
+  // locked composer takes none, as for a snip.
+  usePanelFileIntake(useCallback((files: File[]) => {
+    if (activeSlotRef.current && !composerLockedRef.current) void uploadFiles(files, activeSlotRef.current)
+  }, [activeSlotRef, composerLockedRef, uploadFiles]))
+
   /** The overlay's crop: `uploadFiles` takes its own hold synchronously (before
    *  its first await) and only then is the snip's released, so Send is never
    *  free between the two. */
   const handleSnipComplete = useCallback((file: File) => {
+    // Offline the upload is refused, so the capture and its crop stay open:
+    // releasing the selection again once the pane is back attaches it. Read
+    // from the store when the encode lands: the overlay bound this callback
+    // when the crop was released, and the link can drop during the encode.
+    if (readsOfflineNow(store.getState().dashboard)) { setUploadHint(offlineUploadHint()); return }
     uploadFiles([file], snipSlotRef.current)
     endSnipHold()
     setSnipFrame(null)
-  }, [uploadFiles, snipSlotRef, endSnipHold, setSnipFrame])
+  }, [uploadFiles, snipSlotRef, endSnipHold, setSnipFrame, setUploadHint])
   /** Escape, the Cancel button, or an encode failure (onError then onCancel). */
   const handleSnipCancel = useCallback(() => {
     endSnipHold()
@@ -970,11 +1012,13 @@ export function useChatPageResourcesController({
     // plain browser no real path is visible, so classifyDrop leaves folders
     // on the upload route there (today's behaviour) rather than inserting a
     // misleading bare name.
-    const { files, dirPaths, refusedDirs } = classifyDrop(dataTransfer)
+    // Short relative form when the folder lies inside the project root, absolute
+    // otherwise — exactly the picker's own fallback convention. The drop is judged
+    // on that form, since it is the text inserted.
+    const toToken = (p: string) => makeRelative(p, currentProjectRef.current || '')
+    const { files, dirPaths, refusedDirs } = classifyDrop(dataTransfer, toToken)
     if (dirPaths.length) {
-      // Short relative form when the folder lies inside the project root,
-      // absolute otherwise — exactly the picker's own fallback convention.
-      const rels = dirPaths.map(p => makeRelative(p, currentProjectRef.current || ''))
+      const rels = dirPaths.map(toToken)
       const spliced = spliceDirTokens(inputRef.current, voiceCaretRef.current?.start ?? null, rels)
       if (spliced.changed) {
         // Arm the caret restore the same way the dictation splice does, so the

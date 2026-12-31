@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import time
-from pathlib import Path
+from hashlib import sha256
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 import pytest
@@ -478,10 +480,57 @@ class TestExternalRegistryCacheIdentity:
             {"name": "demo"}
         ]
 
+    @pytest.mark.parametrize("user_chars", [13, 18, 51])
+    @pytest.mark.parametrize(
+        "repo",
+        [
+            "https://github.com/no-such-org-kc-example/platform-team-kirocrew-app-registry",
+            "https://gitlab.example.com/" + "/".join(["group"] * 40) + "/idx.git",
+        ],
+    )
+    def test_index_and_marker_paths_fit_windows_max_path(self, monkeypatch, repo, user_chars):
+        # With long paths off, a Windows path holds 259 characters. The base is
+        # as long as the default data home for a user name of *user_chars*
+        # characters: the drive, the profile folder, the user name, .kiro\crew.
+        data_home = PureWindowsPath("C:\\", "x" * len("Users"), "u" * user_chars, ".kiro", "crew")
+        monkeypatch.setattr(
+            registry, "_manifest_cache_dir", lambda: data_home / "cache" / "app-manifests"
+        )
+        reg = _reg("platform-team-internal-apps", repo, branch="release/2026-q4")
+        identity = registry._external_registry_cache_identity(reg)
+        assert len(str(registry._external_registry_cache_path(identity))) <= 259
+        assert len(str(registry._external_registry_failure_path(identity))) <= 259
+
+    @pytest.mark.parametrize("slug_chars", [79, 80])
+    def test_identity_within_the_slug_cap_keeps_its_file_name(self, cache_dir, slug_chars):
+        # Slugified, then the full digest: an identity whose slug fits the cap
+        # gets the same cache file name as before the cap was lowered.
+        identity = "r|https://e.example/" + "a" * (slug_chars - len("r-https-e-example-")) + "|"
+        slug = re.sub(r"[^A-Za-z0-9_\-]+", "-", identity).strip("-")
+        assert len(slug) == slug_chars
+        digest = sha256(identity.encode("utf-8")).hexdigest()
+        assert registry._external_registry_cache_path(identity) == (
+            cache_dir / f"_registry_{slug}-{digest}.json"
+        )
+
+    def test_a_cut_slug_drops_its_trailing_separator(self, cache_dir):
+        # The cut lands just after a "-", which the capped prefix does not keep.
+        identity = "r|https://e.example/" + "a" * 61 + "/" + "b" * 40 + "|main"
+        name = registry._external_registry_cache_path(identity).name
+        digest = sha256(identity.encode("utf-8")).hexdigest()
+        assert name == f"_registry_r-https-e-example-{'a' * 61}-{digest}.json"
+
+    def test_long_identity_failure_cause_reads_back(self, cache_dir):
+        repo = "https://gitlab.example.com/" + "/".join(["group"] * 40) + "/idx.git"
+        identity = registry._external_registry_cache_identity(_reg(repo, repo))
+        registry._write_external_registry_failure(identity, "dns")
+        assert registry._external_registry_failure_path(identity).is_file()
+        assert registry._read_external_registry_failure_cause(identity) == "dns"
+
     def test_truncated_slugs_do_not_collide(self, cache_dir):
         # Identity lives in the digest, not the readable prefix: two long
-        # identities sharing their first 120 slug characters still map to
-        # distinct cache files.
+        # identities sharing their whole capped slug still map to distinct
+        # cache files.
         prefix = "https://gitlab.example.com/" + "x" * 200
         a = registry._external_registry_cache_path(f"{prefix}/one|{prefix}/one|main")
         b = registry._external_registry_cache_path(f"{prefix}/two|{prefix}/two|main")
@@ -832,117 +881,87 @@ class TestStaleCheckoutSweep:
 # Process-group kill
 
 
+_KILL_GRACE_FIXTURE = 0.25
+_EXPLICIT_GRACE = 1.5
+
+
 class TestKillProcessGroup:
+    """The helper hands the stop to ``terminate_and_reap``; real processes cover the kill."""
+
+    @pytest.fixture
+    def stops(self, monkeypatch):
+        events: list[tuple] = []
+
+        async def _stop(proc, *, grace, reap_timeout=None):
+            events.append(("stop", grace))
+
+        def _group_kill(pgid, sig):
+            events.append(("group_kill", pgid, sig))
+
+        monkeypatch.setattr(registry.platform_compat, "terminate_and_reap", _stop)
+        monkeypatch.setattr(registry.platform_compat, "kill_process_group", _group_kill)
+        monkeypatch.setattr(registry.platform_compat, "pgroup_exists", lambda pgid: False)
+        return events
+
     @pytest.mark.asyncio
-    async def test_sigterm_then_reap_is_enough_for_a_cooperative_child(self, monkeypatch):
-        signals: list[object] = []
+    async def test_a_live_child_is_stopped_with_the_kill_grace(self, monkeypatch, stops):
+        monkeypatch.setattr(
+            registry, "_KILL_GRACE_PERIOD", _KILL_GRACE_FIXTURE
+        )  # flake-ok: input under test
+        proc = _FakeProc(returncode=None)
+        await registry._kill_process_group(proc)
+        assert stops == [("stop", _KILL_GRACE_FIXTURE)]
 
-        async def _tree_kill(pid, sig):
-            signals.append(sig)
-            return True
+    @pytest.mark.asyncio
+    async def test_an_explicit_grace_overrides_the_default(self, stops):
+        proc = _FakeProc(returncode=None)
+        await registry._kill_process_group(
+            proc, grace=_EXPLICIT_GRACE
+        )  # flake-ok: input under test
+        assert stops == [("stop", _EXPLICIT_GRACE)]
 
-        monkeypatch.setattr(registry.platform_compat, "kill_process_tree_async", _tree_kill)
+    @pytest.mark.asyncio
+    async def test_a_reaped_leader_with_a_surviving_member_gets_its_group_killed_first(
+        self, monkeypatch, stops
+    ):
+        monkeypatch.setattr(registry.platform_compat, "pgroup_exists", lambda pgid: True)
         proc = _FakeProc(returncode=0)
         await registry._kill_process_group(proc)
-        assert signals == [registry.platform_compat.SIGTERM]
-        assert proc.wait_calls == 1
-        assert proc.kill_calls == 0
+        pc = registry.platform_compat
+        kill = ("group_kill", proc.pid, pc.SIGKILL)
+        assert stops == [kill, ("stop", registry._KILL_GRACE_PERIOD), kill]
 
     @pytest.mark.asyncio
-    async def test_sigterm_os_error_still_reaps_the_child(self, monkeypatch):
-        """A child that already exited makes killpg raise; the reap must still run."""
-
-        async def _tree_kill(pid, sig):
-            raise OSError("no such process")
-
-        monkeypatch.setattr(registry.platform_compat, "kill_process_tree_async", _tree_kill)
+    async def test_a_reaped_leader_with_an_empty_group_is_not_signalled(self, monkeypatch, stops):
+        monkeypatch.setattr(registry.platform_compat, "pgroup_exists", lambda pgid: False)
         proc = _FakeProc(returncode=0)
         await registry._kill_process_group(proc)
-        assert proc.wait_calls == 1
-        assert proc.kill_calls == 0
+        assert stops == [("stop", registry._KILL_GRACE_PERIOD)]
 
     @pytest.mark.asyncio
-    async def test_failed_sigkill_falls_back_to_a_pid_scoped_kill(self, monkeypatch):
-        """If the group SIGKILL cannot be delivered the child is never left unreaped."""
-        sent: list[object] = []
+    async def test_a_refused_group_kill_still_stops_the_child(self, monkeypatch, stops):
+        def _refuse(pgid, sig):
+            raise ProcessLookupError
 
-        async def _tree_kill(pid, sig):
-            sent.append(sig)
-            if sig == registry.platform_compat.SIGKILL:
-                raise OSError("not a group leader")
-            return True
-
-        monkeypatch.setattr(registry.platform_compat, "kill_process_tree_async", _tree_kill)
-        monkeypatch.setattr(registry, "_KILL_GRACE_PERIOD", 0.01)
-
-        stubborn_release = asyncio.Event()
-
-        class _Stubborn(_FakeProc):
-            def __init__(self) -> None:
-                super().__init__(returncode=0)
-                # A child that ignores SIGTERM has NOT exited yet, so asyncio
-                # has recorded no exit code; it is set only once ``wait()``
-                # finally returns.
-                self.returncode = None
-                self._reaped = False
-
-            async def wait(self) -> int:
-                self.wait_calls += 1
-                if not self._reaped:
-                    self._reaped = True
-                    # Never set here: the kill path's grace wait_for cancels this first wait, then reaps the child.
-                    await stubborn_release.wait()
-                self.returncode = 0
-                return 0
-
-        proc = _Stubborn()
-        try:
-            await registry._kill_process_group(proc)
-        finally:
-            stubborn_release.set()
-        assert sent == [
-            registry.platform_compat.SIGTERM,
-            registry.platform_compat.SIGKILL,
-        ]
-        assert proc.kill_calls == 1
+        monkeypatch.setattr(registry.platform_compat, "pgroup_exists", lambda pgid: True)
+        monkeypatch.setattr(registry.platform_compat, "kill_process_group", _refuse)
+        await registry._kill_process_group(_FakeProc(returncode=0))
+        assert stops == [("stop", registry._KILL_GRACE_PERIOD)]
 
     @pytest.mark.asyncio
-    async def test_an_unresponsive_child_is_escalated_to_sigkill(self, monkeypatch):
-        signals: list[object] = []
+    async def test_a_leader_that_exits_during_the_stop_still_gets_its_group_killed(
+        self, monkeypatch, stops
+    ):
+        async def _stop_and_exit(proc, *, grace, reap_timeout=None):
+            stops.append(("stop", grace))
+            proc.returncode = 0
 
-        async def _tree_kill(pid, sig):
-            signals.append(sig)
-            return True
-
-        monkeypatch.setattr(registry.platform_compat, "kill_process_tree_async", _tree_kill)
-        monkeypatch.setattr(registry, "_KILL_GRACE_PERIOD", 0.01)
-
-        stubborn_release = asyncio.Event()
-
-        class _Stubborn(_FakeProc):
-            def __init__(self) -> None:
-                super().__init__(returncode=0)
-                # A child that ignores SIGTERM has NOT exited yet, so asyncio
-                # has recorded no exit code; it is set only once ``wait()``
-                # finally returns.
-                self.returncode = None
-                self._reaped = False
-
-            async def wait(self) -> int:
-                self.wait_calls += 1
-                if not self._reaped:
-                    self._reaped = True
-                    # Never set here: the kill path's grace wait_for cancels this first wait, then reaps the child.
-                    await stubborn_release.wait()
-                self.returncode = 0
-                return 0
-
-        proc = _Stubborn()
-        try:
-            await registry._kill_process_group(proc)
-        finally:
-            stubborn_release.set()
-        assert signals == [
-            registry.platform_compat.SIGTERM,
-            registry.platform_compat.SIGKILL,
+        monkeypatch.setattr(registry.platform_compat, "terminate_and_reap", _stop_and_exit)
+        monkeypatch.setattr(registry.platform_compat, "pgroup_exists", lambda pgid: True)
+        proc = _FakeProc(returncode=None)
+        await registry._kill_process_group(proc)
+        pc = registry.platform_compat
+        assert stops == [
+            ("stop", registry._KILL_GRACE_PERIOD),
+            ("group_kill", proc.pid, pc.SIGKILL),
         ]

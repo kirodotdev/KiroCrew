@@ -1166,6 +1166,7 @@ def test_a_channel_branch_checked_out_in_the_shared_checkout_is_never_adopted(
     linked.mkdir()
     trees = {str(main): "slack/x"}  # git lists the main checkout first
     monkeypatch.setattr(wt, "_worktree_branches", lambda root: dict(trees))
+    monkeypatch.setattr(wt, "_lock_reason", lambda *a: None)  # and git locks no tree
     assert git_ops._registered_path_for(str(main), "slack/x") is None
     trees[str(linked)] = "slack/y"
     assert git_ops._registered_path_for(str(main), "slack/y") == str(linked)

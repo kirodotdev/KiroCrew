@@ -9,6 +9,8 @@
  *  nothing: `import.meta.env.DEV` is replaced with `false` there.
  */
 
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 export interface SlotReadCount {
   reads: number
   walked: number
@@ -58,3 +60,4 @@ export function resetSlotReadCounts(): void {
   tally.clear()
   if (typeof window !== 'undefined') delete (window as unknown as DevWindow).__kcSlotReads
 }
+registerModuleStateReset(resetSlotReadCounts)

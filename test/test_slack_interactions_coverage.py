@@ -37,6 +37,7 @@ from slack_wire_helpers import SlackWire, slack_wire
 
 from kiro_crew import sel as sel_mod
 from kiro_crew.config.loader import ConfigReadError, config_path
+from kiro_crew.history_late_results import carrying
 from kiro_crew.slack import handler as sh
 from kiro_crew.slack import interactions as ix
 from kiro_crew.slack.allowlist import (
@@ -1587,6 +1588,25 @@ class TestResumeChoice:
         assert any("hi there" in t for t in texts)
 
     @pytest.mark.asyncio
+    async def test_a_reply_is_posted_with_its_last_word_from_a_later_row(
+        self, resume_orch: MagicMock, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    ) -> None:
+        sessions = tmp_path / "sessions"
+        sessions.mkdir()
+        word = {"role": "assistant", "at": 8, "text": "there."}
+        rows = [
+            {"role": "assistant", "content": "It goes ", "meta": {"mid": "m-1"}},
+            carrying({"role": "user", "content": "ok"}, {"m-1": {"row_text": word}}),
+        ]
+        (sessions / "s9.jsonl").write_text(
+            "\n".join(json.dumps(row) for row in rows), encoding="utf-8"
+        )
+        monkeypatch.setattr("kiro_crew.config.loader.data_home", lambda: tmp_path)
+        await ix._handle_resume_choice(_payload(), _choice(key="s9"), "C1", "m1", "U1", mode="dm")
+        texts = [c.args[1] for c in resume_orch.slack.post_message.await_args_list]
+        assert any(t.endswith("It goes there.") for t in texts)
+
+    @pytest.mark.asyncio
     async def test_evicts_unlocked_locks_when_map_grows(self, resume_orch: MagicMock) -> None:
         import asyncio as _asyncio
 
@@ -1692,10 +1712,25 @@ class TestStopConfirm:
     async def test_idle_outcome_dismisses_ephemeral(
         self, stop_orch: MagicMock, _mock_aiohttp: AsyncMock, audit: Any
     ) -> None:
+        stop_orch.sessions.is_busy = MagicMock(return_value=False)
         stop_orch.sessions.stop_turn = AsyncMock(return_value="idle")
         payload = _payload(response_url="https://hooks.slack.com/z")
         await ix._handle_stop_confirm(payload, "C1", "m1", "U1")
         assert _mock_aiohttp.post.await_args.kwargs["json"]["text"] == "Nothing running."
+        assert _stops(audit) == [("m1", "idle")]
+
+    @pytest.mark.asyncio
+    async def test_idle_outcome_on_a_still_held_session_reads_as_stopped(
+        self, stop_orch: MagicMock, _mock_aiohttp: AsyncMock, audit: Any
+    ) -> None:
+        """A turn still building its prompt holds the session with no provider turn;
+        the Stop ``stop_turn`` recorded ends it before the prompt goes out."""
+        stop_orch.sessions.is_busy = MagicMock(return_value=True)
+        stop_orch.sessions.stop_turn = AsyncMock(return_value="idle")
+        payload = _payload(response_url="https://hooks.slack.com/z")
+        await ix._handle_stop_confirm(payload, "C1", "m1", "U1")
+        assert _mock_aiohttp.post.await_args.kwargs["json"]["text"] == "⏹ Execution stopped."
+        stop_orch.sessions.is_busy.assert_any_call("m1")
         assert _stops(audit) == [("m1", "idle")]
 
     @pytest.mark.asyncio

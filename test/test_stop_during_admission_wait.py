@@ -268,6 +268,13 @@ async def _ended(task: Any, timeout: float) -> bool:
     return bool(done)
 
 
+def _turn_end_frames(state: Any) -> list[Any]:
+    """The ``chat.turn.completed`` frames the gateway sent."""
+    return [
+        c.args[1] for c in state.broadcast_ws.call_args_list if c.args[0] == "chat.turn.completed"
+    ]
+
+
 def _error_rows(slot: Any) -> list[str]:
     return [str(m.get("content", "")) for m in slot.messages if m.get("role") == "error"]
 
@@ -336,9 +343,13 @@ async def test_a_press_during_the_wait_ends_the_turn_unstarted(press, service, s
     expected = ["sent while it waited"] if press == "stop" else ["chosen card"]
     assert edge.successors == expected
     assert not entry.admission_pending("s1")
+    # The turn never started, so no turn-end frame is sent (the queued card starts next).
+    assert _turn_end_frames(state) == []
 
 
-async def _wait_in_gate_turn(state: Any, service: ag.AdmissionService) -> tuple[Any, str]:
+async def _wait_in_gate_turn(
+    state: Any, service: ag.AdmissionService, **turn_kwargs: Any
+) -> tuple[Any, str]:
     """A drained turn on slot s1 waiting in ``gate_turn``'s own admission."""
     from kiro_crew.dashboard.chat_handlers import _run_chat
     from kiro_crew.dashboard.chat_utils import effective_session_key
@@ -346,7 +357,7 @@ async def _wait_in_gate_turn(state: Any, service: ag.AdmissionService) -> tuple[
     slot = state.get_or_create_slot("s1")
     slot.append("user", "drained", "msg msg-u")
     with turn_gate.initiated_by(ALICE.id):
-        turn = asyncio.ensure_future(_run_chat(state, slot, "drained"))
+        turn = asyncio.ensure_future(_run_chat(state, slot, "drained", **turn_kwargs))
     slot.task = turn
     await async_wait_until(lambda: entry.admission_pending("s1"))
     key = effective_session_key(slot)
@@ -388,6 +399,37 @@ async def test_a_session_stop_during_the_wait_keeps_the_turn_from_running(
     assert edge.prompts == []
     assert _error_rows(slot) == []
     assert edge.successors == ["sent while it waited"]
+    assert _turn_end_frames(state) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(90)
+@pytest.mark.parametrize(
+    ("path", "asked"), [("send", True), ("gate_turn", True), ("gate_turn", False)]
+)
+async def test_a_waiting_turn_already_says_whether_the_person_asked(
+    path, asked, service, state, edge
+):
+    """A conductor's close reads it before the turn has started."""
+    from kiro_crew.dashboard.person_message_open import person_message_running
+
+    release = asyncio.Event()
+    holder = await _hold_capacity(service, release)
+    try:
+        async with _client(state) as client:
+            if path == "send":
+                await _send_queued(client, service, "hello")
+            else:
+                await _wait_in_gate_turn(state, service, _directive_user_origin=asked)
+            slot = state._slots["s1"]
+            assert edge.prompts == []
+            assert person_message_running(slot) is asked
+            release.set()
+            await asyncio.wait_for(holder, BOUND)
+            await asyncio.wait_for(asyncio.gather(slot.task, return_exceptions=True), BOUND)
+    finally:
+        release.set()
+    assert slot._turn_person_asked is False, "the mark ends with the turn"
 
 
 @pytest.mark.asyncio
@@ -445,6 +487,8 @@ async def test_a_send_granted_with_no_stop_runs_once(during_the_wait, service, s
     assert edge.prompts == ["hello"]
     assert service._store.get_sync(work_id).state is S.COMPLETED
     assert _error_rows(slot) == []
+    # The turn started once, so it ends with exactly one frame.
+    assert [f["result"] for f in _turn_end_frames(state)] == ["completed"]
 
 
 @pytest.mark.asyncio

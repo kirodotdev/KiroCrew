@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import faulthandler
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -55,6 +57,7 @@ def test_files_another_account_owns_are_reported_with_their_owner(tmp_path, monk
         "home": str(home),
         "foreign": list(access.foreign),
         "owner": access.owner,
+        "read_only_disk": False,
         "help_url": data_home_owner.HELP_URL,
     }
 
@@ -89,6 +92,34 @@ def test_files_this_account_owns_but_cannot_use_have_no_other_owner(tmp_path, mo
     assert access.foreign == (str(home / "config.json"),)
     assert access.owner == ""
     assert "can't be used by this account" in access.explain()
+
+
+def test_a_read_only_disk_is_said_and_no_owner_is_blamed(tmp_path, monkeypatch):
+    home = _home(tmp_path).resolve()
+    monkeypatch.setattr(data_home_owner.os, "access", lambda path, mode: not mode & os.W_OK)
+    assert not data_home_owner.check_data_home(home).read_only_disk
+    monkeypatch.setattr(data_home_owner, "on_read_only_disk", lambda path: path == home)
+    access = data_home_owner.check_data_home(home)
+    assert not access.ok
+    assert access.to_json()["read_only_disk"] is True
+    assert access.explain() == (
+        f"The disk that holds {home} is read-only, so Kiro Crew can't save anything. "
+        "Make the disk writable again."
+    )
+    # Another account's files stay that, on any disk.
+    real = os.geteuid()
+    monkeypatch.setattr(data_home_owner.os, "geteuid", lambda: real + 1)
+    foreign = data_home_owner.check_data_home(home)
+    assert foreign.owner and not foreign.read_only_disk
+
+
+def test_only_a_read_only_mount_is_a_read_only_disk(tmp_path, monkeypatch):
+    assert not data_home_owner.on_read_only_disk(tmp_path / "missing")
+    for flag, expected in ((os.ST_RDONLY, True), (0, False)):
+        monkeypatch.setattr(
+            data_home_owner.os, "statvfs", lambda path, f=flag: SimpleNamespace(f_flag=f)
+        )
+        assert data_home_owner.on_read_only_disk(tmp_path) is expected
 
 
 def test_a_linked_home_is_checked_and_reported_at_its_real_folder(tmp_path):
@@ -210,7 +241,7 @@ def _start_gateway(monkeypatch, found: data_home_owner.DataHomeAccess) -> object
         cli.platform_compat, "limit_malloc_arenas", cli.platform_compat.MallocArenaCap
     )
     # The gateway path arms faulthandler on the real stderr descriptor.
-    monkeypatch.setattr(cli.faulthandler, "enable", lambda: None)
+    monkeypatch.setattr(faulthandler, "enable", lambda *a, **k: None)
     monkeypatch.setattr(cli.asyncio, "run", lambda *a, **k: pytest.fail("the gateway ran"))
     with pytest.raises(SystemExit) as excinfo:
         cli.main()
@@ -395,5 +426,6 @@ async def test_api_status_carries_the_data_home_check(monkeypatch, tmp_path):
         "home": str(tmp_path),
         "foreign": [str(tmp_path / "config.json")],
         "owner": "root",
+        "read_only_disk": False,
         "help_url": data_home_owner.HELP_URL,
     }

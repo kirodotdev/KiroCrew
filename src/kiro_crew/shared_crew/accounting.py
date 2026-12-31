@@ -2,11 +2,11 @@
 
 Storage. The data home sits on a filesystem without project quotas on the
 measured profile, so there is no kernel disk quota to lean on. Instead the
-admission gate charges each principal for the bytes their accepted work adds
-(request payloads here; uploads and logs through :meth:`StorageAccount.charge`
-from their own handlers) in the durable ``principal_storage`` ledger in
-``tasks.db``, and refuses new work with ``storage_limit`` once a principal is
-over ``principal_storage_mb``. It is application accounting: it bounds growth
+admission gate records each accepted request's bytes on its work row in
+``tasks.db``, and refuses new work with ``storage_limit`` while a principal's
+kept rows add up to more than ``PRINCIPAL_STORAGE_MB``. The bytes stop counting
+when the row is purged (``IDEMPOTENCY_TTL_SECONDS`` after its work ended) or its
+session is deleted. It is application accounting: it bounds growth
 caused through Crew entry points, and it is reported as ``app_accounting``,
 never as a quota.
 
@@ -20,32 +20,39 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Collection
 
 if TYPE_CHECKING:
-    from kiro_crew.taskq.store import TaskStore
+    from kiro_crew.shared_crew.work_store import WorkStore
 
 
 class StorageAccount:
-    """The durable per-principal byte ledger. Coroutines run on the store's writer thread."""
+    """Each principal's counted bytes. Coroutines run on the store's writer thread."""
 
-    def __init__(self, tasks: TaskStore, *, clock: Callable[[], float] = time.time) -> None:
-        self._tasks = tasks
-        self._clock = clock
-
-    async def charge(self, budget_key: str, nbytes: int) -> int:
-        """Add *nbytes* (negative to credit) to *budget_key*; returns the new total."""
-        total: int = await self._tasks.run(
-            self._tasks.storage_charge, budget_key, int(nbytes), at=self._clock()
-        )
-        return total
+    def __init__(self, store: WorkStore) -> None:
+        self._store = store
 
     async def used(self, budget_key: str) -> int:
-        value: int = await self._tasks.run(self._tasks.storage_bytes, budget_key)
+        tasks = self._store.tasks
+        value: int = await tasks.run(tasks.storage_bytes, budget_key)
         return value
 
     async def would_exceed(self, budget_key: str, nbytes: int, limit: int) -> bool:
-        return (await self.used(budget_key)) + max(0, int(nbytes)) > limit
+        """Whether *nbytes* more is over *limit*, once expired rows are purged."""
+        room = limit - max(0, int(nbytes))
+        if await self.used(budget_key) <= room:
+            return False
+        # The only other purge runs once, at the process's first admission.
+        await self._store.tasks.run(self._store.purge_sync)
+        return await self.used(budget_key) > room
+
+    async def release_session(self, stems: Collection[str]) -> None:
+        """Stop counting the sessions whose transcript stem is in *stems* (deleted)."""
+        from kiro_crew.history_files import transcript_stem
+        from kiro_crew.taskq.store import release_work_bytes
+
+        tasks = self._store.tasks
+        await tasks.run(release_work_bytes, tasks, lambda key: transcript_stem(key) in stems)
 
 
 class SessionCreateRate:

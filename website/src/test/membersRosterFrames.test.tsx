@@ -46,11 +46,11 @@ import { memberThreadQueryKey } from '../api/membersQuery'
 import MembersPage from '../pages/members/MembersPage'
 import { memberProjectionStore } from '../state/memberProjectionStore'
 
-function bot(i: number) {
+function bot(i: number, starred = true) {
   const name = `bot${i}`
   const roster = {
     name, slug: name, kiro_agent: 'kirocrew', workspace: 'default', memory_store: 'default', model: '',
-    slot_key: '', last_active_ts: 1000 + i, starred: true,
+    slot_key: '', last_active_ts: 1000 + i, starred,
   }
   return {
     ...roster, running: false, source: 'kirocrew', has_dm_message: true,
@@ -76,8 +76,8 @@ const drawnOrder = () =>
   )
 
 /** The page with `n` Bots drawn and the open Bot's thread answer in the cache. */
-async function renderRoster(n: number) {
-  const members = Array.from({ length: n }, (_, i) => bot(i))
+async function renderRoster(n: number, starred = true) {
+  const members = Array.from({ length: n }, (_, i) => bot(i, starred))
   vi.mocked(api.members).mockResolvedValue({ members } as unknown as Awaited<ReturnType<typeof api.members>>)
   const { queryClient } = renderWithProviders(<MembersPage />)
   await waitFor(() => expect(drawnOrder()).toHaveLength(n))
@@ -117,9 +117,10 @@ describe.each([5, 20, 50])('roster frames with %i Bots', (n) => {
   })
 
   // A row framer has to slide must render: a memoized row that skips the
-  // render is never measured, so it would jump to its new place.
+  // render is never measured, so it would jump to its new place. Unstarred:
+  // the starred rows keep the dock's order under either sort.
   it('renders every row a re-sort moves', async () => {
-    await renderRoster(n)
+    await renderRoster(n, false)
     fireEvent.keyDown(screen.getByTestId('member-filter-menu'), { key: 'Enter' })
     const byName = await screen.findByTestId('member-sort-name')
     const before = drawnOrder()

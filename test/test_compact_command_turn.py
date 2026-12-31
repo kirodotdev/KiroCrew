@@ -14,10 +14,14 @@ import steer_requeue_helpers
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 from dashboard_chat_helpers import _provider_mock
+from real_session_manager import fake_provider, open_session, real_sessions
 from steer_requeue_helpers import _running_slot
 
 from kiro_crew.acp.types import ACP_BACKEND_KIRO
 from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.config import KiroCrewConfig
+from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent
 
 _patch_sel = steer_requeue_helpers._patch_sel
@@ -95,3 +99,37 @@ async def test_a_send_during_a_compact_turn_is_queued_not_steered(
     client.steer.assert_not_awaited()
     assert body.get("queued") is True and not body.get("steered")
     assert [e.get("content") for e in slot._queue] == ["/compact"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("marked", "source", "waits"),
+    [(True, "dashboard", True), (False, "dashboard", False), (True, "crew_api", False)],
+)
+async def test_a_stop_press_on_a_compact_turn_waits_for_the_compaction(
+    tmp_path, monkeypatch, marked, source, waits
+):
+    """The Stop button's first press waits up to the compaction wait budget, not the
+    soft-stop budget whose hard reset restarts the session."""
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.sel", lambda: MagicMock())
+    state = _make_state(tmp_path)
+    state.broadcast_ws = MagicMock()
+    state.push_slots_update = MagicMock()
+    state._hook_store = MagicMock(fire=AsyncMock(return_value=[]))
+    client = fake_provider()
+    client.cancel = AsyncMock(return_value="acked")
+    cfg = KiroCrewConfig()
+    cfg.session.compact_wait_secs = 450.0
+    state.sessions = real_sessions(client, cfg=cfg)
+    slot = _running_slot(state)
+    slot._compact_command_turn = marked
+    await open_session(state.sessions, effective_session_key(slot))
+
+    await stop_slot_turn(state, slot, source=source)
+
+    assert client.cancel.await_count == 1
+    assert client.cancel.await_args.kwargs == {
+        "wait_ack_timeout": 450.0 if waits else cfg.agent.soft_stop_budget_secs
+    }
+    await state.sessions.close_all()

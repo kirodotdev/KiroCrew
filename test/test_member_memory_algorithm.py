@@ -12,9 +12,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from member_memory_helpers import declare_v2_store
+from named_cases_helpers import named_cases
 
 from kiro_crew import memory_edit, memory_stores, memory_v2
 from kiro_crew._sqlite_compat import sqlite3
+from kiro_crew.consolidation_fact_age import SAID_RULE
 from kiro_crew.history_consolidation import HistoryConsolidator
 from kiro_crew.vector_memory import VectorMemoryStore, open_member_database
 from kiro_crew.vector_memory_constants import _MAX_EPISODIC_RETIRED_PER_WRITE
@@ -188,7 +190,8 @@ async def test_v2_consolidation_instructions_do_not_change_v1_prompt(stores):
         await writer._consolidate("session", include_history=False)
         prompts.append(writer._call_llm.call_args.args[0])
     assert "To DELETE a stale/invalidated key" in prompts[0]
-    assert '"delete": false}. Rules:' in prompts[0]
+    assert f"{SAID_RULE}Rules:" in prompts[0]
+    assert '"said"' not in prompts[1]
     assert "record_revision" not in prompts[0]
     assert "correction_quote" not in prompts[0]
     assert "require owner review" not in prompts[0]
@@ -276,6 +279,15 @@ def test_function_words_do_not_admit_unrelated_rows(stores):
     assert (
         v2.search_episodic(query_text="What is the database region?", relevance_filter=True) == []
     )
+
+
+def test_conversational_words_are_not_evidence() -> None:
+    """ "one", "he" and "ok" carry no topic, so they never count as a match."""
+    assert memory_v2.terms("Is it OK if he can build one release?") == {"build", "release"}
+
+
+def test_go_stays_a_term_because_it_names_a_language() -> None:
+    assert memory_v2.terms("Go build cache") == {"go", "build", "cache"}
 
 
 def test_tag_filter_runs_before_top_k(stores):
@@ -422,12 +434,6 @@ def test_supersession_does_not_match_a_value_that_only_shares_a_prefix(text, exp
     assert memory_v2.superseded_value_is_asserted(text, "env.python", "3.11") is expected
 
 
-@pytest.mark.parametrize("text", ["पहले यह था। pref.color: red", "پہلے یہ تھا۔ pref.color: red"])
-def test_supersession_reads_the_clause_after_a_danda_or_an_urdu_full_stop(text):
-    # As in "An update was recorded. pref.color = red.", the assertion opens a clause.
-    assert memory_v2.superseded_value_is_asserted(text, "pref.color", "red") is True
-
-
 @pytest.mark.parametrize(
     "text",
     [
@@ -459,6 +465,12 @@ def test_supersession_reads_a_quoted_example_as_one_clause(text):
         "He said “wait. pref.color: red.",
         "「待って。pref.color: red。",
         "Stray ” closer. pref.color: red.",
+        # As in "An update was recorded. pref.color = red.", the assertion opens a clause.
+        *named_cases(
+            "test_supersession_reads_the_clause_after_a_danda_or_an_urdu_full_stop",
+            "text",
+            ["पहले यह था। pref.color: red", "پہلے یہ تھا۔ pref.color: red"],
+        ),
     ],
 )
 def test_supersession_outside_a_closed_quotation_splits_as_before(text):

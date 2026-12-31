@@ -25,7 +25,8 @@ Selection applies only to a pull request into `main` whose scope would otherwise
 whole Linux backend suite (not docs-only, not frontend-only, not leaf tests),
 without the `ci-full-run` or `main-red-fix` label, whose verdict was uploaded
 and says `select`, adds no module under `src/` (`covered.added_source`; such a
-module's coverage is measured only on a full run) and skips at least one file.
+module's coverage is measured only on a full run), skips at least one file and
+selects only files whose names its targets file can carry (`listable`).
 Anything else, an unreadable verdict included, keeps today's scope. A push,
 a merge group and a scheduled run never select
 (docs/decisions/2026-11-23-diff-based-test-selection-never-narrows-a-push-to-main.md).
@@ -43,7 +44,7 @@ import os
 import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -87,6 +88,25 @@ def split_files(verdict: Mapping[str, Any], root: Path) -> tuple[tuple[str, ...]
             raise ValueError("a tier of the verdict is not a list of files")
         files.update(name for name in tier if (root / name).is_file())
     return tuple(sorted(files - set(skip))), len(files & set(skip))
+
+
+def listable(names: Iterable[str]) -> bool:
+    """Whether every name comes back unchanged from its line of a `--file-shard-targets` file.
+
+    `scripts/ci_file_shards.py` splits that file with `str.splitlines`, strips each
+    line and reads it as a path, so a name holding a line break (a newline, a CR,
+    U+2028 and the rest), starting or ending in whitespace, or spelt other than its
+    normal POSIX form (`test//x.py`, `./test/x.py`) would reach pytest as another
+    name, or fail the digest check. git lists such a file verbatim, and such a run
+    keeps today's scope rather than change the file's format for every list the
+    shards read.
+    """
+    return all(
+        name.splitlines() == [name]
+        and name == name.strip()
+        and PurePosixPath(name).as_posix() == name
+        for name in names
+    )
 
 
 def read_verdict(path: Path) -> dict[str, Any]:
@@ -141,6 +161,8 @@ def decide(env: Mapping[str, str], verdict_path: Path, root: Path = REPO_ROOT) -
         return Decision(False, f"not applied: the verdict cannot be read ({type(exc).__name__})")
     if not files or not skipped:
         return Decision(False, "not applied: the verdict skips no test file")
+    if not listable(files):
+        return Decision(False, "not applied: a selected test file's name cannot be listed")
     return Decision(
         True, f"verdict select, {skipped} of {skipped + len(files)} test files skipped", files
     )
@@ -157,6 +179,8 @@ def main(
     if args.command == "list":
         try:
             files = split_files(read_verdict(args.verdict), root)[0]
+            if not listable(files):
+                raise ValueError("a selected test file's name cannot be listed")
         except (OSError, ValueError) as exc:
             print(f"::error::cannot list the selected test files: {exc}", file=sys.stderr)
             return 1

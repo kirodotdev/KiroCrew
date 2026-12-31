@@ -40,8 +40,10 @@ import time
 from dataclasses import dataclass, field
 from typing import (
     TYPE_CHECKING,
+    Any,
     AsyncIterator,
     Callable,
+    Dict,
     Optional,
     Protocol,
     Sequence,
@@ -221,6 +223,14 @@ class CrewIngress(Protocol):
 
     async def open_websocket(self, request: RelayedWebSocket) -> IngressWebSocket: ...
 
+    async def probe(self, timeout: float) -> Optional[str]:
+        """Why no hand-off can work now, or ``None`` when one could.
+
+        Checks the hand-off is bound and the web server accepts a connection
+        within *timeout* seconds.
+        """
+        ...
+
     async def aclose(self) -> None: ...
 
 
@@ -375,6 +385,8 @@ class LoopbackIngress:
         if not 0 < port < 65536:
             raise ValueError(f"not a TCP port: {port!r}")
         bracketed = f"[{host}]" if ":" in host else host
+        self._host = host
+        self._port = port
         self._base = f"http://{bracketed}:{port}"
         # The hand-off dials the address the gateway bound, but names the canonical
         # loopback host of its family: the gateway's Host check allows 127.0.0.1 and
@@ -438,13 +450,34 @@ class LoopbackIngress:
             self._refuse_token(exc.code, user, path)
             raise IngressForbidden(str(exc)) from None
 
+    def access_check(self) -> Optional[Dict[str, Any]]:
+        """Why relayed tokens may go unchecked now, or ``None``.
+
+        Set while the host is bound and the last fetch of its issuer's key set
+        failed (:meth:`AccessTokenVerifier.access_check`), so the relay status can
+        name the URL the Crew must reach instead of leaving only ``unknown_key``-like
+        refusals to read.
+        """
+        scope = self._scope
+        return None if scope is None else self._verifier.access_check(scope)
+
     def _refuse_token(self, code: str, user: str, path: str) -> None:
         self.refused_tokens += 1
         if self._due(self._refused_warned):
             self._refused_warned = self._monotonic()
-            logger.warning(
-                "relay_access_check=refused reason=%s refused=%d", code, self.refused_tokens
-            )
+            check = self.access_check() if code == "key_set_unreachable" else None
+            if check is not None:
+                logger.warning(
+                    "relay_access_check=refused reason=%s refused=%d key_set=%s error=%s",
+                    code,
+                    self.refused_tokens,
+                    check["key_set_url"],
+                    check["key_set_error"],
+                )
+            else:
+                logger.warning(
+                    "relay_access_check=refused reason=%s refused=%d", code, self.refused_tokens
+                )
         try:
             from kiro_crew.sel import sel
 
@@ -561,6 +594,24 @@ class LoopbackIngress:
         except _HANDOFF_FAILURES as exc:
             raise IngressUnreachable(_unreachable(exc)) from exc
         return _LoopbackWebSocket(ws)
+
+    async def probe(self, timeout: float) -> Optional[str]:
+        if not self._gateway.enabled:
+            return "the dashboard's relay ingress is off"
+        if self._gateway.binding is None:
+            return "no host connection is bound to the hand-off"
+        try:
+            _reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(self._host, self._port), timeout=timeout
+            )
+        except (OSError, asyncio.TimeoutError) as exc:
+            return f"the Crew's web server did not accept a connection ({type(exc).__name__})"
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except OSError:
+            pass
+        return None
 
     async def aclose(self) -> None:
         if self._session is not None and not self._session.closed:

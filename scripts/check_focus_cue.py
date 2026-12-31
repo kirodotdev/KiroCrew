@@ -419,10 +419,10 @@ def read_text(path: str) -> str | None:
 
 
 def git(args: list[str]) -> str:
+    # Bytes, decoded here: text mode turns a CR inside a name into a newline.
     return subprocess.run(
         ["git", *args], cwd=REPO_ROOT, capture_output=True, check=True,
-        encoding="utf-8", errors="replace",
-    ).stdout
+    ).stdout.decode("utf-8", "replace")
 
 
 def in_scope(path: str) -> bool:

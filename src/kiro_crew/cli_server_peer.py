@@ -7,8 +7,8 @@ over HTTP (the ``kiro_crew.cli_server`` commands, ``kirocrew spawn``,
 very connection is proven to be this install's recorded gateway (the owner-only unix
 socket's peer credentials, or the kernel's owner of the loopback TCP 4-tuple, against
 ``run/gateway-<port>.pid`` and its start token) and refuses anything unproven before the
-first byte, with a SEL event either way. ``_CLI_LOOPBACK`` is the address those requests
-use. This is the lowest owner: the token, logout and update-approve commands, ``kirocrew stop``,
+first byte, with a SEL event either way. ``loopback_dial_host(port)`` is the address those
+requests use. This is the lowest owner: the token, logout and update-approve commands, ``kirocrew stop``,
 ``kirocrew restart`` and ``kirocrew update`` all import from it.
 
 Split out of ``kiro_crew.cli_server``, which stays the import path and the patch target: every
@@ -30,24 +30,33 @@ from kiro_crew import platform_compat
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.urls import dashboard_socket_path
 from kiro_crew.instances import run_marker
-from kiro_crew.loopback_http import stale_socket_refused, tcp_verified_urlopen, unix_socket_urlopen
+from kiro_crew.loopback_http import (  # noqa: F401 -- the owners' dial host
+    loopback_dial_host,
+    loopback_url_host,
+    stale_socket_refused,
+    tcp_verified_urlopen,
+    unix_socket_urlopen,
+)
 from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self, get_peer_pid
 from kiro_crew.sel import sel
 
-# Loopback address used for the CLI's OWN requests to the gateway. Deliberately
-# the literal IPv4 address, never the name ``localhost``: on a dual-stack host
-# ``localhost`` may resolve to ``::1`` first, so a different local user who binds
-# ``[::1]:<port>`` beside the real IPv4 gateway would receive requests carrying
-# ``X-Local-Secret`` — and the listener verification in _gateway_owns_port is
-# address-agnostic (``lsof -ti TCP:<port>`` cannot tell the two sockets apart),
-# so it would still see the genuine gateway and pass. Pinning the address binds
-# the request to the endpoint we actually verified.
+# The CLI's OWN requests to the gateway on <port> dial ``loopback_dial_host(port)``
+# (spelled ``loopback_url_host(port)`` in a URL): ``::1`` when the gateway exported
+# ``KIROCREW_BOUND_HOST=::1`` with that port as ``KIROCREW_BOUND_PORT``, else
+# ``127.0.0.1``. Deliberately a literal, never the
+# name ``localhost``: on a dual-stack host ``localhost`` may resolve to the other
+# family first, so a different local user who binds that family's loopback on the
+# same port would receive requests carrying ``X-Local-Secret`` -- and the listener
+# verification in _gateway_owns_port is address-agnostic (``lsof -ti TCP:<port>``
+# cannot tell the two sockets apart), so it would still see the genuine gateway and
+# pass. Pinning the address binds the request to the endpoint we actually verified.
 #
 # This is ONLY for CLI->gateway requests. The URL *printed* for the browser
-# stays ``resolve_dashboard_host()`` (``localhost``), which must not change: the
-# SPA's per-origin localStorage is keyed on that host, so emitting a different
-# origin would make every dashboard setting appear reset.
-_CLI_LOOPBACK = "127.0.0.1"
+# stays ``resolve_dashboard_host()`` (``localhost``): the SPA's per-origin
+# localStorage is keyed on that host, so emitting a different origin would make
+# every dashboard setting appear reset. The exception is a gateway that could not
+# hold the other loopback family: its login links name the literal it holds
+# (``urls.login_link_host``).
 
 
 # A connection the gateway has not yet accept()ed sits in the kernel accept
@@ -143,7 +152,9 @@ def _audit_peer_allowed(operation: str, port: int) -> None:
     )
 
 
-def _connected_unix_peer_is_recorded_gateway(sock, port: int) -> bool:
+def _connected_unix_peer_is_recorded_gateway(
+    sock, port: int, *, expect_pid: int | None = None
+) -> bool:
     """Whether the connected AF_UNIX peer is the gateway recorded for *port*.
 
     The uid check (``check_peer_is_self``) proves only that the peer runs as this
@@ -156,9 +167,15 @@ def _connected_unix_peer_is_recorded_gateway(sock, port: int) -> bool:
     start token is held outside agent-writable paths, so a same-uid impostor on a
     different pid, or without the real start token, is refused. Fails closed: an
     unreadable peer pid or an absent/mismatched record returns ``False``.
+
+    With *expect_pid*, the peer must also be that pid: a stop pinned to the
+    gateway a caller checked must not reach a gateway that replaced it and
+    recorded itself since.
     """
     peer_pid = get_peer_pid(sock)
     if peer_pid is None:
+        return False
+    if expect_pid is not None and peer_pid != expect_pid:
         return False
     pid = _recorded_gateway_pid(port)
     return pid is not None and peer_pid == pid
@@ -199,6 +216,7 @@ def _owner_verified_secret_urlopen(
     *,
     operation: str,
     tcp_after_stale_socket: bool = False,
+    expect_pid: int | None = None,
 ):
     """Open *req* against the local gateway with ownership PROVEN ON THE TRANSPORT.
 
@@ -224,8 +242,8 @@ def _owner_verified_secret_urlopen(
        is this principal (``SO_PEERCRED``/``LOCAL_PEERCRED`` via
        :func:`check_peer_is_self`) AND the gateway recorded for this port.
        By default every failure on this arm is raised and never retried over
-       TCP. A caller that passes ``tcp_after_stale_socket=True`` (only the
-       ``kirocrew token`` mint) opts in to one exception: a socket file that
+       TCP. A caller that passes ``tcp_after_stale_socket=True`` (the
+       ``kirocrew token`` mint and the ``kirocrew grants`` commands) opts in to one exception: a socket file that
        refuses or has vanished at connect() (:func:`stale_socket_refused`, as a
        crashed gateway leaves it) fails before the hook runs and before any
        byte is written, so it falls through to item 2. A socket that connects
@@ -268,7 +286,14 @@ def _owner_verified_secret_urlopen(
     which would make a live-but-refused gateway read to the caller as "gateway
     not running". The non-``OSError`` refusal propagates unwrapped so the caller
     reports the real reason.
+
+    With *expect_pid*, both hooks also require the connected peer to be that pid,
+    on top of the recorded gateway: the check is on the connection that carries
+    the credential, so a gateway that replaced the expected one and wrote its own
+    record in between is refused too.
     """
+    # Passed on only when set, so a stand-in for either hook keeps its signature.
+    pinned = {} if expect_pid is None else {"expect_pid": expect_pid}
     socket_path = _existing_dashboard_socket(port)
     if socket_path:
 
@@ -285,7 +310,7 @@ def _owner_verified_secret_urlopen(
             if check_peer_is_self(sock) is not PeerCredResult.MATCH:
                 _audit_peer_denied(operation, port, "connected socket peer is not this account")
                 raise _GatewayPeerRefused("connected gateway socket peer is not this account")
-            if not _connected_unix_peer_is_recorded_gateway(sock, port):
+            if not _connected_unix_peer_is_recorded_gateway(sock, port, **pinned):
                 _audit_peer_denied(
                     operation, port, "connected socket peer is not this install's gateway"
                 )
@@ -322,7 +347,7 @@ def _owner_verified_secret_urlopen(
         # the unresolvable case is exactly where a foreign listener on a crash-
         # freed port could be the far end. POSIX gets a real proof path (uid), so
         # a legitimate TCP-only gateway resolves to MATCH and is not refused.
-        if _connected_peer_verdict(sock) is not _ConnectedPeerVerdict.MATCH:
+        if _connected_peer_verdict(sock, **pinned) is not _ConnectedPeerVerdict.MATCH:
             _audit_peer_denied(
                 operation, port, "connected peer could not be proven to be this gateway"
             )
@@ -413,7 +438,7 @@ def _connected_tcp_peer_pid(sock) -> int | None:
     return peer_pid
 
 
-def _connected_peer_verdict(sock) -> "_ConnectedPeerVerdict":
+def _connected_peer_verdict(sock, *, expect_pid: int | None = None) -> "_ConnectedPeerVerdict":
     """Prove the peer of THIS established connection the secret will travel over.
 
     Reads the far end of the exact 4-tuple (not who owns the port now, which a
@@ -434,7 +459,8 @@ def _connected_peer_verdict(sock) -> "_ConnectedPeerVerdict":
     owner, or a host that cannot resolve the connected peer at all (lsof-less
     macOS). All fail closed: an unprovable peer never receives the owner-minting
     secret, never a port snapshot. POSIX proves ownership by uid, Windows by
-    access-token owner SID.
+    access-token owner SID. With *expect_pid*, a peer that is not that pid is a
+    ``MISMATCH`` as well.
     """
     try:
         peer = sock.getpeername()
@@ -448,6 +474,8 @@ def _connected_peer_verdict(sock) -> "_ConnectedPeerVerdict":
             # written to a peer that cannot be positively proven. The caller's
             # single refusal message carries the install-lsof / owner-only-socket
             # remedy.
+            return _ConnectedPeerVerdict.MISMATCH
+        if expect_pid is not None and peer_pid != expect_pid:
             return _ConnectedPeerVerdict.MISMATCH
         pid = _recorded_gateway_pid(int(peer[1]))
         if pid is None or peer_pid != pid:

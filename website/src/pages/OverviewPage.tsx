@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Trans } from 'react-i18next'
 import { ArrowLeft, ArrowRight, BarChart3 } from 'lucide-react'
-import { isOverviewDrillView, type OverviewDrillView } from './overviewDrillViews'
+import { isOverviewDrillView, USAGE_PAGE_DRILL_VIEW, type OverviewDrillView } from './overviewDrillViews'
 import { useAppSelector } from '../store'
 import { useUptime } from '../hooks/useUptime'
 import { Uptime } from '../components/Uptime'
@@ -252,8 +252,11 @@ export default function OverviewPage({ only }: { only?: OverviewPart } = {}) {
     return next
   }, { replace: true })
 
-  // Both drill-ins (usage and the WakaTime report) open from the Usage page.
   if (only === 'status' && view) return null
+  // The Usage page IS the usage report: no summary card to click through, and
+  // its old `?view=usage` address draws the same page. The WakaTime report
+  // stays a drill-in from it (Settings > Secrets links it).
+  if (only === 'usage' && view !== USAGE_PAGE_DRILL_VIEW) return <div data-testid="usage-report"><UsageTab /></div>
   if (view === 'usage') {
     return <DrillIn title={i18nT('pages.overviewPage.usage')} onBack={() => setView(null)}><UsageTab /></DrillIn>
   }
@@ -267,7 +270,7 @@ export default function OverviewPage({ only }: { only?: OverviewPart } = {}) {
   const OverviewPanelComp = overviewPanel?.component
 
   // Each part is built once: About shows the status, Remote Crew the phone
-  // card, Usage the two summaries, and the whole page still composes them.
+  // card (Usage draws the report above), and the whole page still composes them.
   const statusPart = (
     <>
       <HealthHero connected={connected} status={status} />
@@ -314,7 +317,6 @@ export default function OverviewPage({ only }: { only?: OverviewPart } = {}) {
   )
   // Phone access lives on Remote Crew (settings/PhoneAccessSection.tsx).
   if (only === 'status') return statusPart
-  if (only === 'usage') return <UsageSummaryCard onOpen={() => setView('usage')} />
 
   return (
     <>

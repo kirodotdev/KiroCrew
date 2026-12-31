@@ -29,7 +29,7 @@ from kiro_crew.apps import backend_sdk as sdk
 from kiro_crew.apps import scrub_sdk
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers import worktree
-from kiro_crew.platform import bootstrap
+from kiro_crew.platform import bootstrap, update_governance
 from kiro_crew.platform.context import (
     PROFILE_ENTERPRISE,
     PlatformCompositionError,
@@ -237,6 +237,8 @@ def _never(*_args, **_kwargs):
             lambda: sdk.publish_denied_reason(object(), "probe-destination"),
             id="publish_denied_reason",
         ),
+        pytest.param(lambda: sdk.run_git_isolated(["status"], "."), id="run_git_isolated"),
+        pytest.param(lambda: sdk.nested_repo_driver_reason("."), id="nested_repo_driver_reason"),
     ],
 )
 def test_every_name_that_reaches_the_context_resolves_it_before_its_control(
@@ -248,9 +250,14 @@ def test_every_name_that_reaches_the_context_resolves_it_before_its_control(
         (sandbox, "sandboxed_spawn_argv_async"),
         (git_config_hooks, "config_hook_disable_args_sandboxed"),
         (git_config_hooks, "config_hook_disable_args_sandboxed_async"),
+        (git_config_hooks, "run_sandboxed_git"),
+        (update_governance, "nested_repo_exec_driver_reason"),
         (scrub_sdk.ScrubSDK, "outbound"),
         (sandbox, "effective_sandbox_mode"),
         (worktree, "_checkout_filter"),
+        (worktree, "_run_git"),
+        (sandbox, "enclosing_sandbox_tier"),
+        (sandbox, "credential_mask_applies"),
         (publish_governance, "publish_denied_reason"),
     ):
         monkeypatch.setattr(owner, name, _never)

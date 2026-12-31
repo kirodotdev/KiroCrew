@@ -133,7 +133,9 @@ class TestTheInstallerWritesADefaultAgent:
         installed = json.loads(target.read_text(encoding="utf-8"))
         assert installed["name"] == "kirocrew-team-lead"
         assert installed["prompt"] == _INSTALLED_PROMPT
-        assert sorted(p.name for p in tmp_path.iterdir()) == [TEAM_LEAD_AGENT_FILENAME]
+        # The writer-lock sidecars are not specs.
+        specs = sorted(p.name for p in tmp_path.iterdir() if not p.name.endswith(".lock"))
+        assert specs == [TEAM_LEAD_AGENT_FILENAME]
 
 
 class TestTheLeadReportsToItsParent:

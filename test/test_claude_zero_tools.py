@@ -36,6 +36,7 @@ _ZERO_TOOL_OPTIONS = {
     "tools": [],
     "strictMcpConfig": True,
     "allowDangerouslySkipPermissions": False,
+    "settings": {"idleCompaction": False},
 }
 
 #: What a claude session asks for beside its options (``acp.raw_sdk_tasks``).
@@ -100,7 +101,8 @@ async def test_a_zero_tool_session_is_sent_no_tool(tmp_path, agents_dir, monkeyp
     assert client.spec_zero_tools is True
     assert params["mcpServers"] == []
     assert params["_meta"] == {
-        "claudeCode": {"options": _ZERO_TOOL_OPTIONS, "emitRawSDKMessages": _RAW_SDK_FILTER}
+        "claudeCode": {"options": _ZERO_TOOL_OPTIONS, "emitRawSDKMessages": _RAW_SDK_FILTER},
+        "systemPrompt": client_claude_session._CLAUDE_TOOL_LESS_PROMPT,
     }
 
 
@@ -254,6 +256,9 @@ def test_the_capture_was_recorded_under_the_shipped_options(tmp_path):
     client = AcpClient(work_dir=tmp_path, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
     client._spec_zero_tools = True
     shipped = dict(client._claude_session_meta()["claudeCode"]["options"])
+    # The adapter's idle compaction switch is the one key recorded after the
+    # capture; it turns a timer off and grants no tool.
+    assert shipped.pop("settings") == {"idleCompaction": False}
     assert meta["options"] == shipped
     assert {"Bash", "Write", "WebFetch"} <= set(meta["allow"])
 

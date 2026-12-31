@@ -969,6 +969,43 @@ async def test_a_sequence_superseded_after_an_earlier_step_ran_is_not_replayed(
     assert job.consecutive_failures == failures
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sequence", [False, True], ids=["single", "sequence"])
+async def test_a_runtime_re_projection_reclaims_carries_the_jobs_waivers(
+    fire: _Fire, monkeypatch: pytest.MonkeyPatch, sequence: bool
+) -> None:
+    """The waiver follows the runtime the turn streams on, the reclaimed one."""
+    from kiro_crew.agent_sdk import spec_hooks
+    from kiro_crew.dashboard import cron_deny_allow
+
+    claims: dict[str, int] = {}
+
+    async def _get_or_create(key: str, **_kw: Any) -> tuple[Any, bool, bool]:
+        fire.calls.append("acquire")
+        claims[key] = claims.get(key, 0) + 1
+        # First a runtime a person's turn left on the key, then the fresh one.
+        runtime = MagicMock(name="left-by-a-person" if claims[key] == 1 else "reclaimed")
+        runtime.cwd = ""
+        return runtime, claims[key] > 1, False
+
+    async def _reclaims(
+        _sessions: Any, _key: str, _agent: str, _claimed: Any, claim: Any, *_a: Any, **_kw: Any
+    ) -> Any:
+        claimed, _entry = await claim()
+        return SimpleNamespace(claimed=claimed, reprojected=True, superseded=False)
+
+    seen: list[frozenset[str]] = []
+    fire.stream_hook = lambda kw: seen.append(kw["deny_waivers"])
+    fire.gw.sessions.get_or_create = AsyncMock(side_effect=_get_or_create)
+    monkeypatch.setattr(spec_hooks, "reproject_unattended_claim", _reclaims)
+    monkeypatch.setattr(cron_deny_allow, "run_waivers", lambda _view: frozenset({"rule-a"}))
+    monkeypatch.setattr(cron_deny_allow, "turn_waivers", lambda waivers, _view, _job: waivers)
+
+    await fire.fire(_sequence_job() if sequence else _make_llm_job())
+
+    assert seen and all(w == frozenset({"rule-a"}) for w in seen)
+
+
 # ── a key no session holds is retired with its run ──────────────────────────
 
 

@@ -16,8 +16,10 @@ data folder, each a declared permission shown at install (``permissions.hostData
   (``crew/``), and with ``cli=True`` kiro-cli's own session files (``cli/``). Each file is
   read through a descriptor-pinned, no-follow walk (a link, a hard link, a FIFO, a file
   past :data:`MAX_FILE_BYTES` when inspected or when read, and a folder that cannot be
-  opened or listed are left out and counted), must be UTF-8 text, and is redacted before it
-  is archived; a member name the redactor would change is left out. The pictures a session
+  opened or listed are left out and counted), must be text the redactor reads (strict UTF-8
+  holding no NUL, whatever its first bytes, so UTF-16 or UTF-32 text is left out and
+  counted, :func:`_redacted_text`), and is redacted before it is archived; a member name the
+  redactor would change is left out. The pictures a session
   keeps beside its transcript (``sessions/<stem>.attachments/``,
   ``chat_attachments.attachments_dir``) are not walked as text: every entry of such a
   folder is left out and counted, unless ``export.sessions.attachments`` carries it.
@@ -25,8 +27,9 @@ data folder, each a declared permission shown at install (``permissions.hostData
   tables, table-scoped and redacted, under core's own credential-read audit
   (``apps/host_export_conversations.py``).
 * ``export.sessions.attachments``: ``sessions(attachments=True)`` adds those pictures. A
-  file among them that decodes as UTF-8 (an SVG, or text under a picture's name) is text,
-  and is redacted like a transcript; one that does not goes byte for byte only when its
+  file among them that is text by that same rule, a NUL inside a raster image's bytes aside
+  (an SVG, or text under a picture's name), is redacted like a transcript; one that is not
+  goes byte for byte only when its
   leading bytes are a raster image's (``messaging.raster.sniff_raster_mime``: PNG, JPEG,
   GIF, WebP, BMP), since no text redactor can read an image, and anything else (UTF-16
   text, bytes of no image format) is not an image and is left out and counted. A raster
@@ -88,6 +91,8 @@ logger = logging.getLogger(__name__)
 
 #: The largest session file archived; a larger one is left out and counted.
 MAX_FILE_BYTES = 64 * 1024 * 1024
+#: The most paths of left out files :meth:`HostExportsSDK.snapshot` answers with.
+MAX_LEFT_OUT_NAMES = 200
 #: Directory levels the session walk descends; deeper trees are left out.
 MAX_DEPTH = 32
 #: The most picture bytes one sessions archive carries: four sessions at the chat's
@@ -141,10 +146,22 @@ def _refusal_text(exc: BaseException) -> str:
         return ""
 
 
-def _redacted_text(raw: bytes) -> bytes | None:
-    """*raw* redacted for the app when it is UTF-8 text; ``None`` when it is not text."""
-    from kiro_crew.apps.app_redaction import redacted_for_app  # noqa: PLC0415
+def _redacted_text(raw: bytes, *, raster_exempt: bool = False) -> bytes | None:
+    """*raw* redacted for the app when it is text the redactor reads; ``None`` when it is not.
 
+    Text is strict UTF-8 holding no NUL. UTF-16 or UTF-32 text with no byte order mark
+    decodes as UTF-8 around its NULs, yet no redactor reads a credential spread across
+    them, so it is not text, whatever its first bytes. Every reader here asks this one
+    question. *raster_exempt*, which only the pictures reader sets, lets a NUL stand
+    inside bytes that open as a raster image (``messaging.raster``, the repository's one
+    signature table), since that reader judges an image as an image; the session walks
+    never carry an image, so they never set it.
+    """
+    from kiro_crew.apps.app_redaction import redacted_for_app  # noqa: PLC0415
+    from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime  # noqa: PLC0415
+
+    if b"\x00" in raw and not (raster_exempt and sniff_raster_mime(raw[:SNIFF_BYTES])):
+        return None
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -154,6 +171,7 @@ def _redacted_text(raw: bytes) -> bytes | None:
 
 def _add_file(tar: tarfile.TarFile, fd: int, arcname: str, counts: _Counts) -> None:
     from kiro_crew.bounded_read import bounded_read_fd  # noqa: PLC0415
+    from kiro_crew.history_late_results import file_copy  # noqa: PLC0415
 
     info = os.fstat(fd)
     if info.st_nlink != 1 or info.st_size > MAX_FILE_BYTES or not _redacted_name(arcname):
@@ -164,7 +182,7 @@ def _add_file(tar: tarfile.TarFile, fd: int, arcname: str, counts: _Counts) -> N
         # It grew past the bound after it was inspected: a cut-off copy is no copy.
         counts.left_out += 1
         return
-    body = _redacted_text(raw)
+    body = _redacted_text(file_copy(raw))
     if body is None:
         counts.left_out += 1
         return
@@ -267,8 +285,7 @@ def _add_attachment(tar: tarfile.TarFile, fd: int, arcname: str, counts: _Counts
         counts.left_out += 1
         return
     raster = sniff_raster_mime(raw[:SNIFF_BYTES]) is not None
-    # UTF-16 or UTF-32 text decodes as UTF-8 around its NULs, yet no redactor reads it.
-    text = None if b"\x00" in raw and not raster else _redacted_text(raw)
+    text = _redacted_text(raw, raster_exempt=True)
     if text is None and not raster:
         # Not an image: neither text a redactor reads nor a raster format.
         counts.left_out += 1
@@ -345,11 +362,14 @@ def _add_sessions(
 
     A ``<stem>.attachments`` folder is carried (*attachments*) only for a transcript this
     walk archived and whose header may travel, so the pictures go with exactly the
-    sessions whose transcript went; every other one is left out and counted.
+    sessions whose transcript went; every other one is left out and counted. The turn
+    state beside the transcripts says only what this gateway is running now, so it is
+    not part of a copy.
     """
     from kiro_crew.chat_attachments import ATTACHMENTS_DIR_SUFFIX  # noqa: PLC0415
+    from kiro_crew.history_turn_state import TURN_STATE_DIR  # noqa: PLC0415
 
-    names = _listed(root_fd, counts) or []
+    names = [name for name in _listed(root_fd, counts) or [] if name != TURN_STATE_DIR]
     folders = [name for name in names if name.endswith(ATTACHMENTS_DIR_SUFFIX)]
     for name in names:
         if not name.endswith(ATTACHMENTS_DIR_SUFFIX):
@@ -434,7 +454,13 @@ class HostExportsSDK:
             raise HostDataRefused(WRITE_FAILED) from None
 
     def snapshot(self) -> dict[str, Any]:
-        """A redacted data-home snapshot in ``exports/``; ``{name, path, size, sha256, redactions}``."""
+        """A redacted data-home snapshot in ``exports/``.
+
+        ``{name, path, size, sha256, redactions, leftOut, leftOutNames}``:
+        ``leftOut`` counts the paths the copy goes without, because they cannot be read or
+        cannot be shown free of credentials (a folder counts once, with everything in it), and
+        ``leftOutNames`` holds the first :data:`MAX_LEFT_OUT_NAMES` paths.
+        """
         with admitted(self._app, EXPORT_SNAPSHOT, "host_export_snapshot") as call:
             from kiro_crew import snapshot as snapshot_mod  # noqa: PLC0415
             from kiro_crew.deploy.transfer_staging import pinned_staging  # noqa: PLC0415
@@ -444,11 +470,18 @@ class HostExportsSDK:
                 # masked root, not in the data home's visible ``staging`` leaf.
                 scratch = stage / "build"
                 scratch.mkdir(mode=0o700)
+                # Every default component but ``app-data``: this copy lands in one app's
+                # folder, so no app's data folder rides in it, this app's exports included.
+                carried = ",".join(
+                    c
+                    for c in snapshot_mod.resolve_components(None, snapshot_mod.Purpose.BACKUP)
+                    if c != snapshot_mod.APP_DATA
+                )
                 try:
                     # No ``--allow-unpinned-staging``: where the snapshot cannot stage
                     # through descriptors (Windows) it refuses, and so does this export.
                     code = snapshot_mod.snapshot_main(
-                        [str(stage), "--keep", "1"], scratch_dir=scratch
+                        [str(stage), "--keep", "1", "--components", carried], scratch_dir=scratch
                     )
                 except Exception:  # noqa: BLE001 - a snapshot that raises exports nothing
                     logger.warning("app %s: the snapshot build raised", self._app, exc_info=True)
@@ -473,7 +506,10 @@ class HostExportsSDK:
                     raise HostDataRefused(REDACTION_FAILED) from None
                 result = self._deliver(redacted, "snapshot", "tar.gz")
             result["redactions"] = report.total
-            call.resources = f"bytes={result['size']}"
+            left_out = report.left_out
+            result["leftOut"] = left_out.count
+            result["leftOutNames"] = sorted(left_out.names)[:MAX_LEFT_OUT_NAMES]
+            call.resources = f"bytes={result['size']} left_out={left_out.count}"
             return result
 
     def sessions(

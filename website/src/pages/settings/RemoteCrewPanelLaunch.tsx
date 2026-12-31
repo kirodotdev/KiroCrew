@@ -5,7 +5,8 @@
  * launch cancel, and the device-code sign-in block that both the progress card
  * and a crew row render. One of the owners `RemoteCrewPanel.tsx` composes.
  */
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import {
   Rocket,
   RefreshCw,
@@ -25,9 +26,11 @@ import {
   type LaunchJob,
   type RemoteProvisioner,
 } from '../../api/client'
+import { retryTransportNow } from '../../api/transportHealth'
 import { Card, Btn, Badge } from '../../components/ui'
 import { BUILTIN_PROVISIONER_ID } from '../../utils/remoteCrew'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
+import ErrorDetails from '../../components/ErrorDetails'
 import type { ErrorReport } from '../../utils/errorReport'
 import { RawTunnelError } from './remoteCrewTunnelError'
 import { copyToClipboard } from '../../utils/clipboard'
@@ -37,7 +40,7 @@ import { useSecondClock } from '../../hooks/useSecondClock'
 import {
   isTerminal, isRemoving, isRegistered, needsSignin, connectWaiting, isSsoLaunch, cancelCopy, signinSkipped, type SizeTier,
   tierLabel, tierWhy, gatewayIsDown, failureSentence, type SigninNotice, HOURS_PER_MONTH, SIZE_FLAG,
-  launchCardClosable,
+  launchCardClosable, hostIsGoing, launcherPolicyQuery, type LauncherPolicy,
 } from './remoteCrewPanelModel'
 
 /** One selectable size card. Shared by the arm64 ladder and the x86 lane so the
@@ -160,6 +163,10 @@ export function SigninPromptBlock({ job, onRestart, restarting, onFetch, fetchin
   // forward when it does not is a fresh one — never a second button that
   // silently restarts the login while the shown code is being typed in.
   const stale = !awaiting && !!signin
+  // Only a built-in crew is re-probed (the gateway asks over SSM). On another lane
+  // the recheck asks nothing and would answer "not signed in yet", so a stale code
+  // there offers the fresh one, through that lane's own sign-in.
+  const recheck = stale && job.provider_id === BUILTIN_PROVISIONER_ID
   // The gateway already holds the prompt for a job awaiting sign-in; making the
   // reader click to reveal it left them unable to tell what decided shown vs
   // hidden. Ask once on mount. The button stays as the retry for a fetch that
@@ -294,9 +301,9 @@ export function SigninPromptBlock({ job, onRestart, restarting, onFetch, fetchin
               testId="signin-copy-error"
             />
           )}
-          {(stale || (awaiting && !signin) || (!awaiting && canRestart && !signin)) && (
+          {(recheck || (awaiting && !signin) || (!awaiting && canRestart && !recheck)) && (
           <div className="mt-2 flex items-center gap-3 flex-wrap" data-testid="signin-action-row">
-          {(stale || (awaiting && !signin)) && (
+          {(recheck || (awaiting && !signin)) && (
             // Two states, one call. `awaiting && !signin`: the prompt lives on the
             // gateway and a job already awaiting sign-in when this tab opened has
             // nothing to render until the dashboard asks. `stale`: the job is over
@@ -316,13 +323,14 @@ export function SigninPromptBlock({ job, onRestart, restarting, onFetch, fetchin
             // tab that never came. The real link is the anchor beside the code,
             // which appears once this click has produced one.
             <Btn primary onClick={() => onFetch(job.id)} disabled={fetching}>
-                            {stale
+                            {recheck
                 ? i18nT('pages.settings.remoteCrewPanel.recheck_sign_in')
                 : i18nT('pages.settings.remoteCrewPanel.fetch_sign_in_code')}
             </Btn>
           )}
-          {!awaiting && canRestart && !signin && (
-            // The only sign-in there is when no code exists, so it is the primary.
+          {!awaiting && canRestart && !recheck && (
+            // The only sign-in there is when no code exists, or when a stale code
+            // cannot be rechecked on this lane, so it is the primary.
             // With a code on screen this action moves OUT of the row entirely —
             // see the hint below: the row there already holds the code chip, the
             // code's own page link and the recheck primary, and a fourth sibling
@@ -330,7 +338,9 @@ export function SigninPromptBlock({ job, onRestart, restarting, onFetch, fetchin
             <Btn primary onClick={() => onRestart(job.id)} disabled={restarting}>
                             {restarting
                 ? i18nT('pages.settings.remoteCrewPanel.sign_in_starting_short')
-                : i18nT('pages.settings.remoteCrewPanel.start_sign_in')}
+                : signin
+                  ? i18nT('pages.settings.remoteCrewPanel.start_over_new_code')
+                  : i18nT('pages.settings.remoteCrewPanel.start_sign_in')}
             </Btn>
           )}
           {notice?.kind === 'not_signed_in_yet' && !fetching && (
@@ -380,7 +390,7 @@ export function SigninPromptBlock({ job, onRestart, restarting, onFetch, fetchin
         <div className="mt-1.5 text-[12px] text-muted" data-testid="signin-recovery-hint">
           {awaiting
             ? i18nT('pages.settings.remoteCrewPanel.fetch_code_hint')
-            : signin
+            : recheck
               ? i18nT('pages.settings.remoteCrewPanel.recheck_hint')
               : i18nT('pages.settings.remoteCrewPanel.start_sign_in_hint')}
           {/* The replacement, as an inline text link inside the sentence that
@@ -389,7 +399,7 @@ export function SigninPromptBlock({ job, onRestart, restarting, onFetch, fetchin
               the same label, so it keeps its name, its keyboard reachability and
               its disabled state while a restart is in flight; only its rank
               changed, from a peer of the primary to the sentence's own link. */}
-          {!awaiting && canRestart && signin && (
+          {canRestart && recheck && (
             <>
               {' '}
               <button
@@ -566,10 +576,13 @@ export function SettingUpRow({
   const stepsId = useId()
   // The launch is waiting on the reader, not on the machine. The code box sits
   // outside the disclosure: a reader who comes back to My Crews must see the
-  // code without first guessing that a "Setting up" pill hides it.
-  const waitingOnYou = job.status === 'awaiting_signin'
+  // code without first guessing that a "Setting up" pill hides it. A host that is
+  // going has nothing to approve a code for; its row stays until the job ends.
+  const waitingOnYou = job.status === 'awaiting_signin' && !hostIsGoing(job)
   // Kept while its instance is deleted, then for a while after (`cancelledRowShown`).
   const cancelled = job.status === 'cancelled'
+  // A host being removed: nothing is being set up, and no step or Cancel is left.
+  const going = !cancelled && hostIsGoing(job)
   return (
     <div className="py-2.5 border-b border-border last:border-b-0" data-testid="setting-up-row">
       <div className="flex items-start gap-3 min-w-0 pl-[1.875rem]">
@@ -581,7 +594,11 @@ export function SettingUpRow({
           <div className="mt-0.5 flex items-center gap-1.5 flex-wrap text-[12px] text-muted">
             {/* The status is the disclosure: it opens the launch steps and Cancel.
                 A cancelled launch has neither left to offer. */}
-            {cancelled ? <Badge variant="muted">{i18nT('pages.settings.remoteCrewPanel.launch_cancelled')}</Badge> : (
+            {cancelled ? <Badge variant="muted">{i18nT('pages.settings.remoteCrewPanel.launch_cancelled')}</Badge> : going ? (
+              <Badge variant="muted" data-testid="setting-up-status">
+                <Loader2 size={12} className="animate-spin" aria-hidden /> {i18nT('pages.settings.remoteCrewPanel.deleting')}
+              </Badge>
+            ) : (
             <button
               type="button"
               aria-expanded={open}
@@ -607,7 +624,7 @@ export function SettingUpRow({
             )}
             <span>{job.region}{job.instance_id ? ` · ${job.instance_id}` : ''}</span>
           </div>
-          {!cancelled && job.steps.some(isRunningProvision) && <ProvisionElapsed job={job} className="text-[11px] text-muted mt-0.5" />}
+          {!cancelled && !going && job.steps.some(isRunningProvision) && <ProvisionElapsed job={job} className="text-[11px] text-muted mt-0.5" />}
           {cancelled && <RemovalLine job={job} />}
         </div>
       </div>
@@ -630,7 +647,7 @@ export function SettingUpRow({
           />
         </div>
       )}
-      {open && !cancelled && (
+      {open && !cancelled && !going && (
         <div id={stepsId} className="mt-2 ml-[4.25rem] text-[12px]">
           <div className="text-[13px] text-text-strong font-medium mb-1.5">
             {i18nT('pages.settings.remoteCrewPanel.launching_crew', { name })}
@@ -686,6 +703,7 @@ export function PrereqRow({
   ok,
   pending,
   stale,
+  attention,
   title,
   detail,
   command,
@@ -697,6 +715,7 @@ export function PrereqRow({
   error,
   failure,
   failureDetail,
+  failureOutput,
   failureReport,
   steps,
   commandNote,
@@ -709,6 +728,8 @@ export function PrereqRow({
   /** The profile or Region changed since this verdict: its mark is greyed,
    *  while its text and actions stay readable and live. */
   stale?: boolean
+  /** Passed, but `detail` says something needs fixing: a warning mark replaces the tick. */
+  attention?: boolean
   title: string
   detail: string
   command?: string
@@ -724,12 +745,17 @@ export function PrereqRow({
    *  Shown in place of `detail`, through ErrorNotice, because it is the
    *  outcome of something that failed rather than status text. */
   failure?: string
-  /** The tool's own output behind `failure` (the AWS CLI's error line), when
+  /** The tool's own output behind `failure` (why the gateway refused a CLI), when
    *  `failure` is a plain-language sentence written about it. Rendered under
    *  the sentence, smaller and monospace, so the step to take leads and the
    *  raw text reads as a detail. It stays the notice's `message`, so the agent
    *  hand-off carries the CLI's own words. */
   failureDetail?: string
+  /** The tool's own output behind `failure` when a reader seldom needs it (the
+   *  AWS CLI's error under a cause the gateway named): folded behind Details,
+   *  under the steps. Pass a `failureReport` carrying it, so the agent hand-off
+   *  keeps the CLI's own words. */
+  failureOutput?: string
   /** What the hand-off on `failure`'s notice carries, when it is more than
    *  the text on screen. */
   failureReport?: ErrorReport
@@ -740,10 +766,11 @@ export function PrereqRow({
   /** Under `command`: where it runs and what it changes. */
   commandNote?: string
 }) {
+  const warn = attention && ok === true && !pending && !stale
   return (
     <li className="flex items-start gap-3 py-2.5 border-b border-border last:border-b-0">
-      <span className={`mt-0.5 w-[18px] h-[18px] shrink-0 grid place-items-center rounded-full ${pending ? 'border border-border-strong text-muted' : ok === null ? 'border border-border-strong' : stale ? 'bg-border-strong text-muted' : ok ? 'bg-ok text-ok-fg' : 'bg-danger text-danger-fg'}`}>
-        {pending ? <RefreshCw size={11} className="animate-spin" /> : ok === null ? null : ok ? <Check size={11} /> : <X size={11} />}
+      <span className={`mt-0.5 w-[18px] h-[18px] shrink-0 grid place-items-center rounded-full ${pending ? 'border border-border-strong text-muted' : ok === null ? 'border border-border-strong' : stale ? 'bg-border-strong text-muted' : warn ? 'bg-warn text-warn-fg' : ok ? 'bg-ok text-ok-fg' : 'bg-danger text-danger-fg'}`}>
+        {pending ? <RefreshCw size={11} className="animate-spin" /> : ok === null ? null : warn ? <AlertTriangle size={11} /> : ok ? <Check size={11} /> : <X size={11} />}
       </span>
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-medium text-text-strong">{title}</div>
@@ -768,6 +795,7 @@ export function PrereqRow({
               <ErrorNotice variant="inline" showIcon={false} messageClassName="whitespace-pre-wrap" message={failure} report={failureReport} askAgent />
             )}
             <RowSteps steps={steps} />
+            <ErrorDetails details={failureOutput} className="mt-1" />
           </div>
         ) : (
           <>
@@ -816,12 +844,37 @@ export function PrereqRow({
   )
 }
 
+/** A copy button's answer. `notice` is the gateway's word that a second launcher policy is needed: status, not an error. */
+export interface CopyAnswer { copied?: boolean; error?: string; notice?: string }
+
+/** Copies the launcher policy: the CloudFormation check's row and a denied launch's card. */
+export function CopyPolicyAction({ answer: { copied, notice } = {}, onCopy }: { answer?: CopyAnswer; onCopy: (policy: LauncherPolicy) => void }) {
+  const { data: policy, error, refetch } = useQuery(launcherPolicyQuery)
+  // No hand-off: it sits beside the live launch form, which navigating away discards.
+  // The connection banner speaks for this read while it shows. Where there is none,
+  // this Retry also ends an outage's shared wait.
+  if (!policy) return error ? <>
+    <ErrorNotice variant="inline" message={error.message} read />
+    <HiddenWhileWaiting message={error.message} read><Btn onClick={() => { retryTransportNow(); void refetch() }}>{i18nT('pages.settings.instancesPanel.retry')}</Btn></HiddenWhileWaiting>
+  </> : null
+  return (
+    <>
+      <Btn onClick={() => onCopy(policy)}>
+        {copied ? <Check className="lucide-inline" /> : <Copy className="lucide-inline" />} {copied ? i18nT('pages.settings.remoteCrewPanel.copied') : i18nT('pages.settings.remoteCrewPanel.copy_policy_json')}
+      </Btn>
+      {notice ? <span role="status" className="text-[12px] text-muted">{notice}</span> : null}
+    </>
+  )
+}
+
 /** The launch-in-progress card (setup tab): 4 steps + device-code sign-in. */
 export function LaunchProgressCard({
   job, onCancel, onRestartSignin, restartingSignin, onFetchSignin, fetchingSignin, signinNotice, cancelling,
-  onSkipSignin, skippingSignin, onDismiss,
+  onSkipSignin, skippingSignin, onDismiss, policyHelp,
 }: {
   job: LaunchJob
+  /** Shown under the error of a built-in EC2 launch that failed for want of a grant. */
+  policyHelp?: ReactNode
   /** Close the card of a launch that needs nothing more, or of a failed one; absent, no close button. */
   onDismiss?: (id: string) => void
   onCancel: (id: string) => void
@@ -991,6 +1044,7 @@ export function LaunchProgressCard({
       {job.error ? <ErrorNotice message={job.error} className="mt-3" /> : null}
       {/* AWS's own text (ARNs, account id) stays folded under the plain sentence. */}
       {job.error && job.error_detail ? <div className="mt-1"><RawTunnelError text={job.error_detail} /></div> : null}
+      {job.status === 'failed' && job.missing_action && job.provider_id === BUILTIN_PROVISIONER_ID ? policyHelp : null}
       {/* What the machine printed before it was removed: a failed card's only copy. */}
       {job.status === 'failed' && job.failure_log ? (
         <div className="mt-2">

@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import asyncio
 
-from test_project_hooks_consent import _batch, _lead_with_target, layout  # noqa: F401
+from test_project_hooks_consent import layout  # noqa: F401
+from test_project_hooks_consent_cron import _batch, _lead_with_target  # noqa: F401
 
 import kiro_crew.project_hooks_consent as consent
 

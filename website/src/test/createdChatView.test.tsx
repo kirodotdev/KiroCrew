@@ -64,6 +64,7 @@ import { useShellKeyboard } from '../shell/shortcuts/shellKeyboard'
 import { setAgentSwitchNotice } from '../store/chatSlice'
 import EmbedTabStrip from '../components/EmbedTabStrip'
 import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
+import { showCreatedChat, type CreatedChatView } from '../lib/createdChatView'
 
 const ORIGIN = 'chat-a'
 const OTHER = 'chat-b'
@@ -283,6 +284,19 @@ describe('agent-switch notice expiry', () => {
     expect(store.getState().chat.agentSwitchNotice).toEqual(started)
   })
 
+  it('leaves a notice that offers Undo to the banner\'s own clock, but expires it in a popout', () => {
+    vi.useFakeTimers()
+    const undoClose = { key: 'gone', historyKey: 'dashboard:gone', title: 'Gone' }
+    const store = harness()
+    act(() => { store.dispatch(setAgentSwitchNotice({ message: 'Session closed.', undoClose })) })
+    act(() => { vi.advanceTimersByTime(60000) })
+    expect(store.getState().chat.agentSwitchNotice?.undoClose).toEqual(undoClose)
+    const popout = harness(true)
+    act(() => { popout.dispatch(setAgentSwitchNotice({ message: 'Session closed.', undoClose })) })
+    act(() => { vi.advanceTimersByTime(6000) })
+    expect(popout.getState().chat.agentSwitchNotice).toBeNull()
+  })
+
   it('expires that notice after 6 s in a popout, which shows no offer to open it', () => {
     vi.useFakeTimers()
     const store = harness(true)
@@ -479,5 +493,21 @@ describe('a page that starts holding a draft during the create', () => {
     await act(async () => { held.resolve({ key: NEW }) })
     await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/chat'))
     expect(guard).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('a create shown in a frame', () => {
+  const view = (from: string): CreatedChatView => ({ slot: { key: NEW } as ChatSlot, shown: true, opened: true, from, prefillStaged: false })
+
+  it.each(['/popout/terminal', '/embed/sessions', '/desktop-agent'])('leaves the %s frame where it is', from => {
+    const navigate = vi.fn()
+    expect(showCreatedChat(view(from), navigate)).toBe(true)
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('brings a dashboard page to the chat', () => {
+    const navigate = vi.fn()
+    expect(showCreatedChat(view('/settings'), navigate)).toBe(true)
+    expect(navigate).toHaveBeenCalledWith('/chat')
   })
 })

@@ -704,26 +704,16 @@ class TestLoopsStopped:
     def test_every_stop_reason_constant_is_covered(self):
         """The table is built from these, so none of them can go missing.
 
-        A retyped table had already lost one member, and the cost is silent: the
-        stop is reported as `other` while the table reads as complete.
+        Read off the modules, not retyped: a retyped list is how a constant goes
+        missing, and the cost is silent: the stop is reported as `other` while
+        the table reads as complete.
         """
         constants = [
-            loop_model.CYCLE_CAP_REASON,
-            loop_model.RUNTIME_BUDGET_REASON,
-            loop_model.STOP_SENTINEL_REASON,
-            loop_model.MONITOR_TERMINAL_REASON,
-            loop_model.AUTONUDGE_STOP_REASON,
-            loop_model.APPROVAL_STALL_REASON,
-            loop_model.SESSION_START_FAILURE_REASON,
-            loop_model.CONSECUTIVE_FAILURE_REASON,
-            loop_model.STRUCTURAL_TERMINAL_REASON,
-            loop_model.MODEL_REFUSED_REASON,
-            loop_model.CLAIM_UNSAVED_REASON,
-            loop_model.SENTINEL_DROPPED_REASON,
-            loop_model.MANUAL_STOP_REASON,
-            autonudge_stop_log.REMOVED_REASON,
-            autonudge_stop_log.UNSPECIFIED_REASON,
+            getattr(loop_model, name)
+            for name in dir(loop_model)
+            if name.endswith("_REASON") and isinstance(getattr(loop_model, name), str)
         ]
+        constants += [autonudge_stop_log.REMOVED_REASON, autonudge_stop_log.UNSPECIFIED_REASON]
         constants += [
             getattr(monitor_models, name)
             for name in dir(monitor_models)

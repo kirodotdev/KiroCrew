@@ -20,11 +20,9 @@ const TICK_MS = 30_000
  * not fit beside Refresh (a narrow phone). One stage at a time; a
  * screen reader hears each stage's name once (never each count). The picture
  * stays until the swap. The age is the product's own relative time
- * (`fmtRelative`, short style). `held`: a dropped picture is read again; the age
- * (the dropped picture's) keeps its place unseen and Refresh is off, with no bar
- * here (the read's step shows in the cleared canvas).
+ * (`fmtRelative`, short style).
  */
-export function GraphAge({ savedAt, refreshing, bar, steps, due = false, onRefresh, held = false }: {
+export function GraphAge({ savedAt, refreshing, bar, steps, due = false, onRefresh }: {
   savedAt: number | undefined
   refreshing: boolean
   /** The read's share done, 0 to 1 (null: no number yet). */
@@ -36,7 +34,6 @@ export function GraphAge({ savedAt, refreshing, bar, steps, due = false, onRefre
    *  primary action, since only it brings the new picture. */
   due?: boolean
   onRefresh: () => void
-  held?: boolean
 }) {
   const id = useId()
   const [now, setNow] = useState(() => Date.now())
@@ -46,10 +43,10 @@ export function GraphAge({ savedAt, refreshing, bar, steps, due = false, onRefre
     return () => window.clearInterval(timer)
   }, [savedAt])
   if (savedAt === undefined) return null
-  const reading = refreshing && !held
+  const reading = refreshing
   const stage = reading ? steps?.stages.find(s => s.state === 'current') ?? null : null
   // The server's catch-up with no read waiting: its one stage, in the age's place.
-  const catchUp = !refreshing && !held ? steps?.stages.find(s => s.state === 'current') : undefined
+  const catchUp = !refreshing ? steps?.stages.find(s => s.state === 'current') : undefined
   // The age and Refresh on one line, one group that wraps whole. On a screen
   // too narrow for it the words give way, never Refresh: a stage's name is cut
   // with an ellipsis and its count stays whole (the live region keeps the full
@@ -59,7 +56,7 @@ export function GraphAge({ savedAt, refreshing, bar, steps, due = false, onRefre
     ? 'inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 whitespace-nowrap text-sm font-normal'
     : 'inline-flex min-w-0 max-w-full items-center gap-2 whitespace-nowrap text-sm font-normal'} data-testid="memory-graph-age">
     <span className="relative inline-flex min-w-0 items-center self-stretch">
-      <span id={id} data-testid="memory-graph-age-text" className={held ? 'flex min-w-0 items-center text-muted invisible' : 'flex min-w-0 items-center text-muted'}>
+      <span id={id} data-testid="memory-graph-age-text" className="flex min-w-0 items-center text-muted">
         {catchUp
           ? <span data-testid="memory-graph-catch-up" className="min-w-0 whitespace-normal">{catchUp.label}</span>
           : !reading
@@ -73,7 +70,7 @@ export function GraphAge({ savedAt, refreshing, bar, steps, due = false, onRefre
     {/* The one live region of the read: the stage's name, so each stage is heard once. */}
     <span aria-live="polite" data-testid="memory-graph-age-live" className="sr-only">{reading ? stage?.label ?? '' : ''}</span>
     {/* A press during a read starts no second one. */}
-    <Btn data-testid="memory-graph-refresh" disabled={held} primary={due && !refreshing && !held} data-due={(due && !held) || undefined} aria-disabled={refreshing || undefined} className="shrink-0 aria-disabled:opacity-50 aria-disabled:cursor-default disabled:opacity-50 disabled:cursor-default" onClick={() => { if (!refreshing) onRefresh() }}>
+    <Btn data-testid="memory-graph-refresh" primary={due && !refreshing} data-due={due || undefined} aria-disabled={refreshing || undefined} className="shrink-0 aria-disabled:opacity-50 aria-disabled:cursor-default" onClick={() => { if (!refreshing) onRefresh() }}>
       <RefreshCw className="lucide-inline" aria-hidden="true" /> {i18nT('pages.overview.memoryGraphTab.refresh')}
     </Btn>
   </span>

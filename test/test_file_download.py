@@ -9,6 +9,7 @@ and that the owner's file is served as-is, with no content scan.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import mimetypes
@@ -26,6 +27,7 @@ from dashboard_owner_helpers import NoConfiguredOwner, as_owner
 
 from conftest import requires_symlinks
 from kiro_crew.dashboard.handlers import api_file_download
+from kiro_crew.testing.wait import finished
 
 
 def _make_app() -> web.Application:
@@ -85,6 +87,19 @@ async def test_sets_attachment_disposition_and_nosniff(tmp_path, mock_sel):
             # RFC 5987 percent-encoded filename for the space and the dot
             assert "filename*=UTF-8''" in disp
             assert resp.headers["X-Content-Type-Options"] == "nosniff"
+
+
+@pytest.mark.asyncio
+async def test_reports_the_file_size_in_a_header_a_tunnel_keeps(tmp_path, mock_sel):
+    """X-File-Size carries the byte count that an HTTP/2 tunnel strips from Content-Length."""
+    f = tmp_path / "doc.docx"
+    f.write_bytes(_DOCX_LIKE_BYTES)
+    with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.get("/api/file-download", params={"path": str(f)})
+            assert resp.status == 200
+            assert resp.headers.get("X-File-Size") == str(len(_DOCX_LIKE_BYTES))
+            assert resp.headers.get("Content-Length") == str(len(_DOCX_LIKE_BYTES))
 
 
 @pytest.mark.asyncio
@@ -192,6 +207,65 @@ async def test_sensitive_path_rejected(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(not os.path.isfile("/proc/self/environ"), reason="needs a Linux procfs")
+@pytest.mark.parametrize("leaf", ["environ", "cmdline"])
+async def test_the_gateway_process_pseudo_files_are_refused(leaf):
+    """``/proc/self/environ`` holds the gateway's environment; it is never served.
+
+    The real validator runs here: the defect was that it passed the path, and
+    the sensitive-path floor names no procfs row, so the bytes went out 200.
+    """
+    with patch("kiro_crew.sel.sel") as m:
+        m.return_value = MagicMock()
+        async with TestClient(TestServer(_make_app())) as client:
+            for path in (f"/proc/self/{leaf}", f"/proc/{os.getpid()}/{leaf}"):
+                resp = await client.get("/api/file-download", params={"path": path})
+                assert resp.status == 400, path
+                assert "error" in await resp.json()
+
+
+@pytest.mark.asyncio
+@requires_symlinks
+@pytest.mark.skipif(not os.path.isfile("/proc/self/environ"), reason="needs a Linux procfs")
+async def test_a_dotdot_through_a_symlink_loop_cannot_reach_procfs(tmp_path):
+    """``loop/../d/environ`` with ``loop -> loop`` and ``d -> /proc/self`` is refused.
+
+    Strict ``realpath`` raises on the loop, the lenient result leaves ``d``
+    unfollowed, and the later ``O_NOFOLLOW`` open still follows ``d``. The
+    validator must judge the fully resolved spelling too.
+    """
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "loop").symlink_to("loop")
+    (ws / "d").symlink_to("/proc/self")
+    with patch("kiro_crew.sel.sel") as m:
+        m.return_value = MagicMock()
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.get(
+                "/api/file-download", params={"path": f"{ws}/loop/../d/environ"}
+            )
+            assert resp.status == 400
+            assert "error" in await resp.json()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX root-level path")
+@pytest.mark.parametrize("path", ["/proc", "/proc/self/environ", "/proc/thread-self/environ"])
+def test_the_dashboard_validator_refuses_procfs(path):
+    """Every dashboard file route shares this validator, so one refusal covers them all."""
+    from kiro_crew.dashboard.handlers import _validate_dashboard_path
+
+    assert _validate_dashboard_path(path) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX root-level path")
+def test_the_dashboard_validator_still_passes_a_name_that_only_starts_like_proc():
+    """The match is on the ``/proc`` directory, not on the four letters."""
+    from kiro_crew.dashboard.handlers import _validate_dashboard_path
+
+    assert _validate_dashboard_path("/procedure/notes.txt") == "/procedure/notes.txt"
+
+
+@pytest.mark.asyncio
 async def test_missing_file_404(tmp_path, mock_sel):
     missing = tmp_path / "nope.docx"
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(missing)):
@@ -261,12 +335,47 @@ async def test_a_large_file_streams_whole_with_no_confirmation(
     assert status == 200
     assert body == raw
     assert headers["Content-Length"] == "2048"
+    assert headers.get("X-File-Size") == "2048"
     assert headers["Content-Disposition"].startswith("attachment;")
     assert headers["X-Content-Type-Options"] == "nosniff"
     binary.assert_not_called()
     wide.assert_not_called()
     redact.assert_not_called()
     assert "unscanned_large_file" in _sel_errors(mock_sel)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [100, 2048], ids=["in-memory", "streamed"])
+async def test_head_sends_headers_without_a_body(tmp_path, mock_sel, small_threshold, size):
+    """HEAD answers with the GET headers and no body bytes, on both download paths.
+
+    aiohttp drops a HEAD body only for ``web.Response``; a large download streams,
+    so any body it writes reaches the socket and a keep-alive client reads it as
+    the start of its next response. Two requests on one raw connection show it.
+    """
+    f = tmp_path / "notes.bin"
+    raw = bytes(random.Random(7).randrange(256) for _ in range(size))
+    f.write_bytes(raw)
+    q = urllib.parse.quote(str(f), safe="")
+    requests = (
+        f"HEAD /api/file-download?path={q} HTTP/1.1\r\nHost: t\r\n\r\n"
+        f"GET /api/file-download?path={q} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"
+    ).encode()
+    with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
+        async with TestClient(TestServer(_make_app())) as client:
+            reader, writer = await asyncio.open_connection(client.host, client.port)
+            try:
+                writer.write(requests)
+                await writer.drain()
+                wire = await finished(reader.read(-1), "the HEAD then GET exchange")
+            finally:
+                writer.close()
+    head_headers, sep, rest = wire.partition(b"\r\n\r\n")
+    assert sep, wire
+    assert head_headers.startswith(b"HTTP/1.1 200 ")
+    assert f"Content-Length: {size}".encode() in head_headers
+    assert rest.startswith(b"HTTP/1.1 200 "), rest[:16]
+    assert rest.endswith(raw)
 
 
 @pytest.mark.asyncio

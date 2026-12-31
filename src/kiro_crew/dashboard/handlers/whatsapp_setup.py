@@ -9,12 +9,25 @@ from typing import Any, Dict
 
 from aiohttp import web
 
-from kiro_crew.config.loader import KiroCrewConfig, PendingEditBlocksSave, update_config_locked
+from kiro_crew.config.loader import (
+    ConfigReadError,
+    ConfigWriteRefused,
+    KiroCrewConfig,
+    PendingEditBlocksSave,
+    update_config_locked,
+)
+from kiro_crew.dashboard.channel_config_read import run_channel_read
 from kiro_crew.dashboard.channel_folders import (
     channel_restart_required,
     clean_session_folder,
     ensure_channel_folder,
+    folder_id_for_name,
     stored_folder_name,
+)
+from kiro_crew.dashboard.channel_overlay import (
+    overlay_owned_key,
+    overlay_owned_response,
+    overlay_value,
 )
 from kiro_crew.dashboard.handlers.agents import _get_config_lock
 from kiro_crew.dashboard.handlers.core import _hot_apply_after_write
@@ -50,7 +63,7 @@ async def whatsapp_config_get(request: web.Request) -> web.Response:
         # probe (find_spec plus the PEP 668 marker check).
         return KiroCrewConfig.load().whatsapp, _channel_sdk_status("whatsapp")
 
-    wa, (sdk_installed, sdk_supported, sdk_command) = await asyncio.to_thread(_read)
+    wa, (sdk_installed, sdk_supported, sdk_command) = await run_channel_read(_read)
     state = request.app.get("state")
     client = _live_client(request)
     return web.json_response(
@@ -106,8 +119,26 @@ def _clean_wa_ids(raw: list) -> list[str]:
     return out
 
 
+def _whatsapp_folder_name(folders: list[dict]) -> str | None:
+    """The lower-cased name of the folder stamped for WhatsApp, else ``None``."""
+    return next(
+        (
+            str(f.get("name", "")).strip().lower()
+            for f in folders
+            if str(f.get("channel", "")).lower() == "whatsapp"
+        ),
+        None,
+    )
+
+
 async def whatsapp_config_save(request: web.Request) -> web.Response:
     """PUT /api/whatsapp/config: persist policy fields (config-lock serialized)."""
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "whatsapp.config.update")
+    if owner_denied is not None:
+        return owner_denied
     if not is_direct_local_request(request):
         return web.json_response(
             {
@@ -165,6 +196,17 @@ async def whatsapp_config_save(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": str(exc), "code": "invalid_session_folder"}, status=400
             )
+    # 409, nothing written, when config.local.json sets a key this save changes to
+    # another value: the overlay would keep its own in force. The access settings
+    # (dm_policy, allowed_wa_ids) are not checked here.
+    staged = {"enabled": body.get("enabled"), "groups": groups, "session_folder": session_folder}
+    owned = await asyncio.to_thread(
+        overlay_owned_key,
+        "whatsapp",
+        {key: value for key, value in staged.items() if key in body},
+    )
+    if owned:
+        return overlay_owned_response(f"whatsapp.{owned}")
     # `update_config_locked` rather than a hand-rolled read plus `atomic_write`:
     # it is documented as the required path for a new config.json mutation, and it
     # supplies the two things a bare write cannot. It holds an advisory lock on a
@@ -203,23 +245,42 @@ async def whatsapp_config_save(request: web.Request) -> web.Response:
             # config.json has a change pending owner review: the dashboard chain
             # answers 409 with the code the UI links to the pending card.
             raise
-        except Exception:
+        except ConfigReadError:
             # `on_corrupt="fail"` by default, so a corrupt file raises here rather
             # than being silently reset over the operator's other settings.
-            logger.warning("whatsapp: config write failed", exc_info=True)
+            logger.warning("whatsapp: config.json is unreadable", exc_info=True)
             return web.json_response(
                 {"error": "config.json is corrupt", "code": "config_corrupt"}, status=500
             )
-        _folder_name = stored_folder_name(stored.get("session_folder"))
+        except ConfigWriteRefused as exc:
+            # The publish floor refused the document and nothing reached disk. The
+            # message names env-var keys only, never a value: it is the instruction.
+            return web.json_response({"error": str(exc), "code": exc.code}, status=400)
+        except OSError:
+            # A valid file that could not be written (a read-only folder, a full disk).
+            logger.warning("whatsapp: config write failed", exc_info=True)
+            return web.json_response(
+                {"error": "failed to write config file", "code": "config_write_failed"},
+                status=500,
+            )
+        # Conversations file into the folder the merged config names, so a
+        # session_folder config.local.json sets wins over the one stored above.
+        pinned, pinned_folder = await asyncio.to_thread(overlay_value, "whatsapp", "session_folder")
+        _base_name = stored_folder_name(stored.get("session_folder"))
+        _folder_name = stored_folder_name(pinned_folder) if pinned else _base_name
         if _folder_name:
             _state = request.app.get("state")
             if _state is not None:
-                await ensure_channel_folder(
-                    _state,
-                    "whatsapp",
-                    _folder_name,
-                    relabel="session_folder" in body,
-                )
+                relabel = "session_folder" in body
+                if pinned and not relabel:
+                    # Filing finds the folder by name: when it finds none, the one a
+                    # save made under the base name takes the overlay's. A sidebar
+                    # rename, or a folder filing already finds, is kept.
+                    current = await _state.read_folders(_whatsapp_folder_name)
+                    relabel = current == _base_name.lower() and not await folder_id_for_name(
+                        _state, "whatsapp", _folder_name
+                    )
+                await ensure_channel_folder(_state, "whatsapp", _folder_name, relabel=relabel)
     # Answer only after the watcher applied the write: the allow-list is live
     # and, for a connection field, the old client is already unregistered and
     # its reconnect scheduled -- so a QR request that follows this response
@@ -240,6 +301,12 @@ async def whatsapp_config_save(request: web.Request) -> web.Response:
 
 async def whatsapp_qr_start(request: web.Request) -> web.Response:
     """POST /api/channels/whatsapp/qr/start (pairing runs on the live client)."""
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "whatsapp.qr.start")
+    if owner_denied is not None:
+        return owner_denied
     if not is_direct_local_request(request):
         return web.json_response({"error": "local machine only", "code": "local_only"}, status=403)
     client = _live_client(request)
@@ -336,6 +403,12 @@ def _render_qr(code: str) -> "str | None":
 
 async def whatsapp_unlink(request: web.Request) -> web.Response:
     """POST /api/channels/whatsapp/unlink: logout, then delete the session DB."""
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "whatsapp.unlink")
+    if owner_denied is not None:
+        return owner_denied
     if not is_direct_local_request(request):
         return web.json_response({"error": "local machine only", "code": "local_only"}, status=403)
     client = _live_client(request)

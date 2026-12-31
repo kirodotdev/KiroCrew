@@ -122,8 +122,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _InferJob,
         _install_bounded_decode,
         _install_metadata_kv_clear,
+        _offload_or_cpu,
         _person_waiting,
         _Preemptible,
+        _refused_model,
         _retry_class,
         _runtime_has_blas,
         _trim_native_heap,
@@ -192,7 +194,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         verify_vendored_libs,
     )
     from kiro_crew.embeddings_ollama import (  # noqa: F401
+        _AUTH_REJECTED,
+        _AWS_NAME,
         _BATCH_SIZE,
+        _DEFAULT_PORTS,
         _MAX_RESPONSE_BYTES,
         _PROBE_TIMEOUT_SECS,
         _READY_TTL_FAIL_SECS,
@@ -200,10 +205,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _REQUEST_TIMEOUT_SECS,
         OllamaHttpEmbedder,
         OllamaSettings,
+        _auth_settings,
+        _AuthSettings,
         _build_opener,
         _finite_vector,
+        _host_header,
         _is_loopback_host,
+        _raw_str,
         _RefuseRedirects,
+        _SigningError,
+        _SigV4Signer,
+        _tls_available,
         _url_error,
         build_ollama_backend,
         egress_url,
@@ -366,11 +378,16 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         read_merged_config_files,
     )
     from kiro_crew.config.memory_sections import (  # noqa: F401
+        OLLAMA_AUTH_SCHEMES,
+        OLLAMA_DEFAULT_AWS_SERVICE,
         OLLAMA_DEFAULT_URL,
         OLLAMA_HTTP_PROVIDER,
     )
     from kiro_crew.config.paths import (  # noqa: F401
         config_dir,
+    )
+    from kiro_crew.constants import (  # noqa: F401
+        AWS_PROFILE_NAME_RE,
     )
     from kiro_crew.cpu_affinity import (  # noqa: F401
         affinity_cpu_count,
@@ -391,6 +408,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         install_query_prefix_cache,
     )
     from kiro_crew.embeddings_rest import (  # noqa: F401
+        populate_weight_pages,
         rest_if_idle,
         wake_embedder,
     )

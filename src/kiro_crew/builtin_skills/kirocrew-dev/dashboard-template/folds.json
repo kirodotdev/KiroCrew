@@ -15,6 +15,11 @@
           "optional": false
         },
         {
+          "name": "close_by_self",
+          "type": "boolean",
+          "optional": false
+        },
+        {
           "name": "close_reason",
           "type": "string",
           "optional": true

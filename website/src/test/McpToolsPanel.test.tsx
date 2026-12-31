@@ -203,6 +203,59 @@ describe('McpToolsPanel', () => {
     expect(screen.queryByText(/start a new session to load/)).toBeNull()
   })
 
+  it.each([
+    ['in no bucket', []],
+    ['also listed as failed by an older gateway', ['gh']],
+  ])('draws a host-disabled server with the muted switched-off ring (%s)', (_case, failed) => {
+    const report = {
+      configured: [],
+      ready: ['other-mcp'],
+      failed,
+      awaiting_auth: [],
+      failures: {},
+      states: { disabled: ['gh'] },
+    }
+    render(
+      <McpToolsPanel
+        servers={[{ name: 'gh', enabled: true }, { name: 'other-mcp', enabled: true }]}
+        toolsByServer={{}}
+        loaded={new Set()}
+        toolSearchOn={false}
+        loading={false}
+        sessionReport={report}
+      />,
+    )
+    const dot = screen.getByRole('button', { name: /gh/ }).querySelector('span.rounded-full')!
+    expect(dot).toHaveAttribute('title', 'Switched off')
+    expect(dot).toHaveClass('border-2', 'border-muted')
+    expect(dot).not.toHaveClass('border-danger')
+    expect(dot).not.toHaveClass('border-dashed')
+  })
+
+  it('keeps Sign in on a host-disabled server that waits for a sign-in', () => {
+    const renderSignIn = vi.fn((name: string) => <span data-testid="sign-in-control">{name}</span>)
+    render(
+      <McpToolsPanel
+        servers={[{ name: 'gh', enabled: true }]}
+        toolsByServer={{}}
+        loaded={new Set()}
+        toolSearchOn={false}
+        loading={false}
+        sessionReport={{
+          configured: [],
+          ready: [],
+          failed: [],
+          awaiting_auth: ['gh'],
+          failures: {},
+          sign_in_by_name: true,
+          states: { disabled: ['gh'] },
+        }}
+        renderSignIn={renderSignIn}
+      />,
+    )
+    expect(screen.getAllByTestId('sign-in-control').map(el => el.textContent)).toEqual(['gh'])
+  })
+
   // A server waiting for a sign-in gets a way in for as long as it waits: the chat
   // notice naming it shows once per gateway run.
   describe('Sign in on a server waiting for a sign-in', () => {

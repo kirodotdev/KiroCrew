@@ -143,8 +143,10 @@ async def test_member_turn_publishes_ordinary_signed_pid_and_keeps_execution(tmp
     """Process replacement changes transport identity, not the member snapshot."""
     from kiro_crew.config.loader import KiroCrewAgentConfig
     from kiro_crew.memory_stores import persist_member_config, provision_member_memory
+    from kiro_crew.sel import sel
     from kiro_crew.subagent_persistence import create_agent_folder
 
+    sel()  # Normal gateway trust-root initialization in the fixture-owned directory.
     cfg = KiroCrewConfig.load()
     cfg.agents["identity-member"] = KiroCrewAgentConfig(kiro_agent="kirocrew")
     store = provision_member_memory(cfg, "identity-member")
@@ -188,6 +190,11 @@ def test_spawn_diagnostics_have_no_payload(error, reason):
         "terminal_reason": reason,
     }
     assert "PRIVATE" not in json.dumps(spawn_progress_summary(state))
+
+
+def test_a_persons_no_keeps_its_diagnostic_label():
+    summary = spawn_progress_summary({"done": True, "error": "", "start_rejected": True})
+    assert summary["terminal_reason"] == "spawn_rejected"
 
 
 def test_terminal_spawn_failure_does_not_wait_for_missing_file(tmp_path):

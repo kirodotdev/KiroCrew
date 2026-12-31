@@ -8,7 +8,7 @@
  * reassigned, src/i18n/dynamicKeys.test.ts allows L's assembled key only in
  * a .test. file.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -25,6 +25,7 @@ import { TAB_ID } from '../api/tabId'
 import { _resetViewedThreadForTests } from '../lib/viewedThread'
 import { i18nT } from '../i18n/t'
 import { GuideProvider } from './GuideContext'
+import { loadGuideEngine } from './guideEngineLoader'
 import GuideLayer, { stepCaution } from './GuideLayer'
 import type { GuideStepPlan } from './guideActions'
 import GuideOfferCard from './GuideOfferCard'
@@ -76,6 +77,11 @@ function renderGuide(path: string, extra?: ReactNode, chatSlot: string | null = 
     </Provider>,
   )
 }
+
+// No guide is drawn until the lazily imported guide engine lands, and only
+// the first test to render one pays that import. Load it once up front, so an
+// offer's findBy waits on the pending read alone however slow the import is.
+beforeAll(async () => { await loadGuideEngine() })
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -585,6 +591,32 @@ describe('ui.find: point at a control by its name', () => {
       expect(screen.queryByText(L('step_page_here'))).toBeNull()
     })
   }
+
+  it('the first tab stays arrived at when a press on it drops the tab from the address (desktop)', async () => {
+    const g = findGuide({ route: '/capabilities?tab=crews', label: 'Bots', role: 'tab', location_id: 'tab.capabilities.crews' })
+    pending = [g]
+    walk(g)
+    window.history.pushState({}, '', '/capabilities?tab=crews')
+    renderGuide('/capabilities?tab=crews', <Customize />)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    expect(await screen.findByText(L('step_page_here'), {}, { timeout: 5000 })).toBeTruthy()
+    // What the rail writes for its first tab: the page's own path, the Bots tab still drawn open.
+    window.history.pushState({}, '', '/capabilities')
+    await tickTracker(Math.ceil((GUIDE_EARLIER_STEP_WAIT_MS * 3) / GUIDE_TRACK_TICK_MS))
+    expect(screen.getByTestId('guide-next')).not.toBeDisabled()
+    expect(writes('/api/guide/progress').some(w => w.body.outcome === 'target_missing')).toBe(false)
+  })
+
+  it('names the row on a find narrowed to one list row', async () => {
+    const g = findGuide({ label: 'Disable hook', container: 'Release guard' })
+    pending = [g]
+    walk(g)
+    renderGuide('/chat/slot-A', <ul>{['Guard the app repo', 'Release guard'].map((n, i) => (
+      <li key={n} aria-labelledby={`row-${i}`}><span id={`row-${i}`}>{n}</span><button type="button" aria-label="Disable hook" /></li>
+    ))}</ul>)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    expect(await screen.findByText(L('step_ui_show_here_in', { label: 'Disable hook', container: 'Release guard' }), {}, { timeout: 5000 })).toBeTruthy()
+  })
 
   it('a page tab find whose route is not the page that tab opens keeps looking for the tab', () => {
     const first = (route: string, location_id: string) => { const r = resolveGuideAction({ id: 'ui.find', params: { route, label: 'X', role: 'tab', location_id } }, 'g1', 0); return r.ok ? r.action.steps[0] : null }

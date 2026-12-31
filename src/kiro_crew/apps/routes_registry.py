@@ -54,6 +54,9 @@ from kiro_crew.apps.routes_install import _resync_app_crons_after_update
 from kiro_crew.apps.routes_lifecycle import (
     _announce_app_ui_changed,
     _app_may_run_after_install,
+    _get_app_or_refuse,
+    _record_damaged_error,
+    _redact_warning,
     _register_app_off_loop,
     _reinstall_from_registry,
     _rerun_on_enable_after_update,
@@ -415,8 +418,12 @@ async def handle_registry_install(request: web.Request) -> web.Response:
     """POST /api/apps/registry/install — install an app from the registry.
 
     Clones the repo, runs the install script, and registers the app.
-    This can take a while so the response includes a log of what happened.
+    This can take a while so the response includes a log of what happened. Over an
+    installed app it is an update, which can wait for a yes to what the new version
+    adds (``update_ask``): the request then carries ``permissionsConsent``.
     """
+    # Local: it would otherwise become a name the routes facade serves.
+    from kiro_crew.apps import update_ask
     from kiro_crew.dashboard.handlers._shared import (
         body_not_object_error,
         require_owner_dashboard_request,
@@ -447,14 +454,26 @@ async def handle_registry_install(request: web.Request) -> web.Response:
         # Read before the install writes the app: an app already installed makes
         # this install an update, which takes the app down to replace its files and
         # whose rewritten crons must reach the scheduler.
-        prior = await asyncio.to_thread(get_app, name)
+        prior = await _get_app_or_refuse(name)
         was_installed = prior is not None
         before = await permissions_waiting_note.snapshot(name)
-        if was_installed:
-            result = await _reinstall_from_registry(name, name)
-        else:
-            result = await install_from_registry(
-                name, agent_tools_consent=agent_tools_consent(body)
+        from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
+
+        try:
+            if was_installed:
+                with update_ask.asking(body.get("permissionsConsent")):
+                    result = await _reinstall_from_registry(name, name)
+            else:
+                # The card's `grantsConsent` only narrows what the resolved row's card lists.
+                result = await install_from_registry(
+                    name,
+                    agent_tools_consent=agent_tools_consent(body),
+                    grants_consent=body.get("grantsConsent"),
+                )
+        finally:
+            # After a failure or a cancel too: the new version can be in place by then.
+            await stop_ended_grant_turns_after(
+                request.app.get("state"), "registry install", request
             )
 
         # Redact install log and error before returning to client — build output
@@ -480,6 +499,20 @@ async def handle_registry_install(request: web.Request) -> web.Response:
                 resources=name,
                 error=result.get("error", ""),
             )
+            if result.get("code") == update_ask.ASK_CODE:
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "name": name,
+                        "error": result.get("error", ""),
+                        "code": "app_update_adds_permissions",
+                        "log": result.get("log", ""),
+                        "version": result["version"],
+                        "added": result["added"],
+                        "consent": result["consent"],
+                    },
+                    status=409,
+                )
             return web.json_response(result, status=400)
 
         may_run = await _app_may_run_after_install(result["name"])
@@ -499,9 +532,10 @@ async def handle_registry_install(request: web.Request) -> web.Response:
                 # (see handle_update_app). A fresh install is disabled, and
                 # enabling it registers the crons.
                 state = request.app.get("state")
-                await _resync_app_crons_after_update(
+                if refused := await _resync_app_crons_after_update(
                     getattr(state, "crons", None) if state else None, result["name"], "dashboard"
-                )
+                ):
+                    result.setdefault("warnings", []).extend(refused)
             # Spawn the backend now so apps with a server are reachable immediately —
             # without this the backend only starts on the next gateway reboot (via
             # start_enabled_app_backends), leaving the app's UI with "no reachable
@@ -516,6 +550,8 @@ async def handle_registry_install(request: web.Request) -> web.Response:
                 # adopted app takes a catalog update.
                 result.update(await _rerun_on_enable_after_update(request, result["name"]))
     result["registration"] = reg.to_dict()
+    for line in reg.left_out:
+        result.setdefault("warnings", []).append(_redact_warning(line))
     # An update ends as handle_update_app does, so a chat already open gets the app's
     # MCP change (app-kit-platform §1).
     if was_installed and (reg.mcp_servers or _held_mcp_servers(prior)):
@@ -546,6 +582,8 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
     The original ``/api/apps/registry/install`` endpoint is unchanged —
     CLI and other callers are not affected.
     """
+    # Local: it would otherwise become a name the routes facade serves.
+    from kiro_crew.apps import update_ask
     from kiro_crew.dashboard.handlers._shared import (
         body_not_object_error,
         require_owner_dashboard_request,
@@ -649,15 +687,33 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
     async def _locked_install() -> dict[str, Any]:
         nonlocal reach_open_chats, app_updated, was_update, before
         async with app_lifecycle_lock(name):
-            # Read before the install, as in handle_registry_install.
-            prior = await asyncio.to_thread(get_app, name)
+            # Read before the install, as in handle_registry_install. Local: the
+            # error would otherwise become a name the routes facade serves.
+            from kiro_crew.apps.manager import InstalledRecordShapeError
+
+            try:
+                prior = await asyncio.to_thread(get_app, name)
+            except InstalledRecordShapeError as exc:
+                return {"ok": False, "name": name, **_record_damaged_error(name, exc)}
             was_installed = prior is not None
             before = await permissions_waiting_note.snapshot(name)
-            if was_installed:
-                r = await _reinstall_from_registry(name, name, log_lines=streaming_log)
-            else:
-                r = await install_from_registry(
-                    name, log_lines=streaming_log, agent_tools_consent=agent_tools_consent(body)
+            from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
+
+            try:
+                if was_installed:
+                    with update_ask.asking(body.get("permissionsConsent")):
+                        r = await _reinstall_from_registry(name, name, log_lines=streaming_log)
+                else:
+                    r = await install_from_registry(
+                        name,
+                        log_lines=streaming_log,
+                        agent_tools_consent=agent_tools_consent(body),
+                        grants_consent=body.get("grantsConsent"),
+                    )
+            finally:
+                # After a failure or a cancel too, as in handle_registry_install.
+                await stop_ended_grant_turns_after(
+                    request.app.get("state"), "registry install", request
                 )
             if r.get("ok") and not r.get("needsClientInstall"):
                 may_run = await _app_may_run_after_install(r["name"])
@@ -671,16 +727,19 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
                     if was_installed:
                         # An update, as in handle_registry_install.
                         state = request.app.get("state")
-                        await _resync_app_crons_after_update(
+                        if refused := await _resync_app_crons_after_update(
                             getattr(state, "crons", None) if state else None,
                             r["name"],
                             "dashboard",
-                        )
+                        ):
+                            r.setdefault("warnings", []).extend(refused)
                     # Spawn the backend immediately (see handle_registry_install) so
                     # the app is reachable without a gateway reboot. No-op for
                     # backend-less apps.
                     backend_refused = await _start_backend_after_install(r["name"])
                     r["registration"] = reg.to_dict()
+                    for line in reg.left_out:
+                        r.setdefault("warnings", []).append(_redact_warning(line))
                     if backend_refused:
                         r["backend_refused"] = backend_refused
                     if was_installed:

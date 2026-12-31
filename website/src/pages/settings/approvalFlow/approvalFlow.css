@@ -1,0 +1,118 @@
+/* "How approvals work" figure (Settings -> Security).
+   The drawing's classes come from isoKit.ts. Every tone below is a mix of the
+   theme's own surface and text tokens, so the figure follows any theme pack;
+   the ramp is set per polarity because a side face reads darker than the top
+   face in both, while mixing toward --text lightens on a dark theme. */
+
+.pa-figure{
+  --pa-paper:var(--card);
+  --pa-top:color-mix(in srgb, var(--text) 4%, var(--card));
+  --pa-shade-3:color-mix(in srgb, var(--text) 2.5%, var(--card));
+  --pa-shade-2:color-mix(in srgb, var(--text) 1%, var(--card));
+  --pa-shade-1:var(--card);
+  --pa-shade-0:color-mix(in srgb, var(--bg) 60%, var(--card));
+  --pa-lit-top:color-mix(in srgb, var(--text) 10%, var(--card));
+  --pa-lit-shade:color-mix(in srgb, var(--text) 5%, var(--card));
+  --pa-hi:color-mix(in srgb, var(--text) 88%, var(--card));
+  --pa-mid:color-mix(in srgb, var(--text) 40%, var(--card));
+  --pa-lo:color-mix(in srgb, var(--text) 24%, var(--card));
+  --pa-faint:color-mix(in srgb, var(--text) 13%, var(--card));
+  --pa-lit:var(--text-strong);
+  --pa-halo:var(--bg);
+  --pa-halo-opacity:.9;
+  --pa-void:var(--pa-shade-0);
+  --pa-wall:var(--pa-shade-1);
+  --pa-ball-0:color-mix(in srgb, var(--text) 12%, var(--card));
+  --pa-ball-1:color-mix(in srgb, var(--text) 25%, var(--card));
+  --pa-ball-2:color-mix(in srgb, var(--text) 48%, var(--card));
+  --pa-ball-3:color-mix(in srgb, var(--text) 88%, var(--card));
+  --pa-ease:cubic-bezier(.32,.72,0,1);
+}
+[data-mode="light"] .pa-figure{
+  --pa-top:var(--card);
+  --pa-shade-3:color-mix(in srgb, var(--text) 4%, var(--card));
+  --pa-shade-2:color-mix(in srgb, var(--text) 7%, var(--card));
+  --pa-shade-1:color-mix(in srgb, var(--text) 10%, var(--card));
+  --pa-shade-0:color-mix(in srgb, var(--text) 13%, var(--card));
+  --pa-lit-top:var(--card);
+  --pa-lit-shade:color-mix(in srgb, var(--text) 6%, var(--card));
+  --pa-hi:color-mix(in srgb, var(--text) 92%, var(--card));
+  --pa-mid:color-mix(in srgb, var(--text) 50%, var(--card));
+  --pa-lo:color-mix(in srgb, var(--text) 30%, var(--card));
+  --pa-faint:color-mix(in srgb, var(--text) 17%, var(--card));
+  --pa-halo:color-mix(in srgb, var(--text) 45%, var(--card));
+  --pa-halo-opacity:.32;
+  --pa-void:color-mix(in srgb, var(--text) 19%, var(--card));
+  --pa-wall:color-mix(in srgb, var(--text) 14%, var(--card));
+  --pa-ball-0:color-mix(in srgb, var(--text) 70%, var(--card));
+  --pa-ball-1:color-mix(in srgb, var(--text) 56%, var(--card));
+  --pa-ball-2:color-mix(in srgb, var(--text) 38%, var(--card));
+  --pa-ball-3:color-mix(in srgb, var(--text) 10%, var(--card));
+}
+
+.pa-figure .iso-svg{display:block;width:100%;height:auto;overflow:visible}
+.pa-figure .iso-svg path,.pa-figure .iso-svg circle{vector-effect:non-scaling-stroke}
+.pa-figure .iso-fill{fill:var(--pa-paper);stroke:none}
+.pa-figure .iso-shade,.pa-figure .iso-top{stroke:none}
+.pa-figure .iso-shade[data-shade="0"]{fill:var(--pa-shade-0)}
+.pa-figure .iso-shade[data-shade="1"]{fill:var(--pa-shade-1)}
+.pa-figure .iso-shade[data-shade="2"]{fill:var(--pa-shade-2)}
+.pa-figure .iso-shade[data-shade="3"]{fill:var(--pa-shade-3)}
+.pa-figure .iso-top{fill:var(--pa-top)}
+.pa-figure .iso-solid[data-lit]>.iso-top{fill:var(--pa-lit-top)}
+.pa-figure .iso-solid[data-lit]>.iso-shade{fill:var(--pa-lit-shade)}
+.pa-figure .iso-solid[data-lit]>.iso-edge{stroke:var(--pa-lit)}
+.pa-figure .iso-solid[data-seamless]>.iso-shade{stroke-width:.4;stroke-linejoin:round}
+.pa-figure .iso-halo{fill:var(--pa-halo);stroke:none;filter:blur(9px);opacity:var(--pa-halo-opacity);transform:translateY(3px)}
+.pa-figure .pa-halo-soft{filter:blur(5px)}
+.pa-figure .pa-halo-ball{filter:blur(2px)}
+.pa-figure .iso-line{fill:none;stroke:var(--pa-lo);stroke-width:.6px;stroke-linecap:round;stroke-linejoin:round;transition:stroke 500ms var(--pa-ease)}
+.pa-figure .iso-line[data-tone="hi"]{stroke:var(--pa-hi)}
+.pa-figure .iso-line[data-tone="mid"]{stroke:var(--pa-mid)}
+.pa-figure .iso-line[data-tone="lo"]{stroke:var(--pa-lo)}
+.pa-figure .iso-line[data-tone="faint"]{stroke:var(--pa-faint)}
+.pa-figure .iso-line[data-tone="lit"]{stroke:var(--pa-lit)}
+.pa-figure .pa-needle{stroke-width:1.2px}
+.pa-figure .pa-pointer{stroke-width:1.3px}
+.pa-figure .iso-dots circle{fill:var(--pa-hi);stroke:none;opacity:.32}
+.pa-figure .iso-dots[data-tone="hi"] circle{opacity:.85}
+.pa-figure .iso-dots[data-tone="mid"] circle{opacity:.45}
+.pa-figure .iso-face-text{fill:var(--pa-mid);font-family:var(--mono)}
+.pa-figure .iso-face-text[data-tone="hi"]{fill:var(--pa-hi)}
+.pa-figure .iso-face-text[data-tone="lo"]{fill:var(--pa-lo)}
+.pa-figure .pa-void{fill:var(--pa-void);stroke:none}
+.pa-figure .pa-wall{fill:var(--pa-wall);stroke:none}
+
+/* The steel ball keeps its own four tones so it reads as metal on any surface. */
+.pa-figure .pa-ball .iso-shade[data-shade="0"]{fill:var(--pa-ball-0);stroke:var(--pa-ball-0)}
+.pa-figure .pa-ball .iso-shade[data-shade="1"]{fill:var(--pa-ball-1);stroke:var(--pa-ball-1)}
+.pa-figure .pa-ball .iso-shade[data-shade="2"]{fill:var(--pa-ball-2);stroke:var(--pa-ball-2)}
+.pa-figure .pa-ball .iso-shade[data-shade="3"]{fill:var(--pa-ball-3);stroke:var(--pa-ball-3)}
+
+/* The part acting at this step lights up. */
+.pa-figure [data-part][data-now]>.iso-solid>.iso-top,
+.pa-figure [data-part][data-now]>g>.iso-solid>.iso-top{fill:var(--pa-lit-top)}
+.pa-figure [data-part][data-now]>.iso-solid>.iso-shade,
+.pa-figure [data-part][data-now]>g>.iso-solid>.iso-shade{fill:var(--pa-lit-shade)}
+.pa-figure [data-part][data-now]>.iso-solid>.iso-edge,
+.pa-figure [data-part][data-now]>g>.iso-solid>.iso-edge{stroke:var(--pa-lit)}
+
+/* At the result, every part the call never reached steps down a tone. */
+.pa-figure[data-final] [data-part][data-idle] .iso-line{stroke:var(--pa-faint)}
+.pa-figure[data-final] [data-part][data-idle] .iso-line[data-tone="faint"]{stroke:var(--pa-shade-3)}
+[data-mode="light"] .pa-figure[data-final] [data-part][data-idle] .iso-line{stroke:var(--pa-lo)}
+[data-mode="light"] .pa-figure[data-final] [data-part][data-idle] .iso-line[data-tone="faint"]{stroke:var(--pa-faint)}
+.pa-figure[data-final] [data-part][data-idle] .iso-face-text,
+.pa-figure[data-final] [data-part][data-idle] .iso-dots{opacity:.4}
+
+/* Outcome lamps and the two handoff tags. */
+.pa-figure .pa-lamp .iso-top,.pa-figure .pa-lamp .iso-shade{transition:fill 400ms var(--pa-ease)}
+.pa-figure .pa-lamp[data-on="runs"] .iso-top,.pa-figure .pa-lamp[data-on="runs"] .iso-shade{fill:var(--ok)}
+.pa-figure .pa-lamp[data-on="refused"] .iso-top,.pa-figure .pa-lamp[data-on="refused"] .iso-shade{fill:var(--danger)}
+.pa-figure .pa-lamp[data-on="card"] .iso-top,.pa-figure .pa-lamp[data-on="card"] .iso-shade{fill:var(--info)}
+.pa-figure .pa-lamp[data-on="tag"] .iso-top,.pa-figure .pa-lamp[data-on="tag"] .iso-shade{fill:var(--pa-lit)}
+
+@media (prefers-reduced-motion:reduce){
+  .pa-figure .iso-line,.pa-figure .pa-lamp .iso-top,.pa-figure .pa-lamp .iso-shade{transition:none}
+}
+.pa-figure .iso-face-text[data-caps]{text-transform:uppercase}

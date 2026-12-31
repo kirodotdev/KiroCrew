@@ -54,7 +54,7 @@ def test_every_approval_route_a_pane_reaches_refuses_a_standing_grant() -> None:
 
     src = Path(__file__).resolve().parent.parent / "src" / "kiro_crew" / "dashboard"
     for rel in (
-        "chat_api/slot_approval.py",
+        "chat_api/slot_approve.py",
         "handlers/crew_workers.py",
         "handlers_channel.py",
     ):

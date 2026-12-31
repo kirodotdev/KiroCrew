@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from named_cases_helpers import named_cases
 from test_subagent_scratch_tree_index import isolated_tree_bindings  # noqa: F401
 from test_subagent_scratch_tree_index import scratch_root_fixture  # noqa: F401
 from test_subagent_scratch_tree_ownership import (
@@ -311,12 +312,14 @@ def _trip_the_kept_folder_warning(tmp_path: Path, monkeypatch, caplog) -> bool:
 class TestTheKeptFolderWarningStartsFreshInEachTest:
     """The warn-once set is process-global: each test sees its own first warning."""
 
-    def test_the_first_test_warns(self, scratch_root: Path, tmp_path: Path, monkeypatch, caplog):
-        assert _trip_the_kept_folder_warning(tmp_path, monkeypatch, caplog)
-
-    def test_a_later_test_warns_again(
-        self, scratch_root: Path, tmp_path: Path, monkeypatch, caplog
-    ):
+    @pytest.mark.parametrize(
+        (),
+        [
+            *named_cases("test_the_first_test_warns"),
+            *named_cases("test_a_later_test_warns_again"),
+        ],
+    )
+    def test_each_test_warns(self, scratch_root: Path, tmp_path: Path, monkeypatch, caplog):
         assert _trip_the_kept_folder_warning(tmp_path, monkeypatch, caplog)
 
 

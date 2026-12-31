@@ -481,12 +481,10 @@ async def _held(service, monkeypatch, attr_owner, name, run):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("hold", ["accept", "charge"], ids=["record-write", "storage-charge"])
 async def test_a_tick_while_the_send_is_still_admitting_keeps_its_work(
-    probed, clock, state, monkeypatch, hold
+    probed, clock, state, monkeypatch
 ):
     state.open("b")
-    owner = probed._store if hold == "accept" else probed._storage
     await probed.ensure_ready()
     # The send waits behind another admission first, so its expires_at (taken
     # before the lock) is already past when it reserves its place.
@@ -499,7 +497,7 @@ async def test_a_tick_while_the_send_is_still_admitting_keeps_its_work(
     await async_wait_until(lambda: bool(probed._lock._waiters))  # past its expires_at read
     clock.advance(QUEUE_EXPIRY_SECONDS + 1)
     probed._lock.release()
-    waiting, release = await _held(probed, monkeypatch, owner, hold, lambda: send)
+    waiting, release = await _held(probed, monkeypatch, probed._store, "accept", lambda: send)
     (reserved,) = probed._scheduler.parked_tickets()
     await probed.tick()
     await probed.tick()

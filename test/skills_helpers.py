@@ -52,7 +52,7 @@ def _create_skill(skills_dir, name, content):
     """Helper to create a skill directory with SKILL.md."""
     skill_dir = skills_dir / name
     skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text(content)
+    (skill_dir / "SKILL.md").write_text(content, encoding="utf-8")
 
 
 #: Lost-run bound on one discovery walk of these small trees (up to a few

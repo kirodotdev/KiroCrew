@@ -168,14 +168,25 @@ def test_the_forms_are_asked_about_the_whole_submitted_line(tail, monkeypatch):
         return recognise(line)
 
     monkeypatch.setattr(_floor, "_is_known_local_line", spy)
+    # The question is asked of walks that stay unpaired, so the line is read with
+    # no second written walk (``kept``), which would pair the bare recipe.
+    walk = _floor._shell_payload_walk
+    monkeypatch.setattr(
+        _floor,
+        "_shell_payload_walk",
+        lambda text, **kw: walk(text, **{k: v for k, v in kw.items() if k != "kept"}),
+    )
     line = _FORMS["reported"] % _value(41, "wiring/out/").upper() + tail
     _denied_by(line)
     assert set(asked) <= {line}
     assert asked or tail  # the bare recipe reaches the question
 
 
-def test_the_build_step_outside_the_forms_keeps_its_answer_at_every_length():
-    # Known limit: this line runs git only to list files, yet it is outside the
-    # forms, so a long value gets it refused.
-    assert _denied_by(_BUILD_STEP % _value(20)) is None
-    assert _denied_by(_BUILD_STEP % _value(41).upper()) == _RULE
+def test_the_build_step_outside_the_forms_is_allowed_at_every_length():
+    # It runs git only to list files. It is outside the forms, and its second
+    # written walk lines up with the lowered walk, so no value length refuses it.
+    for length in _LENGTHS:
+        line = _BUILD_STEP % _value(length).upper()
+        assert not _is_known_local_line(line)
+        assert _denied_by(line) is None, line
+        assert _denied_by(line + "; git clone ssh://" + _S + "/repo x") == _RULE, line

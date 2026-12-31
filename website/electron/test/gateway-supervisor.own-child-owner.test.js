@@ -3,7 +3,8 @@
 // Windows: the port owner probe recognises the gateway this app spawned even
 // when its command line cannot be read. On current Windows releases WMIC is
 // absent, and a busy host pushes the PowerShell query past its budget, so the
-// read answers "". Shared fakes live in gateway-supervisor-test-helpers.js.
+// read answers "". One failed netstat run does not decide the owner either.
+// Shared fakes live in gateway-supervisor-test-helpers.js.
 
 const { test } = require("node:test");
 const assert = require("node:assert");
@@ -13,12 +14,19 @@ const { flush, harness } = require("./gateway-supervisor-test-helpers");
 // The harness's spawnFn gives every child this pid.
 const SPAWNED_PID = 1234;
 
-// netstat names `state.holder` on :5476 (or nothing); every command read fails
-// the way a timed-out PowerShell and a missing wmic.exe do.
+// netstat names `state.holder` on :5476 (or nothing), except that the next
+// `state.failingNetstatRuns` runs time out; every command read fails the way a
+// timed-out PowerShell and a missing wmic.exe do.
 function unreadableCommandExecFile(state) {
-  return (file, _args, _options, callback) => {
+  return (file, _args, options, callback) => {
     const tool = String(file).toLowerCase();
     if (tool.includes("netstat")) {
+      state.netstatTimeouts.push(options && options.timeout);
+      if (state.failingNetstatRuns > 0) {
+        state.failingNetstatRuns -= 1;
+        callback(Object.assign(new Error("Command failed: netstat.exe -ano"), { killed: true }));
+        return;
+      }
       callback(null, state.holder
         ? `  TCP    0.0.0.0:5476           0.0.0.0:0              LISTENING       ${state.holder}\r\n`
         : "", "");
@@ -37,6 +45,7 @@ function unreadableCommandExecFile(state) {
 }
 
 function windowsHarness(state) {
+  state.netstatTimeouts = [];
   return harness({
     execFileFn: unreadableCommandExecFile(state),
     processRef: {
@@ -86,4 +95,33 @@ test("win32: once our child has exited its pid earns no trust", async () => {
   state.holder = SPAWNED_PID;
 
   assert.strictEqual(await supervisor.probePrimaryPortOwner(), "unidentified");
+});
+
+// The restart hand-over's successor check and the host-capability IPC gate both
+// refuse an "unknown" owner, so a second bounded run decides it instead.
+test("win32: one failed netstat run does not decide the port owner", async () => {
+  const state = { holder: null };
+  const { supervisor, logs } = windowsHarness(state);
+
+  assert.strictEqual(await supervisor.start(), true);
+  state.holder = SPAWNED_PID;
+  state.failingNetstatRuns = 1;
+  state.netstatTimeouts = [];
+
+  assert.strictEqual(await supervisor.probePrimaryPortOwner(), "kirocrew");
+  assert.deepStrictEqual(state.netstatTimeouts, [5000, 5000], "each run is bounded");
+  assert.ok(logs.some((line) => line.includes("netstat probe 1/2 on :5476 failed: timed out after 5000ms")));
+});
+
+test("win32: a netstat that never answers still leaves the port owner unknown", async () => {
+  const state = { holder: null };
+  const { supervisor } = windowsHarness(state);
+
+  assert.strictEqual(await supervisor.start(), true);
+  state.holder = SPAWNED_PID;
+  state.failingNetstatRuns = 2;
+  state.netstatTimeouts = [];
+
+  assert.strictEqual(await supervisor.probePrimaryPortOwner(), "unknown");
+  assert.strictEqual(state.netstatTimeouts.length, 2, "two attempts, no more");
 });

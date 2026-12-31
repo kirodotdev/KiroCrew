@@ -68,9 +68,9 @@ _DOCUMENTED = {
 _SCHEMA_DIGESTS: dict[str, str] = {
     "crew/dispatch": "5820b02abe6583c997f2cf40fb1465ff",
     "crew/report": "46b293a4663ad9dc56da3afe016b8844",
-    "session/opened": "f5a8c1c46170fdd92b16059a5c162dd9",
+    "session/opened": "708f4078e71453eda60a04ec05f1be3c",
     "session/class": "7524b2522063f07a57b88f8e09af6293",
-    "session/closed": "784f51f52c17e90dfc2fb0ca24a14a55",
+    "session/closed": "413eceeb4baf3afcc664657990938eb0",
     "session/carried": "0e5c97335c12505d7a95181635222b62",
     "session/unrestored": "8e9b3dfe651250654e3a55429d30c595",
     "session/adopted": "525b48ab9bf5d674f4398dcf207417b1",
@@ -105,7 +105,7 @@ _SCHEMA_DIGESTS: dict[str, str] = {
     "background/completed": "c2baf07274afb461f17f4254c09cf3a6",
     "ledger/recorded": "ce8a9e0246ca5f62f01fe4d9edaad4b9",
     "object/observed": "3aa509be5a56048bafed2769c376e08f",
-    "work/recorded": "98466f08d8e338fd3976904efa6d25e8",
+    "work/recorded": "f18b5165a4083cb3b5d7b4a54fd9085d",
     "work/charged": "dfafeefd53bcb426be1351ea831bb481",
     "panel/published": "3bed4520ab9f3b183255124dfa140c1e",
     "dashboard/instance_changed": "e89026634b8f99bc617fc02e0839cecc",
@@ -120,7 +120,7 @@ _SCHEMA_DIGESTS: dict[str, str] = {
     "dashboard/waiting_changed": "c66ee05089867149eb2c7cdfa2e2d8a5",
     "dashboard/custom_value": "081599d743b2ec9d384eb75653350287",
     "dashboard/custom_failed": "144633a23583fc8f2eca57e14a8120b6",
-    "dashboard/stale_wake": "f41890e0a445d918431855c7c6f7c123",
+    "dashboard/stale_wake": "44f936ef8b62ccc3a44119b10057d165",
 }
 
 

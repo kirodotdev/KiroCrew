@@ -51,6 +51,24 @@ logger = logging.getLogger(__name__)
 #: Kept here rather than beside the other DENY_CAUSE_* in ``constants`` (at its line cap).
 DENY_CAUSE_HOOK_BLOCK = "hook_block"
 
+#: A desktop agent request's approval, declined because the desktop request it belongs
+#: to had ended (``computer_use.desktop_agent.approval_declined_as_ended``).
+#: Kept here for the same reason as ``DENY_CAUSE_HOOK_BLOCK``.
+DENY_CAUSE_DESKTOP_RUN_ENDED = "desktop_run_ended"
+
+#: A card in a turn a background job's end started in a Bot's chat or a native Slack
+#: thread, declined unasked: nobody typed that turn, so nobody may approve it
+#: (``dashboard.background_tasks.wake_asks_nobody``, ``slack.wake_turns``). Kept here as the two above are.
+DENY_CAUSE_BOT_WAKE_NO_ASKER = "bot_wake_no_asker"
+
+#: A call whose approval card is still open: the turn went on without the answer
+#: (``dashboard.deferred_approvals``). Kept here as the three above are.
+DENY_CAUSE_APPROVAL_DEFERRED = "approval_deferred"
+
+#: A call a person approved late whose agent never heard that a file was made meanwhile
+#: where the call makes one: it is told so instead of a run, once.
+DENY_CAUSE_NEW_FILE_THERE = "new_file_there"
+
 #: Why a tool call was denied, for the in-band notice's cause-specific wording.
 #: The DENY_CAUSE_* names themselves live in ``kiro_crew.constants`` (imported
 #: above and re-exported here) so the messaging core can name a cause without
@@ -92,6 +110,22 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
         "was blocked by a PreToolUse hook set up for this chat before any of it ran: if "
         "it chained several shell commands, none of them ran, the earlier ones included",
         POLICY_REROUTE_TEXT,
+    ),
+    DENY_CAUSE_DESKTOP_RUN_ENDED: (
+        "was auto-declined because the desktop request it belongs to had already "
+        "ended, so no approval was asked for",
+        "nobody judged the action and nobody refused it. Do not reissue it: every "
+        "call of this chat that needs an approval is declined until the person asks "
+        "again. Say that the request ended before this step and stop; the person can "
+        "ask again from the Ask Kiro Crew panel.",
+    ),
+    DENY_CAUSE_BOT_WAKE_NO_ASKER: (
+        "was auto-declined because it needed an approval in a turn a background job "
+        "started, which no person's message opened, so no approval was asked for",
+        "nobody judged the action and nobody refused it. Do not reissue it in this "
+        "turn: every call here that needs an approval is declined. Report what you "
+        "know of the job, name the step that needs an approval, and stop; a new "
+        "message in the chat runs that step under its normal approval.",
     ),
     DENY_CAUSE_INVALID_NAME: (
         "was refused because its tool name failed validation",
@@ -136,6 +170,24 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
         "it. Do not immediately reissue the same call: the person who did not "
         "answer is still away, and re-prompting re-arms the same wait for the "
         "same silence.",
+    ),
+    DENY_CAUSE_APPROVAL_DEFERRED: (
+        "has not run yet: it needs a person's approval, and its approval card is still open",
+        "nobody refused the call, and no part of it ran. Go on with the work that does not "
+        "depend on it. If the call held several steps, do not let them all wait: do the "
+        "others now, in calls of their own. That is allowed, as each new call is checked "
+        "again. Only the step that needs the approval waits; if you cannot tell which one it "
+        "is, it is the one that deletes something or cannot be undone. While the card is "
+        "open, do not make the same call again, do not put the step that waits in any other "
+        "call, and do not look for another way to do it: you are told when the person "
+        "answers. When nothing else is left to do, name the step that waits for approval and "
+        "end your turn.",
+    ),
+    DENY_CAUSE_NEW_FILE_THERE: (
+        "has not run yet: the person approved it, but you have to know something first",
+        "do what is said above after the name of the call. Here asking the person is right: "
+        "tell them and end your turn. Their yes is kept, so the same call runs without a new "
+        "card when they still want it.",
     ),
     DENY_CAUSE_APPROVAL_NO_BUDGET: (
         "was auto-declined because the turn had no budget left to host its approval prompt",
@@ -426,6 +478,34 @@ def host_reject_kwargs(
     return {"reason": host_reject_reason(reason, cause=cause, hook_name=hook_name)}
 
 
+def person_reject_kwargs(event: Any, reason: str) -> dict[str, str]:
+    """``reject_tool`` keyword arguments for a PERSON's own rejection: ``{}`` or a reason.
+
+    *reason* is what the person typed with their Reject, already cleaned and
+    refused over the cap (:func:`~kiro_crew.rejection_reason.rejection_reason_text`)
+    where it arrived, and passed on as they wrote it: KAS puts it after its own
+    "The user rejected this tool call:", which is true here. It goes only to a
+    request that takes one, as :func:`host_reject_kwargs` checks; ``""`` keeps
+    the bare reject.
+    """
+    if not reason or getattr(event, "takes_rejection_reason", False) is not True:
+        return {}
+    return {"reason": reason}
+
+
+def decider_reject_kwargs(event: Any, decider: Any) -> dict[str, str]:
+    """:func:`person_reject_kwargs` for a reason a channel *decider* was handed with a Deny.
+
+    A decider answers with a bool, so a reason typed with the press that denied
+    cannot ride the answer: a decider that can take one offers
+    ``take_person_reason(request_id)``, which hands it over once. Any other
+    decider, or none, gives the bare reject.
+    """
+    take = getattr(decider, "take_person_reason", None)
+    reason = take(getattr(event, "request_id", "")) if callable(take) else ""
+    return person_reject_kwargs(event, reason if isinstance(reason, str) else "")
+
+
 async def steer_refusal_notice(
     provider: Any,
     title: str,
@@ -485,7 +565,9 @@ async def steer_notice_into_refused_turn(
 
     The probe-and-bounded-send half of :func:`steer_refusal_notice`, shared
     with callers that author their own text: ``kirocrew chat``'s ``o`` answer
-    steers the person's typed reply this way. Same ordering contract -- await it
+    steers the person's typed reply this way, and a sub-agent run steers its
+    turn-limit warning (``subagent_manager.limit_bail``) ahead of approving the
+    call it goes with. Same ordering contract -- await it
     while the ``session/request_permission`` is still unanswered -- and the same
     capability gate, ``supports_refusal_steer``. The caller owns redaction of
     whatever it put in *notice*. *origin* says who wrote it: Crew's own notice
@@ -495,9 +577,16 @@ async def steer_notice_into_refused_turn(
     notice, a steer failure, or the bound expiring is False and swallowed at
     debug -- the caller's reject must still run -- while ``CancelledError``
     propagates to the caller, which knows how to answer the wire as it unwinds.
+
+    A refusal notice names the call (its title, the tool's own arguments), so the
+    running turn stops being a Bot's own check-in before it goes
+    (``slack.turn_requester.end_bound_goal_checkin``).
     """
     if not notice or not getattr(provider, "supports_refusal_steer", False):
         return False
+    from kiro_crew.slack.turn_requester import end_bound_goal_checkin
+
+    end_bound_goal_checkin()
     try:
         sent = await asyncio.wait_for(provider.steer(notice, origin=origin), timeout=bound_secs)
     except asyncio.CancelledError:

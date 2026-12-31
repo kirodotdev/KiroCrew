@@ -6,6 +6,9 @@ terminal transition is durable. Each ticker pass retries the write, so the work
 API and the capacity count never disagree with the store for longer than the
 store is unwritable. :mod:`admission_gate` keeps ``_fail_closed`` and ``tick``
 as the call sites; the service is passed in.
+
+:func:`reconcile_payload` reads a reconciled send's payload before its terminal
+write clears it, and logs a read that failed, since nothing else records it.
 """
 
 from __future__ import annotations
@@ -26,10 +29,27 @@ from kiro_crew.shared_crew.admission import (
 
 if TYPE_CHECKING:
     from kiro_crew.shared_crew.admission_gate import AdmissionService, _Live
+    from kiro_crew.shared_crew.work_store import WorkStore
 
 logger = logging.getLogger(__name__)
 
 S = OperationState
+
+
+async def reconcile_payload(store: WorkStore, work_id: str) -> dict[str, Any] | None:
+    """*work_id*'s stored payload, or None when it has none or the read failed."""
+    try:
+        payload: dict[str, Any] | None = await store.tasks.run(store.payload_sync, work_id)
+    except Exception as exc:  # noqa: BLE001 -- the note then carries no prompt
+        logger.warning(
+            "shared crew: reconcile of %s could not read its payload (%s);"
+            " the restart note carries no prompt",
+            work_id,
+            type(exc).__name__,
+            exc_info=True,
+        )
+        return None
+    return payload
 
 
 def mark_unpersisted(

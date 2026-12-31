@@ -1,7 +1,7 @@
 import type { PlanLimits } from '../api/planLimits'
 import type { ChatSlot } from '../types'
 
-// KiroCrew is KiroACP-only — kiro-cli over ACP is the sole provider. This is a
+// Kiro Crew is KiroACP-only — ACP is the sole provider. This is a
 // single-member union so the adapter interface below still type-checks for its
 // many consumers.
 export type ProviderId = 'acp'
@@ -123,6 +123,16 @@ export interface NormalizedUnsentHook {
   reason: string
 }
 
+/** The configured hooks folder the gateway reads no hooks from. */
+export interface RejectedHooksDir {
+  path: string
+  /** `parent_segment` for a path with `..`, else `other`. */
+  code: string
+  /** The gateway's own reason, in English. */
+  reason: string
+  readFrom: string
+}
+
 export interface NormalizedPlugin {
   id: string
   name: string
@@ -186,6 +196,14 @@ export interface ModelInfo {
    * states no list, or on another harness.
    */
   hiddenByAccount?: boolean
+  /**
+   * `false` when the wake judge's model pin (`decisions.nudge_wake.llm_model`)
+   * refuses this id at save, as `judge_pinnable: false` on the `GET /api/models`
+   * row states it: the gateway asks the pin's own Settings rule, so the grammar
+   * lives there and nowhere here. The Decisions card's judge picker leaves such a
+   * model out; every other picker lists it. Absent on every other row.
+   */
+  judgePinnable?: boolean
 }
 
 export interface PermissionMode {
@@ -220,6 +238,9 @@ export interface ProviderAdapter {
    *  provider's own hook config, each with the reason. Optional: a provider
    *  that drops nothing has none to report. */
   fetchUnsentProviderHooks?(): Promise<NormalizedUnsentHook[]>
+  /** The user's hooks folder setting, when the gateway does not use it. Optional: a
+   *  provider with no such setting has none to report. */
+  fetchRejectedHooksDir?(): Promise<RejectedHooksDir | null>
   /** Re-read the user's hook sources into the provider's hook config without a
    *  restart. Resolves `false` when the config was not rewritten. Optional: a
    *  provider that reads its hooks live has nothing to rescan. */

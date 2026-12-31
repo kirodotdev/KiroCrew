@@ -48,7 +48,11 @@ def _remove(cleanup: str | None) -> None:
 
 
 async def run_tool(
-    cmd: list[str], *, timeout: float = 30, env: Mapping[str, str] | None = None
+    cmd: list[str],
+    *,
+    timeout: float = 30,
+    env: Mapping[str, str] | None = None,
+    keep_session_services: bool = False,
 ) -> tuple[int, str, str]:
     """Run *cmd* through the sandbox; answer ``(returncode, stdout, stderr)``.
 
@@ -57,6 +61,11 @@ async def run_tool(
     from (this process's by default); its ``PATH`` is pinned all the same. An
     unknown exit status is ``-1``, never ``0``: every caller reads ``0`` as "that
     worked".
+
+    *keep_session_services* is for the gateway's own ``systemctl --user`` and
+    ``systemd-run --user`` calls on its own unit: their child keeps the user service
+    manager, which the sandbox hides from every other sandboxed child. A ``git`` run
+    through here does not pass it.
     """
     if not cmd:
         return -1, "", "no command to run"
@@ -75,9 +84,19 @@ async def run_tool(
     if trusted_path is not None:
         base["PATH"] = trusted_path
     try:
-        wrapped, child_env, cleanup = await sandboxed_spawn_argv_async(
-            argv, "standard", env=base, executor=subprocess_executor()
-        )
+        # Named only when asked, so every other call prepares exactly as before.
+        if keep_session_services:
+            wrapped, child_env, cleanup = await sandboxed_spawn_argv_async(
+                argv,
+                "standard",
+                env=base,
+                executor=subprocess_executor(),
+                keep_session_services=True,
+            )
+        else:
+            wrapped, child_env, cleanup = await sandboxed_spawn_argv_async(
+                argv, "standard", env=base, executor=subprocess_executor()
+            )
     except RuntimeError as exc:
         # No sandbox backend and unsandboxed execution not permitted: fail closed.
         return -1, "", f"sandbox unavailable: {exc}"

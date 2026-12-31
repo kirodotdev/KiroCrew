@@ -25,6 +25,7 @@ from typing import Any, cast
 from kiro_crew.acp import kas_mcp_apps
 from kiro_crew.acp import session_handle_lifecycle as _handle_lifecycle
 from kiro_crew.acp import session_provider_agent_turns as _sp_agent_turns
+from kiro_crew.acp import session_provider_cancel as _sp_cancel
 from kiro_crew.acp import session_provider_claim as _sp_claim
 from kiro_crew.acp import session_provider_context as _sp_context
 from kiro_crew.acp import session_provider_keepalive as _sp_keepalive
@@ -32,6 +33,7 @@ from kiro_crew.acp import session_provider_mcp_consent as _sp_mcp_consent
 from kiro_crew.acp import session_provider_mcp_reinject as _sp_mcp_reinject
 from kiro_crew.acp import session_provider_native_children as _sp_children
 from kiro_crew.acp import session_provider_new_conversation as _sp_new_conversation
+from kiro_crew.acp import session_provider_observe as _sp_observe
 from kiro_crew.acp import session_provider_permissions as _sp_permissions
 from kiro_crew.acp import session_provider_shared as _sp_shared
 from kiro_crew.acp import session_provider_untracked as _sp_untracked
@@ -86,7 +88,7 @@ from kiro_crew.mcp_gateway.claim import (  # noqa: F401 - session_provider_claim
     schedule_claim,
 )
 from kiro_crew.process_identity import record_live_children_after_turn
-from kiro_crew.providers.base import CancelOutcome, LLMEvent, LLMProvider
+from kiro_crew.providers.base import LLMEvent, LLMProvider
 from kiro_crew.recovery.ladder import InfraError
 from kiro_crew.runtime_ownership import (
     CHAT_RUNTIME_CAP,
@@ -511,12 +513,15 @@ class AcpSessionProvider(LLMProvider):
     # Each reads the handle's field of the same name, ``""`` when it is not a str.
     kas_agent_prompt_notice = _handle_str("kas_agent_prompt_notice")
     kas_bundle_engine_version = _handle_str("kas_bundle_engine_version")
-    kas_relay_engine_version = _handle_str("kas_relay_engine_version")
     kas_untested_version_notice = _handle_str("kas_untested_version_notice")
     kas_client_origin_notice = _handle_str("kas_client_origin_notice")
-    kas_engine_fallback_notice = _handle_str("kas_engine_fallback_notice")
     kas_telemetry_notice = _handle_str("kas_telemetry_notice")
     kas_withheld_credentials_notice = _handle_str("kas_withheld_credentials_notice")
+    shell_refused_notice = _handle_str("shell_refused_notice")
+    model_pin_scoped_out = _handle_str("model_pin_scoped_out")
+    kas_notice_names_refusal = property(
+        lambda self: getattr(self._handle, "kas_notice_names_refusal", False) is True
+    )
 
     @property
     def zero_tool_ban_notice(self) -> str:
@@ -680,7 +685,21 @@ class AcpSessionProvider(LLMProvider):
             await self.release_runtime_lease()
             killed = False
             try:
-                if self.memory_mode != "persistent":
+                if self.memory_mode != "persistent" and (
+                    await _handle_lifecycle.leave_record_to_sweep(
+                        self._runtime, getattr(self._handle, "session_id", None)
+                    )
+                ):
+                    # The record's delete is stored or already sent, so the runtime is
+                    # killed first rather than cutting a delete off mid-scan; the
+                    # destroy then sends nothing to the dead runtime.
+                    try:
+                        await self._runtime.kill(
+                            expected=True, reason="provider shutdown (non-persistent)"
+                        )
+                    finally:
+                        await self._handle.destroy()
+                elif self.memory_mode != "persistent":
                     try:
                         await self._handle.destroy()
                     finally:
@@ -739,7 +758,7 @@ class AcpSessionProvider(LLMProvider):
                 try:
                     if self._handle.is_turn_active:
                         try:
-                            await asyncio.wait_for(self._handle.cancel(), timeout=5.0)
+                            await asyncio.wait_for(self._handle.cancel(recovery=True), timeout=5.0)
                         except Exception:
                             logger.debug(
                                 "AcpSessionProvider.shutdown: session cancel failed", exc_info=True
@@ -755,7 +774,7 @@ class AcpSessionProvider(LLMProvider):
                             # that can free a session and keep it: the record is
                             # ``spawn_continue``'s resume material, so the session is
                             # closed instead, and the tombstone pruner deletes the
-                            # record with the run folder.
+                            # record once no other run folder holds it back.
                             with self._runtime.keep_record_on_teardown(self._handle.session_id):
                                 await self._handle.destroy()
                         else:
@@ -924,6 +943,9 @@ class AcpSessionProvider(LLMProvider):
                             cancel_keeps_history=lambda: capabilities_for(
                                 self.backend
                             ).keeps_history_on_cancel,
+                            unanswered_failure_keeps_history=lambda: capabilities_for(
+                                self.backend
+                            ).keeps_history_on_unanswered_failure,
                         ),
                     ),
                 )
@@ -998,20 +1020,12 @@ class AcpSessionProvider(LLMProvider):
         turn = self._open_turn_count
         return self._prompts_written + (_prompts_since(turn) if turn is not None else 0)
 
-    async def discard_unanswered_prompt(self) -> bool:
-        """Forward to the session handle: rewind KAS history to before the last prompt."""
-        discard = getattr(self._handle, "discard_unanswered_prompt", None)
-        if discard is None:
-            return False
-        return await self._guarded(discard()) is True
-
-    async def kas_command_call(self, command: str, params: dict[str, Any]) -> dict[str, Any] | None:
-        """Forward to the session handle: one of KAS's ``/context``, ``/knowledge``
-        or ``/code`` verbs for this session, or None when it cannot be sent."""
-        call = getattr(self._handle, "kas_command_call", None)
-        if call is None:
-            return None
-        return await self._guarded(call(command, params))
+    # KAS-only session verbs: ``kiro_crew.acp.session_provider_observe``.
+    stream_observe = _sp_observe.stream_observe
+    discard_unanswered_prompt = _sp_observe.discard_unanswered_prompt
+    kas_command_call = _sp_observe.kas_command_call
+    kas_job_call = _sp_observe.kas_job_call
+    steer_moving_command = property(_sp_observe.steer_moving_command)
 
     async def steer(self, message: str, *, origin: str = STEER_ORIGIN_USER) -> bool:
         """Forward a mid-turn steer, and who wrote it, to the session handle (kiro _session/steer).
@@ -1023,6 +1037,10 @@ class AcpSessionProvider(LLMProvider):
         reached the backend.
         """
         return await self._guarded(self._handle.steer(message, origin=origin), own_write_only=True)
+
+    def forget_refused_steer(self, *texts: str) -> None:
+        """Tell the handle that a message queued for a refused steer is gone."""
+        self._handle.forget_refused_steer(*texts)
 
     @property
     def last_steer_monotonic(self) -> float:
@@ -1180,9 +1198,9 @@ class AcpSessionProvider(LLMProvider):
         )
         if not stalled and not getattr(handle, "prompt_or_tool_seen", True):
             tail = getattr(self._runtime, "redacted_stderr_tail", lambda: "")()
-            cause = registration_throttle_line(tail) if tail else None
-            if cause is not None:
-                return registration_rate_limited_error(str(exc), cause)
+            if tail and (cause := registration_throttle_line(tail)) is not None:
+                shown = getattr(self._runtime, "shown_stderr_line", lambda line: line)(cause)
+                return registration_rate_limited_error(str(exc), shown)
         return AcpProcessDied(str(exc), ambiguous_delivery=ambiguous)
 
     async def _guarded(self, awaitable: Any, *, own_write_only: bool = False) -> Any:
@@ -1203,26 +1221,8 @@ class AcpSessionProvider(LLMProvider):
     take_floor_refusal = _sp_permissions.take_floor_refusal
     reject_tool = _sp_permissions.reject_tool
 
-    async def cancel(self, *, wait_ack_timeout: float = 0.0) -> CancelOutcome:
-        """Cancel the current turn."""
-        if not self._handle.is_turn_active:
-            return await self.cancel_untracked_turn(wait_ack_timeout=wait_ack_timeout)
-        if not capabilities_for(self.backend).keeps_history_on_cancel:
-            self.essential_delivery.invalidate()
-        try:
-            await self._handle.cancel(grace_secs=wait_ack_timeout)
-            if wait_ack_timeout > 0:
-                done = await self._handle.wait_turn_done(timeout=wait_ack_timeout)
-                # A turn the handle ended itself because the agent never
-                # answered the cancel is no ack: the agent may still run it.
-                acked = done and not self._handle.cancel_went_unacked
-                return "acked" if acked else "timeout"
-            return "acked"
-        except AcpRuntimeDead:
-            return "error"
-        except Exception:
-            logger.warning("AcpSessionProvider.cancel failed", exc_info=True)
-            return "error"
+    # A Stop, at the request limit gate or on a sent turn: ``session_provider_cancel``.
+    cancel = _sp_cancel.cancel
 
     def context_usage_pct(self) -> float:
         """Return last known context usage percentage."""
@@ -1265,6 +1265,11 @@ class AcpSessionProvider(LLMProvider):
     def session_activity_at(self) -> float | None:
         """See AcpSessionHandle.session_activity_at."""
         return self._handle.session_activity_at
+
+    @property
+    def runtime(self) -> AcpRuntime:
+        """The shared process this session lives on (the KAS workflow launcher sends on it)."""
+        return self._runtime
 
     def is_alive(self) -> bool:
         """True if the underlying runtime is still alive.

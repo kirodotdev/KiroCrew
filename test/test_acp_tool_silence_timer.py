@@ -1414,3 +1414,62 @@ async def test_a_delayed_heartbeat_does_not_count_the_park_before_its_activity_a
     assert events[-1].title == "tc-sub"
     assert turn.cancelled_at is not None
     assert turn.cancelled_at >= _at(1) + _TICK + hold + _BOUND
+
+
+# ── A host sleep is no call's silence ──
+
+#: The host's earlier sleeps: on Windows ``time.monotonic()`` runs ahead of the awake
+#: clock by every sleep since boot, so a stamp or a read on the wrong one is off by it.
+_SLEPT_BEFORE = 64.0
+#: The sleep in the middle of the call: four bounds, well inside the turn's budget.
+_SLEEP = 4 * _BOUND
+
+#: The call, its class, its bound, and the tick its last activity is dated at.
+_SLEEP_CASES = {
+    "dispatch": (_EDIT, "builtin", _BOUND, 1),
+    "own-frame": (_EDIT, "builtin", _BOUND, 3),
+    "heartbeat": (_WAIT, "mcp_stdio", _STDIO_BOUND, 3),
+    "late-heartbeat": (_WAIT, "mcp_stdio", _STDIO_BOUND, 2),
+    "sub-agent-frame": (_SUBAGENT, "subagent", _BOUND, 3),
+}
+
+
+@pytest.mark.parametrize("case", list(_SLEEP_CASES))
+@pytest.mark.asyncio
+async def test_a_host_sleep_is_not_counted_as_a_calls_silence(clock, case):
+    """The host sleeps for four bounds at tick 4, after the call's last activity.
+    ``time.monotonic()`` counts that sleep, as it does on Windows, and has run ahead
+    of the awake clock since before the turn; ``platform_compat.awake_now()`` counts
+    neither. The call is still cut one bound of awake time after its last activity,
+    whichever stamp dated it: its dispatch, its own frame at tick 3, a heartbeat
+    there, a heartbeat there dating the activity a tick earlier, or its sub-agent's
+    frame there."""
+    call, silence_class, bound, last = _SLEEP_CASES[case]
+
+    def script(tick: int, handle: AcpSessionHandle) -> list[JsonRpcMessage]:
+        if tick == 1:
+            return [_update(call)]
+        if tick == 3 and case == "own-frame":
+            frame = {"sessionUpdate": "tool_call_update", "toolCallId": "tc-edit"}
+            return [_update({**frame, "status": "in_progress"})]
+        if tick == 3 and case == "sub-agent-frame":
+            return [_child_text()]
+        if tick == 3 and case in ("heartbeat", "late-heartbeat"):
+            at = clock.now - _TICK if case == "late-heartbeat" else None
+            assert handle.note_tool_heartbeat("tc-wait", activity_at=at) == 1
+        if tick == 4:  # the host sleeps: time.monotonic() counts it, awake_now() does not
+            clock.now += _SLEEP
+            clock.slept += _SLEEP
+        return []
+
+    clock.slept = _SLEPT_BEFORE
+    turn = _Turn(clock, script, routes=True)
+
+    events = await turn.run()
+
+    end = events[-1]
+    assert end.stop_reason == STOP_REASON_TOOL_STALL
+    assert end.title == call["toolCallId"]
+    assert f"silence_timer={silence_class}" in end.text
+    assert is_silence_timeout(end.text)
+    assert turn.cancelled_at == _at(last) + bound + _TICK + _SLEEP

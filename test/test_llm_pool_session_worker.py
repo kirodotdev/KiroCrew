@@ -148,8 +148,10 @@ class TestTheBackendChoice:
     def test_lts_kas_runs_on_kas_instead_of_refusing(self, lts):
         assert _get_acp_backend(KAS_CONFIG, sessions=FakeSessions(KAS)) == KAS
 
-    def test_without_a_session_manager_kas_falls_back_as_before(self):
-        assert _get_acp_backend(KAS_CONFIG) == KIRO
+    def test_without_a_session_manager_kas_is_refused(self):
+        # No Kiro CLI harness to fall back to.
+        with pytest.raises(KnowledgeHarnessUnavailable):
+            _get_acp_backend(KAS_CONFIG)
 
     def test_lts_without_a_session_manager_still_refuses(self, lts):
         with pytest.raises(KnowledgeHarnessUnavailable):
@@ -160,18 +162,19 @@ class TestTheBackendChoice:
         [FakeSessions(KIRO), FakeSessions(KAS, runtime=False)],
         ids=["runtime-on-another-backend", "no-shared-runtime"],
     )
-    def test_kas_falls_back_when_the_runtime_does_not_run_kas(self, sessions):
-        assert _get_acp_backend(KAS_CONFIG, sessions=sessions) == KIRO
+    def test_kas_runs_on_the_pool_s_own_process_when_the_runtime_does_not(self, sessions):
+        assert _get_acp_backend(KAS_CONFIG, sessions=sessions) == KAS
 
     def test_codex_never_takes_the_session_path(self):
         # Codex runs some calls without asking, so a zero-tool spec is no ban there.
         config = {"agent": {"acp_backend": "codex"}}
-        assert _get_acp_backend(config, sessions=FakeSessions(CODEX)) == KIRO
+        with pytest.raises(KnowledgeHarnessUnavailable):
+            _get_acp_backend(config, sessions=FakeSessions(CODEX))
 
-    def test_an_unreadable_session_manager_falls_back(self):
+    def test_an_unreadable_session_manager_keeps_kas_on_the_pool_s_own_process(self):
         broken = MagicMock()
         broken._bg_backend_supports_runtime.side_effect = RuntimeError("closing")
-        assert _get_acp_backend(KAS_CONFIG, sessions=broken) == KIRO
+        assert _get_acp_backend(KAS_CONFIG, sessions=broken) == KAS
 
 
 class TestExtractionEffort:
@@ -337,21 +340,19 @@ class TestExtractionOnKas:
             await pool.shutdown()
 
     @pytest.mark.asyncio
-    async def test_kiro_pick_keeps_the_acp_client_worker(self, monkeypatch, toolless):
+    async def test_a_kiro_pick_runs_on_the_kas_session_worker(
+        self, monkeypatch, toolless, oneliner
+    ):
         monkeypatch.setattr(
             llm_pool_mod, "_read_config", lambda: {"agent": {"acp_backend": "kiro"}}
         )
-        started = []
-
-        async def _start(self):
-            started.append(self._acp_backend)
-
-        monkeypatch.setattr(AcpWorker, "start", _start)
+        monkeypatch.setattr(
+            AcpWorker, "start", lambda self: pytest.fail("no Kiro CLI client may start")
+        )
         pool = LLMPool(pool_size=1, sessions=lambda: FakeSessions(KAS))
         try:
             await pool.start()
-            assert isinstance(pool._workers[0], AcpWorker)
-            assert started == [KIRO]
+            assert isinstance(pool._workers[0], SessionWorker)
         finally:
             await pool.shutdown()
 
@@ -415,6 +416,29 @@ class TestExtractionOnKas:
         assert isinstance(caught.value, KnowledgeHarnessUnavailable)
         assert "kirocrew kas login" in str(caught.value)
         assert "nothing was added" in str(caught.value)
+
+    @pytest.mark.asyncio
+    async def test_an_organization_that_blocks_kiro_stops_the_batch(self, monkeypatch, toolless):
+        from kiro_crew.acp.transport_errors import AcpError
+
+        blocked = AcpError("Your organization's settings block Kiro.")
+        blocked.organization_blocked = True
+
+        async def _refuse(sessions, prompt, **kwargs):
+            raise blocked
+
+        monkeypatch.setattr("kiro_crew.llm_helpers.run_bg_oneliner", _refuse)
+        pool = LLMPool(pool_size=2, sessions=lambda: FakeSessions(KAS))
+        try:
+            with pytest.raises(KnowledgeHarnessUnavailable) as caught:
+                await EntityExtractor(pool=pool).extract_batch(["a", "b", "c"])
+        finally:
+            await pool.shutdown()
+        assert str(caught.value) == (
+            "Couldn't add the document because your organization's security settings are blocking "
+            "Kiro. If you're not on your organization's network or VPN, connect and try again. If "
+            "that doesn't help, ask your admin to allow Kiro."
+        )
 
     @pytest.mark.asyncio
     async def test_a_memory_critical_host_fails_the_batch_instead_of_storing_it_empty(
@@ -756,14 +780,16 @@ class TestLifecycle:
         try:
             await pool.start()
             first = pool._workers[0]
-            sessions.backend = KIRO
+            # The background runtime moved off KAS: the pool's own KAS process
+            # takes the next chunk.
+            sessions.backend = "claude"
             assert not first.is_alive()
-            with patch.object(AcpWorker, "start", autospec=True) as start:
-                monkey_config = {"agent": {"acp_backend": "kiro"}}
-                with patch.object(llm_pool_mod, "_read_config", lambda: monkey_config):
-                    _idx, worker = await pool.acquire()
-                    pool.release(_idx)
-            assert isinstance(worker, AcpWorker)
+            from kiro_crew.knowledge.llm_pool_runtime import RuntimeWorker
+
+            with patch.object(RuntimeWorker, "start", autospec=True) as start:
+                _idx, worker = await pool.acquire()
+                pool.release(_idx)
+            assert isinstance(worker, RuntimeWorker)
             start.assert_called_once()
         finally:
             await pool.shutdown()

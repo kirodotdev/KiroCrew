@@ -18,6 +18,7 @@ import ru from '../i18n/locales/ru.json'
 import bn from '../i18n/locales/bn.json'
 import hi from '../i18n/locales/hi.json'
 import ja from '../i18n/locales/ja.json'
+import tr from '../i18n/locales/tr.json'
 import ko from '../i18n/locales/ko.json'
 import zhCN from '../i18n/locales/zh-CN.json'
 
@@ -427,7 +428,7 @@ describe('ChannelFolderBackfill', () => {
     fireEvent.click(runButton())
 
     expect(
-      await screen.findByText(/The Slack folder was removed while this ran, so nothing was filed/i),
+      await screen.findByText(/The Slack folder was removed while this ran\. Save these settings to create it again/i),
     ).toBeTruthy()
     expect(screen.queryByText(/exists yet/i)).toBeNull()
     // Not the sentence for the case that DID file something: it ends "These
@@ -783,7 +784,7 @@ describe('ChannelFolderBackfill', () => {
     renderButton()
 
     fireEvent.click(runButton())
-    expect(await screen.findByText(/so nothing was filed/i)).toBeTruthy()
+    expect(await screen.findByText(/folder was removed while this ran\./i)).toBeTruthy()
 
     fireEvent.click(runButton())
     expect(await screen.findByText('Retro')).toBeTruthy()
@@ -843,7 +844,7 @@ function panelCopy(): Record<string, string> {
 
 describe('backfill copy is consistent across plural variants', () => {
   const CATALOGS: Record<string, unknown> = {
-    en, de, es, fr, pt, ru, bn, hi, ja, ko, it: itCatalog, 'zh-CN': zhCN,
+    en, de, es, fr, pt, ru, bn, hi, ja, tr, ko, it: itCatalog, 'zh-CN': zhCN,
   }
 
   function panelOf(catalog: unknown): Record<string, string> {

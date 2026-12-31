@@ -1,20 +1,22 @@
 ---
 title: One shared Slack app — a person's bot DMs reach their own Crew through the Kiro relay
-status: draft
+status: superseded
 author: zejiangg (drafted with an agent session)
 created: 2026-11-18
-last-audited: 2026-11-21
-audited-at: 523959148
+last-audited: 2026-12-12
+audited-at: c66e09b0e5
 doc-pr: null
 implementation-prs: []
 tracking-issues: [39154]
 supersedes: []
-superseded-by: []
+superseded-by: [rfc-slack-relay-team-channels.md]
 ---
 
 # RFC: One shared Slack app through the Kiro relay
 
-Status: draft, re-acceptance requested. The 2026-11-18 design (a one-time pairing code DMed by the bot) was accepted 2026-11-20 by Bolin Chen (bolichen97, maintainer) in [the design sign-off on #39165](https://github.com/kirodotdev/KiroCrew/pull/39165#pullrequestreview-5989069615), on commit `e243e19314`. The 2026-11-21 amendment below replaces that pairing with a different design, so the status is back to `draft` until a maintainer re-accepts the amended design and records it here; it then flips back to `accepted`. Nothing is built yet and this document changes no code. It answers [#39154](https://github.com/kirodotdev/KiroCrew/issues/39154). Every Kiro Crew reference below was read at `523959148`. The relay service is operated outside this repository; its behaviour below was read from its source on 2026-11-18 and 2026-11-21 and is described, not linked.
+> **Superseded 2026-12-12 by [rfc-slack-relay-team-channels.md](rfc-slack-relay-team-channels.md).** That RFC narrows this one to team Crews in mapped Slack channels, on the Crew's own Slack path with its native access rules. It keeps this document's relay-as-gateway shape, service frames with no service token, no Slack token on the Crew, and `slack.transport`. It drops the grant design below: requests, grants, the Home tab flow, match numbers, renewal, the gateway endpoints, the footer, personal Crews and DMs, and the guest turn. It also reverses §7's "relay mode needs no owner". Nothing below was built. The body is kept as the record of the earlier design and is not the contract.
+
+Status: superseded (see the note above); before that, draft, re-acceptance requested. The 2026-11-18 design (a one-time pairing code DMed by the bot) was accepted 2026-11-20 by Bolin Chen (bolichen97, maintainer) in [the design sign-off on #39165](https://github.com/kirodotdev/KiroCrew/pull/39165#pullrequestreview-5989069615), on commit `e243e19314`. The 2026-11-21 amendment below replaces that pairing with a different design, so the status is back to `draft` until a maintainer re-accepts the amended design and records it here; it then flips back to `accepted`. Nothing is built yet and this document changes no code. It answers [#39154](https://github.com/kirodotdev/KiroCrew/issues/39154). Every Kiro Crew reference below was read at `523959148`. The relay service is operated outside this repository; its behaviour below was read from its source on 2026-11-18 and 2026-11-21 and is described, not linked.
 
 **Amended 2026-11-21, owner-directed.** The product owner (iamwhatever) directed this amendment: "use the Slack profile ID: the person first signs in to Kiro, which proves who they are, then enters a Slack profile ID to connect; the core is that the grant has a time limit." What changed: the one-time pairing code is gone. The owner types a Slack member ID on their Crew; the relay records a pending request and sends nothing; the Slack user opens the bot's Home tab, sees the request and picks the number the Crew shows; the owner confirms on the Crew; the result is a **grant** that lasts 10 hours, renewable up to 30 days. The bot never speaks first. The owner's four decisions of 2026-11-21 are recorded in [Decisions](#decisions), the accepted risk is rewritten in [Accepted risk](#accepted-risk-option-a), and an independent review of the first draft of this design is in [Review findings](#review-findings-and-their-disposition). Kept unchanged: the relay as the Slack gateway, in-process service frames with no service token, the relay asking the Crew to confirm anything it started, the owner's final confirm on the Crew (now also reachable by the relayed owner, Decision 6), the fixed footer, the chat-only `Audience.GUEST` turn and the `slack.transport` switch.
 

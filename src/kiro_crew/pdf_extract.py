@@ -57,7 +57,7 @@ _PDF_MAGIC = b"%PDF-"
 #: How long teardown waits for a child that ignored the deadline.
 _KILL_WAIT_SECS = 2.0
 #: Bytes of child stderr kept for the log line.
-_STDERR_TAIL = 512
+_STDERR_TAIL_BYTES = 512
 #: Bytes of fixed frame per stdout line (``{"label": "page NNNNN", "text": ""}``
 #: plus the newline); the read ceiling is sized from it.
 _LINE_FRAME_BYTES = 64
@@ -236,7 +236,8 @@ def _windows_ceiling(proc: subprocess.Popen[bytes]) -> str | None:
     return None
 
 
-def _kill(proc: subprocess.Popen[bytes]) -> None:
+def _end_tree(proc: subprocess.Popen[bytes]) -> None:
+    """End *proc* and, on Windows, the interpreter behind a venv redirector. Does not wait."""
     # The pid is the redirector when the gateway runs from a venv on Windows,
     # and the interpreter parsing the document is its CHILD. Terminating the
     # redirector alone orphans that child mid-parse with nothing left to reap
@@ -245,13 +246,17 @@ def _kill(proc: subprocess.Popen[bytes]) -> None:
     # nothing ends it, and a slow document keeps its CPU for as long as it
     # likes. So the tree goes first, while the redirector is still alive to
     # name its children; ``proc.kill()`` then covers a tree kill that found no
-    # process, and the reap below collects the redirector either way.
+    # process, and the caller's reap collects the redirector either way.
     if platform_compat.IS_WINDOWS:
         try:
             platform_compat.kill_process_tree(proc.pid, platform_compat.SIGKILL)
         except (ProcessLookupError, OSError):
             pass
     proc.kill()
+
+
+def _kill(proc: subprocess.Popen[bytes]) -> None:
+    _end_tree(proc)
     try:
         proc.communicate(timeout=_KILL_WAIT_SECS)
     except (subprocess.TimeoutExpired, OSError, ValueError):
@@ -316,6 +321,6 @@ def _decode(
 
 
 def _protocol(err: bytes, why: str) -> PdfExtraction:
-    tail = err[-_STDERR_TAIL:].decode("utf-8", "replace")
+    tail = err[-_STDERR_TAIL_BYTES:].decode("utf-8", "replace")
     logger.warning("pdf_extract: %s; stderr tail: %r", why, tail)
     return _failed("protocol")

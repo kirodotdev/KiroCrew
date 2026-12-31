@@ -5,10 +5,12 @@ the helper allowlist, the IPC leaves, the DevTools port probe and the worker pro
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import types
@@ -20,10 +22,33 @@ import pytest
 from tmpdir_helpers import SHORT_TMP_PREFIX
 
 from kiro_crew import sandbox_leaves, sandbox_precreate
-from kiro_crew.browser_harness import HARNESS_VERSION, helper_worker, local_network, supervisor
+from kiro_crew.browser_harness import (
+    HARNESS_VERSION,
+    chromium_stderr,
+    helper_worker,
+    local_network,
+    supervisor,
+)
+from kiro_crew.browser_harness.relay import RelayClosed
 from kiro_crew.browser_harness.supervisor import HarnessSupervisor
 from kiro_crew.security import paths_lists
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until
+
+try:
+    from kiro_crew.browser_harness import user_browser_proof
+except ImportError:  # prove.py's run with the fix reverted
+    user_browser_proof = None  # type: ignore[assignment]
+
+
+def _held_outside_the_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every port a fake ``DevToolsActivePort`` names is held outside the agent's sandbox."""
+    if user_browser_proof is not None:
+        monkeypatch.setattr(user_browser_proof, "listener_refusal", lambda url, timeout: "")
+
+
+#: The cases that start a real interpreter share one worker under ``-n auto --dist
+#: loadgroup``, so they never cold-start interpreters side by side.
+_REAL_INTERPRETER = pytest.mark.xdist_group(name="browser_harness_supervisor_interpreter")
 
 
 @pytest.fixture
@@ -276,7 +301,130 @@ async def test_the_daemon_is_started_in_isolated_mode(
     monkeypatch.setattr(sup, "_ipc_ping", _no_ping)
     with pytest.raises(supervisor.BrowserUnavailable):
         await sup._start_daemon(Path(sys.executable), "http://127.0.0.1:1/s")
-    assert seen[0][1:] == ["-I", "-m", "browser_harness.daemon"]
+    if supervisor.platform_compat.IS_LINUX or supervisor.platform_compat.IS_MACOS:
+        launcher = Path(supervisor.__file__).with_name("daemon_launch.py")
+        assert seen[0][1:] == ["-I", str(launcher)]
+    else:
+        assert seen[0][1:] == ["-I", "-m", "browser_harness.daemon"]
+
+
+async def _daemon_spawn_as(
+    sup: HarnessSupervisor, monkeypatch: pytest.MonkeyPatch, *, linux: bool, macos: bool
+) -> dict[str, Any]:
+    """Start the daemon with the platform flags stubbed; record its argv, its env and
+    what its stdin descriptor held at spawn time (read before the parent closes it)."""
+    seen: dict[str, Any] = {}
+
+    class _Gone:
+        returncode = 1
+
+    async def _spawn(argv: list[str], *, env: dict[str, str], stdin: int, **kw: Any) -> Any:
+        seen["argv"] = list(argv)
+        seen["env"] = dict(env)
+        seen["stdin"] = os.read(stdin, 4096) if stdin >= 0 else stdin
+        return _Gone()
+
+    async def _no_ping() -> bool:
+        return False
+
+    monkeypatch.setattr(supervisor.platform_compat, "IS_LINUX", linux)
+    monkeypatch.setattr(supervisor.platform_compat, "IS_MACOS", macos)
+    monkeypatch.setattr(sup, "_spawn", _spawn)
+    monkeypatch.setattr(sup, "_ipc_ping", _no_ping)
+    with pytest.raises(supervisor.BrowserUnavailable):
+        await sup._start_daemon(Path(sys.executable), "http://127.0.0.1:1/secret")
+    return seen
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stdin socket pair is POSIX-only")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("linux", "macos"), [(False, True), (True, False)], ids=["darwin", "linux"]
+)
+async def test_the_relay_url_goes_on_the_launchers_stdin_never_in_its_env(
+    short_home: Path, monkeypatch: pytest.MonkeyPatch, linux: bool, macos: bool
+) -> None:
+    """On macOS too the relay URL (the relay's only credential) reaches the
+    daemon on stdin, since a same-user process can read an exec environment there
+    (``ps eww``). The Linux case pins the route Linux already had."""
+    sup = HarnessSupervisor(short_home, base_env={"PATH": "/usr/bin"})
+    seen = await _daemon_spawn_as(sup, monkeypatch, linux=linux, macos=macos)
+    launcher = Path(supervisor.__file__).with_name("daemon_launch.py")
+    assert seen["argv"] == [sys.executable, "-I", str(launcher)]
+    assert supervisor.CDP_URL_ENV not in seen["env"]
+    assert "http://127.0.0.1:1/secret" not in "".join(seen["env"].values())
+    assert seen["stdin"] == b"http://127.0.0.1:1/secret\n"
+
+
+# A stand-in for ``browser_harness.daemon``: what a same-user process can read of the
+# launcher's exec environment (``/proc/self/environ`` on Linux, root-owned once the
+# launcher is non-dumpable; ``ps eww`` on macOS), and whether the URL reached the
+# module's own ``os.environ``.
+_FAKE_DAEMON = (
+    "import os, subprocess, sys\n"
+    "url = os.environ.get('BU_CDP_URL', '')\n"
+    "if sys.platform == 'linux':\n"
+    "    try:\n"
+    "        with open('/proc/self/environ', 'rb') as f:\n"
+    "            seen = f.read().decode('utf-8', 'replace')\n"
+    "    except PermissionError:\n"
+    "        seen = 'unreadable'\n"
+    "else:\n"
+    "    seen = subprocess.run(['ps', 'eww', '-o', 'command=', '-p', str(os.getpid())],\n"
+    "                          capture_output=True, text=True, encoding='utf-8',\n"
+    "                          check=True).stdout\n"
+    "print(repr((url, 'SECRETPART' in seen, bool(seen.strip()))))\n"
+)
+
+
+@_REAL_INTERPRETER
+@pytest.mark.skipif(
+    sys.platform not in ("linux", "darwin"), reason="the stdin launcher runs on Linux and macOS"
+)
+def test_the_real_launcher_hands_the_url_to_the_daemon_and_no_exec_environment_shows_it(
+    tmp_path: Path,
+) -> None:
+    """A real child on the host it runs on: on macOS the launcher must not
+    stop at the Linux-only ``PR_SET_DUMPABLE`` prctl, and on both the URL reaches the
+    daemon module while the process's exec environment never carries it."""
+    from kiro_crew.browser_harness.env import relay_url_stdin
+    from kiro_crew.testing.wait import default_timeout
+
+    pkg = tmp_path / "browser_harness"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "daemon.py").write_text(_FAKE_DAEMON, encoding="utf-8")
+    launcher = Path(supervisor.__file__).with_name("daemon_launch.py")
+    url = "http://127.0.0.1:1/SECRETPART"
+    fd = relay_url_stdin(url)
+    try:
+        # No ``-I`` here, unlike the supervisor's spawn: the stand-in package is found
+        # through PYTHONPATH instead of a venv.
+        done = subprocess.run(
+            [sys.executable, str(launcher)],
+            stdin=fd,
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONPATH": str(tmp_path)},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+        )
+    finally:
+        os.close(fd)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == repr((url, False, True))
+
+
+@pytest.mark.asyncio
+async def test_off_linux_and_macos_the_daemon_still_reads_the_url_from_its_env(
+    short_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows keeps its route until it has had a real run (the ``shortcut`` note)."""
+    sup = HarnessSupervisor(short_home, base_env={"PATH": "/usr/bin"})
+    seen = await _daemon_spawn_as(sup, monkeypatch, linux=False, macos=False)
+    assert seen["argv"] == [sys.executable, "-I", "-m", "browser_harness.daemon"]
+    assert seen["env"][supervisor.CDP_URL_ENV] == "http://127.0.0.1:1/secret"
+    assert seen["stdin"] == subprocess.DEVNULL
 
 
 def test_get_supervisor_is_one_per_home(tmp_path: Path) -> None:
@@ -292,9 +440,9 @@ def test_get_supervisor_is_one_per_home(tmp_path: Path) -> None:
 def test_the_daemon_env_pins_name_and_hidden_roots(short_home: Path) -> None:
     tmp_path = short_home
     sup = HarnessSupervisor(tmp_path, base_env={"PATH": "/usr/bin", "BU_CDP_WS": "ws://evil"})
-    env = sup._daemon_env("http://127.0.0.1:9999")
+    env = sup._daemon_env()
     assert env["BU_NAME"] == supervisor.DAEMON_NAME != "default"
-    assert env["BU_CDP_URL"] == "http://127.0.0.1:9999"
+    assert "BU_CDP_URL" not in env
     assert "BU_CDP_WS" not in env
     assert Path(env["BH_HOME"]) == tmp_path / supervisor.IPC_LEAF
     assert Path(env["BH_RUNTIME_DIR"]) == sup.runtime_dir()
@@ -326,6 +474,8 @@ async def test_kiro_chromium_is_launched_with_a_mock_keystore(
         return _Proc(), "ws://127.0.0.1:1/x"
 
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_pipe", fake_launch)
+    # ``raising=False``: prove.py runs this against the base, which has no such method.
+    monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_io_pipes", fake_launch, raising=False)
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_port", fake_launch)
     monkeypatch.setattr(supervisor.platform_compat, "effective_uid", lambda: 501)
     sup = HarnessSupervisor(tmp_path, base_env={})
@@ -352,6 +502,9 @@ async def test_kiro_chromium_is_launched_with_a_mock_keystore(
         assert "--use-mock-keychain" in argv and "--password-store=basic" in argv
         assert "--disable-component-extensions-with-background-pages" in argv
         assert (supervisor._HEADLESS_ARG in argv) is headless
+        # A headless tab must not composite through SwiftShader's GPU process,
+        # which an animated page grows without bound; a window keeps its GPU.
+        assert ("--disable-gpu" in argv) is headless
         assert supervisor._NO_SANDBOX_ARG not in argv
         assert f"--user-data-dir={sup.profile_dir}" in argv
         # The cloud metadata endpoints are classed as loopback, so the
@@ -399,6 +552,8 @@ async def test_kiro_chromium_launch_clears_the_tabs_it_would_reopen(
         return _Proc(), "ws://127.0.0.1:1/x"
 
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_pipe", fake_launch)
+    # ``raising=False``: prove.py runs this against the base, which has no such method.
+    monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_io_pipes", fake_launch, raising=False)
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_port", fake_launch)
     monkeypatch.setattr(supervisor.platform_compat, "effective_uid", lambda: 501)
     state = install.InstallState(
@@ -535,6 +690,7 @@ class _WorkerOnlySupervisor(HarnessSupervisor):
         )
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_a_timed_out_helper_never_answers_the_next_call(tmp_path: Path) -> None:
     """The held ``wait_for_load`` reply must not become ``page_info``'s result."""
@@ -550,6 +706,7 @@ async def test_a_timed_out_helper_never_answers_the_next_call(tmp_path: Path) ->
         await supervisor._stop_process(sup.handle.worker)
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_a_call_pinned_to_a_replaced_relay_is_refused_before_the_worker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -580,6 +737,7 @@ async def test_a_call_pinned_to_a_replaced_relay_is_refused_before_the_worker(
     assert requests == ["page_info", "page_info"]
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_a_cancelled_helper_discards_the_worker(tmp_path: Path) -> None:
     sup = _WorkerOnlySupervisor(tmp_path)
@@ -589,15 +747,20 @@ async def test_a_cancelled_helper_discards_the_worker(tmp_path: Path) -> None:
         while sup.handle.worker is None:
             await asyncio.sleep(0)
         held = sup.handle.worker
+        ended: list[tuple[int, bool]] = []
+        # Once the worker is gone, so nothing can attach after it.
+        sup.handle.relay.end_call = lambda call: ended.append((call, held.returncode is not None))
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert sup.handle.worker is None and held.returncode is not None
+        assert ended == [(1, True)]
         assert await sup.call("page_info") == "page_info"
     finally:
         await supervisor._stop_process(sup.handle.worker)
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_worker_request_matches_replies_by_id() -> None:
     proc = await asyncio.create_subprocess_exec(
@@ -618,6 +781,7 @@ async def test_worker_request_matches_replies_by_id() -> None:
         await supervisor._stop_process(proc)
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_the_worker_script_reports_a_missing_harness_instead_of_hanging() -> None:
     """Run the real script under the gateway's interpreter, which has no ``browser_harness``."""
@@ -650,6 +814,7 @@ _EXITS_BEFORE_READING_STDIN = (
 )
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_a_worker_that_exits_before_reading_stdin_still_surfaces_its_reply() -> None:
     """A worker that writes "import failed" and exits without reading stdin makes the
@@ -675,6 +840,7 @@ async def test_a_worker_that_exits_before_reading_stdin_still_surfaces_its_reply
     assert "helper worker is gone" not in reply.get("error", "")
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_a_worker_gone_with_no_reply_still_reports_it_is_gone() -> None:
     """When the write fails and stdout has nothing, the fallback message is unchanged."""
@@ -704,6 +870,7 @@ _BIG_REPLY_WORKER = (
 )
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_a_reply_longer_than_asyncios_default_line_is_read_whole() -> None:
     """A 100 KB snapshot reply (600 links with long names) is an ordinary page, not an error.
@@ -728,6 +895,7 @@ async def test_a_reply_longer_than_asyncios_default_line_is_read_whole() -> None
     assert reply["ok"] is True and len(reply["result"]) == 100_000
 
 
+@_REAL_INTERPRETER
 @pytest.mark.asyncio
 async def test_a_reply_past_the_line_limit_is_fatal_not_reusable() -> None:
     """Over the limit ``readline`` raises mid-line; the worker is marked fatal so the
@@ -774,7 +942,7 @@ def test_the_socket_path_guard_measures_the_resolved_home(tmp_path: Path) -> Non
     try:
         link = short_root / "k"
         link.symlink_to(deep, target_is_directory=True)
-        assert len(str(link / supervisor.IPC_LEAF / "run" / "bu.sock")) <= 100
+        assert len(str(link / supervisor.IPC_LEAF / "run" / supervisor._SOCK_FILE)) <= 100
         sup = HarnessSupervisor(link, config_reader=lambda: {})
         with pytest.raises(supervisor.BrowserUnavailable, match="too deep") as info:
             sup.runtime_dir()
@@ -862,22 +1030,21 @@ class _Child:
     stdin = None
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the pipe launcher is POSIX-only")
-@pytest.mark.asyncio
-async def test_a_chromium_missing_a_library_fails_the_start_naming_it(
-    short_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Kiro's Chromium exits 127 at load when a shared library is missing. The start
-    reports that at once with the loader's line, instead of waiting out the daemon's
-    deadline for "the Harness daemon did not start in time"."""
-    exe = tmp_path / "chrome"
-    exe.write_text(
-        "#!/bin/sh\n"
-        'echo "$0: error while loading shared libraries: libnss3.so:'
-        ' cannot open shared object file: No such file or directory" >&2\n'
-        "exit 127\n",
-        encoding="utf-8",
-    )
+async def _start_with_a_chromium_that_exits(
+    short_home: Path,
+    exe: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    code: int,
+    *,
+    closed_relay: bool = False,
+) -> tuple[HarnessSupervisor, list[object]]:
+    """Run a start whose Kiro's Chromium is the script *exe*, which exits *code*.
+
+    The daemon is a fake that never pings, so the browser's exit is what fails the
+    start. With *closed_relay* the relay already reads as closed at the start's first
+    request, as it does when the browser dies at load, and no daemon is launched.
+    Returns the supervisor and the children the start stopped.
+    """
     exe.chmod(0o755)
     monkeypatch.setattr(
         supervisor.install,
@@ -912,7 +1079,10 @@ async def test_a_chromium_missing_a_library_fails_the_start_naming_it(
             return "http://127.0.0.1:1/s"
 
         async def send(self, method: str, params: Any = None, *_a: Any, **_k: Any) -> Any:
-            return {}  # the local-network grant at start
+            # The local-network grant at start, on the pipe of a browser that is gone.
+            if closed_relay:
+                raise RelayClosed("relay is not connected")
+            return {}
 
         async def close(self) -> None:
             await self.upstream.close()
@@ -935,10 +1105,248 @@ async def test_a_chromium_missing_a_library_fails_the_start_naming_it(
     monkeypatch.setattr(sup, "_spawn", spawn)
     monkeypatch.setattr(sup, "_ipc_ping", no_ping)
     monkeypatch.setattr(supervisor, "_stop_process", stop)
-    with pytest.raises(supervisor.BrowserUnavailable, match="exited with code 127"):
+    with pytest.raises((supervisor.BrowserUnavailable, RelayClosed)) as failed:
         await sup.ensure()
+    assert isinstance(failed.value, supervisor.BrowserUnavailable), failed.value
+    assert f"exited with code {code}" in str(failed.value)
+    assert (daemon in stopped) is not closed_relay
+    return sup, stopped
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the pipe launcher is POSIX-only")
+@pytest.mark.parametrize("closed_relay", [False, True])
+@pytest.mark.asyncio
+async def test_a_chromium_missing_a_library_fails_the_start_naming_it(
+    short_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, closed_relay: bool
+) -> None:
+    """Kiro's Chromium exits 127 at load when a shared library is missing. The start
+    reports that at once with the loader's line, instead of waiting out the daemon's
+    deadline for "the Harness daemon did not start in time", or answering with the
+    closed relay's "relay is not connected"."""
+    exe = tmp_path / "chrome"
+    exe.write_text(
+        "#!/bin/sh\n"
+        'echo "$0: error while loading shared libraries: libnss3.so:'
+        ' cannot open shared object file: No such file or directory" >&2\n'
+        "exit 127\n",
+        encoding="utf-8",
+    )
+    sup, _ = await _start_with_a_chromium_that_exits(
+        short_home, exe, monkeypatch, 127, closed_relay=closed_relay
+    )
     assert "error while loading shared libraries: libnss3.so" in sup.status()["detail"]
-    assert daemon in stopped
+
+
+#: What a step of the start raises when the browser is gone: the closed relay, or the
+#: sign-in interception that could not be turned on over it.
+_GONE_BROWSER_ERRORS = [
+    RelayClosed("relay is not connected"),
+    supervisor.BrowserUnavailable("could not turn on the browser's sign-in interception"),
+]
+
+
+@pytest.mark.parametrize("error", _GONE_BROWSER_ERRORS, ids=["relay", "sign_in"])
+@pytest.mark.parametrize("browser", ["none", "running", "exited"])
+@pytest.mark.asyncio
+async def test_a_failed_step_names_the_exit_only_of_a_browser_that_exited(
+    monkeypatch: pytest.MonkeyPatch, browser: str, error: Exception
+) -> None:
+    """The person's own browser, or a Kiro's Chromium that is still running, has no
+    exit code to name: the step's own error stands."""
+
+    class Browser:
+        async def wait(self) -> int:
+            if browser == "running":
+                await asyncio.Event().wait()
+            return 127
+
+    if browser == "running":
+        monkeypatch.setattr(chromium_stderr, "EXIT_WAIT_SECS", 0)
+    proc: Any = None if browser == "none" else Browser()
+    with pytest.raises((supervisor.BrowserUnavailable, RelayClosed)) as failed:
+        async with chromium_stderr.naming_exit(proc, lambda code: f"exited with code {code}"):
+            raise error
+    if browser == "exited":
+        assert str(failed.value) == "exited with code 127"
+    else:
+        assert failed.value is error
+
+
+#: Chromium's zygote line on a host that refuses it a user namespace, as it writes
+#: it: its own text suggests ``--no-sandbox``, which the detail's hint answers.
+_NO_USABLE_SANDBOX = (
+    "[4242:4242:1123/141530.123456:FATAL:zygote_host_impl_linux.cc(129)] No usable sandbox!"
+    " If you are running on Ubuntu 23.10+ or another Linux distro that has disabled"
+    " unprivileged user namespaces with AppArmor, see"
+    " https://chromium.googlesource.com/chromium/src/+/main/docs/security/"
+    "apparmor-userns-restrictions.md. If you want to live dangerously and need an"
+    " immediate workaround, you can try using --no-sandbox."
+)
+#: The ``ERROR:`` lines every headless start writes before anything of interest.
+_BUS_ERROR = (
+    "[4242:4242:1123/141530.000001:ERROR:bus.cc(407)] Failed to connect to the bus:"
+    " Could not parse server address"
+)
+
+
+def _register_dump(lines: int) -> list[str]:
+    """*lines* of the register and stack dump Chromium writes after a FATAL, each
+    distinct, together longer than the tail buffer when *lines* is large."""
+    return [f"r{i:03d}: 0x{i * 7919:016x} | {i * 104729:016x} | r{i + 1:03d}" for i in range(lines)]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the pipe launcher is POSIX-only")
+@pytest.mark.asyncio
+async def test_a_fatal_line_survives_the_dump_that_follows_it(
+    short_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kiro's Chromium writes the cause FIRST and then a register dump longer than
+    the tail buffer. The detail still names the cause, with the remedy, and still
+    ends with the newest lines."""
+    dump = _register_dump(200)
+    body = [_BUS_ERROR, _NO_USABLE_SANDBOX, *dump, "[end of stack trace]"]
+    assert sum(len(line) + 1 for line in body) > 2 * chromium_stderr.STDERR_TAIL_BYTES
+    exe = tmp_path / "chrome"
+    exe.write_text(
+        "#!/bin/sh\n" + "".join(f"echo '{line}' >&2\n" for line in body) + "exit 134\n",
+        encoding="utf-8",
+    )
+    sup, _ = await _start_with_a_chromium_that_exits(short_home, exe, monkeypatch, 134)
+    detail = sup.status()["detail"]
+    assert detail.startswith(f"Kiro's Chromium exited with code 134: {_NO_USABLE_SANDBOX} | ...")
+    assert f"{dump[-1]} | [end of stack trace]. {chromium_stderr.NO_SANDBOX_HINT}" in detail
+    assert _BUS_ERROR not in detail, "a FATAL line is quoted ahead of the bus ERROR lines"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the pipe launcher is POSIX-only")
+@pytest.mark.asyncio
+async def test_the_stderr_reader_keeps_the_oldest_and_the_newest_bytes() -> None:
+    """The head stops growing at its cap; the tail keeps only the newest bytes."""
+    head_cap = chromium_stderr.STDERR_HEAD_BYTES
+    tail_cap = chromium_stderr.STDERR_TAIL_BYTES
+    payload = b"".join(f"line {i:05d} {'x' * 40}\n".encode() for i in range(400))
+    assert len(payload) > head_cap + tail_cap
+    read_end, write_end = os.pipe()
+    stat = os.fstat(read_end)
+    pipe_identity = (stat.st_dev, stat.st_ino)
+    head, tail = chromium_stderr.keep_ends(read_end)
+
+    def write() -> None:
+        with open(write_end, "wb", buffering=0) as pipe:
+            for at in range(0, len(payload), 1500):
+                pipe.write(payload[at : at + 1500])
+
+    def reader_saw_eof() -> bool:
+        # The reader closes its end at EOF. A closed number can be reused by a
+        # later open, so the pipe's identity, not the number, is what is checked.
+        try:
+            now = os.fstat(read_end)
+        except OSError:
+            return True
+        return (now.st_dev, now.st_ino) != pipe_identity
+
+    writer = asyncio.ensure_future(asyncio.to_thread(write))
+    try:
+        await asyncio.wait_for(asyncio.shield(writer), timeout=30)
+        await async_wait_until(reader_saw_eof)
+    finally:
+        if not reader_saw_eof():
+            # A reader that stopped draining leaves the writer blocked on a full
+            # pipe: closing the read end fails its write, so the thread ends.
+            asyncio.get_running_loop().remove_reader(read_end)
+            os.close(read_end)
+        with contextlib.suppress(OSError):
+            await writer
+    assert bytes(head) == payload[:head_cap]
+    assert bytes(tail) == payload[-tail_cap:]
+
+
+def _overflowed(sup: HarnessSupervisor, text: str) -> None:
+    """Give *sup* the buffers the reader leaves after *text*, longer than the tail."""
+    data = text.encode()
+    assert len(data) > chromium_stderr.STDERR_TAIL_BYTES
+    sup._chromium_stderr_head = bytearray(data[: chromium_stderr.STDERR_HEAD_BYTES])
+    sup._chromium_stderr = bytearray(data[-chromium_stderr.STDERR_TAIL_BYTES :])
+
+
+def test_the_head_is_quoted_only_once_the_tail_has_dropped_bytes(short_home: Path) -> None:
+    """A short stderr fits the tail whole, so the head would only repeat it: the
+    detail is the last lines alone, as when there is no head buffer at all. On
+    Windows, where stderr is not captured, both buffers stay empty."""
+    sup = HarnessSupervisor(short_home, base_env={}, config_reader=lambda: {})
+    short = f"{_NO_USABLE_SANDBOX}\ntwo\nthree\nfour\n"
+    sup._chromium_stderr_head = bytearray(short.encode())
+    sup._chromium_stderr = bytearray(short.encode())
+    assert sup._chromium_exit_detail(1) == "Kiro's Chromium exited with code 1: two | three | four"
+    sup._chromium_stderr_head = bytearray()
+    sup._chromium_stderr = bytearray()
+    assert sup._chromium_exit_detail(21) == "Kiro's Chromium exited with code 21"
+
+
+def test_the_head_excerpt_quotes_fatal_lines_only_and_skips_what_the_tail_quotes(
+    short_home: Path,
+) -> None:
+    sup = HarnessSupervisor(short_home, base_env={}, config_reader=lambda: {})
+    dump = _register_dump(200)
+    # Two bus errors, then two FATAL lines: the FATAL lines are quoted, in order,
+    # and the bus errors are not, though they come first.
+    second_fatal = "[4242:4242:1123/141530.123457:FATAL:zygote_main_linux.cc(10)] giving up"
+    _overflowed(sup, "\n".join([_BUS_ERROR, _BUS_ERROR, _NO_USABLE_SANDBOX, second_fatal, *dump]))
+    detail = sup._chromium_exit_detail(-6)
+    assert detail.startswith(
+        f"Kiro's Chromium exited with code -6: {_NO_USABLE_SANDBOX} | {second_fatal} | ... |"
+    )
+    assert _BUS_ERROR not in detail
+    # With no FATAL line the head quotes nothing: the ERROR lines every start writes
+    # would only mislead, and the detail is the tail's last lines, as before.
+    third = _BUS_ERROR.replace("bus.cc(407)", "bus.cc(408)")
+    _overflowed(sup, "\n".join([_BUS_ERROR, third, _BUS_ERROR, *dump]))
+    detail = sup._chromium_exit_detail(-6)
+    assert detail == f"Kiro's Chromium exited with code -6: {' | '.join(dump[-3:])}"
+    assert chromium_stderr.NO_SANDBOX_HINT not in detail
+    # A head whose FATAL line is also among the tail's last three lines is not
+    # quoted twice: a filler, the FATAL line, then two lines that together take
+    # the stream past the tail's cap while leaving the FATAL line whole inside it.
+    long_two = ["a" * 1700, "b" * 1700]
+    stream = "\n".join(["z" * 400, _NO_USABLE_SANDBOX, *long_two])
+    tail_cap = chromium_stderr.STDERR_TAIL_BYTES
+    assert len(stream) > tail_cap > len("\n".join([_NO_USABLE_SANDBOX, *long_two]))
+    _overflowed(sup, stream)
+    detail = sup._chromium_exit_detail(-6)
+    assert detail.count(_NO_USABLE_SANDBOX) == 1
+    assert "| ... |" not in detail, "nothing is left to quote from the head"
+    # A head that filled its buffer ends mid-line; that piece is never quoted.
+    cut_at = chromium_stderr.STDERR_HEAD_BYTES
+    long_fatal = "[1:1:1123/1.1:FATAL:a.cc(1)] " + "z" * cut_at
+    _overflowed(sup, "\n".join([long_fatal, *dump]))
+    assert "FATAL:a.cc" not in sup._chromium_exit_detail(-6)
+
+
+def test_a_key_in_the_head_withholds_the_whole_excerpt(short_home: Path) -> None:
+    """The head is judged with the tail: a secret in the first bytes, wrapped across
+    two lines or not, withholds everything, though the quoted tail lines are clean;
+    and a secret the tail buffer holds outside its last lines still withholds them."""
+    from kiro_crew.acp.stderr_tail import STDERR_WITHHELD
+    from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
+
+    key = SAMPLE_AWS_SECRET
+    sup = HarnessSupervisor(short_home, base_env={}, config_reader=lambda: {})
+    dump = _register_dump(200)
+    wrapped = [
+        f"[1:1:1123/1.1:FATAL:a.cc(1)] aws_secret_access_key={key[:18]}",
+        f"{key[18:]} rejected",
+    ]
+    _overflowed(sup, "\n".join([*wrapped, *dump]))
+    assert (
+        sup._chromium_exit_detail(-6) == f"Kiro's Chromium exited with code -6: {STDERR_WITHHELD}"
+    )
+    _overflowed(
+        sup,
+        "\n".join([_NO_USABLE_SANDBOX, *dump[:150], f"aws_secret_access_key={key}", *dump[150:]]),
+    )
+    assert (
+        sup._chromium_exit_detail(-6) == f"Kiro's Chromium exited with code -6: {STDERR_WITHHELD}"
+    )
 
 
 def test_a_key_chromium_wrapped_across_lines_withholds_its_stderr(short_home: Path) -> None:
@@ -957,7 +1365,7 @@ def test_a_key_chromium_wrapped_across_lines_withholds_its_stderr(short_home: Pa
     sup._chromium_stderr = bytearray(b"one\ntwo\nthree\nfour\n")
     assert sup._chromium_exit_detail(1) == "Kiro's Chromium exited with code 1: two | three | four"
     # A full buffer starts mid-line where the cap cut it; that piece is never shown.
-    cut = b"x" * (supervisor._CHROMIUM_STDERR_TAIL_BYTES - 4) + b"\nok\n"
+    cut = b"x" * (chromium_stderr.STDERR_TAIL_BYTES - 4) + b"\nok\n"
     sup._chromium_stderr = bytearray(cut)
     assert sup._chromium_exit_detail(1) == "Kiro's Chromium exited with code 1: ok"
 
@@ -994,7 +1402,7 @@ async def test_a_launch_cancelled_mid_start_stops_the_child_it_spawned(
         task = asyncio.ensure_future(sup._launch_chromium_port(["chromium"], tmp_path))
     else:
         sup._shutdown_stray_daemon = lambda: asyncio.sleep(0)  # type: ignore[method-assign]
-        sup._daemon_env = lambda _url: {}  # type: ignore[method-assign]
+        sup._daemon_env = lambda: {}  # type: ignore[method-assign]
         sup._ipc_ping = _never  # type: ignore[method-assign]
         task = asyncio.ensure_future(sup._start_daemon(Path("python"), "ws://relay"))
     await await_until(waiting, what="the launcher to reach its wait")
@@ -1131,9 +1539,10 @@ def _auto_fallback_sup(
         return chrome_url["url"]
 
     monkeypatch.setattr(supervisor, "_devtools_ws_url", devtools)
+    _held_outside_the_sandbox(monkeypatch)
     used: list[str] = []
 
-    async def launch(choice_: Any, state: Any) -> Any:
+    async def launch(choice_: Any, state: Any, names: Any = frozenset()) -> Any:
         used.append(f"kiro_chromium headless={choice_.headless}")
         raise supervisor.BrowserUnavailable("stop after the launch was chosen")
 
@@ -1149,9 +1558,9 @@ def _auto_fallback_sup(
         monkeypatch.setattr(sup, "_launch_chromium", launch)
     else:
 
-        async def launch_missing(choice_: Any, state: Any) -> Any:
+        async def launch_missing(choice_: Any, state: Any, names: Any = frozenset()) -> Any:
             used.append(f"kiro_chromium headless={choice_.headless}")
-            return await real_launch(choice_, state)
+            return await real_launch(choice_, state, names)
 
         monkeypatch.setattr(sup, "_launch_chromium", launch_missing)
     monkeypatch.setattr(sup, "_user_browser_ws_url", user_url)
@@ -1264,11 +1673,12 @@ def _win_auto_sup(
         return f"ws://127.0.0.1:1/devtools/browser/{kind}" if kind in live else None
 
     monkeypatch.setattr(supervisor, "_devtools_ws_url", devtools)
+    _held_outside_the_sandbox(monkeypatch)
     used: list[str] = []
     real_launch = sup._launch_chromium
     real_user_url = sup._user_browser_ws_url
 
-    async def launch(choice_: Any, state: Any) -> Any:
+    async def launch(choice_: Any, state: Any, names: Any = frozenset()) -> Any:
         used.append(f"kiro_chromium headless={choice_.headless}")
         if state.chromium.executable is None:
             return await real_launch(choice_, state)

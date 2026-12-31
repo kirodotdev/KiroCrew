@@ -114,10 +114,13 @@ async def test_runner_merges_disk_and_unflushed_tail_once(tmp_path, disk_current
     _set_stream(client, [_complete()])
     await _drive(state, slot, "AUDIT_CURRENT_REQUEST_9C")
     prompt = client.stream.call_args_list[0].args[0]
-    assert prompt.count("OLD_USER") == 1
-    assert prompt.count("OLD_REPLY") == 1
+    # Twice: in the replay, and cited under "Recent Session Context", which quotes the
+    # last rows on disk. The save that starts the turn has just written these there.
+    assert prompt.count("OLD_USER") == 2
+    assert prompt.count("OLD_REPLY") == 2
+    # Saved by then too, but it is the request itself, so it is not cited.
     assert prompt.count("AUDIT_CURRENT_REQUEST_9C") == 1
-    assert prompt.count("UNFLUSHED_REPLY") == int(extra_reply)
+    assert prompt.count("UNFLUSHED_REPLY") == 2 * int(extra_reply)
 
 
 @pytest.mark.asyncio
@@ -467,7 +470,9 @@ async def test_current_inject_is_not_historical_input(
     _set_stream(client, [_complete()])
     await _drive(state, slot, text)
     prompt = client.stream.call_args_list[0].args[0]
-    assert prompt.count(text) == 1 + int(older_same_text and not resumed)
+    # The request, and for an older row of the same text two more: in the replay, and
+    # cited under "Recent Session Context", which quotes the last rows on disk.
+    assert prompt.count(text) == (3 if older_same_text and not resumed else 1)
     if resumed:
         assert observed == []
     else:

@@ -9,13 +9,14 @@ are explicit policies, not claimed measurements from that experiment.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import math
 import re
 import threading
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from typing import Final
 
 from kiro_crew.sentence_marks import (
@@ -42,25 +43,152 @@ _STOP_WORDS = frozenset(
     "a an and are as at be been but by can could did do does for from had has "
     "have how i if in into is it its me my of on or our please should that the "
     "their them there these they this to us was we were what when where which "
-    "who why will with would you your about tell use using used".split()
+    "who why will with would you your about tell use using used one he ok".split()
 )
 _CJK = re.compile(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]+")
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 
 
-def terms(text: str) -> frozenset[str]:
-    """Return normalized task terms, including CJK pairs and identifier parts."""
+class _IndicWordTable(dict[int, int]):
+    """``str.translate`` table keeping letters, digits and the combining marks of the Indic
+    scripts (Devanagari to Sinhala, which space their words); any other character splits.
+    ``lesson_validation``'s table keeps every mark: here a Thai run would be one sentence."""
+
+    def __missing__(self, cp: int) -> int:
+        char = chr(cp)
+        self[cp] = mapped = cp if char.isalnum() or _is_indic_mark(char) else 0x20
+        return mapped
+
+
+def _is_indic_mark(char: str) -> bool:
+    """A mark of the Indic scripts: a vowel sign, a virama or a nukta. Most vowel signs
+    have combining class 0, so ``unicodedata.combining`` does not count them."""
+    return "\u0900" <= char <= "\u0dff" and unicodedata.category(char)[0] == "M"
+
+
+_INDIC_WORD = _IndicWordTable()
+_INDIC = re.compile(r"[\u0900-\u0dff]")
+#: A zero-width joiner or non-joiner after an Indic letter shapes it (a Sinhala conjunct), unless
+#: a letter of another script follows.
+_INDIC_JOINER = re.compile(r"(?<=[\u0900-\u0dff])[\u200c\u200d](?![^\W\u0900-\u0dff])")
+#: An Indic word of one or two code points, digits aside: mostly a postposition, an
+#: auxiliary or a question word ("है", "की", "कब"), which most sentences share.
+_SHORT_INDIC = re.compile(r"(?!\d+$)[\u0900-\u0dff]{1,2}")
+_SPACED_WORD = re.compile(r"\S+")
+
+
+def is_indic_term(term: str) -> bool:
+    """Whether *term* holds an Indic character: FTS5's unicode61 cuts such a word at each
+    vowel sign, so a reader matches it as a whole word of a text's own :func:`terms`
+    (:func:`holds_term`) rather than as a phrase of its letters."""
+    return bool(_INDIC.search(term))
+
+
+def _cjk_pairs(run: str) -> list[str]:
+    """The overlapping two-character pairs of one CJK *run*; a one-character run whole."""
+    if len(run) == 1:
+        return [run]
+    return [run[i : i + 2] for i in range(len(run) - 1)]
+
+
+def split_cjk(words: list[str]) -> list[str]:
+    """*words* with each CJK run inside a word replaced by its pairs, as :func:`terms`
+    splits it. A word without CJK stays as it is; the rest of a word that holds CJK
+    stays together, and a rest of punctuation alone (``，`` between two runs) is dropped.
+
+    ``lesson_validation.split_cjk_word`` differs on purpose: lesson ranking leaves out
+    Hangul and lone characters. This one matches the recall word side."""
+    result: list[str] = []
+    for word in words:
+        runs = list(_CJK.finditer(word))
+        if not runs:
+            result.append(word)
+            continue
+        start = 0
+        for match in runs:
+            result.extend(_rest(word[start : match.start()]))
+            result.extend(_cjk_pairs(match.group()))
+            start = match.end()
+        result.extend(_rest(word[start:]))
+    return result
+
+
+def _rest(piece: str) -> list[str]:
+    return [piece] if any(char.isalnum() for char in piece) else []
+
+
+def spellings(text: str, *, marked_words: bool = True) -> dict[str, set[str]]:
+    """Each term of *text* that ``str.lower()`` spells apart from a piece of *text* as
+    typed, with the pieces that spell it: "Straße" for ``strasse``, "ＡＰＩ" for ``api``,
+    "ｶﾀ" for ``カタ``, and "Μαΐου" for both ``μαι`` and ``ου``.
+
+    A piece is a word (a run of characters whose NFKC + casefold holds a letter or a
+    digit and no CJK) or a pair of adjacent characters in a CJK run, each character read
+    with the marks it carries ("ｶ" with "ﾞ" reads as "ガ"). :func:`terms` folds each
+    piece on its own, so a piece spells exactly the terms of its own fold: both of
+    "Μαΐου", whose casefold cuts it in two ("ΐ" is "ι" and two marks), and all four of
+    "㍿の" ("株式会社の"). A CJK pair spells only CJK terms, a word only the others.
+    *marked_words* is :func:`terms`'s."""
+    wanted = terms(text, marked_words=marked_words)
+    result: dict[str, set[str]] = {}
+    for cjk, piece in _typed_pieces(text):
+        for term in terms(piece, marked_words=marked_words) & wanted:
+            if piece.lower() != term and bool(_CJK.search(term)) == cjk:
+                result.setdefault(term, set()).add(piece)
+    return result
+
+
+def _typed_pieces(text: str) -> list[tuple[bool, str]]:
+    units: list[str] = []
+    for char in text:
+        if units and _carries(units[-1], char):
+            units[-1] += char
+        else:
+            units.append(char)
+    pieces: list[tuple[bool, str]] = []
+    for kind, group in itertools.groupby(units, key=_unit_kind):
+        run = list(group)
+        if kind == "cjk":
+            pieces.extend((True, "".join(run[i : i + 2])) for i in range(max(1, len(run) - 1)))
+        elif kind == "word":
+            pieces.append((False, "".join(run)))
+    return pieces
+
+
+def _carries(unit: str, char: str) -> bool:
+    """Whether *char* is a mark *unit* carries: a combining mark, or one NFKC composes
+    into it (a half-width voicing mark)."""
+    if unicodedata.combining(char):
+        return True
+    joined, apart = (unicodedata.normalize("NFKC", part) for part in (unit + char, unit))
+    return len(joined) < len(apart) + len(unicodedata.normalize("NFKC", char))
+
+
+def _unit_kind(unit: str) -> str | None:
+    form = unicodedata.normalize("NFKC", unit).casefold()
+    if _CJK.search(form):
+        return "cjk"
+    return "word" if _WORD.search(form) else None
+
+
+def terms(text: str, *, marked_words: bool = True) -> frozenset[str]:
+    """Return normalized task terms, including CJK pairs, identifier parts and each Indic
+    word whole (a Latin letter or digit glued to one stays in it); with *marked_words*
+    false, the alphanumeric split (and no Indic floor)."""
     normalized = unicodedata.normalize("NFKC", text).casefold()
     result: set[str] = set()
     for run in _CJK.findall(normalized):
-        result.update(run[i : i + 2] for i in range(len(run) - 1))
-        if len(run) == 1:
-            result.add(run)
+        result.update(_cjk_pairs(run))
     without_cjk = _CJK.sub(" ", normalized)
+    if marked_words and _INDIC.search(without_cjk):
+        # An Indic word with a vowel sign or virama counts whole, not as the letters
+        # ``\w`` cuts it into, and any Indic word from three code points on.
+        tokens = _INDIC_JOINER.sub("", without_cjk).translate(_INDIC_WORD).split()
+        words = [w for w in tokens if not _SHORT_INDIC.fullmatch(w)]
+    else:
+        words = _WORD.findall(without_cjk)
     result.update(
-        token
-        for token in _WORD.findall(without_cjk)
-        if token not in _STOP_WORDS and (len(token) > 1 or token.isdigit())
+        token for token in words if token not in _STOP_WORDS and (len(token) > 1 or token.isdigit())
     )
     return frozenset(result)
 
@@ -119,12 +247,91 @@ def _row_terms(text: str) -> tuple[str, ...]:
     return found
 
 
+def holds_term(text: str, term: str) -> bool:
+    """Whether *term* is one of :func:`terms` of *text*, so a whole word of it however
+    *text* writes that word: NFKC writes a nukta letter or a vowel sign whole or in parts
+    one way, a joiner inside an Indic word is dropped, and casefold folds case. Read
+    through the row-terms cache, keyed by *text*. No other character folds into an Indic
+    one, so a *text* without one holds no Indic *term* and is not cut for it."""
+    if _INDIC.search(term) and not _INDIC.search(text):
+        return False
+    return term in _row_terms(text)
+
+
+def indic_word_at(text: str, wanted: Collection[str]) -> int:
+    """Where the first space-delimited word of *text* whose :func:`terms` hold one of the
+    Indic terms *wanted* starts, or -1. Each distinct word is read once, and only one
+    holding an Indic character (no other character folds into one)."""
+    held = {term for term in wanted if holds_term(text, term)}
+    read: dict[str, bool] = {}
+    for word in _SPACED_WORD.finditer(text) if held else ():
+        found = read.get(word[0])
+        if found is None:
+            found = read[word[0]] = bool(_INDIC.search(word[0])) and not held.isdisjoint(
+                terms(word[0])
+            )
+        if found:
+            return word.start()
+    return -1
+
+
 def visible_json(value_json: str) -> str:
-    """Decode storage escapes before lexical retrieval and bounded prompt rendering."""
+    """A stored value as JSON text for bounded prompt rendering, non-ASCII letters written as
+    themselves. Word matching reads :func:`visible_text`."""
     try:
         return json.dumps(json.loads(value_json), ensure_ascii=False)
     except (ValueError, TypeError, RecursionError):
         return str(value_json)
+
+
+#: The character after a backslash in a JSON string escape, and what the pair stands for.
+_JSON_ESCAPED = {'"': '"', "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_HEX_DIGITS = "0123456789abcdefABCDEF"
+
+
+def decode_json_escapes(text: str) -> str:
+    """*text* with each JSON string escape decoded in place; any other backslash stays.
+
+    The text is cut at every backslash and read left to right: an empty piece is an
+    escaped backslash, whose following piece is plain text; any other piece opens
+    with the character its backslash escapes.
+    """
+    parts = text.split("\\")
+    out = [parts[0]]
+    at, count = 1, len(parts)
+    while at < count:
+        part = parts[at]
+        at += 1
+        if not part:
+            out.append("\\")
+            if at < count:
+                out.append(parts[at])
+                at += 1
+            continue
+        char = _JSON_ESCAPED.get(part[0])
+        if char is not None:
+            out.append(char)
+            out.append(part[1:])
+        elif part[0] == "u" and len(part) >= 5 and not part[1:5].strip(_HEX_DIGITS):
+            out.append(chr(int(part[1:5], 16)))
+            out.append(part[5:])
+        else:
+            out.append("\\")
+            out.append(part)
+    return "".join(out)
+
+
+def visible_text(value_json: str) -> str:
+    """The text of a stored value that word matching reads: fact admission, the fact
+    gate and the memory index.
+
+    :func:`visible_json` writes the value with ``json.dumps`` again, so a line break,
+    a tab or a control character is an escape in it and ``alpha\\nbravo`` reads as the
+    words ``alpha`` and ``nbravo``. Each escape is decoded in place; case is left to
+    the reader's own term rules.
+    """
+    text = visible_json(value_json)
+    return decode_json_escapes(text) if "\\" in text else text
 
 
 def lexical_evidence(query_terms: Iterable[str], text: str) -> tuple[list[str], float, bool]:

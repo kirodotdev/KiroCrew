@@ -25,6 +25,11 @@
 // it started was held up by the host, not the backend (a probe in flight when the
 // host sleeps fails on wake); it is logged and not counted. The run it interrupts
 // is kept, so a backend that was already failing still trips on its next failure.
+//
+// Slow is not wedged either. At the threshold a backend that let the probe time
+// out is asked about through gatewayHasTime: while its own stall watchdog still
+// gives it time, the monitor waits and asks again on the next failure, up to
+// maxFailures. A refused connection or a 5xx is not silence and does not wait.
 
 /**
  * @param {object} o
@@ -36,6 +41,9 @@
  *                                                >=1 prior failure (transient blip)
  * @param {() => boolean} [o.isWindowAlive]       false => stop (window closed)
  * @param {number} [o.failureThreshold=6]         consecutive failures before firing
+ * @param {() => Promise<boolean>} [o.gatewayHasTime]  asked at the threshold after a
+ *                                                timeout; true => wait (slow, not stuck)
+ * @param {number} [o.maxFailures=30]             failures at which it fires regardless
  * @param {number} [o.intervalMs=10000]           poll cadence
  * @param {() => number} [o.now=Date.now]         wall clock (counts a host
  *                                                suspend), injectable for tests
@@ -53,6 +61,10 @@ function createLivenessMonitor({
   // About a minute at the 10s cadence: a busy startup can leave /api/live
   // unanswered for half a minute and still recover.
   failureThreshold = 6,
+  gatewayHasTime = async () => false,
+  // Five minutes at the 10s cadence. Counted in probes, so a host suspend adds
+  // nothing.
+  maxFailures = 30,
   intervalMs = 10_000,
   now = Date.now,
   setIntervalFn = setInterval,
@@ -62,6 +74,7 @@ function createLivenessMonitor({
   let consecutiveFailures = 0;
   let fired = false; // onUnresponsive already fired for the current episode
   let inFlight = false; // a probe is still outstanding (don't overlap)
+  let waitLogged = false; // this episode's wait for a slow backend is in the log
   let timer = null;
   // Bumped by stop(). A probe still outstanding when its monitor is stopped
   // settles into a newer generation and is dropped: a caller that stops the
@@ -89,7 +102,8 @@ function createLivenessMonitor({
         try { onRecovered(); } catch (e) { log(`onRecovered threw: ${e && e.message}`); }
       }
       consecutiveFailures = 0;
-    } catch {
+      waitLogged = false;
+    } catch (error) {
       if (tickGeneration !== generation) return;
       // The probe is bounded below one interval, so one that settles more
       // than two intervals after it started was held up by the host, not the
@@ -103,6 +117,15 @@ function createLivenessMonitor({
       consecutiveFailures += 1;
       log(`backend probe failed (${consecutiveFailures}/${failureThreshold})`);
       if (consecutiveFailures >= failureThreshold && !fired) {
+        if (error && error.timedOut && consecutiveFailures < maxFailures) {
+          const wait = await gatewayHasTime();
+          if (tickGeneration !== generation) return;
+          if (wait) {
+            if (!waitLogged) log("backend slow but still working by its own stall watchdog — waiting");
+            waitLogged = true;
+            return;
+          }
+        }
         fired = true;
         log("backend unresponsive — triggering recovery");
         try { onUnresponsive(); } catch (e) { log(`onUnresponsive threw: ${e && e.message}`); }
@@ -116,6 +139,7 @@ function createLivenessMonitor({
   function start() {
     if (timer) return;
     consecutiveFailures = 0;
+    waitLogged = false;
     fired = false;
     inFlight = false;
     timer = setIntervalFn(() => { void tick(); }, intervalMs);
@@ -149,7 +173,8 @@ function createLivenessMonitor({
 // stuck. A wedged loop answers nothing at all, so 8s costs it only ~6s of extra
 // detection. The in-process loop-stall watchdog's own exit (25s by default)
 // ends a true wedge before the run of misses does, and reports it through the
-// spawn 'exit' watcher rather than through this monitor.
+// spawn 'exit' watcher rather than through this monitor. A slow loop it keeps
+// alive for longer is kept here too (gatewayHasTime).
 const LIVENESS_PROBE_TIMEOUT_MS = 8_000;
 
 /**
@@ -175,7 +200,7 @@ function createBackendProbe({ httpMod, url, timeoutMs = LIVENESS_PROBE_TIMEOUT_M
       else reject(new Error(`status ${res.statusCode}`));
     });
     req.on("error", reject);
-    req.on("timeout", () => { req.destroy(); reject(new Error(`no answer in ${timeoutMs}ms`)); });
+    req.on("timeout", () => { req.destroy(); reject(Object.assign(new Error(`no answer in ${timeoutMs}ms`), { timedOut: true })); });
   });
 }
 

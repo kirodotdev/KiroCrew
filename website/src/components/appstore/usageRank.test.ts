@@ -15,17 +15,61 @@ const rank = (seed: string, apps: readonly App[] = all, extra = {}) =>
   rankByUsage(apps, { seed, scores, ...extra }).map(a => a.name)
 
 describe('rankByUsage', () => {
-  it('fills 80% of the first screen with the best scores, in score order', () => {
-    const head = rank('2026-12-08:a').slice(0, RECOMMENDED_TOP)
-    const kept = head.filter(n => scored.slice(0, 8).some(a => a.name === n))
-    expect(kept).toEqual(['s00', 's01', 's02', 's03', 's04', 's05', 's06', 's07'])
+  // The score slots are the first-screen rows the explore picks do not take:
+  // with ten rows and two picks they sit at positions 0,1,2, 4,5, 7,8,9.
+  const scoreSlots = (out: string[]) => out.filter((_, i) => i < RECOMMENDED_TOP && i !== 3 && i !== 6)
+
+  it('fills 80% of the first screen with scored apps, better ones more often', () => {
+    const seen = new Map<string, number>()
+    const days = 2000
+    for (let d = 0; d < days; d++) {
+      const slots = scoreSlots(rank(`day${d}:x`))
+      expect(slots).toHaveLength(8)
+      for (const n of slots) {
+        expect(n.startsWith('s')).toBe(true)
+        seen.set(n, (seen.get(n) ?? 0) + 1)
+      }
+    }
+    const share = (n: string) => (seen.get(n) ?? 0) / days
+    expect(share('s00')).toBeGreaterThan(share('s07'))
+    expect(share('s07')).toBeGreaterThan(share('s15'))
+    // No fixed best-8: the 9th and the last scored app still win score slots.
+    expect(share('s08')).toBeGreaterThan(0.1)
+    expect(share('s19')).toBeGreaterThan(0)
+    expect(share('s07')).toBeLessThan(0.9)
   })
 
-  it('gives about 20% of the first screen to explore picks from outside the top', () => {
-    const head = rank('2026-12-08:a').slice(0, RECOMMENDED_TOP)
-    const explore = head.filter(n => !['s00', 's01', 's02', 's03', 's04', 's05', 's06', 's07'].includes(n))
+  it('varies which app leads, and keeps a far better app first', () => {
+    const leads = new Set<string>()
+    for (let d = 0; d < 200; d++) leads.add(rank(`day${d}:x`)[0])
+    expect(leads.size).toBeGreaterThan(3)
+    // 0.003 is 1/40 of 0.12: 8 * ln(40) = 29.5 is more than the widest gap two
+    // Gumbel draws from a 32-bit generator can open (about 25.3), so only a
+    // draw of exactly 0 (1 in 2 ** 32) could put another app ahead of s00.
+    const far = { ...scores, s00: 0.12 }
+    for (const s of Object.keys(far)) if (s !== 's00') far[s] = 0.003
+    for (let d = 0; d < 200; d++) {
+      expect(rankByUsage(all, { seed: `day${d}:y`, scores: far })[0].name).toBe('s00')
+    }
+  })
+
+  it('gives about 20% of the first screen to explore picks from outside the score slots', () => {
+    const out = rank('2026-12-08:a')
+    const slots = new Set(scoreSlots(out))
+    const explore = out.slice(0, RECOMMENDED_TOP).filter(n => !slots.has(n))
     expect(explore).toHaveLength(Math.round(RECOMMENDED_TOP * EXPLORE_SHARE))
     expect(explore).toHaveLength(2)
+  })
+
+  it('keeps score order after the first screen', () => {
+    const tail = rank('2026-12-08:b').slice(RECOMMENDED_TOP).filter(n => n.startsWith('s'))
+    expect(tail).toEqual([...tail].sort())
+  })
+
+  it('fills score slots with unscored apps by name when too few apps are scored', () => {
+    const out = rankByUsage(all, { seed: 'k', scores: { s05: 0.5 } }).map(a => a.name)
+    expect(scoreSlots(out)[0]).toBe('s05')
+    expect(scoreSlots(out).slice(1)).toEqual([...scoreSlots(out).slice(1)].sort())
   })
 
   it('never repeats or drops an app', () => {

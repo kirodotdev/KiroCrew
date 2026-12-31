@@ -30,8 +30,10 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog, escapeFromOpenMenu } from './chat-input/escapeOwners'
 import { AppApiProvider } from '../app-sdk'
 import { importAppBundle } from './appBundleImport'
+import { appStartupRefusal } from './appStartupRefusal'
 import { i18nT } from '../i18n/t'
 import type { ResolvedSessionControl } from '../hooks/useSessionControls'
+import { subscribeAppEvent } from '../utils/appEvents'
 import { withBase } from '@/lib/basePath'
 
 // ---------------------------------------------------------------------------
@@ -145,12 +147,15 @@ export default function SessionControlHost({
   const LazyControl = useMemo(
     () =>
       lazy(() =>
-        importAppBundle<{ session: SessionControlContext; onClose: () => void }>(bundlePath).catch(err => {
+        importAppBundle<{ session: SessionControlContext; onClose: () => void }>(bundlePath).catch(async err => {
           // eslint-disable-next-line no-console -- surface bundle load failures for debugging
           console.error(
             `[SessionControl] failed to load ${control.appName}/${control.id} from ${bundlePath}:`,
             err
           )
+          // A changed file the app's startup approval no longer covers: show the
+          // gateway's remedy instead of the browser's bare import error.
+          const refusal = await appStartupRefusal(bundlePath)
           // Resolve with a component rather than rejecting: a rejected lazy
           // throws to the nearest boundary on every render attempt, and the
           // message here is more useful than a bare chunk-load error.
@@ -159,7 +164,7 @@ export default function SessionControlHost({
               <div className="p-3 w-[280px]">
                 <ErrorNotice
                   title={i18nT('components.sessionControlHost.could_not_load', { label: control.label })}
-                  message={String(err?.message || err)}
+                  message={refusal || String(err?.message || err)}
                   askAgent
                   messageClassName="break-all"
                 />
@@ -210,11 +215,12 @@ export default function SessionControlHost({
     return () => document.removeEventListener('mousedown', onDown)
   }, [onClose, crewHidden])
 
-  const subscribeFn = useCallback((event: string, cb: (data: unknown) => void) => {
-    const handler = (e: Event) => cb((e as CustomEvent).detail)
-    window.addEventListener(`mc:app:${event}`, handler)
-    return () => window.removeEventListener(`mc:app:${event}`, handler)
-  }, [])
+  const grantedRef = useRef(control.allowedEvents)
+  grantedRef.current = control.allowedEvents
+  const subscribeFn = useCallback(
+    (event: string, cb: (data: unknown) => void) => subscribeAppEvent(control.appName, event, cb, grantedRef.current),
+    [control.appName],
+  )
 
   const navigateFn = useCallback((path: string) => {
     // Navigating away from the composer closes the popover first, otherwise it

@@ -15,6 +15,7 @@ import os
 import re
 import tempfile
 import threading
+import unicodedata
 import uuid
 from pathlib import Path
 from types import MappingProxyType
@@ -29,7 +30,7 @@ from kiro_crew.artifact_store.model import (
     ArtifactStillPublishedError,
     ArtifactValidationError,
 )
-from kiro_crew.atomic_write import read_bytes_with_retry, replace_with_retry
+from kiro_crew.atomic_write import _write_all, read_bytes_with_retry, replace_with_retry
 from kiro_crew.config.loader import config_dir
 
 if TYPE_CHECKING:
@@ -197,7 +198,7 @@ class ArtifactFolderStore:
         fd, tmp = tempfile.mkstemp(dir=str(self._path.parent), suffix=".tmp")
         try:
             try:
-                os.write(fd, payload)
+                _write_all(fd, payload, self._path)
                 os.fsync(fd)
             finally:
                 os.close(fd)
@@ -267,10 +268,12 @@ class ArtifactFolderStore:
 
     @staticmethod
     def clean_name(name: Any) -> str:
+        # NFC first, as the MCP tools send a name: a name pasted from macOS is decomposed.
+        name = unicodedata.normalize("NFC", str(name or ""))
         # Strip again after the cut: a cut that lands on a space would keep it,
         # and resolve_path compares stored names stripped, so the next resolve
         # of the same long path would miss the folder and create another.
-        cleaned = str(name or "").strip()[:_MAX_FOLDER_NAME_CHARS].rstrip()
+        cleaned = name.strip()[:_MAX_FOLDER_NAME_CHARS].rstrip()
         if not cleaned:
             raise ArtifactValidationError("folder name required")
         return cleaned
@@ -490,6 +493,12 @@ class ArtifactFolderStore:
           from the root by (case-insensitive) name. When ``create_missing``
           is True, missing segments are created (``mkdir -p`` semantics);
           otherwise a missing segment raises :class:`ArtifactNotFoundError`.
+          A folder whose own name holds the separator (``"UI/UX"``) is listed
+          with that path, which the walk splits: where the walk misses before
+          creating anything, the longest run of leading segments that IS a
+          listed folder path (:meth:`breadcrumb`, compared segment by segment as
+          the walk compares names) carries it on from that folder. The walk runs
+          first, so a path that resolved by name still resolves the same way.
 
         ``as_parent`` is for a path a new folder will be created under: a missing
         segment too deep to hold that child is refused here, before anything is
@@ -515,11 +524,14 @@ class ArtifactFolderStore:
             # this attempt so in-memory state never drifts from disk.
             snapshot_len = len(self._folders)
             created_any = False
+            # The same truncation create applies, so a segment over _MAX_FOLDER_NAME_CHARS
+            # matches its stored folder instead of minting a duplicate.
+            norm = tuple(self.clean_name(seg).lower() for seg in segments)
+            listed: dict[tuple[str, ...], str] | None = None
+            i = 0
             try:
-                for seg in segments:
-                    # The same truncation create applies, so a segment over _MAX_FOLDER_NAME_CHARS
-                    # matches its stored folder instead of minting a duplicate.
-                    seg_norm = self.clean_name(seg).lower()
+                while i < len(norm):
+                    seg, seg_norm = segments[i], norm[i]
                     match = next(
                         (
                             f
@@ -529,6 +541,13 @@ class ArtifactFolderStore:
                         ),
                         None,
                     )
+                    if match is None and not created_any:
+                        if listed is None:
+                            listed = self._listed_paths_locked(by_id)
+                        jump = next((j for j in range(len(norm), i, -1) if norm[:j] in listed), 0)
+                        if jump:
+                            parent, i = listed[norm[:jump]], jump
+                            continue
                     if match is None:
                         if not create_missing:
                             raise ArtifactNotFoundError(f"folder path not found: {ref}")
@@ -545,6 +564,7 @@ class ArtifactFolderStore:
                         self._folders.append(match)
                         created_any = True
                     parent = match["id"]
+                    i += 1
             except (ArtifactValidationError, ArtifactNotFoundError):
                 # Discard folders appended during this failed attempt.
                 del self._folders[snapshot_len:]
@@ -557,6 +577,21 @@ class ArtifactFolderStore:
                     del self._folders[snapshot_len:]
                     raise
             return parent
+
+    def _listed_paths_locked(self, by_id: dict[str, dict[str, Any]]) -> dict[tuple[str, ...], str]:
+        """Each folder's listed path, as the walk's lowercased segments, to its id.
+
+        Called with ``self._lock`` held. Where two folders list the same path, the
+        first in listing order keeps it.
+        """
+        out: dict[tuple[str, ...], str] = {}
+        for f in self._ordered():
+            path = self._path_of(by_id, f["id"], FOLDER_PATH_SEP)
+            key = tuple(
+                self.clean_name(s).lower() for s in path.split(FOLDER_PATH_SEP) if s.strip()
+            )
+            out.setdefault(key, str(f["id"]))
+        return out
 
     def breadcrumb(self, folder_id: str, sep: str = FOLDER_PATH_SEP) -> str:
         """Render a folder's ancestry root→leaf as a ``sep``-joined path."""
