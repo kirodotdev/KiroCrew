@@ -271,6 +271,12 @@ def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
             legacy_changes(params, before), rec.get("changes")
         ):
             fields["changes"] = rec["changes"]
+    if kind == catalog.KIND_MCP_INSTALL:
+        # A card stored before it said the server lands switched off is the same
+        # card without that row: it is kept, and shows the current rows.
+        shown = [r for r in fields["changes"] if r.get("field") != "enabled"]
+        if _same(shown, rec.get("changes")):
+            rec = {**rec, "changes": fields["changes"]}
     # ``risk`` is re-derived rather than compared: a build that reclassifies a
     # setting would otherwise drop every authentic card on it, with its history
     # and Undo, and the record then carries the risk this build derives.
