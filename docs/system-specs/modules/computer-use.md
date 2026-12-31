@@ -4180,6 +4180,10 @@ them gets the same kind of answer (`what_changed.was_item`). That is said once: 
 it means the element that has the number now. A read that was to go less deep, or to fewer rows, than
 the one before does not tell that a menu closed.
 
+A list of a page that is closed keeps its chosen item in the tree, right under its button. A key that
+confirms is not sent to that one either (`what_changed.of_closed_list`), each time: the item takes no
+key, and the list that has the focus sends the form off with it (measured in Chrome).
+
 Chrome has an open list twice in its tree, in the page and as the menu that macOS draws. A press on
 the page's item sets the choice and leaves the menu open, and a second press takes the choice back
 (measured). So the key on an item of the page goes to the drawn item in the same place of a menu with
