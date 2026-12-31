@@ -750,6 +750,44 @@ def _h_body(resp):
     return json.loads(resp.body.decode("utf-8"))
 
 
+# Not in TestHandlerBoundary: it fakes a Linux platform, and on Windows a real sign-in
+# cannot be saved under that.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("year", [2000, 2099], ids=["lapsed", "valid"])
+async def test_identity_endpoint_suggests_nothing_for_a_stored_work_account(
+    tmp_path, monkeypatch, year
+):
+    from datetime import datetime, timezone
+
+    from kiro_crew.auth import bridge
+    from kiro_crew.auth.store import KasToken, TokenStore
+    from kiro_crew.dashboard import handlers_cloud as hc
+
+    store = TokenStore(tmp_path)
+    store.save(
+        KasToken(
+            access_token="atk",
+            expires_at=datetime(year, 1, 1, tzinfo=timezone.utc),
+            provider="ExternalIdp",
+            identity="external_idp",
+        )
+    )
+    monkeypatch.setattr(bridge, "default_token_store", lambda: store)
+
+    async def _vault() -> bool:
+        return True
+
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.sessions._vault_owns_usage", _vault)
+    resp = await hc.api_cloud_identity(
+        _h_req("GET", "/api/cloud/identity", state=_h_state(tmp_path))
+    )
+    assert _h_body(resp) == {
+        "identity": {"account_type": "ExternalIdP"},
+        "suggested_target": None,
+        "discovery": "unknown",
+    }
+
+
 @pytest.mark.asyncio
 class TestHandlerBoundary:
     @pytest.fixture(autouse=True)
@@ -871,40 +909,6 @@ class TestHandlerBoundary:
             _h_req("GET", "/api/cloud/identity", state=self._state(tmp_path), slack=True)
         )
         assert denied.status == 403
-
-    @pytest.mark.parametrize("year", [2000, 2099], ids=["lapsed", "valid"])
-    async def test_identity_endpoint_suggests_nothing_for_a_stored_work_account(
-        self, tmp_path, monkeypatch, year
-    ):
-        from datetime import datetime, timezone
-
-        from kiro_crew.auth import bridge
-        from kiro_crew.auth.store import KasToken, TokenStore
-        from kiro_crew.dashboard import handlers_cloud as hc
-
-        store = TokenStore(tmp_path)
-        store.save(
-            KasToken(
-                access_token="atk",
-                expires_at=datetime(year, 1, 1, tzinfo=timezone.utc),
-                provider="ExternalIdp",
-                identity="external_idp",
-            )
-        )
-        monkeypatch.setattr(bridge, "default_token_store", lambda: store)
-
-        async def _vault() -> bool:
-            return True
-
-        monkeypatch.setattr("kiro_crew.dashboard.handlers.sessions._vault_owns_usage", _vault)
-        resp = await hc.api_cloud_identity(
-            _h_req("GET", "/api/cloud/identity", state=self._state(tmp_path))
-        )
-        assert _h_body(resp) == {
-            "identity": {"account_type": "ExternalIdP"},
-            "suggested_target": None,
-            "discovery": "unknown",
-        }
 
     async def test_identity_endpoint_reaches_kiro_cli_only_via_sessions_helper(
         self, tmp_path, monkeypatch
