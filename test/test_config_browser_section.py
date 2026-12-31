@@ -231,6 +231,7 @@ class TestRoundTrip:
             "credentials": {"enabled": None, "domains": []},
             "recording": {"enabled": True, "max_session_mb": 200, "max_total_mb": 1024},
             "run": {"max_ops": 0, "max_repeats": 0, "max_minutes": 0},
+            "windows": {"max_open": 4, "idle_minutes": 15},
         }
 
     def test_the_retired_first_run_flag_is_dropped_on_save(self, cfg_home):
@@ -271,6 +272,9 @@ class TestLocalOrigins:
             "app.lvh.me:3000",
             "kubernetes.docker.internal:6443",
             "devbox:8080",
+            "10.0.0.1:80",
+            "172.31.255.254:8443",
+            "192.168.0.1:443",
         ):
             assert re.fullmatch(pattern, ok), ok
             assert coerce_browser_local_origins([ok]) == [ok]
@@ -285,6 +289,13 @@ class TestLocalOrigins:
             "0.0.0.0:80",
             "LOCALHOST:1",
             "myapp.test:0",
+            "10.0.0.1",
+            "010.0.0.1:80",
+            "10.0.0.256:80",
+            "169.254.169.254:80",
+            "100.64.0.1:80",
+            "172.32.0.1:80",
+            "8.8.8.8:80",
         ):
             assert not re.fullmatch(pattern, bad), bad
             if bad == bad.lower():  # the coercer folds case; the PATCH refuses it

@@ -13,7 +13,8 @@ vi.mock('../../../api/dashboardConfigQuery', () => ({
 }))
 
 const previous = i18next.language
-afterEach(async () => { await i18next.changeLanguage(previous) })
+// The modal is still mounted here and redraws in the restored language.
+afterEach(async () => { await act(async () => { await i18next.changeLanguage(previous) }) })
 
 // One match each for aws_key, local_path and internal_url, in that pattern order.
 const THREE_KINDS = 'set AKIAIOSFODNN7EXAMPLE in /home/alice/app and open http://localhost:3000'

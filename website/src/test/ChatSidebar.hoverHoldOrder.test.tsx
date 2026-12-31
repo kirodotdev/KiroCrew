@@ -447,6 +447,80 @@ describe('ChatSidebar – a held row anchors within its own folder', () => {
   })
 })
 
+describe('ChatSidebar – a held row below a pinned folder conductor', () => {
+  // The folder-conductor preview lifts the session that opened the others to the
+  // top of its folder, OUTSIDE the list the hold seats rows in. It shares the
+  // folder's nav scope, so only its container marker keeps it out of the frame.
+  const CREW: ChatFolder[] = [{ id: 'crew', name: 'Crew', order: 0 } as ChatFolder]
+  const LEAD = { ...slot('lead', 'lead', ago(9 * HOUR)), folder_id: 'crew' } as unknown as ChatSlot
+  const opened = (key: string, lastTs: string): ChatSlot =>
+    ({ ...slot(key, key, lastTs), folder_id: 'crew', parent: { slot: 'lead', key: 'lead' } } as unknown as ChatSlot)
+
+  const W1 = opened('w1', ago(2 * HOUR))
+  const W2 = opened('w2', ago(3 * HOUR))
+  const W3 = opened('w3', ago(4 * HOUR))
+  // w3 becomes the newest worker, so the sort wants it above w1.
+  const W3_BUMPED = opened('w3', ago(MIN))
+
+  let restoreRects: (() => void) | null = null
+  const stubRowHeights = (byKey: Record<string, number>) => {
+    const orig = Element.prototype.getBoundingClientRect
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      const key = this.getAttribute?.('data-session-row')
+      const h = key ? byKey[key] : undefined
+      if (h == null) return orig.call(this)
+      return { height: h, width: 240, top: 0, left: 0, right: 240, bottom: h, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+    }
+    restoreRects = () => { Element.prototype.getBoundingClientRect = orig }
+  }
+  beforeEach(() => localStorage.setItem('mc-preview-folder-conductor', '1'))
+  afterEach(() => { restoreRects?.(); restoreRects = null })
+
+  const HEIGHTS = { lead: 40, w1: 40, w2: 40, w3: 40 }
+
+  it('keeps the hovered row in its seat when the lane commits with nothing re-sorted', () => {
+    // Heights force the pixel path, as in the folder case above.
+    stubRowHeights(HEIGHTS)
+    const { rerender } = renderSidebar([LEAD, W1, W2, W3], CREW)
+    // Pinned first although it is the oldest row in the folder.
+    expect(renderedKeys()).toEqual(['lead', 'w1', 'w2', 'w3'])
+
+    hover('w2')
+    // The same order again: what a click that switches the open session commits.
+    rerender([LEAD, W1, W2, W3])
+
+    // w2 was read 40px down its list. Counting the conductor into the anchor puts
+    // it 80px down, and the only seat that far into the list is below w3.
+    expect(renderedKeys()).toEqual(['lead', 'w1', 'w2', 'w3'])
+  })
+
+  it('holds the hovered row at its own offset while a sibling sorts in above it', () => {
+    stubRowHeights(HEIGHTS)
+    const { rerender } = renderSidebar([LEAD, W1, W2, W3], CREW)
+
+    hover('w2')
+    rerender([LEAD, W1, W2, W3_BUMPED])
+
+    // w2 keeps the second seat of its list, so w1 takes the one it would have
+    // moved into. An anchor one row too deep seats it last, where the sort put it.
+    expect(renderedKeys()).toEqual(['lead', 'w3', 'w2', 'w1'])
+
+    leaveSidebar()
+    expect(renderedKeys()).toEqual(['lead', 'w3', 'w1', 'w2'])
+  })
+
+  it('never displaces the conductor itself when it is the hovered row', () => {
+    stubRowHeights(HEIGHTS)
+    const { rerender } = renderSidebar([LEAD, W1, W2, W3], CREW)
+
+    hover('lead')
+    rerender([LEAD, W1, W2, W3_BUMPED])
+
+    // Its position is fixed, so the list below it sorts in full.
+    expect(renderedKeys()).toEqual(['lead', 'w3', 'w1', 'w2'])
+  })
+})
+
 describe('ChatSidebar – a held row emits no date-segment header', () => {
   // One folder so the flat-view toggle exists; the flat lane is the only slot
   // list that renders date segments.

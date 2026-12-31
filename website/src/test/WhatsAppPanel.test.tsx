@@ -188,7 +188,7 @@ describe('WhatsAppPanel — the neonize dependency', () => {
     seed({ ...missing, sdk_install_supported: false, sdk_install_command: '' })
     renderWithProviders(<WhatsAppPanel />)
     await waitFor(() =>
-      expect(screen.getByText(/cannot install extra packages, so neonize cannot be added here/)).toBeInTheDocument(),
+      expect(screen.getByText(/where pip can install neonize/)).toBeInTheDocument(),
     )
     expect(screen.queryByTestId('sdk-install-command')).toBeNull()
     expect(document.body.textContent).not.toContain('pip install')
@@ -302,6 +302,68 @@ describe('WhatsAppPanel — pairing', () => {
     expect(await screen.findByTestId('whatsapp-expired', {}, { timeout: 4000 })).toBeInTheDocument()
     expect(document.querySelector('img[src^="data:image/png"]')).toBeNull()
     expect(screen.getByTestId('whatsapp-expired-detail')).toHaveTextContent(/restart the gateway/)
+  })
+
+  it('ends the wait on a failure before a code, and a retry reads its own status', async () => {
+    // A never-paired device whose connection fails stays `unpaired` (it has no
+    // link to call broken), so the wait must end on that state too.
+    seed({ connected: false, state: 'pairing' })
+    const status = vi.spyOn(api, 'whatsAppQrStatus').mockResolvedValue({
+      state: 'pairing',
+      qr_data_url: null,
+      qr_expired: false,
+      detail: 'waiting for first QR',
+    })
+    vi.spyOn(api, 'whatsAppQrStart').mockResolvedValue({ ok: true, state: 'pairing' })
+    renderWithProviders(<WhatsAppPanel />)
+    const button = await screen.findByRole('button', { name: /Show pairing code/ })
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+    expect(await screen.findByTestId('whatsapp-qr')).toBeInTheDocument()
+
+    status.mockResolvedValue({
+      state: 'unpaired',
+      qr_data_url: null,
+      qr_expired: false,
+      detail: 'WhatsApp sent no pairing code within 60 s; restart the gateway to try again',
+    })
+    expect(await screen.findByTestId('whatsapp-error', {}, { timeout: 4000 })).toHaveTextContent(
+      /no pairing code within 60 s/,
+    )
+    expect(screen.queryByTestId('whatsapp-qr')).toBeNull()
+
+    // The operator restarts the gateway and tries again: that attempt reads its
+    // own status, not the failure the last one ended on.
+    status.mockResolvedValue({
+      state: 'pairing',
+      qr_data_url: 'data:image/png;base64,AAAA',
+      qr_expired: false,
+      detail: 'scan the QR code from your phone',
+    })
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+    await waitFor(() => expect(document.querySelector('img[src^="data:image/png"]')).not.toBeNull())
+    expect(screen.queryByTestId('whatsapp-error')).toBeNull()
+  })
+
+  it('keeps waiting through a state that gives no reason, such as a reload', async () => {
+    seed({ connected: false, state: 'pairing' })
+    const status = vi.spyOn(api, 'whatsAppQrStatus').mockResolvedValue({
+      state: 'disabled',
+      qr_data_url: null,
+      qr_expired: false,
+      detail: '',
+    })
+    vi.spyOn(api, 'whatsAppQrStart').mockResolvedValue({ ok: true, state: 'pairing' })
+    renderWithProviders(<WhatsAppPanel />)
+    const button = await screen.findByRole('button', { name: /Show pairing code/ })
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+    await waitFor(() => expect(status.mock.calls.length).toBeGreaterThanOrEqual(2), {
+      timeout: 4000,
+    })
+    expect(screen.getByTestId('whatsapp-qr')).toBeInTheDocument()
+    expect(screen.queryByTestId('whatsapp-error')).toBeNull()
   })
 
   it('does not offer a code the gateway cannot produce', async () => {

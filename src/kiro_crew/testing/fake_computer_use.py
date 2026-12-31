@@ -188,6 +188,8 @@ class FakeNode:
     frame: "tuple[float, float, float, float] | None" = None
     traits: tuple[str, ...] = ()
     focused: bool = False
+    on: "bool | None" = None
+    described: bool = False
 
     @property
     def secure(self) -> bool:
@@ -370,9 +372,7 @@ class FakeComputerUseBackend(ComputerUseBackend):
 
     def probe_permissions(self) -> PermissionProbe:
         return PermissionProbe(
-            accessibility=PERMISSION_GRANTED,
-            screen_recording=PERMISSION_GRANTED,
-            responsible_hint="fake backend",
+            accessibility=PERMISSION_GRANTED, screen_recording=PERMISSION_GRANTED
         )
 
     def verify_anchor(self, app: AppRef) -> "str | None":
@@ -832,6 +832,8 @@ def _walk(
                 frame=None if node.secure else node.frame,
                 traits=node.visible_traits,
                 focused=node.focused,
+                on=node.on,
+                described=node.described,
             )
         )
         for child in reversed(node.children):

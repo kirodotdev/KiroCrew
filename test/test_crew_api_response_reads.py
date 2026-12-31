@@ -11,7 +11,6 @@ import json
 from typing import Any
 
 import pytest
-import yaml
 from test_crew_api_response_stream import _ask_stream, _events
 from test_crew_api_responses import (
     AS_OWNER,
@@ -26,6 +25,7 @@ from test_crew_api_responses import (
     _valid,
 )
 from test_crew_api_responses import client as _responses_client
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_response_reads as reads
 from kiro_crew.dashboard import crew_api_response_records as records
@@ -39,7 +39,7 @@ from kiro_crew.testing.synthetic_credentials import synth
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 client = _responses_client  # the route fixture of the POST tests
-PUBLIC_SPEC = yaml.safe_load((SPEC_DIR / "crew-public.yaml").read_text(encoding="utf-8"))
+PUBLIC_SPEC = load_yaml_file(SPEC_DIR / "crew-public.yaml")
 UNKNOWN = "resp_" + "0" * 32
 TALK = {
     "model": MODEL,
@@ -106,7 +106,10 @@ async def test_a_streamed_turn_sends_its_events_again(client) -> None:
     after = await _replayed(client, response_id, "stream=true&starting_after=3")
     assert after == sent[4:]
     assert [event["sequence_number"] for event in after][0] == 4
-    assert await _replayed(client, response_id, "stream=true&starting_after=999") == []
+    # Never an empty stream: the last event alone, and past it the whole stream again.
+    last = sent[-1]["sequence_number"]
+    assert await _replayed(client, response_id, f"stream=true&starting_after={last}") == sent[-1:]
+    assert await _replayed(client, response_id, "stream=true&starting_after=999") == sent
 
 
 @pytest.mark.asyncio

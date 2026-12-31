@@ -12,6 +12,7 @@ from __future__ import annotations
 import fnmatch
 import logging
 import os
+import stat
 import unicodedata
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -24,6 +25,8 @@ from kiro_crew.dashboard.handlers._shared_skill_catalog import (
 )
 from kiro_crew.dashboard.handlers._shared_skill_roots import (
     _edition_skill_roots,
+    listing_resolve,
+    one_listing_view,
     resolved_skill_file,
     split_package_key,
 )
@@ -392,7 +395,7 @@ def _agents_loading_skill_indexed(skill_md: Path, index: _AgentMatchIndex) -> li
         if not resolved:
             resolved = True
             try:
-                candidate = str(Path(target).resolve(strict=True))
+                candidate = str(listing_resolve(Path(target), strict=True))
             except OSError:
                 candidate = target
             real = candidate if candidate != target else None
@@ -492,14 +495,31 @@ def _load_parsed_agents() -> list[tuple[str, dict[str, Any], Path]]:
     (sidecars, symlink loops, sensitive targets, oversized files, and
     invalid JSON are skipped best-effort rather than 500ing the response).
     Rows are shared with that cache: treat them as read-only.
+
+    Kiro Crew's own generated specs (a side turn's ``<agent>--readonly`` copy,
+    an app launch copy) are left out, as every agent picker leaves them out
+    (:func:`~kiro_crew.agent_discovery.is_internal_agent_spec`): none of them is
+    an agent a person can pick, and a copy of an agent's ``resources`` would
+    credit each of its skills to a second name.
     """
+    # Imported here: every module-level name of this family is served by the
+    # ``_shared`` facade, and these are not part of that surface.
+    from types import SimpleNamespace
+
+    from kiro_crew.agent_discovery import is_internal_agent_spec
+
     parsed: list[tuple[str, dict[str, Any], Path]] = []
     for agents_dir in _agent_dirs():
         for data, agent_path in parsed_agent_specs(
             agents_dir, operation="skills_loaded_by_agents", source="dashboard"
         ):
-            name = data.get("name") or agent_path.stem
-            parsed.append((str(name), data, agent_path))
+            name = str(data.get("name") or agent_path.stem)
+            row = SimpleNamespace(
+                name=name, filename=agent_path.name, description=data.get("description")
+            )
+            if is_internal_agent_spec(row):
+                continue
+            parsed.append((name, data, agent_path))
     return parsed
 
 
@@ -590,7 +610,85 @@ def collect_skills_blocking(
 
     The capability-manager fetch is intentionally NOT done here (it is async);
     the caller awaits it and hands us the structured rows.
+
+    One build resolves each folder once (:func:`one_listing_view`); nothing it
+    resolved outlives the call, so every call reads the disk as it is.
     """
+    with one_listing_view():
+        return _collect_skills_in_view(skills_loader, package_skills, project_dir)
+
+
+def project_adds_no_skills(project_dir: Path) -> bool:
+    """Whether :func:`collect_skills_blocking` gives *project_dir* the projectless rows.
+
+    True when the project is nowhere in the build: it has no ``.kiro/skills``
+    entry (the only folder its rows come from), and every agent's ``skill://``
+    mapping expands the same with and without it and lands outside it, so no
+    workspace-relative glob anchors there and no canonical spelling skips a
+    prefix inside it. A Bot's own workspace is the usual case. False for
+    anything this cannot settle: a relative path (the build expands ``~``, so it
+    may read another folder), an unreadable path, or a ``.kiro`` that is a
+    link or a file. ``.kiro`` is opened once, without following a link, and
+    ``skills`` is looked up in the folder that open returned, so nothing is
+    looked through between the two (the build's confined walk follows no link
+    either, and a link target can be a UNC path). On a platform that cannot
+    safely traverse a project tree, this answers False before touching the
+    project.
+
+    Every branch of the build that reads *project_dir* is one of those three,
+    so a new read of it there must add its condition here. The build's trust
+    check and its package-row qualifier take it too, and they reach only
+    project rows or the ``.kiro/skills`` root.
+    """
+    # Imported here: every module-level name of this family is served by the
+    # ``_shared`` facade, and these are not part of that surface.
+    from kiro_crew.platform_compat import pin_directory
+    from kiro_crew.skill_trust import project_skill_traversal_supported
+
+    if not project_skill_traversal_supported() or not os.path.isabs(project_dir):
+        return False
+
+    try:
+        try:
+            kiro = pin_directory(project_dir / ".kiro")
+        except FileNotFoundError:
+            pass
+        else:
+            try:
+                os.stat("skills", dir_fd=kiro, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                return False
+            finally:
+                os.close(kiro)
+        project = os.path.normcase(os.path.abspath(project_dir))
+        agents = _load_parsed_agents()
+    except (OSError, ValueError):
+        return False
+    inside = os.path.join(project, "")
+    for _name, data, agent_path in agents:
+        resources = data.get("resources") or []
+        if not isinstance(resources, list):
+            continue
+        for uri in resources:
+            if not isinstance(uri, str):
+                continue
+            glob = expand_skill_uri(uri, agent_path, project_dir=project_dir)
+            if glob != expand_skill_uri(uri, agent_path):
+                return False
+            if glob:
+                spelled = os.path.normcase(os.path.abspath(glob))
+                if spelled == project or spelled.startswith(inside):
+                    return False
+    return True
+
+
+def _collect_skills_in_view(
+    skills_loader: Any,
+    package_skills: list[dict[str, Any]],
+    project_dir: Path | None,
+) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = skills_loader.list_skills()
     for s in result:
         s.setdefault("source", "kirocrew")
@@ -706,9 +804,9 @@ def _skill_file_identity(row: dict[str, Any]) -> tuple[int, int] | None:
     if not raw:
         return None
     try:
-        if os.path.isdir(raw):
-            raw = os.path.join(raw, "SKILL.md")
         st = os.stat(raw)
+        if stat.S_ISDIR(st.st_mode):
+            st = os.stat(os.path.join(raw, "SKILL.md"))
     except (OSError, ValueError):
         return None
     if not st.st_ino:
@@ -837,7 +935,7 @@ def _warn_skills_outside_roots(package_skills: list[dict[str, Any]]) -> None:
     resolved_roots = []
     for r in roots:
         try:
-            resolved_roots.append(r.resolve())
+            resolved_roots.append(listing_resolve(r))
         except OSError:
             continue
     for row in package_skills:
@@ -845,7 +943,7 @@ def _warn_skills_outside_roots(package_skills: list[dict[str, Any]]) -> None:
         if not raw:
             continue
         try:
-            p = Path(raw).resolve()
+            p = listing_resolve(Path(raw))
         except OSError:
             continue
         if not any(p == root or root in p.parents for root in resolved_roots):

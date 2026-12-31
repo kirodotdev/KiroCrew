@@ -23,7 +23,7 @@ from kiro_crew import platform_compat as pc
 from kiro_crew import platform_compat_runtime as pc_runtime
 from kiro_crew.cloud import connect as cloud_connect
 from kiro_crew.cloud import login as cloud_login
-from kiro_crew.computer_use import launch_windows
+from kiro_crew.computer_use import launch_windows, windows_desktop
 from kiro_crew.testing.wait import default_timeout
 
 NAME = "NoDefaultCurrentDirectoryInExePath"
@@ -165,6 +165,36 @@ def test_config_edit_starts_the_editor_with_the_users_environment(monkeypatch, t
     assert seen["env"] == dict(os.environ)
 
 
+@pytest.mark.parametrize("windows", [False, True])
+@pytest.mark.parametrize("kind", ["unresolved", "with-arguments", "folder", "not-executable"])
+def test_an_editor_that_cannot_start_prints_one_line_and_exits_1(
+    monkeypatch, tmp_path, capsys, windows, kind
+):
+    folder = tmp_path / "an-editor-folder"
+    folder.mkdir()
+    plain = tmp_path / "not-executable"
+    plain.write_text("")
+    editor = {
+        "unresolved": "qrnoexist",
+        "with-arguments": "qrnoexist --wait",
+        "folder": str(folder),
+        "not-executable": str(plain),
+    }[kind]
+    # An empty PATH, so a bare name resolves nowhere whatever this host has installed.
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
+    monkeypatch.setattr(pc, "IS_WINDOWS", windows)
+
+    with pytest.raises(SystemExit) as exc:
+        cli_config._run_editor(editor, tmp_path / "config.json")
+
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1
+    assert repr(editor) in err
+    assert "Set EDITOR to one program on PATH with no arguments" in err
+    assert err.rstrip().endswith("e.g. notepad" if windows else "e.g. vi")
+
+
 def _record_writes(monkeypatch, events: list[tuple[str, ...]]) -> None:
     """From here on, record the setting's ``os.unsetenv``/``os.putenv`` calls instead.
 
@@ -202,6 +232,7 @@ def _open_with(monkeypatch, opener: str, events: list[tuple[str, ...]]) -> None:
         return True
 
     if opener == "kirocrew open":
+        monkeypatch.setattr(windows_desktop, "session_id", lambda: 1)
         monkeypatch.setattr(cli_open, "os", _module_with(os, startfile=launched))
         assert cli_open.open_url(TARGET, platform="win32") == (True, "os.startfile")
         return
@@ -273,6 +304,7 @@ def test_a_failed_opener_child_reads_as_the_opener_failing(monkeypatch):
 
     monkeypatch.setattr(cloud_login, "_browser_open_supported", lambda: True)
     monkeypatch.setattr(cloud_login, "webbrowser", _module_with(webbrowser, open=in_process))
+    monkeypatch.setattr(windows_desktop, "session_id", lambda: 1)
     monkeypatch.setattr(cli_open, "os", _module_with(os, startfile=in_process))
 
     assert cloud_login._open_browser(TARGET) is False

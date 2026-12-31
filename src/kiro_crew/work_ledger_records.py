@@ -26,6 +26,7 @@ from kiro_crew.work_vocab import (
     WORK_VERDICTS,
     WORK_WORKER_STATUSES,
     coerce_ask,
+    coerce_deliverables,
     coerce_discussion,
     coerce_retired_bindings,
 )
@@ -311,10 +312,10 @@ class ConductorRecord:
     #: changes the round or starts a new goal. The tracer rolls a round's trace over
     #: by its age. Rides no crew-log entry: a rebuild keeps the cache's.
     round_started_at: str = ""
-    #: The person's worker guidance choice for this conductor chat, ``{"allowed":
-    #: [names], "default": name}`` (:mod:`kiro_crew.worker_guidance`). Written only
-    #: by the dashboard owner's route, never by the conductor; ``None`` until set.
-    #: Rides no crew-log entry: a rebuild keeps the cache's.
+    #: A per-chat worker guidance choice, ``{"allowed": [names], "default": name}``,
+    #: that an older build stored. Nothing reads or writes it now (every usable file
+    #: is offered, :mod:`kiro_crew.worker_guidance`); it is kept as stored so a
+    #: header write never drops it. Rides no crew-log entry: a rebuild keeps the cache's.
     worker_guidance: dict[str, Any] | None = None
 
     @property
@@ -417,7 +418,7 @@ class WorkItem:
     Conductor-owned: ``title``, ``acceptance``, ``state``, ``verdict``, ``decision``,
     ``worker_session_key``, ``round``, ``fails``, ``pending_wake_at``, ``ask``.
     Worker-owned: ``status``, ``reason``, ``wake_at``, ``summary``, ``artifacts``,
-    ``pr``, ``discussion``, ``last_report_at``, ``received_at``.
+    ``pr``, ``discussion``, ``deliverables``, ``last_report_at``, ``received_at``.
     Server-owned: ``item_id``, ``created_at``, ``closed_at``, ``decided_at``,
     ``pending_since``.
 
@@ -488,6 +489,11 @@ class WorkItem:
     #: (:func:`~kiro_crew.work_vocab.coerce_discussion`), or ``None``. Every report
     #: replaces it, so one without it clears it. Serialized only when set.
     discussion: dict[str, Any] | None = None
+    #: The files and links the worker reported as asked-for output, ``{seq, ref, at}``
+    #: rows newest first (:func:`~kiro_crew.work_vocab.coerce_deliverables`). A report
+    #: ADDS to it rather than replacing it, and one that names any wakes the conductor.
+    #: Serialized only when non-empty.
+    deliverables: list[dict[str, Any]] = field(default_factory=list)
     #: The worker guidance a dispatch ran with, ``{"name", "path", "hash"}``
     #: (:mod:`kiro_crew.worker_guidance`). Server-owned, set once at create. Rides
     #: no crew-log entry: a rebuild keeps the cache's.
@@ -518,6 +524,8 @@ class WorkItem:
             out["ask"] = dict(self.ask)
         if self.discussion:
             out["discussion"] = dict(self.discussion)
+        if self.deliverables:
+            out["deliverables"] = [dict(row) for row in self.deliverables]
         if self.guidance:
             out["guidance"] = dict(self.guidance)
         return out
@@ -589,6 +597,7 @@ class WorkItem:
             pending_wake_at=_as_opt_str(raw.get("pending_wake_at")) or None,
             ask=coerce_ask(raw.get("ask")),
             discussion=coerce_discussion(raw.get("discussion")),
+            deliverables=coerce_deliverables(raw.get("deliverables")),
             guidance=coerce_guidance(raw.get("guidance")),
             recorded_at=_as_str(raw.get("recorded_at")),
             schema=_as_int(raw.get("schema"), SCHEMA_VERSION),

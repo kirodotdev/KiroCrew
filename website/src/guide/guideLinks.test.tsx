@@ -5,7 +5,7 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -24,6 +24,7 @@ import { GUIDE_CAUTION_LOCATIONS, GUIDE_PLANS } from '../uiLocations/guidePlans.
 import { i18nT } from '../i18n/t'
 import type { Guide } from '../api/guide'
 import { GuideProvider } from './GuideContext'
+import { loadGuideEngine } from './guideEngineLoader'
 import GuideLinkNotice from './guideLinkNotice'
 import GoLinkPage from './GoLinkPage'
 import GoLink from './GoLink'
@@ -74,6 +75,12 @@ describe('what a link may open (B1-B4)', () => {
       for (const p of plan.placements) for (const st of p.steps) expect(st.caution, id).not.toBe(true)
     }
     expect(opened).toBeGreaterThan(0)
+  })
+
+  it('opens a setting whose id a label rename moved, by its old id', () => {
+    const current = resolveGuideLink(guideLinkPath('setting', 'developer.kiro-agent-sub-agents'))
+    expect(current).not.toEqual({ ok: false, reason: 'unknown' })
+    expect(resolveGuideLink(guideLinkPath('setting', 'developer.kas-sub-agents'))).toEqual(current)
   })
 
   it('says unknown for an id this build does not have', () => {
@@ -129,6 +136,11 @@ const opened = (sid: string): Guide => ({
   action_index: 0, step_index: 0, actions: [{ id: 'settings.show', params: { setting_id: sid } }],
   reason: '', expires_at: null, lease_expires_at: null,
 })
+
+// No guide is drawn until the lazily imported guide engine lands, and only
+// the first test to render one pays that import. Load it once up front, so an
+// offer's findBy waits on the pending read alone however slow the import is.
+beforeAll(async () => { await loadGuideEngine() })
 
 beforeEach(() => {
   opens = []

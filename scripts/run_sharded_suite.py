@@ -49,7 +49,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+# Only when it is missing: a test process has the root behind ``test/`` already.
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from defusedxml.ElementTree import ParseError, parse  # noqa: E402
 

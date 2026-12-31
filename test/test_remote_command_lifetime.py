@@ -1,6 +1,7 @@
 """A timed-out or retired guest command cannot leave its process group running."""
 
 import contextlib
+import functools
 import os
 import shlex
 import signal
@@ -10,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from own_thread_patch_helpers import patch_on_this_thread
 
 from kiro_crew.remote_session import workspace_tools as wt
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -59,9 +61,43 @@ def _wait_dead(pid: int) -> None:
 
 
 def _reap_leftover(pid: int) -> None:
-    """Kill a background job a failing test left behind, so no run leaks a process."""
+    """Kill a background job a failing test left behind, so no run leaks a process.
+
+    The orphan can be reaped between ``_alive``'s two reads, which then reports it
+    alive; a kill that finds no process means it is already gone.
+    """
     if _alive(pid):
-        os.kill(pid, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+
+@posix_groups
+def test_reap_leftover_accepts_a_pid_reaped_after_the_liveness_read(monkeypatch):
+    # _alive saw the zombie; the reaper won before the kill.
+    monkeypatch.setattr(sys.modules[__name__], "_alive", lambda pid: True)
+    with patch_on_this_thread(
+        "os.kill", side_effect=ProcessLookupError(3, "No such process")
+    ) as kill:
+        _reap_leftover(4242)
+    kill.assert_called_once_with(4242, signal.SIGKILL)
+
+
+@posix_groups
+def test_a_survivor_still_fails_the_wait_and_is_then_killed(monkeypatch):
+    # The cleanup only tolerates a pid that is gone: a live one still fails the test.
+    lapsing_wait = functools.partial(wait_until, timeout=0.2)  # flake-ok: must lapse on a live pid
+    monkeypatch.setattr(sys.modules[__name__], "wait_until", lapsing_wait)
+    survivor = subprocess.Popen(["sleep", "300"])
+    try:
+        with pytest.raises(AssertionError, match=f"pid {survivor.pid} still alive"):
+            try:
+                _wait_dead(survivor.pid)
+            finally:
+                _reap_leftover(survivor.pid)
+        assert survivor.wait(timeout=10) == -signal.SIGKILL
+    finally:
+        survivor.kill()
+        survivor.wait()
 
 
 @posix_groups
@@ -268,9 +304,7 @@ def test_a_timed_out_git_read_takes_its_whole_group_with_it(tmp_path):
     try:
         _wait_dead(pid)
     finally:
-        if _alive(pid):
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(pid, signal.SIGKILL)
+        _reap_leftover(pid)
 
 
 def test_stdio_retirement_unwinds_and_restores_signal_handler(tmp_path, monkeypatch):

@@ -1,0 +1,2 @@
+#50601
+permissions.crewApi and ctx.crew_api_token(): an installed App's own Crew API grant with the scopes the owner approved, made when the owner turns the App on.

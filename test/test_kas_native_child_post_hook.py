@@ -224,7 +224,9 @@ def test_the_dashboard_turn_fires_post_tool_use_once_with_the_shell_id(monkeypat
 
     monkeypatch.setattr(chat_runner, "_fire", _record)
     turn = SimpleNamespace(
-        client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)), _pending_tool_ids={}
+        client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)),
+        _pending_tool_ids={},
+        _pending_tool_inputs={},
     )
     asyncio.run(chat_runner._on_child_tool_finished(turn, _finished_event()))
     unmarked = _finished_event()
@@ -255,7 +257,9 @@ def test_the_dashboard_turn_redacts_the_output_as_for_its_own_call(monkeypatch) 
 
     secret = github_classic(seed=11)
     turn = SimpleNamespace(
-        client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)), _pending_tool_ids={}
+        client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)),
+        _pending_tool_ids={},
+        _pending_tool_inputs={},
     )
     asyncio.run(chat_runner._on_child_tool_finished(turn, _finished_event(f"key {secret}")))
     assert fired and secret not in fired[0]["tool_response"]["output"]
@@ -428,7 +432,9 @@ def test_each_turn_loop_meets_a_git_hook_with_the_childs_command(monkeypatch) ->
 
     monkeypatch.setattr(chat_runner, "_fire", _record)
     turn = SimpleNamespace(
-        client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)), _pending_tool_ids={}
+        client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)),
+        _pending_tool_ids={},
+        _pending_tool_inputs={},
     )
     asyncio.run(chat_runner._on_child_tool_finished(turn, _git_status_event()))
 
@@ -476,6 +482,7 @@ def test_the_dashboard_keeps_the_name_the_childs_permission_request_gave(monkeyp
     turn = SimpleNamespace(
         client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)),
         _pending_tool_ids={"child-tc": PostToolIdentity(tool_id="read_file")},
+        _pending_tool_inputs={},
     )
     asyncio.run(chat_runner._on_child_tool_finished(turn, event))
     assert fired and fired[0]["tool_id"] == "read_file"
@@ -557,7 +564,9 @@ def _dashboard_name(monkeypatch, event: AcpEvent) -> str:
 
     monkeypatch.setattr(chat_runner, "_fire", _record)
     turn = SimpleNamespace(
-        client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)), _pending_tool_ids={}
+        client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)),
+        _pending_tool_ids={},
+        _pending_tool_inputs={},
     )
     asyncio.run(chat_runner._on_child_tool_finished(turn, event))
     [name] = names

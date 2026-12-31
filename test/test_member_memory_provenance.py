@@ -36,7 +36,7 @@ def provenance(tmp_path, monkeypatch):
     namespaces = {100: "host", 42: "runtime", 45: "runtime"}
     # The owner belongs to the synthetic process tree, independent of pytest's PID.
     monkeypatch.setattr(auth, "os", SimpleNamespace(**{**vars(os), "getpid": lambda: 100}))
-    monkeypatch.setattr(auth, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(auth, "sys", SimpleNamespace(platform="linux", modules=sys.modules))
     monkeypatch.setattr(auth, "_request_peer_pid", lambda request: 45)
     monkeypatch.setattr(pc, "get_ppid", lambda pid: parent.get(pid, 1))
     monkeypatch.setattr(pc, "get_process_start_id", lambda pid: f"start-{pid}")
@@ -155,7 +155,8 @@ def windows_peer(provenance, monkeypatch):
         spawned={_AGENT: "30"},
         in_job={},
     )
-    monkeypatch.setattr(auth, "sys", SimpleNamespace(platform="win32"))
+    # ``modules`` too: the backend registry leg asks whether the registry is loaded.
+    monkeypatch.setattr(auth, "sys", SimpleNamespace(platform="win32", modules=sys.modules))
     # Nothing may open the peer's token: an elevated owner terminal refuses it.
     monkeypatch.setattr(pc, "process_owner_sid", Mock(side_effect=AssertionError("token read")))
     monkeypatch.setattr(windows_agent_job, "contains", lambda pid: state.in_job.get(pid, False))
@@ -597,7 +598,10 @@ def test_a_windows_script_cron_is_spawned_suspended(monkeypatch):
     from kiro_crew import cron_script
 
     source = Path(cron_script.__file__).read_text(encoding="utf-8")
-    assert source.count("_suspended_creation_flag()") == 2
+    # The script path uses the flag its tree Job resumes from; the command path the
+    # containment step's own flag.
+    assert source.count("_suspended_creation_flag()") == 1
+    assert source.count("| platform_compat.CREATE_SUSPENDED") == 1
     monkeypatch.setattr(pc, "IS_WINDOWS", False)
     assert cron_script._suspended_creation_flag() == 0
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
@@ -646,15 +650,21 @@ def test_a_child_spawned_without_the_suspended_flag_is_left_alone(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "module,spawns",
-    [("kiro_crew.task_executor", 1), ("kiro_crew.hook_runtime.script_hooks", 2)],
+    "module,flag,spawns",
+    [
+        ("kiro_crew.task_executor", "windows_agent_job.suspended_flag()", 1),
+        # Its tree Job resumes the hook after the agent job join.
+        ("kiro_crew.hook_runtime.script_hooks", "| platform_compat.CREATE_SUSPENDED", 2),
+    ],
 )
-def test_test_commands_and_script_hooks_start_suspended_and_join_the_agent_job(module, spawns):
+def test_test_commands_and_script_hooks_start_suspended_and_join_the_agent_job(
+    module, flag, spawns
+):
     """Both run agent-influenced code outside an agent runtime, so both are contained."""
     import importlib
 
     source = Path(importlib.import_module(module).__file__).read_text(encoding="utf-8")
-    assert source.count("windows_agent_job.suspended_flag()") == spawns
+    assert source.count(flag) == spawns
     assert source.count("await windows_agent_job.contain_async_child(") == 1
 
 
@@ -902,3 +912,30 @@ def test_seatbelt_read_probe_rejects_invalid_pid(tmp_path, seatbelt_read_probe, 
 def test_seatbelt_read_probe_requires_absolute_path(seatbelt_read_probe):
     assert pc.process_can_read_under_sandbox(45, Path("memory.db")) is None
     seatbelt_read_probe.load.assert_not_called()
+
+
+def test_a_child_left_for_its_tree_job_joins_without_a_resume(monkeypatch):
+    """Where a tree Job resumes the child, the agent job join comes first and resumes nothing."""
+    from kiro_crew import cron_script_procs, windows_agent_job
+
+    calls = []
+    monkeypatch.setattr(windows_agent_job, "suspended_flag", lambda: 4)
+    monkeypatch.setattr(windows_agent_job, "may_be_running", lambda pid: True)
+    monkeypatch.setattr(windows_agent_job, "join", lambda pid: calls.append("join") or True)
+    monkeypatch.setattr(pc, "resume_process_main_thread", lambda pid: calls.append("resume") or 1)
+    asyncio.run(windows_agent_job.contain_async_child(_AsyncChild(calls), resume=False))
+    cron_script_procs._contain_suspended_child(_AsyncChild(calls), resume=False)
+    assert calls == ["join", "join"]
+
+
+def test_the_script_cron_and_hook_join_the_agent_job_before_the_tree_job():
+    """The tree Job resumes the child, so the agent job join must come before it."""
+    from kiro_crew import cron_script
+    from kiro_crew.hook_runtime import script_hooks
+
+    for module, join in (
+        (cron_script, "_contain_suspended_child(proc, resume=False)"),
+        (script_hooks, "await windows_agent_job.contain_async_child("),
+    ):
+        source = Path(module.__file__).read_text(encoding="utf-8")
+        assert source.index(join) < source.index("start_in_tree_job"), module.__name__

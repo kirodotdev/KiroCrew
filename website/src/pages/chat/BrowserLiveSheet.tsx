@@ -50,7 +50,7 @@ export default function BrowserLiveSheet({ sessionKey }: { sessionKey: string })
             border: 0,
             background: 'var(--bg)',
             paddingTop: 'env(safe-area-inset-top)',
-            paddingBottom: 'env(safe-area-inset-bottom)',
+            paddingBottom: 'var(--safe-area-bottom)',
           }}
           data-testid="browser-live-sheet"
           // While the person holds the browser, Esc is the canvas's hand back, and

@@ -235,7 +235,9 @@ def spawn_progress_summary(state: dict[str, Any]) -> dict[str, Any]:
     done = state.get("done") is True
     error = state.get("error")
     reason = "none"
-    if done and error:
+    if done and state.get("start_rejected") is True:
+        reason = "spawn_rejected"
+    elif done and error:
         reason = "failed"
         if isinstance(error, str):
             if error.startswith("spawn rejected: no surface could show the approval prompt"):

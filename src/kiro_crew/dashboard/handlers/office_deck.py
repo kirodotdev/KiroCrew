@@ -17,9 +17,20 @@ data, and each paragraph's runs joined as drawn), and of the OOXML packages
 embedded in it, after a strict slide walk so a deck whose slides do not
 resolve is refused (``kiro_crew.pptx_text``); for a ``.ppt`` every text and
 string atom of its record stream (``kiro_crew.ppt_text``). Text over
-``MAX_SCREEN_TEXT_CHARS``, a part over the per-entry cap, a screen past its
-wall clock, or anything unreadable answers 422 ``unreadable_deck``, and the
-panel falls back to the LibreOffice path, which screens what it renders.
+``MAX_SCREEN_TEXT_CHARS``, a part over the per-entry cap, or anything unreadable
+answers 422 ``unreadable_deck`` and the panel falls back to the LibreOffice
+path, which screens what it renders. The text is read in a child process
+(``kiro_crew.office_extract``), and one that runs out of time or memory is
+unreadable too.
+
+The panel draws ``.xlsx`` / ``.xlsm`` / ``.docx`` the same way (``DOC_EXTS``,
+``website/src/components/officeDocRender.ts``), and the same package screen
+covers them: every XML member's text, each spreadsheet string and cell and
+each word paragraph joined as drawn, and the packages embedded one level
+deep. A workbook or document has no slides, so it skips the slide walk. On a
+refusal the panel shows its own preview instead: the ``/api/file-sheet``
+grid, which redacts each cell, or the ``/api/file-office-preview`` text,
+which redacts the text.
 
 Members that are not drawn as text (pictures, embedded fonts, printer
 settings, media, OLE storage) are not screened, so the bytes are not clean in
@@ -36,8 +47,8 @@ bytes read from the one checked handle and screened, never a second open.
 from __future__ import annotations
 
 import asyncio
-import io
 import os
+import time
 
 from aiohttp import web
 
@@ -45,11 +56,16 @@ from kiro_crew.bounded_read import bounded_read
 from kiro_crew.dashboard.handlers import files as _files
 from kiro_crew.dashboard.handlers import office_slides as _slides
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-from kiro_crew.doc_parser import extract_slides
-from kiro_crew.ppt_text import PptTextError, ppt_text
-from kiro_crew.pptx_text import PptxTextError, pptx_text
+from kiro_crew.doc_parser import _STRICT_DECK_WALL_SECS
+from kiro_crew.office_extract import OfficeParseFailed, OfficeParseStopped, deck_text
 
 _TOOL_NAME = "file_office_deck"
+#: Workbooks and documents the panel also draws with ``@silurus/ooxml``
+#: (``website/src/components/officeDocRender.ts``). They take the same
+#: package screen as a ``.pptx``, without the slide walk, which only decks
+#: have; their fallback is the panel's own grid or text preview.
+DOC_EXTS = frozenset({".xlsx", ".xlsm", ".docx"})
+_DRAWN_EXTS = _slides.SLIDE_EXTS | DOC_EXTS
 
 
 class _Unreadable(Exception):
@@ -60,28 +76,21 @@ def _log(outcome: str, resources: str, error: str = "") -> None:
     _slides._log(outcome, resources, error, tool_name=_TOOL_NAME)
 
 
-def _deck_text(path: str, ext: str, data: bytes) -> str:
-    cap = _slides.MAX_SCREEN_TEXT_CHARS
-    if ext == ".ppt":
-        try:
-            return ppt_text(data, cap)
-        except PptTextError as exc:
-            raise _Unreadable(str(exc)) from exc
+def _deck_text(ext: str, data: bytes) -> str:
     try:
-        # Strict slide walk first: a deck whose slides do not resolve is not drawn.
-        extract_slides(
-            path,
-            filename=os.path.basename(path),
-            max_chars=cap + 1,
-            fileobj=io.BytesIO(data),
-            strict=True,
+        return deck_text(
+            data,
+            ext,
+            slide_walk=ext not in DOC_EXTS,
+            max_chars=_slides.MAX_SCREEN_TEXT_CHARS,
+            deadline=time.monotonic() + _STRICT_DECK_WALL_SECS,
         )
-    except Exception as exc:  # noqa: BLE001 - strict extraction raises on any unreadable deck
-        raise _Unreadable(type(exc).__name__) from exc
-    try:
-        return pptx_text(data, cap)
-    except PptxTextError as exc:
+    except OfficeParseFailed as exc:
         raise _Unreadable(str(exc)) from exc
+    except OfficeParseStopped as exc:
+        if exc.parser_broke:
+            raise
+        raise _Unreadable(exc.kind) from exc
 
 
 def _load(raw_path: str) -> tuple[str, bytes]:
@@ -93,19 +102,19 @@ def _load(raw_path: str) -> tuple[str, bytes]:
         raise _slides._refuse_open(checked, raw_path)
     with checked.file as fobj:
         ext = os.path.splitext(checked.path)[1].lower()
-        if ext not in _slides.SLIDE_EXTS:
+        if ext not in _DRAWN_EXTS:
             raise _slides._unsupported(checked.path)
         # One byte past the cap says the file grew after the fstat.
         data = bounded_read(fobj, _slides.MAX_DECK_BYTES + 1)
     if len(data) > _slides.MAX_DECK_BYTES:
         raise _slides._refuse_open(_files._OpenDenied("file_too_large", checked.path), raw_path)
     # The LibreOffice path's own screen, so the two gates cannot drift apart.
-    _slides._screen_rendered_text(_deck_text(checked.path, ext, data))
+    _slides._screen_rendered_text(_deck_text(ext, data))
     return checked.path, data
 
 
 async def api_file_office_deck(request: web.Request) -> web.StreamResponse:
-    """GET /api/file-office-deck?path=... -- the screened bytes of a .pptx / .ppt."""
+    """GET /api/file-office-deck?path=... -- the screened bytes of a deck, workbook or document."""
     owner_denied = await require_owner_dashboard_request(request, _TOOL_NAME)
     if owner_denied is not None:
         return owner_denied
@@ -113,7 +122,7 @@ async def api_file_office_deck(request: web.Request) -> web.StreamResponse:
     if early is not None:
         return early
     try:
-        path, data = await _files._run_path_probe(_load, raw_path, transfer=True)
+        path, data = await _files._run_path_probe(_load, raw_path, office=True)
     except _files._PathProbeBusy:
         return _files._probe_busy_response(resource=raw_path, tool_name=_TOOL_NAME)
     except _slides._Refusal as ref:

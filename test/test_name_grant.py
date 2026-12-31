@@ -955,6 +955,7 @@ class TestSearchPath:
     def test_ambiguity_is_detected_from_the_real_path(self, monkeypatch):
         monkeypatch.setenv("PATH", os.pathsep.join([".", "/usr/bin"]))
         assert name_grant._path_is_ambiguous() is True
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
         monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", ""]))
         assert name_grant._path_is_ambiguous() is True
         monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", "/bin"]))
@@ -980,6 +981,30 @@ class TestDispatchers:
         refusal = name_grant.name_grant_refusal(f"{wrapper} head file")
         assert refusal is not None
         assert refusal.code == name_grant.DISPATCHER
+
+    @pytest.mark.parametrize(
+        "wrapper", ["taskset", "flock", "unshare", "nsenter", "setpriv", "prlimit", "sg", "chroot"]
+    )
+    def test_linux_wrapper_is_refused(self, world, wrapper):
+        # A grant on `taskset` would otherwise be honoured for whatever program
+        # follows it, resolved from PATH without the shadowing check.
+        system_dir, _ = world
+        _program(system_dir, wrapper)
+        _program(system_dir, "head")
+        refusal = name_grant.name_grant_refusal(f"{wrapper} 1 head file")
+        assert refusal is not None
+        assert refusal.code == name_grant.DISPATCHER
+        assert name_grant.name_grant_refusal("head file") is None
+
+    def test_every_deny_floor_wrapper_is_a_dispatcher(self):
+        # The deny floor unwraps these because they run the command after them,
+        # which is exactly what makes a grant on one unable to name what runs.
+        # `time` is a reserved word the walk already refuses as unmodelled, and
+        # `start`/`call` are cmd.exe's, held in `_WINDOWS_DISPATCHERS`.
+        from kiro_crew.security import argv_rules
+
+        posix_wrappers = set(argv_rules._WRAPPERS) - {"time", "start", "call"}
+        assert posix_wrappers - name_grant._DISPATCHERS == set()
 
     @pytest.mark.parametrize("builtin", ["exec", "eval", "builtin", "source", "."])
     def test_dispatching_builtin_is_refused(self, world, builtin):
@@ -1835,7 +1860,9 @@ class TestProfileRefusalFingerprint:
         assert name_grant.should_log_decline("s1", first) is True
         assert name_grant.should_log_decline("s1", first) is False
         # The user edits the profile; the mtime moves.
-        os.utime(profile, ns=(200_000_000, 200_000_000))
+        # Two seconds: a volume with coarse stamps stores a smaller step as the stamp it had.
+        st = os.stat(profile)
+        os.utime(profile, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
         second = name_grant.windows_environment_refusal()
         assert second is not None
         assert second.dedupe_key != first.dedupe_key

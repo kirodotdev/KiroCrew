@@ -116,8 +116,8 @@ def test_a_confirming_run_that_writes_no_report_is_an_environment_error(
     )
     real_run_pytest = prove.run_pytest
 
-    def lose_the_confirming_report(worktree, test_files, report, *watched):
-        code = real_run_pytest(worktree, test_files, report, *watched)
+    def lose_the_confirming_report(worktree, test_files, report, *watched, **options):
+        code = real_run_pytest(worktree, test_files, report, *watched, **options)
         if report.name.endswith("-again.json"):
             report.unlink()
         return code
@@ -154,6 +154,30 @@ def test_a_test_that_errors_in_the_confirming_run_is_inconclusive(tmp_path: Path
 
     assert r.returncode == EXIT_INCONCLUSIVE, r.stdout + r.stderr
     assert "Proof: " not in r.stdout
+
+
+def test_the_confirming_run_does_not_count_the_same_cut_details_twice(tmp_path: Path) -> None:
+    """Both reverted runs raise the same 22 call errors; the cap keeps 20 of them.
+
+    The flaky failure in the first reverted run makes prove.py run the tree again, and
+    the confirming run cuts the same two details, so two are hidden, not four.
+    """
+    repo = _repo(tmp_path)
+    body = _tests(tmp_path / "runs", 2, consistent=0) + (
+        "\n\nimport pytest\n\n\n"
+        '@pytest.mark.parametrize("n", range(22))\n'
+        "def test_raises(n):\n"
+        "    if last_char('abc') != 'c':\n"
+        "        raise RuntimeError('the reverted helper')\n"
+    )
+    _commit_files(repo, {"mod.py": _FIXED_MOD, "test_mod.py": body})
+
+    r = _run(repo)
+
+    assert r.returncode == EXIT_INCONCLUSIVE, r.stdout + r.stderr
+    assert (tmp_path / "runs").read_text() == "3", "the reverted tree ran a second time"
+    assert r.stdout.count("call error in test_mod.py::test_raises[") == 20
+    assert "    2 more errors not shown" in r.stdout
 
 
 def test_a_test_that_fails_the_baseline_once_is_still_baseline_red(tmp_path: Path) -> None:

@@ -51,7 +51,7 @@ def _doctor_signing_key(issues: list[str]) -> None:
     """Report the dashboard signing key file's shape: present, absent, or too short.
 
     A ``token_signing.key`` shorter than 32 bytes is never accepted, so the
-    gateway refuses to start on it (see ``slack.gateway.signing_key_preflight``)
+    gateway refuses to start on it (see ``kiro_crew.signing_key_preflight``)
     and prints the manual repair steps. This reports the same state where the
     operator is already looking, with the same steps.
 
@@ -289,8 +289,9 @@ def _doctor_credentials(issues: list[str]) -> None:
         print("  aws:         ⏹ no ~/.aws config")
         render._print_wrapped(
             "Once you configure one, the SDK resolves credentials itself, so the agent "
-            "never needs to read the files. If you use AWS, run `aws configure sso` or "
-            "`aws configure` in your own terminal."
+            "never needs to read the files. If you use AWS, run `aws configure sso`, "
+            "`aws login` (for a project of the new AWS experience) or `aws configure` "
+            "in your own terminal."
         )
     else:
         # Resolved once and shared by the "could not ask" branches below: the

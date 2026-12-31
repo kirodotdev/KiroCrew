@@ -309,19 +309,16 @@ class _Arm:
 
 
 class _DeadlineWhen:
-    """``run_execution``'s ``asyncio``, whose run deadline lands once *signal* is set.
+    """``run_execution``'s deadline wait, whose run deadline lands once *signal* is set.
 
-    The scheduler bounds a run with ``asyncio.wait_for``. This one cancels the run
-    when *signal* is set and reports the deadline as ``wait_for`` would, so the
+    The scheduler bounds a run with ``_wait_awake``. This one cancels the run
+    when *signal* is set and reports the deadline as ``_wait_awake`` would, so the
     deadline lands at the same point of the run on any runner. A run that ends
-    first returns or raises as it would under ``wait_for``.
+    first returns or raises as it would under ``_wait_awake``.
     """
 
     def __init__(self, signal: asyncio.Event) -> None:
         self._signal = signal
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(asyncio, name)
 
     async def wait_for(self, run: Awaitable[Any], timeout: float) -> Any:
         del timeout
@@ -605,11 +602,44 @@ _SCENARIOS: dict[str, tuple[_Scenario, _Outcome]] = {
 }
 
 
+def _drop_scenario_frames() -> None:
+    """Drop the tracebacks the errors in this module's tables hold.
+
+    The tables (``_SCENARIOS``, ``_STEP_PROMPT_PATHS``, ``_DELIVERED_THEN_RESET_FAILS``)
+    build their errors once, at import, and each raise adds that test's frames
+    (gateways, schedulers, mocks) to the traceback the error already holds, so without
+    this the tables grow with every test.
+    Walks the module's containers and its own dataclass rows, and every exception's
+    cause and context.
+    """
+    pending: list[Any] = list(globals().values())
+    seen: set[int] = set()
+    while pending:
+        value = pending.pop()
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        if isinstance(value, BaseException):
+            value.__traceback__ = None
+            pending.extend((value.__cause__, value.__context__, *value.args))
+        elif isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, (list, tuple, set, frozenset)):
+            pending.extend(value)
+        elif type(value).__module__ == __name__ and hasattr(type(value), "__dataclass_fields__"):
+            pending.extend(getattr(value, name) for name in type(value).__dataclass_fields__)
+
+
 @pytest.fixture(autouse=True)
 def _no_runtime_deaths() -> Iterator[None]:
-    """The table of runtime deaths is process-global, so each test leaves it empty."""
+    """The table of runtime deaths is process-global, so each test leaves it empty.
+
+    It also drops the scenario errors' tracebacks, so a worker does not keep a run's
+    frames until it leaves this module.
+    """
     yield
     runtime_death._reset_for_tests()
+    _drop_scenario_frames()
 
 
 def _run(tmp_path: Path, agents: list[str], scenario: _Scenario) -> tuple[_Outcome, _Arm]:
@@ -643,7 +673,7 @@ def _run(tmp_path: Path, agents: list[str], scenario: _Scenario) -> tuple[_Outco
         # The budget only names the deadline in the run's alert.
         job.timeout_secs = 1
         deadline = patch.object(
-            run_execution, "asyncio", _DeadlineWhen(arm.unanswered_stream_began)
+            run_execution, "_wait_awake", _DeadlineWhen(arm.unanswered_stream_began).wait_for
         )
     with deadline:
         arm.run(job, scenario.runs)
@@ -881,20 +911,22 @@ _RESET_FAILED = _alert("RuntimeError: provider shutdown failed")
 _DELIVERED = ("Cron: llm-job", _RESULT)
 
 
+#: A table, so ``_drop_scenario_frames`` reaches these rows' errors too.
+_DELIVERED_THEN_RESET_FAILS = (
+    _Scenario(reset_error=_failed_shutdown()),
+    # The backoff's re-run delivers, and its own frame ends the session.
+    _Scenario(claims=(_transient(),), reset_error=_failed_shutdown()),
+    # The re-run on a fresh runtime delivers, after the reset that ended the dead one.
+    _Scenario(claims=(_process_exited(),), reset_error=_failed_shutdown(), resets_before_error=1),
+    _Scenario(
+        claims=(_SHARED_RUNTIME_DIES,), reset_error=_failed_shutdown(), resets_before_error=1
+    ),
+)
+
+
 @pytest.mark.parametrize(
     "scenario",
-    [
-        _Scenario(reset_error=_failed_shutdown()),
-        # The backoff's re-run delivers, and its own frame ends the session.
-        _Scenario(claims=(_transient(),), reset_error=_failed_shutdown()),
-        # The re-run on a fresh runtime delivers, after the reset that ended the dead one.
-        _Scenario(
-            claims=(_process_exited(),), reset_error=_failed_shutdown(), resets_before_error=1
-        ),
-        _Scenario(
-            claims=(_SHARED_RUNTIME_DIES,), reset_error=_failed_shutdown(), resets_before_error=1
-        ),
-    ],
+    _DELIVERED_THEN_RESET_FAILS,
     ids=[
         "a delivered run",
         "a run delivered by its backoff re-run",

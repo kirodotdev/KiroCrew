@@ -48,6 +48,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from kiro_crew import install_liveness, platform_compat
 from kiro_crew.atomic_write import atomic_write
@@ -64,6 +65,10 @@ DUMP_SUFFIX = ".txt"
 #: Appended to a dump's name for its empty clean-exit marker. The result does
 #: not end in ``DUMP_SUFFIX``, so no dump listing or body reader ever sees it.
 CLEAN_EXIT_SUFFIX = ".clean"
+#: Left by a planned exit before any record (:func:`mark_planned_exit`), and once a
+#: start's restore ended (:func:`restore_step_ended`). Removed with the dump.
+PLANNED_EXIT_SUFFIX, RESTORED_SUFFIX, USED_SUFFIX = ".stopping", ".restored", ".used"
+MARKER_SUFFIXES = (CLEAN_EXIT_SUFFIX, PLANNED_EXIT_SUFFIX, RESTORED_SUFFIX, USED_SUFFIX)
 #: Written into a dump's first header line by a build that leaves the clean-exit marker. A
 #: header-only dump without it predates the marker, so a missing marker says nothing about
 #: how that gateway ended and it reads as the clean exit earlier builds took it for.
@@ -285,11 +290,12 @@ def _exited_cleanly(dump_path: Path) -> bool:
 
 
 def _unlink_clean_exit_marker(dump_path: Path) -> None:
-    """Remove *dump_path*'s marker once the dump itself is gone."""
-    try:
-        _clean_exit_marker(dump_path).unlink(missing_ok=True)
-    except OSError:
-        logger.debug("could not remove clean-exit marker of %s", dump_path, exc_info=True)
+    """Remove *dump_path*'s markers once the dump itself is gone."""
+    for suffix in MARKER_SUFFIXES:
+        try:
+            dump_path.with_name(dump_path.name + suffix).unlink(missing_ok=True)
+        except OSError:
+            logger.debug("could not remove marker %s of %s", suffix, dump_path, exc_info=True)
 
 
 @functools.lru_cache(maxsize=1)
@@ -462,6 +468,11 @@ def _owner_alive(dump_path: Path, is_pid_alive: Callable[[int], bool]) -> bool |
     One live, identity-matching PID is NOT a live owner: the supervisor an
     in-app restart through a supervising launcher leaves behind. See
     :func:`_is_this_gateways_exec_supervisor`.
+
+    Nor is this process's own PID always one: an exec in place keeps the pid and its
+    start identity, and each image it replaced marked its dump clean just before the
+    exec closed that dump's fd. So an own-PID dump with a marker reads as dead unless
+    it is the dump this image opened; one with no marker keeps the conservative answer.
     """
     owner = _dump_owner(dump_path)
     if owner is None:
@@ -480,7 +491,10 @@ def _owner_alive(dump_path: Path, is_pid_alive: Callable[[int], bool]) -> bool |
         ):
             return False  # PID recycled: live process is not the owner
     if pid == os.getpid():
-        return True
+        active = _active_dump_file
+        if active is not None and active.path == dump_path:
+            return True
+        return not os.path.lexists(_clean_exit_marker(dump_path))
     if not is_pid_alive(pid):
         return False
     if _is_this_gateways_exec_supervisor(pid):
@@ -553,7 +567,7 @@ def sweep_stale_dumps(
       (same host and, on Linux, same PID namespace — a PID recorded by a
       gateway on another host sharing the data home, or in another PID
       namespace, cannot be liveness-checked locally and is left alone), and
-    * that PID is confirmed no longer alive (a live PID means a concurrently
+    * its owner is confirmed gone by :func:`_owner_alive` (a live PID means a concurrently
       running gateway on this data home still owns the file — e.g. an
       isolated pod or an overlapping restart — so it is left alone), and
     * its owner left the clean-exit marker (:func:`record_clean_exit`), or its
@@ -595,6 +609,14 @@ def sweep_stale_dumps(
     return removed
 
 
+def _claim_held(dump: Path, now: float) -> bool:
+    """Whether *dump* has a :data:`USED_SUFFIX` claim at most 30 minutes old. Never raises."""
+    try:
+        return now - dump.with_name(dump.name + USED_SUFFIX).stat().st_mtime <= 30 * 60
+    except OSError:
+        return False
+
+
 def rotate_dumps(
     max_dumps: int = _DEFAULT_MAX_DUMPS,
     dumps_dir: Path | None = None,
@@ -611,7 +633,7 @@ def rotate_dumps(
     stall evidence alive as long as possible when empty startup files share the
     directory. A victim's clean-exit marker goes with it.
 
-    A dump whose ``# PID:`` owner is this process, or is confirmed alive in
+    A dump whose ``# PID:`` owner is this running image, or is confirmed alive in
     this PID domain, is never a victim: faulthandler holds that file's fd for
     the owning session's whole lifetime, so unlinking it would send any later
     stall evidence to an unreachable inode. Every live gateway's active dump
@@ -644,8 +666,8 @@ def rotate_dumps(
         stacked: list[Path] = []
         for p in dumps:
             alive = _owner_alive(p, is_pid_alive)
-            if alive is True:
-                continue  # a live session still owns this fd — never a victim
+            if alive is True or _claim_held(p, current):
+                continue  # a live session still owns this fd, or a start just took this crash
             try:
                 if not _is_header_only(p):
                     stacked.append(p)
@@ -697,15 +719,19 @@ def open_dump_file(dumps_dir: Path | None = None) -> DumpFile:
     path = d / f"{DUMP_PREFIX}{ts}{DUMP_SUFFIX}"
 
     # Use os.open() for a raw fd that is never wrapped in a closable Python
-    # buffered layer.  O_WRONLY|O_CREAT|O_TRUNC mirrors open("w") semantics.
+    # buffered layer.
     # Binary mode preserves the header and faulthandler's bytes without CRT
     # newline translation on Windows, matching the binary dump reader.
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL  # a start of the same second takes a new name
     if sys.platform == "win32":
         flags |= os.O_NOINHERIT | os.O_BINARY
     else:
         flags |= os.O_CLOEXEC
-    fd = os.open(str(path), flags, 0o600)  # a dump holds stacks and paths: owner-only
+    try:
+        fd = os.open(str(path), flags, 0o600)  # a dump holds stacks and paths: owner-only
+    except FileExistsError:
+        path = d / f"{DUMP_PREFIX}{ts}-{os.getpid()}{DUMP_SUFFIX}"
+        fd = os.open(str(path), flags & ~os.O_EXCL | os.O_TRUNC, 0o600)
     _unlink_clean_exit_marker(path)  # this session has not exited, whatever the name held
 
     f = DumpFile(fd, path)
@@ -916,7 +942,7 @@ async def unmark_clean_exit() -> None:
 MARKER_STEP_BOUND_SECS = 1.0
 
 
-async def _off_loop_bounded(step: Callable[..., None], *args: int) -> None:
+async def _off_loop_bounded(step: Callable[..., object], *args: Any) -> None:
     with contextlib.suppress(asyncio.TimeoutError):
         await asyncio.wait_for(asyncio.to_thread(step, *args), timeout=MARKER_STEP_BOUND_SECS)
 
@@ -1110,7 +1136,8 @@ def _split_stack_content(stack_lines: list[str]) -> tuple[list[str], list[list[s
 
     *stack_lines* is the dump content AFTER the file header, empty lines
     removed.  The preamble is anything before the first thread header
-    (faulthandler's ``Timeout (0:00:25)!`` marker).  Each block starts with a
+    (faulthandler's ``Timeout (0:00:25)!`` marker) and every ``# `` note, so no
+    note is lost with the block it follows.  Each block starts with a
     ``Thread 0x...`` / ``Current thread 0x...`` header line and carries that
     thread's frames.
     """
@@ -1121,7 +1148,7 @@ def _split_stack_content(stack_lines: list[str]) -> tuple[list[str], list[list[s
         if _is_thread_header(ln.strip()):
             current = [ln]
             blocks.append(current)
-        elif current is None:
+        elif current is None or ln.startswith("# "):  # the watchdog's CPU note follows its block
             preamble.append(ln)
         else:
             current.append(ln)
@@ -1339,8 +1366,8 @@ def _healthy_marker_path(dumps_dir: Path | None = None) -> Path:
     return (dumps_dir or get_dumps_dir()) / HEALTHY_MARKER_NAME
 
 
-def _read_healthy_marker(dumps_dir: Path | None = None) -> str:
-    """Read the marker without letting its path decide how long this takes.
+def _read_healthy_marker(dumps_dir: Path | None = None) -> tuple[str, float]:
+    """Read the marker and its mtime without letting its path decide how long it takes.
 
     The marker sits in the data home's dumps directory, which the agent can
     write to. ``read_text`` would FOLLOW a symlink planted at that name and
@@ -1358,17 +1385,20 @@ def _read_healthy_marker(dumps_dir: Path | None = None) -> str:
         _healthy_marker_path(dumps_dir), nonblocking=True, links_only=True
     )
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return ""
-        return os.read(fd, _HEALTHY_MARKER_MAX_BYTES).decode("utf-8", "replace")
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return "", 0.0
+        return os.read(fd, _HEALTHY_MARKER_MAX_BYTES).decode("utf-8", "replace"), info.st_mtime
     finally:
         os.close(fd)
 
 
 def record_healthy_boot(dumps_dir: Path | None = None) -> None:
-    """Record that THIS process reached a serving state.
+    """Record that THIS process finished its start.
 
-    Written once, when the dashboard publishes ``DashboardState.ready``. The
+    Written once (``_dispatch_healthy_boot_marker``): by the API-only server at
+    ready, and by the dashboard, later than ready, when every saved chat is back,
+    the enabled apps have started and the boot MCP probe is over. The
     content is this process's own ``(pid, domain, start_id)`` — the same
     identity triple a dump header carries — so a later boot can ask whether
     the instance that wrote a given dump had ever finished starting up.
@@ -1415,7 +1445,7 @@ def dump_owner_reached_healthy(dump_path: Path, dumps_dir: Path | None = None) -
         pid, domain, start_id = owner
         if domain is None or start_id is None:
             return False
-        raw = _read_healthy_marker(dumps_dir).strip()
+        raw = _read_healthy_marker(dumps_dir)[0].strip()
         parts = raw.split()
         if len(parts) != 3:
             return False
@@ -1423,5 +1453,26 @@ def dump_owner_reached_healthy(dump_path: Path, dumps_dir: Path | None = None) -
         if m_start == "-":
             return False
         return m_pid == str(pid) and m_domain == domain and m_start == start_id
+    except Exception:  # noqa: BLE001 - unreadable marker means "not healthy"
+        return False
+
+
+def later_boot_reached_healthy(dump_path: Path, dumps_dir: Path | None = None) -> bool:
+    """Did a gateway in the dump's PID domain finish starting up after *dump_path*'s stall?
+
+    The marker holds only the newest gateway that finished its start, so
+    once a recovery boot comes up healthy it names that boot, not the dump's
+    own writer. A marker written after the dump's last write (the stall) says a
+    whole startup battery ran in that PID domain since. Same asymmetry as
+    :func:`dump_owner_reached_healthy`: a dump header without a PID domain, a
+    marker from another domain, or a marker not strictly newer answer False.
+    """
+    try:
+        owner = _dump_owner(dump_path)
+        if owner is None or owner[1] is None:
+            return False
+        raw, marker_mtime = _read_healthy_marker(dumps_dir)
+        parts = raw.split()
+        return len(parts) == 3 and parts[1] == owner[1] and marker_mtime > dump_path.stat().st_mtime
     except Exception:  # noqa: BLE001 - unreadable marker means "not healthy"
         return False

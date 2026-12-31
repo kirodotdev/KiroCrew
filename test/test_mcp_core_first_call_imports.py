@@ -5,8 +5,10 @@ every module that boot and those calls import is held once per chat for its whol
 Some large graphs only one kind of call needs stay out until that call: the
 consolidator and the LLM turn helpers (the ``kiro_crew.history`` facade serves them on
 first use), the channel runtime (the containment gate every call passes reads its verb
-list from the leaf ``kiro_crew.channel_dispatch_verbs``), and the AutoNudge stack
-(``kiro_crew.mcp_core`` serves its binding-key helpers on first use).
+list from the leaf ``kiro_crew.channel_dispatch_verbs``), the AutoNudge stack
+(``kiro_crew.mcp_core`` serves its binding-key helpers on first use), and the skill
+runtime with the cron service behind it (``kiro_crew.mcp_core`` serves ``SkillsLoader``
+on first use).
 
 The check runs the server's real entry in a fresh interpreter, lets it boot, sends it
 the calls a chat's core server answers first (``resource_status``, ``spawn_list``,
@@ -40,6 +42,7 @@ FORBIDDEN_AFTER_THE_FIRST_CALLS = (
     "kiro_crew.channel",
     "kiro_crew.history_consolidation",
     "kiro_crew.llm_helpers",
+    "kiro_crew.skills",
 )
 
 #: Loaded by then, so the check is not blind: the handlers and the history facade.
@@ -70,11 +73,13 @@ os.close(write_fd)
 sys.stdin = io.TextIOWrapper(io.open(read_fd, "rb"))
 server = mcp_entry.slim_server(["mcp-core"])
 assert server is not None, "mcp-core did not boot as a slim server"
+import gc
+booted_gc = {{"enabled": gc.isenabled(), "frozen": gc.get_freeze_count(), "threshold": gc.get_threshold()}}
 from kiro_crew import mcp_core
 
 replies = {{name: mcp_core._call_tool(name, args) for name, args in json.loads(sys.argv[2])}}
 sys.stdout.flush()
-sys.stderr.write({_MARK!r} + json.dumps({{"modules": sorted(sys.modules), "replies": replies}}) + "\\n")
+sys.stderr.write({_MARK!r} + json.dumps({{"modules": sorted(sys.modules), "replies": replies, "gc": booted_gc}}) + "\\n")
 """
 
 _REQUESTS = "".join(
@@ -170,6 +175,14 @@ def test_each_first_call_got_an_answer(after_calls: dict) -> None:
 def test_the_check_sees_the_handlers_loaded(after_calls: dict) -> None:
     loaded = set(after_calls["modules"])
     assert [name for name in LOADED_AFTER_THE_FIRST_CALLS if name not in loaded] == []
+
+
+def test_boot_ends_with_gc_on_and_its_heap_frozen(after_calls: dict) -> None:
+    """``mcp_entry._boot`` freezes what boot built, so no full pass walks it again."""
+    booted = after_calls["gc"]
+    assert booted["enabled"] is True
+    assert booted["frozen"] > 10_000  # the boot heap (about 135,000 objects on Linux)
+    assert booted["threshold"][2] == 1
 
 
 def test_no_forbidden_graph_loads_by_the_first_calls(after_calls: dict) -> None:

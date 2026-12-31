@@ -9,7 +9,8 @@ for its collaborators. ``_fake_async_proc`` stands in for a spawned child and
 ``_ImportlibWithoutReload`` keeps a completed update from re-importing ``kiro_crew``
 in the worker. ``_within_lost_run`` bounds a wait at the lost-run ceiling defined
 here, and ``_until_set_while_progressing`` waits for an event, naming the progress
-made so far if it never arrives. ``_restore_update_check_cache`` is an
+made so far if it never arrives. ``_HungUpTerminal`` is a stdout whose terminal
+has hung up. ``_restore_update_check_cache`` is an
 autouse fixture: a test module that imports it hands each next test the
 update-check cache the previous one inherited.
 """
@@ -17,12 +18,15 @@ update-check cache the previous one inherited.
 from __future__ import annotations
 
 import asyncio
+import errno
 import importlib
 import time
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from kiro_crew import late_imports
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers import updates as dashboard_updates
 from kiro_crew.slack.gateway import GatewayOrchestrator
@@ -76,6 +80,16 @@ async def _within_lost_run(awaitable, what: str, *, timeout: float = _LOST_RUN_S
             f"{what} did not finish within the {timeout:.0f}s lost-run ceiling "
             f"({elapsed:.1f}s elapsed)"
         )
+
+
+class _HungUpTerminal:
+    """A stdout whose terminal has hung up: every write fails with EIO."""
+
+    def write(self, _text: str) -> int:
+        raise OSError(errno.EIO, "Input/output error")
+
+    def flush(self) -> None:
+        raise OSError(errno.EIO, "Input/output error")
 
 
 class _ImportlibWithoutReload:
@@ -162,6 +176,27 @@ def _fake_async_proc(returncode: int = 0, stdout: bytes = b"", stderr: bytes = b
     proc.communicate = AsyncMock(return_value=(stdout, stderr))
     proc.kill = MagicMock()
     return proc
+
+
+def stop_after_boot(orch: Any) -> asyncio.Event:
+    """The stop signal for a test of ``orch.run()``'s whole boot, given at its last step.
+
+    ``run`` leaves the boot at once for a stop it sees while it waits for the MCP probe, so
+    a signal set up front would end it before the steps that follow the probe.
+
+    Call it before the test's own signal is in place: a module the boot imports late keeps
+    the signal it finds, for every later test of the process, so all of them load here.
+    """
+    late_imports.load()
+    stop = asyncio.Event()
+    connect = orch._connect_slack
+
+    async def _connect() -> Any:
+        stop.set()
+        return await connect()
+
+    orch._connect_slack = _connect
+    return stop
 
 
 def _mock_sessions():

@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         _parse_range_header,
         _PathProbeBusy,
         _probe_busy_response,
+        _refuse_if_unverified,
         _resolve_session_target,
         _run_path_probe,
         _sel,
@@ -46,7 +47,8 @@ def _read_outbox_file(raw_path: str, relative: bool = False) -> tuple[Path | Non
     """Resolve, authorize, read and close on one bounded transfer worker.
 
     Only bytes and a path leave the worker, so cancelling its waiter never
-    transfers descriptor cleanup to a cancelled coroutine.
+    transfers descriptor cleanup to a cancelled coroutine. A refusal the path gate
+    could not verify raises :class:`_PathProbeBusy` (:func:`_refuse_if_unverified`).
     """
     from kiro_crew.hooks import safe_read_file_bytes  # noqa: F811
 
@@ -54,7 +56,10 @@ def _read_outbox_file(raw_path: str, relative: bool = False) -> tuple[Path | Non
     path = ((outbox / raw_path) if relative else Path(raw_path)).resolve()
     if not path.is_relative_to(outbox.resolve()):
         return None, None
-    return path, safe_read_file_bytes(str(path))
+    data = safe_read_file_bytes(str(path))
+    if data is None:
+        _refuse_if_unverified(str(path))
+    return path, data
 
 
 async def api_outbox_notify(request: web.Request) -> web.Response:
@@ -308,6 +313,14 @@ def _caller_is_owner(request: web.Request) -> bool:
 
 async def api_outbox_download(request: web.Request) -> web.StreamResponse:
     """GET /api/outbox/{filename} — download a file from the outbox."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    # One folder holds every file the owner's agents sent, so a dashboard session
+    # that is neither the owner nor a teammate (a messaging allow-list link) is
+    # refused. App tokens and internal callers pass to their own controls.
+    denied = await require_owner_for_dashboard_caller(request, "outbox.download")
+    if denied is not None:
+        return denied
     filename = request.match_info["filename"]
     try:
         path, raw = await _run_path_probe(_read_outbox_file, filename, True, transfer=True)
@@ -500,6 +513,12 @@ def _list_outbox_entries() -> list[dict[str, object]]:
 
 async def api_outbox_list(request: web.Request) -> web.Response:
     """GET /api/outbox — list files in the outbox."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    # The same refusal as the download route: the list names every sent file.
+    denied = await require_owner_for_dashboard_caller(request, "outbox.list")
+    if denied is not None:
+        return denied
     entries = await asyncio.to_thread(_list_outbox_entries)
 
     _sel().log_tool_invocation(

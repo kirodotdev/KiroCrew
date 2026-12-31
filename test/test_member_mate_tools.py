@@ -123,7 +123,7 @@ def test_the_goal_nudges_follow_the_tools() -> None:
     rec = {"goals": [GOAL], "key_results": [], "schedules": {}}
     assert "set_key_results" in goal_setup.kickoff_prompt(rec, "g1")
     bare = goal_setup.kickoff_prompt(rec, "g1", has_mate_tools=False)
-    assert bare is not None and "set_key_results" not in bare and "Goals tab" in bare
+    assert bare is not None and "set_key_results" not in bare and "KAS as Agent harness" in bare
     krs = {**rec, "key_results": [{"id": "k1", "text": "notes out", "goal_ids": ["g1"]}]}
     assert "set_check_ins" in goal_setup.milestones_prompt(krs)
     off = goal_setup.milestones_prompt(krs, has_mate_tools=False)
@@ -160,6 +160,17 @@ def test_a_found_capability_goes_straight_to_its_card():
     assert "card is your question to the user" in member_ctx._MATE_TOOLS_IDENTITY
     find = next(t for t in mcp_mate._tool_definitions() if t["name"] == "find_capabilities")
     assert "straight away" in find["description"]
+
+
+def test_every_mate_tool_says_first_that_it_works_only_in_a_bots_own_chat():
+    """Each one refuses elsewhere, so the agent must not learn it by calling."""
+    from kiro_crew import mcp_mate
+
+    tools = mcp_mate._tool_definitions()
+    assert {"key_result_progress", "request_capabilities"} <= {t["name"] for t in tools}
+    for tool in tools:
+        first = tool["description"].split(". ", 1)[0] + "."
+        assert first == "Only in a Bot's own dashboard chat.", tool["name"]
 
 
 def test_an_unreadable_or_missing_template_keeps_the_default_wording(monkeypatch) -> None:

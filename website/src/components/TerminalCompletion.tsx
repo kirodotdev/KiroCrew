@@ -403,7 +403,7 @@ export default function TerminalCompletion({ term, sessionId, active, onOpenSear
     if (!active) { close(); setReq(null); return }
     const run = () => {
       const word = readWord()
-      const mode = word ? completionMode(word.token, word.command) : 'none'
+      const mode = word ? completionMode(word.token, word.command, word.argv) : 'none'
       if (!word || mode === 'none') {
         close()
         setReq(null)

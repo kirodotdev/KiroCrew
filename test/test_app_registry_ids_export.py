@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, patch
 
 from aiohttp.test_utils import make_mocked_request
 from body_stream_helpers import BodyStreamPayload
+from metric_shard_helpers import shard_lines, shard_paths
 from multidict import CIMultiDict
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import MetricExportResult, PeriodicExportingMetricReader
@@ -205,8 +206,8 @@ def _run(tmp_path, monkeypatch, *, rows, namespaces):
         return {k: v for k, v in found.items() if k not in builtins}
 
     local: "dict[str, float]" = {}
-    for shard in local_dir.glob("metrics-*.jsonl"):
-        for line in shard.read_text(encoding="utf-8").splitlines():
+    for shard in shard_paths(local_dir):
+        for line in shard_lines(shard):
             for rm in json.loads(line).get("resource_metrics") or []:
                 for sm in rm.get("scope_metrics") or []:
                     for m in sm.get("metrics") or []:

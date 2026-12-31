@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+from pathlib import Path
 
 import pytest
 from redaction_structured_cases import github_classic
@@ -26,6 +27,7 @@ from redaction_structured_cases import github_classic
 from conftest import MockSlackClient
 from kiro_crew.acp.client import AcpProcessDied
 from kiro_crew.acp.types import EVENT_TOOL_CALL
+from kiro_crew.constants import OPTIONS_RE_LINE
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.slack import handler as slack_handler
 from kiro_crew.slack.handler import handle_message
@@ -677,3 +679,81 @@ def test_an_options_hold_open_at_a_wait_is_settled_on_the_message_it_ends(before
     _run_on(slack, events)
 
     assert _messages(slack) == [first, *([after] if after else [])]
+
+
+_FENCE_CASES = json.loads(
+    (Path(__file__).parent / "fixtures" / "options_marker_fence_cases.json").read_text(
+        encoding="utf-8"
+    )
+)["cases"]
+
+
+@pytest.mark.parametrize("size", [1, 7, 1_000], ids=["by-character", "by-7", "whole"])
+@pytest.mark.parametrize("case", _FENCE_CASES, ids=lambda c: c["name"])
+def test_a_streamed_marker_line_reads_as_the_finished_message_reads_it(monkeypatch, case, size):
+    # Each chunk is its own edit, so the fences opened chunks earlier are all that
+    # tell a sample line from a footer. A sample in a fence that closes streams as
+    # written; a marker the finished message reads as its footer (an unclosed fence,
+    # a fence the pairing is unsure of) is kept off the stream, as outside a fence.
+    monkeypatch.setattr(slack_handler, "_EDIT_INTERVAL", 0.0)
+    reply = case["reply"]
+    slack, _sessions = _run([_text(reply[i : i + size]) for i in range(0, len(reply), size)])
+
+    assert "".join(text for _ts, text in _appends(slack)) == OPTIONS_RE_LINE.sub("", reply)
+
+
+def test_a_fence_left_open_at_a_wait_does_not_reach_the_next_message():
+    slack = _StoredSlack()
+    _run_on(
+        slack, [_text("```\ncode\n"), _wait_call(), _text("Pick one:\n[OPTIONS: Retry | Abort]")]
+    )
+
+    assert _messages(slack) == ["```\ncode\n", "Pick one:\n"]
+
+
+def test_a_marker_line_held_in_a_fence_open_at_a_wait_is_settled_on_that_message():
+    # The wait ends the message with its fence still open, so the finished message
+    # reads the line as a footer: it never reaches the stream, and nothing of it is
+    # carried to the next message.
+    slack = _StoredSlack()
+    _run_on(slack, [_text("```\n[OPTIONS: Yes | No]\n"), _wait_call(), _text("Done.")])
+
+    assert _messages(slack) == ["```\n\n", "Done."]
+
+
+def test_code_in_an_open_fence_streams_as_it_comes(monkeypatch):
+    # Only a line the filter drops makes a fence hold its text, so a byte held at the
+    # end of a chunk of code (a line-leading ``*`` may open a wrapped marker) is
+    # released as outside a fence, and the block streams live.
+    monkeypatch.setattr(slack_handler, "_EDIT_INTERVAL", 0.0)
+    slack, _sessions = _run([_text("```c\n*"), _text("p = 1;\n"), _read_call(), _text("```")])
+
+    assert _streamed_before_first_card(slack) == "```c\n*p = 1;\n"
+
+
+def test_a_sample_in_a_fence_that_closes_streams_before_the_next_tool_card():
+    sample = "```\n[OPTIONS: Yes | No]\n```\n"
+    slack, _sessions = _run([_text(sample), _read_call(), _text("Done.")])
+
+    assert _streamed_before_first_card(slack) == sample
+
+
+def test_a_fence_still_open_at_a_tool_card_sends_its_text_above_the_card():
+    # Text sent after the card reads below it, so what the fence holds goes out first,
+    # as the holds read it, and the fence goes on after the card.
+    slack, _sessions = _run(
+        [_text("```\n[OPTIONS: Yes | No]\nmore\n"), _read_call(), _text("```\nDone.")]
+    )
+
+    assert _streamed_before_first_card(slack) == "```\n\nmore\n"
+    assert "".join(text for _ts, text in _appends(slack)) == "```\n\nmore\n```\nDone."
+
+
+def test_a_long_block_a_fence_held_goes_out_in_pieces_slack_takes():
+    # Slack refuses a chunk over 12,000 characters; a fence's text released at once
+    # can be longer.
+    reply = "```\n[OPTIONS: Yes | No]\n" + "value = 1\n" * 1_500 + "```\n"
+    slack, _sessions = _run([_text(reply[i : i + 100]) for i in range(0, len(reply), 100)])
+
+    assert "".join(text for _ts, text in _appends(slack)) == reply
+    assert max(len(text) for _ts, text in _appends(slack)) <= 10_000

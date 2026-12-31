@@ -62,6 +62,12 @@ MODEL_ID_LITERAL_PATTERN = (
 EVAL_CREW_MODEL = "claude-opus-5.5"
 EVAL_CLAUDE_MODEL = "claude-opus-5-5"
 
+# What a new Ask Kiro Crew chat runs on while ``agent.role_models.ask_panel`` is unset, by
+# the owner's decision: a preference and no fallback. It is used only where the account's
+# own list holds it, in that list's spelling, and the chat starts on the ordinary default
+# everywhere else (docs/system-specs/common/model-selection.md, "The one shipped preference").
+ASK_PANEL_MODEL = "claude-sonnet-5.6"
+
 # Last-resort defaults, used only when model_registry.json did not load, so a
 # corrupt registry cannot brick the claude_code provider. _FALLBACK_PROVIDER_IDS
 # maps every claude_code canonical key and alias to its Bedrock provider id, so
@@ -96,6 +102,14 @@ _FALLBACK_PROVIDER_IDS: dict[str, str] = {
     "claude-sonnet-5.5": "global.anthropic.claude-sonnet-5-5[1m]",
     "claude-sonnet-5-5": "global.anthropic.claude-sonnet-5-5[1m]",
     "claude-sonnet-5-5[1m]": "global.anthropic.claude-sonnet-5-5[1m]",
+    "opus-5.6-1m": "global.anthropic.claude-opus-5-6[1m]",
+    "claude-opus-5.6": "global.anthropic.claude-opus-5-6[1m]",
+    "claude-opus-5-6": "global.anthropic.claude-opus-5-6[1m]",
+    "claude-opus-5-6[1m]": "global.anthropic.claude-opus-5-6[1m]",
+    "sonnet-5.6-1m": "global.anthropic.claude-sonnet-5-6[1m]",
+    "claude-sonnet-5.6": "global.anthropic.claude-sonnet-5-6[1m]",
+    "claude-sonnet-5-6": "global.anthropic.claude-sonnet-5-6[1m]",
+    "claude-sonnet-5-6[1m]": "global.anthropic.claude-sonnet-5-6[1m]",
     "haiku-5.5-1m": "global.anthropic.claude-haiku-5-5[1m]",
     "haiku": "global.anthropic.claude-haiku-5-5[1m]",
     "claude-haiku-5.5": "global.anthropic.claude-haiku-5-5[1m]",
@@ -989,12 +1003,12 @@ def _build_indices() -> None:
     _DEFAULTS.clear()
     for key, entry in _REGISTRY.items():
         for provider, pid in entry.get("providers", {}).items():
-            idx = _CANONICAL_INDEX.setdefault(provider, {})
-            idx[key] = key  # canonical key resolves to itself
+            canonical_of = _CANONICAL_INDEX.setdefault(provider, {})
+            canonical_of[key] = key
             if pid:
-                idx[pid] = key  # provider id -> canonical
+                canonical_of[pid] = key
             for alias in entry.get("aliases", []):
-                idx.setdefault(alias, key)  # alias -> canonical (first wins)
+                canonical_of.setdefault(alias, key)
             if entry.get("default"):
                 _DEFAULTS.setdefault(provider, key)
     for provider, idx in _CANONICAL_INDEX.items():

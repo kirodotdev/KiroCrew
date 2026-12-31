@@ -205,6 +205,12 @@ def run(args):
         argv, refused = _tool_argv.resolve(args)
         if refused:
             return refused
+        if "-z" in args:
+            # Bytes, and stdout unstripped: text mode turns a CR inside a name into a
+            # newline, and a strip drops a space the first name starts with.
+            raw = subprocess.run(argv, capture_output=True)
+            out = raw.stdout.decode("utf-8", "replace")
+            return raw.returncode, out, raw.stderr.decode("utf-8", "replace").strip()
         p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace")
         return p.returncode, p.stdout.strip(), p.stderr.strip()
     except OSError as exc:
@@ -612,7 +618,7 @@ def _stem_target(path, facts, packages, folders, read):
     counts only when the test names that folder (``_names_folder``): folder names
     repeat across trees (``ci`` is ``docs/ci/`` and ``scripts/ci/``), and short ones
     are often common words (``test_crew_*`` is about Kiro Crew's crews, not
-    ``src/kiro_crew/apps/builtins/aws_control/crew/``).
+    a folder named ``crew/`` inside some package).
     """
     text = None
     for prefix in test_stem_prefixes(path):
@@ -1154,7 +1160,7 @@ def main(argv=None):
             err(
                 "STALE: origin/{} gained {} commit(s) touching {} file(s) this PR also "
                 "touches, so this head's green was not measured against them. Rebase "
-                "onto origin/{} locally and run the gates and the related tests. "
+                "onto origin/{} locally and run the gates (related tests included). "
                 "Push only on a conflict or a red this PR causes; a clean re-check "
                 "stays local.".format(
                     args.base, summary["commits"], len(summary["overlap"]), args.base

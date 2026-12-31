@@ -24,6 +24,7 @@ import { isNotFoundError } from '../../api/apiError'
 import { useLanguage } from '../../i18n/LanguageProvider'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useFocusModeOffered } from '../../hooks/useFocusMode'
+import { useTipShortcutCaps } from '../../hooks/useTipShortcutCaps'
 import { clientSpeechAvailable } from '../../lib/clientSpeech'
 import { peekDrafts } from '../../utils/chatDrafts'
 import { composerDraftPresence } from '../../utils/composerDraftPresence'
@@ -31,6 +32,7 @@ import { useTerminalEnabled } from '../../utils/terminalRegistry'
 import { useTerminalPoppedOut } from '../../utils/terminalPopout'
 import { useSlotRunsHere } from '../../components/sessionEnvironmentHooks'
 import { ThinkingTipRow } from './ThinkingTipView'
+import { claimTipSurface } from './tipSurfaceArbitration'
 
 /** A turn shows its tip only after it has run this long. */
 export const TIP_DELAY_MS = 3000
@@ -43,6 +45,8 @@ export interface ExploratoryTip {
   requires: string[]
   /** Moments the gateway prefers this tip for (contextual tips on); only `turn_draft` is read here. */
   when?: string[]
+  /** The shortcut action whose live chord is shown after the body. */
+  shortcut?: string
 }
 
 /** True when the chat's composer holds any text. The composer reports it as it is
@@ -121,6 +125,8 @@ export function useThinkingTipEnv({ projectDir, localSession, splitSend }: {
   const focusMode = useFocusModeOffered(mobile)
   const terminal = useTerminalEnabled()
   const terminalPoppedOut = useTerminalPoppedOut()
+  // The stash tip's copy describes what its chord does, so it needs the chord drawn.
+  const stashShortcut = useTipShortcutCaps('stash-prompt') !== null
   // Read lazily: the recorder module is not part of the first load.
   const { data: microphone = false } = useQuery(MICROPHONE_QUERY)
   // Same read as the shell's quick-search switch: on unless stored as `false`.
@@ -129,8 +135,16 @@ export function useThinkingTipEnv({ projectDir, localSession, splitSend }: {
     queryFn: () => api.kirocrewConfig(),
     select: (cfg: { dashboard?: { command_bar_enabled?: boolean } }) => cfg.dashboard?.command_bar_enabled !== false,
   })
+  // Whether Split View is on: its chord does nothing while it is off. Not a
+  // requirement (the tip is how a user finds the setting), only a fact for the chord.
+  const { data: splitView } = useQuery({
+    queryKey: ['kirocrewConfig'],
+    queryFn: () => api.kirocrewConfig(),
+    select: (cfg: { dashboard?: { session_grid?: boolean } }) => cfg.dashboard?.session_grid === true,
+  })
   return useMemo(() => {
     const env = new Set<string>()
+    if (splitView === true) env.add('split_view')
     // A phone gets every tip whose controls it has; the desktop-only ones
     // (Split View, the Terminal rail) stay off. Focus mode has its own key: a
     // touch screen at desktop width does not offer it either.
@@ -145,8 +159,9 @@ export function useThinkingTipEnv({ projectDir, localSession, splitSend }: {
     if (projectDir) env.add('project_files')
     if (microphone) env.add('microphone')
     if (clientSpeechAvailable()) env.add('speech_playback')
+    if (stashShortcut) env.add('stash_shortcut')
     return env
-  }, [mobile, focusMode, splitSend, terminal, terminalPoppedOut, commandBar, localSession, projectDir, microphone])
+  }, [mobile, focusMode, splitView, splitSend, terminal, terminalPoppedOut, stashShortcut, commandBar, localSession, projectDir, microphone])
 }
 
 /** Whether this browser can record, read from the lazily loaded recorder
@@ -196,36 +211,10 @@ export function useThinkingTip(running: boolean, slotKey: string | null, blocked
   // the Voice input tip, so it is named the same way.
   const { error: microphoneError } = useQuery(MICROPHONE_QUERY)
 
-  // A new turn key on every start of a turn (or a switch to another running
-  // slot, or the slot's next turn starting straight after a queued send, which
-  // `turnId` shows), so the pick below runs once per turn and never mid-turn.
-  const [turn, setTurn] = useState<string | null>(null)
-  const turnSeq = useRef(0)
   const active = running && !blocked && tipsOn && english && !!slotKey
-  // One rule picks a turn's tip: a turn id that is not the id the slot had when
-  // last seen idle (a local send runs with that old id until its own arrives),
-  // and not the id the current pick was made for. That covers a local send, a
-  // turn started elsewhere, a queued next turn and opening a chat already
-  // running (no idle id seen). A gateway that sends no turn id gets one pick
-  // per running stretch of the chat.
-  const idleId = useRef<{ slot: string | null; id: string | null } | null>(null)
-  useEffect(() => {
-    if (!running) idleId.current = { slot: slotKey, id: turnId }
-  }, [running, slotKey, turnId])
-  const pickedFor = useRef<{ slot: string | null; id: string | null } | null>(null)
-  useEffect(() => {
-    if (!active) { pickedFor.current = null; setTurn(null); return }
-    const samePick = pickedFor.current?.slot === slotKey
-    if (turnId == null) {
-      if (samePick) return
-    } else {
-      const baseline = idleId.current?.slot === slotKey ? idleId.current.id : null
-      if (turnId === baseline || (samePick && pickedFor.current?.id === turnId)) return
-    }
-    pickedFor.current = { slot: slotKey, id: turnId }
-    turnSeq.current += 1
-    setTurn(`${slotKey}#${turnSeq.current}`)
-  }, [active, slotKey, turnId])
+  // The page has already rejected a locally stale idle id. This hook consumes
+  // only that filtered concrete scope; missing identity still fails closed.
+  const turn = active ? turnId : null
 
   const dismissed = useRef(new Set<string>())
   // `how` is how the tip was chosen, set only while contextual tips are on (the
@@ -270,16 +259,30 @@ export function useThinkingTip(running: boolean, slotKey: string | null, blocked
   // not counted as reported, so the next mount of this turn's tip sends it again.
   const shownTurn = useRef<string | null>(null)
   const [shownError, setShownError] = useState<{ turn: string; id: string; message: string } | null>(null)
-  const onShown = useCallback(() => {
-    if (!pick?.tip || shownTurn.current === pick.turn) return
+  const claim = useRef<{ scope: string | null; won: boolean }>({ scope: null, won: false })
+  // Reset synchronously when the active scope changes. If chat A won, the UI
+  // visits B without drawing a tip, then returns to still-running A, A must
+  // reclaim from the shared arbiter and lose instead of trusting its old win.
+  if (claim.current.scope !== turn) claim.current = { scope: turn, won: false }
+  const onShown = useCallback((): boolean => {
+    if (!pick?.tip || pick.turn !== turn || !slotKey || !turnId) return false
     const { turn: pickTurn, tip: { id }, how } = pick
+    if (!claim.current.won) {
+      if (!claimTipSurface(turnId)) {
+        setPick(cur => cur?.turn === pickTurn ? { ...cur, tip: null } : cur)
+        return false
+      }
+      claim.current = { scope: pickTurn, won: true }
+    }
+    if (shownTurn.current === pickTurn) return true
     shownTurn.current = pickTurn
     setShownError(null)
     sendFeedback(id, 'shown', how).catch((err: unknown) => {
       if (shownTurn.current === pickTurn) shownTurn.current = null
       setShownError({ turn: pickTurn, id, message: err instanceof Error ? err.message : String(err) })
     })
-  }, [pick])
+    return true
+  }, [pick, turn, slotKey, turnId])
 
   // The tip goes only once the gateway saved the dismissal, as the card's own
   // dismiss does: a failed request leaves it on screen for another click
@@ -330,6 +333,13 @@ export function useThinkingTip(running: boolean, slotKey: string | null, blocked
 
 /** Builds the thinking row with its tip (or its load failure) after `statusRow`. */
 export type ThinkingTipRowFn = (statusRow: ReactNode) => ReactNode
+export interface ThinkingTipRowValue {
+  /** Reject an old row synchronously when the active chat changes. */
+  slotKey: string
+  /** Null while this running slot still awaits a concrete turn identity. */
+  scope: string | null
+  row: ThinkingTipRowFn
+}
 
 /**
  * Runs the tip hooks for ChatTranscriptView and hands up the row ChatFooter
@@ -347,16 +357,25 @@ export function ThinkingTipController({ running, slotKey, localKey, blocked, tur
   turnId: string | null
   projectDir: string | null
   splitSend: boolean
-  onChange: Dispatch<SetStateAction<ThinkingTipRowFn | null>>
+  onChange: Dispatch<SetStateAction<ThinkingTipRowValue | null>>
 }) {
   const runsHere = useSlotRunsHere(localKey)
   const env = useThinkingTipEnv({ projectDir, localSession: !!localKey && runsHere === true, splitSend })
-  const { tip, onShown, dismiss, dismissError, loadError } = useThinkingTip(running, slotKey, blocked, env, turnId)
+  const { tip: picked, onShown, dismiss, dismissError, loadError } = useThinkingTip(running, slotKey, blocked, env, turnId)
+  // The Split View chord does nothing while Split View is off, so it is not shown then.
+  const splitView = env.has('split_view')
+  const tip = useMemo(
+    () => (picked && picked.shortcut === 'split-view' && !splitView ? { ...picked, shortcut: undefined } : picked),
+    [picked, splitView],
+  )
+  const scope = turnId
   useEffect(() => {
     // A function value, so it is wrapped: a bare one would be read as an updater.
-    onChange(() => tip || loadError
-      ? (statusRow: ReactNode) => <ThinkingTipRow statusRow={statusRow} tip={tip} loadError={loadError} onShown={onShown} onDismiss={dismiss} dismissError={dismissError} />
+    // A tip still requires a concrete scope, but a failed read must remain
+    // visible while the running slot awaits that identity.
+    onChange(() => slotKey && (tip || loadError)
+      ? { slotKey, scope, row: (statusRow: ReactNode) => <ThinkingTipRow statusRow={statusRow} tip={tip} loadError={loadError} onShown={onShown} onDismiss={dismiss} dismissError={dismissError} /> }
       : null)
-  }, [onChange, tip, onShown, dismiss, dismissError, loadError])
+  }, [onChange, slotKey, scope, tip, onShown, dismiss, dismissError, loadError])
   return null
 }

@@ -126,7 +126,7 @@ def test_nothing_runs_until_the_folder_is_turned_on(layout):
 def test_a_turned_on_file_hook_fires(layout, tmp_path, monkeypatch):
     monkeypatch.setattr("kiro_crew.sandbox.wrap_argv", lambda argv, **k: (list(argv), None))
     monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: list(argv))
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda *_a, **_k: None)
     _home, checkout = layout
     marker = tmp_path / "fired.marker"
     script = tmp_path / "probe.py"
@@ -422,6 +422,31 @@ def test_an_unreadable_hook_file_withholds_every_auto_approval(layout, source):
         with pytest.raises(consent.HookFilesUnreadable):
             project_hook_files_for_gating(str(checkout))
         assert pre_tool_hook_matchers("a1", {}, checkout=str(checkout)) == ("*",)
+    finally:
+        guard.chmod(0o644)
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions and a non-root user"
+)
+@pytest.mark.parametrize("kas", ["off", "on"])
+def test_a_claude_yes_keeps_the_kas_choice_for_an_unreadable_hook_file(layout, kas):
+    # A Claude-settings yes never turns a KAS off into a yes: the unreadable file
+    # blocks nothing then. A KAS on still blocks tool calls for the unreadable file.
+    _home, checkout = layout
+    guard = _hook_file(checkout, "guard.json", [_guard_hook()])
+    consent.set_choice(checkout, kas == "on", tier="kas")
+    consent.set_choice(checkout, True, tier="claude")
+    guard.chmod(0)
+    try:
+        if kas == "off":
+            assert consent.crew_choice(checkout) == consent.OFF
+            assert project_hook_files_for_gating(str(checkout)) == []
+            assert pre_tool_hook_matchers("a1", {}, checkout=str(checkout)) == ()
+        else:
+            with pytest.raises(consent.HookFilesUnreadable):
+                project_hook_files_for_gating(str(checkout))
+            assert pre_tool_hook_matchers("a1", {}, checkout=str(checkout)) == ("*",)
     finally:
         guard.chmod(0o644)
 

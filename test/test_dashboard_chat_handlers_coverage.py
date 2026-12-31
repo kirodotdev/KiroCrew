@@ -30,6 +30,7 @@ from kiro_crew.dashboard import chat_handlers as ch
 from kiro_crew.dashboard import responsive_chat
 from kiro_crew.dashboard.chat_persistence import get_reasoning_effort_values
 from kiro_crew.dashboard.state import _MAX_PENDING_CONTEXT, DashboardState, _ChatSlot
+from kiro_crew.dashboard.state_parts.transcript_rows import TURN_OPENING_INJECT_KINDS
 from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.providers.base import LLMProvider
 from kiro_crew.testing.synthetic_credentials import github_classic
@@ -248,26 +249,43 @@ class TestHasConversation:
         slot.messages.append({"role": "user", "content": "hi"})
         assert ch._has_conversation(slot) is True
 
-    def test_a_heartbeat_prompt_is_a_floor_to_resume_from(self):
-        # A heartbeat prompt delivered to an unused chat is its only request, so a
-        # first turn that fails to start can still be resumed.
+    @pytest.mark.parametrize("kind", sorted(TURN_OPENING_INJECT_KINDS))
+    def test_a_prompt_that_opened_its_own_turn_is_a_floor_to_resume_from(self, kind):
+        # Delivered to an unused chat it is the only request there, so a first turn
+        # that was cut or failed to start can still be resumed.
         slot = _ChatSlot("s1")
-        slot.messages.append(
-            {
-                "role": "inject",
-                "content": "💓 Heartbeat\n\nreport",
-                "meta": {"injectKind": "heartbeat"},
-            }
-        )
+        slot.messages.append({"role": "inject", "content": "report", "meta": {"injectKind": kind}})
         slot.messages.append({"role": "error", "content": "session start timed out"})
         assert ch._has_conversation(slot) is True
 
-    def test_another_inject_row_is_not_a_floor(self):
+    @pytest.mark.parametrize(
+        "meta", [{"injectKind": "recovery"}, {"injectKind": "user_replay"}, {}]
+    )
+    def test_another_inject_row_is_not_a_floor(self, meta):
         slot = _ChatSlot("s1")
-        slot.messages.append(
-            {"role": "inject", "content": "resume", "meta": {"injectKind": "recovery"}}
-        )
+        slot.messages.append({"role": "inject", "content": "resume", "meta": meta})
         assert ch._has_conversation(slot) is False
+
+    @pytest.mark.parametrize(
+        ("tail", "older", "expected"),
+        [
+            # A long turn pushed its request out of the window; its tool rows remain.
+            (["tool"] * 499 + ["error"], 78, True),
+            (["tool"] * 3, 78, True),
+            # An error row or notices alone are no turn of their own.
+            (["error"], 78, False),
+            (["notice", "notice"], 78, False),
+            # With no rows older than the window, tool rows have no request under them.
+            (["tool"] * 3 + ["error"], 0, False),
+        ],
+    )
+    def test_tool_rows_count_only_over_older_rows(self, tail, older, expected):
+        slot = _ChatSlot("s1")
+        for role in tail:
+            meta = {"kind": "gateway_restart_interruption"} if role == "error" else None
+            slot.messages.append({"role": role, "content": "x", "meta": meta})
+        slot._disk_older_count = slot._disk_older_durable_count = older
+        assert ch._has_conversation(slot) is expected
 
 
 # ── _wire_model_id ───────────────────────────────────────────────────────────

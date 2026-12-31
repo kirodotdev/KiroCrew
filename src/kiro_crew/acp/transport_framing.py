@@ -26,13 +26,13 @@ from typing import IO, Any, Awaitable, Callable
 from kiro_crew.write_buffer_level import is_proactor_loop as _is_proactor_loop
 
 # Subprocess stdout buffer — kiro-cli can send large JSON-RPC lines (tool outputs)
-_STDOUT_BUFFER_LIMIT = 10 * 1024 * 1024  # 10MB
+_STDOUT_BUFFER_LIMIT = 10 * 1024 * 1024
 # Ceiling on the bytes discarded while draining ONE oversize line. Per drain call
 # and expressed in BYTES: each call provably ends ON a frame boundary, so a replay
 # of many legitimately-oversize-but-terminated frames each gets its own budget and
 # stays survivable. A count of oversize FRAMES would kill the runtime on exactly
 # that replay. Only a single blob that never terminates can exhaust this.
-_OVERSIZE_DRAIN_MAX_BYTES = 16 * _STDOUT_BUFFER_LIMIT  # 160MB
+_OVERSIZE_DRAIN_MAX_BYTES = 16 * _STDOUT_BUFFER_LIMIT
 
 
 #: Bytes of an oversize line a drain keeps when asked to (``head=``): enough for a
@@ -416,6 +416,7 @@ async def write_response_frame_bounded(
     *,
     bound_secs: float,
     before_write: Callable[[], None] | None = None,
+    on_written: Callable[[bytes], None] | None = None,
 ) -> bool:
     """Write one response/error frame under the transport's write lock and a
     no-progress bound on BOTH waits -- for the lock and for the drain.
@@ -442,7 +443,7 @@ async def write_response_frame_bounded(
     bool, keeping the two from drifting into two copies of the sequence.
     """
     result = await write_request_frame_bounded(
-        stdin, lock, data, bound_secs=bound_secs, before_write=before_write
+        stdin, lock, data, bound_secs=bound_secs, before_write=before_write, on_written=on_written
     )
     return result is RequestWriteResult.OK
 

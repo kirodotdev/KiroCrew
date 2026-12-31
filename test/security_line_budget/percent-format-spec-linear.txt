@@ -1,0 +1,5 @@
++3
+`deny_gate._FORMAT_SPEC_RE` and `_PERCENT_FORMAT_RE` read a `%` format spec in linear
+time: an ASCII zero is only a flag, so the width starts at another digit, and the space
+after `(` is read only with the `(`. The three lines are the comments that say why each
+pattern has one reading. Deny-only: no allow widened.

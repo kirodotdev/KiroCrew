@@ -1,0 +1,4 @@
++11
+The s3 download reader steps over a leading timeout with one plain duration (timeout 120),
+as it already steps over a leading time, so a download wrapped in timeout reads as a
+download. A timeout option or any other duration keeps the deny.

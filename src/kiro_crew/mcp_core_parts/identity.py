@@ -125,9 +125,11 @@ def _resolve_session_key_strict() -> str:
        (``sandbox.py``) — exactly the pid the gateway keys
        ``session_pid_<pid>.txt`` by on session claim. The bare ``.txt``
        file is agent-writable and therefore forgeable; the sidecar is
-       signed with the SEL trust root (``sel_hmac.key``), which agents
-       cannot read, and binds the pid into the MAC so another pid's
-       pair cannot be replayed. Without this branch,
+       signed under a subkey of the SEL trust root (``sel_hmac.key``),
+       which the agent's file tools cannot read (a sandboxed shell can:
+       the leaf is ``VISIBLE``, the residual ``AGENTS.md`` carries), and
+       binds the pid into the MAC so another pid's pair cannot be
+       replayed. Without this branch,
        ``monitor_start``/``monitor_update``/``autonudge_stop``/``set_project``
        fail closed
        in every sandboxed dashboard session even though the session is
@@ -313,6 +315,8 @@ def strict_identity_diagnosis(server: str = "kirocrew-core") -> str:
 #: the gate silently. Paths are relative to ``src/kiro_crew``.
 REFLEXIVE_TOOL_MODULES: frozenset[str] = frozenset(
     {
+        # ``kirocrew cron trigger`` in an agent's sandboxed shell names its session.
+        "cli_commands_cron.py",
         "mcp_computer.py",
         "mcp_crew_log.py",
         "mcp_cron.py",
@@ -326,16 +330,24 @@ REFLEXIVE_TOOL_MODULES: frozenset[str] = frozenset(
         "mcp_guide.py",
         "mcp_mate.py",
         "mcp_tools/app_tools.py",
+        "mcp_tools/app_tools_owner_actions.py",
+        "mcp_tools/automation.py",
+        "mcp_tools/automation_subscribe.py",
         "mcp_tools/aws_access.py",
         "mcp_tools/code_channels.py",
         "mcp_tools/control.py",
         "mcp_tools/control_parts/mcp_wait.py",
         "mcp_tools/control_parts/monitor.py",
+        "mcp_tools/control_parts/webhook.py",
+        "mcp_tools/desktop_screen.py",
+        "mcp_tools/desktop_sessions.py",
         "mcp_tools/learn.py",
         "mcp_tools/ledger.py",
         "mcp_tools/logs.py",
         "mcp_tools/messaging.py",
+        "mcp_tools/permissions.py",
         "mcp_tools/resources.py",
+        "mcp_tools/result.py",
         "mcp_tools/server_request.py",
         "mcp_tools/sessions.py",
         "mcp_tools/skills.py",
@@ -344,6 +356,7 @@ REFLEXIVE_TOOL_MODULES: frozenset[str] = frozenset(
         # table-built server's strict checks route through.
         "mcp_tools/table.py",
         "mcp_tools/workflows.py",
+        "remote_turn.py",
     }
 )
 

@@ -1,7 +1,8 @@
 """The spawn audit's benign-spawn rows for the desktop: computer use, speech and voice.
 
-These spawns run on the user's own desktop session: the computer-use overlay and app
-launches, the speech and transcription helpers, and the host voice list.
+These spawns run on a desktop session, the user's own or the private desktop: the
+computer-use overlay, app launches and private desktop trees, the speech and
+transcription helpers, and the host voice list.
 ``spawn_audit_helpers.BENIGN_PACKAGE_SPAWNS`` is the union of this table, the agent
 harness table in ``spawn_audit_agent_spawns.py`` and the rest of the package's rows. A
 row is keyed by ``<relpath>::<enclosing function>``, and a comment above a row or a run
@@ -35,7 +36,8 @@ BENIGN_DESKTOP_SPAWNS: frozenset[str] = frozenset(
         "stt/preflight.py::_run_probe_child",
         # Cursor Motion overlay renderer: `<this interpreter> -m
         # kiro_crew.computer_use.overlay_proc` on macOS, or `-m
-        # kiro_crew.computer_use.overlay_win_proc` on Windows (with no console), a
+        # kiro_crew.computer_use.overlay_win_proc` on Windows (with no console), or `-m
+        # kiro_crew.computer_use.annotation_proc` for the desktop agent's drawings, a
         # fixed argv built from sys.executable plus a module constant: no shell, no
         # PATH lookup, and nothing agent-supplied (pinned structurally by
         # test_computer_use_unsupported.py::test_overlay_spawn_is_a_fixed_module_launch).
@@ -81,16 +83,23 @@ BENIGN_DESKTOP_SPAWNS: frozenset[str] = frozenset(
         # computer-use.md § Known limitations), not a new plane.
         "computer_use/launch_windows.py::spawn_detached",
         "computer_use/launch_macos.py::spawn_detached",
-        # The upstream desktop driver child: argv is the installed, hash-verified
-        # pinned binary plus the fixed ``mcp`` verb; env is the allowlist fence in
-        # ``driver_runtime/env.py``; cwd its private home. Tool calls travel on its
-        # pipes as data, never as argv, and only a closed allowlist of tool names.
-        "computer_use/driver_runtime/supervisor.py::_default_spawn",
         # Linux app launch: the argv is the Exec line of a root-owned desktop entry
         # in a root-owned system directory, resolved to a root-owned program, with
         # every field code removed; the caller supplies only the NAME that selects
         # the entry (pinned by test_computer_use_launch_linux.py).
         "computer_use/launch_linux.py::spawn_detached",
+        # The private desktop's tied trees: fixed helper argv and the launch targets above.
+        "computer_use/private_desktop.py::_spawn_tree",
+        # The send gate's fresh Accessibility read: `<this interpreter> -P -m
+        # kiro_crew.computer_use.ax_trust_probe`, a fixed argv (a module constant)
+        # with no shell, stdin on DEVNULL, a 3 s timeout and nothing from a caller.
+        # Spawned as the permission probe child is, and NOT sandbox-routed for the
+        # same reason: it reads the grant macOS holds for this gateway's
+        # responsible app, which a sandbox that rewrites the process identity would
+        # answer wrongly. A subprocess because the gateway's own reading never
+        # changes after its first one, and a ctypes fault ends the child, not the
+        # gateway.
+        "computer_use/ax_trust_probe.py::_spawn",
         # Apple on-device speech (macOS only). None of these takes an agent-authored
         # command: the argv is a fixed toolchain path or the helper Kiro Crew itself
         # compiled. `_build_helper` runs swiftc over a file that ships inside the
@@ -132,6 +141,10 @@ BENIGN_DESKTOP_SPAWNS: frozenset[str] = frozenset(
         "transcribe_ffmpeg.py::_macos_developer_id_authentic",
         # NOT a subprocess spawn: ``asyncio.run`` drives a coroutine; no process is spawned.
         "speech_providers.py::_run",
+        # NOT a subprocess spawn: ``asyncio.run`` drives the shared kill helper from a thread
+        # with no event loop, to end the drawing child. That child is spawned by
+        # ``CursorOverlay._spawn`` above, with a fixed argv.
+        "computer_use/annotation.py::kill",
         # `_pcm_via_ffmpeg` decodes a container the stdlib cannot read (a Slack
         # voice memo's ogg/Opus, an uploaded m4a) down to the 16 kHz mono PCM the
         # recogniser takes. Fixed argv, ffmpeg only; the sole variable part is a

@@ -247,7 +247,7 @@ class _Realtime:
                 loop.pending_risk.append(move)
             return None
         if move.risky >= _reflex.RISK_STOP:
-            return await self.finish(_reflex.STOP_RISK, handoff=_reflex._handoff(move.label))
+            return await self.finish(_reflex.STOP_RISK, handoff=_reflex._handoff(move.said))
         if loop.out_of_time_or_steps():
             # An answer that lands past the deadline is not acted on.
             return await self.finish(_reflex.STOP_BUDGET)
@@ -356,7 +356,7 @@ async def _virtual_time(loop: _reflex.Loop) -> dict[str, Any]:
             if move.kind != "wait":
                 if move.risky is not None and move.risky >= _reflex.RISK_STOP:
                     return await loop.finish(
-                        _reflex.STOP_RISK, state, handoff=_reflex._handoff(move.label)
+                        _reflex.STOP_RISK, state, handoff=_reflex._handoff(move.said)
                     )
                 if loop.out_of_time_or_steps():
                     return await loop.finish(_reflex.STOP_BUDGET, state)

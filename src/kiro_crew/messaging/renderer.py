@@ -73,6 +73,8 @@ PROMPT_CHOICE = "prompt_choice"
 COMPACTION = "compaction"
 DONE = "done"
 STEER_CONSUMED = "steer_consumed"  # kiro-cli folded a mid-turn steer at a boundary
+REFUSAL_HOP = "refusal_hop"  # a refusal hop cut the refused model's text (``text``)
+REFUSAL_KEPT = "refusal_kept"  # nothing answered the hop: its cut text is the reply's
 
 OUTPUT_KINDS = frozenset(
     {
@@ -85,6 +87,8 @@ OUTPUT_KINDS = frozenset(
         COMPACTION,
         DONE,
         STEER_CONSUMED,
+        REFUSAL_HOP,
+        REFUSAL_KEPT,
     }
 )
 
@@ -138,6 +142,10 @@ class OutputEvent:
     # prompt_choice: the high-risk line of a held irreversible cloud command
     # (``person_ask.soft_card_line``), host-written; ``""`` for any other prompt.
     notice: str = ""
+    # prompt_choice: a reason the person types with a Deny reaches the model for
+    # this request (``AcpEvent.takes_rejection_reason``), so a renderer may offer a
+    # way to type one. False on every other kind.
+    takes_reason: bool = False
     # text_chunk: this text ENDS the text that came before the last tool call.
     # The driver's stream redactor holds a trailing run until it can see what
     # follows, so the last word before a call ("...writes the local overlay.")
@@ -889,12 +897,32 @@ def render_options_as_text(text: str, capabilities: TransportCapabilities) -> st
 
     A matched-but-EMPTY trailer (``[OPTIONS: ]``) still has the marker stripped:
     ``split_options_trailer`` returns the body without it and no choices. With no
-    match it hands back the text unchanged.
+    match it hands back the text with only its trailing control-tag lines removed.
+
+    Those lines (``<!-- keep-visible -->`` and its siblings) are peeled on both
+    sides of the trailer: a tag after it would hide it from the end anchor, and a
+    tag before it would be left as the body's last line. Complete tags only, as a
+    buffered send reads them.
     """
-    body, choices = split_options_trailer(text)
+    body, choices = split_options_trailer(strip_control_comments(text))
+    body = strip_control_comments(body)
     if not choices:
         return body
     return _append_block(body, format_overflow(choices, start=0, capabilities=capabilities))
+
+
+def take_back_buffered(buf: list[str], text: str) -> bool:
+    """Take *text* off the end of a reply held whole until ``on_done``; whether it was there.
+
+    For :meth:`Renderer.on_refusal_hop` on a renderer that sends nothing of the
+    reply before the turn ends. Only an exact tail is cut: a buffer that does not
+    end with *text* (the renderer added its own text inside it) keeps everything.
+    """
+    joined = "".join(buf)
+    if not text or not joined.endswith(text):
+        return False
+    buf[:] = [joined[: len(joined) - len(text)]]
+    return True
 
 
 class Renderer(ABC):
@@ -926,6 +954,9 @@ class Renderer(ABC):
     #: (``OutputEvent.notice`` on ``PROMPT_CHOICE``), set and cleared like
     #: :attr:`prompt_mcp_identity`; ``""`` for an ordinary prompt.
     prompt_notice: str = ""
+    #: Whether a reason typed with a Deny of that prompt reaches the model
+    #: (``OutputEvent.takes_reason``), set and cleared like :attr:`prompt_notice`.
+    prompt_takes_reason: bool = False
     #: The driver's empty-turn verdict for the turn being finalized
     #: (``OutputEvent.notice`` on ``DONE``), set by :meth:`dispatch` before
     #: ``on_done`` runs. Non-empty means the turn closed with no assistant text
@@ -935,6 +966,10 @@ class Renderer(ABC):
     #: turn that produced text, a cancelled turn, and every turn on a renderer
     #: that never received a ``DONE`` (a close after an exception).
     empty_turn_notice: str = ""
+    #: Whether this renderer took back the text of the last refusal hop
+    #: (:meth:`on_refusal_hop`), so a ``REFUSAL_KEPT`` puts it back here and
+    #: nowhere else.
+    refusal_taken: bool = False
 
     def __init__(self, capabilities: TransportCapabilities) -> None:
         self.capabilities = capabilities
@@ -1019,6 +1054,11 @@ class Renderer(ABC):
         """Called once before the provider stream begins. Default no-op."""
         return None
 
+    async def on_person_wait(self) -> None:
+        """Called when the agent is done for now and the turn waits for an open approval
+        card: show the reply so far, and stop looking busy. Default no-op."""
+        return None
+
     async def close(self) -> None:
         """Release whatever the renderer opened for this turn. Default no-op.
 
@@ -1084,6 +1124,20 @@ class Renderer(ABC):
         whatever it has already made final.
         """
         return None
+
+    async def on_refusal_hop(self, text: str) -> bool:
+        """Take back *text*, the refused model's text a refusal hop cut; whether it did.
+
+        On a content-filter refusal kiro-cli streams the refused model's text,
+        then a ``model_fallback`` hop, then the fallback's answer. The driver
+        cuts the text since the last tool call from the reply (``RefusalHopText``)
+        and hands it here, already sent as ``TEXT_CHUNK`` events. A renderer
+        takes back only what it still holds unsent or can rewrite, and returns
+        True; the default keeps what it showed and returns False. When nothing
+        answers the hop, ``REFUSAL_KEPT`` puts the text back on a renderer that
+        took it, through :meth:`on_text_chunk`.
+        """
+        return False
 
     @abstractmethod
     async def on_thinking(self, text: str) -> None:
@@ -1197,6 +1251,7 @@ class Renderer(ABC):
         elif event.kind == PROMPT_CHOICE:
             self.prompt_mcp_identity = (event.mcp_server, event.tool_name)
             self.prompt_notice = event.notice
+            self.prompt_takes_reason = event.takes_reason
             try:
                 await self.on_prompt_choice(
                     event.options,
@@ -1208,6 +1263,7 @@ class Renderer(ABC):
             finally:
                 self.prompt_mcp_identity = ("", "")
                 self.prompt_notice = ""
+                self.prompt_takes_reason = False
         elif event.kind == COMPACTION:
             await self.on_compaction(event.context_usage_pct)
         elif event.kind == DONE:
@@ -1215,6 +1271,12 @@ class Renderer(ABC):
             await self.on_done(event.stop_reason)
         elif event.kind == STEER_CONSUMED:
             await self.on_steer_consumed(event.text)
+        elif event.kind == REFUSAL_HOP:
+            self.refusal_taken = await self.on_refusal_hop(event.text)
+        elif event.kind == REFUSAL_KEPT:
+            if self.refusal_taken:
+                self.refusal_taken = False
+                await self.on_text_chunk(event.text)
         else:
             raise ValueError(f"unknown output event kind: {event.kind!r}")
 

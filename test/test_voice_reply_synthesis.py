@@ -206,6 +206,32 @@ class TestSynthesizeSystem:
         assert not any(os.path.exists(p) for p in allocated if p.endswith(".txt"))
 
     @pytest.mark.asyncio
+    async def test_sapi_gets_no_module_path_from_the_gateway(self) -> None:
+        """A gateway started from a PowerShell 7 window holds 7's ``PSModulePath``;
+        SAPI's Windows PowerShell 5.1 gets the scrubbed environment without it."""
+        scrubbed = {"PSMODULEPATH": r"C:\Program Files\PowerShell\7\Modules", "KEPT": "1"}
+        envs: list[dict[str, str]] = []
+
+        async def fake_exec(*_cmd, **kwargs):
+            envs.append(kwargs["env"])
+            return _mock_subprocess(returncode=1)
+
+        with (
+            patch("kiro_crew.voice_reply.IS_WINDOWS", True),
+            patch(
+                "kiro_crew.voice_reply.resolve_system_tts",
+                return_value=(SYSTEM_ENGINE_SAPI, "powershell.exe"),
+            ),
+            patch(
+                "kiro_crew.voice_reply.sandboxed_spawn_argv_async",
+                side_effect=_prepared(env=dict(scrubbed)),
+            ),
+            patch("asyncio.create_subprocess_exec", side_effect=fake_exec),
+        ):
+            assert await _synthesize_system("hello") is None
+        assert envs == [{"KEPT": "1"}]
+
+    @pytest.mark.asyncio
     async def test_every_engine_is_wrapped_and_only_sapi_claims_first_party(self) -> None:
         """No engine skips the wrap; the carve-out is per-engine, not per-platform.
 
@@ -273,8 +299,8 @@ class TestSynthesizeSystem:
     async def test_every_filesystem_step_runs_off_the_event_loop(self, monkeypatch) -> None:
         """No stat on the synthesis path may block the loop.
 
-        Three of them sit here and each stats a different tree: the sandbox probe
-        walks PATH, the cgroup wrap ensures the parent slice's limits, and the
+        Two of them sit here and each stats a different tree: the sandbox probe
+        walks PATH (and applies the cgroup scope, once), and the
         output check stats TMPDIR — which an operator can point at a network or
         FUSE mount. A stalled stat in any of them freezes every session and
         heartbeat this loop serves. Thread identity is asserted because it is the
@@ -283,15 +309,10 @@ class TestSynthesizeSystem:
         loop_thread = threading.get_ident()
         threads: dict[str, int] = {}
 
-        def record_cgroup(argv: list[str]) -> list[str]:
-            threads["cgroup"] = threading.get_ident()
-            return list(argv)
-
         def record_output(path: str) -> bool:
             threads["output"] = threading.get_ident()
             return _produced_audio(path)
 
-        monkeypatch.setattr("kiro_crew.voice_reply.cgroup_scope_argv", record_cgroup)
         monkeypatch.setattr("kiro_crew.voice_reply._produced_audio", record_output)
         fake_exec, _captured = _writing_exec("-o")
         with (
@@ -305,7 +326,7 @@ class TestSynthesizeSystem:
             result = await _synthesize_system("hello", voice="Alex")
         assert result is not None
         os.unlink(result)
-        assert set(threads) == {"cgroup", "output"}, f"a step was never reached: {threads}"
+        assert set(threads) == {"output"}, f"a step was never reached: {threads}"
         for step, tid in threads.items():
             assert tid != loop_thread, f"{step} ran on the event-loop thread"
 

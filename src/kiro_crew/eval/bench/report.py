@@ -20,6 +20,8 @@ from .answer import prompt_hashes
 from .provider_run import DIM_NAMES, BenchRun
 
 REPORT_FORMAT = "kirocrew-bench-report/1"
+#: Why a provider has no rows when the call budget stopped the run before its turn.
+NOT_RUN = "not run: the call budget ran out before this provider"
 
 
 def _cell(values: Sequence[float], metric: str, *, proxy: bool = False) -> dict[str, Any]:
@@ -147,10 +149,27 @@ def _provider_section(
     }
 
 
+def _usage_total(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """The run's usage rows added up: one per unit, plus what no finished unit drained."""
+    usage = [r for r in rows if r.get("cat") == "usage"]
+    if not usage:
+        return {"reported": False}
+    total: dict[str, Any] = {"reported": True}
+    for row in usage:
+        for name, value in row.items():
+            if name in ("provider", "unit", "q", "dims", "cat", "reported"):
+                continue
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                total[name] = (total.get(name) or 0) + value
+            else:
+                # A name no row has a value for stays unknown (None), never zero.
+                total.setdefault(name, None)
+    return total
+
+
 def _efficiency(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     ingest = [r for r in rows if r.get("cat") == "ingest"]
     queries = [r for r in rows if "ms" in r]
-    usage = next((r for r in rows if r.get("cat") == "usage"), None)
     timings = next((r for r in rows if r.get("cat") == "timings"), None)
     turns = sum(int(r.get("count") or 0) for r in ingest)
     stored = sum(int(r.get("stored") or 0) for r in ingest)
@@ -161,11 +180,7 @@ def _efficiency(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "query_ms": stats.percentiles([float(r["ms"]) for r in queries]),
         "context_tokens_per_query": round(sum(chars) / len(chars) / 4) if chars else None,
         "items_stored_per_1k": round(1000 * stored / turns, 1) if turns else None,
-        "provider_usage": (
-            {k: v for k, v in usage.items() if k not in ("provider", "q", "dims", "cat")}
-            if usage
-            else {"reported": False}
-        ),
+        "provider_usage": _usage_total(rows),
         "provider_ops_ms": (timings or {}).get("ops"),
     }
 
@@ -178,10 +193,23 @@ def build(
     environment: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     providers_info = {p["id"]: p for p in (run.plan.get("providers") or [])}
+    # A budget stop is final at the provider its checkpoint names; later ones never ran.
+    stopped_at = run.checkpoint.get("provider", 0) if run.state == "budget_exhausted" else None
     sections = []
-    for pid in run.options.providers:
+    not_run = []
+    for p_index, pid in enumerate(run.options.providers):
         rows = [r for r in results if r.get("provider") == pid]
-        sections.append(_provider_section(run, pid, rows, providers_info.get(pid, {"name": pid})))
+        section = _provider_section(run, pid, rows, providers_info.get(pid, {"name": pid}))
+        if stopped_at is not None and p_index > stopped_at:
+            section["not_run"] = NOT_RUN
+            section["warnings"].append(f"{pid}: {NOT_RUN}")
+            not_run.append(f"{pid}: {NOT_RUN}")
+        sections.append(section)
+    # Every dimension the report shows, not a planned "cannot measure" reason.
+    shown = {d for section in sections for d in section["dims"]}
+    for section in sections:
+        if "not_run" in section:
+            section["dims"] = {d: {"value": None, "reason": NOT_RUN} for d in sorted(shown)}
     paired = _paired(run, results)
     return {
         "format": REPORT_FORMAT,
@@ -203,13 +231,21 @@ def build(
         or {"python": sys.version.split()[0], "platform": platform.system().lower()},
         "providers": sections,
         "paired": paired,
-        "warnings": list(run.warnings),
+        "warnings": list(run.warnings) + not_run,
     }
 
 
 def _paired(run: BenchRun, results: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """Each provider pair, per dimension, on the queries both answered."""
     k = str(min(run.options.k, key=lambda v: abs(v - 10)))
+    # A provider's dimension with any judged query shows judge accuracy over the judged
+    # queries only (``_provider_section``), so its unjudged queries have no value here.
+    judged = {
+        (row.get("provider"), dim)
+        for row in results
+        if row.get("correct") is not None
+        for dim in row.get("dims") or []
+    }
 
     def score(row: dict[str, Any], dim: str) -> float | None:
         """The per-query value of the metric :func:`_provider_section` reports for *dim*."""
@@ -227,6 +263,8 @@ def _paired(run: BenchRun, results: Sequence[dict[str, Any]]) -> list[dict[str, 
                 return 0.0 if row["leaked"] else 1.0
             return None
         if dim in ("M9", "M10", "M11", "M12"):
+            return None
+        if (row.get("provider"), dim) in judged:
             return None
         if "r" in row and k in row["r"]:
             return float(row["r"][k]["recall_all" if dim == "M2" else "recall_any"])
@@ -280,7 +318,7 @@ def markdown(report: dict[str, Any]) -> str:
             cell = p["dims"].get(d) or {}
             value = cell.get("value")
             if value is None:
-                cells.append(f"n/a ({cell.get('reason', '')})")
+                cells.append(f"n/a ({p.get('not_run') or cell.get('reason', '')})")
             else:
                 mark = " proxy" if cell.get("proxy") else ""
                 cells.append(f"{value}{mark} (n={cell.get('n', 0)})")

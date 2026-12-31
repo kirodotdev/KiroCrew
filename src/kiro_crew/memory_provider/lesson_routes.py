@@ -111,6 +111,7 @@ async def create(
     repo_scope: str | None,
     applies: str | None,
     written_by: Any = None,
+    scope_unmatched: bool = False,
 ) -> web.Response:
     from kiro_crew.learn import lesson_contains_injection
     from kiro_crew.lesson_events import lesson_write_action
@@ -172,6 +173,9 @@ async def create(
     if result.winner:
         response["winner"] = _redact_memory_field(result.winner)
         response["winner_repo_scope"] = None
+    # The route's save-time scope check: a provider's lessons load through the same gate.
+    if result.stored and scope_unmatched:
+        response["scope_unmatched"] = True
     return _respond(response)
 
 

@@ -26,7 +26,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
-from chat_test_helpers import _make_state
+from chat_test_helpers import _make_state, store_unlistable
 
 from kiro_crew import history_listing_index, history_search
 from kiro_crew.dashboard.chat_folders import (
@@ -49,6 +49,7 @@ OUTSIDE = "fldroutside1"
 #: The logger the session listing warns through.
 LISTING_LOGGER = history_search.logger.name
 HEADERS = {"X-Session-Key": "dashboard:chat-1-100"}
+OWNER = "U0OWNER"
 
 
 def _folders() -> list[dict[str, Any]]:
@@ -62,6 +63,7 @@ def _folders() -> list[dict[str, Any]]:
 
 def _state() -> DashboardState:
     state = MagicMock(spec=DashboardState)
+    state.owner_id = OWNER
     state._folders = _folders()
     state._slots = {"chat-1-100": _ChatSlot("chat-1-100")}
     state.push_slots_update = MagicMock()
@@ -87,7 +89,10 @@ def _app(state: DashboardState, member: str = "") -> web.Application:
 
     @web.middleware
     async def _caller(request: web.Request, handler: Any) -> Any:
+        # The person is the owner's own dashboard session: the folder delete
+        # refuses a dashboard session with any other subject.
         request["app"] = ""
+        request["user"] = OWNER
         if member:
             request[MEMBER_CHAT_PRINCIPAL_KEY] = member
         return await handler(request)
@@ -444,26 +449,6 @@ def _file_a_closed_chat(log: ConversationLog) -> None:
 
 
 @contextmanager
-def _store_unlistable(log: ConversationLog) -> Iterator[list[str]]:
-    """``os.scandir`` of the session store fails, as a transient read or permission
-    error does; yields each refused call, so a test shows the listing was tried."""
-    store = os.path.normcase(os.fspath(log._dir))
-    real = os.scandir
-    refused: list[str] = []
-
-    def _scandir(path: Any = ".", *args: Any, **kwargs: Any) -> Any:
-        # An open directory descriptor (``shutil.rmtree`` scans by fd) is not the store.
-        if not isinstance(path, int) and os.path.normcase(os.fspath(path)) == store:
-            refused.append(store)
-            raise PermissionError(13, "Permission denied", os.fspath(path))
-        return real(path, *args, **kwargs)
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(os, "scandir", _scandir)
-        yield refused
-
-
-@contextmanager
 def _transcripts_unopenable(log: ConversationLog) -> Iterator[list[str]]:
     """The session store lists and each transcript in it stats, but opening one fails,
     as a permission or I/O error on that file does; yields each refused open."""
@@ -540,7 +525,7 @@ class TestAStoreThatCannotBeListedDeletesNothing:
             # The index was built at boot, and the chat closed into the folder after.
             assert state.conversation_log.list_sessions_indexed() == []
             await asyncio.to_thread(_file_a_closed_chat, state.conversation_log)
-        with _store_unlistable(state.conversation_log) as refused:
+        with store_unlistable(state.conversation_log) as refused:
             resp = await _delete(state, _person_request(), INSIDE)
         assert refused, "the delete never listed the session store"
         assert INSIDE in {f["id"] for f in state._folders}, f"deleted, HTTP {resp.status}"

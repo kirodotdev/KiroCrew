@@ -51,10 +51,10 @@ _HISTORY_PAGE_SIZE = 200
 # credential stays inside Slack either way.
 _SLACK_FILE_DOMAIN = "slack.com"
 
-# A download that stalls holds an ingest slot and a temp file. 60s is generous
-# for the 20 MiB document ceiling in ``messaging/attachments.py`` while still
-# bounded, where aiohttp's 5-minute default is not.
-_FILE_DOWNLOAD_TIMEOUT_SECS = 60
+# A stalled download holds an ingest slot and a temp file, so a silent peer is cut
+# at the idle bound; the total fits ``files._LIMITS``' 50 MiB cap at ~0.7 Mbit/s.
+_FILE_DOWNLOAD_TIMEOUT_SECS = 600
+_FILE_DOWNLOAD_IDLE_SECS = 60
 
 # Redirect hops ``download_file`` follows by hand. Slack's file and sign-in
 # redirects take one or two; more than this is a loop.
@@ -403,7 +403,7 @@ class SlackClientOps(ABC):
         """Probe whether the bot token can read *channel*'s history.
 
         Returns the Slack API error code when the read fails with a definite
-        API error (e.g. ``missing_scope`` on an install that predates the
+        API error (e.g. ``missing_scope`` on an install without the
         ``groups:history`` scope, or ``channel_not_found`` when the token
         cannot see the channel), or None when the channel is readable or the
         outcome is undeterminable (transient network failure). Never raises.
@@ -508,6 +508,37 @@ class _ConnectSetupRetryHandler(AsyncRetryHandler):
         return isinstance(error, aiohttp.ClientConnectorError)
 
 
+def _record_post(*args: Any, **kwargs: Any) -> None:
+    """:func:`sent_log.record_off_loop`, imported on first post.
+
+    Lazy on purpose: the record pulls in the pinned-file append stack, which the
+    client's importers (the test conftest included) do not otherwise load.
+    """
+    from kiro_crew.slack import sent_log
+
+    sent_log.record_off_loop(*args, **kwargs)
+
+
+def _answered_channel(resp: Any, channel: str) -> str:
+    """The conversation Slack posted into: a user id asked for answers as its DM's id."""
+    try:
+        return str(resp.get("channel") or channel)
+    except Exception:
+        return channel
+
+
+def _uploaded_file_id(resp: Any) -> str:
+    """The file id in a ``files_upload_v2`` answer, or ``""`` when it names none."""
+    try:
+        file = resp.get("file")
+        if not isinstance(file, dict):
+            files = resp.get("files")
+            file = files[0] if isinstance(files, list) and files else None
+        return str(file.get("id") or "") if isinstance(file, dict) else ""
+    except Exception:
+        return ""
+
+
 class RealSlackClient(SlackClientOps):
     """Slack Web API client backed by slack_sdk."""
 
@@ -516,13 +547,16 @@ class RealSlackClient(SlackClientOps):
     #: default so instances built without ``__init__`` read it as off.
     agent_sessions: AgentSessionStatus | None = None
 
-    def __init__(self, bot_token: str):
+    def __init__(self, bot_token: str, proxy: str | None = None):
         # In relay mode this client calls the relay's answer door on the host
         # token (slack.web_api); *bot_token* is then empty and unused.
+        # *proxy* is ``slack.web_api.system_proxy_off_loop``'s answer from a caller
+        # on the event loop; ``None`` reads the system proxy settings here.
         self._relay = relay_mode()
         self._web: AsyncWebClient = async_web_client(
             bot_token,
             retry_handlers=[_ConnectSetupRetryHandler(max_retry_count=_SLACK_CONNECT_RETRY_COUNT)],
+            proxy=proxy,
         )
         # Channel→workspace team_id cache. Populated ONLY from
         # conversations_info()'s home-workspace answer by
@@ -658,6 +692,7 @@ class RealSlackClient(SlackClientOps):
         self._inject_team(channel, kwargs)
         resp = await self._web.chat_postMessage(**kwargs)
         note_message(channel, resp["ts"])
+        _record_post("message", _answered_channel(resp, channel), resp["ts"], thread_ts=thread_ts)
         return resp["ts"]
 
     async def post_blocks(
@@ -690,6 +725,7 @@ class RealSlackClient(SlackClientOps):
         self._inject_team(channel, kwargs)
         resp = await self._web.chat_postMessage(**kwargs)
         note_message(channel, resp["ts"])
+        _record_post("message", _answered_channel(resp, channel), resp["ts"], thread_ts=thread_ts)
         return resp["ts"]
 
     async def update_message(
@@ -842,7 +878,7 @@ class RealSlackClient(SlackClientOps):
         # rely on. Explicit kwargs, not a dict spread, because the SDK's kwargs
         # are heterogeneously typed (list/bool/str), which mypy cannot check
         # through a single dict[str, str].
-        await self._web.files_upload_v2(
+        resp = await self._web.files_upload_v2(
             channel=channel,
             thread_ts=thread_ts,
             file=file,
@@ -850,6 +886,9 @@ class RealSlackClient(SlackClientOps):
             title=title,
             initial_comment=initial_comment,
         )
+        # Slack shares an uploaded file into the channel after it answers, so the
+        # answer carries the file id and no message ts; the id is what deletes it.
+        _record_post("file", channel, "", thread_ts=thread_ts, file_id=_uploaded_file_id(resp))
 
     async def open_dm(self, user_id: str) -> str:
         resp = await self._web.conversations_open(users=[user_id])
@@ -1007,6 +1046,12 @@ class RealSlackClient(SlackClientOps):
                 body["chunks"] = chunks
             resp = await self._web.api_call("chat.startStream", json=body)
             note_message(channel, resp.get("ts"))
+            _record_post(
+                "stream",
+                _answered_channel(resp, channel),
+                resp.get("ts") or "",
+                thread_ts=thread_ts,
+            )
             return resp.get("ts")
         except Exception as exc:
             # A turn with no originating Slack user -- a subagent run, or a cron
@@ -1514,7 +1559,11 @@ class RealSlackClient(SlackClientOps):
         _check_slack_file_url(url, "refusing non-Slack file URL")
 
         headers = {"Authorization": f"Bearer {self._web.token}"}
-        timeout = aiohttp.ClientTimeout(total=_FILE_DOWNLOAD_TIMEOUT_SECS)
+        timeout = aiohttp.ClientTimeout(
+            total=_FILE_DOWNLOAD_TIMEOUT_SECS,
+            sock_connect=_FILE_DOWNLOAD_IDLE_SECS,
+            sock_read=_FILE_DOWNLOAD_IDLE_SECS,
+        )
         redirected = False
         async with aiohttp.ClientSession(timeout=timeout) as session:
             for _ in range(_FILE_DOWNLOAD_MAX_REDIRECTS + 1):

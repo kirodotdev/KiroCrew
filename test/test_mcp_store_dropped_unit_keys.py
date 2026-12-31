@@ -176,6 +176,30 @@ class TestAKeyTheStoreDroppedLeavesTheSpec:
         stale = {"command", "args", "env"} & set(second)
         assert not stale, f"the remote server still carries the old program's {stale}: {second}"
 
+    @pytest.mark.parametrize(
+        "remote",
+        [
+            pytest.param({"url": "https://mcp.example.test/mcp"}, id="url"),
+            # Only a hand edit of the store gets here: the editor refuses this
+            # URL change while header credentials are stored.
+            pytest.param(
+                {"url": "https://mcp.example.test/mcp", "headers": {"X-Api-Key": "k"}},
+                id="url-and-headers",
+            ),
+        ],
+    )
+    def test_a_switch_back_to_a_command_drops_the_url(self, tmp_path: Path, remote: dict) -> None:
+        """A remote server saved as a local one keeps no url or headers."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _exe(tmp_path, "srv")
+
+        assert _store_rebuild(tmp_path, cfg_dir, remote).get("url") == remote["url"]
+        saved = mcp_custom._clean_spec({"command": cmd, "args": ["mcp-server-fetch"]})
+        second = _store_rebuild(tmp_path, cfg_dir, saved)
+        assert second.get("command") == cmd and second.get("args") == ["mcp-server-fetch"]
+        stale = {"url", "headers"} & set(second)
+        assert not stale, f"the local server still carries the remote server's {stale}: {second}"
+
     def test_an_edition_name_keeps_the_args_the_edition_ships(self, tmp_path: Path) -> None:
         """An edition server's invocation is the edition's, as against a scope global."""
         cfg_dir = _bundled_defaults(tmp_path)

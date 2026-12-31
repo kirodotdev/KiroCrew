@@ -124,11 +124,25 @@ GIT_OUTPUT_CONFIG = (
     "diff.renameLimit=1000",
     "diff.suppressBlankEmpty=false",
     "i18n.logOutputEncoding=UTF-8",
+    "log.follow=false",
     "log.showSignature=false",
     "status.renames=true",
     "status.renameLimit=1000",
 )
 _PINNED = tuple(part for setting in GIT_OUTPUT_CONFIG for part in ("-c", setting))
+#: Variables that point git at another repository, index or object store, as a hook
+#: or launcher exports them for its own checkout; git here reads the one it runs in.
+_RELOCATION_VARS = frozenset(
+    {
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_NAMESPACE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_WORK_TREE",
+    }
+)
 _LETTER_OF = {7: "a", 8: "b", 9: "t", 10: "n", 11: "v", 12: "f", 13: "r", 34: '"', 92: "\\"}
 
 
@@ -374,7 +388,13 @@ def _git(args: list[str]) -> subprocess.CompletedProcess:
     done = subprocess.run(
         ["git", *_PINNED, *args],
         capture_output=True,
-        env={k: v for k, v in os.environ.items() if not k.endswith("_PATHSPECS")},
+        env={
+            k: v
+            for k, v in os.environ.items()
+            if not k.endswith("_PATHSPECS")
+            and k not in _RELOCATION_VARS
+            and not k.startswith("GIT_TRACE")
+        },
     )
     done.stdout = done.stdout.decode("utf-8", "replace")
     done.stderr = done.stderr.decode("utf-8", "replace")
@@ -384,7 +404,11 @@ def _git(args: list[str]) -> subprocess.CompletedProcess:
 def changed_paths(merge_base: str, head: str) -> set[str]:
     # `-z` prints each name verbatim; line output C-quotes a name holding a
     # quote, a backslash, a control character or a non-ASCII byte.
-    r = _git(["diff", "--name-only", "-z", "--no-renames", merge_base, head])
+    # --ignore-submodules=none: the head's own .gitmodules can set a gitlink's
+    # `ignore`, which outranks the diff.ignoreSubmodules pin.
+    r = _git(
+        ["diff", "--ignore-submodules=none", "--name-only", "-z", "--no-renames", merge_base, head]
+    )
     if r.returncode != 0:
         raise RuntimeError(f"git diff failed: {r.stderr.strip()}")
     return {p for p in r.stdout.split("\0") if p}

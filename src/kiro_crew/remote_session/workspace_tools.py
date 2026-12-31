@@ -84,9 +84,22 @@ GIT_OUTPUT_CONFIG = (
     "diff.renameLimit=1000",
     "diff.suppressBlankEmpty=false",
     "i18n.logOutputEncoding=UTF-8",
+    "log.follow=false",
     "log.showSignature=false",
     "status.renames=true",
     "status.renameLimit=1000",
+)
+#: Variables that point git at another repository, index or object store.
+_GIT_RELOCATION_VARS = frozenset(
+    {
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_NAMESPACE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_WORK_TREE",
+    }
 )
 #: Never handed to a command the agent runs.
 WITHHELD_ENV = frozenset(
@@ -1541,15 +1554,22 @@ def _git_read(ws: Workspace, op: str, path: str, source: Optional[str] = None) -
         # lines into the history; older git ignores the unknown key.
         "-c",
         "log.showSignature=false",
+        # A full-length %h would squeeze the subject out of the history row.
+        "-c",
+        "core.abbrev=auto",
         *(part for setting in GIT_OUTPUT_CONFIG for part in ("-c", setting)),
         "-C",
         ws.root,
     ]
     argv: List[str] = []
-    # git refuses `--literal-pathspecs` beside the glob or icase pathspec mode.
-    dropped = WITHHELD_ENV | {"GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"}
+    # git refuses `--literal-pathspecs` beside the glob or icase pathspec mode. A
+    # relocation variable would read another repository than ws.root, and a GIT_TRACE*
+    # one can write trace lines into the stdout parsed.
+    dropped = WITHHELD_ENV | _GIT_RELOCATION_VARS | {"GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"}
     # GIT_CONFIG_COUNT entries (the proxy rewrites) stay: a `-c` pin outranks them.
-    env = {k: v for k, v in os.environ.items() if k not in dropped}
+    env = {
+        k: v for k, v in os.environ.items() if k not in dropped and not k.startswith("GIT_TRACE")
+    }
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_NO_LAZY_FETCH"] = "1"
     env["GIT_OPTIONAL_LOCKS"] = "0"

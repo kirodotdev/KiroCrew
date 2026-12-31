@@ -15,10 +15,15 @@ display or starts a driver.
   window server gives no session (one started over SSH) is no desktop either. The
   facts and their sentences belong to :mod:`kiro_crew.computer_use.session_macos`,
   which the native driver reads too.
+  A supported one is keyed for the desktop check by the install that runs it and the
+  app macOS holds responsible for it (:func:`macos_check_identity`).
 """
 
 from __future__ import annotations
 
+import os
+import platform as platform_mod
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -56,13 +61,17 @@ class SessionInfo:
     capabilities: Mapping[str, bool] = field(default_factory=dict)
     limitations: tuple[str, ...] = ()
     #: What a recorded desktop check is keyed by (``check_record``), as ``(name,
-    #: value)`` pairs. Empty where the driver runs no desktop check: macOS, Windows,
+    #: value)`` pairs. Empty where the driver runs no desktop check: Windows,
     #: every session a driver cannot use, and a Wayland desktop whose compositor's
     #: name was not read.
     check_identity: tuple[tuple[str, str], ...] = ()
+    #: Why a session no driver can use was refused, as one of the platform's
+    #: closed cause codes (macOS: the keys of ``session_macos.CAUSE_TEXT``), so the
+    #: dialog can say it in the reader's language. Empty everywhere else.
+    cause: str = ""
 
     def as_dict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "detail": self.detail}
+        return {"kind": self.kind, "detail": self.detail, "cause": self.cause}
 
 
 def capability_flags(
@@ -164,21 +173,14 @@ def env_facts(env: Mapping[str, str]) -> EnvFacts:
     )
 
 
-#: The upstream driver's Windows limit: it delivers input in the background, which
-#: some surfaces refuse. It says nothing about the native driver, so setup drops it
-#: there.
-LIMIT_WINDOWS_BACKGROUND_SURFACES = (
-    "background clicks on some surfaces (browsers, GTK, WPF text) are refused; "
-    "the model must address the control by element instead"
-)
-
-
 def detect_windows(session_id: "int | None" = None) -> SessionInfo:
     """The session for a Windows process: *session_id*, or this process's when omitted.
 
     Session 0 is ``KIND_SESSION0`` and an id that cannot be read is ``KIND_NONE``,
     both unsupported with the reason as their one limitation, so setup reports no
-    desktop session and the upstream backend refuses every call.
+    desktop session. An interactive session claims no background input: the built-in
+    Windows driver sends a key press to the keyboard focus, which it takes first for
+    an addressed element (``WindowsBackend._focus``), and its results say so.
     """
     sid = windows_desktop.session_id() if session_id is None else session_id
     reason = windows_desktop.refusal_reason(sid)
@@ -188,9 +190,8 @@ def detect_windows(session_id: "int | None" = None) -> SessionInfo:
             detail=f"interactive Windows session {sid}",
             supported=True,
             capabilities=capability_flags(
-                tree=True, shot=True, background=True, foreground=True, window=True
+                tree=True, shot=True, background=False, foreground=True, window=True
             ),
-            limitations=(LIMIT_WINDOWS_BACKGROUND_SURFACES,),
         )
     if sid == 0:
         kind, detail = KIND_SESSION0, "Windows Session 0 (a service or a remote shell)"
@@ -216,6 +217,7 @@ def detect_macos(console_uid: "int | None" = None) -> SessionInfo:
             supported=False,
             capabilities=NO_CAPS,
             limitations=(session_macos.CAUSE_TEXT[cause],),
+            cause=cause,
         )
     return SessionInfo(
         kind=KIND_AQUA,
@@ -224,15 +226,44 @@ def detect_macos(console_uid: "int | None" = None) -> SessionInfo:
         capabilities=capability_flags(
             tree=True, shot=True, background=True, foreground=True, window=True
         ),
+        check_identity=macos_check_identity(),
+    )
+
+
+def macos_check_identity() -> tuple[tuple[str, str], ...]:
+    """What a macOS desktop check is recorded for: the install that runs it, and who
+    holds its grants.
+
+    macOS keeps its grants and its screen-capture answers per responsible app, so a
+    pass holds only for the process shape that earned it: whether the desktop app
+    hosts this gateway (it sets ``KIROCREW_DESKTOP_GATEWAY`` on the gateway it starts),
+    the real path of this interpreter, which tells one app copy from another, the macOS
+    major, because an upgrade can ask again, and the app macOS holds responsible for
+    this process (``permissions.holder_identity``: its kind and its bundle's or
+    program's path). The same install under another terminal, an editor's terminal, or
+    as a service macOS holds responsible for itself is another holder, which needs a
+    check of its own. A holder macOS did not name is ``unknown``, which matches only a
+    pass recorded while it named none either, never one under a named holder or
+    ``self``. Cheap reads only: two libproc reads, no pass over the process table.
+    """
+    from kiro_crew.computer_use import permissions
+    from kiro_crew.update_boot_apply import hosted_by_desktop
+
+    holder, holder_path = permissions.holder_identity(os.getpid())
+    return (
+        ("host", "desktop_app" if hosted_by_desktop() else "process"),
+        ("python", os.path.realpath(sys.executable)),
+        ("macos", platform_mod.mac_ver()[0].split(".")[0]),
+        ("holder", holder),
+        ("holder_path", holder_path),
     )
 
 
 def detect(platform: str, *, linux: Callable[[], SessionInfo]) -> SessionInfo:
     """The session of THIS process on *platform* (a ``PLATFORM_*`` id).
 
-    macOS and Windows read the same for every driver. What a Linux session
-    supports is the driver's own claim, so *linux* is the reader of the driver
-    in use.
+    What a Linux session supports is the Linux driver's own claim, read by
+    *linux*, which keeps this module free of that driver's imports.
     """
     if platform == PLATFORM_WINDOWS:
         return detect_windows()
@@ -260,7 +291,6 @@ __all__ = [
     "KIND_WAYLAND",
     "KIND_WINDOWS_INTERACTIVE",
     "KIND_X11",
-    "LIMIT_WINDOWS_BACKGROUND_SURFACES",
     "NO_CAPS",
     "DiscoveredEnv",
     "EnvFacts",
@@ -270,4 +300,5 @@ __all__ = [
     "detect_macos",
     "detect_windows",
     "env_facts",
+    "macos_check_identity",
 ]

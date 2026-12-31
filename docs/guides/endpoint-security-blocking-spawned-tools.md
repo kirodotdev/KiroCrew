@@ -27,17 +27,13 @@ and the agent reports that the command could not run with `EPERM`. Releases
 before KAS became the default ran the agent on Kiro CLI, which is why an
 upgrade can be where the blocks start.
 
-Which `node.exe` it is depends on the KAS route, which `kirocrew doctor` prints
-on its `route:` row:
+It is the `node.exe` of Kiro Crew's own engine, under
+`<data home>\engines\kas\<version>\node\`, or the copy staged in the desktop
+app's resources. `kirocrew doctor` prints its exact path on the `node:` row.
+KAS no longer runs through kiro-cli, so the `node.exe` kiro-cli ships is not
+the parent.
 
-- **Relay** (kiro-cli is installed and signed in): the `node.exe` kiro-cli ships
-  beside `kiro-cli.exe`, `%LOCALAPPDATA%\Kiro-Cli\node.exe` on a default kiro-cli
-  install.
-- **Bundle**: the `node.exe` of Kiro Crew's own engine, under
-  `<data home>\engines\kas\<version>\node\`, or the copy staged in the desktop
-  app's resources. `kirocrew doctor` prints its exact path on the `node:` row.
-
-The detection entry's image path is the authority; the list above tells you
+The detection entry's image path is the authority; the path above tells you
 what to expect there. The interpreter-then-exec mechanism in the next section
 does not apply on Windows.
 

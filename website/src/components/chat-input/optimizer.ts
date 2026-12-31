@@ -1,3 +1,4 @@
+import { sliceCodePoints } from '../../utils/codePoints'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import type { useAppStore } from '../../store'
@@ -10,6 +11,7 @@ import { terminalCommand } from '../../hooks/useTerminalCommand'
 import type { ChatInputProps } from './props'
 import { useComposerOptimizeBeforeSend, useComposerShowOptimizePrompt } from '../../hooks/useComposerOptimizeBeforeSend'
 import { apiTransport } from '../../api/apiTransport'
+import { noteStaleOwnerResponse } from '../../api/staleOwnerSignal'
 
 /* "Optimize prompt": the request, its slot binding, and the undoable
    write-back. The result is never sent; it lands in the draft of the slot
@@ -136,7 +138,18 @@ export function usePromptOptimizer({ slotId, chatStore, valueRef, pasteBlocks, o
         body: JSON.stringify({ prompt, context, pastes }),
         signal,
       })
-      if (!resp.ok) throw new Error('optimizer failed')
+      if (!resp.ok) {
+        // An owner-gated direct request: a session made before the owner was
+        // set is refused `401 stale_session_reauth`, which `j` would turn into
+        // the sign-in-again prompt. Raise it here too. The body is read on the
+        // side, so the failure below is thrown as soon as it was before.
+        if (resp.status === 401) {
+          try {
+            void resp.text().then(body => noteStaleOwnerResponse(resp.status, body)).catch(() => {})
+          } catch { /* a Response-like with no body reader: nothing to note */ }
+        }
+        throw new Error('optimizer failed')
+      }
       return resp.json()
     },
     onSuccess: (data, variables) => {
@@ -270,7 +283,7 @@ export function usePromptOptimizer({ slotId, chatStore, valueRef, pasteBlocks, o
     const context = slotMessages
       .filter(m => m.role === 'user' || m.role === 'assistant')
       .slice(-10)
-      .map(m => (m.content || '').slice(0, 200))
+      .map(m => sliceCodePoints(m.content || '', 0, 200))
       .join('\n')
     // Forward the full content behind each paste placeholder still present in
     // the draft, so the optimizer understands the paste without us expanding

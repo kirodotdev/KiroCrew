@@ -54,6 +54,9 @@ function createManagedLane({
   // for that gateway; a remote crew's arm is its own business. A host that injects
   // none owns nothing, so the sync leaves every arm alone.
   isOwnGateway = async () => false,
+  // Is the OS ending the session (main.js, from powerMonitor `shutdown`)? Such a
+  // quit runs no update command.
+  isOsSessionEnding = () => false,
 }) {
   // Whether a security policy provider owns this install's updates right now.
   // A live verdict is also recorded in the app's store, so a start-time apply
@@ -187,6 +190,13 @@ function createManagedLane({
       log.info("[update] policy governed: the managed apply on quit is left to the policy provider");
       return;
     }
+    // The OS waits on this quit for as long as the command runs, and a command
+    // it cuts short can leave a half-installed app. As on Windows, where a
+    // session end never reaches this handler, the arm stays for the next start.
+    if (isOsSessionEnding()) {
+      log.info("[update] the OS is ending the session: not running the update command; an armed update applies at the next start");
+      return;
+    }
     event.preventDefault();
     managedInstalling = true;
     app.once("before-quit", managedInstallOnQuit);
@@ -215,6 +225,12 @@ function createManagedLane({
       // marker's command is spent.
       if (governed()) {
         log.info("[update] policy governed (post-gateway-stop managed): quitting without applying");
+        app.exit(0);
+        return;
+      }
+      // So can the OS's session end.
+      if (isOsSessionEnding()) {
+        log.info("[update] the OS is ending the session (post-gateway-stop managed): quitting without applying; an armed update applies at the next start");
         app.exit(0);
         return;
       }

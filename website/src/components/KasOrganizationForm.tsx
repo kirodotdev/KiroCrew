@@ -9,14 +9,20 @@ import { Btn } from './ui'
 import type { KasLoginExtra } from '../hooks/useKasLogin'
 import { i18nT } from '../i18n/t'
 
+const KIRO_START_URL_NO_SCHEME = /^kiro\.dev\/start\/[^@]+$/i
+
 /** Split the organization lookup field into the hint the portal takes: a value
  *  that reads as a URL is a Kiro start URL, anything else a work e-mail domain
- *  (the gateway also accepts a whole e-mail address and keeps its domain). */
+ *  (the gateway also accepts a whole e-mail address and keeps its domain). A
+ *  `kiro.dev/start/<slug>` value with no scheme, as Kiro's profile page copies
+ *  it, is a start URL too: the gateway adds its `https://`. A value with an `@`
+ *  is always an e-mail address. */
 export function organizationLookupExtra(lookup: string, region: string): KasLoginExtra {
   const value = lookup.trim()
   const extra: KasLoginExtra = {}
   const lower = value.toLowerCase()
-  if (lower.startsWith('https://') || lower.startsWith('http://')) extra.external_idp_start_url = value
+  if (lower.startsWith('https://') || lower.startsWith('http://') || KIRO_START_URL_NO_SCHEME.test(value))
+    extra.external_idp_start_url = value
   else if (value) extra.external_idp_domain = value
   if (region.trim()) extra.region = region.trim()
   return extra

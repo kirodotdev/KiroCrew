@@ -361,6 +361,7 @@ def test_search_keeps_normal_result_strings_unchanged(monkeypatch):
             "score": 0.8,
             "match_type": "remote",
             "source_type": "bedrock_kb",
+            "source_id": "src1",
             "source_name": "Normal source",
             "source_uri": "https://example.test/normal",
             "kb_id": "KBTEST0001",
@@ -911,42 +912,41 @@ def test_remote_search_route_resolves_store_and_fails_open(monkeypatch, tmp_path
     assert resp.status == 403
 
 
-def test_mcp_remote_leg_never_evaluates_consent_in_process(monkeypatch):
+def test_mcp_remote_leg_never_evaluates_consent_in_process(monkeypatch, tmp_path):
     """The sandboxed MCP server must not run the connector (whose consent
-    read sees a pinned, possibly-stale inode). Its remote leg is an HTTP
-    call to the gateway; the connector module is only used for the pure
-    rank merge."""
-    from kiro_crew.mcp_tools import knowledge as mcp_knowledge
+    read sees a pinned, possibly-stale inode). The whole search, its remote
+    leg included, runs in the gateway (``POST /api/knowledge/agent-search``);
+    the tool only renders the rows it gets back."""
+    from kiro_crew import mcp_core
 
-    calls = {}
+    db_dir = tmp_path / "workspace" / "knowledge"
+    db_dir.mkdir(parents=True)
+    (db_dir / "knowledge.db").touch()
+    remote = {
+        "id": "bedrock:src:KBTEST0001:0",
+        "title": "t",
+        "content": "remote hit",
+        "score": 0.5,
+        "match_type": "remote",
+        "source_type": "bedrock_kb",
+    }
+    posted = []
 
-    def fake_fetch(query, limit, source_id):
-        calls["fetched"] = (query, limit, source_id)
-        return [
-            {
-                "id": "bedrock:src:KBTEST0001:0",
-                "title": "t",
-                "content": "remote hit",
-                "score": 0.5,
-                "match_type": "remote",
-                "source_type": "bedrock_kb",
-            }
-        ]
+    def fake_post(path, body, *a, **k):
+        posted.append(path)
+        return {"results": [remote], "available": True}
 
-    monkeypatch.setattr(mcp_knowledge, "_fetch_remote_results", fake_fetch)
+    monkeypatch.setattr(mcp_core, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(mcp_core, "_post", fake_post)
     # The connector's consent seam must NOT be reachable from the MCP leg:
     monkeypatch.setattr(
         bedrock_kb,
         "search_remote_sources_bounded",
         lambda *a, **k: (_ for _ in ()).throw(AssertionError("in-process leg used")),
     )
-    merged = bedrock_kb.merge_by_rank(
-        [{"id": "local1", "content": "local", "score": 0.02}],
-        fake_fetch("q", 5, None),
-        5,
-    )
-    assert calls["fetched"] == ("q", 5, None)
-    assert [r["id"] for r in merged][:2] == ["local1", "bedrock:src:KBTEST0001:0"]
+    text = mcp_core._call_tool_inner("local_knowledge_search", {"query": "q"})
+    assert posted == ["/api/knowledge/agent-search"]
+    assert "remote hit" in text
 
 
 def test_refusal_reason_reads_grant_and_attestation_from_one_snapshot(monkeypatch):
@@ -1322,6 +1322,8 @@ def test_search_remote_sources_merges_registered_sources(monkeypatch, store):
     results = search_remote_sources(store, "q", 5)
     assert [r["content"] for r in results] == ["b", "a"]
     assert [r["source_name"] for r in results] == ["Two", "One"]
+    assert [r["source_id"] for r in results] == ["s2", "s1"]
+    assert all("source" not in r for r in results)
 
 
 def test_search_remote_sources_queries_only_gateway_attested_rows(monkeypatch, store):

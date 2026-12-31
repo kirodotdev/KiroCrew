@@ -32,6 +32,7 @@ if TYPE_CHECKING:
         ensure_channel_folder,
         is_direct_local_request,
         live,
+        load_channel_config,
         logger,
         run_to_completion,
         stored_folder_name,
@@ -64,15 +65,9 @@ async def api_wecom_config_get(request: web.Request) -> web.Response:
     from kiro_crew.config.loader import (  # noqa: F811
         CRED_WECOM_BOT_ID,
         CRED_WECOM_SECRET,
-        KiroCrewConfig,
     )
 
-    cfg = KiroCrewConfig.load()
-    # Off-loop: a secret:// reference is read and decrypted from the vault.
-    # propagate=False: a post-boot dashboard read must not re-seed os.environ,
-    # or a worker-thread setdefault could restore a credential the live watcher
-    # just popped. Boot owns the one propagation.
-    creds = await asyncio.to_thread(cfg.load_credentials, propagate=False)
+    cfg, creds = await load_channel_config()
     bot_id = creds.get(CRED_WECOM_BOT_ID, "")
     secret = creds.get(CRED_WECOM_SECRET, "")
     wc = cfg.wecom
@@ -165,6 +160,13 @@ async def _wecom_config_save_locked(request: web.Request) -> web.Response:
         if code:
             payload["code"] = code
         return web.json_response(payload, status=status)
+
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "wecom.config.update")
+    if owner_denied is not None:
+        return owner_denied
 
     # Remote sessions are read-only: config writes are accepted only from the
     # machine running the gateway, so a remote or tunneled session (even with

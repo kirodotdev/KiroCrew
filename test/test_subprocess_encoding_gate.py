@@ -157,7 +157,32 @@ class TestRuleFamilies(gate_script_checks.SelfTestPasses):
         # A parse failure reading as "zero violations" would invite a baseline
         # prune that deletes the file's real entry.
         with pytest.raises(SyntaxError):
-            self._lines("def broken(:\n")
+            self._lines("def broken(:\n    subprocess.run(x, text=True)\n")
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "def broken(:\n",
+            "def broken(:\n    subprocess.run(x)\n",
+            "def broken(:\n    render(x, text=True)\n",
+        ],
+    )
+    def test_a_file_that_cannot_hold_a_violation_is_not_parsed(self, source: str) -> None:
+        """Parsing every file took most of this gate's two minutes."""
+        assert self._lines(source) == []
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            "subprocess.run(x, text = True)",
+            "subprocess.run(x, text  # why\n    =True)",
+            "subprocess.run(x, **{'universal_newlines': True})",
+            'subprocess.run(x, **{"text" : True})',
+        ],
+    )
+    def test_no_spelling_of_the_text_key_slips_past_the_first_look(self, call: str) -> None:
+        with pytest.raises(SyntaxError):
+            self._lines(f"def broken(:\n    {call}\n")
 
 
 class TestVerdicts:
@@ -212,7 +237,13 @@ class TestVerdicts:
 class TestBaselineRatchet:
     def test_committed_baseline_parses_and_files_exist(self) -> None:
         entries = gate._read_baseline(BASELINE)
-        assert entries, "committed baseline is empty -- was it regenerated?"
+        if not entries:
+            # The list only shrinks, so it can reach zero. Empty is then exactly what the
+            # refresh writes for no entries: the header, nothing cut and nothing added.
+            # That no unpinned call is left is the gate's whole-tree run on main
+            # (main-ratchet-audit.yml); a full scan here outlasts the per-test timeout.
+            text = BASELINE.read_text(encoding="utf-8")
+            assert text == gate.HEADER, "an empty baseline is not the refresh's own output"
         for rel, count in entries.items():
             assert count > 0, f"baseline lists {rel} with a zero count"
             assert not Path(rel).is_absolute(), f"absolute path in baseline: {rel}"

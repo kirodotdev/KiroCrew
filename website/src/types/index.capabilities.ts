@@ -49,6 +49,8 @@ export interface MemoryStoreSummary {
    *  renders instead of falling through a closed union. */
   lineage: 'v1' | 'crew' | string
   exists: boolean
+  /** Why the store could not be read; absent for one that was never written. The Memory page does not print it. */
+  unavailable_reason?: string
   semantic_count: number | null
   episodic_count: number | null
   lessons_count: number | null
@@ -211,7 +213,8 @@ export interface SteeringFile {
   name: string
   /** Path relative to the steering root, posix-style. */
   rel: string
-  /** ``user`` → ~/.kiro/steering (global), ``workspace`` → <project>/.kiro/steering. */
+  /** ``user`` → ~/.kiro/steering (global), ``workspace`` → <project>/.kiro/steering,
+   *  ``kiro-org`` / ``kiro-cloud`` → documents Kiro cloud syncs (list-only, read-only). */
   source: string
   /** Display path with the home prefix collapsed to ``~``. */
   path: string
@@ -254,6 +257,8 @@ export interface SteeringFile {
 /** Response shape of ``GET /api/steering``. */
 export interface SteeringList {
   files: SteeringFile[]
+  /** The cloud document list reached its row or walk limit before it finished. */
+  cloud_truncated?: boolean
   roots: Array<{ source: string; path: string; exists: boolean }>
   /** Active project directory (display path), empty when none is set. */
   project: string
@@ -281,6 +286,9 @@ export interface DiscoveredSkill {
   repo_url?: string
   author?: string
   installed: boolean
+  /** Set when the skill is installed only under the key skills.sh gave it before
+   *  each skill had its own: Reinstall writes a new copy beside that folder. */
+  earlier_key?: string
   tags?: string[]
   /** Install/download count from the provider (0 = unknown). */
   installs?: number
@@ -315,6 +323,8 @@ export interface DiscoverSkillPreview {
   /** Bundle file manifest (capped at 200 entries). */
   files?: string[]
   file_count?: number
+  /** Digest of a previewed skills.sh bundle; install sends it back so it writes these files. */
+  bundle_sha256?: string
   /** Why the provider could not fetch the skill, when it said (scrubbed server-side). */
   error?: string
 }
@@ -327,6 +337,8 @@ export interface DiscoverInstallResult {
   provider: string
   kind: 'created' | 'updated'
   file_count: number
+  /** The earlier-key folder an overwrite left in place when it created the skill's own folder. */
+  earlier_key?: string
 }
 
 /** A server result from the multi-provider MCP discover endpoint. */
@@ -349,6 +361,27 @@ export interface DiscoveredMcpServer {
   /** Install methods derivable from the entry (capability: ["capability"]). */
   methods: string[]
   deprecated: boolean
+  /** Why the organization's policy refuses this server; "" or absent when allowed. */
+  blocked?: string
+  /** The slug of the connection that covers this server, when one does. */
+  connection?: string
+}
+
+/** One place the MCP page can find servers in (`GET /api/mcp/sources`). */
+export interface McpSource {
+  id: string
+  name: string
+  url: string
+  /** `edition`: added by the installed edition; `custom`: added by the user. */
+  kind: 'builtin' | 'custom' | 'edition'
+  enabled: boolean
+  editable: boolean
+  removable: boolean
+  keyRequired: boolean
+  /** Whether a key is stored. The key itself is never returned. */
+  keySet: boolean
+  status: 'ok' | 'off' | 'needs_key' | 'unreachable' | 'blocked'
+  message: string
 }
 
 /** Outcome of one provider leg in an MCP discovery search. */
@@ -398,7 +431,7 @@ export interface McpDiscoverInstallResult {
   name: string
   required_env: string[]
   method: string
-  /** False when the entry was written disabled (required env unset). Absent for capability installs. */
+  /** Whether the server is on now. A package manager always adds it on. */
   enabled?: boolean
   /** False when the install was saved but the agent spec was not rewritten. */
   agent_spec_rewritten?: boolean
@@ -494,6 +527,9 @@ export interface McpServer {
   /** Crew holds this server's sign-in (`dashboard.feature_previews.crew_oauth` on KAS):
    *  `authGrantPresent` is Crew's, and KAS chats use it through Crew. */
   authCrewHeld?: boolean
+  /** With `authCrewHeld`: Crew's proxy found the provider refusing the grant it
+   *  holds, so the row reads Sign-in required and offers Sign in again. */
+  authGrantRefused?: boolean
   /** The owner added this remote server from the dashboard, at this url, so the
    *  table may offer the in-place sign-in on it. Absent or false for a server
    *  an agent, a session or a hand edit added. */
@@ -554,6 +590,9 @@ export interface McpServer {
   /** The file to edit to re-enable a `shared` row, home collapsed to `~`, when
    *  the backend can name it; `null` when it cannot. */
   disabledInFile?: string | null
+  /** The tools the Kiro CLI config file switches off. A chat adds them to Kiro Crew's
+   *  own list, so only that file turns one on again. */
+  disabledToolsShared?: string[]
   /** WHY the row is off, when the switch is not the honest story: `invalid`
    *  means the config's `disabled` is not a boolean (`"false"`, `1`, `null`) and
    *  the backend read it fail-closed -- an invalid value never launches a
@@ -567,6 +606,8 @@ export interface McpServer {
    *  mounted into new sessions. Distinct from `enabled`, which is the user's own
    *  choice and is never overwritten by this. */
   probeFailing?: boolean
+  /** The server answered since, e.g. with a sign-in request, which clears no failure. */
+  answeredSinceFailure?: boolean
   /** The error and time of this server's latest failed probe, from the same
    *  record as `probeFailures`; absent once a probe passes. `lastErrorHint` is a
    *  hint key when that error has a known shape (see `mcp_error_hint`). */
@@ -582,6 +623,8 @@ export interface McpServer {
    *  and that one wins. `file` is the user's file (home shown as `~`), `command`
    *  the command or URL their entry names. Absent otherwise. */
   ownEntryUnused?: { file: string; command: string }
+  /** Why the organization's policy refuses this server. Absent when it is allowed. */
+  policyBlocked?: string
 }
 
 export interface McpApplyChange {
@@ -610,4 +653,11 @@ export interface McpUnreadableFile {
   file: string
   /** The gateway's fixed repair reason, e.g. "it is saved as UTF-16; re-save it as UTF-8". */
   reason: string
+}
+
+/** `GET /api/mcp/unreadable`. */
+export interface McpUnreadableFiles {
+  files: McpUnreadableFile[]
+  /** Set while the gateway cannot write the agent config: why, with the command that repairs it. */
+  agent_config_blocked?: string
 }

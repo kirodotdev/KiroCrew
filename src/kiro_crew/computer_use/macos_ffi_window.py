@@ -3,9 +3,11 @@
 The on-screen window list (the package's one app and pid resolution), one window's
 identity read by id, whether this process has a GUI session at all and whether that
 session's screen is locked, a pid's executable path through ``proc_pidpath``, the
-bounds of the display under a point, and the in-process capture of one window: the
-CoreGraphics image, the blank-frame check over its pixels, the ImageIO JPEG encode, the
-JPEG size check and the default spool directory.
+bounds of the display under a point, the process facts the responsible-app reading
+needs (the process table, a pid's parent and flags, and macOS's responsibility record),
+and the in-process capture of one window: the CoreGraphics image, the blank-frame check
+over its pixels, the ImageIO JPEG encode, the JPEG size check and the default spool
+directory.
 
 :mod:`kiro_crew.computer_use.macos_ffi` stays the import path and the patch surface for
 every name defined here.
@@ -44,10 +46,15 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     K_CG_ERROR_SUCCESS,
     K_CG_NULL_WINDOW_ID,
     K_CG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING,
+    K_CG_WINDOW_LIST_ALL,
     K_CG_WINDOW_LIST_EXCLUDE_DESKTOP,
     K_CG_WINDOW_LIST_INCLUDING_WINDOW,
     K_CG_WINDOW_LIST_ON_SCREEN_ONLY,
+    PROC_BSDSHORTINFO_FLAGS_OFFSET,
+    PROC_BSDSHORTINFO_PPID_OFFSET,
+    PROC_BSDSHORTINFO_SIZE,
     PROC_PIDPATH_MAX,
+    PROC_PIDT_SHORTBSDINFO,
     UTI_JPEG,
     CGPoint,
     CGRect,
@@ -56,6 +63,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     _frameworks,
     cg_session_dictionary_function,
     logger,
+    responsible_pid_function,
     type_ids,
 )
 from kiro_crew.computer_use.macos_ffi_cf import (
@@ -73,8 +81,10 @@ from kiro_crew.computer_use.types import SCREENSHOT_DIR_NAME
 # ── CoreGraphics: window list ──
 
 
-def window_list() -> list[WindowInfo]:
+def window_list(*, titles: bool = True) -> list[WindowInfo]:
     """Enumerate on-screen windows, excluding desktop elements.
+
+    *titles* false reads no window's title: each is ``""``.
 
     This list is the ONLY app/pid resolution mechanism in the package. A
     process-name search returns short-lived helper processes: ``pgrep -n
@@ -83,11 +93,24 @@ def window_list() -> list[WindowInfo]:
     helper 1614 shadowed the real 942. The pid that owns a visible, layer-0
     window is the one whose accessibility tree is populated.
     """
+    return _listed(K_CG_WINDOW_LIST_ON_SCREEN_ONLY, titles=titles)
+
+
+def all_windows(*, titles: bool = True) -> list[WindowInfo]:
+    """Every window of the session, on the screen or not, excluding desktop elements.
+
+    Minimized and hidden windows, those of other Spaces and helpers on no Space are all in
+    it, with nothing that tells them apart, so only ``other_space_macos`` and
+    ``point_guard_macos.window_above_target`` read it.
+    """
+    return _listed(K_CG_WINDOW_LIST_ALL, titles=titles)
+
+
+def _listed(option: int, *, titles: bool) -> list[WindowInfo]:
     libs = _frameworks()
     info = c_void_p(
         libs.cg.CGWindowListCopyWindowInfo(
-            K_CG_WINDOW_LIST_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP,
-            K_CG_NULL_WINDOW_ID,
+            option | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP, K_CG_NULL_WINDOW_ID
         )
     )
     if not info:
@@ -96,7 +119,7 @@ def window_list() -> list[WindowInfo]:
         out: list[WindowInfo] = []
         dict_type = type_ids().dictionary
         for entry in cf_array_items(info):
-            window = _window_info(entry) if cf_is(entry, dict_type) else None
+            window = _window_info(entry, titles=titles) if cf_is(entry, dict_type) else None
             if window is not None:
                 out.append(window)
         return out
@@ -106,19 +129,21 @@ def window_list() -> list[WindowInfo]:
         libs.cf.CFRelease(info)
 
 
-def _window_info(entry: Any) -> "WindowInfo | None":
+def _window_info(entry: Any, *, titles: bool = True) -> "WindowInfo | None":
     """One window dictionary as a :class:`WindowInfo`; ``None`` without an id and a pid."""
     window_id = _dict_int(entry, CG_WINDOW_NUMBER)
     pid = _dict_int(entry, CG_WINDOW_OWNER_PID)
     if window_id is None or pid is None:
         return None
+    bounds = _dict_bounds(entry, empty=True)
     return WindowInfo(
         window_id=window_id,
         pid=pid,
         owner_name=_dict_str(entry, CG_WINDOW_OWNER_NAME),
-        title=_dict_str(entry, CG_WINDOW_NAME),
+        title=_dict_str(entry, CG_WINDOW_NAME) if titles else "",
         layer=_dict_int(entry, CG_WINDOW_LAYER) or 0,
-        bounds=_dict_bounds(entry),
+        bounds=bounds if bounds is not None and min(bounds[2:]) > 0.0 else None,
+        unread=bounds is None,
         alpha=_dict_float(entry, CG_WINDOW_ALPHA),
     )
 
@@ -150,7 +175,9 @@ def window_identity(window_id: int) -> "WindowIdentity | None":
         for entry in cf_array_items(described):
             window = _window_info(entry) if cf_is(entry, dict_type) else None
             if window is not None and window.window_id == wanted and window.bounds is not None:
-                return WindowIdentity(pid=window.pid, layer=window.layer, bounds=window.bounds)
+                return WindowIdentity(
+                    pid=window.pid, layer=window.layer, bounds=window.bounds, title=window.title
+                )
         return None
     finally:
         libs.cf.CFRelease(described)
@@ -185,14 +212,14 @@ def _dict_float(entry: Any, key: str) -> "float | None":
     return cf_number_double(value)
 
 
-def _dict_bounds(entry: Any) -> "tuple[float, float, float, float] | None":
+def _dict_bounds(entry: Any, *, empty: bool = False) -> "tuple[float, float, float, float] | None":
     """Read ``kCGWindowBounds`` as ``(x, y, w, h)`` in TOP-LEFT coordinates.
 
     Returns ``None`` — never a partial or zero rect — when the key is missing or
     any component is unreadable. A caller uses this to decide whether a screen
     point belongs to an authorized application, so "unknown" must be
     distinguishable from "a rect at the origin": the latter would silently claim
-    the top-left corner of the display.
+    the top-left corner of the display. *empty* true returns one of no size as well.
     """
     with cf_string(CG_WINDOW_BOUNDS) as ref:
         if not ref:
@@ -209,7 +236,7 @@ def _dict_bounds(entry: Any) -> "tuple[float, float, float, float] | None":
     # what the ``any(... is None)`` guard proved).
     if x is None or y is None or width is None or height is None:
         return None
-    if width <= 0.0 or height <= 0.0:
+    if not empty and (width <= 0.0 or height <= 0.0):
         return None
     return (x, y, width, height)
 
@@ -259,6 +286,84 @@ def display_bounds_at(x: float, y: float) -> "tuple[float, float, float, float] 
     if width <= 0.0 or height <= 0.0:
         return None
     return (float(rect.origin.x), float(rect.origin.y), width, height)
+
+
+#: The most displays :func:`active_displays` reads.
+MAX_DISPLAYS = 16
+
+
+def active_displays() -> "dict[int, tuple[float, float, float, float]]":
+    """``(left, top, width, height)`` of every display that is on by its id, the main one first.
+
+    In the window list's top-left global coordinates, so the main display's corner is
+    ``(0, 0)``. Empty when the list or one display's bounds cannot be read: a caller that
+    draws on the answer must not draw on part of it.
+    """
+    libs = _frameworks()
+    ids = (c_uint32 * MAX_DISPLAYS)()
+    count = c_uint32(0)
+    if int(libs.cg.CGGetActiveDisplayList(MAX_DISPLAYS, ids, ctypes.byref(count))):
+        return {}
+    out = {}
+    for display in ids[: min(int(count.value), MAX_DISPLAYS)]:
+        rect = libs.cg.CGDisplayBounds(int(display))
+        width, height = float(rect.size.width), float(rect.size.height)
+        if width <= 0.0 or height <= 0.0:
+            return {}
+        out[int(display)] = (float(rect.origin.x), float(rect.origin.y), width, height)
+    return out
+
+
+#: The most pids :func:`all_pids` reads. A Mac runs a thousand or two; the cap bounds
+#: the buffer whatever the first count call answers.
+MAX_LISTED_PIDS = 16384
+
+
+def all_pids() -> list[int]:
+    """Every pid in the process table through ``proc_listallpids``, or ``[]``.
+
+    The first call with no buffer answers the count; the buffer is sized with room for
+    processes started in between and capped at :data:`MAX_LISTED_PIDS`.
+    """
+    libs = _frameworks()
+    count = int(libs.proc.proc_listallpids(None, 0))
+    if count <= 0:
+        return []
+    capacity = min(count + 64, MAX_LISTED_PIDS)
+    buf = (ctypes.c_int * capacity)()
+    filled = int(libs.proc.proc_listallpids(buf, ctypes.sizeof(buf)))
+    return [int(pid) for pid in buf[: max(0, min(filled, capacity))] if pid > 0]
+
+
+def process_parent_and_flags(pid: int) -> tuple[int, int] | None:
+    """``(ppid, flags)`` of *pid* from ``PROC_PIDT_SHORTBSDINFO``, or ``None``.
+
+    The short form answers for a process another user owns, which the full BSD info
+    flavor refuses. ``None`` for a dead pid or a short read.
+    """
+    libs = _frameworks()
+    buf = ctypes.create_string_buffer(PROC_BSDSHORTINFO_SIZE)
+    written = int(
+        libs.proc.proc_pidinfo(int(pid), PROC_PIDT_SHORTBSDINFO, 0, buf, PROC_BSDSHORTINFO_SIZE)
+    )
+    if written != PROC_BSDSHORTINFO_SIZE:
+        return None
+    (ppid,) = struct.unpack_from("<I", buf.raw, PROC_BSDSHORTINFO_PPID_OFFSET)
+    (flags,) = struct.unpack_from("<I", buf.raw, PROC_BSDSHORTINFO_FLAGS_OFFSET)
+    return int(ppid), int(flags)
+
+
+def responsible_pid(pid: int) -> int:
+    """The pid macOS records as responsible for *pid*, or ``-1``.
+
+    ``-1`` when the lookup is missing on this macOS or the record cannot be read (a
+    dead pid, or a process another user owns).
+    """
+    lookup = responsible_pid_function()
+    if lookup is None:
+        return -1
+    answer = int(lookup(int(pid)))
+    return answer if answer > 0 else -1
 
 
 # ── CoreGraphics + ImageIO: in-process window capture ──

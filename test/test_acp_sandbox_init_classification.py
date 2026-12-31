@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
+from kiro_crew import sandbox
 from kiro_crew.acp.client import (
     AcpClient,
     AcpError,
@@ -255,6 +256,51 @@ async def test_the_crew_switch_states_that_governance_can_refuse_it():
         exc = await sandbox_init_failure("\n".join(LAUNCHER_STDERR), crew_wrap=True)
     assert "config set agent.sandbox off" in str(exc)
     assert "GOVERNANCE PERMITS" in str(exc)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seccomp", ["2", None])
+async def test_an_inherited_seccomp_filter_is_named_before_the_switch(monkeypatch, seccomp):
+    """The trusted run inherits this process's own filter, so under one it is no host verdict.
+
+    Kiro Crew filters only the children it confines, never itself: a filter on the
+    gateway came from whatever started it, and a restart outside that sandbox comes first. A
+    container's own profile reads the same, so the switch stays as the fallback.
+    """
+    monkeypatch.setattr(sandbox, "_inherited_seccomp_mode", lambda: seccomp)
+    with patch(
+        "kiro_crew.acp.client.corroborate_launcher_refusal",
+        return_value=("no_backend", "sandbox: BLOCKED", ""),
+    ):
+        text = str(await sandbox_init_failure("\n".join(LAUNCHER_STDERR), crew_wrap=True))
+        harness = str(await sandbox_init_failure("\n".join(LAUNCHER_STDERR), crew_wrap=False))
+    assert "config set agent.sandbox off" in text and "GOVERNANCE PERMITS" in text
+    assert "Seccomp" not in harness and "agent.sandbox" not in harness
+    host_verdict = "Retrying cannot fix this: a trusted launcher run confirms this host refuses"
+    if seccomp is None:
+        assert host_verdict in text and "Seccomp" not in text
+        return
+    assert "Retrying cannot fix this" not in text and "confirms this host" not in text
+    assert "`Seccomp: 2`" in text
+    assert text.index("outside it first") < text.index("config set agent.sandbox off")
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        ("Name:\tkirocrew\nSeccomp:\t2\nSeccomp_filters:\t1\n", "2"),
+        ("Name:\tkirocrew\nSeccomp:\t0\nSeccomp_filters:\t0\n", None),
+        ("Name:\tkirocrew\n", None),
+        (None, None),
+    ],
+    ids=["filtered", "unfiltered", "no-line", "no-file"],
+)
+def test_the_inherited_filter_is_read_from_the_status_file(tmp_path, monkeypatch, status, expected):
+    path = tmp_path / "status"
+    if status is not None:
+        path.write_text(status, encoding="ascii")
+    monkeypatch.setattr(sandbox, "_PROC_SELF_STATUS", str(path))
+    assert sandbox._inherited_seccomp_mode() == expected
 
 
 @pytest.mark.asyncio

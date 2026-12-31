@@ -2,7 +2,8 @@
 
 Covers ``GET /api/artifacts/{slug}`` (the content, a 404, a JSON 500 for an artifact the store
 cannot read, and the ``referenced`` breadcrumb an agent read records and audits while a browser
-or restricted read records nothing),
+or restricted read records nothing, and the content redaction it shares with the version
+read and the update kept off the event loop),
 delete (restricted sessions refused, the published copy withdrawn before the local delete,
 and the destination states that refuse or allow it), the publish reprobe notice, and the
 version list and lookups. MagicMock requests and a real store from
@@ -27,6 +28,7 @@ from kiro_crew.dashboard.handlers.artifacts import (
     api_artifact_detail,
     api_artifact_events,
     api_artifact_reprobe_notice,
+    api_artifact_update,
     api_artifact_version_detail,
     api_artifact_versions,
 )
@@ -241,6 +243,39 @@ class TestDetail:
         assert resp.status == 500
         assert _json_body(resp) == {"error": "cannot read /x/current.html"}
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("handler", "match", "body"),
+        [
+            (api_artifact_detail, {"slug": "x"}, None),
+            (api_artifact_version_detail, {"slug": "x", "version": "1"}, None),
+            (api_artifact_update, {"slug": "x"}, {"content": "<p>v2</p>"}),
+        ],
+    )
+    async def test_the_content_redaction_runs_off_the_event_loop(
+        self, isolated_store, patch_restricted, monkeypatch, handler, match, body
+    ) -> None:
+        """Redacting a page of a few MB takes seconds, and every chat, cron run and
+        heartbeat waits while it holds the loop."""
+        import threading
+
+        from kiro_crew.dashboard.handlers.artifacts_parts import record_serialization
+
+        isolated_store.create(name="x", content="<p>v1</p>", slug="x")
+        content_threads: list[int] = []
+        real_redact = record_serialization.redact_credentials
+
+        def _recording_redact(text, *args, **kwargs):
+            if text.startswith("<p>"):
+                content_threads.append(threading.get_ident())
+            return real_redact(text, *args, **kwargs)
+
+        monkeypatch.setattr(record_serialization, "redact_credentials", _recording_redact)
+        resp = await handler(_request(match=match, body=body))
+        assert resp.status == 200
+        assert content_threads, "the content was never redacted"
+        assert threading.get_ident() not in content_threads
+
 
 class TestDelete:
     @pytest.mark.asyncio
@@ -255,6 +290,23 @@ class TestDelete:
     async def test_missing_404(self, isolated_store, patch_restricted) -> None:
         resp = await api_artifact_delete(_request(match={"slug": "nope"}))
         assert resp.status == 404
+
+    @pytest.mark.asyncio
+    async def test_an_artifact_whose_file_leads_outside_the_store_still_deletes(
+        self, isolated_store, patch_restricted, tmp_path
+    ) -> None:
+        isolated_store.create(name="x", content="a", slug="x")
+        outside = tmp_path / "outside.txt"
+        outside.write_text("kept", encoding="utf-8")
+        current = isolated_store.root / "x" / "current.html"
+        current.unlink()
+        # A file link needs a real symlink: listed in test/requires-real-symlinks.txt.
+        current.symlink_to(outside)
+
+        resp = await api_artifact_delete(_request(match={"slug": "x"}))
+        assert resp.status == 200
+        assert not (isolated_store.root / "x").exists()
+        assert outside.read_text(encoding="utf-8") == "kept"
 
     @pytest.mark.asyncio
     async def test_restricted_denied(self, isolated_store, patch_restricted) -> None:
@@ -343,9 +395,9 @@ class TestDelete:
     async def test_the_post_withdrawal_reread_runs_off_the_event_loop(
         self, isolated_store, patch_restricted, monkeypatch
     ) -> None:
-        """`store.get` returns the artifact WITH content, so on a large artifact it is a
-        multi-megabyte synchronous read -- and this handler is async, so doing it inline
-        stalls the gateway loop for every other task.
+        """`store.get_meta` takes the store's lock and reads meta.json synchronously --
+        and this handler is async, so doing it inline stalls the gateway loop for every
+        other task.
 
         Only the read AFTER the withdrawal is asserted: the capture read at the top of the
         handler is pre-existing on main and is a separate defect, not this PR's.
@@ -368,19 +420,19 @@ class TestDelete:
 
         state = {"withdrawn": False}
         after_threads: list[str] = []
-        real_get = isolated_store.get
+        real_get_meta = isolated_store.get_meta
 
-        def _recording_get(slug, **kw):
+        def _recording_get_meta(slug, **kw):
             if state["withdrawn"]:
                 after_threads.append(threading.current_thread().name)
-            return real_get(slug, **kw)
+            return real_get_meta(slug, **kw)
 
         async def _withdraw(art):
             state["withdrawn"] = True
             return _ps.DeleteWithdrawal.WITHDRAWN
 
         monkeypatch.setattr("kiro_crew.publish_sync.delete_for_artifact", _withdraw)
-        monkeypatch.setattr(isolated_store, "get", _recording_get)
+        monkeypatch.setattr(isolated_store, "get_meta", _recording_get_meta)
 
         loop_thread = threading.current_thread().name
         resp = await api_artifact_delete(_request(match={"slug": "x"}))
@@ -389,6 +441,37 @@ class TestDelete:
         assert all(
             t != loop_thread for t in after_threads
         ), f"re-read ran on the event-loop thread {loop_thread!r}: {after_threads!r}"
+
+    @pytest.mark.asyncio
+    async def test_a_published_artifact_missing_its_content_file_still_deletes(
+        self, isolated_store, patch_restricted, monkeypatch
+    ) -> None:
+        """The copy is withdrawn, so the record and the artifact must go with it."""
+        import kiro_crew.publish_sync as _ps
+        from kiro_crew.artifacts import ArtifactPublication
+
+        isolated_store.create(name="x", content="a", slug="x")
+        isolated_store.set_publication(
+            "x",
+            ArtifactPublication(
+                provider="default",
+                artifact_id="uuid-1",
+                view_url="https://d/x",
+                visibility="PUBLIC",
+            ),
+        )
+        (isolated_store.root / "x" / "current.html").unlink()
+        withdrawals: list[str] = []
+
+        async def _withdraw(art):
+            withdrawals.append(art.slug)
+            return _ps.DeleteWithdrawal.WITHDRAWN
+
+        monkeypatch.setattr("kiro_crew.publish_sync.delete_for_artifact", _withdraw)
+        resp = await api_artifact_delete(_request(match={"slug": "x"}))
+        assert resp.status == 200
+        assert withdrawals == ["x"]
+        assert not (isolated_store.root / "x").exists()
 
     @pytest.mark.asyncio
     async def test_a_republish_landing_after_the_withdrawal_refuses_the_delete(

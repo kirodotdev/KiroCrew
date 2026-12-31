@@ -677,6 +677,7 @@ async def test_platform_limited_flat_on_a_build_piped_to_cat_keeps_the_build_sca
     builds; ``cat`` reads the build's output, so nothing acts in the narrowed
     window and no waiting_input status is announced."""
     manual_clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     wd = WatchdogSettings(  # flake-ok: virtual seconds on the installed ManualClock
         tool_stall_suspect_secs=999.0, stale_window_secs=0.05, **_FAST
     )
@@ -697,6 +698,7 @@ async def test_stuck_input_behind_a_pipe_to_cat_is_not_a_safe_retry(
     producer is what waits, so ``cat`` being a viewer never makes it safe to
     replay."""
     manual_clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     wd = WatchdogSettings(  # flake-ok: virtual seconds on the installed ManualClock
         tool_stall_suspect_secs=999.0, stale_window_secs=999.0, **_FAST
     )
@@ -715,6 +717,7 @@ async def test_platform_limited_flat_at_a_database_prompt_is_waiting_input_narro
     prompt; it is read as waiting for input at the ordinary silence window,
     not held for the build-scale one."""
     manual_clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     wd = WatchdogSettings(  # flake-ok: virtual seconds on the installed ManualClock
         tool_stall_suspect_secs=999.0, stale_window_secs=0.05, **_FAST
     )
@@ -739,6 +742,7 @@ async def test_a_live_database_prompt_on_linux_keeps_its_window(
     """Linux: the ``/proc`` evidence decides, so the REPL class alone narrows
     nothing; a WORKING reading still runs to the turn's own ceiling."""
     manual_clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     wd = WatchdogSettings(  # flake-ok: virtual seconds on the installed ManualClock
         tool_stall_suspect_secs=999.0, stale_window_secs=0.05, **_FAST
     )
@@ -771,6 +775,7 @@ async def test_wait_policy_holds_the_turn_open_and_emits_the_status_once(
     call is NOT cancelled, nothing is answered, and the turn's own ceiling is
     the bound."""
     manual_clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     wd = WatchdogSettings(
         tool_stall_suspect_secs=999.0,
         stale_window_secs=999.0,

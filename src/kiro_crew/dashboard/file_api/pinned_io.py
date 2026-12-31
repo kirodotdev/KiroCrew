@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         _PathProbeBusy,
         _probe_busy_response,
         _probe_request_path,
+        _refuse_if_unverified,
         _run_path_probe,
         _sel,
         _unc_path_refused,
@@ -46,8 +47,23 @@ if TYPE_CHECKING:
 def _open_rb_nofollow(path: str) -> int:
     """Open *path* read-only in binary, refusing symlinks, on every platform.
 
-    POSIX gets the atomic form: ``O_NOFOLLOW`` makes the kernel itself fail
-    the open with ``ELOOP`` when the final component is a symlink, so there is
+    *path* is the validated, canonical path. Where the platform can walk a
+    directory chain by descriptor (``pinned_fs.supports_pinned_walk``), the
+    open goes through that chain, as the pinned write in this module does:
+    each directory of the parent is opened with ``O_NOFOLLOW`` relative to the
+    one before it, and the final name relative to the last one, also
+    ``O_NOFOLLOW``. The open therefore reaches the file through the
+    directories the sensitive-path check judged; a directory swapped for a
+    link since then fails with ``ELOOP``, the errno a final name that became a
+    link gives. Opening a directory needs read permission, where the by-name
+    open needs only search permission, so when the permissions refuse the
+    walk the file is opened by name as before. That descriptor's kernel path
+    (``pinned_fs.fd_real_path``) is then judged by the same checks when it is
+    not *path*, and a protected file is refused with ``ELOOP`` too; a kernel
+    path that cannot be read is answered as before.
+
+    Without that walk, POSIX gets ``O_NOFOLLOW`` on the final name, so the
+    kernel fails the open with ``ELOOP`` when that name is a symlink and it has
     no check-then-open race. Windows has no ``O_NOFOLLOW`` (referencing it
     raises AttributeError, turning every read into an HTTP 500), so there the
     guard is a pre-open ``lstat``: reject symlinks and any reparse point
@@ -67,6 +83,33 @@ def _open_rb_nofollow(path: str) -> int:
     binary, so the CRT does not text-mode translate the bytes.
     """
     nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if nofollow and pinned_fs.supports_pinned_walk():
+        try:
+            return pinned_fs.open_in_pinned_parent(
+                os.path.dirname(path),
+                os.path.basename(path),
+                flags=os.O_RDONLY | nofollow,
+                mode=0,
+                what="file",
+            )
+        except pinned_fs.PinnedPathRefusal as exc:
+            raise OSError(errno.ELOOP, "a directory on the way changed", path) from exc
+        except PermissionError:
+            # A directory on the way allows search but not read: the walk is
+            # refused and the by-name open is not. (A file that cannot be read
+            # fails that open too, as before.)
+            pass
+        fd = os.open(path, os.O_RDONLY | nofollow)
+        try:
+            real = pinned_fs.fd_real_path(fd)
+            if real is not None and real != path:
+                if _is_live_memory_store_file(real) or is_sensitive_path(real):
+                    _refuse_if_unverified(real)
+                    raise OSError(errno.ELOOP, "the open reached another file", path)
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
     if nofollow:
         return os.open(path, os.O_RDONLY | nofollow)
     st = os.lstat(path)
@@ -170,7 +213,7 @@ def _read_request_path(raw: str, read_cap: int) -> _TextRead:
             return _TextRead("invalid", "", "")
         if checked.code == "file_busy":
             return _TextRead("busy", checked.path, "")
-        # symlink_refused (the final component became a link inside this
+        # symlink_refused (a component of the path became a link inside this
         # transaction), read_failed, file_too_large: the read did not happen.
         return _TextRead("read_failed", checked.path, "")
     # Binary BY FORMAT, decided before any byte is decoded: a NUL-free binary
@@ -248,7 +291,8 @@ def _open_checked_file(
     """The open-and-check half of the file-serving security prefix.
 
     validate -> sensitive-path check (the floor, and the live memory store files
-    of :func:`_is_live_memory_store_file`) -> is-file -> ``_open_rb_nofollow`` ->
+    of :func:`_is_live_memory_store_file`) -> is-file -> ``_open_rb_nofollow``
+    (through the validated directory chain where the platform can walk one) ->
     fstat (cap enforced only when *fstat_cap* is passed), then RETURNS the
     checked open file object. What happens to the bytes afterwards is
     per-endpoint POLICY and stays with the caller: the whole-read envelope
@@ -294,18 +338,26 @@ def _open_checked_file(
         # invalid path, not a crash.
         path = None
     if not path:
+        _refuse_if_unverified(raw_path)
         return _OpenDenied("invalid_path", raw_path)
-    if is_sensitive_path(path) or _is_live_memory_store_file(path):
+    if _is_live_memory_store_file(path):
+        return _OpenDenied("sensitive_path", path)
+    if is_sensitive_path(path):
+        _refuse_if_unverified(path)
         return _OpenDenied("sensitive_path", path)
     if not os.path.isfile(path):
         return _OpenDenied("not_found", path)
-    # Symlinks rejected atomically (O_NOFOLLOW on POSIX; lstat guard +
-    # O_BINARY on Windows -- see _open_rb_nofollow).
+    # Links refused: at every component through the pinned walk on POSIX, at the
+    # final name by the lstat guard on Windows -- see _open_rb_nofollow.
     try:
         fd = _open_rb_nofollow(path)
     except OSError as exc:
-        if exc.errno == errno.ELOOP:  # symlink with O_NOFOLLOW
+        if exc.errno == errno.ELOOP:  # a link on the way or at the final name
             return _OpenDenied("symlink_refused", path)
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            # The file, or a directory on the way, went away after the is-file
+            # check: nothing to read, as the pinned write answers it.
+            return _OpenDenied("not_found", path)
         # A Windows sharing or lock violation (ERROR_SHARING_VIOLATION 32,
         # ERROR_LOCK_VIOLATION 33): another program holds the file without
         # sharing it for reading. It clears when that program closes the file,
@@ -566,6 +618,10 @@ def _classify_request_paths(raws: list[str]) -> list[tuple[str, str, str]]:
         except (OSError, ValueError):
             out.append(("missing", "denied", raw))
             continue
+        except _PathProbeBusy:
+            # One unverifiable path must not turn the whole batch into a retry.
+            out.append(("missing", "denied", raw))
+            continue
         if verdict.kind == "invalid":
             out.append(("missing", "denied", resolved))
         elif verdict.kind == "file":
@@ -616,20 +672,57 @@ async def api_file_kinds(request: web.Request) -> web.Response:
             _classify_request_paths, unique, stall_path=_batch_stall_path(unique)
         )
     except _PathProbeBusy:
-        return _probe_busy_response(resource=f"{len(unique)} paths", tool_name="file_read")
+        return _probe_busy_response(
+            resource=f"{len(unique)} paths", tool_name="file_read", tool_kind="file_viewer"
+        )
     sel = _sel()
     for _kind, outcome, resource in verdicts:
         sel.log_tool_invocation(
-            session_key="dashboard", tool_name="file_read", outcome=outcome, resources=resource
+            session_key="dashboard",
+            tool_name="file_read",
+            tool_kind="file_viewer",
+            outcome=outcome,
+            resources=resource,
         )
     return web.json_response({"kinds": {p: v[0] for p, v in zip(unique, verdicts)}})
 
 
-def _file_write_blocking(path: str, content: str) -> str | None:
+def _holds_text(path: str, fd: int | None, size: int, expected: str) -> bool:
+    """Whether the file holds exactly *expected* as UTF-8, or a BOM plus it.
+
+    The buffer came from a strict decode with no newline translation, and the
+    browser's text decode drops a leading BOM. A size mismatch answers without
+    a read, and the read stops one byte past the longest match, so a file
+    that grows meanwhile is not read whole. *fd* is the open leaf descriptor
+    (left at its end; afterwards it serves metadata only); ``None`` reads by
+    name. Text with a lone surrogate has no UTF-8 form, so no file holds it.
+    """
+    try:
+        want = expected.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    bom = b"\xef\xbb\xbf"
+    if size not in (len(want), len(want) + len(bom)):
+        return False
+    limit = len(want) + len(bom) + 1
+    if fd is None:
+        with open(path, "rb") as f:
+            data = f.read(limit)
+    else:
+        chunks = []
+        while limit > 0 and (chunk := os.read(fd, min(limit, 1 << 20))):
+            chunks.append(chunk)
+            limit -= len(chunk)
+        data = b"".join(chunks)
+    return data in (want, bom + want)
+
+
+def _file_write_blocking(path: str, content: str, expected: str | None = None) -> str | None:
     """Replace *path*'s contents atomically, carrying its access controls.
 
     Returns ``None`` on success or ``"notfound"`` when the target was rejected;
-    any other failure propagates for the caller to log.
+    any other failure propagates for the caller to log. A file that does not
+    hold *expected* is left alone with ``"changed"`` (check, then replace).
 
     Split out of :func:`api_file_write` so the whole transaction runs OFF the
     event loop. Every call in here is a blocking filesystem call, and on a
@@ -687,6 +780,8 @@ def _file_write_blocking(path: str, content: str) -> str | None:
         # always hands back a descriptor, so the mode comes from the same inode
         # the ACL does and neither is re-resolved.
         src_stat = os.fstat(src_fd) if src_fd is not None else os.stat(path)
+        if expected is not None and not _holds_text(path, src_fd, src_stat.st_size, expected):
+            return "changed"
         # mode= carries copymode's permission bits, and
         # preserve_access_control_from is ADDITIVE to it: bits alone drop a named
         # POSIX ACL (system.posix_acl_access) the owner set, silently, the moment

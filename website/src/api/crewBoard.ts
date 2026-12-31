@@ -109,8 +109,8 @@ export interface WorkBoardItem {
   /** Where a discussion this item's worker hosts stands, from its last report
    *  (`work_vocab.coerce_discussion`). Absent when the worker hosts none. */
   discussion?: WorkDiscussion | null
-  /** The worker guidance file the item was dispatched with (the
-   *  `conductor_worker_guidance` preview). Absent when it ran with none. */
+  /** The worker guidance file the item was dispatched with
+   *  (`worker_guidance.py`). Absent when it ran with none. */
   guidance?: WorkItemGuidance | null
 }
 
@@ -131,6 +131,9 @@ export interface WorkerGuidanceFile {
   ignored_keys: string[]
   /** Why the file cannot be used; empty when it can. */
   error: string
+  /** For a workspace file, the path of the global file of the same name it
+   *  hides; empty otherwise. Absent on an older gateway. */
+  hides?: string
 }
 
 /** One conductor.md place: `found` when read, `unusable` when there but not read,
@@ -141,7 +144,7 @@ export interface WorkerGuidanceRulesLayer {
   state: 'found' | 'unusable' | 'missing' | 'no_workspace'
 }
 
-/** A conductor chat's worker guidance: the files, its rules files, and its choice. */
+/** A conductor chat's worker guidance: every file it is offered, and its rules files. */
 export interface WorkerGuidanceState {
   files: WorkerGuidanceFile[]
   /** Files past the per-layer listing cap: not listed, still usable by name. */
@@ -150,8 +153,6 @@ export interface WorkerGuidanceState {
   rules: string[]
   /** Both conductor.md places, global then project, read or not (`worker_guidance.rules_layers`). */
   rule_layers: WorkerGuidanceRulesLayer[]
-  allowed: string[]
-  default: string
   workspace: string
 }
 

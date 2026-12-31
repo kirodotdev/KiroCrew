@@ -70,7 +70,9 @@ def test_remote_callers_are_refused_before_anything_is_touched(sessions, monkeyp
     monkeypatch.setattr(qr, "is_direct_local_request", lambda request: False)
     monkeypatch.setattr(qr, "WeixinClient", MagicMock(side_effect=AssertionError("client built")))
     refusal = {"error": "read-only from remote sessions (local machine only)"}
-    assert _run(handler, SimpleNamespace(query={"session_id": "s1"})) == (403, refusal)
+    # No app claim, as on the internal transport: the owner gate passes.
+    request = SimpleNamespace(query={"session_id": "s1"}, get=lambda _key, default=None: default)
+    assert _run(handler, request) == (403, refusal)
     assert sessions == {}
 
 
@@ -85,7 +87,11 @@ def _start(monkeypatch, client: SimpleNamespace, render: Any = None):
     monkeypatch.setattr(qr, "WeixinClient", MagicMock(return_value=client))
     monkeypatch.setattr(qr, "_resolve_weixin_proxy", lambda: PROXY)
     monkeypatch.setattr(qr, "_render_qr_data_uri", render or paint)
-    return (*_run(qr.weixin_qr_start, SimpleNamespace()), rendered)
+    # No app claim, as on the internal transport: the owner gate passes.
+    return (
+        *_run(qr.weixin_qr_start, SimpleNamespace(get=lambda _key, default=None: default)),
+        rendered,
+    )
 
 
 @pytest.mark.parametrize(
@@ -273,7 +279,12 @@ def _save(monkeypatch, tmp_path: Path, body: Any, config: str = "{}", state: Any
     monkeypatch.setattr(qr, "ensure_channel_folder", folder)
     raises = body if isinstance(body, Exception) else None
     read = AsyncMock(return_value=body, side_effect=raises)
-    request = SimpleNamespace(json=read, app={} if state is None else {"state": state})
+    # No app claim, as on the internal transport: the owner gate passes.
+    request = SimpleNamespace(
+        json=read,
+        app={} if state is None else {"state": state},
+        get=lambda _key, default=None: default,
+    )
     status, reply = _run(qr.weixin_config_save, request)
     return SimpleNamespace(status=status, body=reply, path=cp, applied=applied, folder=folder)
 

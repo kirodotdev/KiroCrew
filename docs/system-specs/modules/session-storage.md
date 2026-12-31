@@ -51,15 +51,21 @@ A conversation's bytes live in two places, owned by two programs:
 
 | Store | Path | Read by |
 |---|---|---|
-| Transcript | `<data home>/sessions/<stem>.jsonl` + `sessions/archive/<stem>__<stamp>.jsonl`, with its attachments directory `sessions/<stem>.attachments/` and its reply-thread sidecar `sessions/.threads/<stem>.json` | Dashboard history, search, memory consolidation |
+| Transcript | `<data home>/sessions/<stem>.jsonl` + `sessions/archive/<stem>__<stamp>.jsonl`, with its attachments directory `sessions/<stem>.attachments/`, its reply-thread sidecar `sessions/.threads/<stem>.json` and its turn state `sessions/.turn-state/<stem>.json` | Dashboard history, search, memory consolidation |
 | Replay log | `<kiro home>/sessions/cli/<sid>.json` + `<sid>.jsonl` | kiro-cli, to resume a session |
 
 A third store rides along when the session recorded one: its crew logs,
 `<data home>/crew-log/sessions/<unit>/`, one unit per ACP session id the
 conversation ran under (a reset or model switch starts a new one). A unit joins
-the session whose transcript its header's `slot` names, else the replay log with
-its own id, else it is a row of its own. Its bytes and newest mtime count toward
-the session, and a session any of whose units is mapped is active.
+the session whose transcript its header's `slot` names (`<slot>` or
+`dashboard_<slot>`), or instead the transcript the restore paths' slot-name rule
+resolves the name to whenever the session key the unit's opening recorded names
+that one, so a cron job's `cron-<job_id>` tab joins `cron_<job_id>`. The key
+decides because that rule reads only a name and a person can name a dashboard tab
+`cron-<job_id>` too; a unit an older build wrote records none and keeps the
+header's own transcript. Failing both, a unit joins the replay log with its own
+id, else it is a row of its own. Its bytes and newest mtime count toward the
+session, and a session any of whose units is mapped is active.
 A report that cannot list every unit answers with what it could; `move_to_trash`
 refuses instead, because a session staged without its crew logs would leave them
 behind attached to no row.
@@ -125,7 +131,7 @@ line under its totals when `claude_code.sessions` is above 0
 
 ### Halves are always reclaimed together
 
-`_unit_paths()` is the single answer to "what files does staging move", including replay sidecars, transcript archive segments, the transcript's attachment files and its reply-thread sidecar; the same set is what a session is sized by and what restore puts back. A link where `.threads` should be refuses the move rather than following it. Restore instead consumes one manifest entry at a time and either returns every listed file in that session or leaves the entry staged; emptying calls `_unlisted_files()` before deletion. Those distinct seams keep a move, undo, or deletion from producing a half-session. `TestMoveTakesBothHalves` and `TestRestoreIsAllOrNothing` fail if either half is dropped.
+`_unit_paths()` is the single answer to "what files does staging move", including replay sidecars, transcript archive segments, the transcript's attachment files and its reply-thread sidecar; the same set is what a session is sized by and what restore puts back. A link where `.threads` should be refuses the move rather than following it. The turn state is not in the set: the move deletes it once the session is in the batch. An earlier release refuses to restore a session whose entry lists a file it does not know, and without that file a restored chat only shows an older time. Restore instead consumes one manifest entry at a time and either returns every listed file in that session or leaves the entry staged; emptying calls `_unlisted_files()` before deletion. Those distinct seams keep a move, undo, or deletion from producing a half-session. `TestMoveTakesBothHalves` and `TestRestoreIsAllOrNothing` fail if either half is dropped.
 
 Restore is all-or-nothing per session for the same reason. A file whose original
 path is occupied again blocks its whole session from being restored — the occupant
@@ -165,10 +171,13 @@ rollback is removed.
 
 A session's kiro-cli files are **enumerated, not assumed**. A session is identified
 by its `.json` / `.jsonl` pair, but reclaiming takes every file whose stem matches
-the session id, so a lock file or a sidecar a future kiro-cli version adds follows
-its session instead of being orphaned. Kiro Crew is a co-owner of that directory's
-layout here, and this is what keeps an unrecognised file from becoming a partial
-removal.
+the session id, and the dashboard image repair's
+`<sid>.jsonl.pre-image-repair.bak` copy of the original replay log, so a lock
+file, that backup or a sidecar a future kiro-cli version adds follows its session
+instead of being orphaned. The backup goes only with the `<sid>` its name was made
+from, never with another session, and stays where it is while that session is
+gone. Kiro Crew is a co-owner of that directory's layout here, and this is what
+keeps an unrecognised file from becoming a partial removal.
 
 Not every session has both halves, and that is normal: a subagent run leaves only
 a replay log, and a session whose mapping was pruned leaves only a transcript. The
@@ -1025,7 +1034,9 @@ and out-of-store cases.
 ## APIs
 
 Every route answers only the owner and an admitted Shared Crew teammate: any other
-dashboard session gets 403 `owner_only` (`require_owner_for_dashboard_caller`). All four
+dashboard session gets 403 `owner_only` (`require_owner_for_dashboard_caller`). Emptying
+the trash is the owner's alone (`teammate_rules`, `session_trash.empty`); a teammate moves
+sessions to the trash and restores them. All four
 mutations are also gated on `_is_restricted_session` and audited through the
 SEL. Every non-2xx body carries a machine-readable `code`.
 
@@ -1366,8 +1377,9 @@ no longer addressing.
   expand converts a cheap screen into a full scan of both stores.
 - A session's size counts its identifying `.json` / `.jsonl` pair and its transcript
   files. A kiro-cli sidecar is *reclaimed* with its session but its bytes are not
-  attributed to it, so the reported total slightly under-counts a store holding
-  sidecars.
+  attributed to it, so the reported total under-counts a store holding sidecars:
+  slightly for a lock file, and by a whole replay log for an image repair's backup.
+  The trash batch the move makes does count them.
 - Emptying the trash removes kiro-cli's index entry along with the file, but does
   not notify a running kiro-cli process, which may hold its own view of the session
   list until it restarts.

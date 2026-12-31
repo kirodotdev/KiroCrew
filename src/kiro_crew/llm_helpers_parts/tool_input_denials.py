@@ -212,6 +212,9 @@ def _title_denial(
     exempt_url: str = "",
     identity_exempt: bool = False,
     bash_subject: str | None = None,
+    waived: "frozenset[str]" = frozenset(),
+    posix_shell: bool = False,
+    posix_shell_only: bool = False,
 ) -> tuple[str, str] | None:
     """Return the always-enforced denial for the tool *title*, or ``None``.
 
@@ -228,6 +231,11 @@ def _title_denial(
     a title rebuilt around the whole command (``untruncated_shell_title``) is
     scanned there without its display prefix, so the prefix cannot carry a
     command that fits the size ceiling past it.
+
+    *waived* are deny-rule keys the regex tier steps aside for (``is_denied``),
+    each audited as it is used: a cron job's allowed rules (``cron_deny_allow``).
+    *posix_shell* is ``is_denied``'s: a POSIX ``sh`` runs the command. So is
+    *posix_shell_only*: only the guest's ``sh`` runs it.
     """
     # The path tier reads a PATH. A shell tool's recovered COMMAND is command text,
     # which the gate deliberately does not match paths in (``hooks.on_tool_call``
@@ -262,7 +270,13 @@ def _title_denial(
     )
     if bash_reason:
         return ("bash", bash_reason)
-    deny_reason = is_denied(title, denied_regexes=denied_regexes)
+    deny_reason = is_denied(
+        title,
+        denied_regexes=denied_regexes,
+        waived=waived,
+        posix_shell=posix_shell,
+        posix_shell_only=posix_shell_only,
+    )
     if deny_reason:
         return ("regex", deny_reason)
     return None
@@ -344,6 +358,9 @@ def _first_tool_input_denial(
     command_rules: bool = True,
     path_rule: bool = True,
     prose: "frozenset[str]" = frozenset(),
+    waived: "frozenset[str]" = frozenset(),
+    posix_shell: bool = False,
+    posix_shell_only: bool = False,
 ) -> tuple[str, str, str] | None:
     """Return the first tool_input denial among *strings*, or ``None``.
 
@@ -372,7 +389,8 @@ def _first_tool_input_denial(
     non-shell call (``tool_approval``): the always-on root/home rm floor does not
     read them, every other tier does. ``path_rule=False`` is its mirror: every tier but the path tier, for the
     strings of a proven web fetch that are never opened as a file
-    (``platform.tool_paths.FETCH_PATH_FREE_FIELDS``).
+    (``platform.tool_paths.FETCH_PATH_FREE_FIELDS``). *posix_shell* and
+    *posix_shell_only* are ``is_denied``'s.
 
     The tuple is ``(kind, reason, matched_string)`` where *kind* is
     ``"path"`` / ``"bash"`` / ``"regex"`` / ``"oversize"``. Mechanism
@@ -413,7 +431,14 @@ def _first_tool_input_denial(
         _input_bash = is_sensitive_bash_command(s, enabled_ids=enabled_ids)
         if _input_bash:
             return ("bash", _input_bash, s)
-        _input_deny = is_denied(s, denied_regexes=denied_regexes, rm_floor=s not in prose)
+        _input_deny = is_denied(
+            s,
+            denied_regexes=denied_regexes,
+            rm_floor=s not in prose,
+            waived=waived,
+            posix_shell=posix_shell,
+            posix_shell_only=posix_shell_only,
+        )
         if _input_deny:
             return ("regex", _input_deny, s)
     return None

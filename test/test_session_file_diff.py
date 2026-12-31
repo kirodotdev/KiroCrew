@@ -75,6 +75,25 @@ class TestPure:
         ]
         assert latest_change(rows, a, "")["after"] == "v1"
 
+    def test_a_change_id_pins_that_edit_and_never_a_later_one(self):
+        a = _p("a.py")
+        t1, t2 = "2026-12-01T10:00:00+00:00", "2026-12-01T11:00:00+00:00"
+        rows = [
+            _change(t1, a, after="v1", before_blob="b0", after_blob="b1"),
+            _change(t2, a, after="v2", before_blob="b1", after_blob="b2"),
+        ]
+        assert latest_change(rows, a, "")["after"] == "v2"
+        assert latest_change(rows, a, "", change_id=f"{t1}|b0|b1")["after"] == "v1"
+        # A bare row time is the list's own stamp and pins nothing: the newest edit is read.
+        assert latest_change(rows, a, "", change_id=t1)["after"] == "v2"
+        assert latest_change(rows, a, "", change_id="2026-12-02T00:00:00+00:00")["after"] == "v2"
+        # Same row time, other stored sides: that edit is not on record.
+        assert latest_change(rows, a, "", change_id=f"{t1}|b0|bX") is None
+        # Stored sides pin the edit even when the row time is a poll stale.
+        assert (
+            latest_change(rows, a, "", change_id="2026-12-01T00:00:00+00:00|b0|b1")["after"] == "v1"
+        )
+
     def test_a_cut_or_dropped_snapshot_is_no_pair(self):
         whole = {"before_fragment": False}
         assert change_pair({"before": "a", "after": "b", **whole}) == ("a", "b")
@@ -206,6 +225,73 @@ class TestRoute:
         status, body = await _diff(_State(log, s=slot), target)
         assert status == 200
         assert body["available"] is False
+
+    def test_a_change_already_read_is_served_while_a_later_turn_edits_the_file(
+        self, tmp_path: Path
+    ):
+        # Only a lookup of the newest change waits for the running turn: a change the caller
+        # already read is a finished record, and its stored sides do not move.
+        from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+
+        log = ConversationLog(tmp_path / "history")
+        target = _p("proj", "a.py")
+        _write_transcript(
+            log,
+            "dashboard:s",
+            [_change("1", target, before="a", after="b", before_fragment=False)],
+        )
+        slot = _Slot()
+        slot._file_changes = [{"path": target}]
+        state = _State(log, s=slot)
+        assert session_files.snapshot_sides("s", target, state=state)[2] == "still_changing"
+        rows = session_files._read_rows(log, slot_history_key(slot), whole=True)
+        change = latest_change(rows, target, "")
+        before, after, reason = session_files.snapshot_sides(
+            "s", target, state=state, change=change
+        )
+        assert (before, after, reason) == ("a", "b", "ok")
+
+    @pytest.mark.parametrize(
+        ("after_read", "existing"), [(True, True), (False, False), (None, False)]
+    )
+    def test_an_empty_after_is_an_existing_file_only_when_the_turn_read_it(
+        self, tmp_path: Path, after_read, existing
+    ):
+        # The record spells a deleted file, an unreadable one and an emptied one the same way:
+        # an empty `after`. The turn's `after_read` is what tells the last from the others.
+        log = ConversationLog(tmp_path / "history")
+        target = _p("proj", "a.py")
+        extra = {} if after_read is None else {"after_read": after_read}
+        _write_transcript(
+            log,
+            "dashboard:s",
+            [_change("1", target, before="a\n", after="", before_fragment=False, **extra)],
+        )
+        state = _State(log, s=_Slot())
+        before, after, reason = session_files.snapshot_sides("s", target, state=state)
+        assert (before, after, reason) == ("a\n", "", "ok")
+        assert bool(getattr(after, "existing_empty", False)) is existing
+
+    def test_only_a_pinned_change_id_skips_the_wait_for_the_running_turn(self, tmp_path: Path):
+        # The Edited list sends a bare time stamp, which pins nothing: it is a lookup of the
+        # newest change and waits for the turn. A three-part id names a finished record.
+        from kiro_crew.dashboard.file_diff import handlers as routes
+
+        log = ConversationLog(tmp_path / "history")
+        target = _p("proj", "a.py")
+        stamp = "2026-12-02T00:00:00+00:00"
+        _write_transcript(
+            log,
+            "dashboard:s",
+            [_change(stamp, target, after="v1", before_blob="b0", after_blob="b1")],
+        )
+        slot = _Slot()
+        slot._file_changes = [{"path": target}]
+        state = _State(log, s=slot)
+        assert routes._recorded_change(state, slot, target, stamp)[0] == "changing"
+        assert routes._recorded_change(state, slot, target, None)[0] == "changing"
+        pinned = routes._recorded_change(state, slot, target, f"{stamp}|b0|b1")[0]
+        assert pinned != "changing"
 
     @pytest.mark.asyncio
     async def test_a_file_this_chat_did_not_edit_is_not_found(

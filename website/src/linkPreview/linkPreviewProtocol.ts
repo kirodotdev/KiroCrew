@@ -46,6 +46,7 @@
  */
 
 import { finite, readTagged, tagged } from '../appFrame/frameProtocol'
+import { sliceCodePoints } from '../utils/codePoints'
 
 export { BURST_CAPACITY, BURST_PER_SECOND, messageBytes } from '../appFrame/frameProtocol'
 
@@ -105,7 +106,7 @@ export function readFrameMessage(data: unknown): FromFrame | null {
     case 'close':
       return { type: m.type, invocation }
     case 'failed':
-      return { type: 'failed', message: typeof m.message === 'string' ? m.message.slice(0, 200) : '' }
+      return { type: 'failed', message: typeof m.message === 'string' ? sliceCodePoints(m.message, 0, 200) : '' }
     case 'resize':
       return { type: 'resize', invocation, width: finite(m.width), height: finite(m.height) }
     case 'pin':

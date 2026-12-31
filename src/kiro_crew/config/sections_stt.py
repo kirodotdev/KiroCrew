@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import re as _re
 from dataclasses import dataclass, field
+from typing import Any
 
 from kiro_crew.config.fields import _meta, field_default
 from kiro_crew.stt.limits import DEFAULT_IDLE_EVICT_SECS as _STT_DEFAULT_IDLE_EVICT_SECS
@@ -58,6 +59,11 @@ STT_LANGUAGE_FALLBACK = "en-US"
 #: ``off`` selects no recogniser; it is deliberately absent from
 #: ``stt_stream._STREAMING_PROVIDERS``, which grants by positive membership.
 _VALID_STT_PROVIDERS = (STT_PROVIDER_LOCAL, "apple", "transcribe", "codex", STT_PROVIDER_OFF)
+
+
+def voice_input_on(stt: Any) -> bool:
+    """Whether the owner lets speech be taken in at all: both controls that turn it off."""
+    return bool(stt.enabled) and stt.provider != STT_PROVIDER_OFF
 
 
 def valid_stt_providers() -> tuple[str, ...]:
@@ -424,8 +430,11 @@ def _validated_stt_custom_path(value: object) -> str:
     """
     path = _valid_stt_custom_path(value)
     if not path and value:
+        # Once per disk read of the config files: ``load()`` runs this on every call.
+        from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
         shape = f"str of length {len(value)}" if isinstance(value, str) else type(value).__name__
-        logger.warning("Ignoring stt.custom_model_path (%s): it must be a file name", shape)
+        _warn_agent_field_once("Ignoring stt.custom_model_path (%s): it must be a file name", shape)
     return path
 
 
@@ -443,10 +452,14 @@ def _validated_stt_custom_sha256(value: object) -> str:
     was readable by a non-owner. Type and length are what a reader needs to fix
     the setting, and neither can carry a secret.
     """
+    # Once per disk read of the config files, since ``load()`` runs this on every call.
+    # Imported here, so this owner's module-scope imports stay downward.
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
     digest = _valid_stt_custom_sha256(value)
     if not digest and value:
         shape = f"str of length {len(value)}" if isinstance(value, str) else type(value).__name__
-        logger.warning(
+        _warn_agent_field_once(
             "Ignoring stt.custom_model_sha256 (%s): it must be 64 hexadecimal characters",
             shape,
         )

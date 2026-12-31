@@ -1,7 +1,8 @@
 """Reading a request body or an upstream response within a byte budget.
 
 ``read_bounded_json`` decodes a JSON request body only after its declared type and
-length pass, and answers a refusal a route can return as it is;
+length pass, and answers a refusal a route can return as it is; ``read_capped_body``
+reads a request body up to a cap for a route that answers in its own words;
 ``read_capped_response`` reads an upstream response up to a cap. It is defined in
 :mod:`kiro_crew.dashboard.upstream_read`, outside the handler package, because the
 source-provider owners read through it too and must not import this package; it is
@@ -17,6 +18,7 @@ from typing import Any
 
 import aiohttp
 from aiohttp import web
+from aiohttp.http_exceptions import BadHttpMessage
 
 from kiro_crew.dashboard.upstream_read import read_capped_response  # noqa: F401
 
@@ -75,6 +77,24 @@ def _json_content_type_error(request: web.Request) -> web.Response | None:
         },
         status=415,
     )
+
+
+async def read_capped_body(request: web.Request, max_bytes: int) -> bytes | None:
+    """The request body, or ``None`` once it is longer than *max_bytes*.
+
+    For a route that keeps its own refusal codes: the cap holds whether or not the
+    body declares a Content-Length, and a chunked body is read only until it passes.
+    """
+    if request.content_length is not None and request.content_length > max_bytes:
+        return None
+    chunks: list[bytes] = []
+    received = 0
+    async for chunk in request.content.iter_chunked(8192):
+        received += len(chunk)
+        if received > max_bytes:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 async def read_bounded_json(
@@ -223,17 +243,13 @@ async def read_bounded_json(
                 {"error": "invalid JSON", "code": "invalid_json"}, status=400
             )
     else:
-        chunks: list[bytes] = []
-        received = 0
-        async for chunk in request.content.iter_chunked(8192):
-            received += len(chunk)
-            if received > max_bytes:
-                return None, web.json_response(
-                    {"error": "payload too large", "code": "payload_too_large"}, status=413
-                )
-            chunks.append(chunk)
+        raw = await read_capped_body(request, max_bytes)
+        if raw is None:
+            return None, web.json_response(
+                {"error": "payload too large", "code": "payload_too_large"}, status=413
+            )
         try:
-            body = json.loads(b"".join(chunks).decode(request.charset or "utf-8"))
+            body = json.loads(raw.decode(request.charset or "utf-8"))
         except (LookupError, RecursionError, ValueError):
             return None, web.json_response(
                 {"error": "invalid JSON", "code": "invalid_json"}, status=400
@@ -284,6 +300,26 @@ async def open_multipart(
         return None, web.json_response(
             {"error": _NOT_MULTIPART_ERROR, "code": "not_multipart"}, status=400
         )
+
+
+async def next_part(
+    reader: aiohttp.MultipartReader,
+) -> aiohttp.MultipartReader | aiohttp.BodyPartReader | None:
+    """``reader.next()``, answering a part aiohttp cannot parse with a coded 400.
+
+    aiohttp reads each part's boundary and headers here, after :func:`open_multipart`
+    took the envelope: a bad part header is ``BadHttpMessage`` (``InvalidHeader``,
+    ``LineTooLong``), a missing boundary ``ValueError``, and a ``_charset_`` part it
+    reads inline ``RuntimeError`` (too long) or ``AssertionError`` (under a boundary
+    over 28 characters). Raised, not returned, so a caller's cleanup still runs.
+    """
+    try:
+        return await reader.next()
+    except (AssertionError, BadHttpMessage, RuntimeError, ValueError):
+        raise web.HTTPBadRequest(
+            text=json.dumps({"error": "malformed multipart body", "code": "invalid_multipart"}),
+            content_type="application/json",
+        ) from None
 
 
 def string_field_error(field: str, value: object) -> web.Response | None:

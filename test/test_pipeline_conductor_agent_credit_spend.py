@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from pipeline_conductor_agent_helpers import SKILL_DIR
 from skill_script_helpers import load_skill_script
 
@@ -208,6 +209,130 @@ class TestCreditSpend:
         out = self._run(mod, capsys, "--slots", "a", "--budget", "50", "--usage-dir", str(usage))
         assert out["verdict"] == "truncated"
         assert out["total_credits"] == 5.0
+
+    @pytest.mark.parametrize(
+        "spend",
+        [
+            {"cost": 1.25},
+            {"input": 4000},
+            {"output": 900},
+            {"cache_create": 120},
+            {"cache_read": 70000},
+            {"cost": 1.25, "input": 4000, "output": 900},
+            {"input": 10**400},
+        ],
+        ids=[
+            "dollars",
+            "input tokens",
+            "output tokens",
+            "cache writes",
+            "cache reads",
+            "dollars and tokens",
+            "a count past a float",
+        ],
+    )
+    def test_spend_in_another_unit_is_unmetered_not_within(self, tmp_path, capsys, spend):
+        """A harness that bills in dollars or tokens writes those and no credits:
+        what the slot spent is unknown in credits, so the verdict is `unmetered`,
+        never a zero-spend `within`."""
+        mod = self._mod()
+        usage = tmp_path / "tokens"
+        row = {"_type": "tokens", "slot": "a", "credits": 0.0, "cost": 0.0, "input": 0} | spend
+        self._shard(usage, "2026-08-29.jsonl", [row])
+        out = self._run(mod, capsys, "--slots", "a", "--budget", "50", "--usage-dir", str(usage))
+        assert out["verdict"] == "unmetered"
+        assert out["slots"]["a"] == {"credits": 0.0, "turns": 1.0, "unmetered": 1.0}
+        assert out["truncated"] is False
+
+    def test_credits_on_record_exhaust_beside_a_slot_billed_in_dollars(self, tmp_path, capsys):
+        """An item whose first session billed credits and whose retry billed
+        dollars: under budget the answer is `unmetered`, and exhaustion still
+        wins when the credits alone cross the budget (monotone)."""
+        mod = self._mod()
+        usage = tmp_path / "tokens"
+        self._shard(
+            usage,
+            "2026-08-29.jsonl",
+            [
+                {"_type": "tokens", "slot": "a", "credits": 10},
+                {"_type": "tokens", "slot": "retry", "credits": 0.0, "cost": 3.5},
+            ],
+        )
+        out = self._run(
+            mod, capsys, "--slots", "a,retry", "--budget", "50", "--usage-dir", str(usage)
+        )
+        assert out["verdict"] == "unmetered" and out["total_credits"] == 10.0
+        assert "unmetered" not in out["slots"]["a"]
+        out = self._run(
+            mod, capsys, "--slots", "a,retry", "--budget", "8", "--usage-dir", str(usage)
+        )
+        assert out["verdict"] == "exhausted"
+
+    def test_spend_in_another_unit_is_read_before_an_incomplete_scan(self, tmp_path, capsys):
+        """`unmetered` is read before `truncated`, as for a slot with no row: a
+        bounded scan that met a turn billed in dollars answers `unmetered` and
+        still reports the shards it skipped."""
+        mod = self._mod()
+        usage = tmp_path / "tokens"
+        self._shard(usage, "2026-08-01.jsonl", [{"_type": "tokens", "slot": "a", "credits": 7}])
+        self._shard(
+            usage, "2026-08-30.jsonl", [{"_type": "tokens", "slot": "a", "credits": 0, "cost": 3.5}]
+        )
+        out = self._run(
+            mod,
+            capsys,
+            "--slots",
+            "a",
+            "--budget",
+            "50",
+            "--usage-dir",
+            str(usage),
+            "--max-shards",
+            "1",
+        )
+        assert out["verdict"] == "unmetered" and out["truncated"] is True
+
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"credits": 0},
+            {"credits": 0.0, "cost": 0.0, "input": 0, "output": 0, "cache_read": 0},
+            {"credits": 0, "cost": None},
+            {"credits": 2.5, "cost": 1.25, "input": 4000},
+        ],
+        ids=["no other field", "every other field zero", "a null field", "credits and dollars"],
+    )
+    def test_a_row_with_no_spend_elsewhere_is_judged_by_its_credits(self, tmp_path, capsys, fields):
+        """Controls: a free row stays a metered row, and a row that holds credits
+        is summed by them whatever its other fields say."""
+        mod = self._mod()
+        usage = tmp_path / "tokens"
+        self._shard(usage, "2026-08-29.jsonl", [{"_type": "tokens", "slot": "a"} | fields])
+        out = self._run(mod, capsys, "--slots", "a", "--budget", "50", "--usage-dir", str(usage))
+        assert out["verdict"] == "within"
+        assert out["slots"]["a"] == {"credits": float(fields["credits"]), "turns": 1.0}
+
+    @pytest.mark.parametrize(
+        "bad",
+        [float("nan"), float("inf"), -1, True, "1.25", [1]],
+        ids=["nan", "infinite", "negative", "a bool", "text", "a list"],
+    )
+    def test_no_amount_in_another_unit_degrades_the_verdict(self, tmp_path, capsys, bad):
+        """A zero-credit row whose dollars hold no amount is corrupt, like a row
+        whose credits hold none: a complete `within` may not be claimed."""
+        mod = self._mod()
+        usage = tmp_path / "tokens"
+        self._shard(
+            usage,
+            "2026-08-29.jsonl",
+            [
+                {"_type": "tokens", "slot": "a", "credits": 5},
+                {"_type": "tokens", "slot": "a", "credits": 0, "cost": bad},
+            ],
+        )
+        out = self._run(mod, capsys, "--slots", "a", "--budget", "50", "--usage-dir", str(usage))
+        assert out["verdict"] == "truncated"
+        assert out["slots"]["a"] == {"credits": 5.0, "turns": 2.0}
 
     def test_nonfinite_or_negative_budget_is_malformed(self, tmp_path, capsys):
         """`--budget nan` would compare false against everything and print

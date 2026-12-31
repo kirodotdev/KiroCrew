@@ -1,8 +1,9 @@
 import type { NavigateFunction } from 'react-router-dom'
 import { useRef, useEffect, useMemo, useState, useCallback } from 'react'
+import { shallowEqual } from 'react-redux'
 import { toolDisclosureKey } from '../transcriptRenderers'
 import { useAppSelector, type RootState } from '../../../store'
-import { selectComposerBusy, selectProjectChipLocked, selectSlotPendingApproval, selectSlotSubagentsActive, pendingQuestionFor, type FollowupItem } from '../../../store/chatSlice'
+import { selectComposerBusy, selectProjectChipLocked, selectSlotPendingApproval, selectSlotSubagentsActive, pendingQuestionFor, wireTurnIdentity, type FollowupItem } from '../../../store/chatSlice'
 import type { TurnItem } from '../types'
 import { messageRowKey } from '../ChatPageMessageContent'
 import { devWatchMessages, inspectorOn, devLog } from '../../../dev/scrollInspector'
@@ -16,6 +17,7 @@ import { useGuideRevealScope } from '../../../guide/GuideRevealScope'
 import { slotRowByKey } from '../../../store/slotIndex'
 import { crewRootOf } from '../../../lib/crewMode'
 import { useEnvironmentStartLabel } from '../../../components/sessionEnvironmentHooks'
+import { useTipSurfaceScope } from '../tipSurfaceArbitration'
 
 // Stable identity for the "no follow-up cards" case: returning a fresh {} from
 // the selector would make it a new reference on every store update.
@@ -253,7 +255,30 @@ export function useActiveSlotState({
   // memory-personalized tips.
   const tipTemporary = useAppSelector(s => slotRowByKey(s.dashboard.slots, s.chat.activeSlot)?.memory_mode === 'temporary')
   const tipBlocked = tipTemporary || splitMode || embedMode === 'sessions'
-  const { tip: activeTip, dismiss: dismissTip, error: tipError } = useTipTrigger(!!slotRunning, tipSuppressed, activeSlot, tipBlocked)
+  const { rawTipTurnId, tipDashboardRunning, tipSlotIncarnation } = useAppSelector(s => {
+    const row = slotRowByKey(s.dashboard.slots, s.chat.activeSlot)
+    const identity = row ? wireTurnIdentity(row) : null
+    return {
+      rawTipTurnId: identity ? `${identity.gen}:${identity.turn}` : null,
+      tipDashboardRunning: row?.running,
+      tipSlotIncarnation: row?.incarnation ?? null,
+    }
+  }, shallowEqual)
+  // A cached pane can make slotLoading false while its switch detail is still
+  // pending. Until that target clears, neither its row nor local false state is
+  // an authoritative idle observation.
+  const tipTurnProvisional = !!slotLoading || slotSwitchTarget === activeSlot
+  const tipTurnId = useTipSurfaceScope({
+    running: !!slotRunning,
+    provisional: tipTurnProvisional,
+    dashboardRunning: tipDashboardRunning,
+    slotKey: activeSlot,
+    rawTurnId: rawTipTurnId,
+    slotIncarnation: tipSlotIncarnation,
+  })
+  const { tip: activeTip, dismiss: dismissTip, error: tipError } = useTipTrigger(
+    !!slotRunning, tipSuppressed, activeSlot, tipBlocked, tipTurnId,
+  )
   const slotState = useAppSelector(s => s.chat.slotState)
   // Undefined until the slot has a reading: the meter renders that as unknown,
   // not as a measured 0%.
@@ -281,7 +306,7 @@ export function useActiveSlotState({
   return {
     messages, messagesRef, kiroCrewVersion, completedTurnCount, knowledgeFetch, knowledgeFetchRef, softStopAtMapRef, sentMessages, slotRunning, slotRunningRef, turnDisclosure, setTurnDisclosureFor,
     toolDisclosure, setToolDisclosureFor, turnRowMayBeLive, composerBusy, projectLocked, slotStopping, slotLoading, slotSwitchTarget, pendingQuestion, restoredQuestionNotice, pendingFollowup,
-    folderSuggestion, followupTsBySlot, splitMode, setSplitMode, clearSplitOnSelect, crewWindow, openEmbeddedCrewWindow, navigateToEmbeddedSlot, splitAnchor, setSplitAnchor, activeTip, dismissTip, tipError,
+    folderSuggestion, followupTsBySlot, splitMode, setSplitMode, clearSplitOnSelect, crewWindow, openEmbeddedCrewWindow, navigateToEmbeddedSlot, splitAnchor, setSplitAnchor, activeTip, dismissTip, tipError, tipTurnId,
     slotState, contextPct, contextTokens, activityOpen, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, olderFailed, activeViewIsBoundedPage, history, historyHasMore, environmentStart,
   }
 }

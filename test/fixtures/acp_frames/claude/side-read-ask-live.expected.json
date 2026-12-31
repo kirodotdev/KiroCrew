@@ -5,7 +5,7 @@
       {
         "kind": "tool_call",
         "title": "Read File",
-        "tool_call_id": "toolu_stub_001_0",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_kind": "read",
         "wire_title": "Read File"
       }
@@ -22,7 +22,7 @@
           "file_path": "/work/.env"
         },
         "title": "Read .env",
-        "tool_call_id": "toolu_stub_001_0",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_input": "{\n  \"file_path\": \"/work/.env\"\n}",
         "wire_title": "Read .env"
       }
@@ -52,7 +52,7 @@
         },
         "shell_classified": true,
         "title": "Read .env",
-        "tool_call_id": "toolu_stub_001_0",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_input": "{\n  \"file_path\": \"/work/.env\"\n}",
         "tool_kind": "read"
       }
@@ -75,7 +75,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_stub_001_0",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_final": true,
         "tool_output": "```\n1\tCANARY_C=not-a-secret\n```",
         "tool_output_bytes": 31,

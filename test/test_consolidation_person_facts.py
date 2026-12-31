@@ -89,6 +89,24 @@ async def test_the_prompt_asks_for_the_user_and_forbids_a_guessed_name(tmp_path,
     assert PERSON_FACTS_RULE in prompts[0]
 
 
+@pytest.mark.parametrize(
+    "part",
+    (
+        "How the assistant answered (its language, length, format or tone) is not one",
+        '("The user wants replies in <language>")',
+        "for one chat, for one task or for the work of the next while ends with it",
+        "never a fact, a preference, a project rule or a lesson",
+        "a prohibition the user gave without such a limit is kept",
+        "for every chat until a date is kept together with that date",
+    ),
+)
+def test_the_rule_says_what_is_a_preference_and_when_a_permission_ends(part):
+    """Both consolidation prompts carry the rule; only a model run shows what it does."""
+    from kiro_crew.consolidation_person_facts import PERSON_FACTS_RULE
+
+    assert part in PERSON_FACTS_RULE
+
+
 def test_the_memory_provider_prompt_carries_the_same_rule():
     from kiro_crew.consolidation_person_facts import PERSON_FACTS_RULE
     from kiro_crew.memory_provider.consolidation import _EXTRACTION_PROMPT
@@ -138,7 +156,9 @@ async def test_a_name_the_user_gives_plainly_is_stored(
 ):
     vectors, store_name = _vectors(tmp_path, version)
     try:
-        log = _log(tmp_path, [("assistant", "What should I call you?"), ("user", statement)])
+        log = _log(
+            tmp_path, [("assistant", "What should I call you?"), ("user", statement)], typed=True
+        )
         answer = {
             "history_entry": "",
             "semantic": [{"key": "user.name", "value": value, "confidence": 1}],
@@ -154,7 +174,7 @@ async def test_stated_limit_a_quoted_coworkers_name_passes_the_check(tmp_path, m
     """The check reads no meaning: a name in the user's words passes, whoever it is."""
     vectors, store_name = _vectors(tmp_path, 1)
     try:
-        log = _log(tmp_path, [("user", "My colleague Alex reviewed it")])
+        log = _log(tmp_path, [("user", "My colleague Alex reviewed it")], typed=True)
         answer = {"semantic": [{"key": "user.name", "value": "Alex", "confidence": 1}]}
         await _run(monkeypatch, log, vectors, store_name, answer)
         assert _name(vectors) == "Alex"

@@ -72,6 +72,13 @@ async def on_turn_start(self: TelegramRenderer) -> None:
     self._typing_task = asyncio.create_task(self._typing_loop())
 
 
+async def on_person_wait(self: TelegramRenderer) -> None:
+    # The turn is quiet until the person answers: no tool footer, no stall mark and no
+    # "typing…", and the text the throttle held back goes out now.
+    self._awaiting_approval, self._tool = True, ""
+    await self._stream_live(force=True)
+
+
 async def _typing_loop(self: TelegramRenderer) -> None:
     """Keep the 'typing…' chat action alive (it expires after ~5s) for the
     duration of the turn, and surface a stall mark when nothing has moved.
@@ -84,7 +91,8 @@ async def _typing_loop(self: TelegramRenderer) -> None:
     try:
         while not self._closed:
             try:
-                await self._client.send_typing(self._chat_id, message_thread_id=self._thread_id)
+                if not self._awaiting_approval:
+                    await self._client.send_typing(self._chat_id, message_thread_id=self._thread_id)
             except Exception:
                 logger.debug("Telegram: typing refresh failed", exc_info=True)
             if not self._closed and self._stall_mark() != self._shown_stall:

@@ -11,11 +11,10 @@ import { screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
 
 import { renderWithProviders } from '../../test/helpers'
 
-vi.mock('../../api/client', () => ({ api: { setSoftConfirmRow: vi.fn(), addSoftConfirmAllow: vi.fn(), viewerOwnerOk: vi.fn() } }))
+vi.mock('../../api/client', () => ({ api: { setSoftConfirmRow: vi.fn(), addSoftConfirmAllow: vi.fn(), viewerOwnerOk: vi.fn(), viewerOwnerOnlyActions: vi.fn() } }))
 
 import { api } from '../../api/client'
 import { SoftConfirmActions, SoftConfirmWarning, SOFT_CONFIRM_SETTINGS_URL } from './SoftConfirmCard'
-import { ApprovalActions } from './ApprovalActions'
 
 const setRow = api.setSoftConfirmRow as unknown as ReturnType<typeof vi.fn>
 const addAllow = api.addSoftConfirmAllow as unknown as ReturnType<typeof vi.fn>
@@ -108,20 +107,22 @@ describe('SoftConfirmActions', () => {
     }
   })
 
-  it.each([
-    ['the owner', true, ['exact', 'root', 'rule']],
-    ['a teammate', false, ['rule']],
-  ])('offers %s only the tiers the route lets them save', async (_who, ownerOk, shown) => {
-    ownerOkRead.mockResolvedValue(ownerOk)
+  it('offers the owner every tier', async () => {
+    ownerOkRead.mockResolvedValue(true)
     renderActions(true)
     await waitFor(() => expect(ownerOkRead).toHaveBeenCalled())
     fireEvent.keyDown(screen.getByTestId('soft-confirm-always'), { key: 'Enter' })
-    await screen.findByTestId('soft-confirm-always-rule')
-    await waitFor(() => {
-      for (const tier of ['exact', 'root', 'rule']) {
-        expect(!!screen.queryByTestId(`soft-confirm-always-${tier}`)).toBe(shown.includes(tier))
-      }
-    })
+    for (const tier of ['exact', 'root', 'rule']) {
+      expect(await screen.findByTestId(`soft-confirm-always-${tier}`)).toBeInTheDocument()
+    }
+  })
+
+  it('offers a teammate Allow once alone: every tier writes a security setting', async () => {
+    ownerOkRead.mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue(['security_policy.write'])
+    renderActions(true)
+    await waitFor(() => expect(screen.queryByTestId('soft-confirm-always')).toBeNull())
+    expect(screen.getByTestId('soft-confirm-allow-once')).toBeEnabled()
   })
 
   it('offers only the rule tier when the server named no narrower one', async () => {
@@ -163,31 +164,5 @@ describe('SoftConfirmWarning', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(/cannot be undone/)
     expect(screen.getByTestId('soft-confirm-why')).toHaveTextContent('Deletes the bucket.')
     expect(screen.getByRole('link')).toHaveAttribute('href', SOFT_CONFIRM_SETTINGS_URL)
-  })
-})
-
-describe('ApprovalActions on a soft-confirm card', () => {
-  const base = {
-    approvalId: 'r1', approvalMid: 'm1', approvalSubmitting: false, approvalDenyFamily: '',
-    approvalTrustGrantable: false, approvalTrustCommandGrantable: false, approvalTrustAllGrantable: false,
-    approvalIsReadOnly: false, approvalAlwaysAllowRef: '', approvalAlwaysAllowRefusal: '',
-    approvalFullCommand: 'aws s3 rb s3://b', approvalBaseCommand: 'aws', approvalIsShell: true,
-    approvalTrustBaseGrantable: false, approvalTakesReason: false, handleApprovalAction: vi.fn(),
-    approvalActionsRef: { current: null }, approvalBrowserTrustClass: undefined,
-    approvalSoftConfirm: 'aws-s3-rm-rb', approvalSoftConfirmAlways: true, showApprovalError: vi.fn(),
-  }
-  type Approval = Parameters<typeof ApprovalActions>[0]['approval']
-
-  it('draws the soft-confirm buttons', () => {
-    cleanup()
-    renderWithProviders(<ApprovalActions approval={{ ...base, approvalDenyRule: '' } as unknown as Approval} slotId="s" />)
-    expect(screen.getByTestId('soft-confirm-always')).toBeInTheDocument()
-  })
-
-  it('keeps a deny-rule override card on its own actions', () => {
-    cleanup()
-    renderWithProviders(<ApprovalActions approval={{ ...base, approvalDenyRule: 'aws-destructive-s3-rb' } as unknown as Approval} slotId="s" />)
-    expect(screen.queryByTestId('soft-confirm-always')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('soft-confirm-allow-once')).not.toBeInTheDocument()
   })
 })

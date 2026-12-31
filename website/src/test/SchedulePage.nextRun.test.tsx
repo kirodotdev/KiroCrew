@@ -71,7 +71,7 @@ describe('SchedulePage next run', () => {
   it('keeps the number for a run a day or more away, never "tomorrow"', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({
-      jobs: [mkJob({ next_run_ts: NOW_MS / 1000 + 47 * 3600 })],
+      jobs: [mkJob({ next_run_ts: NOW_MS / 1000 + 30 * 3600 })],
     })
 
     renderWithProviders(<SchedulePage />)
@@ -113,8 +113,8 @@ describe('SchedulePage last run', () => {
 
     renderWithProviders(<SchedulePage />)
 
-    await waitFor(() => expect(screen.getByText('1y ago')).toBeInTheDocument())
-    expect(screen.queryByText('400d ago')).toBeNull()
+    await waitFor(() => expect(screen.getByText('Last run 1y ago')).toBeInTheDocument())
+    expect(screen.queryByText(/400d ago/)).toBeNull()
   })
 
   it('words the last run in German', async () => {
@@ -125,6 +125,6 @@ describe('SchedulePage last run', () => {
     renderWithProviders(<SchedulePage />)
 
     const want = new Intl.RelativeTimeFormat('de', { numeric: 'always', style: 'narrow' }).format(-3, 'hour')
-    await waitFor(() => expect(screen.getByText(want)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(`Zuletzt gelaufen ${want}`)).toBeInTheDocument())
   })
 })

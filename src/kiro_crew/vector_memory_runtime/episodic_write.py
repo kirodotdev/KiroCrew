@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_schema
+from kiro_crew.memory_item_identity import unit_vector
 from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 from kiro_crew.vector_memory_runtime.write_outcomes import EpisodicWriteOutcome, SemanticRejectCode
 
@@ -305,6 +306,19 @@ def write_episodic_outcome(
             norm_f: float = math.sqrt(sum(x * x for x in embedding))
             normed = [x / norm_f for x in embedding] if norm_f > 0 else embedding
             embedding_blob = struct.pack(f"{len(normed)}f", *normed)
+        # The readers' own rule, at the blob's own width (one of another width is stored
+        # as before: readers match a row by the query's width). A NaN, an infinity, all
+        # zeros or no value at all reads as no vector, and stored it would read as
+        # embedded for good. Left NULL, the row stays pending and the repair sweep embeds
+        # it again; it is keyword-searchable meanwhile.
+        if unit_vector(embedding_blob, len(embedding_blob) // 4) is None:
+            logger.warning(
+                "Episodic embedding is unusable (a NaN, an infinity, all zeros or empty); "
+                "left NULL (src=%s)",
+                source,
+            )
+            embedding_blob = None
+            embedding = None
 
     # db + FAISS critical section — serialized against concurrent readers on
     # the event loop thread (search_episodic) and other writer threads. The
@@ -531,10 +545,10 @@ def write_episodic_outcome(
             # caches after its own commit (``memory_copy_job.drop_caches``).
             _episodic_search.patch_episodic_scoring(self, inserted=mem_id)
         if embedding_blob is not None and self._faiss_index is not None:
-            vec = np.frombuffer(embedding_blob, dtype=np.float32).reshape(1, -1)
+            row = np.frombuffer(embedding_blob, dtype=np.float32).reshape(1, -1)
             self._faiss_id_map.append(mem_id)
             try:
-                self._faiss_index.add(vec)  # type: ignore[attr-defined]
+                self._faiss_index.add(row)  # type: ignore[attr-defined]
             except Exception:
                 self._faiss_id_map.pop()  # roll back partial add — keep in sync
                 raise

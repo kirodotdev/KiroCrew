@@ -7,10 +7,13 @@
  * that could never succeed. Each visit to the tab reads
  * the disk again, because Kiro IDE and kiro-cli change it behind the dashboard.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api, ApiError, type AgentPluginRecord, type AgentPluginsResponse } from '../../api/client'
+import { friendlyErrText } from '../../api/apiError'
+import { noteTransportResponse } from '../../api/transportHealth'
+import ConnectionBanner from '../../components/ConnectionBanner'
 import { renderWithProviders } from '../../test/helpers'
 import {
   __resetErrorJournalForTests,
@@ -30,6 +33,7 @@ function rec(over: Partial<AgentPluginRecord> & { name: string }): AgentPluginRe
     legacy_power: false,
     loaded: false,
     version: null,
+    display_name: null,
     description: null,
     servers: [],
     skills: [],
@@ -52,6 +56,20 @@ const ownerRefusal = () =>
 const appQueryDefaults = { queryDefaults: { staleTime: Infinity } }
 
 describe('KiroPowersTab', () => {
+  it('titles a plugin by its displayName and keeps the installed name beside it', async () => {
+    vi.spyOn(api, 'agentPlugins').mockResolvedValue({
+      plugins: [rec({ name: 'lint', display_name: 'Lint Tools' }), rec({ name: 'plain' })],
+      index_error: null,
+    })
+    renderWithProviders(<KiroPowersTab />)
+
+    const [named, plain] = await screen.findAllByTestId('kiro-power-row')
+    expect(within(named).getByTestId('kiro-power-display-name').textContent).toBe('Lint Tools')
+    expect(within(named).getByText('lint')).toBeTruthy()
+    expect(within(plain).queryByTestId('kiro-power-display-name')).toBeNull()
+    expect(within(plain).getByText('plain')).toBeTruthy()
+  })
+
   it('lists every installed Power as not loaded, with its reason', async () => {
     vi.spyOn(api, 'agentPlugins').mockResolvedValue({
       plugins: [
@@ -77,8 +95,8 @@ describe('KiroPowersTab', () => {
     }
     const reason = (i: number) => within(rows[i]).getByTestId('kiro-power-reason').textContent
     expect(reason(0)).toBe('A legacy POWER.md Power, not an Agent Plugin. Kiro Crew does not load POWER.md Powers.')
-    expect(reason(1)).toBe('This folder has no plugin.json, so it is not an Agent Plugin.')
-    expect(reason(2)).toBe('This plugin is invalid, so none of it can be used: plugin.json is not valid JSON')
+    expect(reason(1)).toBe('This folder has no plugin.json. It is not an Agent Plugin.')
+    expect(reason(2)).toBe('This plugin is invalid: plugin.json is not valid JSON')
     expect(reason(3)).toBe('A valid Agent Plugin. Kiro Crew does not load Agent Plugins yet.')
 
     const good = within(rows[3])
@@ -213,7 +231,7 @@ describe('KiroPowersTab', () => {
     expect(rows).toHaveLength(3)
     for (const row of rows) expect(within(row).queryByRole('alert')).toBeNull()
     expect(within(rows[0]).getByTestId('kiro-power-reason').textContent)
-      .toBe('This plugin is invalid, so none of it can be used: plugin.json is not valid JSON')
+      .toBe('This plugin is invalid: plugin.json is not valid JSON')
     // The loader's reason is already the row's reason line; it must not repeat
     // as a "Problems found" entry.
     expect(within(rows[0]).queryByText('Problems found')).toBeNull()
@@ -288,5 +306,34 @@ describe('KiroPowersTab', () => {
     answer(ownerRefusal())
     await waitFor(() => expect(screen.getByTestId('kiro-powers-owner-only')).toBeTruthy())
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+})
+
+describe('a failed read while the gateway cannot be reached', () => {
+  const RELAY_429 = '{"reason":"rate_limited","message":"Too many requests. Slow down."}'
+  const NOW = new Date('2026-01-01T00:00:00Z').getTime()
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('hides the Retry beside the wait line, and brings it back with the card', async () => {
+    vi.spyOn(api, 'agentPlugins').mockRejectedValue(new Error(`${friendlyErrText(429, RELAY_429)} Waiting for your Crew to answer.`))
+    renderWithProviders(<><ConnectionBanner covered={false} /><KiroPowersTab /></>)
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeVisible()
+    await act(async () => {
+      await noteTransportResponse('/api/agent-plugins', new Response(RELAY_429, { status: 429, headers: { 'Retry-After': '30' } }), NOW)
+    })
+    expect(screen.getByTestId('transport-wait')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Retry now' })).toBeVisible()
+    await act(async () => {
+      await noteTransportResponse('/api/agent-plugins', new Response('{}', { status: 200 }), NOW + 1_000)
+    })
+    expect(screen.queryByTestId('transport-wait')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible()
   })
 })

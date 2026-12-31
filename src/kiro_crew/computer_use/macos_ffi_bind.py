@@ -88,6 +88,7 @@ K_CF_NUMBER_DOUBLE = 13
 # is checked rather than assumed.
 K_AX_VALUE_CG_POINT = 1
 K_AX_VALUE_CG_SIZE = 2
+K_AX_VALUE_CF_RANGE = 4
 
 # ── Accessibility error codes ──
 AX_ERR_SUCCESS = 0
@@ -111,6 +112,10 @@ AX_ERR_ACTION_UNSUPPORTED = -25206
 # on this macOS answers it for ``AXBundleIdentifier`` (see ``apps_macos``).
 AX_ERR_ATTRIBUTE_UNSUPPORTED = -25205
 AX_ERR_NO_VALUE = -25212
+# kAXErrorAPIDisabled. What macOS answers every element request from a process that
+# does not hold the Accessibility grant, and what an element ``macos_ffi_ax`` handed
+# out without the grant answers in its place, so that no request is sent.
+AX_ERR_API_DISABLED = -25211
 
 # The Electron accessibility opt-in, plus its bounded wait. Measured: Obsidian
 # exposed a 13-node stub before the opt-in and 574 nodes after it; a cold-started
@@ -127,6 +132,7 @@ ELECTRON_OPT_IN_POLL_SECS = 0.25
 AX_MESSAGING_TIMEOUT_SECS = 2.0
 
 # ── CoreGraphics window-list ABI constants ──
+K_CG_WINDOW_LIST_ALL = 0
 K_CG_WINDOW_LIST_ON_SCREEN_ONLY = 1
 K_CG_WINDOW_LIST_EXCLUDE_DESKTOP = 16
 K_CG_WINDOW_LIST_INCLUDING_WINDOW = 8
@@ -163,6 +169,9 @@ CG_WINDOW_LAYER_MODAL_PANEL = 8
 # which the real-pointer guard looks past only when it can identify it
 # (``point_guard_macos``).
 CG_WINDOW_LAYER_DOCK = 20
+# Observed, not a named level: macOS 26 keeps one full-display Notification Center window
+# on this layer all the time, which the same guard looks past on the same terms.
+CG_WINDOW_LAYER_NOTIFICATION_CENTER = 21
 # ``CGGetDisplaysWithPoint`` asks for at most this many displays. One is enough: the
 # guard needs the rect of the display under the point, and mirrored displays share it.
 CG_DISPLAYS_PER_POINT = 1
@@ -191,9 +200,19 @@ K_CG_EVENT_SOURCE_STATE_PRIVATE = -1
 # ``kCGEventSourceStateHIDSystemState``: the table Apple documents as the combined state
 # of the hardware event sources posting from the HID system. Read, never posted from: it
 # is where ``CGEventSourceButtonState`` sees a button the operator is holding, which the
-# private table above cannot see. Whether it also shows a press posted to the HID event
-# tap has not been measured (``macos_ffi.mouse_button_down``).
+# private table above cannot see. A press posted to the HID event tap shows in it too.
 K_CG_EVENT_SOURCE_STATE_HID_SYSTEM = 1
+# ``kCGEventSourceStateCombinedSessionState``: every event source of the login session.
+# Read, never posted from. The input of a person who controls this Mac over Screen Sharing
+# shows here and not in the HID table.
+K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION = 0
+#: The tables the person's input is read from, whichever way it reaches this Mac. Measured
+#: on macOS 26: an event posted to a pid or through SkyLight shows in neither, in front or
+#: behind, and one posted to the HID event tap shows in both, at the same moment.
+INPUT_SOURCE_STATES = (
+    K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
+    K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,
+)
 # kCGScrollEventUnitLine. The enum has exactly TWO members — ``Pixel`` (0) and
 # ``Line`` (1); there is no page unit, so a "page" of scrolling is expressed as a
 # line count in the delta, not by the unit. Named accurately here because the old
@@ -290,6 +309,16 @@ IO_KEY_LOSSY_QUALITY = "kCGImageDestinationLossyCompressionQuality"
 
 # ``proc_pidpath`` buffer size (PROC_PIDPATHINFO_MAXSIZE = 4 * MAXPATHLEN).
 PROC_PIDPATH_MAX = 4096
+# ``proc_pidinfo`` flavor ``PROC_PIDT_SHORTBSDINFO`` and the size of the
+# ``struct proc_bsdshortinfo`` it fills: four ``uint32`` fields, the 16-byte command
+# name, then the flags word and six ids. Unlike ``PROC_PIDTBSDINFO`` it answers for a
+# process another user owns, such as the root ``login`` every terminal tab runs under.
+PROC_PIDT_SHORTBSDINFO = 13
+PROC_BSDSHORTINFO_SIZE = 64
+PROC_BSDSHORTINFO_PPID_OFFSET = 4
+PROC_BSDSHORTINFO_FLAGS_OFFSET = 32
+# ``PROC_FLAG_CONTROLT``: the process has a controlling terminal.
+PROC_FLAG_CONTROLT = 0x80
 
 # Sentinel for "this symbol returns void". ``restype = None`` is *meaningful* to
 # ctypes (it means "no return value"), so it cannot double as "unspecified" —
@@ -307,6 +336,12 @@ class CGPoint(ctypes.Structure):
     """CoreGraphics ``CGPoint``. Declared as a struct, never as two doubles."""
 
     _fields_ = [("x", c_double), ("y", c_double)]
+
+
+class CFRange(ctypes.Structure):
+    """CoreFoundation ``CFRange``: two ``CFIndex``."""
+
+    _fields_ = [("location", c_long), ("length", c_long)]
 
 
 class CGSize(ctypes.Structure):
@@ -356,6 +391,9 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_CF, "CFStringGetLength", c_long, [c_void_p]),
     (LIB_CF, "CFStringGetCString", c_bool, [c_void_p, c_char_p, c_long, c_uint32]),
     (LIB_CF, "CFStringGetTypeID", _CF_TYPE_ID, []),
+    # ── CoreFoundation: URLs (``AXURL``); the string belongs to the URL ──
+    (LIB_CF, "CFURLGetTypeID", _CF_TYPE_ID, []),
+    (LIB_CF, "CFURLGetString", c_void_p, [c_void_p]),
     # ── CoreFoundation: arrays ──
     (LIB_CF, "CFArrayGetTypeID", _CF_TYPE_ID, []),
     (LIB_CF, "CFArrayGetCount", c_long, [c_void_p]),
@@ -374,7 +412,9 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_CF, "CFNumberGetValue", c_bool, [c_void_p, c_int, c_void_p]),
     (LIB_CF, "CFBooleanGetTypeID", _CF_TYPE_ID, []),
     (LIB_CF, "CFBooleanGetValue", c_bool, [c_void_p]),
-    # ── CoreFoundation: data (the ImageIO encode sink) ──
+    # ── CoreFoundation: data (the ImageIO encode sink, a keyboard layout's bytes) ──
+    (LIB_CF, "CFDataGetTypeID", _CF_TYPE_ID, []),
+    (LIB_CF, "CFDataCreate", c_void_p, [c_void_p, c_char_p, c_long]),
     (LIB_CF, "CFDataCreateMutable", c_void_p, [c_void_p, c_long]),
     (LIB_CF, "CFDataGetLength", c_long, [c_void_p]),
     (LIB_CF, "CFDataGetBytePtr", POINTER(c_ubyte), [c_void_p]),
@@ -433,6 +473,11 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     # whatever process asks, which from a background sidecar is an unexplained
     # prompt the operator cannot attribute — never called anywhere.
     (LIB_CG, "CGPreflightScreenCaptureAccess", c_bool, []),
+    # Seconds since the last event of one type on a source state, for the desktop
+    # agent's takeover poll. Read only, and it needs no Input Monitoring grant. The
+    # state is a ``CGEventSourceStateID`` (int32) and the type a ``CGEventType``
+    # (uint32); the desktop agent never asks for the any-event type.
+    (LIB_CG, "CGEventSourceSecondsSinceLastEventType", c_double, [c_int32, c_uint32]),
     # ── CoreGraphics: displays, for the real-pointer guard ──
     # ``CGPoint`` by value, as everywhere else in this table. ``CGDisplayBounds``
     # RETURNS a ``CGRect`` by value, so its restype is the struct itself.
@@ -443,7 +488,9 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
         [CGPoint, c_uint32, POINTER(c_uint32), POINTER(c_uint32)],
     ),
     (LIB_CG, "CGDisplayBounds", CGRect, [c_uint32]),
-    # Whether a mouse button is held, read from the HID system state. Read only.
+    # The displays that are on, the main one first, for the desktop agent's drawings.
+    (LIB_CG, "CGGetActiveDisplayList", c_int32, [c_uint32, POINTER(c_uint32), POINTER(c_uint32)]),
+    # Whether a mouse button is held, read from INPUT_SOURCE_STATES. Read only.
     (LIB_CG, "CGEventSourceButtonState", c_bool, [c_int32, c_uint32]),
     # ── CoreGraphics: event synthesis ──
     (LIB_CG, "CGEventSourceCreate", c_void_p, [c_int32]),
@@ -487,6 +534,8 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_IO, "CGImageDestinationFinalize", c_bool, [c_void_p]),
     # ── libproc ──
     (LIB_PROC, "proc_pidpath", c_int, [c_int, c_void_p, c_uint32]),
+    (LIB_PROC, "proc_pidinfo", c_int, [c_int, c_int, c_uint64, c_void_p, c_int]),
+    (LIB_PROC, "proc_listallpids", c_int, [c_void_p, c_int]),
 )
 
 # Symbols that are bound if present and simply absent otherwise. Same
@@ -514,9 +563,21 @@ _SYM_AX_GET_WINDOW = "_AXUIElementGetWindow"
 # SSH from one at the Mac's desktop. Optional so a macOS without it reads the session
 # as unknown (``session_macos``) instead of disabling the whole driver.
 _SYM_CG_SESSION_DICTIONARY = "CGSessionCopyCurrentDictionary"
+# ``responsibility_get_pid_responsible_for_pid`` reads the record macOS keeps of which
+# process is responsible for another one, the record privacy grants are attributed
+# through while that process lives. It is exported by libproc but not declared in its
+# public header, so it is optional too: without it the responsible app reads "unknown".
+_SYM_RESPONSIBLE_PID = "responsibility_get_pid_responsible_for_pid"
+# ``_AXUIElementCreateWithRemoteToken`` makes an element from a process id and the number the
+# app has for it. An app hands out no window of another Space but its focused and its main
+# one, and this is the only way to any other (``other_space_macos._by_id``). Optional: without
+# it such a window is not reached.
+_SYM_AX_FROM_TOKEN = "_AXUIElementCreateWithRemoteToken"
 _OPTIONAL_FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_AX, _SYM_AX_GET_WINDOW, c_int32, [c_void_p, POINTER(c_uint32)]),
+    (LIB_AX, _SYM_AX_FROM_TOKEN, c_void_p, [c_void_p]),
     (LIB_CG, _SYM_CG_SESSION_DICTIONARY, c_void_p, []),
+    (LIB_PROC, _SYM_RESPONSIBLE_PID, c_int, [c_int]),
 )
 
 
@@ -545,10 +606,13 @@ class TypeIds:
     """
 
     string: int
+    url: int
     array: int
     dictionary: int
     number: int
     boolean: int
+    # ``CFData``, the type of a keyboard layout's ``uchr`` bytes.
+    data: int
     ax_element: int
     # ``AXValue`` — the opaque box ``AXPosition``/``AXSize`` come wrapped in. A
     # separate id from ``ax_element``: handing an ``AXValue`` to an
@@ -571,6 +635,8 @@ class WindowInfo:
     bounds: "tuple[float, float, float, float] | None" = None
     # ``kCGWindowAlpha``, or ``None`` when the entry carried none it could read.
     alpha: "float | None" = None
+    # Whether ``bounds`` is ``None`` because they could not be read, and not for having no size.
+    unread: bool = False
 
 
 _libs: "Libs | None" = None
@@ -667,10 +733,12 @@ def _frameworks() -> Libs:
         )
         _type_ids = TypeIds(
             string=int(libs.cf.CFStringGetTypeID()),
+            url=int(libs.cf.CFURLGetTypeID()),
             array=int(libs.cf.CFArrayGetTypeID()),
             dictionary=int(libs.cf.CFDictionaryGetTypeID()),
             number=int(libs.cf.CFNumberGetTypeID()),
             boolean=int(libs.cf.CFBooleanGetTypeID()),
+            data=int(libs.cf.CFDataGetTypeID()),
             ax_element=int(libs.ax.AXUIElementGetTypeID()),
             ax_value=int(libs.ax.AXValueGetTypeID()),
         )
@@ -693,9 +761,23 @@ def ax_get_window_function() -> Any:
     return getattr(_frameworks().ax, _SYM_AX_GET_WINDOW, None)
 
 
+def ax_from_token_function() -> Any:
+    """``_AXUIElementCreateWithRemoteToken`` as the bind pass declared it, or ``None``."""
+    return getattr(_frameworks().ax, _SYM_AX_FROM_TOKEN, None)
+
+
 def cg_session_dictionary_function() -> Any:
     """``CGSessionCopyCurrentDictionary`` as the bind pass declared it, or ``None`` without it."""
     return getattr(_frameworks().cg, _SYM_CG_SESSION_DICTIONARY, None)
+
+
+def responsible_pid_function() -> Any:
+    """The responsibility lookup as the bind pass declared it, or ``None`` without it.
+
+    Same rule as :func:`ax_get_window_function`: the private symbol's name and ABI stay
+    in this file. ``None`` is the documented fallback, an ``unknown`` responsible app.
+    """
+    return getattr(_frameworks().proc, _SYM_RESPONSIBLE_PID, None)
 
 
 def type_ids() -> TypeIds:

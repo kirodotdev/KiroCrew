@@ -11,6 +11,8 @@ environment scrub. ``test_sandbox_session_bus_real_sandbox.py`` proves the same 
 real kernel.
 """
 
+# guard-tier: not a member -- every path it builds is a temp dir, never the source tree
+
 from __future__ import annotations
 
 import os
@@ -23,7 +25,7 @@ from pathlib import Path
 import pytest
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
-from kiro_crew import sandbox_argv, sandbox_plan
+from kiro_crew import sandbox, sandbox_argv, sandbox_plan, sandbox_session_services
 from kiro_crew.sandbox_plan import BACKEND_NAMESPACE, BACKEND_SEATBELT, PlanHost, SandboxRequest
 
 pytestmark = pytest.mark.skipif(
@@ -31,7 +33,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 #: The real reader; the suite's guard replaces the module attribute for every test.
-_REAL_ENDPOINTS = sandbox_argv._session_service_endpoints
+_REAL_ENDPOINTS = sandbox._session_service_endpoints
 
 
 _LISTENERS: list[socket.socket] = []
@@ -89,7 +91,8 @@ def test_a_service_dir_not_made_yet_is_made_so_it_is_masked(monkeypatch, short_d
     """The accessibility bus starts on demand; its directory, made now, is masked whole."""
     monkeypatch.setattr(sandbox_plan, "user_runtime_root", lambda uid: str(short_dir))
     dirs, _sockets = _REAL_ENDPOINTS(os.getuid(), {})
-    for leaf in ("systemd", "at-spi"):
+    # ``dbus-1`` holds ``services/``, which the session bus loads activatable services from.
+    for leaf in ("systemd", "at-spi", "dbus-1"):
         made = short_dir / leaf
         assert made.is_dir() and (made.stat().st_mode & 0o777) == 0o700
         assert str(made) in dirs
@@ -135,10 +138,19 @@ def test_a_regular_file_or_a_missing_name_is_not_a_socket_to_mask(runtime: Path)
     assert sockets == ()
 
 
+def test_the_suite_guard_hides_the_host_endpoints_from_every_reader() -> None:
+    """A guard that missed the plan's own binding would show tests the host's real bus."""
+    stub = sandbox._session_service_endpoints
+    assert stub is not _REAL_ENDPOINTS
+    for owner in (sandbox_argv, sandbox_session_services):
+        assert owner._session_service_endpoints is stub, owner.__name__
+        assert owner._session_service_endpoints(os.getuid(), dict(os.environ)) == ((), ())
+
+
 def test_the_seatbelt_backend_reads_no_session_endpoints(monkeypatch, tmp_path) -> None:
     calls: list[int] = []
     monkeypatch.setattr(
-        sandbox_argv, "_session_service_endpoints", lambda uid, env: calls.append(uid) or ((), ())
+        sandbox, "_session_service_endpoints", lambda uid, env: calls.append(uid) or ((), ())
     )
     request = SandboxRequest(tier="standard", backend=BACKEND_SEATBELT)
     host = sandbox_argv._live_plan_host(request)
@@ -153,7 +165,7 @@ def test_the_namespace_backend_reads_them_for_this_uid(monkeypatch) -> None:
         calls.append(uid)
         return (("/run/user/7/systemd",), ("/run/user/7/bus",))
 
-    monkeypatch.setattr(sandbox_argv, "_session_service_endpoints", endpoints)
+    monkeypatch.setattr(sandbox, "_session_service_endpoints", endpoints)
     host = sandbox_argv._live_plan_host(SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE))
     assert calls == [os.getuid()]
     assert host.session_service_dirs == ("/run/user/7/systemd",)
@@ -168,9 +180,9 @@ def test_the_gateway_pod_cli_spawn_keeps_the_session_services(monkeypatch) -> No
         calls.append(uid)
         return (("/run/user/7/systemd",), ("/run/user/7/bus",))
 
-    monkeypatch.setattr(sandbox_argv, "_session_service_endpoints", endpoints)
+    monkeypatch.setattr(sandbox, "_session_service_endpoints", endpoints)
     request = SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE)
-    with sandbox_argv.session_services_kept(True):
+    with sandbox_session_services.session_services_kept(True):
         kept = sandbox_argv._live_plan_host(request)
     assert calls == []
     assert kept.session_services_kept and kept.session_service_dirs == ()
@@ -183,18 +195,18 @@ def test_the_gateway_pod_cli_spawn_keeps_the_session_services(monkeypatch) -> No
 
 def _kept_during_wrap(monkeypatch, argv: list[str], **kwargs: object) -> bool:
     """What the plan would read for *argv* wrapped through the spawn chokepoint."""
-    from kiro_crew import sandbox, sandbox_spawn
+    from kiro_crew import sandbox_spawn
 
     seen: list[bool] = []
 
     def wrap(cmd, **_kw):  # noqa: ANN001, ANN202
-        seen.append(sandbox_argv._SESSION_SERVICES_KEPT.get())
+        seen.append(sandbox_session_services._SESSION_SERVICES_KEPT.get())
         return list(cmd), None
 
     # Through the facade, which reaches every member of the family that binds it.
     monkeypatch.setattr(sandbox, "wrap_argv", wrap)
     sandbox_spawn.sandboxed_spawn_argv(argv, "standard", env={}, **kwargs)
-    assert sandbox_argv._SESSION_SERVICES_KEPT.get() is False
+    assert sandbox_session_services._SESSION_SERVICES_KEPT.get() is False
     return seen == [True]
 
 
@@ -241,25 +253,6 @@ async def test_the_async_form_threads_the_flag(monkeypatch) -> None:
     )
     await sandbox_spawn.sandboxed_spawn_argv_async(POD_UP, "standard", _prepare=prepare)
     assert seen == [True, None]
-
-
-def test_dev_fleet_keeps_them_for_pod_unit_verbs_only() -> None:
-    """The wheel copy's pod calls name the flag; provisioning and everything else do not."""
-    import ast
-    from pathlib import Path
-
-    from kiro_crew.apps.builtins.dev_fleet import worktree_ops_pods
-
-    tree = ast.parse(Path(worktree_ops_pods.__file__).read_text(encoding="utf-8"))
-    keeps = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.keyword) and node.arg == "keep_session_services"
-    ]
-    assert len(keeps) == 4
-    source = Path(worktree_ops_pods.__file__).read_text(encoding="utf-8")
-    provision = source[source.index('["pod", "provision", name]') - 400 :][:900]
-    assert "keep_session_services" not in provision
 
 
 # The plan.

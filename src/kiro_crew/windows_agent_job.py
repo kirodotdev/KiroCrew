@@ -209,9 +209,12 @@ def _join_and_resume(pid: int) -> bool:
 
 
 async def contain_async_child(
-    proc: Any, *, hop: Callable[..., Awaitable[Any]] | None = None
+    proc: Any, *, hop: Callable[..., Awaitable[Any]] | None = None, resume: bool = True
 ) -> None:
     """Put a child spawned with :func:`suspended_flag` in the agent job, then resume it.
+
+    With *resume* false it is left suspended for the caller, which resumes it
+    (``platform_compat.start_in_tree_job``).
 
     For gateway spawns that run agent-influenced code outside an agent runtime
     (a Task Runner test command, a script hook). A child that cannot join or be
@@ -222,7 +225,7 @@ async def contain_async_child(
     """
     if not suspended_flag() or not may_be_running(proc.pid):
         return
-    if await (hop or asyncio.to_thread)(_join_and_resume, proc.pid):
+    if await (hop or asyncio.to_thread)(_join_and_resume if resume else join, proc.pid):
         return
     logger.warning("agent job: child pid %d could not join or resume; killing it", proc.pid)
     with contextlib.suppress(OSError, ProcessLookupError):

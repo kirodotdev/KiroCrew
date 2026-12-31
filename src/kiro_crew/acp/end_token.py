@@ -19,7 +19,7 @@ import dataclasses
 from contextlib import aclosing
 from typing import AsyncGenerator
 
-from kiro_crew.acp.types import EVENT_TEXT_CHUNK, AcpEvent
+from kiro_crew.acp.types import EVENT_TEXT_CHUNK, EVENT_TOOL_CALL_FACTS, AcpEvent
 from kiro_crew.session_directive import QUIET_END_TOKEN
 
 # A token reply padded past this many chars is released as text, so the hold stays bounded.
@@ -87,7 +87,9 @@ async def drop_end_token(
 
     async with aclosing(events) as stream:
         async for event in stream:
-            if event.kind != EVENT_TEXT_CHUNK:
+            if event.kind == EVENT_TOOL_CALL_FACTS:
+                yield event  # It shows nothing, so it ends no segment.
+            elif event.kind != EVENT_TEXT_CHUNK:
                 for chunk in _settle():
                     yield chunk
                 held = []

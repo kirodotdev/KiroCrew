@@ -244,13 +244,13 @@ class TestValidateConfigData:
         from kiro_crew.config.memory_sections import SHADOW_RETIRED_STAGES
 
         data = {"memory": {name: "shadow" for name in SHADOW_RETIRED_STAGES}}
-        data["memory"]["fact_origin_gate"] = "shadow"
+        data["memory"]["pref_kind_routing"] = "shadow"
         with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
             validation.validate_config_data(data)
         assert not [r for r in caplog.records if "enum violation" in r.message]
         assert data["memory"] == {
             **{name: "enforce" for name in SHADOW_RETIRED_STAGES},
-            "fact_origin_gate": "shadow",
+            "pref_kind_routing": "shadow",
         }, "a stage that still has shadow keeps it"
 
     def test_type_mismatch_warns_and_strips_value(self, caplog: pytest.LogCaptureFixture) -> None:
@@ -261,6 +261,27 @@ class TestValidateConfigData:
             validation.validate_config_data(data)
         assert any("type mismatch" in r.message for r in caplog.records)
         assert "timeout_secs" not in data.get("session", {})
+
+    def test_an_approve_pattern_in_the_mcp_wire_spelling_warns_once(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # The gate matches a verified MCP call as @server/tool only, so this
+        # pattern never approves one: say so once, and keep the pattern.
+        monkeypatch.setattr(validation, "_REPORTED_DEPRECATED_FIELDS", set())
+        patterns = ["mcp__ops__list", "Running: mcp__ops__*", "@ops/read", "Running: @ops/x", "R*"]
+        data = {"hooks": {"auto_approve_tools": list(patterns)}}
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+            validation.validate_config_data(data)
+            validation.validate_config_data(data)
+        warned = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == validation.logger.name and "mcp__ops__" in r.getMessage()
+        ]
+        assert len(warned) == 2, warned
+        assert "'mcp__ops__list'" in warned[0] and "'@<server>/<tool>'" in warned[0]
+        assert "'Running: mcp__ops__*'" in warned[1]
+        assert data["hooks"]["auto_approve_tools"] == patterns
 
     @pytest.mark.parametrize("spelling", ["false", "True", " off ", "1"])
     def test_a_quoted_boolean_still_reads_as_the_default_and_names_the_fix(

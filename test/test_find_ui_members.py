@@ -266,6 +266,43 @@ def test_a_session_control_asked_for_in_a_bot_chat_leads_to_the_bots_profile_car
     assert _conditions(placement) == ["crewmate_selected"]
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Workers at once",
+        "Workers can conduct",
+        "where do I change how many workers my Bot runs at once",
+        "how many workers at once in a bot chat",
+        "let workers conduct in a bot chat",
+    ],
+)
+def test_a_bots_worker_rows_lead_to_its_settings_page(query: str) -> None:
+    d = ui_index.find_ui(query, "en")
+    assert d["status"] == "ok", d
+    top = d["results"][0]
+    assert top["id"] == "members.settings"
+    (placement,) = top["placements"]
+    assert _path(placement) == ["Bots", "Settings"]
+
+
+# Workers a conductor chat or a workflow runs are not a Bot's: with no bot
+# named, these questions never reach the Bot's settings page.
+@pytest.mark.parametrize(
+    "query",
+    [
+        "how many workers run at once",
+        "how many workers at once",
+        "how many workers at once in conductor mode",
+        "how many workers at once in a workflow",
+        "workflow workers at once",
+        "let workers conduct in conductor mode",
+    ],
+)
+def test_a_worker_question_with_no_bot_named_never_leads_to_the_bots_settings(query: str) -> None:
+    ids = [r["id"] for r in ui_index.find_ui(query, "en").get("results") or []]
+    assert "members.settings" not in ids
+
+
 _BOT_PROFILE_CARD = {"members.settings", "members.permissions", "members.profile-tab"}
 
 

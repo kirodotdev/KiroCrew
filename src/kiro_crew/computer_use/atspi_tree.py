@@ -44,6 +44,8 @@ from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 from kiro_crew import dbus_wire
+from kiro_crew.computer_use import atspi_text
+from kiro_crew.computer_use.atspi_text import clean_text
 from kiro_crew.computer_use.types import MAX_TEXT_LIMIT, ComputerUseError
 from kiro_crew.dbus_client import (
     BUS_INTERFACE,
@@ -122,14 +124,14 @@ MAX_APPLICATIONS = 512
 #: shorter, and a ref keeps its path as long as a window id or a remembered walk
 #: names it, so a longer one is left out the way a malformed one is.
 MAX_REF_PATH_CHARS = 1024
-#: The longest name kept: one past the largest text limit, so a cut stays visible.
-NAME_LIMIT = MAX_TEXT_LIMIT + 1
+#: The longest name kept: as far past the largest text limit as a text is read.
+NAME_LIMIT = MAX_TEXT_LIMIT + atspi_text.READ_PAST_LIMIT
 #: How much of the union of a frame's extents and its window both must cover for the
 #: frame to be the window's. A dialog over its own main window covers much less of
 #: the main frame, and a shadow or a title bar costs well under half.
 MIN_FRAME_MATCH = 0.5
 #: The longest title compared with an X window's, which is clipped to the same length.
-TITLE_COMPARE_LIMIT = 512
+TITLE_COMPARE_LIMIT = 25_000
 #: The longest toolkit name or version kept.
 TOOLKIT_FIELD_LIMIT = 64
 #: The most actions one node's names are read for. A position past it is never sent.
@@ -364,14 +366,6 @@ _GONE_ERRORS: frozenset[str] = frozenset(
     }
 )
 
-#: Characters blanked in names and text: controls, U+FFFC (the object placeholder
-#: Chromium and WebKit put in a container's text for each child) and private-use code
-#: points (icon fonts). Tab and newline are kept; the renderer collapses them.
-_BLANKED = {
-    point: " "
-    for point in (*range(0x00, 0x09), *range(0x0B, 0x20), 0x7F, 0xFFFC, *range(0xE000, 0xF900))
-}
-
 
 # ---------------------------------------------------------------------------
 # Errors
@@ -481,6 +475,7 @@ class Walk:
     depth_truncated: bool
     toolkit: tuple[str, str]
     selected_text: str
+    selected_from: str = ""
 
 
 @dataclass(frozen=True)
@@ -518,6 +513,7 @@ class WalkRefs:
     refs: tuple[Ref, ...]
     roles: tuple[int, ...]
     names: tuple[str, ...]
+    surfaces: tuple[str, ...]
     toolkit: tuple[str, str]
     captured_at: float
 
@@ -646,11 +642,6 @@ def _extents(result: Any) -> tuple[int, int, int, int] | None:
 
 def _action_name(name: Any) -> str:
     return name.strip().lower()[:TOOLKIT_FIELD_LIMIT] if isinstance(name, str) else ""
-
-
-def clean_text(text: str) -> str:
-    """Blank control, placeholder and private-use characters in app-supplied text."""
-    return text.translate(_BLANKED)
 
 
 def _timed_out(results: Sequence[Any]) -> bool:
@@ -799,6 +790,8 @@ class _Draft:
     value: float | None = None
     action_names: tuple[str, ...] = ()
     secure_reason: str = ""
+    #: How many characters its text has.
+    length: int = 0
 
     def freeze(self, parent: int) -> Node:
         return Node(
@@ -1177,7 +1170,7 @@ class AtspiClient:
         draft.complete = states is not None and interfaces is not None
         draft.states = states or frozenset()
         draft.interfaces = frozenset(name for name in interfaces or () if name in KNOWN_INTERFACES)
-        draft.name = clean_text(_prop(name_r, str) or "")[:NAME_LIMIT]
+        draft.name = atspi_text.both_ends(clean_text(_prop(name_r, str) or ""), NAME_LIMIT)
         count = _prop(count_r, int)
         draft.count_known = isinstance(count, int) and count >= 0
         draft.child_count = count if isinstance(count, int) and count >= 0 else 0
@@ -1374,7 +1367,7 @@ class AtspiClient:
     def _read_text_and_values(
         self, drafts: Sequence[_Draft], text_limit: int, deadline: float, app_label: str
     ) -> None:
-        """Text and range values of the nodes that are not secure."""
+        """Text and range values of the nodes that are not secure; a long text's two ends."""
         plan: list[tuple[int, str]] = []
         calls: list[Call] = []
         for at, draft in enumerate(drafts):
@@ -1388,57 +1381,64 @@ class AtspiClient:
                 calls.append(_get(draft.ref, IFACE_VALUE, "CurrentValue"))
         results = self._walk_batch(calls, deadline, app_label) if calls else []
         self._check_streak(_grouped(plan, results, len(drafts)), app_label)
-        reads: list[tuple[int, int]] = []
+        reads: list[tuple[int, int, int]] = []
         for (at, kind), result in zip(plan, results):
             if kind == "count":
                 count = _prop(result, int)
                 if count is not None and count > 0:
-                    # Exactly min(length, limit + 1): LibreOffice answers an end past the
-                    # text with an empty string, and an end of -1 would pull a whole
-                    # document.
-                    reads.append((at, min(count, text_limit + 1)))
+                    # Never past the length: LibreOffice answers an end past the text
+                    # with an empty string, and an end of -1 would pull a whole document.
+                    drafts[at].length = count
+                    reads += [(at, *part) for part in atspi_text.ranges(count, text_limit)]
             else:
                 drafts[at].value = _prop(result, float)
         if not reads:
             return
         texts = self._walk_batch(
-            [_call(drafts[at].ref, IFACE_TEXT, "GetText", "ii", (0, end)) for at, end in reads],
+            [_call(drafts[at].ref, IFACE_TEXT, "GetText", "ii", (s, e)) for at, s, e in reads],
             deadline,
             app_label,
         )
-        for (at, _end), result in zip(reads, texts):
+        for (at, start, end), result in zip(reads, texts):
             text = _first_str(result)
             if text is not None:
-                drafts[at].text = clean_text(text)[: text_limit + 1]
+                text = clean_text(text)[: end - start]
+                drafts[at].text = atspi_text.joined(drafts[at].text, start, text, text_limit)
 
-    def _selected_text(self, drafts: Sequence[_Draft], text_limit: int, deadline: float) -> str:
+    def _selected_text(
+        self, drafts: Sequence[_Draft], text_limit: int, deadline: float
+    ) -> tuple[str, str]:
         """The selection in the focused node: the last focused in pre-order, which is the
-        deepest, as the snapshot marks it; a container above it may report FOCUSED too."""
+        deepest, as the snapshot marks it; a container above it may report FOCUSED too.
+        And the text around it, which can say that a part of a credential is selected."""
         order = [drafts[at] for at in _pre_order_indices(drafts)]
         focused = next((d for d in reversed(order) if STATE_FOCUSED in d.states), None)
         if focused is None or focused.secure_reason or IFACE_TEXT not in focused.interfaces:
-            return ""
+            return "", ""
         if text_limit <= 0 or self._clock() >= deadline:
-            return ""
+            return "", ""
         try:
             count = self.call(focused.ref, IFACE_TEXT, "GetNSelections", deadline=deadline)
             if not count or _int(count[0]) is None or count[0] <= 0:
-                return ""
+                return "", ""
             span = self.call(focused.ref, IFACE_TEXT, "GetSelection", "i", (0,), deadline=deadline)
             if len(span) != 2 or _int(span[0]) is None or _int(span[1]) is None:
-                return ""
+                return "", ""
             start, end = int(span[0]), int(span[1])
             if start < 0 or end <= start:
-                return ""
-            end = min(end, start + text_limit + 1)
+                return "", ""
+            end = min(end, start + text_limit + atspi_text.READ_PAST_LIMIT)
             text = self.call(
                 focused.ref, IFACE_TEXT, "GetText", "ii", (start, end), deadline=deadline
             )
+            # Read apart: a toolkit can count in units that are not Python's characters.
+            wide = atspi_text.READ_END
+            span = (max(0, start - wide), max(end, min(focused.length, end + wide)))
+            around = self.call(focused.ref, IFACE_TEXT, "GetText", "ii", span, deadline=deadline)
         except (DBusTimeout, DBusRemoteError):
-            return ""
-        if len(text) != 1 or not isinstance(text[0], str):
-            return ""
-        return clean_text(text[0])[:text_limit]
+            return "", ""
+        picked, near = _first_str(text), _first_str(around)
+        return (clean_text(picked), clean_text(near)) if picked and near else ("", "")
 
     def _verdicts(self, drafts: Sequence[_Draft], toolkit: tuple[str, str]) -> None:
         for draft in drafts:
@@ -1487,7 +1487,7 @@ class AtspiClient:
         self._read_actions_and_extents(drafts, deadline, app_label, coord=_coord_type(toolkit))
         self._verdicts(drafts, toolkit)
         self._read_text_and_values(drafts, text_limit, deadline, app_label)
-        selected = self._selected_text(drafts, text_limit, deadline)
+        selected, around = self._selected_text(drafts, text_limit, deadline)
         return Walk(
             frame=frame,
             nodes=_pre_order(drafts),
@@ -1495,6 +1495,7 @@ class AtspiClient:
             depth_truncated=scan.depth_truncated,
             toolkit=toolkit,
             selected_text=selected,
+            selected_from=around,
         )
 
     def scan(

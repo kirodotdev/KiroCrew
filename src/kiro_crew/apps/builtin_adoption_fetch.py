@@ -35,7 +35,9 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
+from kiro_crew import platform_compat
 from kiro_crew.apps.builtin_adoption_pins import AdoptionPin
+from kiro_crew.asset_downloader import sweep_stale_staging
 from kiro_crew.atomic_write import replace_with_retry
 
 logger = logging.getLogger(__name__)
@@ -49,6 +51,9 @@ MAX_TREE_BYTES = 64 * 1024 * 1024
 MAX_TREE_FILES = 5000
 
 _CHUNK = 1024 * 1024
+#: An archive's staging name is ``.<archive>`` and this, then mkstemp's random characters.
+_PART = ".part-"
+_MKSTEMP_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_")
 #: Separator of a tree-relative path: tar member names and the tree digest use "/"
 #: on every OS, and ``Path.joinpath`` rebuilds a native path from its parts.
 _REL_SEP = "/"
@@ -437,7 +442,21 @@ def _open_pin_archive(pin: AdoptionPin) -> Any:
     return _open_archive(request)
 
 
+def _is_archive_staging(name: str) -> bool:
+    """Whether *name* is a staging file :func:`_download_archive_sync` makes for any pin:
+    ``.<archive>.part-`` and mkstemp's eight random characters."""
+    archive, _, token = name.rpartition(_PART)
+    return (
+        archive.startswith(".")
+        and archive.endswith(".tar.gz")
+        and len(token) == 8
+        and all(c in _MKSTEMP_CHARS for c in token)
+    )
+
+
 def _download_archive_sync(pin: AdoptionPin, dest: Path) -> None:
+    # A process that ends mid-transfer never runs the `finally` below, for any pin.
+    sweep_stale_staging(dest.parent, _is_archive_staging)
     try:
         response = _open_pin_archive(pin)
     except urllib.error.HTTPError as exc:
@@ -455,11 +474,13 @@ def _download_archive_sync(pin: AdoptionPin, dest: Path) -> None:
     digest = hashlib.sha256()
     # A fresh name opened exclusively: a link planted at a guessable name is never
     # written through.
-    handle, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.part-")
+    handle, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}{_PART}")
     tmp = Path(tmp_name)
     received = 0
     try:
         with response, os.fdopen(handle, "wb") as out:
+            # The lock `sweep_stale_staging` probes for; see its docstring.
+            platform_compat.try_acquire_lock(handle, exclusive=True)
             while True:
                 chunk = response.read(_CHUNK)
                 if not chunk:

@@ -45,6 +45,14 @@ describe('the Bot profile starters box', () => {
     await waitFor(() => expect(update).toHaveBeenCalledWith('radar', { starters: ['Plan my week', 'Summarize'] }))
   })
 
+  it('trims each line as the gateway does and takes out byte-order marks, so a line of only those or of gateway whitespace is not sent', async () => {
+    renderGroup([])
+    // U+001C and U+0085 are whitespace to the gateway; a byte-order mark it takes out without a word.
+    fireEvent.change(screen.getByTestId('crew-profile-starters-input'), { target: { value: '\uFEFFHelp me\uFEFF sleep better \n\uFEFF\uFEFF\n \t \n\x1c\u0085' } })
+    fireEvent.click(screen.getByTestId('crew-profile-starters-save'))
+    await waitFor(() => expect(update).toHaveBeenCalledWith('radar', { starters: ['Help me sleep better'] }))
+  })
+
   it('after a partial save shows only what was kept, says so first, and gives each line left out its reason', async () => {
     // The kept set equals the saved one, so no roster change can reset the box.
     update.mockResolvedValue({
@@ -62,7 +70,7 @@ describe('the Bot profile starters box', () => {
     expect(box).toHaveValue('Plan my week\nSummarize my inbox')
     expect(screen.getByTestId('crew-profile-starters-save')).toBeDisabled()
     // What happened comes first; the rule list is gone.
-    expect(within(note).getByRole('paragraph')).toHaveTextContent(/^Saved 2 starters\. Each line left out is listed with its reason\.$/)
+    expect(within(note).getByRole('paragraph')).toHaveTextContent(/^Saved 2 starters\. Each line left out, or with a control character, joiner or bidi control removed, is listed with its reason\.$/)
     expect(note).not.toHaveTextContent(/Not saved/)
     expect(within(note).getAllByTestId('crew-profile-starters-left-out-line').map((li) => li.textContent))
       .toEqual([
@@ -74,14 +82,61 @@ describe('the Bot profile starters box', () => {
     expect(screen.getByTestId('crew-profile-starters')).toContainElement(note)
   })
 
-  it('words one saved starter in the singular, and lists a line left out for an unknown reason without one', async () => {
+  it('words one saved starter in the singular, and lists a line left out for an unknown reason without one, quoted without its bidi override', async () => {
     update.mockResolvedValue({ ok: true, starters: ['Plan my week'], starters_left_out: [{ place: 2, reason: 'something_new' }] })
     renderGroup([])
-    fireEvent.change(screen.getByTestId('crew-profile-starters-input'), { target: { value: 'Plan my week\nOdd one' } })
+    fireEvent.change(screen.getByTestId('crew-profile-starters-input'), { target: { value: 'Plan my week\nOdd\u202e one' } })
     fireEvent.click(screen.getByTestId('crew-profile-starters-save'))
     const note = await screen.findByTestId('crew-profile-starters-left-out')
-    expect(within(note).getByRole('paragraph')).toHaveTextContent(/^Saved 1 starter\. Each line left out is listed with its reason\.$/)
+    expect(within(note).getByRole('paragraph')).toHaveTextContent(/^Saved 1 starter\. Each line left out, or with a control character, joiner or bidi control removed, is listed with its reason\.$/)
     expect(within(note).getAllByTestId('crew-profile-starters-left-out-line').map((li) => li.textContent)).toEqual(['Odd one'])
+  })
+
+  it('names each control, joiner or bidi control a save took out as an invisible character, from a line that saved and from one that held nothing else', async () => {
+    update.mockResolvedValue({
+      ok: true,
+      starters: ['\u{1FAE9} Help me sleep better', 'Plan my week'],
+      starters_left_out: [
+        { place: 2, reason: 'dropped_characters', characters: ['U+202E'] },
+        { place: 3, reason: 'dropped_characters', characters: ['U+200D', 'U+2066'] },
+      ],
+    })
+    renderGroup([])
+    const box = screen.getByTestId('crew-profile-starters-input')
+    fireEvent.change(box, { target: { value: '\u{1FAE9} Help me sleep better\nPlan\u202e my week\n\u200d\u2066' } })
+    fireEvent.click(screen.getByTestId('crew-profile-starters-save'))
+    const note = await screen.findByTestId('crew-profile-starters-left-out')
+    expect(box).toHaveValue('\u{1FAE9} Help me sleep better\nPlan my week')
+    expect(within(note).getByRole('paragraph')).toHaveTextContent(/^Saved 2 starters\. Each line left out, or with a control character, joiner or bidi control removed, is listed with its reason\.$/)
+    // The emoji line saved as typed, so it is not listed; nothing invisible is drawn into the note.
+    expect(within(note).getAllByTestId('crew-profile-starters-left-out-line').map((li) => li.textContent))
+      .toEqual([
+        'Removed an invisible character (U+202E): Plan my week',
+        'Removed an invisible character (U+200D) and an invisible character (U+2066): ',
+      ])
+  })
+
+  it('quotes each line without format characters or lone surrogates, a lone mark on a dotted circle, and a code point as the answer spelled it', async () => {
+    update.mockResolvedValue({
+      ok: true,
+      starters: ['\u0301Cafe', 'Odd one', 'Rest well'],
+      starters_left_out: [
+        { place: 1, reason: 'dropped_characters', characters: ['U+200D'] },
+        { place: 2, reason: 'dropped_characters', characters: ['U+2066'] },
+        { place: 3, reason: 'dropped_characters', characters: ['\u202eu+d800'] },
+      ],
+    })
+    renderGroup([])
+    fireEvent.change(screen.getByTestId('crew-profile-starters-input'), {
+      target: { value: '\u0301Cafe\u200d\nOdd\ud800 one\u2066\nRest\u200b well' },
+    })
+    fireEvent.click(screen.getByTestId('crew-profile-starters-save'))
+    const note = await screen.findByTestId('crew-profile-starters-left-out')
+    expect(within(note).getAllByTestId('crew-profile-starters-left-out-line').map((li) => li.textContent)).toEqual([
+      'Removed an invisible character (U+200D): \u25cc\u0301Cafe',
+      'Removed an invisible character (U+2066): Odd one',
+      'Removed an invisible character (u+d800): Rest well',
+    ])
   })
 
   it('says nothing was left out when the save kept every line', async () => {

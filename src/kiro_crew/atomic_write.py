@@ -15,6 +15,7 @@ import io
 import json
 import logging
 import os
+import secrets
 import stat
 import sys
 import tempfile
@@ -253,8 +254,8 @@ _REPLACE_BUDGET_MAX_BACKOFF_SECONDS = 0.40
 #: up. The live holder and its hold time are unmeasured; a harness held a real
 #: transcript for 2.0 s and reproduced the fault, so this sits above that with
 #: margin while bounding how long the session lock is held when a reader never
-#: closes. The rewrite call sites pass it; every other ``replace_with_retry``
-#: caller leaves ``budget_s`` unset and keeps the count-based loop.
+#: closes. The rewrite call sites pass it; the AutoNudge store passes its own
+#: budget, and a caller that leaves ``budget_s`` unset keeps the count-based loop.
 TRANSCRIPT_REPLACE_BUDGET_SECONDS = 3.0
 
 
@@ -424,6 +425,37 @@ def _mkstemp_at(dir_fd: int) -> tuple[int, str]:
     )
 
 
+#: ``tempfile.mkstemp``'s name alphabet. The by-name temp below keeps mkstemp's
+#: ``tmp`` + eight of these + ``.tmp`` shape, because the crash-residue sweepers
+#: match exactly that (``session_staging_sweep._DEFAULT_PREFIX_TEMP_RE``,
+#: ``agents_janitor._TEMP_PATTERNS``).
+_MKSTEMP_NAME_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_"
+
+
+def _mkstemp_by_name(directory: str) -> tuple[int, str]:
+    """``tempfile.mkstemp(dir=directory, suffix=".tmp")`` with a bounded retry.
+
+    Windows only. CPython 3.12's mkstemp retries a ``PermissionError`` there
+    whenever ``os.access(dir, os.W_OK)`` is true, up to ``os.TMP_MAX`` (2**31 - 1)
+    times. ``os.access`` on Windows checks only the read-only attribute, so a
+    process the DACL or the integrity label refuses (a Low-integrity sandboxed
+    child writing ``%USERPROFILE%``) spins at full CPU instead of raising.
+    This loop retries only a name collision, like :func:`_mkstemp_at`, so a
+    refused create raises at once. The access mode and ``O_BINARY`` match mkstemp.
+    """
+    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    directory = os.path.abspath(directory)
+    for _ in range(_PINNED_TMP_MAX_ATTEMPTS):
+        token = "".join(secrets.choice(_MKSTEMP_NAME_CHARS) for _ in range(8))
+        name = os.path.join(directory, f"tmp{token}.tmp")
+        try:
+            fd = os.open(name, flags, 0o600)
+        except FileExistsError:
+            continue
+        return fd, name
+    raise FileExistsError(errno.EEXIST, "could not create a unique temp file", directory)
+
+
 def on_event_loop() -> bool:
     """Whether this thread is currently running an asyncio event loop.
 
@@ -478,8 +510,9 @@ def replace_with_retry(src: Path | str, dst: Path | str, *, budget_s: float | No
     here, any budget of 1 or less simply degrades to a plain ``os.replace``.
 
     *budget_s* changes what "bounded" means WITHOUT changing anything else. Left
-    unset (the default, every caller but the transcript rewrites), the loop is
-    the count-based heuristic above: ``_REPLACE_MAX_ATTEMPTS - 1`` sleeps of
+    unset (the default, every caller but the transcript rewrites and the
+    AutoNudge store), the loop is the count-based heuristic above:
+    ``_REPLACE_MAX_ATTEMPTS - 1`` sleeps of
     ``_REPLACE_BACKOFF_SECONDS`` each, then the final attempt. Set, the sleep
     doubles from ``_REPLACE_BUDGET_MIN_BACKOFF_SECONDS`` up to
     ``_REPLACE_BUDGET_MAX_BACKOFF_SECONDS`` and the loop runs until
@@ -521,14 +554,18 @@ def replace_with_retry_checked(
     _retry_sharing_window(_checked_replace, src, dst, clear_read_only=True)
 
 
-def rename_with_retry(src: Path | str, dst: Path | str) -> None:
+def rename_with_retry(src: Path | str, dst: Path | str, *, budget_s: float | None = None) -> None:
     """``os.rename(src, dst)``, retrying the same window as :func:`replace_with_retry`.
 
     For a move that must never overwrite: on Windows ``os.rename`` refuses an
     existing *dst* with ``FileExistsError``, which is not retried. The retry
     budget, the Windows-only gate, the no-sleep-on-the-event-loop rule and the
     final attempt outside the loop are the count arm's, shared through one loop.
+    A *budget_s* uses the elapsed-time arm instead, as ``replace_with_retry`` does.
     """
+    if budget_s is not None:
+        _replace_with_budget(src, dst, budget_s, rename=os.rename)
+        return
     _retry_sharing_window(os.rename, src, dst)
 
 
@@ -599,8 +636,15 @@ def _retry_sharing_window(
     rename(str(src), str(dst))
 
 
-def _replace_with_budget(src: Path | str, dst: Path | str, budget_s: float) -> None:
-    """The elapsed-time arm of :func:`replace_with_retry`.
+def _replace_with_budget(
+    src: Path | str,
+    dst: Path | str,
+    budget_s: float,
+    *,
+    rename: Callable[[str, str], None] | None = None,
+) -> None:
+    """The elapsed-time arm of :func:`replace_with_retry` (and of a budgeted
+    :func:`rename_with_retry`, which passes ``os.rename`` as *rename*).
 
     Retries ``os.replace`` while a reader holds the destination, doubling the
     sleep from ``_REPLACE_BUDGET_MIN_BACKOFF_SECONDS`` to
@@ -609,13 +653,14 @@ def _replace_with_budget(src: Path | str, dst: Path | str, budget_s: float) -> N
     plain ``os.replace`` rather than renaming nothing. POSIX and the event loop
     re-raise on the first fault exactly as the count arm does.
     """
+    move = rename if rename is not None else os.replace
     started = time.monotonic()
     backoff = _REPLACE_BUDGET_MIN_BACKOFF_SECONDS
     attempts = 0
     cleared = False
     while True:
         try:
-            os.replace(str(src), str(dst))
+            move(str(src), str(dst))
             return
         except PermissionError:
             attempts += 1
@@ -648,7 +693,7 @@ def _replace_with_budget(src: Path | str, dst: Path | str, budget_s: float) -> N
             time.sleep(min(backoff, max(0.0, budget_s - elapsed)))
             backoff = min(backoff * 2, _REPLACE_BUDGET_MAX_BACKOFF_SECONDS)
     try:
-        os.replace(str(src), str(dst))
+        move(str(src), str(dst))
     except PermissionError:
         # The size records how big the file was when a reader outlasted the
         # budget, so later sightings show whether long holds follow its size.
@@ -1645,7 +1690,10 @@ def _stage_temp(
     """
     if pin is None:
         _make_parent(path.parent, in_data_home=in_data_home)
-        fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+        if platform_compat.IS_WINDOWS:
+            fd, tmp = _mkstemp_by_name(str(path.parent))
+        else:
+            fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
     else:
         fd, tmp = _mkstemp_at(pin)
     try:
@@ -1771,16 +1819,44 @@ def publish_replacement(staged: str, path: Path | str, *, budget_s: float | None
     """Rename a staged file over *path* (the retrying rename).
 
     ``atomic_write``'s by-name route publishes through here too. A failed rename
-    removes the staged file before raising. *budget_s* is forwarded to
-    :func:`replace_with_retry`: unset keeps the count-based Windows retry, set
-    gives the rename the elapsed-time budget a transcript rewrite needs against a
-    held reader.
+    removes the staged file, or on Windows on the event loop schedules that, before
+    raising (:func:`_unlink_held_staged`). *budget_s* is forwarded to :func:`replace_with_retry`:
+    unset keeps the count-based Windows retry, set gives the rename the elapsed-time
+    budget a transcript rewrite needs against a held reader.
     """
     try:
         replace_with_retry(staged, path, budget_s=budget_s)
     except BaseException:
-        _unlink_temp(staged, None)
+        _unlink_held_staged(staged)
         raise
+
+
+def _unlink_held_staged(staged: str) -> None:
+    """Remove a failed rename's staged file, retrying the count arm's Windows window.
+
+    One unlink meets the hold that refused the rename. On the event loop the retry runs on
+    the default executor (as in ``history_locks``), or is one plain try once that executor is
+    shut down; a copy still held after the window gets a pathless warning.
+    """
+
+    def remove() -> None:
+        try:  # dst only labels the debug lines, so the path stays out of the log
+            _retry_sharing_window(lambda tmp, _: os.unlink(tmp), staged, "a staged temp file")
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning("could not remove a failed publish's staged temp file; left in place")
+
+    if not platform_compat.IS_WINDOWS:
+        _unlink_temp(staged, None)
+    elif not on_event_loop():
+        remove()
+    else:
+        try:  # a shut-down executor raises: never let that replace the caller's error
+            fut = asyncio.get_running_loop().run_in_executor(None, remove)
+            fut.add_done_callback(lambda f: f.exception())
+        except RuntimeError:
+            _unlink_temp(staged, None)
 
 
 def discard_replacement(staged: str) -> None:

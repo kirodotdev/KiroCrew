@@ -38,23 +38,27 @@ SERVICE_FEATURE_PREFIX = "svc."
 SERVICE_BODY_MAX_BYTES = 256 * 1024
 
 
-_host_credential: Optional[HostCredential] = None
+#: Each serving connection's host credential, the newest connection last.
+_host_credentials: Dict[object, HostCredential] = {}
 
 
-def note_host_credential(credential: Optional[HostCredential]) -> None:
-    """Record the host credential of the connection that is serving now."""
-    global _host_credential
-    _host_credential = credential
+def note_host_credential(conn: object, credential: Optional[HostCredential]) -> None:
+    """Record serving *conn*'s host credential, or drop it with ``None`` once *conn* ends."""
+    if credential is None:
+        _host_credentials.pop(conn, None)
+    else:
+        _host_credentials[conn] = credential
 
 
 def host_credential() -> Optional[HostCredential]:
-    """The serving connection's host credential, for calls a source answers through.
+    """The newest serving connection's host credential, for calls a source answers through.
 
     A source's answers go to the relay's own door for it (Slack's ``/api/``), on
     the host token, so a Crew that holds a source's events needs no token of the
-    source's own. ``None`` before the first connection is ready.
+    source's own. ``None`` while no connection serves: before the first ``ready``,
+    between a lost connection and the next one's ``ready``, and after a stop.
     """
-    return _host_credential
+    return [None, *_host_credentials.values()][-1]
 
 
 def service_feature(source: str) -> str:

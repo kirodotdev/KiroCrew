@@ -126,8 +126,8 @@ class _PiLaunchRig:
             _record("wrap", list(argv), kwargs)
             return [*self.SANDBOX, *argv], self.CLEANUP
 
-        def _verify(session, backend, argv, extension_path, worker=False):
-            _record("verify", list(argv), extension_path, session, backend, worker)
+        def _verify(session, backend, argv, extension_path, worker=False, launch_dir=""):
+            _record("verify", list(argv), extension_path, session, backend, worker, launch_dir)
             return routing
 
         def _unlink(path):

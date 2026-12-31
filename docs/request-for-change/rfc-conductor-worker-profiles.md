@@ -3,25 +3,27 @@ title: Conductor worker guidance and repo conductor rules (v0, conductor mode ch
 status: draft
 author: zejiangg
 created: 2026-12-04
-last-audited: 2026-12-06
-audited-at: 4132a6d9d1f
+last-audited: 2026-12-20
+audited-at: a43d0315582
 doc-pr: 47382
-implementation-prs: []
+implementation-prs: [50644]
 tracking-issues: [47375]
 supersedes: []
 superseded-by: []
-revision: 2
+revision: 3
 ---
 
 # RFC: Conductor worker guidance and repo conductor rules
 
-**Status:** draft. v0 ships behind the default-off
-`conductor_worker_guidance` Feature Preview (Settings > Developer > Feature
-previews); with it off, nothing here is read and Kiro Crew behaves as before.
-It answers
-[#47375](https://github.com/kirodotdev/KiroCrew/issues/47375); acceptance
+**Status:** draft. v0 shipped in
+[#50644](https://github.com/kirodotdev/KiroCrew/pull/50644) behind the
+`conductor_worker_guidance` Feature Preview. On 2026-12-20 maintainer bolichen97
+ruled that it leaves Feature previews: it is on in every build but LTS, with no
+switch (`docs/decisions/2026-12-20-worker-grill-and-worker-guidance-graduate-from-feature-previews.md`).
+The LTS edition, which does not offer conductor mode, reads nothing here. It
+answers [#47375](https://github.com/kirodotdev/KiroCrew/issues/47375); acceptance
 requested from a maintainer. Every claim was checked at `origin/main`
-`4132a6d9d1f`. Citations name a file and a symbol.
+`4132a6d9d1f`; the graduation at `a43d0315582`. Citations name a file and a symbol.
 
 - **Amended 2026-12-06 (owner decision):** "worker profiles" become **worker
   guidance**: named text only, no new agent-definition format. The `model`,
@@ -195,8 +197,8 @@ Above all three: the governance ceiling, the sandbox tier and approval mode.
 No layer here can change them.
 
 Existing global keys stay as they are and keep governing normal chat:
-`agent.subagent_max_turns`, `agent.subagent_timeout_secs`,
-`agent.subagent_memory`, `model`, `role_models`, `reasoning_effort`.
+`agent.subagent_timeout_secs`, `agent.subagent_memory`, `model`,
+`role_models`, `reasoning_effort`.
 
 ## Safety
 
@@ -280,3 +282,28 @@ Owner decision 2026-12-11 removed `crewmate_dynamic_capabilities.py` and the
 per-Bot `dynamic_capabilities` field. `find_capabilities` and
 `request_capabilities` work for every Bot, and a grant still lands only on an
 owner card. The comparison above stands; only "gates" no longer applies.
+
+## Amendment 2026-12-14: every file is offered, no per-chat choice
+
+Owner decision 2026-12-14: worker guidance should be as simple as
+`conductor.md`, and the conductor's pick should be visible. This replaces row 3
+of the v0 table, the "allowed in this chat?" step and the `guidance` omitted
+row of the dispatch flow, the two "Chat:" rows of Precedence, and open
+questions 1 and 2:
+
+- Every usable file in `~/.kiro/crew/workers/` and the chat's
+  `<workspace>/.kiro/crew/workers/` is offered at once. A workspace file still
+  replaces a global one of the same name.
+- There is no per-chat allowed list and no default: the ⚙ popover has no tick
+  boxes and no default picker, `guidance_not_allowed` is gone, and an item
+  that omits `guidance` runs with none. A child conductor is offered the files
+  of its own workspace. `guidance_unresolved` still refuses an unknown or
+  broken name.
+- The popover lists each file by name under its layer's heading (Global, This
+  workspace), laid out like the conductor.md rows; a name opens the file's
+  description, as the conductor's turn note shows it, and its path. It says
+  when a workspace file hides a global one, and, behind a "How the conductor
+  picks" fold, how the conductor picks: one file per task whose description
+  fits the work, none when nothing fits. The Board item label shows the pick.
+- A `worker_guidance {allowed, default}` an older build stored on a ledger
+  header is kept as stored and read by nothing; no ledger is rewritten.

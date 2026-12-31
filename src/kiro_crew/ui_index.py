@@ -682,22 +682,22 @@ def _search(
                 dict.fromkeys(pid for p in loc["placements"] for pid in p["parent_ids"])
             )
             for code in searched + phrase_locales:
-                code_forms = forms.get(code, [])
+                code_forms = forms.get(code, ())
                 if auto:
                     # A one-word label never answers (see _one_word). Then a
                     # cheap necessary condition for a full-coverage match, so
                     # the many auto entries cost a set test, not a score.
                     q = queries[code]
-                    code_forms = [
+                    code_forms = tuple(
                         t
                         for t in code_forms
                         if not _one_word(t)
                         and (
                             t.compact in q.compact
                             if (t.cjk or q.cjk)
-                            else (t.content and t.content <= q.content)
+                            else (t.content and frozenset(q.content).issuperset(t.content))
                         )
-                    ]
+                    )
                 if not code_forms:
                     continue
                 # The ancestors' labels, in this locale or else English: words
@@ -710,7 +710,7 @@ def _search(
                         for pid in ancestor_ids
                         for t in (
                             idx.texts.get(pid, {}).get(code)
-                            or idx.texts.get(pid, {}).get(DEFAULT_LOCALE, [])
+                            or idx.texts.get(pid, {}).get(DEFAULT_LOCALE, ())
                         )
                         if not t.term
                     )
@@ -1222,11 +1222,16 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BARE_CJK_VERBS,
         _BARE_VERBS,
         _CAUTION,
+        _CJK_CHAR_RE,
+        _CJK_RANGES,
         _CJK_STOP_PHRASES,
+        _CJK_STOP_RE,
         _CJK_UI_NOUNS,
         _CONTROL_KINDS,
         _GUIDABLE_POLICIES,
         _GUIDE_POLICIES,
+        _KEEP_LMN,
+        _KEEP_LMN_MAX,
         _LITERAL_PREFIX,
         _LOCALE_STOPWORDS,
         _POINT,
@@ -1249,6 +1254,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _cjk_rest,
         _is_cjk,
         _jaccard,
+        _KeepLMN,
         _ratio,
         _stem,
         _stop_cache,

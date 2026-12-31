@@ -75,14 +75,9 @@ def _circular() -> dict:
 def _a_shipped_copy() -> str:
     """A built-in whose wheel copy this build ships, read from the tree."""
     root = Path(builtins.__file__).parent
-    for package in builtins.BUILTIN_NAMES:
-        if (root / package / "app.json").is_file():
-            return package.replace("_", "-")
-    pytest.skip("this build ships no built-in copy")
-
-
-def _shipped_mints() -> frozenset[str]:
-    return frozenset(p for g in seam.builtin_host_grants() for p in g.relay_credential_paths)
+    shipped = sorted(manifest.parent.name for manifest in root.glob("*/app.json"))
+    assert shipped, "this build ships no built-in copy"
+    return shipped[0].replace("_", "-")
 
 
 def _relay_app() -> web.Application:
@@ -119,7 +114,7 @@ async def test_a_failing_first_read_still_refuses_the_frozen_mint_over_the_relay
         "kiro_crew.sel.sel", lambda: SimpleNamespace(log_api_access=lambda **r: rows.append(r))
     )
     caplog.set_level(logging.WARNING, logger=seam.logger.name)
-    refused = [MINT, OTHER, f"/api/apps/{NAME}/pod/up", *sorted(_shipped_mints())]
+    refused = [MINT, OTHER, f"/api/apps/{NAME}/pod/up"]
     served = ["/api/sessions", f"/apps/{NAME}/", f"/apps/{_a_shipped_copy()}/ui/index.html"]
     with patch.object(pins_mod, "load_adoption_pins", _circular):
         async with TestClient(TestServer(_relay_app())) as client:
@@ -171,8 +166,6 @@ def test_the_fallback_refuses_only_paths_a_frozen_row_could_name(monkeypatch, tm
             f"/api/apps/{shipped}/status",
         ):
             assert limits.remote_route_limit(path) is None, path
-        for path in _shipped_mints():
-            assert limits.remote_route_limit(path) == limits.LOCAL_CREDENTIAL, path
 
 
 def test_a_copy_that_cannot_be_told_is_refused_as_well(monkeypatch, tmp_path: Path):

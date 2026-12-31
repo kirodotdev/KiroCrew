@@ -88,7 +88,7 @@ def _crew_home() -> Path:
         return config_dir()
     except Exception:
         override = os.environ.get("KIROCREW_HOME")
-        return Path(override) if override else Path.home() / ".kiro" / "crew"
+        return Path(override).expanduser() if override else Path.home() / ".kiro" / "crew"
 
 
 def default_state_dir() -> Path:

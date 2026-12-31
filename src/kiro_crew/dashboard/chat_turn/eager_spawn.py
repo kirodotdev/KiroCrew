@@ -14,10 +14,17 @@ from kiro_crew import resource_status
 from kiro_crew.agent_capabilities import CapabilityError
 from kiro_crew.agent_sdk.tool_search import resume_takes_tool_search_replay
 from kiro_crew.config.loader import normalize_agent_model
+from kiro_crew.dashboard.bot_thread_start import seed_posture, settled_execution
+from kiro_crew.dashboard.cautious_boot import start_is_staggered
 from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
     settle_effort_overlay_clear,
 )
+from kiro_crew.dashboard.session_channel import session_channel_id
+from kiro_crew.dashboard.start_debounce import wait_before_start
+from kiro_crew.mcp_gateway.live_manager import wait_for_boot_apply
+from kiro_crew.messaging.dispatch import guest_allocation_kwargs
+from kiro_crew.requested_start_agent import requested_start_agent
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
 from kiro_crew.session_capabilities import CapabilityStartupError
@@ -36,6 +43,10 @@ if TYPE_CHECKING:
         _armed_prefetches,
         _ChatSlot,
         _eager_spawn_sem,
+        _focus_holders,
+        _start_registrations,
+        _starting_spawns,
+        _superseded_starts,
         effective_session_key,
         logger,
         record_agent_selection,
@@ -51,10 +62,16 @@ if TYPE_CHECKING:
         app_agent_binding_applies,
         app_session_selects_bot,
     )
+    from kiro_crew.dashboard.chat_turn.context_cap import _context_cap_owns_start
     from kiro_crew.dashboard.chat_turn.crew_log_attribution import _slot_predecessor_store
     from kiro_crew.dashboard.chat_turn.model_fallback import (
         _app_allocation_kwargs,
         _slot_backend_allocation_kwargs,
+    )
+    from kiro_crew.dashboard.chat_turn.prewarm_allowance import (
+        _admission_allowance,
+        _pressure_hold_blocks_prewarm,
+        _prewarm_allowance,
     )
     from kiro_crew.dashboard.chat_turn.session_reset import _consume_pending_reset
     from kiro_crew.dashboard.chat_turn.turn_context import _require_session_memory_assignment
@@ -98,13 +115,8 @@ _EAGER_SPAWN_DEBOUNCE_SECS = 1.5
 # (``AcpInstallRemoved``, read by its ``install_removed`` tag) does the same: every
 # retry meets the same missing interpreter.
 _EAGER_SPAWN_FAILURE_CAP = 3
-
-
 _EAGER_SPAWN_BACKOFF_BASE_SECS = 10.0
-
-
 _EAGER_SPAWN_BACKOFF_MAX_SECS = 300.0
-
 
 #: Bound on the last-error text the stop notice carries into the chat.
 _EAGER_SPAWN_ERROR_DETAIL_MAX_CHARS = 500
@@ -243,6 +255,9 @@ def _clear_eager_spawn_failures(slot: "_ChatSlot") -> None:
 # sweep — but they still count against the live-population cap below.
 _RESUME_PREFETCH_TTL_SECS = 600.0
 
+#: A resume prefetch this slow or slower adds its start's steps to its ready line.
+_SLOW_RESUME_MS = 10_000.0
+
 
 # Population cap on live-but-unclaimed speculative sessions — resumed AND
 # fresh. The spawn semaphore bounds concurrent SPAWNS, not accumulated LIVE
@@ -275,6 +290,35 @@ _RESUME_PREFETCH_MAX_LIVE = resource_status.PREWARM_MAX_LIVE
 _RESERVED = object()
 
 
+def eager_spawn_is_starting(task: "asyncio.Task[Any]") -> bool:
+    return task in _starting_spawns
+
+
+def hold_eager_spawn(task: "asyncio.Task[Any]") -> None:
+    if task not in _focus_holders:
+        task.add_done_callback(lambda done: _focus_holders.pop(done, None))
+    _focus_holders[task] = _focus_holders.get(task, 0) + 1
+    _superseded_starts.discard(task)
+
+
+def release_eager_spawn(task: "asyncio.Task[Any]") -> None:
+    holders = _focus_holders.get(task, 0) - 1
+    if holders > 0:
+        _focus_holders[task] = holders
+        return
+    _focus_holders.pop(task, None)
+    if task in _starting_spawns:
+        _superseded_starts.add(task)
+
+
+def _superseded_starts_blocking(new_key: str) -> "list[asyncio.Task[Any]]":
+    return [
+        task
+        for task, key in _starting_spawns.items()
+        if task in _superseded_starts and key != new_key and not task.done()
+    ]
+
+
 def _entry_arm_generation(value: object) -> float:
     """The arm generation a registry entry registered under.
 
@@ -283,28 +327,6 @@ def _entry_arm_generation(value: object) -> float:
     always within eviction reach.
     """
     return value if isinstance(value, (int, float)) else 0
-
-
-def _prewarm_allowance() -> int:
-    """Host-derived cap on idle pre-warmed sessions (see ``resource_status``).
-
-    Reads ``/proc/meminfo`` (or the platform equivalent), so callers on the
-    loop run it via ``asyncio.to_thread``. One seam for tests to pin a host
-    shape without making the population tests host-dependent.
-    """
-    return resource_status.prewarm_allowance()
-
-
-def _prewarm_start_allowance() -> int:
-    """The allowance the host would have once one more pre-warm is up.
-
-    The same reading as :func:`_prewarm_allowance` less
-    ``resource_status.PREWARM_START_COST_GB``. Admission spawns only when this is
-    at least one: the re-probe after registration reads memory with the new
-    runtime in it, and a start that takes the host into the critical band is
-    ended by that re-probe moments after it began. Off the loop, like the other.
-    """
-    return resource_status.prewarm_allowance(start_cost_gb=resource_status.PREWARM_START_COST_GB)
 
 
 def prewarms_beyond(allowance: int) -> bool:
@@ -323,26 +345,6 @@ async def trim_prefetches_for_pressure(sessions: Any, allowance: int) -> int:
     ended: list[str] = []
     await _evict_prefetches_beyond(sessions, max(0, allowance), ended=ended)
     return len(ended)
-
-
-def _pressure_hold_blocks_prewarm(state: "DashboardState") -> bool:
-    """Whether the subagent gate's macOS kernel memory-pressure hold applies now.
-
-    Read at a pre-warm's ADMISSION only, never on the re-probe after one
-    registered: a speculative runtime must not take the memory held user starts
-    wait for, but one that already finished its handshake is not evicted for a
-    level that crossed WARN meanwhile. On the loop: the manager's state is
-    loop-owned, and the read is a sysctl (plus a cached config read only while
-    the level is held).
-    """
-    subagents = getattr(state, "subagents", None)
-    if subagents is None:
-        return False
-    try:
-        return subagents.memory_pressure_hold_active() is True
-    except Exception:
-        logger.debug("Eager spawn: pressure-hold read failed", exc_info=True)
-        return False
 
 
 async def _evict_prefetches_beyond(
@@ -501,6 +503,9 @@ async def _cap_armed_prefetches(
     _arm_generation += 1
     _armed_prefetches.pop(new_key, None)  # re-arm moves the key to newest
     _armed_prefetches[new_key] = _arm_generation
+    registering = asyncio.current_task()
+    if registering in _starting_spawns:
+        _start_registrations[registering] = _armed_prefetches[new_key]
     if cap <= 0:
         await _evict_prefetches_beyond(sessions, 0)
         return
@@ -530,8 +535,8 @@ def schedule_eager_spawn(
     so the spawn always reflects the slot's settled agent/model/project.
 
     ``debounce`` overrides the wait before the start
-    (``_EAGER_SPAWN_DEBOUNCE_SECS`` when ``None``); the owner's new chat passes
-    ``0.0`` because a person is about to type into it.
+    (``_EAGER_SPAWN_DEBOUNCE_SECS`` when ``None``); the owner's new chat, and the chat a
+    page opens on or a person types in, pass ``0.0``: a message is about to come.
 
     ``allow_resume`` opts this spawn into resume prefetch (the slot-focused
     intent signal): a resumable key performs the speculative ``session/load``
@@ -615,7 +620,7 @@ def schedule_eager_spawn(
     return task
 
 
-def _slot_binding(slot: "_ChatSlot") -> tuple[str, str, str, str, str, str]:
+def _slot_binding(slot: "_ChatSlot") -> tuple[str, str, str, str, str, str, int]:
     """The slot bindings an eager handshake bakes into the session it registers.
 
     ONE definition, because two exist to be compared: ``_eager_spawn`` snapshots
@@ -630,6 +635,12 @@ def _slot_binding(slot: "_ChatSlot") -> tuple[str, str, str, str, str, str]:
     admission rewrites it as ``""`` (``MemoryStoreRef.legacy_name``). Both name
     the same store, so a send landing during the handshake of a switched chat
     must not read as a binding change and discard the session it is about to use.
+
+    Approve for me is compared by a count of its picks that found no session to restart:
+    the engine reads its switch once, at its start, so a start under way when one landed
+    may hold the switch as it was before the pick. A count, not on or off, so a pick made
+    and taken back during one start is seen too. Trust, Reads and YOLO are not here: Crew
+    reads them at each call, so a start needs no restart for them.
     """
     from kiro_crew.memory_stores import named_store_or_empty
 
@@ -641,6 +652,7 @@ def _slot_binding(slot: "_ChatSlot") -> tuple[str, str, str, str, str, str]:
         named_store_or_empty(slot.memory_store),
         # The namespace the name is read in: a kind change is a binding change.
         slot.agent_kind,
+        slot._approve_for_me_missed_restarts,
     )
 
 
@@ -675,7 +687,7 @@ class _SlotSessionStart(NamedTuple):
     the session runs on.
     """
 
-    bound: tuple[str, str, str, str, str, str]
+    bound: tuple[str, str, str, str, str, str, int]
     kiro_agent: str | None
     crew_alias: str
     agent_model: str
@@ -706,7 +718,7 @@ class _SlotBindings(NamedTuple):
     and ``agent_model`` its agent, canonical crew identity and default model.
     """
 
-    bound: tuple[str, str, str, str, str, str]
+    bound: tuple[str, str, str, str, str, str, int]
     cfg: Any
     bindings: ResolvedBindings
     kiro_agent: str | None
@@ -835,7 +847,7 @@ async def _resolve_slot_bindings(slot: "_ChatSlot", session_key: str) -> _SlotBi
 
 
 async def _slot_session_start(
-    state: "DashboardState", slot: "_ChatSlot", session_key: str, *, allow_resume: bool
+    state: "DashboardState", slot: "_ChatSlot", session_key: str, *, allow_resume: bool, bot=False
 ) -> _SlotSessionStart | None:
     """Resolve and record the bindings *slot*'s session starts on before a turn claims it.
 
@@ -844,22 +856,17 @@ async def _slot_session_start(
     :func:`_resolve_slot_bindings` answers None, a memory binding the resolver
     disagrees with, a member's private context, a resume (*allow_resume*) the
     kiro-cli harness answers with a replay, and a slot that changed or started a
-    turn while the bindings were read. Otherwise the agent selection is recorded.
+    turn while the bindings were read. Otherwise the agent selection is recorded. *bot*
+    lets a Bot's own thread start on the record it has (``bot_thread_start``).
     """
     resolved = await _resolve_slot_bindings(slot, session_key)
     if resolved is None:
         return None
     _bound, cfg, bindings, kiro_agent, crew_alias, agent_model = resolved
-    # A member's native launch documents must be captured from its
-    # admitted identity before startup. Leave member sessions to the
-    # first real turn instead of borrowing an ordinary eager provider.
-    #
-    # A restored slot's recorded store is independently authoritative.
-    # If it disagrees with today's resolver (deleted/renamed member,
-    # stale alias, or an in-flight switch), stand down rather than
-    # warming a provider with either identity. The real turn owns the
-    # fail-loud explanation. Valid named V1 stores keep the legacy eager
-    # path; classification uses the config and captured execution.
+    # A restored slot's recorded store is independently authoritative. If it disagrees with
+    # today's resolver (deleted/renamed member, stale alias, or an in-flight switch), stand
+    # down rather than warming a provider with either identity. The real turn owns the
+    # fail-loud explanation. Valid named V1 stores keep the legacy eager path.
     from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
 
     resolved_store = bindings.memory_store_name
@@ -878,28 +885,28 @@ async def _slot_session_start(
         )
         return None
     selected_store = restored_store or resolved_store or DEFAULT_MEMORY_STORE
+    settled = None
     if selected_store != DEFAULT_MEMORY_STORE:
         record = cfg.memory_stores.get(selected_store)
         version = getattr(record, "memory_version", None)
         owner = getattr(record, "owner_member", None)
         if version == 2 and isinstance(owner, str) and owner:
-            logger.info("Eager spawn: member context slot %s left to first turn", slot.key)
-            return None
-        if version != 1 or owner != "":
+            settled = bot and await asyncio.to_thread(settled_execution, slot, cfg, bindings)
+            if not settled:
+                logger.info("Eager spawn: member context slot %s left to first turn", slot.key)
+                return None
+        elif version != 1 or owner != "":
             logger.info(
                 "Eager spawn: slot %s has an unavailable or inconsistent memory "
                 "binding; leaving to first turn",
                 slot.key,
             )
             return None
-    # A resume the provider answers with a fresh session plus replay
-    # (Tool Search on, kiro backend, direct dashboard key) can only
-    # come back ``resumed=False`` and be refused -- after a whole
-    # runtime was spawned and torn down. Ask the provider's own
-    # decision before anything exists; the first real turn takes the
-    # same fresh-session path it always does. The backend is the
-    # factory's own selection for this key, and the prefetch allocates
-    # with no channel identity.
+    # A resume the provider answers with a fresh session plus replay (Tool Search on, kiro
+    # backend, direct dashboard key) can only come back ``resumed=False`` and be refused --
+    # after a whole runtime was spawned and torn down. Ask the provider's own decision before
+    # anything exists; the first real turn takes the same fresh-session path it always does.
+    # The backend is the factory's own selection for this key.
     from kiro_crew.crewmate_harness import crewmate_backend_pin
     from kiro_crew.members import session_backend_pick
 
@@ -914,17 +921,19 @@ async def _slot_session_start(
             crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
             required_pick=None,
         ),
-        channel_id=None,
+        channel_id=session_channel_id(state.sessions, slot, session_key),
         session_key=session_key,
     ):
         logger.info("Eager spawn: %s left to first turn (tool-search replay)", session_key)
         return None
-    # Agent recovery awaits. A real
-    # turn or a slot mutation may therefore have landed after the
-    # initial gate. Nothing is registered yet, so simply stand down;
-    # the current owner will allocate from its current bindings.
+    # Agent recovery awaits. A real turn or a slot mutation may therefore have landed after the
+    # initial gate. Nothing is registered yet, so simply stand down; the current owner will
+    # allocate from its current bindings.
     if state.get_slot(slot.key) is not slot or slot.running or _slot_binding(slot) != _bound:
         return None
+    if settled:
+        seed_posture(state, slot, cfg, settled)
+        return _SlotSessionStart(_bound, kiro_agent, crew_alias, agent_model, selected_store)
     await asyncio.to_thread(
         record_agent_selection,
         session_key,
@@ -981,7 +990,7 @@ async def _slot_claim(
     _requested_model = slot.model or agent_model or ""
     _overlay_mark = effort_overlay_clear_kwargs(slot)
     kwargs: dict[str, Any] = dict(
-        agent=kiro_agent or slot.agent or None,
+        agent=requested_start_agent(kiro_agent, None, slot.agent),
         # Canonical crew identity — the resolver's alias, which
         # covers the default crew on an empty slot; plumbed to the
         # session so per-agent watchdog windows never depend on a
@@ -992,12 +1001,14 @@ async def _slot_claim(
         cwd=slot.project or None,
         # Same opt-in as the turn's claim: the chat shows the notice.
         fallback_hidden_cwd=True,
+        channel_id=session_channel_id(sessions, slot, session_key),
         reasoning_effort_override=slot.reasoning_effort or None,
         **_overlay_mark,
         **_app_allocation_kwargs(slot),
         **_slot_backend_allocation_kwargs(slot),
         **_context_scope_allocation_kwargs(slot),
     )
+    kwargs.update(await guest_allocation_kwargs(session_key, kwargs["agent"]))
     return _SlotClaim(kwargs, _requested_model, _overlay_mark)
 
 
@@ -1026,9 +1037,10 @@ async def _eager_spawn(
     2. Global and named V1 sessions may reach ``get_or_create``, which acquires
        the per-session semaphore. No turn follows, so it is given back below:
        by this task on every path that keeps the session, and by the teardown
-       itself on the two that remove it. Private V2 sessions stop before
-       allocation so the first real turn can validate and pin their trusted
-       store before a provider is registered. For eligible V1 sessions, a
+       itself on the two that remove it. A private V2 session stops before
+       allocation, so that the first real turn can validate and pin its trusted
+       store, unless it is a Bot's own thread whose record already names that
+       store (``bot_thread_start``). For eligible sessions, a
        first message arriving during the handshake blocks on the same
        semaphore and reuses the created session.
 
@@ -1047,7 +1059,14 @@ async def _eager_spawn(
         # a concurrent signal, and the admission below must not evict it.
         if signal_generation is None:
             signal_generation = _arm_generation
-        await asyncio.sleep(_EAGER_SPAWN_DEBOUNCE_SECS if debounce is None else debounce)
+        # A Bot's thread opened during a staggered start is left to its first turn.
+        bot = focus_resume and not start_is_staggered()
+        await wait_before_start(_EAGER_SPAWN_DEBOUNCE_SECS if debounce is None else debounce)
+        # A start before the boot's MCP apply lands would run its own copy of every
+        # routed server until reset: wait for it (bounded). Before the semaphore, so
+        # a held start blocks no other; a first message meanwhile starts the session
+        # itself and the checks below stand this one down.
+        await wait_for_boot_apply(f"the pre-start of {slot.key}")
         sessions = getattr(state, "sessions", None)
         if sessions is None:
             return
@@ -1064,10 +1083,18 @@ async def _eager_spawn(
             return
         if state.get_slot(slot.key) is not slot or slot.running:
             return
-        if _eager_spawn_sem.locked():
+        if _eager_spawn_sem.locked() and not (
+            focus_resume or start_priority is StartPriority.FOREGROUND
+        ):
             logger.info("Eager spawn: concurrency cap reached, skipping slot %s", slot.key)
             return
         async with _eager_spawn_sem:
+            if (
+                state.get_slot(slot.key) is not slot
+                or slot.running
+                or app_agent_binding_applies(slot)
+            ):
+                return
             await _consume_pending_reset(state, slot)
             if slot._pending_reset_history_key:
                 # The deferred reset could not land (busy channel turn,
@@ -1096,13 +1123,14 @@ async def _eager_spawn(
                 if not sessions.resumable_hint(session_key):
                     return
 
-            start = await _slot_session_start(state, slot, session_key, allow_resume=allow_resume)
+            start = await _slot_session_start(
+                state, slot, session_key, allow_resume=allow_resume, bot=bot
+            )
             if start is None:
                 return
-            if shutdown_event.is_set():
-                # The gateway began stopping during the awaits above. Its
-                # session teardown cannot see a process that is not registered
-                # yet, so a start beginning now would outlive it.
+            if allow_resume and await _context_cap_owns_start(
+                state, slot, session_key, start.kiro_agent, kept_secs=_RESUME_PREFETCH_TTL_SECS
+            ):
                 return
             # ADMISSION, before the process exists: the live-population cap is
             # host-derived, and on a host that cannot afford another idle
@@ -1110,25 +1138,20 @@ async def _eager_spawn(
             # message cold-starts exactly as if eager spawn never ran. Room
             # is made first (oldest unclaimed evicted) so the population never
             # overshoots during the handshake. Off the loop: it reads procfs.
-            allowance = await asyncio.to_thread(_prewarm_allowance)
-            if allowance > 0:
-                fit = await asyncio.to_thread(_prewarm_start_allowance)
-                hold = getattr(state, "prewarm_hold", None)
-                held_cap = hold.cap() if hold is not None else None
-                if fit <= 0 or held_cap == 0:
-                    # The start itself would take the host critical, or a
-                    # pre-warm was just ended at the critical band and memory has
-                    # not stayed ample since. No new runtime; the idle ones live
-                    # are left to the bands and the pressure sample.
-                    logger.info(
-                        "Eager spawn: no room for another pre-warmed session "
-                        "(after-start allowance %d, held cap %s); leaving slot %s to first turn",
-                        fit,
-                        held_cap,
-                        slot.key,
-                    )
-                    return
-                allowance = min(allowance, fit, allowance if held_cap is None else held_cap)
+            allowance = await _admission_allowance(state, slot.key)
+            if (
+                state.get_slot(slot.key) is not slot
+                or slot.running
+                or _slot_binding(slot) != start.bound
+            ):
+                return
+            if shutdown_event.is_set():
+                # The gateway began stopping during the awaits above. Its
+                # session teardown cannot see a process that is not registered
+                # yet, so a start beginning now would outlive it.
+                return
+            if allowance is None:
+                return
             if allowance > 0 and _pressure_hold_blocks_prewarm(state):
                 # No new speculative runtime, but the idle ones already live are
                 # not evicted: they hold no more memory than they did, and the
@@ -1139,9 +1162,40 @@ async def _eager_spawn(
                     slot.key,
                 )
                 return
-            if not await _admit_prefetch(
+            admitted = await _admit_prefetch(
                 sessions, session_key, allowance, signal_generation=signal_generation
+            )
+            while (
+                not admitted
+                and allowance > 0
+                and (focus_resume or start_priority is StartPriority.FOREGROUND)
             ):
+                blocking = _superseded_starts_blocking(session_key)
+                if not blocking:
+                    break
+                await asyncio.wait(blocking, return_when=asyncio.FIRST_COMPLETED)
+                allowance = await _admission_allowance(state, slot.key)
+                if (
+                    state.get_slot(slot.key) is not slot
+                    or slot.running
+                    or _slot_binding(slot) != start.bound
+                    or app_agent_binding_applies(slot)
+                    or shutdown_event.is_set()
+                ):
+                    return
+                if allowance is None:
+                    return
+                if allowance > 0 and _pressure_hold_blocks_prewarm(state):
+                    logger.info(
+                        "Eager spawn: the subagent memory-pressure hold applies; leaving "
+                        "slot %s to first turn",
+                        slot.key,
+                    )
+                    return
+                admitted = await _admit_prefetch(
+                    sessions, session_key, allowance, signal_generation=signal_generation
+                )
+            if not admitted:
                 logger.info(
                     "Eager spawn: host memory admits %d pre-warmed session(s) and "
                     "%d are live; leaving slot %s to first turn",
@@ -1151,6 +1205,9 @@ async def _eager_spawn(
                 )
                 return
             _t0 = time.monotonic()
+            _this_task = asyncio.current_task()
+            if _this_task is not None:
+                _starting_spawns[_this_task] = session_key
             try:
                 await _spawn_admitted_prefetch(
                     state,
@@ -1171,6 +1228,16 @@ async def _eager_spawn(
                 # Every exit that is not a registration -- refused, another
                 # creator won, slot vanished, bindings changed, spawn raised,
                 # cancelled -- gives the reserved allowance back.
+                if _this_task is not None:
+                    _starting_spawns.pop(_this_task, None)
+                    registered = _start_registrations.pop(_this_task, None)
+                    if _this_task in _superseded_starts:
+                        _superseded_starts.discard(_this_task)
+                        if (
+                            registered is not None
+                            and _armed_prefetches.get(session_key) is registered
+                        ):
+                            _armed_prefetches[session_key] = 0
                 _release_prefetch_reservation(session_key)
     except asyncio.CancelledError:
         cancelled = True
@@ -1220,7 +1287,10 @@ async def _remove_if_slot_closed(
 
 
 async def _remove_if_bindings_changed(
-    slot: "_ChatSlot", sessions: Any, session_key: str, bound: tuple[str, str, str, str, str, str]
+    slot: "_ChatSlot",
+    sessions: Any,
+    session_key: str,
+    bound: tuple[str, str, str, str, str, str, int],
 ) -> bool:
     """Whether *slot*'s bindings changed while a claim made outside a turn registered its session.
 
@@ -1248,7 +1318,7 @@ async def _keep_claimed_session(
     session_key: str,
     claim: _SlotClaim,
     claimed: tuple[Any, bool, bool],
-    bound: tuple[str, str, str, str, str, str],
+    bound: tuple[str, str, str, str, str, str, int],
 ) -> bool:
     """Give back a claim of *slot*'s session made outside a turn; whether the session stays.
 
@@ -1416,12 +1486,17 @@ async def _spawn_admitted_prefetch(
     )
     if not kept or not is_new:
         return
+    ready_ms = (time.monotonic() - _t0) * 1000.0
+    # A slow resume names where its start's time went. Only a resume: it never claims
+    # a warm-pool process, so the provider's map is from the start that loaded this chat.
+    phases = _provider.start_phases if resumed and ready_ms >= _SLOW_RESUME_MS else None
     logger.info(
-        "Eager spawn: session ready for %s in %.0fms (new=%s resumed=%s)",
+        "Eager spawn: session ready for %s in %.0fms (new=%s resumed=%s)%s",
         session_key,
-        (time.monotonic() - _t0) * 1000.0,
+        ready_ms,
         is_new,
         resumed,
+        " steps=" + ",".join(f"{name}:{ms:.0f}" for name, ms in phases.items()) if phases else "",
     )
     if allow_resume and resumed:
         _schedule_prefetch_ttl(state, slot, session_key)

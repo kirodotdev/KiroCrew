@@ -537,3 +537,11 @@ def test_one_messages_chunks_are_joined_and_others_are_not(cap):
     texts = [f["params"]["update"]["content"]["text"] for f in out if "params" in f]
     assert texts == ["ab", "c"]
     assert len(out) == 3
+
+
+def test_initialize_names_the_client_the_way_crew_does(cap):
+    # The engine names a model request's origin from clientInfo.name; without it
+    # an organization profile that serves Crew's origin can refuse the prompt.
+    from kiro_crew.acp.client_start import CLIENT_NAME
+
+    assert cap.initialize_params()["clientInfo"]["name"] == CLIENT_NAME

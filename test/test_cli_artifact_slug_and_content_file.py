@@ -127,6 +127,21 @@ def test_a_bad_content_file_is_one_error_line_and_exit_1(kind, argv, tmp_path, c
     assert "Traceback" not in err
 
 
+@pytest.mark.parametrize("content", [["--content", "data:image/png;base64,AA=="], []])
+def test_save_refuses_the_image_kind_and_says_how_to_keep_a_picture(content, capsys) -> None:
+    with pytest.raises(SystemExit) as exc:
+        _parse(["artifact", "save", "--name", "n", "--kind", "image", *content])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "cannot be saved from text" in err
+    assert "![alt](/absolute/path.png)" in err
+
+
+def test_save_still_takes_a_text_kind_and_list_still_filters_images() -> None:
+    assert _parse(["artifact", "save", "--name", "n", "--kind", "svg"]).kind == "svg"
+    assert _parse(["artifact", "list", "--kind", "image"]).kind == "image"
+
+
 def test_a_content_file_name_with_controls_stays_on_one_inert_line(tmp_path, capsys) -> None:
     path = tmp_path / "a\nOK: forged\x1b[2Jb.html"
     args = _parse(["artifact", "save", "--name", "n", "--content-file", str(path)])
@@ -166,6 +181,20 @@ def test_piped_bytes_that_are_not_utf8_are_one_error_line_and_exit_1(
     _pipe(monkeypatch, b"caf\xe9\n")
     assert _run_refused(_parse(["artifact", *argv])) == 1
     assert capsys.readouterr().err == "Error: could not read stdin: not UTF-8 text\n"
+
+
+@pytest.mark.parametrize("argv", _PIPED_ARGV, ids=["save", "update"])
+def test_explicit_empty_content_takes_precedence_over_piped_text(argv, monkeypatch) -> None:
+    _pipe(monkeypatch, b"piped text")
+    send = _run(_parse(["artifact", *argv, "--content", ""]), tty=False)
+    assert json.loads(send.call_args[0][0].data)["content"] == ""
+
+
+def test_update_sends_empty_content_with_a_description(monkeypatch) -> None:
+    _pipe(monkeypatch, b"")
+    args = _parse(["artifact", "update", "s1", "--content", "", "--description", "Cleared"])
+    send = _run(args, tty=False)
+    assert json.loads(send.call_args[0][0].data) == {"content": "", "description": "Cleared"}
 
 
 def test_an_empty_pipe_to_update_leaves_the_content_untouched(monkeypatch) -> None:

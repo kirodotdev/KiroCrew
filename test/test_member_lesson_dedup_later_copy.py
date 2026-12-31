@@ -3,9 +3,10 @@
 ``memory_lesson_dedup._resolve_pending`` folds the stored lessons among themselves
 (person-taught first, then newest) and compares a pending row with one row per
 group: the first, in that order, written before the pending row. A later copy that
-leads its group gives way to the older row it folded, so the pending near-copy is
-retired under ``enforce`` and counted under ``shadow``. Counts rows and log
-counters, never time.
+leads its group gives way to the older row it folded, and, since that copy comes
+before the pending near-copy in leader order, the near-copy is retired under
+``enforce``. A group led by an older inferred lesson keeps the near-copy. Counts
+rows, log counters and the leader each fold chose, never time.
 """
 
 from __future__ import annotations
@@ -83,20 +84,19 @@ def _vector_folds(store, mode: str) -> int:
     return sum(json.loads(r[0]).get(mode, {}).get("vector_folds", 0) for r in rows)
 
 
-def _shadow_leader_rules(store) -> list[str]:
-    with store._db_lock:
-        ids = store.db.execute(
-            "SELECT value FROM memory_meta WHERE key GLOB ?", (mld.IDS_PREFIX + "*",)
-        ).fetchall()
-        leaders = [e["leader"] for r in ids for e in json.loads(r[0]) if e["step"] == "vector"]
-        return [
-            json.loads(
-                store.db.execute(
-                    "SELECT value_json FROM semantic_memory WHERE key = ?", (key,)
-                ).fetchone()[0]
-            )["rule"]
-            for key in leaders
-        ]
+def _spy_leaders(monkeypatch) -> list[str]:
+    """The rule of each leader the vector step finds, in order."""
+    found: list[str] = []
+    real = mld.leader_of
+
+    def spy(candidate, leaders):
+        leader = real(candidate, leaders)
+        if leader is not None and candidate.vector is not None:
+            found.append(leader.text)
+        return leader
+
+    monkeypatch.setattr(mld, "leader_of", spy)
+    return found
 
 
 def _stored_rule_then_queued_near_copy(store, monkeypatch, mode: str) -> None:
@@ -106,14 +106,16 @@ def _stored_rule_then_queued_near_copy(store, monkeypatch, mode: str) -> None:
     _consolidate(store, RULE_NEAR, mode=mode, n=2)  # queued, waiting for its vector
 
 
-def test_shadow_counts_the_fold_enforce_makes_after_a_later_textual_copy(store, monkeypatch):
-    _stored_rule_then_queued_near_copy(store, monkeypatch, "shadow")
-    # Shadow writes the textual copy (enforce would skip it) before the sweep runs.
-    _consolidate(store, RULE_CASE, mode="shadow", n=3)
+def test_enforce_retires_into_the_older_rule_after_a_later_textual_copy(store, monkeypatch):
+    _stored_rule_then_queued_near_copy(store, monkeypatch, "enforce")
+    # A textual copy written while the flag was off lands before the sweep runs.
+    _consolidate(store, RULE_CASE, mode="off", n=3)
+    leaders = _spy_leaders(monkeypatch)
     store.backfill_missing_embeddings(pace=False)
-    # Enforce, given the same inputs, retires RULE_NEAR into RULE: one vector fold.
-    assert _vector_folds(store, "shadow") == 1
-    assert _shadow_leader_rules(store) == [RULE]
+    # RULE_NEAR is retired into RULE, not into the later copy: one vector fold.
+    assert _vector_folds(store, "enforce") == 1
+    assert leaders == [RULE]
+    assert _live_rules(store) == sorted([RULE, RULE_CASE])
 
 
 @pytest.mark.parametrize("source", ["user_explicit", "agent"])
@@ -169,18 +171,21 @@ def test_a_copy_stamped_at_the_same_instant_as_the_new_row_retires_nothing(store
 
 
 def test_with_no_later_copy_the_newest_older_row_still_leads(store, monkeypatch):
-    monkeypatch.setattr(mld, "configured_mode", lambda: "shadow")
+    monkeypatch.setattr(mld, "configured_mode", lambda: "enforce")
     _consolidate(store, RULE, mode="off", n=1)
     _consolidate(store, RULE_CASE, mode="off", n=2)  # an older copy, written before the sweep
     store.backfill_missing_embeddings(pace=False)
-    _consolidate(store, RULE_NEAR, mode="shadow", n=3)
+    _consolidate(store, RULE_NEAR, mode="enforce", n=3)
+    leaders = _spy_leaders(monkeypatch)
     store.backfill_missing_embeddings(pace=False)
     # Every stored row predates the near-copy, so the group's leader is the newest one.
-    assert _shadow_leader_rules(store) == [RULE_CASE]
-    assert _vector_folds(store, "shadow") == 1
+    assert leaders == [RULE_CASE]
+    # That leader is an older inferred lesson, so the near-copy is kept.
+    assert _vector_folds(store, "enforce") == 0
+    assert RULE_NEAR in _live_rules(store)
 
 
-def test_a_new_row_folds_into_an_older_new_row_of_the_same_sweep(store, monkeypatch):
+def test_a_new_row_is_checked_against_an_older_new_row_of_the_same_sweep(store, monkeypatch):
     monkeypatch.setattr(mld, "configured_mode", lambda: "enforce")
     _consolidate(store, RULE, mode="enforce", n=1)
     _consolidate(store, RULE_NEAR, mode="enforce", n=2)
@@ -188,6 +193,9 @@ def test_a_new_row_folds_into_an_older_new_row_of_the_same_sweep(store, monkeypa
     with store._db_lock:
         pending = mld._kind_log._loads_list(mld._kind_log._read(store.db, mld.PENDING_KEY))
     assert len(pending) == 2
+    leaders = _spy_leaders(monkeypatch)
     store.backfill_missing_embeddings(pace=False)
-    assert _live_rules(store) == [RULE]
-    assert _vector_folds(store, "enforce") == 1
+    # RULE_NEAR matches RULE, the older new row, and is kept as the newer one.
+    assert leaders == [RULE]
+    assert _live_rules(store) == sorted([RULE, RULE_NEAR])
+    assert _vector_folds(store, "enforce") == 0

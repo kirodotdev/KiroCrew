@@ -117,11 +117,15 @@ import os
 import stat
 import threading
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import config_dir
 from kiro_crew.sel import sel_hmac_key_path
+
+if TYPE_CHECKING:
+    import asyncio
 
 # The hardened primitives are IMPORTED, not re-implemented. Both are security
 # behaviour rather than convenience: ``_read_regular_nofollow`` is the symlink /
@@ -358,7 +362,7 @@ def _write_mapping(path: Path, key: bytes | None, token: str, session_key: str) 
         logger.warning("could not publish identity mapping", exc_info=True)
 
 
-def schedule_session_token_publish(token: str, session_key: str) -> None:
+def schedule_session_token_publish(token: str, session_key: str) -> asyncio.Future[None] | None:
     """Publish the mapping without blocking the event loop. Safe from sync code.
 
     ``rekey()`` is synchronous and is called from the event loop, while
@@ -369,9 +373,11 @@ def schedule_session_token_publish(token: str, session_key: str) -> None:
     publishes inline when there is none, so a CLI or test context still gets the
     file written rather than silently skipped.
 
-    Fire-and-forget, like ``mcp_gateway.claim.schedule_claim``: the identity a turn
-    resolves is republished by the next turn anyway, so a lost publication costs at
-    most the window before it and must never fail a claim.
+    Returns the executor's future, or None when nothing was offloaded. Like
+    ``mcp_gateway.claim.schedule_claim``, the caller need not await it: the identity
+    a turn resolves is republished by the next turn anyway, so a lost publication
+    costs at most the window before it and must never fail a claim. A rekey's async
+    caller awaits it through ``mcp_gateway.claim.await_rekey_handoff``.
 
     Both arguments are TYPE-checked, not merely truth-checked, and for the same
     reason ``schedule_claim`` type-checks its socket path and pid: every caller
@@ -382,22 +388,22 @@ def schedule_session_token_publish(token: str, session_key: str) -> None:
     without one.
     """
     if not isinstance(token, str) or not isinstance(session_key, str):
-        return
+        return None
     if not token or not session_key:
-        return
+        return None
     import asyncio
 
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         publish_session_token(token, session_key)
-        return
+        return None
     # Imported here rather than at module scope: this module is imported by the
     # kirocrew-core stdio MCP server for VERIFICATION only, and that side must not
     # pay for the executor module's import graph.
     from kiro_crew.executors import identity_executor
 
-    loop.run_in_executor(identity_executor(), publish_session_token, token, session_key)
+    return loop.run_in_executor(identity_executor(), publish_session_token, token, session_key)
 
 
 def verify_session_token(token: str) -> str:

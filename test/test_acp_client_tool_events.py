@@ -237,8 +237,8 @@ class TestExtractToolEvent:
         """A diff content block still marks the write plane even when the
         backend's own ``kind`` is not ``edit`` (e.g. ``read`` or unset) --
         ``is_edit_call`` ORs ``diff_path`` with ``kind`` precisely so an
-        agent-influenced ``kind`` cannot hide a real file write from
-        ``tool.risk``'s caution carve-out."""
+        agent-influenced ``kind`` cannot hide a real file write from the hook
+        edit gate."""
         client = AcpClient()
         from kiro_crew.acp.types import JsonRpcMessage
 

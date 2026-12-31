@@ -203,7 +203,13 @@ async def _capture(backend: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, A
     monkeypatch.setattr(runtime_mod, "publish_session_token", lambda token, key: None)
 
     async def _fake_kas_agents(
-        agent, *, member_dispatch=False, crew_panel=False, session_key="", session_cwd=None
+        agent,
+        *,
+        member_dispatch=False,
+        crew_panel=False,
+        session_key="",
+        session_cwd=None,
+        worker_stub_names=None,
     ):
         # The real projection reads ~/.kiro/agents; the GATE it is behind is what
         # this capture is about, so the payload is pinned and the gate is not.
@@ -399,7 +405,10 @@ def test_handshake_params_come_from_the_shared_constants() -> None:
         **ACP_CLIENT_CAPABILITIES,
         "_meta": {
             "kiro": {
-                "settings": {"codeIntelligence": {"enabled": True}},
+                "settings": {
+                    "codeIntelligence": {"enabled": True},
+                    "knowledge": {"enabled": True},
+                },
                 "openExternalUrl": True,
                 "userInput": True,
                 "approveForMeOption": True,

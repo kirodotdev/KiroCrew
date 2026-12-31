@@ -31,12 +31,15 @@ drop stops at the first one that is not a status, a tools snapshot or an options
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
+from kiro_crew.acp import kas_wire
 from kiro_crew.acp.types import (
     METHOD_KAS_MCP_STATUS,
     METHOD_KAS_TOOLS_CHANGED,
     METHOD_SESSION_UPDATE,
+    UPDATE_SESSION_INFO,
     JsonRpcMessage,
 )
 
@@ -63,6 +66,25 @@ def _kind(msg: Any) -> str | None:
         if isinstance(update, dict) and update.get("sessionUpdate") == "config_option_update":
             return _OPTIONS
     return None
+
+
+def is_resent_state(msg: Any) -> bool:
+    """Whether *msg* is state a KAS engine re-sends to idle sessions, which says nothing about work.
+
+    One of the three kinds above, or the context usage report the engine sends with
+    each new MCP status.
+    """
+    if _kind(msg) is not None:
+        return True
+    if not isinstance(msg, JsonRpcMessage) or msg.id is not None:
+        return False
+    if msg.method != METHOD_SESSION_UPDATE or not isinstance(msg.params, dict):
+        return False
+    update = msg.params.get("update")
+    if not isinstance(update, dict) or update.get("sessionUpdate") != UPDATE_SESSION_INFO:
+        return False
+    kiro = kas_wire.kiro_meta(update)
+    return kiro is not None and kiro.get(kas_wire.FIELD_KIND) == kas_wire.KIND_CONTEXT_USAGE
 
 
 def _status_view(params: dict[str, Any]) -> dict[str, Any]:
@@ -100,6 +122,14 @@ class SessionFrameQueue(asyncio.Queue):  # type: ignore[type-arg]
         super().__init__()
         #: Whether nothing counts this queue's frames, so a superseded one may go.
         self.parked = False
+        #: Told each frame as it is queued, before anybody reads it, by the session's handle.
+        self.on_queued: Callable[[JsonRpcMessage], None] | None = None
+
+    def put_nowait(self, item: JsonRpcMessage | None) -> None:
+        super().put_nowait(item)
+        # One read ahead and put back has its number: it opens no second turn.
+        if self.on_queued is not None and item is not None and item.live_turn is None:
+            self.on_queued(item)
 
     def drop_superseded_by(self, msg: JsonRpcMessage) -> bool:
         """Remove the unread frame *msg* makes redundant; whether one was removed.

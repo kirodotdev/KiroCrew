@@ -1165,6 +1165,48 @@ test("managed command env is CONSTRUCTED: nothing the shell reads as code is inh
   assert.strictEqual(optsList[0].cwd, "/");
 });
 
+// On Windows the PATH and the SystemRoot a marker command runs under are the
+// Windows directory the kernel names, never a SystemRoot the user's own
+// environment points elsewhere.
+test("on Windows the managed PATH and SystemRoot ignore a planted SystemRoot", async (t) => {
+  const fs = require("node:fs");
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  const origRoot = process.env.SystemRoot;
+  t.after(() => {
+    Object.defineProperty(process, "platform", platform);
+    if (origRoot === undefined) delete process.env.SystemRoot;
+    else process.env.SystemRoot = origRoot;
+  });
+  const { deps } = makeDeps({
+    externallyManaged: { managedBy: "m", updateCommand: "/usr/bin/apply", checkCommand: "/usr/bin/check" },
+  });
+  const { optsList, restore } = stubSpawn({ code: 0, out: "1.5.0.5" });
+  t.after(restore);
+  const u = initAutoUpdate(deps);
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  process.env.SystemRoot = "C:\\Planted";
+  const realpath = fs.realpathSync.native;
+  t.mock.method(fs.realpathSync, "native",
+    (p) => (p === "\\\\?\\GLOBALROOT\\SystemRoot" ? "\\\\?\\D:\\Windows" : realpath(p)));
+  await u.check();
+  Object.defineProperty(process, "platform", platform);
+  assert.strictEqual(optsList.length, 1, "the check shelled exactly one command");
+  assert.strictEqual(optsList[0].env.PATH, "D:\\Windows\\System32;D:\\Windows");
+  assert.strictEqual(optsList[0].env.SystemRoot, "D:\\Windows");
+});
+
+test("the managed command runs with no console window on Windows", async (t) => {
+  const { deps } = makeDeps({
+    osPlatform: "win32",
+    externallyManaged: { managedBy: "m", updateCommand: "pkgtool update kirocrew", checkCommand: "pkgtool check kirocrew" },
+  });
+  const { optsList, restore } = stubSpawn({ code: 0, out: "1.5.0.5" });
+  t.after(restore);
+  await initAutoUpdate(deps).check();
+  assert.strictEqual(optsList.length, 1, "the check shelled exactly one command");
+  assert.strictEqual(optsList[0].windowsHide, true, "cmd.exe would otherwise open a console window over the app");
+});
+
 // ---------------------------------------------------------------------------
 // relaunchPath (#22774). A macOS app opened from the Dock was started as its
 // version's own payload path, and a bare app.relaunch() re-runs that path, so a

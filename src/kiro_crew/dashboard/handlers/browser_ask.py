@@ -3,7 +3,7 @@
 Three legs, three trust classes:
 
 * :func:`run_ask` -- the ``browser`` op ``ask``, called from ``/api/browser/op``
-  (internal secret) under the op lock and the session's fence, after the tab is
+  (internal secret) under the chat window's lock and the session's fence, after the tab is
   bound and its stream is running. It binds the ask to the page
   (``browser_harness.quick_ask.bind_ask``) and puts it on the card.
 * ``POST /api/browser/ask/poll`` (internal secret, strict path) -- the parked
@@ -108,11 +108,18 @@ def _refused(code: str) -> dict[str, Any]:
 
 
 async def run_ask(
-    hub: LiveHub, key: str, args: dict[str, Any], *, own_origins: tuple[str, ...] = ()
+    hub: LiveHub,
+    key: str,
+    args: dict[str, Any],
+    *,
+    own_origins: tuple[str, ...] = (),
+    asks_nobody: bool = False,
 ) -> dict[str, Any]:
     """The ``ask`` op's result: ``{ok, ask_id, expires_at}``, or ``{ok, outcome: refused, code}``.
 
     *own_origins* is the gateway's live ``allowed_origins``, for the page and frame gate.
+    *asks_nobody*: the caller's turn is a Bot's job wake (``browser_card_ask.asks_nobody``),
+    which puts nothing on a card.
     """
     from kiro_crew.dashboard.handlers.browser_ops import committed_url_allowed
 
@@ -120,6 +127,8 @@ async def run_ask(
         spec = qa.parse_ask(args)
     except qa.AskError as exc:
         return _refused(exc.code)
+    if asks_nobody:
+        return _refused("no_asker")
     sess = hub.get(key)
     if sess is not None and sess.ask is not None:
         # Pending, or answered but not yet read by its parked poll: replacing it
@@ -168,6 +177,26 @@ async def _finish(hub: LiveHub, key: str, ask: qa.QuickAsk, action: str, outcome
     await hub.ask_changed(key)
 
 
+async def handed_back(hub: LiveHub, key: str) -> None:
+    """The person is handing the browser back (Esc or Hand back on the card).
+
+    A takeover the card made while an ask waited ends that ask, done or not: the
+    agent looks at the page to see which. Not a ``confirm``: its click needs
+    the person's own Confirm, which a hand-back does not say. A takeover the ask
+    itself made is :func:`_tick`'s, and an answer in flight settles the ask itself.
+    """
+    sess = hub.get(key)
+    ask = sess.ask if sess is not None else None
+    if ask is None or not hub.in_control(key) or ask.lock.locked():
+        return
+    if ask.phase != qa.PHASE_WAITING or ask.spec.kind == "confirm":
+        return
+    if asyncio.get_running_loop().time() >= ask.deadline:
+        await _finish(hub, key, ask, "timeout", qa.TIMED_OUT)
+    else:
+        await _finish(hub, key, ask, "hand_back", qa.PASSED)
+
+
 async def _tick(hub: LiveHub, key: str, ask: qa.QuickAsk) -> None:
     """Lazy upkeep on every poll: the deadline, and a human_check's takeover.
 
@@ -211,6 +240,7 @@ async def _tick(hub: LiveHub, key: str, ask: qa.QuickAsk) -> None:
 async def api_browser_ask_poll(request: web.Request) -> web.Response:
     """POST /api/browser/ask/poll -- ``{session_key, ask_id}`` -> ``{done, outcome?}``."""
     from kiro_crew.dashboard.handlers.browser_ops import live_session_key
+    from kiro_crew.dashboard.handlers.browser_session_key import session_key_refusal
 
     if request.get("internal_auth") is not True:
         return web.json_response({"error": "loopback only", "code": "loopback_only"}, status=403)
@@ -222,6 +252,8 @@ async def api_browser_ask_poll(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "session_key required", "code": "session_key_required"}, status=400
         )
+    if (mismatched := await session_key_refusal(request, body["session_key"])) is not None:
+        return mismatched
     # A deny ends the parked ask: the tool reads the code and stops waiting.
     denied = await browse_refusal(session_key=body["session_key"], audit=False)
     if denied is not None:
@@ -382,6 +414,7 @@ async def _act(
             # meanwhile (the turn folded it), and a late write or click must not land.
             if ask.outcome or asyncio.get_running_loop().time() >= ask.deadline:
                 return _fail(409, "stale")
+            hub.page_used(key)
             if action == "fill" and ask.spec.sign_in_takeover:
                 assert values is not None
                 await qa.sign_in(probe, ask, values, getattr(stream, "frames", None))
@@ -477,4 +510,4 @@ async def _take_over(hub: LiveHub, key: str, ask: qa.QuickAsk, probe: qa.PagePro
     return _ok()
 
 
-__all__ = ["api_browser_ask_answer", "api_browser_ask_poll", "run_ask"]
+__all__ = ["api_browser_ask_answer", "api_browser_ask_poll", "handed_back", "run_ask"]

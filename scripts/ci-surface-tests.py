@@ -31,8 +31,10 @@ Usage
 one job can name the list every Windows shard of a run must hold.
 
 Prints one repo-relative path per line (empty output = nothing needs to run).
-``--summary`` adds counts on stderr. Exit 2 on a usage/environment error, in
-which case the caller MUST fall back to running the full suite.
+``--summary`` adds counts on stderr. Exit 2 on a usage/environment error, and 3
+when a must-run file's name cannot be listed one per line (``listable`` in
+``scripts/ci_test_selection_enforce.py``); in
+either case the caller MUST fall back to running the full suite.
 """
 
 from __future__ import annotations
@@ -43,6 +45,15 @@ import os
 import re
 import sys
 from pathlib import Path
+
+# The repository root joins sys.path only when it is missing. A test process that
+# loads this file already has it behind ``test/``; moved to the front there, it
+# would make a child that a later test spawns import the root ``conftest.py`` as
+# ``conftest``.
+_ROOT_DIR = str(Path(__file__).resolve().parents[1])
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
+from scripts.ci_test_selection_enforce import listable  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # What counts as "the other surface" for a BACKEND (pytest) file.
@@ -312,6 +323,14 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
 
+    unlistable = [rel for rel in paths if not listable([rel])]
+    if unlistable:
+        print(
+            f"{len(unlistable)} must-run file(s) cannot be listed one per line, "
+            f"such as {unlistable[0]!r}: the caller runs the full suite.",
+            file=sys.stderr,
+        )
+        return 3
     # UTF-8 whatever the host's locale: the list is read back as UTF-8 by the
     # pytest plugin and hashed as bytes by the job that names its digest. A
     # Windows shard would otherwise write a non-ASCII path in its code page.

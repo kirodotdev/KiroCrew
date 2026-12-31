@@ -1,13 +1,110 @@
-"""The response header values and cache policies the dashboard sets besides its CSP.
+"""The response header values and cache policies the dashboard sets.
 
-The Permissions-Policy, the CORS and Private Network Access answer for ``/vendor/``,
-and the cache-control policies for hashed assets, worker chunks and everything else.
-Pure data: ``kiro_crew.dashboard.server`` imports every name here and is the only
-module that does, so the server's binding is the one its security-headers owner reads
-and the one a test rebinds.
+The Content-Security-Policy, the Permissions-Policy, the CORS and Private Network Access
+answer for ``/vendor/``, and the cache-control policies for hashed assets, worker chunks
+and everything else. Pure data: ``kiro_crew.dashboard.server`` and
+``kiro_crew.dashboard.first_stage`` import every name here and are the only modules that
+do, so each one's binding is the one its copy of the security-headers owner reads and the
+one a test rebinds.
 """
 
 from __future__ import annotations
+
+# Base Content-Security-Policy applied to all dashboard responses.
+# See ``_apply_security_headers`` for the full rationale and the
+# instances-mode ``frame-src`` extension.
+_BASE_CSP = (
+    "default-src 'self'; "
+    # https://esm.sh: MCP App (SEP-1865) srcdoc iframes INHERIT this header
+    # CSP (a srcdoc document has no HTTP response of its own), and the real
+    # excalidraw/pdf MCP apps load their ESM runtime (React, @excalidraw/…)
+    # from esm.sh via importmap. Without these allowances the app's module
+    # imports are blocked no matter what the per-app srcdoc <meta> CSP says
+    # (when two policies apply, the most restrictive wins per directive).
+    # Same pattern as the widget CDN allowances (tailwind/jsdelivr/cdnjs).
+    # 'wasm-unsafe-eval': the Pierre highlight workers tokenize with the
+    # shiki-wasm engine (website/src/pierre/config.ts, PIERRE_REGEX_ENGINE —
+    # chosen there because the JS engine has no backtracking ceiling and a
+    # pathological grammar match kills the renderer as a cage OOM).
+    # WebAssembly.compile/instantiate requires this source expression in the
+    # executing context's script-src, and a same-origin worker takes its CSP
+    # from its own script RESPONSE — this header — not from the document that
+    # spawned it. Without it the tokenizer worker's WASM instantiation is
+    # refused and every diff surface dies on first highlight. It permits ONLY
+    # WebAssembly compilation, never JS eval ('unsafe-eval' stays out).
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' "
+    "https://cdn.tailwindcss.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com "
+    "https://esm.sh; "
+    # The UI's two brand faces (Space Grotesk, JetBrains Mono) are served from
+    # this origin (website/src/assets/fonts/, hashed into /assets/ by Vite), so
+    # style-src and font-src name no third-party font host; 'self' covers them.
+    "style-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.jsdelivr.net "
+    "https://esm.sh; "
+    "img-src 'self' data: blob: https:; "
+    "font-src 'self' data: https://esm.sh; "
+    # Loopback http(s) origins ({connect_src_extra}) mirror the frame-src note
+    # below: WebPreviewPanel does not merely FRAME the local dev server, it also
+    # polls it with a no-cors `fetch` liveness probe (a cross-origin iframe
+    # cannot report that its server died). Framing without connecting made that
+    # probe throw on every tick, so two strikes flipped a perfectly healthy
+    # preview to "server stopped responding" and unmounted the iframe. The
+    # probe is no-cors, so no response data is ever readable — this admits the
+    # reachability check only, and to the same origins frame-src already allows.
+    "connect-src 'self' ws://localhost:* ws://127.0.0.1:* "
+    "https://esm.sh{connect_src_extra}; "
+    "media-src 'self' blob:; "
+    "worker-src 'self' blob:; "
+    # https://*.cloudfront.net: live preview iframes for deployed webapp
+    # artifacts (WebAppArtifactCard / WebAppThumb). The artifact-deploy
+    # contract only ever produces `<dist-id>.cloudfront.net` URLs; the FE
+    # additionally gates on that exact host shape (framablePreviewUrl) so a
+    # crafted webapp_metadata URL on any other host is never framed.
+    # http://127.0.0.1:* / http://localhost:*: the Web Preview panel
+    # (WebPreviewPanel) frames a local dev/static server. Always admitted so
+    # the feature works in the packaged dashboard, not only in instances mode.
+    # The panel isolates the preview host from the dashboard host
+    # (isolatePreviewHost) so host-scoped dashboard cookies are never sent to
+    # the framed server. The *.localhost tunnel wildcard stays instances-gated.
+    # Also appended: the exact https origins enabled, trusted apps declare in
+    # ui.frameSources (apps/frame_sources.py), for iframes their pages draw.
+    "frame-src 'self' blob: https://*.cloudfront.net{frame_src_extra}; "
+    # form-action does not fall back to default-src, so without it an injected
+    # <form> could post to any host. Every dashboard form posts to its own origin.
+    "object-src 'none'; base-uri 'self'; form-action 'self'; "
+    "frame-ancestors {frame_ancestors}"
+)
+
+# Loopback preview origins — always framable AND connectable (see the
+# frame-src / connect-src notes above). Aligned with the URLs
+# WebPreviewPanel.normalizeUrl accepts: http+https on every loopback host, so a
+# preview never renders blank due to a CSP-blocked frame, nor gets declared
+# unreachable due to a CSP-blocked liveness probe.
+#
+# IPv6 loopback ([::1]) is deliberately OMITTED. A CSP host-source that pairs a
+# bracketed IPv6 literal with a wildcard port — `http://[::1]:*` — is invalid
+# per the CSP grammar, so Chromium drops that ENTIRE source and logs
+# "contains an invalid source: 'http://[::1]:*'". Because the source was being
+# dropped anyway, `[::1]:*` never actually admitted anything; removing it is
+# behaviour-preserving for IPv4 loopback (127.0.0.1 / localhost / 0.0.0.0, whose
+# non-bracketed literals accept a wildcard port) and only silences the console
+# error the pet page surfaced. There is no wildcard-port form Chromium accepts
+# for a bracketed IPv6 host, so IPv6 loopback preview cannot be expressed here
+# without pinning a specific port — which the arbitrary-port preview use case
+# rules out.
+# The client mirrors this set in `isEmbeddableLoopbackOrigin`
+# (website/src/lib/tunnelOrigin.ts) to decide, before mounting a remote-crew
+# pane, whether the dashboard's own origin can embed it. Edit the two in step:
+# admitting a new frame-src origin here (e.g. [::1] or https *.localhost) while
+# the client stays unchanged leaves the pane silently refused on an origin the
+# server now allows.
+_LOOPBACK_FRAME_SRC = (
+    " http://127.0.0.1:* http://localhost:* http://0.0.0.0:*"
+    " https://127.0.0.1:* https://localhost:* https://0.0.0.0:*"
+)
+# Additional tunnel wildcard, only when the instances feature is enabled.
+# Mirrored client-side in isEmbeddableLoopbackOrigin (see above).
+_INSTANCES_FRAME_SRC_EXTRA = " http://*.localhost:*"
+
 
 # Permissions-Policy header. Chrome 143+ changed the default policy so
 # that clipboard-write is DENIED unless explicitly allowlisted, even in

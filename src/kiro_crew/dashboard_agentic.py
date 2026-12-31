@@ -754,7 +754,7 @@ def fields_for_agent(
     current = values if isinstance(values, Mapping) else None
     stamps = written_at if isinstance(written_at, Mapping) else {}
     upkeep = dashboard_upkeep.upkeep_rows(instance.manifest, slug)
-    # Preview on, and only with a read in hand: each agentic row then says how long
+    # Outside LTS, and only with a read in hand: each agentic row then says how long
     # its value stays current and whether it is out of date now (``stale_line``'s rule).
     aging = current is not None and stale_fields_enabled()
     stale_after: dict[str, str] = {}
@@ -1182,10 +1182,12 @@ def _unresolved_reason(reason: str, fold: str, path: str) -> str:
     return crewmate_prompts.fill("dashboard.reason_path_missing", fold=fold, path=path)
 
 
-def _unresolved_fold_fields(slug: str, member: str, manifest: TemplateManifest) -> dict[str, str]:
+def _unresolved_fold_fields(
+    slug: str, member: str, manifest: TemplateManifest, state: Any = None
+) -> dict[str, str]:
     """The fold fields of *manifest* that do not resolve for this crewmate, with why.
 
-    The page's own read (``member_dashboard.read_fields``), so the crewmate is told
+    The page's own read (``member_dashboard.read_fields`` with *state*), so the crewmate is told
     about the fields its reader's cells are dimmed for. A TREE-keyed fold has no bus
     scope, so the feed always reports its fields unresolved; they are read cold here
     the way the live page reads them, and dropped when they resolve. TOTAL: a read
@@ -1209,7 +1211,7 @@ def _unresolved_fold_fields(slug: str, member: str, manifest: TemplateManifest) 
 
         # NO WAIT for a cold fold's prime: this runs on every prompt build, and a
         # fold still priming reads as unseen, which `unresolved_line` leaves out.
-        read = read_fields(slug, member, manifest, prime_wait=0)
+        read = read_fields(slug, member, manifest, prime_wait=0, state=state)
         unresolved = dict(read.unresolved)
         tree_names = [
             name
@@ -1280,9 +1282,6 @@ def unresolved_line(manifest: TemplateManifest, unresolved: Mapping[str, str]) -
     return crewmate_prompts.fill("dashboard.unresolved", fields=listed)
 
 
-#: The feature preview (``dashboard.feature_previews``) that marks out-of-date agentic
-#: fields on the page and names them in the turn block. Off: nothing here runs.
-STALE_FIELDS_PREVIEW: Final[str] = "dashboard_stale_fields"
 #: How long an agentic value stays current when its field declares no
 #: ``stale_after_s``: a day, the daily review's cadence, so a field the crewmate
 #: keeps on that cadence is never marked.
@@ -1290,16 +1289,12 @@ AGENTIC_STALE_AFTER_DEFAULT_S: Final[int] = 24 * 3600
 
 
 def stale_fields_enabled() -> bool:
-    """Whether the :data:`STALE_FIELDS_PREVIEW` preview is on. ``False`` on any read
-    failure, so a config that cannot be read changes nothing. TOTAL."""
-    try:
-        from kiro_crew.config import KiroCrewConfig
-        from kiro_crew.edition_locks import feature_previews
+    """Whether this build marks out-of-date agentic fields on the page and names them
+    in the turn block: every build but LTS, the same edition lock as the worker grill
+    (``worker_grill.worker_grill_enabled``). Off: nothing here runs. TOTAL."""
+    from kiro_crew.edition_locks import local_enable_locked
 
-        previews = feature_previews(KiroCrewConfig.load().dashboard.feature_previews)
-    except Exception:  # noqa: BLE001 -- an unreadable config reads as off
-        return False
-    return isinstance(previews, dict) and previews.get(STALE_FIELDS_PREVIEW) is True
+    return not local_enable_locked("feature_previews")
 
 
 def stale_after_seconds(spec: FieldSpec) -> int:
@@ -1352,8 +1347,8 @@ def stale_after_map(manifest: TemplateManifest, written_at: Mapping[str, str]) -
 
 
 def page_stale_after(manifest: Any, written_at: Mapping[str, str]) -> dict[str, str] | None:
-    """``read_payload``'s ``stale_after`` for a page: :func:`stale_after_map` with the
-    preview on, ``None`` (the key left out) with it off. TOTAL: a failure is ``None``."""
+    """``read_payload``'s ``stale_after`` for a page: :func:`stale_after_map`, or
+    ``None`` (the key left out) in an LTS build. TOTAL: a failure is ``None``."""
     if not stale_fields_enabled():
         return None
     try:
@@ -1428,7 +1423,13 @@ def stale_line(
     rest = len(stale) - shown
     if rest > 0:
         listed += " " + crewmate_prompts.fill("dashboard.unresolved_more", n=str(rest))
-    return crewmate_prompts.fill("dashboard.stale", fields=listed)
+    line = crewmate_prompts.fill("dashboard.stale", fields=listed)
+    # Only the Bot's own saved package can change a field's limit in place: saving one
+    # over a template page would replace the template the person chose. The source
+    # decides, not the id: a user template may be named like a package.
+    if manifest.source == "package":
+        line += " " + crewmate_prompts.text("dashboard.stale_final")
+    return line
 
 
 def _agentic_written_at(slot: str) -> dict[str, str] | None:
@@ -1456,8 +1457,8 @@ def _agentic_written_at(slot: str) -> dict[str, str] | None:
 
 
 def stale_notice(manifest: TemplateManifest, slot: str) -> str:
-    """:func:`stale_line` for the page on *slot*, or ``""``. The caller checks the
-    preview (:func:`stale_fields_enabled`) first. TOTAL."""
+    """:func:`stale_line` for the page on *slot*, or ``""``. The caller checks
+    :func:`stale_fields_enabled` first. TOTAL."""
     import time
 
     if not agentic_fields(manifest):
@@ -1488,8 +1489,8 @@ def _member_page_manifest(slug: str) -> TemplateManifest | None:
 
 def member_stale_line(slug: str, member: str) -> str:
     """:func:`stale_line` for crewmate *member*'s page in force, for a check-in wake, or
-    ``""``: preview off, crew panel off (no dashboard_write), no page, or nothing out of
-    date. Blocking IO. TOTAL."""
+    ``""``: an LTS build, crew panel off (no dashboard_write), no page, or nothing out
+    of date. Blocking IO. TOTAL."""
     if not slug or not member or not stale_fields_enabled() or not _crew_panel_on():
         return ""
     try:
@@ -1554,7 +1555,7 @@ def _member_slot(member: str, slug: str) -> str:
         return ""
 
 
-def turn_block(slug: str, member: str = "", *, page_tools: bool = True) -> str:
+def turn_block(slug: str, member: str = "", *, page_tools: bool = True, state: Any = None) -> str:
     """The ``[DASHBOARD]`` lines for a crewmate's turn, or ``""`` when it has none.
 
     A few lines on purpose: which page is in force, which fields are the crewmate's
@@ -1570,10 +1571,11 @@ def turn_block(slug: str, member: str = "", *, page_tools: bool = True) -> str:
     (:func:`unresolved_line`). The person's page draws no warning about such a field,
     so this line is the only place it is reported, and it leaves the block once the
     field resolves. No read is made without *member* (the apply reply) or with the
-    crew panel off, because the fix is a tool call neither can make.
+    crew panel off, because the fix is a tool call neither can make. *state*, the
+    dashboard's, makes it the tab's read: the live session's folds, not a later chain's.
 
-    With the ``dashboard_stale_fields`` preview on, the block also names each agentic
-    field that is out of date (:func:`stale_line`), read from the crewmate's DM slot.
+    Outside the LTS edition the block also names each agentic field that is out of
+    date (:func:`stale_line`), read from the crewmate's DM slot.
 
     The fields/write line, the out-of-date line and the upkeep pointer are given only
     to a session that can call the page tools (*page_tools* and the crew panel switch
@@ -1617,10 +1619,10 @@ def turn_block(slug: str, member: str = "", *, page_tools: bool = True) -> str:
     if member and writes:
         # Only when the crewmate can act: with the crew panel off there is no
         # dashboard_save to call.
-        unresolved = unresolved_line(manifest, _unresolved_fold_fields(slug, member, manifest))
-        if unresolved:
-            block += "\n" + unresolved
-    # The out-of-date line, preview on only, read from the crewmate's DM slot.
+        line = unresolved_line(manifest, _unresolved_fold_fields(slug, member, manifest, state))
+        if line:
+            block += "\n" + line
+    # The out-of-date line, never in LTS, read from the crewmate's DM slot.
     if writes and member and names and stale_fields_enabled():
         page_slot = _member_slot(member, slug)
         stale = stale_notice(manifest, page_slot) if page_slot else ""
@@ -1630,7 +1632,7 @@ def turn_block(slug: str, member: str = "", *, page_tools: bool = True) -> str:
     return block + ("\n" + dashboard_upkeep.pointer() if writes and names else "")
 
 
-def unresolved_notice(slug: str, member: str) -> str:
+def unresolved_notice(slug: str, member: str, state: Any = None) -> str:
     """The ``[DASHBOARD]`` unresolved-field line alone, for a WARM turn, or ``""``.
 
     A V2 crewmate's essentials rebuild its member section, and so :func:`turn_block`,
@@ -1638,9 +1640,9 @@ def unresolved_notice(slug: str, member: str) -> str:
     session starts, resumes or is re-injected, so a binding that breaks between warm
     turns would go unreported. This is the same line under the same gates -- the page
     in force, the crew panel on -- without the rest of the block, which
-    the section already carried. No upkeep sync: that is the section's job. With the
-    ``dashboard_stale_fields`` preview on it also carries :func:`stale_line`, which a
-    field crosses between warm turns just as a binding breaks. TOTAL.
+    the section already carried. No upkeep sync: that is the section's job. Outside the
+    LTS edition it also carries :func:`stale_line`, which a field crosses between warm
+    turns just as a binding breaks. *state* as there. TOTAL.
     """
     if not member:
         return ""
@@ -1654,8 +1656,8 @@ def unresolved_notice(slug: str, member: str) -> str:
             manifest = _package_manifest(slug)
             if manifest is None:
                 return ""
-        lines = [unresolved_line(manifest, _unresolved_fold_fields(slug, member, manifest))]
-        # The out-of-date line rides here too (preview on), under the same gates as
+        lines = [unresolved_line(manifest, _unresolved_fold_fields(slug, member, manifest, state))]
+        # The out-of-date line rides here too (never in LTS), under the same gates as
         # in `turn_block`.
         if agentic_fields(manifest) and stale_fields_enabled():
             lines.append(stale_notice(manifest, _member_slot(member, slug)))

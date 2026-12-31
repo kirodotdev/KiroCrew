@@ -62,6 +62,8 @@ async def _drain(m: mgr.GatewayManager) -> None:
     """
     while m._telemetry_tasks:
         await asyncio.gather(*tuple(m._telemetry_tasks))
+        # A gather of done tasks does not yield; let their discard callbacks run.
+        await asyncio.sleep(0)
 
 
 @pytest.fixture()

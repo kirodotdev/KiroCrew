@@ -50,7 +50,8 @@ export default memo(function DiffPanel({ filePath, original, modified, sideBySid
         </div>
       ) : (
         <div className="flex-1 overflow-auto pierre-surface">
-          <PierreFilePair oldFile={oldFile} newFile={newFile} options={options} />
+          {/* The standalone diff tab is a pair the reader opened, so it computes without a click. */}
+          <PierreFilePair oldFile={oldFile} newFile={newFile} options={options} autoLineByLine />
         </div>
       )}
       <Clickable

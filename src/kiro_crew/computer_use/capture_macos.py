@@ -41,7 +41,13 @@ The encoded frame has exactly one other consumer: :mod:`screencast`, called from
 same bytes to the dashboard's floating live view. It is a relay, not a second
 capture — no extra ``CGWindowListCreateImage`` call, no timer, no full-screen
 grab — and it re-checks ``has_secure`` plus the permitted screenshot channel
-before anything leaves the process.
+before anything leaves the process. The owner's live stream is the one other
+caller: :mod:`live_capture_macos` walks the window again and captures it through
+:func:`capture_window_frame`, the same floor and re-check without the spool.
+
+The setup desktop check measures a frame through :func:`measure_snapshot_image`:
+the same floor, window re-check and encode, with the bytes kept in memory only.
+Nothing is spooled, so no file is written and nothing can be relayed.
 
 Accepted residual risk, stated here because a reviewer will find it: the persisted
 JPEGs live in a ``0o700`` temp dir the agent can reach with ``fs_read``. That is
@@ -61,7 +67,7 @@ import time
 from dataclasses import replace
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import capture_identity, floors, macos_ffi
+from kiro_crew.computer_use import capture_identity, floors, macos_ffi, other_space_macos
 from kiro_crew.computer_use.blank_frame import BlankFrame
 from kiro_crew.computer_use.capture_identity import WindowIdentity
 from kiro_crew.computer_use.types import (
@@ -184,11 +190,36 @@ def capture_snapshot_image(
     Never raises. The accessibility tree is the primary channel, so a capture
     failure must degrade the result rather than fail the observation.
     """
+    captured = capture_window_frame(snap, max_px=max_px, quality=quality)
+    if not captured.image_jpeg:
+        return captured
+    path = persist_jpeg(captured.image_jpeg)
+    if not path:
+        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
+    # The live-view mirror is offered by ``service.snapshot`` once the frame is
+    # spooled, from one place for every backend; nothing is relayed from here.
+    return replace(captured, image_path=path)
+
+
+def capture_window_frame(snap: Snapshot, *, max_px: int, quality: int) -> Snapshot:
+    """Capture *snap*'s window into memory: the floor, the window re-check, the encode.
+
+    The half of :func:`capture_snapshot_image` before the spool, and the whole capture
+    of the owner's live stream (:mod:`live_capture_macos`), which never writes a file.
+    The snapshot comes back unchanged when the floor withholds the window, with
+    ``image_omitted`` set when an attempted capture attached nothing, and otherwise
+    with the JPEG and its encoded size. Never raises.
+    """
     # The always-on floor (secure element, truncated walk, unknown window), read
     # from the one predicate every backend shares. ``service.snapshot`` applies it
     # again to whatever any backend returns; checking here as well means a
     # withheld window is never even encoded.
     if not floors.screenshot_permitted(snap):
+        return snap
+    # The window can show another document or be on another desktop by now, and again once
+    # it was captured. Neither changes its id, its owner or its place.
+    snap = other_space_macos.picture_checked(snap)
+    if snap.image_omitted or not floors.screenshot_permitted(snap):
         return snap
 
     frame = capture_identity.capture_unchanged(
@@ -198,13 +229,12 @@ def capture_snapshot_image(
     )
     if frame is None:
         return replace(snap, image_omitted=OMITTED_WINDOW_CHANGED)
+    snap = other_space_macos.picture_checked(snap)
+    if snap.image_omitted or not floors.screenshot_permitted(snap):
+        return snap
     raw, width, height, omitted = frame
     if omitted:
         return replace(snap, image_omitted=omitted)
-
-    path = persist_jpeg(raw)
-    if not path:
-        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
     # ``dataclasses.replace``, NOT a field-by-field rebuild. Enumerating the fields
     # here made this function silently lossy: every field added to ``Snapshot``
     # afterwards was dropped whenever a screenshot was attached, and the shape of the
@@ -214,16 +244,22 @@ def capture_snapshot_image(
     # element-frame origin line from exactly those responses.) ``replace`` cannot go
     # stale; ``test_attaching_a_screenshot_preserves_EVERY_other_snapshot_field``
     # pins it field-by-field over the whole dataclass.
-    captured = replace(
-        snap,
-        image_jpeg=raw,
-        image_path=path,
-        image_width=width,
-        image_height=height,
-    )
-    # The live-view mirror is offered by ``service.snapshot`` once the frame is
-    # spooled, from one place for every backend; nothing is relayed from here.
-    return captured
+    return replace(snap, image_jpeg=raw, image_width=width, image_height=height)
+
+
+def measure_snapshot_image(snap: Snapshot, *, max_px: int = MIN_SCREENSHOT_MAX_PX) -> Snapshot:
+    """Capture and encode *snap*'s window for the desktop check, and keep nothing.
+
+    :func:`capture_window_frame` at the smallest long edge: the same floor, window
+    re-check and encode as :func:`capture_snapshot_image`, so a window the floor
+    withholds comes back unchanged, and a capture that attaches nothing sets the same
+    ``image_omitted`` code. A frame sets ``image_jpeg`` and the encoded size, so the
+    caller can measure it, and nothing is spooled: no file is written and no
+    ``image_path`` is set, so nothing can relay it. The capture is a direct one, so on
+    macOS 15 and later it is what makes macOS ask whether the responsible app may
+    capture the screen. Never raises.
+    """
+    return capture_window_frame(snap, max_px=max_px, quality=DEFAULT_SCREENSHOT_JPEG_QUALITY)
 
 
 def _window_identity(window_id: int) -> "WindowIdentity | None":
@@ -385,7 +421,9 @@ __all__ = [
     "SCREENSHOT_PIXEL_BUDGET",
     "budget_long_edge",
     "capture_snapshot_image",
+    "capture_window_frame",
     "ensure_shots_dir",
+    "measure_snapshot_image",
     "persist_jpeg",
     "shots_dir",
     "trim_shots_dir",

@@ -357,7 +357,7 @@ export default function RemoteArtifactDetailPage() {
       <>
         <div className="sticky top-0 z-10 bg-bg border-b border-border">
           <PageHeader title={i18nT('pages.remoteArtifactDetailPage.remote_artifact')} subtitle={externalId} />
-          <div className="px-4 md:px-6 py-2 flex flex-wrap items-center gap-2">
+          <div className="pl-rail-offset-4 pr-rail-offset-4 md:pl-rail-offset-6 md:pr-rail-offset-6 py-2 flex flex-wrap items-center gap-2">
             <Btn onClick={() => navigate('/artifacts')} className="flex items-center gap-1">
               <ArrowLeft size={13} /> {i18nT('pages.remoteArtifactDetailPage.back')}
             </Btn>
@@ -400,7 +400,7 @@ export default function RemoteArtifactDetailPage() {
     <>
       <div className="sticky top-0 z-10 bg-bg border-b border-border">
         <PageHeader title={title} subtitle={i18nT('pages.remoteArtifactDetailPage.remote_artifact_2', { provider })} />
-        <div className="px-4 md:px-6 py-2 flex flex-wrap items-center gap-2">
+        <div className="pl-rail-offset-4 pr-rail-offset-4 md:pl-rail-offset-6 md:pr-rail-offset-6 py-2 flex flex-wrap items-center gap-2">
           <Btn onClick={goBack} className="flex items-center gap-1">
             <ArrowLeft size={13} /> {i18nT('pages.remoteArtifactDetailPage.back')}
           </Btn>

@@ -42,6 +42,8 @@ NOTE_CAME_TO_FRONT = (
 CAUSE_ACTION = "action"
 CAUSE_LAUNCH = "launch"
 OUTCOME_LEFT = "left"
+#: Nothing outlives the call: what was borrowed for it is given back at its end.
+OUTCOME_IN_CALL = "in-call"
 
 
 def took_front(before: "bool | None", after: "bool | None") -> bool:
@@ -79,6 +81,7 @@ __all__ = [
     "CAUSE_LAUNCH",
     "LAUNCH_ACTIVATION_SETTLE_SECS",
     "NOTE_CAME_TO_FRONT",
+    "OUTCOME_IN_CALL",
     "OUTCOME_LEFT",
     "took_front",
     "watch_launch",

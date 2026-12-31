@@ -183,8 +183,7 @@ class TestBuildConfig:
 
     @pytest.mark.parametrize("stamp", ["nightly", "stable", ""])
     def test_kas_bundle_loads_off_when_unset_on_every_build(self, tmp_path, monkeypatch, stamp):
-        # The build's preference is a per-spawn route rule (acp.kas_build_default),
-        # never a loaded value: unset loads off on every build.
+        # Unset loads off on every build: the setting is never a build preference.
         from kiro_crew import build_channel
 
         monkeypatch.setattr(build_channel, "_BAKED_BUILD_CHANNEL", stamp)
@@ -428,7 +427,7 @@ class TestReadConfigDocument:
         assert doc.base_shadow == {"agent": {"model": "base", "streaming": False}}
 
     def test_only_a_disk_read_finds_an_adoptable_default(self, config_home, monkeypatch):
-        _write(config_home / "config.json", {"agent": {"subagent_timeout_secs": 1800}})
+        _write(config_home / "config.json", {"agent": {"chat_turn_timeout_secs": 7200}})
         stats: list[tuple] = []
         real = loader._config_fingerprint
 
@@ -439,7 +438,7 @@ class TestReadConfigDocument:
         monkeypatch.setattr(loader, "_config_fingerprint", counting)
         first = loader.read_config_document()
         second = loader.read_config_document()
-        assert [e.dotted_key for e in first.adoptable] == ["agent.subagent_timeout_secs"]
+        assert [e.dotted_key for e in first.adoptable] == ["agent.chat_turn_timeout_secs"]
         assert second.adoptable == []
         assert second.data == first.data
         assert second.content_digest == first.content_digest

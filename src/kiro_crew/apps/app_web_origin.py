@@ -54,6 +54,7 @@ import yarl
 from aiohttp import web
 from multidict import CIMultiDict
 
+from kiro_crew.relay_client.proxy_env import env_proxy_for
 from kiro_crew.sel import sel, sel_is_warm
 
 if TYPE_CHECKING:
@@ -203,6 +204,8 @@ def parse_app_host(raw_host: str) -> tuple[str, str] | None | bool:
 def dashboard_loopback_origins(allowed_origins: Iterable[str]) -> list[str]:
     """The dashboard's loopback origins: its own names, on every port it serves.
 
+    A pod's own link host counts on its own port only (``kc-pod-<port>.localhost``).
+
     Read from the live CSRF allowlist, so the gateway's bound port and every port
     the operator opted in through ``KIROCREW_ALLOWED_LOOPBACK_PORTS`` count, and
     nothing else does. Sorted, so a header built from them is stable.
@@ -214,7 +217,8 @@ def dashboard_loopback_origins(allowed_origins: Iterable[str]) -> list[str]:
             continue
         authority = url.raw_authority.lower()
         host = authority.rsplit(":", 1)[0]
-        if host in _DASHBOARD_LOOPBACK_HOSTS:
+        # A pod's own link host on its own port (dashboard.urls.pod_link_origin).
+        if host in _DASHBOARD_LOOPBACK_HOSTS or host == f"kc-pod-{url.explicit_port}.localhost":
             found.add(f"http://{authority}")
     return sorted(found)
 
@@ -399,16 +403,25 @@ async def _backend_port(name: str) -> int | None:
     """The tracked port of *name*'s backend when the app may be served, else None.
 
     Installed, enabled, opted in, gateway-managed and running. Every failing
-    condition answers the same, so a page cannot tell which apps are installed.
+    condition answers the same, so a page cannot tell which apps are installed; an app
+    that has not started is started and waited for, and answers the same when it is late.
     """
+    from kiro_crew.apps import boot_start
     from kiro_crew.apps.backend import get_app_backend_port
     from kiro_crew.apps.manager import get_app_manifest, is_app_enabled
 
-    manifest = await asyncio.to_thread(get_app_manifest, name)
-    if manifest is None or not manifest.backend.webOrigin:
+    def _served() -> bool:
+        manifest = get_app_manifest(name)
+        return bool(manifest and manifest.backend.webOrigin and is_app_enabled(name))
+
+    if not await asyncio.to_thread(_served):
         return None
-    if not await asyncio.to_thread(is_app_enabled, name):
-        return None
+    if boot_start.is_starting(name, backend=True):
+        # Read again after the wait: the app can be turned off or updated meanwhile.
+        if not await boot_start.bring_up(name, backend=True):
+            return None
+        if not await asyncio.to_thread(_served):
+            return None
     port = get_app_backend_port(name)
     return int(port) if port else None
 
@@ -476,6 +489,7 @@ async def _relay_http(
             data=request.content if request.body_exists else None,
             timeout=timeout,
             allow_redirects=False,
+            proxy=env_proxy_for(str(target)),
         ) as upstream:
             out = (
                 rewrite(upstream.headers.items())
@@ -612,6 +626,7 @@ async def _relay_websocket(
                 protocols=offered,
                 **_ws_connect_timeouts(),
                 max_msg_size=_MAX_WS_MESSAGE_BYTES,
+                proxy=env_proxy_for(str(target)),
                 autoclose=False,
             )
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:

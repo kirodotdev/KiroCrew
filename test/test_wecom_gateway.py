@@ -13,6 +13,7 @@ returns a client.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from types import SimpleNamespace
 from typing import Any
@@ -155,6 +156,35 @@ class TestStartup:
         assert client is not None and client.on_status is not None
         client.on_status(False, "x" * 500)
         assert len(state.wecom_connect_error) == 120
+
+    @pytest.mark.asyncio
+    async def test_a_pass_that_ran_while_the_socket_was_down_is_owed_once(self) -> None:
+        """The update resume runs its own spool notice pass on reopening; one that runs
+        while the socket is down fails its WeCom sends, so the next healthy report owes
+        the pass again, even after the post-connect pass was paid."""
+        orch = _orch(state=FakeState())
+        passes: list[asyncio.Task[None]] = []
+
+        def schedule() -> None:
+            orch._inbound_replay_task = asyncio.get_running_loop().create_task(asyncio.sleep(0))
+            passes.append(orch._inbound_replay_task)
+
+        orch._schedule_inbound_replay = schedule
+        orch._inbound_replay_task = None
+        orch._channel_transports_started = True
+        client = await maybe_start_wecom(orch)
+        assert client is not None and client.on_status is not None
+        client.on_status(True, "")
+        await passes[-1]  # up the whole time: the post-connect pass is paid
+        client.on_status(False, "connection lost")
+        schedule()  # the update resume's pass, while the socket is down
+        await passes[-1]
+        client.on_status(True, "")
+        assert len(passes) == 3
+        await passes[-1]
+        client.on_status(False, "connection lost")  # no pass since: nothing more is owed
+        client.on_status(True, "")
+        assert len(passes) == 3
 
     @pytest.mark.asyncio
     async def test_the_callback_is_wired_BEFORE_the_socket_opens(self, monkeypatch) -> None:

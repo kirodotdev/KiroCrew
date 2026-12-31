@@ -11,8 +11,9 @@ Driven end to end: the real tool, the real loopback client, the gateway's own ru
 and the real routes and store. The stall is the board lock, held by the test, which
 is what a slower ledger write ahead of this one does. Each test names the posts
 whose reply it loses, by write and attempt, and only those get a shortened client
-timeout; every other post keeps the wait the tool gives it. The last two tests call
-a route's gate directly, without the server.
+timeout; every other post keeps the wait the tool gives it. A route that raises after
+it wrote reaches the tool as aiohttp's bare 500 page, and reads as a lost reply too.
+The last two tests call a route's gate directly, without the server.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from kiro_crew.dashboard import session_control_replay as replay
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.slowloris import build_hardened_runner
 from kiro_crew.mcp_core_parts import gateway
+from kiro_crew.metrics import work as work_metrics
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 CONDUCTOR = "chat-b067-conductor"
@@ -321,6 +323,43 @@ async def test_a_resend_from_a_caller_refused_since_the_first_post_gets_no_repla
     # The first post landed; the tool, told nothing about it, does not call it failed.
     assert reply.startswith("Error: no reply from the gateway after 2 tries"), reply
     assert _events(item_id, "report") == [("question", sent["summary"])]
+
+
+@pytest.mark.asyncio
+async def test_a_report_whose_route_raised_after_recording_is_not_called_refused(gw, monkeypatch):
+    """Told "could not record your report", the worker sends it again and its conductor
+    gets it twice. The tool says it may be recorded, at once, and posts it once."""
+    item_id = await _bound_item()
+
+    def _raise(*a: Any) -> None:
+        raise RuntimeError("bookkeeping after the write failed")
+
+    monkeypatch.setattr(work_metrics, "record_report", _raise)
+    sent = {"status": "question", "summary": "repro ready; options A/B/C"}
+
+    reply = await await_until(_tool("work_report", sent), what="the work_report call")
+
+    assert "could not" not in reply, reply
+    assert "Your report may still be recorded" in reply, reply
+    assert "Do NOT send it again yet: read work_brief" in reply, reply
+    assert replay._FIRST_ATTEMPT_FAILED["error"] in reply, reply
+    assert (gw.arrived, gw.finished) == ([("report", 0)], [-1])
+    assert _events(item_id, "report") == [("question", sent["summary"])]
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_the_report_route_wrote_at_503_still_reads_as_refused(gw, monkeypatch):
+    """The crew log did not take the report and the route undid it: a coded 503."""
+    item_id = await _bound_item()
+    monkeypatch.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: False)
+    sent = {"status": "question", "summary": "repro ready; options A/B/C"}
+
+    reply = await await_until(_tool("work_report", sent), what="the work_report call")
+
+    assert reply.startswith("Error: could not record your report:"), reply
+    assert "[crew_log_unrecorded]" in reply, reply
+    assert (gw.arrived, gw.finished) == ([("report", 0)], [503])
+    assert _events(item_id, "report") == []
 
 
 @pytest.mark.asyncio

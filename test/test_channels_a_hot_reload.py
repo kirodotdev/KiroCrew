@@ -270,14 +270,15 @@ def test_dm_scope_is_boot_only(case: ChannelCase) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", cases_with_inbound(), ids=lambda c: c.name)
 async def test_a_reloaded_hard_threshold_compacts_this_turn(case: ChannelCase) -> None:
-    assert case.inbound is not None
+    assert case.inbound is not None and case.conv_key is not None
     d = case.make_dispatcher(pct=90.0, soft=70, hard=99)
     provider = FakeProvider()
     inbound = case.inbound()
-    await d._maybe_notice(inbound, f"{case.name}:k", provider)
+    gen = d._conv.current_gen(case.conv_key(d, inbound))
+    await d._maybe_notice(inbound, f"{case.name}:k", provider, gen=gen)
     assert not provider.compacted
     prime_live(case.name, **case.threshold_fields(70, 80))
-    await d._maybe_notice(inbound, f"{case.name}:k", provider)
+    await d._maybe_notice(inbound, f"{case.name}:k", provider, gen=gen)
     assert provider.compacted
 
 

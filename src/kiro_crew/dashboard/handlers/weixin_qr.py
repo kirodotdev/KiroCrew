@@ -51,6 +51,7 @@ from kiro_crew.config.loader import (
     read_env_text,
     update_config_locked,
 )
+from kiro_crew.dashboard.channel_config_read import run_channel_read
 from kiro_crew.dashboard.channel_folders import (
     channel_restart_required,
     clean_session_folder,
@@ -424,6 +425,12 @@ async def weixin_qr_start(request: web.Request) -> web.Response:
     must never be able to start one — it could scan the returned code with its own
     WeChat account and take over the channel.
     """
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "weixin.qr.start")
+    if owner_denied is not None:
+        return owner_denied
     if not is_direct_local_request(request):
         return web.json_response(
             {"error": "read-only from remote sessions (local machine only)"}, status=403
@@ -583,7 +590,7 @@ async def weixin_config_get(request: web.Request) -> web.Response:
         return cfg.weixin, bool(creds.get(CRED_WEIXIN_TOKEN, "") or cfg.weixin.token)
 
     # Off-loop: both config.json and the .env credential store are read from disk.
-    wx, has_cred = await asyncio.to_thread(_load)
+    wx, has_cred = await run_channel_read(_load)
     state = request.app.get("state")
     return web.json_response(
         {
@@ -629,6 +636,12 @@ async def weixin_config_save(request: web.Request) -> web.Response:
     Serialized with every other config.json writer via the repository-wide
     ``_get_config_lock()``; loopback-only like the sibling channel savers.
     """
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "weixin.config.update")
+    if owner_denied is not None:
+        return owner_denied
     if not is_direct_local_request(request):
         return web.json_response(
             {"error": "read-only from remote sessions (local machine only)"}, status=403

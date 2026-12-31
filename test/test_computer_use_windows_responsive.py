@@ -35,7 +35,13 @@ from typing import Any, Callable, Iterator
 import pytest
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import point_hit_windows, snapshot_windows, stuck_windows, windows_ffi
+from kiro_crew.computer_use import (
+    capture_windows,
+    point_hit_windows,
+    snapshot_windows,
+    stuck_windows,
+    windows_ffi,
+)
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     AppRef,
@@ -134,6 +140,24 @@ class TestTheProbe:
         ``SMTO_ABORTIFHUNG`` returns at once."""
         assert windows_ffi.RESPONSE_PROBE_MS == windows_ffi.UIA_CONNECTION_TIMEOUT_MS
 
+    def test_a_caller_may_pass_its_own_bound_and_the_checks_before_a_call_wait_the_default(
+        self, user32, monkeypatch
+    ) -> None:
+        """The live stream's check passes a shorter bound; the checks before a walk or
+        lookup and before ``PrintWindow`` pass none and still wait 2 s."""
+        monkeypatch.setattr(windows_ffi, "window_is_live", lambda h: True)
+        monkeypatch.setattr(windows_ffi, "dpi_awareness_scope", contextlib.nullcontext)
+        monkeypatch.setattr(capture_windows, "_capture_window_bitmap", lambda h: None)
+        answered = windows_ffi.window_responds(
+            _HWND, timeout_ms=250  # flake-ok: a bound the fake records; nothing waits on it
+        )
+        assert answered is True
+        with snapshot_windows._answering(_APP):
+            pass
+        assert capture_windows._capture_in_scope(_HWND) is None
+        assert [sent[-1] for sent in user32.sent] == [250, 2000, 2000]
+        assert windows_ffi.RESPONSE_PROBE_MS == 2000
+
     def test_the_last_error_is_reset_before_the_send(self, user32) -> None:
         """``SendMessageTimeoutW`` does not always set the last error when it fails, so
         an unreset slot can still hold an earlier call's code."""
@@ -198,7 +222,7 @@ class _Window:
         self.resolved: list[int] = []
         self.on_resolve: Callable[[int], None] = lambda call: None
         self.pressed: list[object] = []
-        walk = windows_ffi.WalkResult(elements=["E0"], parents=[None])
+        walk = windows_ffi.WalkResult(elements=["E0"], parents=[None], places=[(0,)])
 
         def window_responds(hwnd: int) -> bool:
             self.probed.append(hwnd)
@@ -363,7 +387,7 @@ _ENTRIES: "dict[str, Callable[[], Any]]" = {
         lambda: _entered(snapshot_windows.addressed_chain(_APP, _REC, _REQ))
     ),
     "point_hit_windows.hit": lambda: point_hit_windows.hit(
-        _APP, (10.0, 10.0), origin=(0.0, 0.0, 300.0, 200.0), text_limit=40
+        _APP, (10.0, 10.0), origin=(0.0, 0.0, 300.0, 200.0)
     ),
 }
 #: The one public entry that takes a window but runs only inside a lookup above, whose
@@ -401,11 +425,12 @@ class TestNoPublicEntryReachesAWindowThatDoesNotAnswer:
 
 
 _SRC = Path(snapshot_windows.__file__).resolve().parents[1]
-#: Where the probe may be called: the checks before a walk or lookup and before a
-#: ``PrintWindow``, as (module, enclosing function).
+#: Where the probe may be called: the checks before a walk or lookup, before a
+#: ``PrintWindow`` and before a live frame, as (module, enclosing function).
 _PROBE_CALLERS = {
     ("computer_use/snapshot_windows.py", "_answering"),
     ("computer_use/capture_windows.py", "_capture_in_scope"),
+    ("computer_use/live_capture_windows.py", "live_frame"),
 }
 
 

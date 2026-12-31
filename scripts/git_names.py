@@ -42,37 +42,65 @@ SAFE_CONFIG = (
     "diff.renameLimit=1000",
     "diff.suppressBlankEmpty=false",
     "i18n.logOutputEncoding=UTF-8",
+    "log.follow=false",
     "log.showSignature=false",
     "status.renames=true",
     "status.renameLimit=1000",
 )
-#: Subcommands that print a patch, and so take --no-ext-diff and --no-textconv.
+#: Subcommands that print a patch or a diff's names, and so take ``_PATCH_OPTIONS``.
 _PATCH_COMMANDS = frozenset({"diff", "log", "show", "diff-tree", "diff-index", "diff-files"})
+#: No external diff or text converter. Every gitlink listed, which a
+#: ``submodule.<name>.ignore`` in the diffed tree's own ``.gitmodules`` hides past the
+#: ``diff.ignoreSubmodules`` pin. And the hunks git prints with no ``diff.algorithm``
+#: set, as CI's checkout has none.
+_PATCH_OPTIONS = (
+    "--no-ext-diff",
+    "--no-textconv",
+    "--ignore-submodules=none",
+    "--diff-algorithm=myers",
+    "--indent-heuristic",
+)
+#: Variables that point git at another repository, index or object store. A hook or
+#: launcher can export them for its own checkout; these readers mean the one they run in.
+_RELOCATION_VARS = frozenset(
+    {
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_NAMESPACE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_WORK_TREE",
+    }
+)
 _GLOBAL_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree"})
 
 
 def git_argv(*args: str) -> list[str]:
-    """``git`` with *args*, its output config pinned (``SAFE_CONFIG``), and no external
-    diff or text converter for a patch subcommand. Every git call whose output a
-    script parses is built here; ``git_env`` is its environment."""
+    """``git`` with *args*, its output config pinned (``SAFE_CONFIG``), and
+    ``_PATCH_OPTIONS`` for a patch subcommand. Every git call whose output a script
+    parses is built here; ``git_env`` is its environment."""
     pinned = [part for setting in SAFE_CONFIG for part in ("-c", setting)]
     words = list(args)
     at = 0
     while at < len(words) and words[at].startswith("-"):
         at += 2 if words[at] in _GLOBAL_WITH_VALUE else 1
     if at < len(words) and words[at] in _PATCH_COMMANDS:
-        words[at + 1 : at + 1] = ["--no-ext-diff", "--no-textconv"]
+        words[at + 1 : at + 1] = _PATCH_OPTIONS
     return ["git", *pinned, *words]
 
 
 def git_env(environ: dict[str, str] | None = None) -> dict[str, str]:
     """*environ* (this process's by default) for ``git_argv``: no pathspec mode, under
-    which git refuses a literal pathspec or reads a pattern as a name, and no
-    ``GIT_DIFF_OPTS``, which outranks a ``--unified=0`` on the command line. The
-    caller's ``GIT_CONFIG_*`` entries stay: a ``-c`` pin outranks them, and they can
-    carry a ``safe.directory`` git needs to read the checkout at all."""
+    which git refuses a literal pathspec or reads a pattern as a name; no
+    ``GIT_DIFF_OPTS``, which outranks a ``--unified=0`` on the command line; no
+    ``_RELOCATION_VARS``, which would read another repository; and no ``GIT_TRACE*``,
+    which can write trace lines into the stdout parsed. The caller's ``GIT_CONFIG_*``
+    entries stay: a ``-c`` pin outranks them, and they can carry a
+    ``safe.directory`` git needs to read the checkout at all."""
     source = os.environ if environ is None else environ
-    return {k: v for k, v in source.items() if k not in _PATHSPEC_MODES and k != "GIT_DIFF_OPTS"}
+    dropped = _PATHSPEC_MODES | _RELOCATION_VARS | {"GIT_DIFF_OPTS"}
+    return {k: v for k, v in source.items() if k not in dropped and not k.startswith("GIT_TRACE")}
 
 
 # The escapes git's quote_c_style writes for a single letter; every other byte it

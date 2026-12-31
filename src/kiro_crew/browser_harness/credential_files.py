@@ -8,11 +8,12 @@ replaced, or a multi-gigabyte file that stalls the gateway. These helpers refuse
 all of those, the same way for every edition:
 
 * :func:`read_source_file` opens the file without following a final symlink
-  (``O_NOFOLLOW``), then checks the OPEN descriptor (``fstat``), so a swap between
-  the check and the read cannot change what is read: a regular file, owned by the
-  gateway's own uid, with no group or other permission bits, and at most
-  *max_bytes* long. On Windows, where POSIX owner and mode bits do not exist, only
-  the regular-file, not-a-link and size checks apply.
+  (:func:`platform_compat.open_file_no_reparse`: ``O_NOFOLLOW``, and on Windows
+  ``FILE_FLAG_OPEN_REPARSE_POINT``), then checks the OPEN descriptor (``fstat``),
+  so a swap between the check and the read cannot change what is read: a regular
+  file, owned by the gateway's own uid, with no group or other permission bits,
+  and at most *max_bytes* long. On Windows, where POSIX owner and mode bits do not
+  exist, only the regular-file, not-a-link and size checks apply.
 * :func:`source_fingerprint` is the cheap change detector the provider's
   ``fingerprint()`` can return: inode, size and modification time of the file
   (``lstat``, never its contents), or ``None`` when it is missing.
@@ -69,25 +70,14 @@ class CredentialSourceError(OSError):
 
 def read_source_file(path: Path | str, *, max_bytes: int = DEFAULT_MAX_BYTES) -> bytes:
     """The bytes of *path*, or :class:`CredentialSourceError` (see the module docstring)."""
-    # O_NONBLOCK: a FIFO planted at the path would otherwise block the open until a
+    # nonblocking: a FIFO planted at the path would otherwise block the open until a
     # writer appears; the S_ISREG check after fstat then refuses it.
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_BINARY", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-    )
     try:
-        if Path(path).is_symlink():
-            raise CredentialSourceError(SOURCE_SYMLINK)
-        fd = os.open(os.fspath(path), flags)
-    except CredentialSourceError:
-        raise
+        fd = platform_compat.open_file_no_reparse(path, nonblocking=True, links_only=True)
     except FileNotFoundError:
         raise CredentialSourceError(SOURCE_MISSING) from None
     except OSError as exc:
-        # ELOOP is what O_NOFOLLOW answers for a final symlink (the is_symlink check
-        # above is the only guard on Windows, which has no O_NOFOLLOW).
+        # ELOOP is what the open itself answers for a link at the final name.
         code = SOURCE_SYMLINK if exc.errno == errno.ELOOP else SOURCE_UNREADABLE
         raise CredentialSourceError(code) from None
     try:

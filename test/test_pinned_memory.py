@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 from aiohttp.test_utils import make_mocked_request
 
+from kiro_crew import memory_record_metadata
 from kiro_crew import pinned_memory as pm
 from kiro_crew.config.memory_sections import pinned_memory_mode_from
 from kiro_crew.memory_provider.resolver import BUILTIN_ROUTE, MemoryRoute
@@ -236,6 +237,35 @@ class TestSend:
         assert pm.load(_KEY).pins == ()
         assert world.log.notices() == [pm.SAID_DELETED]
 
+    def test_keys_an_older_release_saved_again_after_a_delete_are_deleted_pins(
+        self, world, monkeypatch
+    ):
+        store = world.store("")
+        for key in ("user.a", "user.b", "user.c", "user.d"):
+            _pin_now(world, "fact", _fact(store, key, f"{key} as pinned"))
+        pinned = {pin.id: pin.incarnation for pin in pm.load(_KEY).pins}
+        with monkeypatch.context() as older:
+            # Kiro Crew 0.14.3 and older write the same rows and metadata, and no life id.
+            older.setattr(memory_record_metadata, "_begin_life", lambda *_args: None)
+            for key in ("user.a", "user.b", "user.d"):
+                store.delete_semantic(key, "user_explicit")
+            _fact(store, "user.a", "something unrelated")
+            _fact(store, "user.b", "user.b as pinned")
+            _fact(store, "user.c", "user.c as edited")
+        before_reconcile = pm.read_record(store, "fact", "user.a").incarnation
+        # This build's next starts reconcile what the older release wrote.
+        for _start in range(2):
+            with store.db:
+                memory_record_metadata.reconcile(store.db, full=True)
+
+        block = pm.compaction_block(_KEY)
+
+        assert "- [fact user.c] user.c: user.c as edited" in block
+        assert "something unrelated" not in block and "user.b" not in block
+        assert [pin.id for pin in pm.load(_KEY).pins] == ["user.c"]
+        assert world.log.notices() == [pm.SAID_DELETED] * 3
+        assert before_reconcile != pinned["user.a"]
+
     def test_a_replaced_lesson_is_followed_once(self, world):
         store = world.store("")
         old = store.write_lesson("Always ask before pushing", "knowledge", None, "user_explicit")
@@ -413,21 +443,46 @@ class TestGates:
         )
         assert pm.midturn_text(_KEY) == ""
 
-    def test_the_setting_is_off_until_turned_on(self):
-        assert pinned_memory_mode_from(None) == "off"
-        assert pinned_memory_mode_from("shadow") == "off"
-        assert pinned_memory_mode_from("enforce") == "enforce"
+    def test_the_setting_is_on_until_turned_off(self):
+        assert pinned_memory_mode_from(None) == "enforce"
+        assert pinned_memory_mode_from("shadow") == "enforce"
+        assert pinned_memory_mode_from("off") == "off"
 
-    def test_an_unset_config_sends_nothing_and_turning_it_on_sends(self, world, monkeypatch):
+    def test_an_unreadable_config_reads_as_off(self, monkeypatch):
+        """A config read that raises must not turn a stored ``off`` into the default."""
+        from kiro_crew.config import load_memo
+
+        def _raise(*_a, **_k):
+            raise OSError("config unreadable")
+
+        monkeypatch.setattr(load_memo, "memoized", _raise)
+        assert _REAL_MODE() == "off"
+
+    @pytest.mark.parametrize("flag", ["_base_unreadable", "_overlay_unreadable"])
+    def test_a_half_read_config_reads_as_off(self, flag, monkeypatch):
+        """An unparseable config file loads with defaults; its stored ``off`` must hold."""
+        from kiro_crew.config import load_memo
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = KiroCrewConfig()
+        setattr(cfg, flag, True)
+        # A patched loader is not the original, so load_memo derives fresh every call.
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
+        load_memo.forget("pinned_memory.mode")
+        assert _REAL_MODE() == "off"
+        setattr(cfg, flag, False)
+        assert _REAL_MODE() == "enforce"
+
+    def test_an_unset_config_sends_and_turning_it_off_sends_nothing(self, world, monkeypatch):
         from kiro_crew.config.loader import KiroCrewConfig
 
         _pin_now(world, "fact", _fact(world.store("")))
         cfg = KiroCrewConfig()
         monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
         monkeypatch.setattr(pm, "configured_mode", _REAL_MODE)
-        assert pm.compaction_block(_KEY) == ""
-        cfg.memory.pinned_memory = "enforce"
         assert "staging-2" in pm.compaction_block(_KEY)
+        cfg.memory.pinned_memory = "off"
+        assert pm.compaction_block(_KEY) == ""
 
     def test_pins_taken_in_another_store_are_not_sent(self, world):
         _pin_now(world, "fact", _fact(world.store("")))
@@ -467,7 +522,7 @@ def _route_call(world, monkeypatch, body, *, blocks_reads=False, restricted=Fals
         "POST",
         "/api/pinned-memory",
         headers={"X-Session-Key": _KEY},
-        app={"state": SimpleNamespace(conversation_log=world.log)},
+        app={"state": SimpleNamespace(conversation_log=world.log, get_slot=lambda name: None)},
     )
     request["internal_auth"] = True
     response = asyncio.run(route.api_pinned_memory(request))
@@ -717,7 +772,7 @@ class TestRouteSafety:
             "POST",
             "/api/pinned-memory",
             headers={"X-Session-Key": session_key},
-            app={"state": SimpleNamespace(conversation_log=world.log)},
+            app={"state": SimpleNamespace(conversation_log=world.log, get_slot=lambda name: None)},
         )
         request["internal_auth"] = True
         return request
@@ -741,11 +796,11 @@ class TestRouteSafety:
     def test_list_refuses_if_the_chat_is_linked_during_measurement(self, world, monkeypatch):
         _pin_now(world, "fact", _fact(world.store("")))
 
-        def measure(pins, vectors):
+        def preview(pins, vectors):
             world.live = (None, True)
-            return 100, []
+            return 100, {}
 
-        monkeypatch.setattr(pm, "measure", measure)
+        monkeypatch.setattr(pm, "preview", preview)
         answer = _route_call(world, monkeypatch, {"op": "list"})
         assert answer == {"ok": False, "reason": "restricted_session"}
 
@@ -977,6 +1032,35 @@ class TestMidTurnSteer:
         assert asyncio.run(_run()) is bool(calls)
         assert len(seen) == calls
         assert turn.state._background_tasks == set()
+
+    @pytest.mark.parametrize("compact_command,calls", [(True, 0), (False, 1)])
+    def test_a_compact_command_turn_is_not_steered(self, monkeypatch, compact_command, calls):
+        """A person's /compact runs no prompt, so a steer would land in the next turn
+        as their message (with a Steered chip); that turn sends the block anyway."""
+        from kiro_crew.dashboard import chat_runner
+        from kiro_crew.dashboard.chat_turn import session_events
+
+        seen: list[object] = []
+
+        async def _steer(turn):
+            seen.append(turn)
+            return True
+
+        monkeypatch.setattr(chat_runner, "_steer_pinned_memory", _steer)
+        turn = SimpleNamespace(
+            state=SimpleNamespace(_background_tasks=set()),
+            slot=SimpleNamespace(_compact_command_turn=compact_command),
+        )
+        event = SimpleNamespace(text="completed", synthesized=False)
+
+        async def _run():
+            scheduled = session_events._schedule_pinned_memory(turn, event)
+            for task in list(turn.state._background_tasks):
+                await asyncio.wait_for(task, timeout=30)
+            return scheduled
+
+        assert asyncio.run(_run()) is bool(calls)
+        assert len(seen) == calls
 
 
 class TestSteerOrigin:

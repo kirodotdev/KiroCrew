@@ -9,8 +9,8 @@ Covers the hard safety contract in :mod:`kiro_crew.agents_janitor`:
 * an aged foreign file with an unrecognized name is never touched;
 * a symlink whose name matches a recognized shape is skipped (never followed);
 * an unreadable / vanished entry is tolerated (fail-open);
-* backups are aged on their own, longer retention window and are opt-in (Kiro
-  Crew authors none of them, so they belong to foreign writers).
+* backups are aged on their own, longer retention window and are opt-in (all
+  but the Agent templates tab's recovery copies belong to foreign writers).
 
 All filesystem work is under ``tmp_path`` — the sweep never runs against a real
 agents directory here.
@@ -324,13 +324,21 @@ def test_never_touches_directories(tmp_path: Path) -> None:
 def test_temp_age_boundary_is_exact(tmp_path: Path) -> None:
     # Exactly at the threshold is eligible (age >= max_age); just under is not.
     at = _touch(tmp_path / "at.json.1.tmp", mtime=_NOW - DEFAULT_TEMP_MAX_AGE_SECONDS)
-    under = _touch(tmp_path / "under.json.2.tmp", mtime=_NOW - DEFAULT_TEMP_MAX_AGE_SECONDS + 1)
+    # Two seconds under, so the stamp is one a volume that stores two-second stamps keeps.
+    under = _touch(tmp_path / "under.json.2.tmp", mtime=_NOW - DEFAULT_TEMP_MAX_AGE_SECONDS + 2)
 
     result = sweep_agents_dir(tmp_path, now=_NOW)
 
     assert not at.exists()
     assert under.exists()
     assert result.removed == 1
+
+    # A second later it is one second short of the threshold: the reference time, not a
+    # file stamp, carries the single second.
+    later = sweep_agents_dir(tmp_path, now=_NOW + 1)
+
+    assert under.exists()
+    assert later.removed == 0
 
 
 def test_recreated_pathname_race_is_not_deleted(

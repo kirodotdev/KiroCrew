@@ -7,8 +7,11 @@ same order. :class:`NoticeAfterConnect` gives such a channel one more pass on
 its first connection after the transports started, and keeps owing it until a
 pass has run with the connection up the whole time: a drop while the pass runs
 may have failed its sends, so the next connection runs it again. Once one such
-pass has finished, later reconnects run nothing, so a sender is not noticed
-again on every reconnect.
+pass has finished, a reconnect runs nothing, so a sender is not noticed again
+on every reconnect, unless another pass (the update resume's, or one another
+channel's connection scheduled) ran or was running while the connection was
+down: its sends on this channel may have failed, so that reconnect owes the
+pass again.
 
 No pass is scheduled while the channels are still starting (the boot pass runs
 after it), while the gateway is stopping (``_shutdown`` has already cancelled
@@ -48,9 +51,16 @@ class NoticeAfterConnect:
         self._pass: asyncio.Task[None] | None = None
         self._dropped_during_pass = False
         self._done = False
+        # The orchestrator's pass when the connection last dropped with the debt
+        # paid, if that pass had ended; a running one is not kept, since its
+        # sends may fail from the drop on.
+        self._ended_at_drop: asyncio.Task[None] | None = None
 
     def connected(self) -> None:
+        was_down = not self._connected
         self._connected = True
+        if self._done and was_down and self._orch._inbound_replay_task is not self._ended_at_drop:
+            self._done = False  # a pass ran, or was running, while this was down
         if self._done or self._pass is not None or not self._may_notice():
             return
         self._dropped_during_pass = False
@@ -62,6 +72,15 @@ class NoticeAfterConnect:
         task.add_done_callback(self._settled)
 
     def disconnected(self) -> None:
+        if self._connected and self._done:
+            # Read on the drop itself, not on each failed retry after it, so a
+            # pass that ends between two retries still reads as one it missed.
+            # shortcut: a pass that ended before the client reported the drop
+            # reads as one this connection saw, though a dead connection may
+            # have failed its sends; owing the entries a pass kept for this
+            # channel would close that.
+            task = self._orch._inbound_replay_task
+            self._ended_at_drop = task if task is not None and task.done() else None
         self._connected = False
         if self._pass is not None:
             self._dropped_during_pass = True

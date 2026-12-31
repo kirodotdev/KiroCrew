@@ -110,7 +110,7 @@ function RemoteFilesPanelBrowser({ slot, name, workdir, onOpenTerminal }: {
   const setSelected = (path: string) => updateBuffers(queryClient, slot, state => ({ ...state, selected: path }))
   const file = useQuery({
     queryKey: [...folderKey(slot, workdir), 'read', selected],
-    queryFn: () => api.chatSlotEnvironmentRead(slot, selected ?? ''),
+    queryFn: ({ signal }) => api.chatSlotEnvironmentRead(slot, selected ?? '', signal),
     enabled: !!selected,
     retry: false,
     staleTime: Infinity,
@@ -331,7 +331,7 @@ function RemoteDir({ slot, workdir, path, depth, selected, dirtyPaths, onSelect 
   const [open, setOpen] = useState<Set<string>>(() => new Set())
   const listing = useQuery({
     queryKey: [...folderKey(slot, workdir), 'list', path],
-    queryFn: () => api.chatSlotEnvironmentList(slot, path),
+    queryFn: ({ signal }) => api.chatSlotEnvironmentList(slot, path, signal),
     retry: false,
     staleTime: 15_000,
   })

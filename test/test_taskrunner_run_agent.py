@@ -25,6 +25,9 @@ from kiro_crew.task_models import TaskStatus
 from kiro_crew.taskrunner import TaskRunner
 from kiro_crew.testing.wait import await_until
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 #: Two steps, the second after the first, so a step opens after the run has started.
 _PLAN = json.dumps(
     [
