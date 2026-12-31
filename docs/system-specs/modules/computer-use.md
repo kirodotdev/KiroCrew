@@ -11834,7 +11834,8 @@ with `speaksRepliesBySentence`, never at the end of text still arriving): no req
 holds a second sentence or part of one, even
 when one stream flush brings several, and what played is the one sentence that plays. Every playback path notes it.
 The echo checks read only what played, `playedSince(since)`: every line that played
-at any moment from *since* on. A partial reads what played from `ECHO_TAIL_MS` before
+at any moment from *since* on. A line is kept for `KEEP_AUDIBLE_MS` (5 minutes) after it stopped, as long as one
+phrase can last, so a phrase over a long reply is compared with all of it. A partial reads what played from `ECHO_TAIL_MS` before
 it, an utterance what played from `ECHO_TAIL_MS` before it began. Such a partial stops
 nothing. An utterance began when the
 capture level first reached `BARGE_IN_LEVEL` for it, or, when it never did,
@@ -11880,7 +11881,7 @@ already past. `check` judges the stretch before a quiet that ran out ends it, so
 that lasted long enough and went quiet before its partial came still stops the reply
 at its deadline.
 A reply that has not begun does not begin over the person: while they are in the middle of a phrase
-(`setPersonSpeaks`: the capture runs and `inProgress`, so also a phrase the last endpoint said had begun, or a sound too quiet to stop a reply: `SpeechStart.hears`), `voicePlayback.ts` asks for the
+(`setPersonSpeaks`: the capture runs and hears them, also a sound too quiet to stop a reply: `SpeechStart.hears`; a phrase that the last endpoint only said had begun counts for `SOUND_WITHOUT_WORDS_MS`, since a noise taken for one never ends), `voicePlayback.ts` asks for the
 reply's first sentence only once the phrase ended (`personPauses`), or after `PERSON_WAIT_MS` (8 s), so a
 noise that never stops does not keep the voice quiet for good. It asks again as the first audio
 arrives with nothing playing (`waitsForPerson`), for a phrase that began while that was made: the audio, and all that
