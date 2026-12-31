@@ -6,7 +6,7 @@
  * message the composer's mark turns it off again, after that nothing does. WelcomeView is mocked to nothing, so
  * a Crew Mode page found here comes from ChatPage's own branch.
  */
-import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest'
 import { render, screen, act, fireEvent, waitFor, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -117,6 +117,11 @@ import { pressSplitChord } from './splitChordPress'
 
 const restoreApiDefaults = captureMockDefaults(api)
 beforeEach(restoreApiDefaults)
+
+// ChatPage loads the split view (SessionGridView) lazily. Its first load is a transform
+// that can take seconds on a busy runner, so it is done once here; after that a split
+// draws its grid a few ticks after the chord.
+beforeAll(async () => { await import('../components/SessionGridView') })
 
 type Slot = {
   messages: Msg[]; mode?: string; agent?: string; agentKind?: string; origin?: string; memoryMode?: string; slotKeys?: string[]
@@ -335,8 +340,7 @@ describe('Conductor mode on ChatPage', () => {
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('root-1'))
     // Split View on the conductor: the grid replaces the single chat.
     await pressSplitChord()
-    // The grid is a lazy chunk, and its first load can pass 1 s on a busy runner.
-    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Split right' }).length).toBeGreaterThan(0), { timeout: 5000 })
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Split right' }).length).toBeGreaterThan(0))
     // The Workers panel's open action.
     await act(async () => { openCrewSession(store.dispatch, 'slot-a', true) })
     await waitFor(() => expect(screen.getByTestId('crew-worker-breadcrumb')).toHaveTextContent('Worker B'))
