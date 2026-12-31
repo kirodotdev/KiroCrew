@@ -9,7 +9,8 @@ Supersedes: `docs/decisions/2026-11-28-a-conductor-thread-admits-every-shared-sl
 The owner sets a trust level for each Slack shared user (`slack.shared_access.trust`
 for everyone on the list, `slack.shared_access.trust_by_user` per person):
 
-- `prompt`, the default: every tool call asks for approval, even under
+- `prompt`, the default: on a turn Slack answers itself (a DM, a mention or a
+  plain thread), every tool call asks for approval, even under
   `agent.approval_mode` `auto` or the owner's `!yolo`, and the shared user answers
   their own prompt. Their own `!trust` covers only their own turns in that thread.
 - `owner`: they run under the owner's approval mode, as before this decision.
@@ -17,7 +18,11 @@ for everyone on the list, `slack.shared_access.trust_by_user` per person):
   their own.
 
 A Slack thread stays open to every shared user at `owner` and `prompt`, whether a
-Conductor runs it or a Bot answers it, exactly as the 2026-11-28 entry records. At
+Conductor runs it or a Bot answers it, exactly as the 2026-11-28 entry records:
+their message there runs in that thread's chat under the chat's own approval
+settings, so the 2026-11-28 entry's "known and kept" clause holds at both levels
+(once the owner puts such a thread on Trust, a shared user's turn in it runs
+without asking). The `prompt` rule above does not reach those turns. At
 `chat`, a shared user's message in such a thread does not reach that thread's chat,
 which runs tools; it is answered by their own tool-less turn instead. A `chat` user
 opens no code channel or Conductor thread.
@@ -30,8 +35,10 @@ opens no code channel or Conductor thread.
 - A thread's chat runs the owner's tools under that chat's own approval settings, so
   routing a `chat` user's message there would give tools to a person set to have
   none. Answering them with their own tool-less turn keeps the thread open to them.
-- Unchanged: the owner's session Trust never covers a shared user, and a shared user
-  cannot change `!yolo` or the approval mode. Trusted bots are not shared users.
+- Unchanged: the owner's Trust on a Slack session never covers a shared user's own
+  turn there (a thread run by a dashboard chat follows that chat, as above), and a
+  shared user cannot change `!yolo` or the approval mode. Trusted bots are not
+  shared users.
 
 ## Evidence
 
