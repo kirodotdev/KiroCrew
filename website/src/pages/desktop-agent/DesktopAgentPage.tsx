@@ -97,7 +97,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const panel = useDesktopAgentPanel()
   const still = useReducedMotion()
   const dispatch = useAppDispatch()
-  const { live, listening, state, feed, slot } = panel
+  const { live, stoppable, listening, state, feed, slot } = panel
   // A handed-back question draft (a dismissed or expired card's) goes to this panel's field, not a
   // chat composer. Held for the page's life: the card itself unmounts when its retirement frame lands.
   const { handBack } = panel
@@ -106,7 +106,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   usePanelInputMarks()
   useIslandDocument()
   // After the panel's own effect, so the app has this state's report first.
-  useEffect(() => { onLive?.(live) }, [onLive, live])
+  useEffect(() => { onLive?.(stoppable) }, [onLive, stoppable])
   useDesktopAgentOpen(panel.reportAgain)
 
   // The icon stays where it is only on an app that keeps the window's top-left
@@ -219,7 +219,8 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // nothing: nobody asked for the panel then, and its ending would count as seen.
   const needsStep = panel.micBlocked || panel.voiceOff !== ''
   const voiceNeeds = !live && needsStep
-  const attention = useAttention({ inView, summons: panel.summons, typing: panel.mode === 'typing' || panel.fieldAsked || voiceNeeds, live, hovers: pinned })
+  // The turn of a request that waited begins by itself, so it closes nothing the person has open.
+  const attention = useAttention({ inView, summons: panel.summons, typing: panel.mode === 'typing' || panel.fieldAsked || voiceNeeds, live: stoppable, hovers: pinned })
   const { attended, hold } = attention
   // What a summon found selected or open waits for words only while the panel is open for
   // them. It has a moment, which a start of listening takes too.
@@ -247,6 +248,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
 
   const view = useIslandView({
     live,
+    waiting: panel.waiting > 0,
     goesOn: panel.helpersOnly,
     chat: slot ?? '',
     steps: feed.steps,
@@ -262,11 +264,11 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
     attended,
   })
 
-  // Escape closes a live run the person opened, above the panel's own Escape (which
-  // hides an idle panel and never stops a run). A card holds it open, and so does a
-  // hands-free session, whose Escapes are the panel layer's.
+  // Escape closes a live run or a request that waits, which the person opened, above the
+  // panel's own Escape (which hides an idle panel and never stops a run). A card holds it
+  // open, and so does a hands-free session, whose Escapes are the panel layer's.
   const { letGo } = attention
-  useEscapeLayer(live && attention.held && !cardUp && !panel.handsFree.open, e => {
+  useEscapeLayer(stoppable && attention.held && !cardUp && !panel.handsFree.open, e => {
     if (e.isComposing) return 'yield'
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return 'pass'
     // A held key's repeat is not a press: it closes nothing.
@@ -363,6 +365,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const cardWord = stopping
     ? 'desktopAgent.panel.status_stopping'
     : cardFace === 'approval' ? 'desktopAgent.panel.card_needs_ok' : 'desktopAgent.panel.card_has_question'
+  const queued = i18nT('desktopAgent.panel.waiting', { n: panel.waiting })
   const lead = (
     <span className="inline-flex min-w-0 items-center gap-2">
       {stop}
@@ -419,6 +422,13 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
         {panel.liveVoiceStopped && (
           <div className="text-muted" role="status" data-testid="desktop-agent-live-voice-stopped">{panel.liveVoiceStopped}</div>
         )}
+        {(panel.waiting > 0 || panel.cleared > 0) && (
+          <div className="flex items-center justify-between gap-2 text-muted">
+            <span role="status" data-testid="desktop-agent-waiting">{panel.waiting > 0 ? queued : i18nT('desktopAgent.panel.cleared', { n: panel.cleared })}</span>
+            {/* With no run going on there is no other Stop. */}
+            {panel.waiting > 0 && !live && <StopButton panel={panel} busy={false} queued />}
+          </div>
+        )}
         {unconfirmed && (
           <div className="text-warn-text" role="status" data-testid="desktop-agent-unconfirmed">{unconfirmed}</div>
         )}
@@ -464,7 +474,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
     // The pill has drawn back into the icon.
     content = <div className="h-(--da-row) w-px" />
   } else if (face === 'mark') {
-    content = <RunLabel words={cardFace ? i18nT(cardWord) : status} onOpen={openIcon} />
+    content = <RunLabel words={cardFace ? i18nT(cardWord) : live ? status : queued} onOpen={openIcon} />
   } else if (opened) {
     // Words from before a step that failed are no answer.
     const answer = !live && Boolean(feed.reply) && (feed.replyLast || !feed.steps.at(-1)?.failed) && ran !== 'stopped' && !panel.helpersLost

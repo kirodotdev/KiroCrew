@@ -1206,9 +1206,11 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   Use card's own steps stay.
 - **You stay in charge.** **Pause** and **Stop** take effect on the agent's next
   action; Stop also ends its turn and every sub-agent it started, and the panel says
-  Stopping until it has; until then it takes no new request, and a
-  message you send from the chat page waits. A request from the panel never waits: when
-  its chat cannot take it at once, the panel says why and your words are back in the
+  Stopping until it has. What you ask in the panel until then waits its turn and starts by
+  itself; the panel says how many wait, and another Stop ends those too. After a Pause none of them
+  starts until you press **Resume**. A
+  message you send from the chat page waits as well. When
+  the chat cannot take a request for another reason, the panel says why and your words are back in the
   field. Words you send to guide a request that finishes before it reads them become an
   ordinary message of the chat, which cannot use the desktop once the request is over. Stop does not end a workflow, a monitoring loop or a scheduled
   job that the request started: those go on until you stop them where they are listed. Your
