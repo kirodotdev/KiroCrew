@@ -585,7 +585,17 @@ def install(*, headless: bool = False) -> None:
     # Boot out whatever launchd still holds, plist or not: a job whose plist is
     # gone (an earlier uninstall launchd refused, or a hand-deleted file) is
     # still loaded, and bootstrapping over it fails with "5: Input/output error".
-    _bootout_each(wait=True)
+    _accepted, refused = _bootout_each(wait=True)
+    if refused:
+        # The old job still serves the home: a new plist bootstrapped beside it
+        # could not take the gateway lock, and the install would read as done.
+        held = ", ".join(f"{d}/{LAUNCHD_LABEL}" for d in refused)
+        raise ServiceInstallError(
+            f"launchd refused to boot out the running agent ({held}), so nothing new "
+            "was installed.\n"
+            + "".join(f"   Run by hand: launchctl bootout {d}/{LAUNCHD_LABEL}\n" for d in refused)
+            + "   Then run kirocrew service install again."
+        )
     _write_plist_atomic(render_plist(headless=headless))
     domain, load_res = _bootstrap()
     if load_res.returncode != 0:

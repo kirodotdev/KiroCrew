@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable
@@ -528,18 +529,23 @@ def _set_boot_start(enable: bool, on_stop: Callable[[], None] | None = None) -> 
         # Every domain the verb acts on, not only the first: an agent installed over
         # SSH runs in user/<uid>, and with nobody at the desktop gui/<uid> does not
         # exist, so commands for gui/<uid> alone would leave that agent running.
+        # Each line pastes into a shell as it is: labels are comment lines.
         gui, user = macos._legacy_domains()
+        plist = shlex.quote(str(macos.PLIST_PATH))
         if enable:
             hints = [f"launchctl enable {d}/{LAUNCHD_LABEL}" for d in (gui, user)] + [
-                f"launchctl bootstrap {gui} {macos.PLIST_PATH}   (at the desktop)",
-                f"launchctl bootstrap {user} {macos.PLIST_PATH}   (over SSH, nobody at the desktop)",
-                f"and if it loads but does not run: tail -n 50 {macos.STDERR_LOG}",
+                "# at the desktop:",
+                f"launchctl bootstrap {gui} {plist}",
+                "# over SSH, with nobody at the desktop:",
+                f"launchctl bootstrap {user} {plist}",
+                "# if it loads but does not run:",
+                f"tail -n 50 {shlex.quote(str(macos.STDERR_LOG))}",
             ]
         else:
-            hints = [
-                f"launchctl {verb} {d}/{LAUNCHD_LABEL}"
-                for d in (gui, user)
-                for verb in ("disable", "bootout")
+            # The stop is Kiro Crew's own, which writes the user-stop mark; a
+            # bootout by hand would let the next start restore the grants.
+            hints = [f"launchctl disable {d}/{LAUNCHD_LABEL}" for d in (gui, user)] + [
+                "kirocrew stop"
             ]
     else:
         _unsupported_message()
@@ -550,7 +556,7 @@ def _set_boot_start(enable: bool, on_stop: Callable[[], None] | None = None) -> 
     if not accepted:
         print(
             f"Error: kirocrew service {'enable' if enable else 'disable'} did not finish. "
-            "Run these by hand:",
+            "Run it again once the refused step can run, or run these by hand:",
             file=sys.stderr,
         )
         for hint in hints:

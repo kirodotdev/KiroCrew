@@ -290,6 +290,18 @@ def stop() -> list[str]:
     return refused
 
 
+def _by_hand(spelled: str, verb: str, action: str) -> str:
+    """The command to run by hand for a step of *action* that did not take.
+
+    A disable's stop is Kiro Crew's own ``kirocrew stop``, never the manager's: it
+    writes the user-stop mark, and a stop the mark misses lets the next start
+    restore the grants the operator meant to end.
+    """
+    if action == "disable" and verb == "stop":
+        return "kirocrew stop"
+    return f"{spelled} {verb} {SERVICE_NAME}"
+
+
 def _set_boot_start(
     verbs: tuple[str, str], on_stop: _abc.Callable[[], None] | None = None
 ) -> tuple[list[str], list[str], bool] | None:
@@ -353,7 +365,7 @@ def _set_boot_start(
                     f"{state.scope} scope: the unit is linked ({link} -> "
                     f"{_os.path.realpath(link)}), and `systemctl disable` would remove that "
                     "link and uninstall it; to keep it installed, remove only its "
-                    f"`.wants/` entry by hand, then run `{spelled} stop {SERVICE_NAME}`"
+                    f"`.wants/` entry by hand, then run `{_by_hand(spelled, 'stop', 'disable')}`"
                 )
                 continue
             for i, verb in enumerate(verbs):
@@ -370,7 +382,7 @@ def _set_boot_start(
                 if tell is not None:
                     tell()
                 if res.returncode != 0:
-                    lines += [f"{spelled} {left} {SERVICE_NAME}" for left in verbs[i:]]
+                    lines += [_by_hand(spelled, left, verbs[0]) for left in verbs[i:]]
                     if verb == "stop" and state.running and not _unit_state(user=user).running:
                         # systemd killed the process but reported the stop as
                         # failed (a shutdown past TimeoutStopSec): the gateway

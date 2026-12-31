@@ -166,8 +166,9 @@ class TestLinuxDisableEnable:
         refused = subprocess.CompletedProcess([], 1, "", "Interactive authentication required")
         run = _fake_systemctl(system=_RUNNING, user=None, overrides={"disable": refused})
         with _linux(run):
+            # The stop by hand is Kiro Crew's own, which writes the user-stop mark.
             assert svc_linux.disable() == (
-                ["sudo systemctl disable kirocrew", "sudo systemctl stop kirocrew"],
+                ["sudo systemctl disable kirocrew", "kirocrew stop"],
                 [],
                 False,
             )
@@ -177,7 +178,7 @@ class TestLinuxDisableEnable:
         refused = subprocess.CompletedProcess([], 1, "", "Interactive authentication required")
         run = _fake_systemctl(system=_RUNNING, user=None, overrides={"stop": refused})
         with _linux(run):
-            assert svc_linux.disable() == (["sudo systemctl stop kirocrew"], [], False)
+            assert svc_linux.disable() == (["kirocrew stop"], [], False)
         assert ["sudo", "systemctl", "stop", _UNIT] in run.calls
 
     def test_a_stop_that_times_out_but_ends_the_process_still_counts_as_a_stop(self) -> None:
@@ -192,7 +193,7 @@ class TestLinuxDisableEnable:
             return timed_out if "stop" in argv else result
 
         with _linux(stop_then_fail):
-            assert svc_linux.disable() == (["sudo systemctl stop kirocrew"], [], True)
+            assert svc_linux.disable() == (["kirocrew stop"], [], True)
 
     def test_a_masked_user_unit_beside_a_loaded_system_unit_does_not_fail_enable(self) -> None:
         """`service install` tells the operator to mask a user unit that competes
@@ -290,7 +291,7 @@ class TestLinuxDisableEnable:
             (line,), unreached, _ran = svc_linux.disable()
         assert unreached == []
         assert line.startswith("user scope: the unit is linked"), line
-        assert "systemctl --user stop kirocrew" in line
+        assert "then run `kirocrew stop`" in line
         assert not any("disable" in c or "stop" in c for c in run.calls), run.calls
         assert link.is_symlink()
 

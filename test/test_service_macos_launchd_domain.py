@@ -10,6 +10,7 @@ CALLER's domain (``user/<uid>`` from SSH), while ``bootstrap``/``bootout``/
 from __future__ import annotations
 
 import plistlib
+import shlex
 import subprocess
 from unittest.mock import patch
 
@@ -282,12 +283,27 @@ def test_install_fails_on_a_refusal_other_than_an_unavailable_domain(mac):
     _with_plist(mac)
     fake = FakeLaunchctl()
     fake.loaded.add(GUI)
-    fake.refuse_bootout = True  # launchd keeps the job, so bootstrap is refused
+    fake.refuse_bootout = True  # launchd keeps the job
     with _run(fake), pytest.raises(svc_macos.ServiceInstallError) as err:
         mac.install()
-    assert "Input/output error" in str(err.value)
-    assert f"bootstrap {GUI}" in str(err.value)
+    # A refused bootout is reported before any bootstrap: the old job still runs.
+    assert f"launchctl bootout {GUI}/{LAUNCHD_LABEL}" in str(err.value)
     # Only an unavailable domain falls back; any other refusal is reported.
+    assert not any(c[1] == "bootstrap" for c in fake.calls), fake.calls
+
+
+def test_install_reports_a_refused_bootstrap_without_falling_back(mac):
+    fake = FakeLaunchctl()
+    refused = subprocess.CompletedProcess([], 1, "", "Operation not permitted")
+
+    def run(argv, **kw):
+        return refused if argv[1:3] == ["bootstrap", GUI] else fake(argv, **kw)
+
+    with patch("kiro_crew.service.macos.subprocess.run", side_effect=run):
+        with pytest.raises(svc_macos.ServiceInstallError) as err:
+            mac.install()
+    assert f"bootstrap {GUI}" in str(err.value)
+    assert "Operation not permitted" in str(err.value)
     assert not any(c[1:3] == ["bootstrap", USER] for c in fake.calls), fake.calls
 
 
@@ -588,10 +604,42 @@ def test_a_failed_disable_over_ssh_names_the_user_domain_to_finish_by_hand(mac, 
             rc, _stop_ran = controller.disable_service()
     _out, err = capsys.readouterr()
     assert rc == 1
-    assert "Run these by hand" in err
+    assert "run these by hand" in err
     assert f"launchctl disable {USER}/{LAUNCHD_LABEL}" in err
-    assert f"launchctl bootout {USER}/{LAUNCHD_LABEL}" in err
+    # The stop by hand is Kiro Crew's own, which writes the user-stop mark.
+    assert "   kirocrew stop\n" in err
+    assert "launchctl bootout" not in err
     assert fake.loaded == {USER}
+
+
+def test_reinstall_stops_when_the_old_agent_cannot_be_booted_out(mac):
+    """An SSH-installed agent whose bootout launchd refuses still serves the home:
+    a replacement bootstrapped beside it could not take the lock, so the install
+    raises and bootstraps nothing."""
+    fake = FakeLaunchctl(session=USER, desktop=False)
+    with _run(fake):
+        mac.install()
+    before = len(fake.calls)
+    with _refusing(fake, "bootout", USER), pytest.raises(svc_macos.ServiceInstallError) as caught:
+        mac.install()
+    assert f"launchctl bootout {USER}/{LAUNCHD_LABEL}" in str(caught.value)
+    assert not any(c[1] == "bootstrap" for c in fake.calls[before:]), fake.calls[before:]
+    assert fake.loaded == {USER}
+
+
+def test_a_failed_enable_prints_hints_that_paste_into_a_shell(mac, capsys, monkeypatch):
+    """Every hint line is a command or a comment: a label after a command would
+    be shell syntax when the line is pasted."""
+    monkeypatch.setattr(svc_macos, "enable", lambda: (False, []))
+    with patch("kiro_crew.service.controller.current_platform", return_value=Platform.LAUNCHD):
+        assert controller.enable_service() == 1
+    _out, err = capsys.readouterr()
+    hints = [line.strip() for line in err.splitlines()[1:] if line.strip()]
+    assert f"launchctl bootstrap {USER} {shlex.quote(str(svc_macos.PLIST_PATH))}" in hints
+    for hint in hints:
+        if not hint.startswith("#"):
+            assert "(" not in hint, hint
+            shlex.split(hint)
 
 
 def test_service_enable_without_a_desktop_warns_about_the_gui_domain(mac, capsys):
