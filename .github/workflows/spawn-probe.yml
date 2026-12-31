@@ -61,13 +61,9 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Probe (bare, before deps)
+      - name: Probe git init variants
         shell: bash
-        env:
-          PROBE_OUT: ${{ runner.temp }}/probe.csv
-        run: |
-          echo "which git: $(which git)"; echo "PATH head:"; echo "$PATH" | tr ':' '\n' | head -8
-          python scripts/ci_spawn_probe.py
+        run: python scripts/ci_spawn_probe.py --variants
 
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
@@ -79,39 +75,18 @@ jobs:
       - name: Install dependencies
         run: uv pip install --system -e ".[voice,desktop,otlp]" --group dev
 
-      - name: Tests baseline (git via PATH, as CI does)
-        shell: bash
-        env:
-          PYTHONPATH: ${{ github.workspace }}
-        run: |
-          for i in 1 2; do
-            start=$(date +%s.%N)
-            python -m pytest -q -n 7 --timeout=180 --no-cov -p no:cacheprovider test/test_file_diff_engine.py test/test_taskrunner_git_steps_one_at_a_time.py test/test_prepare_pr_local_review.py | tail -2
-            echo "WALL baseline run $i: $(python -c "print(round($(date +%s.%N)-$start,1))") s"
-          done
-
-      - name: Tests, env variants and trace2
+      - name: Tests, baseline vs gettext skipped
         shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
           FILES="test/test_file_diff_engine.py test/test_taskrunner_git_steps_one_at_a_time.py test/test_prepare_pr_local_review.py"
-          python -c "import shutil; print('which git:', shutil.which('git'))"
+          NODIR="$RUNNER_TEMP/no-such-locale-dir"
           run() {
             start=$(date +%s.%N)
             python -m pytest -q -n 7 --timeout=180 --no-cov -p no:cacheprovider $FILES | tail -1
             echo "WALL $1: $(python -c "print(round($(date +%s.%N)-$start,1))") s"
           }
-          GIT_CONFIG_NOSYSTEM=1 run nosystem-1
-          run baseline-3
-          GIT_CONFIG_NOSYSTEM=1 run nosystem-2
-          mkdir -p "$RUNNER_TEMP/tr2"
-          GIT_TRACE2_EVENT="$RUNNER_TEMP/tr2" run trace2
-          python scripts/ci_spawn_probe.py --trace2 "$RUNNER_TEMP/tr2"
-          start=$(date +%s.%N)
-          python -m pytest -q -n 0 --timeout=600 --no-cov -p no:cacheprovider test/test_file_diff_engine.py | tail -1
-          echo "WALL serial-file_diff_engine: $(python -c "print(round($(date +%s.%N)-$start,1))") s"
-
-      - name: Probe (after deps installed)
-        shell: bash
-        run: python scripts/ci_spawn_probe.py
+          GIT_TEXTDOMAINDIR="$NODIR" run textdomaindir-missing
+          run baseline
+          LC_ALL=C GIT_TEXTDOMAINDIR="$NODIR" run lc-all-c-textdomaindir-missing

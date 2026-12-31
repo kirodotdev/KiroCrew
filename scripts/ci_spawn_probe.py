@@ -103,9 +103,48 @@ def summarize_trace2(d: str) -> None:
         print(f"TRACE2 {verb}: n={len(xs)} median_ms={statistics.median(xs) * 1000:.1f} sum_s={sum(xs):.1f}")
 
 
+def variants() -> None:
+    """Which part of git's early init (before trace2_initialize) costs ~85 ms in the container?"""
+    git = shutil.which("git")
+    print("git:", git, "LANG:", os.environ.get("LANG"), "LC_ALL:", os.environ.get("LC_ALL"))
+    locale_dir = GIT_ROOT / "ucrt64" / "share" / "locale"
+    print("locale dir exists:", locale_dir.exists(), "entries:", len(list(locale_dir.iterdir())) if locale_dir.exists() else 0)
+    nodir = os.path.join(os.environ.get("RUNNER_TEMP", "C:\\"), "no-such-locale-dir")
+    cases = {
+        "base": {},
+        "textdomaindir_missing": {"GIT_TEXTDOMAINDIR": nodir},
+        "lc_all_c": {"LC_ALL": "C"},
+        "lang_c": {"LANG": "C"},
+        "lc_all_c_textdomain_missing": {"LC_ALL": "C", "GIT_TEXTDOMAINDIR": nodir},
+        "lang_en_us_utf8": {"LANG": "en_US.UTF-8"},
+    }
+    for name, extra in cases.items():
+        env = dict(os.environ, **extra)
+        bench(f"var_version_{name}", [git, "--version"], env=env)
+    for name in ("base", "textdomaindir_missing", "lc_all_c_textdomain_missing"):
+        env = dict(os.environ, **cases[name])
+        bench_parallel(f"var_par7_version_{name}", [git, "--version"], 7, env=env)
+    # other ucrt64 binaries that link libintl / the same runtime
+    for exe in ("gettext.exe", "envsubst.exe", "iconv.exe", "curl.exe", "openssl.exe", "tclsh.exe", "xmllint.exe"):
+        for base in (GIT_ROOT / "ucrt64" / "bin", GIT_ROOT / "usr" / "bin"):
+            p = base / exe
+            if p.exists():
+                bench(f"var_other_{base.parent.name}_{exe}", [str(p), "--version"], n=20)
+    # trace2 perf for the fastest variant, to see where the time goes now
+    tr = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / "spawnprobe-trace2-var.txt"
+    for name in ("base", "textdomaindir_missing", "lc_all_c_textdomain_missing"):
+        env = dict(os.environ, GIT_TRACE2_PERF=str(tr), **cases[name])
+        subprocess.run([git, "--version"], env=env, capture_output=True)
+        lines = [ln for ln in tr.read_text(encoding="utf-8", errors="replace").splitlines() if "atexit" in ln]
+        print(f"TRACE2VAR {name}: {lines[-1] if lines else 'none'}")
+
+
 def main() -> None:
     if len(sys.argv) == 3 and sys.argv[1] == "--trace2":
         summarize_trace2(sys.argv[2])
+        return
+    if len(sys.argv) == 2 and sys.argv[1] == "--variants":
+        variants()
         return
     print("PATH entries:", len(os.environ.get("PATH", "").split(os.pathsep)), "PATH chars:", len(os.environ.get("PATH", "")))
     print("env vars:", len(os.environ), "env chars:", sum(len(k) + len(v) + 2 for k, v in os.environ.items()))
