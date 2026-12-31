@@ -89,7 +89,7 @@ oversize, which main's comment calls "a start that failed, never one a retry fix
 `record.successors == ()`: no turn follows the row.
 
 The same rows can end a later cycle of one request. Main runs a request as a chain of
-cycles: after output, a transient error queues one continuation as a new cycle, and a
+cycles: after output, a transient error queues a continuation as a new cycle, and a
 dead process queues a replay or a continuation. When the retries before the first token
 run out in such a later cycle, the chat ends on the same plain card, below the model's
 partial reply.
@@ -112,7 +112,7 @@ too. Two rules already bound a repeat:
   tool-free prompt through a fresh session. Only if that one answers does it discard the
   chat's native conversation and re-queue the message once.
 
-**What continues a chat with nobody pressing.** Main continues a chat by itself in three
+**What continues a chat with nobody pressing.** Main continues a chat by itself in
 cases close to this one, each with its own bound:
 
 - After a planned restart or an update, the boot resumes the chats the restart recorded
@@ -125,9 +125,15 @@ cases close to this one, each with its own bound:
 - After a usage limit resets, the gateway continues a chat once, and only when a person
   pressed "Continue automatically after <time>" on that card
   (`dashboard/limit_continue.py`: "Nothing is armed unless a person presses the button").
+- After the turn that a background job's end started in an idle chat fails, the gateway
+  starts one hidden turn in its place, which goes on from the notices the failed turn
+  left (`dashboard/failed_job_turns.py`: "A job's end gives at most one such turn"). The
+  failed turn answered no prompt, so none of the recovery above ran for it. The hidden
+  turn has that recovery, and when it runs out the chat is told that Kiro Crew "does
+  not try again".
 
-None of the three is started by a give-up, and neither is any other caller of the two
-functions behind Resume. At `fe4d56725e` every caller of `continue_slot_turn` and
+None of the four is started by a recovery that ran out, and neither is any caller of the
+two functions behind Resume. At `fe4d56725e` every caller of `continue_slot_turn` and
 `start_resume_all` is one of these: the Resume route, the
 image-repair route, the Resume-all run and its route, the hand-back after a conductor's
 Pause all, the usage-limit continue, the boot resume, the crash wake, the session tools,
@@ -136,8 +142,8 @@ and the Slack code channel's Resume.
 ## 3. Problem
 
 A chat that works on a long task with nobody watching stops at the first failure that
-outlasts the recovery above. Unless a person, a loop or a conductor sends it a new turn,
-it stays stopped.
+outlasts the recovery above. Unless something sends it a new turn (a person, a loop, a
+conductor or a background job's end, for example), it stays stopped.
 
 Main's own comments treat these failures as passing. One spent ladder "is plausibly a
 momentary outage" (`_on_acp_error_card`). A session start that timed out is "host
@@ -357,11 +363,12 @@ its review.
 
 ### 5.6 What it costs
 
-- **Provider prompts.** At most two more prompts per chat than today for each failure a
-  person has not answered. A retry that fails again spends the in-turn recovery again
-  first: up to `TRANSIENT_RETRIES` re-sends, or up to 300 s of them for a connection
-  failure, and the fallback chain when one is configured. A retry that lands is the
-  turn the person asked for, plus the continuation text.
+- **Provider prompts.** At most two more turns per chat than today for each failure a
+  person has not answered, and one turn can send several prompts. A retry that fails
+  again spends the in-turn recovery again first: up to `TRANSIENT_RETRIES` re-sends, or
+  up to 300 s of them for a connection failure, and the fallback chain when one is
+  configured. A retry that lands is the turn the person asked for, plus the
+  continuation text.
 - **A side effect run twice.** By the rule of 5.1 a retried request has produced
   nothing: no reply and no tool row since the person's message. So a retry has no step
   to repeat.
@@ -424,12 +431,17 @@ its review.
    - with the key on, each of E1 and E2 arms one wait and, after it, one continuation
      that is not a person's turn;
    - a spent ladder in the continuation that follows output arms nothing;
+   - a tool call that started before the failure has left its tool row, so a request
+     that ran a tool arms nothing (5.6 rests on this);
    - a message, a Stop, a Cancel and a close each end the wait with no turn;
    - turning the key off while a wait is armed ends it with no turn;
    - a third give-up arms nothing, E2 arms once, and a tail that already holds two
      `session_start_failed` rows arms nothing;
    - every ending outside the list arms nothing, and so does a turn the usage-limit
      continue started;
+   - the retried turn follows the approval table of `AGENTS.md` ("YOLO and Trust stay
+     unbound") from its first version: it adds no card and keeps neither mode from the
+     turn;
    - a restart with a wait armed starts nothing at boot;
    - on a real gateway with the stand-in engine, a provider failure that outlasts the
      in-turn recovery ends the turn, and the retry lands once the failure is lifted; the
@@ -451,10 +463,11 @@ its review.
   the chat's own approval mode and changes none. It cannot answer an approval, and a
   pending approval refuses it. It does not count as a turn a person sent, so what only a
   person's turn may do refuses inside it, as in a boot resume.
-- **No new entry.** The only new route cancels a wait, and it is owner-only like the
-  usage-limit routes (`require_owner_dashboard_request`). Arming has no route. Only the
-  gateway's own row writers set the mark, and the retry reads nothing from a row's
-  text, so a model, a tool or a pasted message cannot arm one.
+- **No new entry.** The only new route cancels a wait, behind the same gate as the
+  usage-limit routes (`require_owner_dashboard_request`). The owner passes that gate,
+  and so does an admitted Shared Crew teammate, so either can cancel a wait. Arming
+  has no route. Only the gateway's own row writers set the mark, and the retry reads
+  nothing from a row's text, so a model, a tool or a pasted message cannot arm one.
 - **Other owners' chats.** A chat an app owns, a relay archive and a chat in a
   restricted memory mode are never armed.
 - **No growth without a person.** Two per chat. Only a person's own message or Resume
