@@ -806,3 +806,30 @@ class TestRestartToLoad:
         assert r.restart_to_load() == []
         r.set_reattempting(set())
         assert r.restart_to_load() == ["aws-mcp"]
+
+
+class TestSettledAt:
+    def test_each_server_keeps_its_first_report_until_the_next_attempt(self):
+        r = McpSessionReport()
+        r.begin_session([])
+        failed, ready, oauth = _failed("aws-mcp"), _ready("aws-mcp"), _oauth("gh")
+        failed.received_at, ready.received_at, oauth.received_at = 1.0, 2.0, 3.0
+        for msg in (failed, ready, oauth):
+            r.record_frame(msg, owned=True)
+        # A failure then a ready is a server that needed a sign-in: its start
+        # ended at the failure. A sign-in request is no report.
+        assert r.settled_at == {"aws-mcp": 1.0}
+        r.begin_session([])
+        assert r.settled_at == {}
+
+    def test_a_server_the_cap_evicts_takes_its_time_with_it(self):
+        r = McpSessionReport()
+        r.begin_session([])
+        r.record_frame(_failed("retried"), owned=True)
+        names = [f"srv-{i:03d}" for i in range(_STATUS_CAP)]
+        for name in names:
+            r.record_frame(_ready(name), owned=True)
+        # A tracked server moving into the full ready list evicts the oldest one,
+        # whose time goes with it: the times keep the buckets' bound.
+        r.record_frame(_ready("retried"), owned=True)
+        assert set(r.settled_at) == {*names[1:], "retried"}

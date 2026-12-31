@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import ntpath
+import os
 from typing import Any
 
 import pytest
@@ -52,10 +54,12 @@ class FakeRuntime(AnswersByFuture):
         answer = self.answers.get(method, {})
         return answer(params) if callable(answer) else answer
 
-    async def send_response(self, request_id, result, *, withdrawal_check=None):
+    async def send_response(self, request_id, result, *, withdrawal_check=None, on_written=None):
         if withdrawal_check is not None:
             withdrawal_check()  # under the write lock, as the runtime runs it
         self.responses.append((request_id, result))
+        if on_written is not None:
+            on_written(b"")
 
     async def kill(self, *, expected=False, reason=""):
         self.alive = False
@@ -444,6 +448,49 @@ async def test_trust_reads_never_auto_approves_a_step_that_runs_git(tmp_path, co
     sink.on_step_request(27, "step-1", PERM, _perm("ls"))
     await async_wait_until(lambda: chat_rt.responses)
     assert chat_rt.responses == [(27, ALLOW_ONCE)], "a plain read still auto-approves"
+
+
+class _NtOs:
+    name, sep, altsep, path = "nt", "\\", "/", ntpath
+
+    def __getattr__(self, attr):
+        return getattr(os, attr)
+
+
+@pytest.mark.parametrize("project", ["", "\\\\host.invalid\\share"])
+@pytest.mark.asyncio
+async def test_trust_reads_asks_for_a_windows_read_of_an_unfamiliar_share(
+    tmp_path, monkeypatch, project
+):
+    # On Windows opening a share signs in to its host, so a read naming one waits for
+    # a person, as on a chat turn, unless the run's own project is on that share.
+    from kiro_crew import hooks
+
+    # Read and patched leniently: prove.py runs this test against the base too.
+    judge = getattr(hooks, "reads_unfamiliar_share", lambda *a, **k: False)
+
+    def _on_windows(*args, **kwargs):
+        with monkeypatch.context() as nt:
+            nt.setattr(hooks, "os", _NtOs())
+            nt.setattr(hooks, "_mapped_drives", dict, raising=False)
+            return judge(*args, **kwargs)
+
+    monkeypatch.setattr(hooks, "reads_unfamiliar_share", _on_windows, raising=False)
+    router, chat_rt, sink, audited = await _moded_start(tmp_path, "trust_reads")
+    chat_rt.answers[wire.METHOD_INSPECT] = {
+        "workflowId": "w1",
+        "state": {"status": "running", "workspacePath": project},
+    }
+    sink.on_step_request(29, "step-1", PERM, _perm("cat \\\\host.invalid\\share\\notes.txt"))
+    if project:
+        await async_wait_until(lambda: chat_rt.responses)
+        assert chat_rt.responses == [(29, ALLOW_ONCE)], "the run's own project is no stranger"
+        return
+    await async_wait_until(lambda: router.approvals())
+    assert chat_rt.responses == [] and audited == []
+    sink.on_step_request(30, "step-1", PERM, _perm("cat notes.txt"))
+    await async_wait_until(lambda: chat_rt.responses)
+    assert chat_rt.responses == [(30, ALLOW_ONCE)], "a local read still auto-approves"
 
 
 @pytest.mark.asyncio

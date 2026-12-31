@@ -365,12 +365,20 @@ def _sheet_block(name: str, texts: list[str], *, partial: bool) -> str:
 
 def sheet_digests(scan: str, spans: list[tuple[int, int]]) -> str:
     """The digest blocks for the sheets named in *scan*, each after a blank line,
-    or ``""`` when the setting is off or no sheet qualifies. Never raises."""
+    or ``""`` when the setting is off or no sheet qualifies. Never raises.
+
+    A block is file content placed after the request, so it gets the boundary-marker
+    scrub every other untrusted payload gets: a cell or title holding a marker shows
+    ``[marker-removed]``."""
     try:
         paths = uploaded_sheet_paths(scan, spans)
         if not paths or not digest_enabled():
             return ""
-        blocks = [block for block in (digest_file(path) for path in paths) if block]
+        # Imported here to keep this ACP module free of a module-level context import.
+        from kiro_crew.context_assembly.markers import _neutralize_context_payload
+
+        digests = (digest_file(path) for path in paths)
+        blocks = [_neutralize_context_payload(block) for block in digests if block]
         return "".join(f"\n\n{block}" for block in blocks)
     except Exception:
         logger.debug("sheet digest: skipped", exc_info=True)

@@ -14,7 +14,8 @@ import { render } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
-import { sseConnected } from '../store/dashboardSlice'
+import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
+import en from '../i18n/locales/en.manual.json'
 
 const seen = { sub: {} as Record<string, unknown>, trigger: {} as Record<string, unknown> }
 
@@ -53,9 +54,10 @@ vi.mock('../api/client', () => ({
 
 import FolderMoveSubmenu from '../components/FolderMoveSubmenu'
 
-function mount(connected: boolean) {
+function mount(connected: boolean | 'connecting') {
   const store = createTestStore()
-  if (connected) store.dispatch(sseConnected())
+  // Offline is an outage: the first socket has closed. The boot state reads as connecting.
+  if (connected !== 'connecting') store.dispatch(connected ? sseConnected() : sseDisconnected())
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <Provider store={store}>
@@ -68,6 +70,15 @@ function mount(connected: boolean) {
 beforeEach(() => {
   seen.sub = {}
   seen.trigger = {}
+})
+
+describe('the folder-move submenu trigger, while the first socket opens (#53269)', () => {
+  it('keeps its name and says what the top bar says, while still refused', () => {
+    mount('connecting')
+    expect(seen.trigger['aria-disabled']).toBe(true)
+    expect(seen.trigger['aria-label']).toBe('Move to folder')
+    expect(seen.trigger.title).toBe(en.app.gateway_connecting)
+  })
 })
 
 describe('the folder-move submenu trigger, offline', () => {
@@ -97,6 +108,7 @@ describe('the folder-move submenu trigger, offline', () => {
 
   it('names the caller\u2019s own verb when one is supplied', () => {
     const store = createTestStore()
+    store.dispatch(sseDisconnected())
     const { container } = render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
         <Provider store={store}>

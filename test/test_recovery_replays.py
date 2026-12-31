@@ -8,6 +8,7 @@ user input. One row per family, then the two seams through a real slot.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -15,8 +16,13 @@ import pytest
 from chat_test_helpers import _make_state
 
 from kiro_crew.dashboard import chat_runner as cr
-from kiro_crew.dashboard.chat_utils import SYNTHETIC_RECOVERY_KIND, effective_session_key
+from kiro_crew.dashboard.chat_utils import (
+    _PROMISE_ONLY_CONTINUE_MSG,
+    SYNTHETIC_RECOVERY_KIND,
+    effective_session_key,
+)
 from kiro_crew.dashboard.recovery_replays import (
+    DISCARD_ONE_SHOT,
     ENTRY_FAMILIES,
     IMAGE_RECOVERY_CANCELLED_TEXT,
     POLICIES,
@@ -37,8 +43,11 @@ _MA = ReplayFamily.MODEL_ACCESS
 _SNF = ReplayFamily.SESSION_NOT_FOUND
 _IMAGE = ReplayFamily.IMAGE_HISTORY
 _BINDING = ReplayFamily.THINKING_BINDING
+_OVERFLOW = ReplayFamily.CONTEXT_OVERFLOW
 _CF = ReplayFamily.CONTENT_FILTER
+_NO_REPLY = ReplayFamily.NO_REPLY
 _CONT = ReplayFamily.CONTINUATION
+_ENGINE = ReplayFamily.ENGINE_RETRY
 
 _KEY = "dashboard:s1"
 
@@ -93,15 +102,15 @@ def test_every_family_is_registered_once_in_the_policy_table():
 
 def test_the_registry_order_is_the_drain_order():
     """The drain re-checks families in registry order; the order is the contract."""
-    assert ENTRY_FAMILIES == (_MA, _SNF, _IMAGE, _BINDING, _CF)
+    assert ENTRY_FAMILIES == (_MA, _SNF, _IMAGE, _OVERFLOW, _BINDING, _CF, _NO_REPLY, _ENGINE)
 
 
 def test_each_entry_family_is_checked_in_exactly_one_consume_phase():
     before = consumed_in("before_allowances")
     after = consumed_in("after_allowances")
 
-    assert before == (_SNF, _IMAGE, _BINDING)
-    assert after == (_MA, _CF)
+    assert before == (_SNF, _IMAGE, _OVERFLOW, _BINDING, _NO_REPLY)
+    assert after == (_MA, _CF, _ENGINE)
     assert sorted(f.value for f in before + after) == sorted(f.value for f in _ENTRY_MEMBERS)
     assert POLICIES[_CONT].consume_phase is None
 
@@ -182,8 +191,11 @@ def test_revalidate_names_what_happened_since_the_replay_was_queued(family, case
 
     revocation = replays.revalidate(family, _live(**view))
 
+    if family is _ENGINE and case == "user-input":
+        # A newer message runs after this retry instead of replacing it.
+        expected = ReplayRevocation()
     assert revocation == expected
-    assert revocation.revoked is (case != "nothing-moved")
+    assert revocation.revoked is (expected != ReplayRevocation())
 
 
 @pytest.mark.parametrize("family", [*ENTRY_FAMILIES, _CONT])
@@ -196,7 +208,7 @@ def test_a_rebind_moves_the_replay_and_an_empty_binding_never_does(family):
         family, _live(key="slack:elsewhere", counts={"slack:elsewhere": 3})
     )
 
-    assert rebound == ReplayRevocation(rebound=True)
+    assert rebound == ReplayRevocation(rebound=family is not _ENGINE)
     assert unbound == ReplayRevocation()
 
 
@@ -292,6 +304,18 @@ _NOTICES = [
     (_SNF, ReplayRevocation(rebound=True), SESSION_NOT_FOUND_CANCELLED_TEXT),
     (_IMAGE, ReplayRevocation(superseded=True), IMAGE_RECOVERY_CANCELLED_TEXT),
     (_BINDING, ReplayRevocation(rebound=True), THINKING_BINDING_CANCELLED_TEXT),
+    # The person's own Stop shows; this family adds no row of its own.
+    (_OVERFLOW, ReplayRevocation(stop_moved=True), ""),
+    (
+        _ENGINE,
+        ReplayRevocation(stop_moved=True),
+        "ℹ️ Auto-continue cancelled — the turn was stopped, nothing was run.",
+    ),
+    (
+        _NO_REPLY,
+        ReplayRevocation(superseded=True),
+        "ℹ️ Auto-continue cancelled — your message takes over.",
+    ),
     (
         _CONT,
         ReplayRevocation(superseded=True, rebound=True),
@@ -343,6 +367,23 @@ def test_replays_of_refuses_a_slot_that_cannot_keep_its_ledger():
         replays_of(_Sealed())
 
 
+def test_each_waiting_engine_retry_keeps_its_own_record():
+    """A second engine can die on a message that ran ahead of the first retry."""
+    replays = _armed(_ENGINE)
+    replays.arm(_ENGINE, entry_id="q2", session_key=_KEY, stop_gen=3, session_stop_gen=3)
+    # The Stop between the two revokes the first alone.
+    view = _live(stop_generation=3)
+
+    assert replays.entry_ids(_ENGINE) == ("q1", "q2")
+    assert replays.revalidate(_ENGINE, view, "q1").stop_moved
+    assert not replays.revalidate(_ENGINE, view, "q2").revoked
+    # A dispatch asks about the entry it claimed, not the latest one.
+    assert replays.claim([{"id": "q1"}]) == frozenset({_ENGINE})
+    assert replays.entry_id(_ENGINE) == "q1"
+    assert replays.sweep(["q2"], (_ENGINE,)) == [(_ENGINE, "q1")]
+    assert replays.entry_ids(_ENGINE) == ("q2",)
+
+
 # ---------------------------------------------------------------------- the two seams
 
 
@@ -366,24 +407,37 @@ _DRAIN_REFUNDS = {
     _SNF: "_session_not_found_retry_used",
     _IMAGE: "_poisoned_reset_used",
     _BINDING: "_poisoned_reset_used",
+    _OVERFLOW: "_poisoned_reset_used",
     _CF: None,
+    _NO_REPLY: "_empty_response_retries",
+    _ENGINE: "_acp_pipe_death_retries",
 }
 #: What a turn vetoed at its consume seam leaves re-armed. The lost-session and
 #: image checks run first and refund their own one-shot; the model-access swap's
-#: stays spent. The content-filter check runs after the turn-start refresh, which
+#: stays spent. The content-filter and engine-retry checks run after the turn-start refresh, which
 #: re-arms the model-access one-shot for any turn that is not that swap's replay.
 _REFUNDED_AFTER_A_CONSUME_VETO = {
     _MA: set(),
     _SNF: {"_session_not_found_retry_used"},
     _IMAGE: {"_poisoned_reset_used"},
     _BINDING: {"_poisoned_reset_used"},
+    _OVERFLOW: {"_poisoned_reset_used"},
     _CF: {"_model_access_fallback_used"},
+    _NO_REPLY: {"_empty_response_retries"},
+    _ENGINE: {"_acp_pipe_death_retries", "_model_access_fallback_used"},
 }
 _ONE_SHOTS = (
     "_model_access_fallback_used",
     "_session_not_found_retry_used",
     "_poisoned_reset_used",
+    "_empty_response_retries",
+    "_acp_pipe_death_retries",
 )
+
+
+def _charged(family: ReplayFamily) -> str:
+    """What *family*'s record says it was charged: only an engine retry's says anything."""
+    return "_acp_pipe_death_retries" if family is _ENGINE else ""
 
 
 def _spend_one_shots(slot) -> None:
@@ -393,7 +447,7 @@ def _spend_one_shots(slot) -> None:
 
 
 def _refunded(slot) -> set[str]:
-    return {attr for attr in _ONE_SHOTS if getattr(slot, attr) is False}
+    return {attr for attr in _ONE_SHOTS if not getattr(slot, attr)}
 
 
 @pytest.mark.asyncio
@@ -411,6 +465,7 @@ async def test_the_drain_drops_a_stopped_replay_and_refunds_its_family(
         session_key=effective_session_key(slot),
         stop_gen=slot._stop_generation,
         session_stop_gen=0,
+        charged=_charged(family),
     )
     slot._stop_generation += 1
     dispatched = MagicMock()
@@ -421,9 +476,10 @@ async def test_the_drain_drops_a_stopped_replay_and_refunds_its_family(
     dispatched.assert_not_called()
     assert slot._queue == []
     assert not slot.replays.armed(family)
-    assert [m["content"] for m in slot.messages if m.get("role") == "notice"] == [
-        cancel_notice(family, ReplayRevocation(stop_moved=True))
-    ]
+    notice = cancel_notice(family, ReplayRevocation(stop_moved=True))
+    assert [m["content"] for m in slot.messages if m.get("role") == "notice"] == (
+        [notice] if notice else []
+    )
     expected = {_DRAIN_REFUNDS[family]} - {None}
     assert _refunded(slot) == expected
     assert slot._refusal_fallback_attempted is True
@@ -456,10 +512,10 @@ async def test_the_drain_claims_a_replay_that_may_run(tmp_path, monkeypatch, fam
 
 
 @pytest.mark.asyncio
-async def test_the_drain_head_forgets_a_swept_model_access_replay(tmp_path, monkeypatch):
-    """The model-access record is forgotten, and its one-shot refunded, before the
-    drain reads the queue: an empty queue returns before any family's own step,
-    where the other records are forgotten."""
+async def test_the_drain_head_forgets_a_swept_replay_and_refunds_it(tmp_path, monkeypatch):
+    """The model-access and no-reply records are forgotten, and their allowances
+    refunded, before the drain reads the queue: an empty queue returns before any
+    family's own step, where the other records are forgotten."""
     state = _state(tmp_path, monkeypatch)
     slot = state.get_or_create_slot("s1")
     _spend_one_shots(slot)
@@ -470,13 +526,39 @@ async def test_the_drain_head_forgets_a_swept_model_access_replay(tmp_path, monk
 
     assert await cr._start_next_queued_turn(state, slot) is False
 
-    assert [f for f in ENTRY_FAMILIES if slot.replays.armed(f)] == [_SNF, _IMAGE, _BINDING, _CF]
-    assert _refunded(slot) == {"_model_access_fallback_used"}
+    assert [f for f in ENTRY_FAMILIES if slot.replays.armed(f)] == [
+        _SNF,
+        _IMAGE,
+        _OVERFLOW,
+        _BINDING,
+        _CF,
+        _ENGINE,
+    ]
+    assert _refunded(slot) == {"_model_access_fallback_used", "_empty_response_retries"}
     assert not any(m.get("role") == "notice" for m in slot.messages)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("family", (_SNF, _IMAGE, _BINDING, _CF))
+async def test_a_turn_no_drain_started_forgets_a_swept_replay_too(tmp_path, monkeypatch):
+    """A rewind drops the queued continuation and runs the edited message itself."""
+    slot = _state(tmp_path, monkeypatch).get_or_create_slot("s1")
+    _spend_one_shots(slot)
+    slot.replays.arm(_NO_REPLY, entry_id="gone", session_key="", stop_gen=0, session_stop_gen=0)
+
+    await cr._rearm_turn_episode(
+        slot,
+        "the edited message",
+        _is_refusal_retry_turn=False,
+        _synthetic_recovery_turn=False,
+        _synthetic_payload=False,
+    )
+
+    assert not slot.replays.armed(_NO_REPLY)
+    assert _refunded(slot) == {"_empty_response_retries"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("family", (_SNF, _IMAGE, _OVERFLOW, _BINDING, _CF, _ENGINE))
 async def test_a_family_step_forgets_a_swept_replay_without_a_refund(tmp_path, monkeypatch, family):
     state = _state(tmp_path, monkeypatch)
     slot = state.get_or_create_slot("s1")
@@ -513,6 +595,7 @@ async def test_the_consume_seam_vetoes_a_stopped_replay_before_the_provider(
         session_key=effective_session_key(slot),
         stop_gen=slot._stop_generation,
         session_stop_gen=0,
+        charged=_charged(family),
     )
     slot._stop_generation += 1
     state.sessions.get_or_create = AsyncMock()
@@ -522,9 +605,10 @@ async def test_the_consume_seam_vetoes_a_stopped_replay_before_the_provider(
 
     state.sessions.get_or_create.assert_not_awaited()
     assert not slot.replays.armed(family)
-    assert [m["content"] for m in slot.messages if m.get("role") == "notice"] == [
-        cancel_notice(family, ReplayRevocation(stop_moved=True))
-    ]
+    notice = cancel_notice(family, ReplayRevocation(stop_moved=True))
+    assert [m["content"] for m in slot.messages if m.get("role") == "notice"] == (
+        [notice] if notice else []
+    )
     assert _refunded(slot) == _REFUNDED_AFTER_A_CONSUME_VETO[family]
     assert slot._refusal_fallback_attempted is True
 
@@ -549,7 +633,7 @@ async def test_an_accepted_replay_is_consumed_unless_its_turn_settles_it(
     vetoed = await cr._replay_vetoed_at_consume(state, slot, frozenset({family}), phase)
 
     assert vetoed is False
-    assert slot.replays.armed(family) is (family is _CF)
+    assert slot.replays.armed(family) is (family in (_CF, _NO_REPLY))
     assert not any(m.get("role") == "notice" for m in slot.messages)
 
 
@@ -572,3 +656,197 @@ async def test_each_consume_phase_checks_only_its_own_claimed_families(tmp_path,
     )
     assert not slot.replays.armed(_SNF)
     assert slot.replays.armed(_IMAGE)
+
+
+def _arm_engine_retry(slot, entry_id: str, charged: str = "") -> None:
+    slot.replays.arm(
+        _ENGINE,
+        entry_id=entry_id,
+        session_key=effective_session_key(slot),
+        stop_gen=slot._stop_generation,
+        session_stop_gen=0,
+        charged=charged,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_stop_drops_every_waiting_engine_retry(tmp_path, monkeypatch):
+    state = _state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot("s1")
+    slot._acp_pipe_death_retries = 2
+    slot._stale_recovery_retries = 1
+    for text, charged in (
+        ("the first message", "_acp_pipe_death_retries"),
+        ("the second message", "_stale_recovery_retries"),
+    ):
+        _arm_engine_retry(
+            slot, slot.queue_insert(0, text, kind=SYNTHETIC_RECOVERY_KIND), charged=charged
+        )
+    slot._stop_generation += 1
+    dispatched = MagicMock()
+    monkeypatch.setattr(cr, "_run_chat", dispatched)
+
+    assert await cr._start_next_queued_turn(state, slot) is False
+
+    dispatched.assert_not_called()
+    assert slot._queue == []
+    assert not slot.replays.armed(_ENGINE)
+    # Each gives back the one attempt it was charged.
+    assert (slot._acp_pipe_death_retries, slot._stale_recovery_retries) == (1, 0)
+
+
+@pytest.mark.asyncio
+async def test_the_consume_seam_checks_the_dispatched_engine_retry_only(tmp_path, monkeypatch):
+    state = _state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot("s1")
+    _arm_engine_retry(slot, "q1")
+    slot._stop_generation += 1
+    _arm_engine_retry(slot, "q2")
+    claimed = slot.replays.claim([{"id": "q1"}])
+
+    assert await cr._replay_vetoed_at_consume(state, slot, claimed, "after_allowances")
+    assert slot.replays.entry_ids(_ENGINE) == ("q2",)
+    claimed = slot.replays.claim([{"id": "q2"}])
+    assert not await cr._replay_vetoed_at_consume(state, slot, claimed, "after_allowances")
+    assert not slot.replays.armed(_ENGINE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seam", ["drain", "consume"])
+async def test_a_stopped_entry_of_two_families_explains_itself_and_returns_its_charge(
+    tmp_path, monkeypatch, seam
+):
+    """A content-filter retry whose engine died: that family's notice, this one's charge."""
+    state = _state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot("s1")
+    slot._acp_pipe_death_retries = 2
+    qid = slot.queue_insert(0, "the user's words", kind=SYNTHETIC_RECOVERY_KIND)
+    slot.replays.arm(
+        _CF,
+        entry_id=qid,
+        session_key=effective_session_key(slot),
+        stop_gen=slot._stop_generation,
+        session_stop_gen=0,
+    )
+    _arm_engine_retry(slot, qid, charged="_acp_pipe_death_retries")
+    slot._stop_generation += 1
+    if seam == "drain":
+        assert await cr._start_next_queued_turn(state, slot) is False
+    else:
+        claimed = slot.replays.claim(slot._queue)
+        slot._queue.clear()
+        await cr._run_chat(state, slot, "the user's words", _replay=claimed)
+
+    assert [m["content"] for m in slot.messages if m.get("role") == "notice"] == [
+        cancel_notice(_CF, ReplayRevocation(stop_moved=True))
+    ]
+    assert not slot.replays.armed(_CF)
+    assert not slot.replays.armed(_ENGINE)
+    assert slot._acp_pipe_death_retries == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_retry_on_a_fresh_conversation_returns_the_discard(tmp_path, monkeypatch):
+    state = _state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot("s1")
+    _spend_one_shots(slot)
+    _arm_engine_retry(
+        slot,
+        slot.queue_insert(0, "the user's words", kind=SYNTHETIC_RECOVERY_KIND),
+        charged=DISCARD_ONE_SHOT,
+    )
+    slot._stop_generation += 1
+
+    assert await cr._start_next_queued_turn(state, slot) is False
+
+    assert _refunded(slot) == {"_poisoned_reset_used"}
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_continuation_returns_the_charge_of_its_engine_retry(
+    tmp_path, monkeypatch
+):
+    """The purge of superseded continuations takes the entry before the revoked-replay step."""
+    state = _state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot("s1")
+    slot._acp_pipe_death_retries = 2
+    qid = slot.queue_insert(0, _PROMISE_ONLY_CONTINUE_MSG, kind=SYNTHETIC_RECOVERY_KIND)
+    for family, charged in ((_CONT, ""), (_ENGINE, "_acp_pipe_death_retries")):
+        slot.replays.arm(
+            family,
+            entry_id=qid,
+            session_key=effective_session_key(slot),
+            stop_gen=slot._stop_generation,
+            session_stop_gen=0,
+            charged=charged,
+        )
+    slot._stop_generation += 1
+
+    assert await cr._start_next_queued_turn(state, slot) is False
+
+    assert slot._queue == [] and not slot.replays.armed(_ENGINE)
+    assert slot._acp_pipe_death_retries == 1
+
+
+# ---------------------------------------------------------------------- a Run now
+
+
+def _run_now(replays: RecoveryReplays, *, after: int = 4):
+    """Stop count 2 becomes 3 with the claim, and the session's 3 becomes *after*."""
+    replays.let_run_now_pass(3)
+    replays.expect_run_now_stop(_KEY, 3)(after)
+
+
+def test_a_run_now_is_no_stop_of_a_waiting_engine_retry():
+    replays = _armed(_ENGINE)
+    replays.let_run_now_pass(3)
+    settle = replays.expect_run_now_stop(_KEY, 3)
+
+    # The turn it ends can drain the queue before the session's stop is answered.
+    in_flight = _live(stop_generation=3, stopping=True, counts={_KEY: 4})
+    assert not replays.revalidate(_ENGINE, replace(in_flight, soft=True)).revoked
+    settle(4)
+    assert not replays.revalidate(_ENGINE, _live(stop_generation=3, counts={_KEY: 4})).revoked
+
+
+@pytest.mark.parametrize(
+    "live",
+    [
+        {"stop_generation": 4, "counts": {_KEY: 4}},
+        {"stop_generation": 3, "counts": {_KEY: 5}},
+        # A second press hardens the Run now's own claim, with no count of the slot's.
+        {"stop_generation": 3, "stopping": True, "counts": {_KEY: 4}},
+    ],
+    ids=["dashboard", "channel", "hard-kill"],
+)
+def test_a_stop_after_a_run_now_revokes_the_engine_retry(live):
+    replays = _armed(_ENGINE)
+    _run_now(replays)
+
+    assert replays.revalidate(_ENGINE, _live(**live)).stopped
+
+
+def test_a_run_now_revives_no_retry_a_stop_had_cancelled():
+    replays = _armed(_ENGINE)
+    # A Stop took the slot's count to 3; the Run now claims 4.
+    replays.let_run_now_pass(4)
+    replays.expect_run_now_stop(_KEY, 4)(5)
+
+    assert replays.revalidate(_ENGINE, _live(stop_generation=4, counts={_KEY: 5})).stopped
+
+
+def test_a_run_now_that_counts_no_session_stop_leaves_that_count_alone():
+    """A compaction declined it, so the next Stop from a channel is the first one."""
+    replays = _armed(_ENGINE)
+    _run_now(replays, after=3)
+
+    assert not replays.revalidate(_ENGINE, _live(stop_generation=3)).revoked
+    assert replays.revalidate(_ENGINE, _live(stop_generation=3, counts={_KEY: 4})).stopped
+
+
+@pytest.mark.parametrize("family", [f for f in _ENTRY_MEMBERS if f is not _ENGINE])
+def test_a_run_now_still_revokes_every_other_replay(family: ReplayFamily):
+    replays = _armed(family)
+    _run_now(replays)
+
+    assert replays.revalidate(family, _live(stop_generation=3, counts={_KEY: 4})).stopped

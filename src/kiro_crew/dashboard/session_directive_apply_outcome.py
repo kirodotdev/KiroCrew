@@ -18,6 +18,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from kiro_crew.dashboard import refused_request
+
 # The directive families below stay served through the facade under these names.
 from kiro_crew.directive_origin import (  # noqa: F401
     USER_ORIGIN_DIRECTIVES as _USER_ORIGIN_DIRECTIVES,
@@ -124,6 +126,9 @@ STOP_REFUSAL_NOTICE_PREFIX = "⚠️ Automation loop NOT stopped: "
 # user-origin gate refused: its tool answered "requested" too, so without a row
 # the agent reports a tag, title or project change that never landed.
 USER_ORIGIN_REFUSAL_NOTICE_PREFIX = "⚠️ NOT applied: "
+# Same contract for a project change that did not land. "failed", not "NOT changed": a
+# clear that could not be saved did change the running chat.
+PROJECT_FAILURE_NOTICE_PREFIX = "⚠️ Project change failed: "
 # Leads the applied outcome of a stop that was NOT refused, queued for the agent of a
 # session that cannot read notices: the stop tool only says "requested", so without it
 # that agent cannot tell a stopped loop from one that is still running.
@@ -153,6 +158,7 @@ def _surface_arm_refusal(
     session_key: str = "",
     producer_is_self_wake: bool = False,
     producer_wake_loop_id: str = "",
+    why: str = "",
 ) -> None:
     """Append a ``notice`` row so a refused arm is VISIBLE where the session lives.
 
@@ -173,13 +179,18 @@ def _surface_arm_refusal(
     is therefore ALSO queued for the crewmate's next turn as an injected
     message -- the same path a ``[Cron notification]`` takes -- so the crewmate
     can stop and re-arm the loop itself. The person-facing ``notice`` row is
-    still written (it stays the surface for every non-crewmate session, and the
-    Sessions page keeps drawing it).
+    still written (the Sessions page keeps drawing it).
+
+    In every other session the agent is told with the chat's next turn
+    (:func:`refused_request.tell`): it goes on from its tool's "requested", so
+    without that it can work in the wrong folder or rely on a loop that never ran.
+    It gets *why*, fixed words of :mod:`refused_request`, never *reason*, which can repeat
+    a path or a name somebody chose. So does a Bot of a project change.
 
     ``prefix`` selects the wording for the class of directive that was refused
     (an arm by default, a revision for ``monitor_update``, a stop for
-    ``monitor_stop`` / ``autonudge_stop``, a person-only directive refused by
-    the user-origin gate). Only the leading
+    ``monitor_stop`` / ``autonudge_stop``, a project change, a person-only
+    directive refused by the user-origin gate). Only the leading
     text differs: the redaction, the row role and the best-effort contract are
     the same guarantees either way, which is why this is one helper.
 
@@ -202,13 +213,14 @@ def _surface_arm_refusal(
         append_and_surface(
             state, slot, "notice", text, "msg msg-info", meta={"kind": ARM_REFUSAL_NOTICE_KIND}
         )
-        _deliver_refusal_to_crewmate(
+        if not _deliver_refusal_to_crewmate(
             slot,
             session_key,
-            text,
+            refused_request.line(kind, why) if kind == "set_project" else text,
             producer_is_self_wake=producer_is_self_wake,
             producer_wake_loop_id=producer_wake_loop_id,
-        )
+        ):
+            refused_request.tell(slot, kind, why)
     except Exception:
         logger.debug("arm-refusal notice for %s could not be surfaced", kind, exc_info=True)
 
@@ -220,8 +232,10 @@ def _deliver_refusal_to_crewmate(
     *,
     producer_is_self_wake: bool = False,
     producer_wake_loop_id: str = "",
-) -> None:
+) -> bool:
     """Queue the refusal for a crewmate's next turn, so the agent still sees it.
+
+    Returns whether *session_key* is such a session and the refusal was queued.
 
     A crewmate's DM draws messages only and never replays a ``notice`` row to
     the model, so the ``notice`` written above reaches neither its reader nor
@@ -233,7 +247,7 @@ def _deliver_refusal_to_crewmate(
     with ``AUTOMATION_NOTICE_KIND`` so it drains as an ``inject`` row (never a
     ``user`` row shown as the person's own bubble) that the crewmate's next turn
     carries, and the crewmate can call ``monitor_stop`` + ``monitor_start``
-    itself. Every other session keeps the ``notice`` row as its only surface.
+    itself.
 
     When the refused directive was itself delivered by the loop's own wake, the
     originating ``producer_is_self_wake`` / ``producer_wake_loop_id`` are stamped
@@ -255,10 +269,10 @@ def _deliver_refusal_to_crewmate(
 
     key = session_key or getattr(slot, "key", "") or ""
     if not (is_member_session_key(key) or is_crewmate_worker_session(key)):
-        return
+        return False
     append = getattr(slot, "queue_append", None)
     if not callable(append):
-        return
+        return False
     # The runtime's words, so the turn sends them as injected context: a picture
     # the echoed directive arguments name stays a path.
     meta: dict[str, Any] = {TEXT_INJECTED_META_KEY: True}
@@ -271,6 +285,7 @@ def _deliver_refusal_to_crewmate(
         if producer_wake_loop_id:
             meta[REFUSAL_WAKE_LOOP_ID_META_KEY] = producer_wake_loop_id
     append(f"[Automation notice] {text}", kind=AUTOMATION_NOTICE_KIND, meta=meta)
+    return True
 
 
 def _surface_arm_success(state: Any, slot: Any, summary: str) -> None:

@@ -53,7 +53,7 @@ async def test_detail_reports_projected_tools_without_changing_the_file(
     monkeypatch.setattr("kiro_crew.acp.default_crew_servers._registry_mode", lambda: False)
     monkeypatch.setattr(
         "kiro_crew.agent.managed_mcp_spec_entry",
-        lambda server: {"command": "test-mcp", "args": [server]},
+        lambda server, **_kw: {"command": "test-mcp", "args": [server]},
     )
     monkeypatch.setattr(agents, "agent_skill_views", lambda *args: ([], []))
     spec = {"name": "empty", "tools": tools}

@@ -38,6 +38,12 @@ _ALLOWED_DROPS: dict[tuple[str, str, str, str], str] = {
         "gate_decision",
         "shell_command",
     ): "the as-before re-judge passes the command as a Running: title instead",
+    (
+        "src/kiro_crew/acp/kas_subagent_targets.py",
+        "_project_target",
+        "stamp_with_env_shadows",
+        "notices",
+    ): "the session's own stamp already reported an unreadable mcp.json; a target repeats it",
 }
 
 #: Real drops whose fix is open: key -> the issue. Not stale-checked (see module doc).

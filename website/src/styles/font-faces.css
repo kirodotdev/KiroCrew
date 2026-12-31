@@ -456,3 +456,53 @@
   src: url('/fonts/opendyslexic/OpenDyslexicMono-Regular.woff2') format('woff2');
 }
 
+/* ─── Atkinson Hyperlegible Next / Mono (SIL-OFL 1.1) ── accessibility built-in ───
+   Mirrors the OpenDyslexic block: proportional variants live under
+   'Atkinson Hyperlegible Next', the monospace face under
+   'Atkinson Hyperlegible Mono'. Registered as its own font-family so the a11y
+   font never leaks into var(--mono) consumers. useZoom's mono override points
+   --mono at 'Atkinson Hyperlegible Mono' when the user selects 'atkinson'.
+
+   Italic and BoldItalic are bundled so <em>, blockquotes, and markdown
+   ***bold-italic*** render as drawn glyphs — synthesized italic destroys
+   Atkinson's open-counter / wide-spur design that legibility readers pick this
+   font for. Family-name isolation means italic never resolves inside <code>
+   blocks: var(--mono) reads 'Atkinson Hyperlegible Mono' which has no italic
+   face declared, so italic inside code stays synthesized (same as JetBrains Mono).
+*/
+@font-face {
+  font-family: 'Atkinson Hyperlegible Next';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/atkinson/AtkinsonHyperlegibleNext-Regular.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Atkinson Hyperlegible Next';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/atkinson/AtkinsonHyperlegibleNext-Bold.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Atkinson Hyperlegible Next';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/atkinson/AtkinsonHyperlegibleNext-Italic.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Atkinson Hyperlegible Next';
+  font-style: italic;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/atkinson/AtkinsonHyperlegibleNext-BoldItalic.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Atkinson Hyperlegible Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/atkinson/AtkinsonHyperlegibleMono-Regular.woff2') format('woff2');
+}
+

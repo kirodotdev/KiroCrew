@@ -27,6 +27,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 
 import kiro_crew.dashboard.chat_folders as cf
+from kiro_crew import hooks
 from kiro_crew.dashboard import chat_folders_routes, create_rate_limit
 from kiro_crew.dashboard.chat_folders import (
     FolderCreateError,
@@ -107,8 +108,9 @@ def test_the_mapped_drive_table_names_each_drives_share(monkeypatch):
         raising=False,
     )
     drives = ["C:\\", "X:\\", "Y:\\", "Z:\\"]
+    # The table is read by the tool gate too, so it lives on ``kiro_crew.hooks``.
     monkeypatch.setattr(
-        cf, "os", SimpleNamespace(name="nt", path=os.path, listdrives=lambda: drives)
+        hooks, "os", SimpleNamespace(name="nt", path=os.path, listdrives=lambda: drives)
     )
 
     assert cf._mapped_shares() == frozenset({"\\\\fs\\team", "\\\\fs2\\home"})

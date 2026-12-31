@@ -32,7 +32,7 @@ def test_link_previews_default_false():
 
 
 def test_link_previews_save_load(cfg_file):
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     cfg.dashboard.link_previews = True
     cfg.save()
 

@@ -70,6 +70,29 @@ TOKEN = "t" * 64
 RUNTIME_PID, OTHER_RUNTIME_PID = unallocatable_pids(2)
 
 
+def _stub_entry(server: str, agent: str, work_dir: Path) -> dict[str, Any]:
+    """A rewritten stub entry that reaches gatewayd: marked, its flags in one envelope."""
+    from kiro_crew.mcp_gateway import STUB_MODULE
+    from kiro_crew.mcp_gateway.hashing import STUB_FLAGS_FLAG, encode_target_args
+    from kiro_crew.mcp_gateway.rewriter_launch import _WRAPPER_MARKER
+
+    flags = [
+        "--server",
+        server,
+        "--agent",
+        agent,
+        "--target-command",
+        "node",
+        "--work-dir",
+        str(work_dir),
+    ]
+    return {
+        _WRAPPER_MARKER: True,
+        "command": sys.executable,
+        "args": ["-m", STUB_MODULE, f"{STUB_FLAGS_FLAG}={encode_target_args(flags)}"],
+    }
+
+
 @pytest.fixture(autouse=True)
 def _clean_globals(_floor_monkeypatch, tmp_path):
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
@@ -376,10 +399,8 @@ async def test_a_holder_registered_by_the_gateway_keeps_the_resolved_agent(
 def test_stub_entry_agents_reads_every_stub_entry(tmp_path) -> None:
     """A marked kiro-agent-JSON entry and an ACP entry that runs the stub module
     both bind their ``--agent``; an unrelated server's own flags do not."""
-    from kiro_crew.mcp_gateway.rewriter_spec import _refusing_stub_entry
-
-    stub_x = _refusing_stub_entry(server_name="a", agent_name="x", work_dir=tmp_path)
-    stub_y = _refusing_stub_entry(server_name="b", agent_name="y", work_dir=tmp_path)
+    stub_x = _stub_entry("a", "x", tmp_path)
+    stub_y = _stub_entry("b", "y", tmp_path)
     params = {
         "mcpServers": [
             # ACP array element: the marker is dropped, the stub module stays.
@@ -434,12 +455,23 @@ async def test_every_claim_sends_the_binding_again(monkeypatch) -> None:
 
 def test_stub_entry_agents_reads_a_rewritten_stub_entry(tmp_path) -> None:
     """The rewriter packs ``--server`` / ``--agent`` into the stub-flags envelope."""
-    from kiro_crew.mcp_gateway.rewriter_spec import _refusing_stub_entry
-
-    entry = _refusing_stub_entry(server_name=SERVER, agent_name=OWN_AGENT, work_dir=tmp_path)
+    entry = _stub_entry(SERVER, OWN_AGENT, tmp_path)
     assert "--agent" not in entry["args"], "premise: the flags are inside the envelope"
     params = {"mcpServers": [{"name": SERVER, "command": entry["command"], "args": entry["args"]}]}
     assert claim_mod.stub_entry_agents(params) == frozenset({OWN_AGENT})
+
+
+def test_a_refusing_stub_binds_no_agent(tmp_path) -> None:
+    """A ``--refuse`` stub opens no connection to gatewayd, so no stub of it is
+    served an agent's env and gatewayd waits on none: it binds no agent."""
+    from kiro_crew.mcp_gateway.rewriter_spec import _refusing_stub_entry
+
+    refusing = _refusing_stub_entry(server_name="held", agent_name=OWN_AGENT, work_dir=tmp_path)
+    held = {"name": "held", "command": refusing["command"], "args": refusing["args"]}
+    assert claim_mod.stub_entry_agents({"mcpServers": [held]}) == frozenset()
+    live = _stub_entry(SERVER, OWN_AGENT, tmp_path)
+    served = {"name": SERVER, "command": live["command"], "args": live["args"]}
+    assert claim_mod.stub_entry_agents({"mcpServers": [held, served]}) == frozenset({OWN_AGENT})
 
 
 @pytest.mark.asyncio
@@ -450,7 +482,6 @@ async def test_the_binding_is_sent_before_the_request_that_starts_the_stubs(
     from types import SimpleNamespace
 
     from kiro_crew.acp import client_transport
-    from kiro_crew.mcp_gateway.rewriter_spec import _refusing_stub_entry
 
     order: list[str] = []
 
@@ -476,7 +507,7 @@ async def test_the_binding_is_sent_before_the_request_that_starts_the_stubs(
         _mcp_gateway_socket="/s",
         _next_req_id=_next_req_id,
     )
-    stub = _refusing_stub_entry(server_name="a", agent_name=OWN_AGENT, work_dir=tmp_path)
+    stub = _stub_entry("a", OWN_AGENT, tmp_path)
     params = {"mcpServers": [{"name": "a", "command": stub["command"], "args": stub["args"]}]}
     with pytest.raises(_Written):
         await client_transport._send_request(client, method, params)
@@ -814,7 +845,6 @@ async def test_launch_mounted_stubs_are_bound_from_the_launch_roster(monkeypatch
     from types import SimpleNamespace
 
     from kiro_crew.acp import client_transport
-    from kiro_crew.mcp_gateway.rewriter_spec import _refusing_stub_entry
 
     sent: list[frozenset[str]] = []
 
@@ -823,7 +853,7 @@ async def test_launch_mounted_stubs_are_bound_from_the_launch_roster(monkeypatch
         return True
 
     monkeypatch.setattr(client_transport, "send_agent_binding", _bind)
-    entry = _refusing_stub_entry(server_name=SERVER, agent_name=OWN_AGENT, work_dir=tmp_path)
+    entry = _stub_entry(SERVER, OWN_AGENT, tmp_path)
     stub = {"name": SERVER, "command": entry["command"], "args": entry["args"]}
     client = SimpleNamespace(
         _process=SimpleNamespace(pid=RUNTIME_PID),

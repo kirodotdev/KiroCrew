@@ -48,8 +48,7 @@ export function DocumentPanelTabs({
   }
   const tabs = getDocumentPanelTabs().filter(t => {
     if (!t.requiresApp) return true
-    const app = apps.find(a => a.name === t.requiresApp) as { enabled?: boolean; unavailable?: unknown } | undefined
-    return !!app?.enabled && !app.unavailable
+    return !!apps.find(a => a.name === t.requiresApp)?.enabled
   })
   const current = tabs.find(t => t.id === selected)
   const docActive = active && !current

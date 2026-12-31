@@ -197,6 +197,19 @@ def test_oversized_terminated_line_also_yields_no_fragment(tmp_path, monkeypatch
     assert "truncated" in out
 
 
+def test_a_tail_window_that_starts_on_a_line_keeps_its_first_line(tmp_path):
+    """A window that opens right after a newline cuts no line, so its first one is kept."""
+    log = tmp_path / "mcp.log"
+    # 29 bytes; the 20-byte window starts right after the first line's newline.
+    log.write_bytes(b"old line\n" + b"FIRSTKEPT\n" + b"z" * 9 + b"\n")
+
+    out = diagnostics._read_log_tail(log, 20)
+
+    assert out is not None
+    marker, _, kept = out.partition("\n")
+    assert marker.startswith("...[truncated:") and kept == "FIRSTKEPT\n" + "z" * 9 + "\n"
+
+
 def test_since_drops_continuations_of_rejected_events(tmp_path, monkeypatch):
     """A continuation line inherits the verdict of the event it belongs to.
 

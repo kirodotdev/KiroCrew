@@ -39,6 +39,23 @@ describe('an interval the job form can only show rounded', () => {
     expect(screen.queryByText(note)).toBeNull()
   })
 
+  it('is named for the interval the form opened with, not one a refresh brings', async () => {
+    const { rerender } = renderWithProviders(<JobForm layout="vertical" agents={[]} onSaved={() => {}} job={makeJob(60)} />)
+    const count = await screen.findByLabelText('Interval amount')
+    rerender(<JobForm layout="vertical" agents={[]} onSaved={() => {}} job={makeJob(90)} />)
+    fireEvent.change(count, { target: { value: '2' } })
+    // A save sends 120 s now, so no note may promise to keep 90 s.
+    expect(screen.queryByText(note)).toBeNull()
+  })
+
+  it('is dropped once a refresh brings another interval', async () => {
+    const { rerender } = renderWithProviders(<JobForm layout="vertical" agents={[]} onSaved={() => {}} job={makeJob(90)} />)
+    expect(await screen.findByLabelText('Interval amount')).toHaveAccessibleDescription(note)
+    rerender(<JobForm layout="vertical" agents={[]} onSaved={() => {}} job={makeJob(3600)} />)
+    // The job runs hourly now, and a save leaves that as stored.
+    await waitFor(() => expect(screen.queryByText(note)).toBeNull())
+  })
+
   it('gets no note when it is a whole number of minutes', async () => {
     renderWithProviders(<JobForm layout="vertical" agents={[]} onSaved={() => {}} job={makeJob(5400)} />)
     const count = await screen.findByLabelText('Interval amount')
@@ -54,6 +71,7 @@ describe('an interval the job form can only show rounded', () => {
     await userEvent.type(name, 'renamed')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce())
-    expect(api.updateCron).toHaveBeenCalledWith('iv1', expect.objectContaining({ name: 'renamed', every: 90 }))
+    // The interval is left out, so the stored 90 s stays.
+    expect(api.updateCron).toHaveBeenCalledWith('iv1', { name: 'renamed' })
   })
 })

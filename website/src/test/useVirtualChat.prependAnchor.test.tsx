@@ -42,8 +42,13 @@ let rowHeightByKey: Record<string, number> = {}
 
 /** Rendered height of one row node — its override when it has one, else the
  *  flat REAL_H every other case in this file uses. */
+/** A row that renders this much shorter once it is no longer the first row:
+ *  the date line a first row draws. Reset in beforeEach. */
+let firstRowHead: { key: string; px: number } | null = null
+
 function rowHeightOf(node: HTMLElement): number {
   const key = node.getAttribute('data-key')
+  if (firstRowHead && key === firstRowHead.key && node.getAttribute('data-index') !== '0') return REAL_H - firstRowHead.px
   const override = key !== null ? rowHeightByKey[key] : undefined
   return override ?? REAL_H
 }
@@ -195,6 +200,7 @@ describe('useVirtualChat: prepend compensation (load older history)', () => {
     localStorage.clear()
     frames = []
     rowHeightByKey = {}
+    firstRowHead = null
     origRaf = globalThis.requestAnimationFrame
     globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
       frames.push(cb)
@@ -288,6 +294,127 @@ describe('useVirtualChat: prepend compensation (load older history)', () => {
     // The compensation is a scrollTop write: the same row is held in place by
     // moving the viewport down over the newly inserted content.
     expect(readScrollTop()).toBeGreaterThan(beforeTop)
+  })
+
+  it('holds the reader when the landing also shortens the old first row at its head', () => {
+    // The old first row draws a date line because nothing came before it. Once
+    // older rows of the same day land above, it draws none and is 32px shorter
+    // at its head. Held by that row's top, every row below it -- what the
+    // reader is looking at -- slid up by 32px.
+    const { el, view, scrollerRef } = mountScrolledUp()
+    act(() => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')) })
+    act(() => { frames.forEach((cb) => cb(0)); frames.length = 0 })
+    const before = screenTopOf(el, 'm1')
+    expect(before).not.toBeNull()
+    expect(screenTopOf(el, 'm0')).not.toBeNull()
+
+    firstRowHead = { key: 'm0', px: 32 }
+    act(() => {
+      view.rerender(
+        <Harness items={[...mkItems(10, 'p'), ...mkItems(30)]} scrollerRef={scrollerRef} />,
+      )
+    })
+
+    expect(screenTopOf(el, 'm1')).toBe(before)
+  })
+
+  it('holds the reader by the row bottom when the landing gives the row a new head', () => {
+    // A Bot chat: the page brings the prompt that opens the turn the reader is
+    // in, so the two loose replies at the top (m0, m1) become one turn row that
+    // starts with that prompt. The turn keeps m1's last message, so what the
+    // reader saw is now at the turn's bottom. Held by its top, the replies slid
+    // down by the prompt's height.
+    interface Row { id: string; lead: string; tail: string }
+    const scrollerRef: RefObject<HTMLDivElement | null> = { current: null }
+    let scrollTop = 0
+    function LeadHarness({ items }: { items: Row[] }) {
+      const v = useVirtualChat<Row>({
+        items, sessionId: 'prepend-lead', overscan: 2, externalScrollerRef: scrollerRef,
+        getKey: (it) => it.id, getStableId: (it) => it.tail, getAltId: (it) => it.lead,
+      })
+      return (
+        <div ref={scrollerRef as RefObject<HTMLDivElement>} data-scroller>
+          <div ref={v.topSentinelRef} data-sentinel="top" />
+          <div data-spacer="before" style={{ height: v.offsetBefore }} />
+          {v.virtualItems.map((it) => (
+            <div key={it.key} data-index={it.index} data-key={it.key} ref={v.measureRef(it.index)} />
+          ))}
+          <div data-spacer="after" style={{ height: v.offsetAfter }} />
+          <div ref={v.bottomSentinelRef} data-sentinel="bottom" />
+        </div>
+      )
+    }
+    const loose = (n: number, prefix = 'm'): Row[] => Array.from({ length: n }, (_, i) => ({ id: `${prefix}${i}`, lead: `${prefix}${i}`, tail: `${prefix}${i}` }))
+    const initial = loose(30)
+    const view = rtlRender(<LeadHarness items={initial} />)
+    const el = scrollerRef.current!
+    Object.defineProperty(el, 'scrollTop', { configurable: true, get: () => scrollTop, set: (v: number) => { scrollTop = v } })
+    Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => CLIENT })
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => SCROLL_HEIGHT })
+    installFakeLayout(el, CLIENT)
+    act(() => { frames.forEach((cb) => cb(0)); frames.length = 0 })
+    act(() => { scrollTop = 2160; el.dispatchEvent(new Event('scroll')) })
+    act(() => { frames.forEach((cb) => cb(0)); frames.length = 0 })
+    act(() => { scrollTop = 0; el.dispatchEvent(new Event('scroll')) })
+    act(() => { frames.forEach((cb) => cb(0)); frames.length = 0 })
+    const before = screenTopOf(el, 'm2')
+    expect(before).not.toBeNull()
+
+    // m0 + m1 under a 150px prompt: 350px tall, ending where m1 ended.
+    rowHeightByKey = { turn: 350 }
+    act(() => {
+      view.rerender(<LeadHarness items={[...loose(9, 'p'), { id: 'turn', lead: 'q', tail: 'm1' }, ...initial.slice(2)]} />)
+    })
+
+    expect(screenTopOf(el, 'm2')).toBe(before)
+  })
+
+  it('holds the reader when a page reshapes the first rows without adding any', () => {
+    // A Bot chat hides most rows, so a page can bring only a prompt: it takes
+    // index 0, and the two loose replies under it join one taller turn row
+    // (keeping m1's last message). The count holds and index 0 is renamed, so
+    // neither the prepend nor the splice capture runs.
+    interface Row { id: string; tail: string }
+    const scrollerRef: RefObject<HTMLDivElement | null> = { current: null }
+    let scrollTop = 0
+    function TailHarness({ items }: { items: Row[] }) {
+      const v = useVirtualChat<Row>({
+        items, sessionId: 'reshape', overscan: 2, externalScrollerRef: scrollerRef,
+        getKey: (it) => it.id, getStableId: (it) => it.tail,
+      })
+      return (
+        <div ref={scrollerRef as RefObject<HTMLDivElement>} data-scroller>
+          <div ref={v.topSentinelRef} data-sentinel="top" />
+          <div data-spacer="before" style={{ height: v.offsetBefore }} />
+          {v.virtualItems.map((it) => (
+            <div key={it.key} data-index={it.index} data-key={it.key} ref={v.measureRef(it.index)} />
+          ))}
+          <div data-spacer="after" style={{ height: v.offsetAfter }} />
+          <div ref={v.bottomSentinelRef} data-sentinel="bottom" />
+        </div>
+      )
+    }
+    const initial: Row[] = Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, tail: `m${i}` }))
+    const view = rtlRender(<TailHarness items={initial} />)
+    const el = scrollerRef.current!
+    Object.defineProperty(el, 'scrollTop', { configurable: true, get: () => scrollTop, set: (v: number) => { scrollTop = v } })
+    Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => CLIENT })
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => SCROLL_HEIGHT })
+    installFakeLayout(el, CLIENT)
+    act(() => { frames.forEach((cb) => cb(0)); frames.length = 0 })
+    act(() => { scrollTop = 2160; el.dispatchEvent(new Event('scroll')) })
+    act(() => { frames.forEach((cb) => cb(0)); frames.length = 0 })
+    act(() => { scrollTop = 0; el.dispatchEvent(new Event('scroll')) })
+    act(() => { frames.forEach((cb) => cb(0)); frames.length = 0 })
+    const before = screenTopOf(el, 'm2')
+    expect(before).not.toBeNull()
+
+    rowHeightByKey = { turn: 350 }
+    act(() => {
+      view.rerender(<TailHarness items={[{ id: 'q', tail: 'q' }, { id: 'turn', tail: 'm1' }, ...initial.slice(2)]} />)
+    })
+
+    expect(screenTopOf(el, 'm2')).toBe(before)
   })
 
   it('anchors by stable id when the ONLY visible row is renamed (phone wLost case)', () => {

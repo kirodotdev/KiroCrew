@@ -21,6 +21,7 @@ from kiro_crew.agent_discovery import (  # noqa: F401
     _read_agent_spec,
     can_inherit_skills,
     inherited_skill_globs,
+    is_whole_catalog_template,
     list_agents,
     skill_search_refusal,
 )
@@ -136,6 +137,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _has_spec_pin,
         _pinned_source,
         _projection_enabled,
+        _recordable,
         _relaunch_reserved_servers,
         _skill_view_census,
         _warn_ceiling_fallback_once,

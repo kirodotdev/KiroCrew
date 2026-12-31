@@ -44,6 +44,7 @@ describe('MarkdownPanel module boundary', () => {
     expect(OWNERS).toEqual([
       'MarkdownPanelBody.tsx',
       'MarkdownPanelHeader.tsx',
+      'markdownPanelFrontmatterAnchor.ts',
       'markdownPanelPrint.ts',
       'markdownPanelSourcePos.ts',
       'useMarkdownPanelDisk.ts',

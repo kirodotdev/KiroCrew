@@ -77,9 +77,10 @@
  * `ErrorNotice` rather than faking rows for an instance that did not answer — a
  * read failure with nothing unsaved to lose, so the agent hand-off is on.
  */
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useRef } from 'react'
 import { useQueries, type UseQueryResult } from '@tanstack/react-query'
 import { api, type InstanceView } from '../api/client'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { hasDashboardPane } from '../utils/remoteCrew'
 
 /** The fields this hook reads off a peer slot; everything else is ignored.
@@ -118,7 +119,7 @@ interface PeerSlot {
    *  sends `slot` with no `key`, the orphan case. `ancestor` is present and true
    *  when the peer re-parented the row: `key` is an open ancestor and `slot` is a
    *  creator that closed, so the two name different sessions. */
-  parent?: { slot?: string; key?: string; ancestor?: boolean }
+  parent?: { slot?: string; key?: string; ancestor?: boolean; via?: 'nest' }
   /** Present and true while the peer's lineage projection is still seeding, so
    *  this frame's `parent` is provisional. Absent on a settled frame. */
   lineage_pending?: boolean
@@ -182,7 +183,7 @@ export interface InstanceSessionRow {
    *  `orphanCitation`, `citesParent` and the `citedCreatorRef` move baseline;
    *  `ancestor` is what makes `closedCreatorCitation` answer for a peer row, and
    *  without it a peer's re-parented worker reads as a child of the lead. */
-  parent?: { slot?: string; key?: string; ancestor?: boolean }
+  parent?: { slot?: string; key?: string; ancestor?: boolean; via?: 'nest' }
   lineage_pending?: boolean
   /** The PEER's folder this row is filed in (`PeerFolder.id`). Deliberately NOT
    *  `folder_id`: that field names a LOCAL folder, and every local folder
@@ -209,17 +210,19 @@ export interface InstanceSessions {
   /**
    * The FIRST failing read's own error text, kept beside the names in `failed`.
    *
-   * The names alone say WHICH crew went quiet; this says why, and it is the
-   * value `ErrorNotice` matches against the error journal to recover the
-   * endpoint, HTTP status and backend `code`. Discarding it flattens a
-   * diagnosable `peer_slots_malformed` 502 — or an expired-token 403 the user
-   * can actually fix — into an unactionable "unavailable".
+   * The names alone say WHICH crew went quiet; this says why. Discarding it
+   * flattens a diagnosable `peer_slots_malformed` 502 — or an expired-token 403
+   * the user can actually fix — into an unactionable "unavailable".
    *
    * FIRST rather than all of them: every failing crew's read went through the
    * same hub route, so a second message is nearly always the first one again,
    * and a banner that grows a line per crew buries the one line that matters.
    */
   failure?: string
+  /** The report pinned to that same failure (`reportForError`): the endpoint, HTTP status and
+   *  backend `code` the agent hand-off carries. A routine poll refusal is not journaled, so its
+   *  message alone finds nothing, or another request's entry with the same text. */
+  failureReport?: ErrorReport
   /** True while any instance's first fetch is outstanding. */
   loading: boolean
   /** Each crew's folder tree, by instance id. A crew whose folder read has not
@@ -227,16 +230,28 @@ export interface InstanceSessions {
    *  names are a grouping aid and the rows are still all there. */
   folders: ReadonlyMap<string, readonly PeerFolder[]>
   /** A connected crew whose folder read failed with no tree to fall back on,
-   *  and that read's error text. Its rows render unfiled, and the group says why. */
-  folderFailures: ReadonlyMap<string, string>
+   *  and that read's error. Its rows render unfiled, and the group says why. */
+  folderFailures: ReadonlyMap<string, FolderFailure>
+}
+
+/** A folder read's error text, and the report pinned to it (see `failureReport`). */
+export interface FolderFailure {
+  message: string
+  report?: ErrorReport
 }
 
 const REFRESH_MS = 15_000
+/** Two reports of one failure: every field but the `id` and `at` each new report gets. */
+function sameFailure(a: ErrorReport | undefined, b: ErrorReport): boolean {
+  return a !== undefined && a.source === b.source && a.message === b.message
+    && a.status === b.status && a.code === b.code && a.endpoint === b.endpoint
+    && a.method === b.method && a.route === b.route && a.detail === b.detail
+}
 /** Folders move far less often than sessions, and the peer's folder list walks
  *  its archived sessions on disk to count them, so it is read less often. */
 const FOLDERS_REFRESH_MS = 60_000
 const NO_FOLDERS: ReadonlyMap<string, readonly PeerFolder[]> = new Map()
-const NO_FAILURES: ReadonlyMap<string, string> = new Map()
+const NO_FAILURES: ReadonlyMap<string, FolderFailure> = new Map()
 const EMPTY: InstanceSessions = { rows: [], failed: [], loading: false, folders: NO_FOLDERS, folderFailures: NO_FAILURES }
 
 /** Return `v` only when it really is a string, else `undefined`.
@@ -315,8 +330,8 @@ export interface CrewGroup {
   error?: string
   /** The crew's own folder tree, nested inside the group. Absent until it answers. */
   folders?: readonly PeerFolder[]
-  /** The crew's folder read failed and no tree is cached: its error text. */
-  foldersError?: string
+  /** The crew's folder read failed and no tree is cached: its error. */
+  foldersError?: FolderFailure
 }
 
 /** The crew a sidebar row belongs to: the peer that owns it, or the crew a
@@ -334,7 +349,7 @@ export function crewGroupsFor(
   instances: readonly InstanceView[],
   rows: readonly { peer_id?: string; executor?: string; instance_id?: string }[],
   folders: ReadonlyMap<string, readonly PeerFolder[]> = NO_FOLDERS,
-  folderFailures: ReadonlyMap<string, string> = NO_FAILURES,
+  folderFailures: ReadonlyMap<string, FolderFailure> = NO_FAILURES,
 ): CrewGroup[] {
   const owned = new Set<string>()
   for (const r of rows) {
@@ -386,10 +401,19 @@ export function useInstanceSessions(
     [enabled, instances],
   )
 
+  // A crew that stays down fails the same way on every poll, and each failure
+  // carries a new report (a new `id` and `at`). `combine` shares its result only
+  // while it is deep-equal, so handing it that new object would re-render the
+  // sidebar every poll. An equal failure keeps the report it first produced.
+  // A refetch of a crew that never answered drops back to `pending` with no
+  // error, so the report is kept while a read is in flight and cleared only
+  // once the reads settle without a failure.
+  const lastReport = useRef<ErrorReport | undefined>(undefined)
   const combineResults = useCallback((results: UseQueryResult<PeerSlot[]>[]): InstanceSessions => {
     const rows: InstanceSessionRow[] = []
     const failed: string[] = []
     let failure: string | undefined
+    let failureReport: ErrorReport | undefined
     let loading = false
 
     results.forEach((r, i) => {
@@ -401,12 +425,16 @@ export function useInstanceSessions(
       const live = isConnected(inst)
       if (live && r.isError) {
         failed.push(name)
-        // `??=` so the FIRST failure wins, matching `failed[0]`. Guarded on
+        // The FIRST failure wins, with its report, matching `failed[0]`. Guarded on
         // `Error` rather than cast: react-query types `error` as `Error | null`,
         // but a rejection can carry any value and a non-Error reaching an error
         // banner as `[object Object]` is worse than saying only which crew went
         // quiet.
-        if (r.error instanceof Error && r.error.message) failure ??= r.error.message
+        if (r.error instanceof Error && r.error.message && failure === undefined) {
+          failure = r.error.message
+          const report = reportForError(r.error)
+          failureReport = report && sameFailure(lastReport.current, report) ? lastReport.current : report
+        }
         return
       }
       if (live && r.isLoading) { loading = true; return }
@@ -431,6 +459,7 @@ export function useInstanceSessions(
             ...(parentSlot ? { slot: parentSlot } : {}),
             ...(parentKey ? { key: parentKey } : {}),
             ...(cited?.ancestor === true ? { ancestor: true } : {}),
+            ...(cited?.via === 'nest' ? { via: 'nest' as const } : {}),
           }
           : undefined
         rows.push({
@@ -462,7 +491,8 @@ export function useInstanceSessions(
       }
     })
 
-    return { rows, failed, failure, loading, folders: NO_FOLDERS, folderFailures: NO_FAILURES }
+    if (failureReport !== undefined || !loading) lastReport.current = failureReport
+    return { rows, failed, failure, failureReport, loading, folders: NO_FOLDERS, folderFailures: NO_FAILURES }
   }, [listed])
 
   // Each crew's folder tree, through the owner-only proxy (`api/chat` is an
@@ -471,13 +501,14 @@ export function useInstanceSessions(
   // them; a disconnected crew's old error says nothing about it now.
   const combineFolders = useCallback((results: UseQueryResult<unknown>[]) => {
     const out = new Map<string, readonly PeerFolder[]>()
-    const failures = new Map<string, string>()
+    const failures = new Map<string, FolderFailure>()
     results.forEach((r, i) => {
       const inst = listed[i]
       if (!inst) return
       if (r.data !== undefined) out.set(inst.id, peerFoldersOf(r.data))
       else if (isConnected(inst) && r.isError) {
-        failures.set(inst.id, r.error instanceof Error && r.error.message ? r.error.message : String(r.error))
+        const message = r.error instanceof Error && r.error.message ? r.error.message : String(r.error)
+        failures.set(inst.id, { message, report: reportForError(r.error) })
       }
     })
     return { folders: out.size === 0 ? NO_FOLDERS : out, folderFailures: failures.size === 0 ? NO_FAILURES : failures }

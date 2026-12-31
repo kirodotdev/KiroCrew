@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { ApiError } from '../../api/apiError'
 import { api } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
@@ -56,7 +57,8 @@ export function useDesktopGatewayRestart() {
     } catch (err) {
       // Declining the "work is running" question is a quiet cancel.
       if (err instanceof WorkConfirmDeclined) return
-      setError(i18nT('pages.settings.aboutPanel.desktop_restart_unavailable'))
+      // The gateway's own refusal names what to mend; nothing was stopped.
+      setError(err instanceof ApiError ? err.message : i18nT('pages.settings.aboutPanel.desktop_restart_unavailable'))
     } finally {
       setPending(false)
     }
@@ -65,7 +67,9 @@ export function useDesktopGatewayRestart() {
   return { available, pending, restarting, error, restart }
 }
 
-export function DesktopGatewayRestartRow({ state }: { state: ReturnType<typeof useDesktopGatewayRestart> }) {
+// `disabled`: an app update is installing, and the main process refuses a
+// restart then, so the click would only end in an error.
+export function DesktopGatewayRestartRow({ state, disabled = false }: { state: ReturnType<typeof useDesktopGatewayRestart>; disabled?: boolean }) {
   const { available, pending, restarting, error, restart } = state
   if (!available) return null
   return (
@@ -80,6 +84,7 @@ export function DesktopGatewayRestartRow({ state }: { state: ReturnType<typeof u
             pending={pending}
             restarting={restarting}
             onConfirm={() => { void restart() }}
+            disabled={disabled}
             testId="gateway-restart-desktop"
           />
         </div>

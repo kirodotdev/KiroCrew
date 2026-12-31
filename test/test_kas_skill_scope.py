@@ -32,6 +32,7 @@ from kiro_crew.acp import kas_skill_scope
 from kiro_crew.acp.harness.kas import KasHarness
 from kiro_crew.agent_discovery import session_skill_globs
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
+from kiro_crew.skills import SkillsLoader
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: The replica layers whose skills KAS loads (``kiro_crew.kiro_cloud_skills``).
@@ -108,8 +109,16 @@ def _kas_offers(kiro: Path, entry: dict) -> set[str]:
 
 
 def _v2_skills(agent: str, checkout: Path) -> set[str] | None:
-    """The skills a kiro-cli session of *agent* loads under Crew (inheritance off)."""
-    globs = session_skill_globs("", agent, project_dir=str(checkout), provider_type=PROVIDER_ACP)
+    """The skills a kiro-cli session of *agent* loads under Crew (inheritance off).
+
+    Without a loader of Crew's skill catalog, ``session_skill_globs`` adds no skill
+    of ``~/.kiro/skills`` that *agent* allows by name. Like the ``skill_search``
+    route, the helper passes one.
+    """
+    skills = SkillsLoader(install_builtins=False)
+    globs = session_skill_globs(
+        "", agent, project_dir=str(checkout), provider_type=PROVIDER_ACP, skills=skills
+    )
     return None if globs is None else kas_skill_scope.skill_names(globs)
 
 
@@ -153,6 +162,7 @@ async def test_a_mapped_agent_keeps_a_default_tree_skill_its_own_policy_allows(h
     entry = await _entry("managed", checkout)
 
     assert _kas_offers(kiro, entry) == {"alpha", "beta", "global-1"}
+    assert _v2_skills("managed", checkout) == _kas_offers(kiro, entry)
 
 
 @pytest.mark.asyncio
@@ -1323,9 +1333,9 @@ async def test_every_skill_file_is_read_through_the_sensitive_path_fence(home, m
     seen: list[str] = []
     real = hooks.safe_read_prefix
 
-    def _spy(raw: str, n: int):
+    def _spy(raw: str, n: int, **kwargs):
         seen.append(raw)
-        return real(raw, n)
+        return real(raw, n, **kwargs)
 
     monkeypatch.setattr(hooks, "safe_read_prefix", _spy)
 
@@ -1739,12 +1749,13 @@ async def test_one_deeply_nested_skill_does_not_cost_the_other_copies(home, lang
 def screened(home, monkeypatch):
     """The default-tree skill folders each screened read opened, in call order.
 
-    Facts are kept from a file this test just wrote (no age floor).
+    Facts are kept from a file this test just wrote (no age floor), on any host.
     """
     import kiro_crew.hooks as hooks
 
     kiro, _checkout, _package = home
     monkeypatch.setattr(kas_skill_scope, "_SETTLED_NS", 0)
+    monkeypatch.setattr(kas_skill_scope, "_CTIME_IS_CREATION", False)
     seen: list[str] = []
     real = hooks.safe_read_prefix
     tree = str(kiro / "skills")

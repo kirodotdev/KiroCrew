@@ -54,6 +54,7 @@
  * nothing while closed, and the form state below is reset on every open so a
  * dismissed draft does not reappear.
  */
+import { sliceCodePoints } from '../../utils/codePoints'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, Pencil } from 'lucide-react'
@@ -65,7 +66,7 @@ import CrewAvatar, { type CrewAvatarOverride } from '../../components/CrewAvatar
 import { lookSeed, defaultLookFor } from '../../lib/avatarPoses'
 import CrewAvatarBuilder from '../../components/CrewAvatarBuilder'
 import ErrorNotice from '../../components/ErrorNotice'
-import { DataHomeOwnerHelp, dataHomeOwnerMessage } from '../../components/DataHomeOwnerNotice'
+import { DataHomeOwnerHelp, dataHomeOwnerMessage, dataHomeReadOnlyMessage } from '../../components/DataHomeOwnerNotice'
 import SimpleSelect from '../../components/SimpleSelect'
 import { InstantTip, useInstantTip } from '../../components/InstantTip'
 import { Btn, Input } from '../../components/ui'
@@ -258,6 +259,8 @@ const CREATE_STORAGE_CODES = new Set([
 ])
 /** The create refusal for a data home another account owns (409). */
 const DATA_HOME_NOT_OWNED = 'data_home_not_owned'
+/** The disk those files are on is read-only, so nothing can be saved. */
+const DATA_HOME_READ_ONLY = 'data_home_read_only'
 
 /** A string field of a JSON refusal body, or `''`. */
 function errorBodyField(body: string, field: string): string {
@@ -274,7 +277,7 @@ const CREATE_REASON_MAX = 200
 /** The server's reason as one short line, or `''` when it gave none. */
 function createFailureReason(reason: string | undefined): string {
   const line = (reason ?? '').replace(/\s+/g, ' ').trim()
-  return line.length > CREATE_REASON_MAX ? `${line.slice(0, CREATE_REASON_MAX - 1)}…` : line
+  return line.length > CREATE_REASON_MAX ? `${sliceCodePoints(line, 0, CREATE_REASON_MAX - 1)}…` : line
 }
 
 /** What the page needs to open the new crewmate's chat and seed its greeting. */
@@ -711,6 +714,10 @@ export default function NewCrewmateDialog({
         if (code === DATA_HOME_NOT_OWNED) {
           fail(dataHomeOwnerMessage(errorBodyField(e.body, 'home'), errorBodyField(e.body, 'owner')))
           setDataHomeHelpUrl(errorBodyField(e.body, 'help_url'))
+          return
+        }
+        if (code === DATA_HOME_READ_ONLY) {
+          fail(dataHomeReadOnlyMessage(errorBodyField(e.body, 'home')))
           return
         }
         if (code === 'invalid_model') {

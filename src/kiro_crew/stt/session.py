@@ -14,9 +14,10 @@ phrase costs rather than what the whole recording costs, and committed text neve
 regresses under the speaker.
 
 Those committed decodes are for display only. The **final** transcript is one
-decode of the entire buffer, so the text that reaches the user's message box has
-the full context the model would have had if it had never been streamed. Partials
-are fast and approximate on purpose; the final is accurate.
+decode of the entire buffer but a long quiet ahead of the speech, so the text that
+reaches the user's message box has the full context the model would have had if it had
+never been streamed. Partials are fast and approximate on purpose; the final is
+accurate.
 
 This module owns no socket and no HTTP. It emits :class:`SttEvent` values and
 lets the transport render them, which is what makes a session testable without
@@ -28,7 +29,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -45,7 +46,9 @@ from kiro_crew.stt.vad import (
     DEFAULT_SILENCE_MS,
     FRAME_SAMPLES,
     SAMPLE_RATE_HZ,
+    SPEECH_MARGIN_DB,
     Endpointer,
+    _frame_db,
 )
 
 logger = logging.getLogger(__name__)
@@ -87,6 +90,32 @@ DECODE_FAILED_ADVISORY = "the speech recogniser could not finish this transcript
 #: only from a later utterance whose detector heard no speech.
 _SILENCE_FILLERS = frozenset({"you", "thank you"})
 
+#: Frames a recording must hold above its own quiet floor before a final whose
+#: detector heard no speech is decoded. 60 ms: shorter than any spoken word, longer
+#: than a key click or a bump on the microphone.
+MIN_SPEECH_EVIDENCE_FRAMES = 3
+
+#: The percentile of a recording's frame energies taken as its quiet floor. Low
+#: enough to land in the pauses of any speech, high enough that a few unusually
+#: quiet frames do not set it.
+_QUIET_FLOOR_PERCENTILE = 10.0
+
+#: How far above that floor :data:`MIN_SPEECH_EVIDENCE_FRAMES` frames IN A ROW must
+#: stay to count as speech too quiet for the detector's onset margin. Lower than that
+#: margin because a missed word is lost for good. Steady white, pink and fan-shaped
+#: noise holds under 5 dB above its own floor for that long; a short word that peaks
+#: 9 dB above the room holds over 7 dB.
+SUSTAINED_RISE_DB = 6.0
+
+#: Quiet kept ahead of the detected speech when the rest is left out of a decode: room
+#: for a soft first consonant, and short enough that the speech is what whisper picks
+#: the language from. After a sized preview it hears about the first 10 s for that.
+LEAD_IN_SECS = 0.5
+
+#: The shortest quiet left out. A pause before a dictation is not: the speech then still
+#: falls in what whisper picks the language from, and the audio stays as it was recorded.
+MIN_LEADING_QUIET_SECS = 5.0
+
 
 def _padded(audio: np.ndarray) -> np.ndarray:
     """Extend *audio* with silence up to the recogniser's minimum length.
@@ -114,7 +143,85 @@ def _is_audible(audio: np.ndarray) -> bool:
     frames = audio[:usable].reshape(-1, FRAME_SAMPLES)
     rms = np.sqrt(np.mean(np.square(frames, dtype=np.float64), axis=1) + 1e-20)
     peak_db = 20.0 * np.log10(float(rms.max()) + 1e-20)
-    return peak_db > ABSOLUTE_SILENCE_DB
+    return bool(peak_db > ABSOLUTE_SILENCE_DB)
+
+
+def _holds_speech(audio: np.ndarray) -> bool:
+    """Whether *audio* rises above its own quiet floor, judged on the whole recording.
+
+    For a final whose detector heard no speech. Room tone clears the digital-silence
+    floor of :func:`_is_audible`, and whisper fed it invents a sentence. The
+    streaming detector judges each frame against the floor seen so far; this judges
+    every frame against the recording's own floor, so it keeps speech the detector
+    missed: a word too short to latch it, or one whose first frame seeded its floor.
+
+    The floor is a low percentile of the energies of every frame but exact zeros, so a
+    microphone warming up does not stand in for the room, and the faint background of a
+    low-gain one still does. Speech is :data:`MIN_SPEECH_EVIDENCE_FRAMES` audible frames
+    in a row clearing that floor by :data:`SUSTAINED_RISE_DB`, which keeps a quiet word,
+    or as many anywhere clearing it, held no lower than the digital-silence floor, by
+    the detector's own margin. Under ``MIN_DECODE_SECS`` of nonzero frames may be
+    nothing but a word between noise-gated zeros, which would be its own floor, so there
+    the detector's margin is measured from every frame. A recording under
+    ``MIN_DECODE_SECS`` counts as speech: too few frames to tell a floor from a word.
+    """
+    usable = audio.size - (audio.size % FRAME_SAMPLES)
+    if usable < int(MIN_DECODE_SECS * SAMPLE_RATE_HZ):
+        return True
+    frames = audio[:usable].reshape(-1, FRAME_SAMPLES)
+    rms = np.sqrt(np.mean(np.square(frames, dtype=np.float64), axis=1) + 1e-20)
+    frame_db = 20.0 * np.log10(rms + 1e-20)
+    nonzero_db = frame_db[frames.any(axis=1)]
+    if not nonzero_db.size:
+        return False
+    room_db = float(np.percentile(nonzero_db, _QUIET_FLOOR_PERCENTILE))
+    raised_db = max(ABSOLUTE_SILENCE_DB, room_db + SUSTAINED_RISE_DB)
+    raised = (frame_db > raised_db).astype(np.int64)
+    run = np.ones(MIN_SPEECH_EVIDENCE_FRAMES, dtype=np.int64)
+    if int(np.convolve(raised, run, mode="valid").max()) == MIN_SPEECH_EVIDENCE_FRAMES:
+        return True
+    if nonzero_db.size * FRAME_SAMPLES < int(MIN_DECODE_SECS * SAMPLE_RATE_HZ):
+        room_db = float(np.percentile(frame_db, _QUIET_FLOOR_PERCENTILE))
+    floor_db = max(ABSOLUTE_SILENCE_DB, room_db)
+    loud = int(np.count_nonzero(frame_db > floor_db + SPEECH_MARGIN_DB))
+    if loud >= MIN_SPEECH_EVIDENCE_FRAMES:
+        return True
+    logger.info(
+        "Voice final skipped: no speech in %.1fs of audio (floor %.1f dBFS, peak %.1f dBFS)",
+        usable / SAMPLE_RATE_HZ,
+        floor_db,
+        float(frame_db.max()),
+    )
+    return False
+
+
+def _leading_quiet(audio: np.ndarray, speech_start: int) -> int:
+    """How many samples of *audio* are quiet to leave out ahead of the detected speech.
+
+    An utterance's buffer starts where the last one ended, so it can open with a minute
+    of a quiet room. Whisper picks the language from the start of what it is given and
+    invents words for quiet, so a sentence after a long quiet came out in another
+    language or not at all.
+
+    All of it but :data:`LEAD_IN_SECS`, or 0: a lost word is worse than a wrong
+    language, so nothing is left out when that part may hold one the detector missed.
+    It may when it shows either evidence of :func:`_holds_speech`. The room is measured on that part alone, so louder speech later
+    cannot make a soft word pass for the room, and exact zeros count as quiet, so
+    neither can a noise gate around it. A quiet under :data:`MIN_LEADING_QUIET_SECS`
+    stays.
+    """
+    quiet = speech_start - int(LEAD_IN_SECS * SAMPLE_RATE_HZ)
+    if quiet < int(MIN_LEADING_QUIET_SECS * SAMPLE_RATE_HZ):
+        return 0
+    frames = audio[: quiet - quiet % FRAME_SAMPLES].reshape(-1, FRAME_SAMPLES)
+    frame_db = _frame_db(frames)
+    room_db = float(np.percentile(frame_db, _QUIET_FLOOR_PERCENTILE))
+    raised = frame_db > max(ABSOLUTE_SILENCE_DB, room_db + SUSTAINED_RISE_DB)
+    run = np.ones(MIN_SPEECH_EVIDENCE_FRAMES, dtype=np.int64)
+    if np.convolve(raised.astype(np.int64), run).max() == MIN_SPEECH_EVIDENCE_FRAMES:
+        return 0
+    loud = frame_db > max(ABSOLUTE_SILENCE_DB, room_db) + SPEECH_MARGIN_DB
+    return 0 if np.count_nonzero(loud) >= MIN_SPEECH_EVIDENCE_FRAMES else quiet
 
 
 @dataclass(frozen=True)
@@ -137,6 +244,9 @@ class SttEvent:
     #: Internal final acknowledgement: cumulative input samples covered by this
     #: result, excluding decode padding and any coalesced next-utterance tail.
     audio_end_sample: int = field(default=0, compare=False)
+    #: Internal: this final ends at the detector's length ceiling, not at silence
+    #: (``vad.Endpointer.capped``), so the speaker may still be talking.
+    cut: bool = field(default=False, compare=False)
 
 
 KIND_STATUS = "status"
@@ -166,12 +276,16 @@ class _Buffers:
     phrase audio, and every cut decision reads that length.
     """
 
-    #: Everything heard so far, including the current phrase. The final decodes this.
+    #: Everything heard so far, including the current phrase. The final decodes this,
+    #: from ``quiet_samples`` on.
     full: list[np.ndarray] = field(default_factory=list)
     #: The current phrase, since the last commit. Partials decode this.
     phrase: list[np.ndarray] = field(default_factory=list)
     phrase_samples: int = 0
     total_samples: int = 0
+    #: The quiet ahead of the speech that no decode gets (:func:`_leading_quiet`);
+    #: ``None`` until the detector hears speech.
+    quiet_samples: int | None = None
 
     def append(self, pcm: np.ndarray) -> None:
         """Add *pcm* to both buffers and keep the counts in step."""
@@ -184,6 +298,17 @@ class _Buffers:
         """Return the current phrase's audio and start a new one."""
         phrase, self.phrase, self.phrase_samples = self.phrase, [], 0
         return phrase
+
+    def speech_began(self, speech_start: int) -> None:
+        """Settle the leading quiet once, and leave it out of the first phrase.
+
+        No phrase is cut before speech is heard, so the first one still starts where
+        the utterance does.
+        """
+        audio = np.concatenate(self.phrase)
+        self.quiet_samples = _leading_quiet(audio, speech_start)
+        self.phrase = [audio[self.quiet_samples :]]
+        self.phrase_samples -= self.quiet_samples
 
 
 class LocalSession:
@@ -233,6 +358,9 @@ class LocalSession:
         # Set by prepare(); every decode carries it so a concurrent session
         # cannot retarget this one's model or language unnoticed.
         self._key: LoadedKey | None = None
+        # The reload `_reload_if_released` started, and whether it failed this utterance.
+        self._reload: asyncio.Task[LoadedKey | None] | None = None
+        self._reload_failed = False
 
     @property
     def ended(self) -> bool:
@@ -347,7 +475,7 @@ class LocalSession:
         update = self._endpointer.push(pcm)
         while update.ended:
             tail = update.pending
-            self._buffers.append(pcm[: pcm.size - tail.size])
+            self._buffer(pcm[: pcm.size - tail.size])
             events.append(await self._finalise_utterance())
             if not tail.size:
                 return events
@@ -356,7 +484,7 @@ class LocalSession:
             pcm = tail
             update = self._endpointer.push(pcm)
 
-        self._buffers.append(pcm)
+        self._buffer(pcm)
 
         if events or not allow_partial or self._partials_stopped:
             return events
@@ -394,6 +522,8 @@ class LocalSession:
         phrase = self._joined(self._buffers.phrase)
         if phrase.size == 0:
             return []
+        if not self._reload_if_released():
+            return []
         try:
             text = await self._engine.decode(
                 _padded(phrase),
@@ -421,6 +551,13 @@ class LocalSession:
             return []
         return [SttEvent(KIND_PARTIAL, text=self._with_committed(text))]
 
+    def _buffer(self, pcm: np.ndarray) -> None:
+        """File *pcm* under the current utterance, once the detector has read it."""
+        self._buffers.append(pcm)
+        speech_start = self._endpointer.speech_start_sample
+        if speech_start is not None and self._buffers.quiet_samples is None:
+            self._buffers.speech_began(speech_start)
+
     async def finish(self) -> SttEvent:
         """End the SESSION: decode what is buffered and accept no more audio.
 
@@ -444,10 +581,15 @@ class LocalSession:
         the result.
         """
         event = await self._decode_utterance()
+        if event.kind == KIND_FINAL and self._endpointer.capped:
+            event = replace(event, cut=True)
         self._finalized_samples += self._buffers.total_samples
         self._buffers = _Buffers()
         self._committed = ""
         self._last_partial = 0.0
+        self._reload_failed = False
+        if self._reload is not None and self._reload.done():
+            self._reload = None  # the final above used what it loaded, or loaded again
         self._endpointer = Endpointer(silence_ms=self._silence_ms)
         return event
 
@@ -456,7 +598,8 @@ class LocalSession:
 
         This is a full-buffer decode rather than the committed partials joined
         together, so the model sees the whole utterance and the text the user
-        keeps is not a concatenation of context-free fragments.
+        keeps is not a concatenation of context-free fragments. Only a long quiet
+        ahead of the speech is left out (:func:`_leading_quiet`).
 
         Answers a ``final`` -- possibly an empty one, which means nothing was heard --
         or an ``error`` when the decode itself failed. Those are different outcomes
@@ -476,7 +619,13 @@ class LocalSession:
             # level), and a dropped sentence is worse than a hallucination, which
             # filter_hallucinations below handles.
             return SttEvent(KIND_FINAL, text="", audio_end_sample=audio_end_sample)
-        padded = _padded(audio)
+        if not self._endpointer.speech_frames_seen and not _holds_speech(audio):
+            # Room tone with nothing said in it, in any utterance, the first too:
+            # whisper turns it into an invented sentence that no text filter can
+            # tell from dictation. Judged on the audio, so speech the detector
+            # missed still has frames above the recording's own quiet floor.
+            return SttEvent(KIND_FINAL, text="", audio_end_sample=audio_end_sample)
+        padded = _padded(audio[self._buffers.quiet_samples or 0 :])
         try:
             text = await self._engine.decode(padded, expect=self._key, kind=telemetry.KIND_FINAL)
             if not text and self._engine.loaded_key != self._key:
@@ -533,6 +682,9 @@ class LocalSession:
         without a decode: transcribing room tone spends a decode to learn nothing
         and invites a hallucination into text the user cannot see being formed.
         """
+        if not self._reload_if_released():
+            self._buffers.take_phrase()  # out of the live text as on main, not decoded
+            return False
         phrase = self._joined(self._buffers.take_phrase())
         if not _is_audible(phrase):
             return False
@@ -556,6 +708,42 @@ class LocalSession:
             return False
         self._committed = f"{self._committed} {text}".strip()
         return True
+
+    def _reload_if_released(self) -> bool:
+        """Whether a cosmetic decode can run now; reload a model the idle sweep released.
+
+        The sweep does not know about live sessions, and with nothing resident `decode`
+        answers ``""``, so the live text stopped until the final reloaded. The first
+        cosmetic decode to find NOTHING resident starts that reload as a task, so `feed`
+        never waits for a load; ``restore_only`` keeps a model another caller loaded
+        and fetches no missing one. A failed one waits for the next utterance.
+        """
+        task = self._reload
+        if task is not None:
+            if not task.done():
+                return False
+            self._reload = None
+            key = None if task.cancelled() else task.result()
+            if key is None:
+                self._reload_failed = True
+                return False
+            self._key = key
+        if self._key is None or self._engine.loaded_key is not None:
+            return True
+        if not self._reload_failed:
+            self._reload = asyncio.create_task(self._restore())
+        return False
+
+    async def _restore(self) -> LoadedKey | None:
+        try:
+            result = await self._engine.ensure_loaded(
+                self._model_name, self._language, restore_only=True
+            )
+        except Exception:  # noqa: BLE001 -- cosmetic; the final re-prepares and reports
+            logger.warning("Reloading the released speech model failed", exc_info=True)
+            return None
+        # No await since the load lock was released, so this is the key just loaded.
+        return self._engine.loaded_key if result.ok else None
 
     def _with_committed(self, text: str) -> str:
         return f"{self._committed} {text}".strip() if self._committed else text
@@ -644,13 +832,18 @@ async def prewarm(
     model_name: str = models.DEFAULT_MODEL,
     language: str = "",
     threads: int | None = None,
+    idle_evict_secs: int | None = None,
+    timeout_secs: int | None = None,
 ) -> engine_mod.Availability:
     """Load and warm the recogniser ahead of a user actually speaking.
 
     *threads* is ``stt.threads``; ``None`` keeps the engine's current setting, so a
     caller without config cannot reset an operator's count.
+    *idle_evict_secs* and *timeout_secs* likewise; both must be given to change either.
     """
-    return await engine_mod.shared_engine(threads=threads).prewarm(model_name, language)
+    return await engine_mod.shared_engine(
+        idle_evict_secs=idle_evict_secs, timeout_secs=timeout_secs, threads=threads
+    ).prewarm(model_name, language)
 
 
 async def close() -> None:

@@ -250,8 +250,23 @@ def test_navigate_classifier_rejects_alternate_ip_encodings() -> None:
         "http://[::ffff:7f00:1]/",
         "http://0xa9.0xfe.0xa9.0xfe/",  # IMDS in hex
         "http://2852039166/",  # IMDS decimal
+        "http://127.0x.0.1/",  # a bare 0x part is 0 to a browser
     ):
         assert not mod._navigate_target_is_public(url), url
+
+
+def test_navigate_classifier_judges_the_ipv4_inside_nat64_and_ipv4_compatible() -> None:
+    for url in (
+        "http://[64:ff9b::7f00:1]/",  # NAT64 of 127.0.0.1
+        "http://[64:ff9b::a00:5]/",  # NAT64 of 10.0.0.5
+        "http://[64:ff9b::c0a8:101]/",  # NAT64 of 192.168.1.1
+        "http://[64:ff9b::a9fe:a9fe]/",  # NAT64 of 169.254.169.254
+        "http://[64:ff9b::6440:1]/",  # NAT64 of 100.64.0.1 (CGNAT)
+        "http://[::127.0.0.1]/",  # IPv4-compatible 127.0.0.1
+        "http://[::a00:5]/",  # IPv4-compatible 10.0.0.5
+    ):
+        assert not mod._navigate_target_is_public(url), url
+    assert mod._navigate_target_is_public("http://[64:ff9b::5db8:d822]/")  # NAT64, public IPv4
 
 
 @pytest.mark.parametrize(
@@ -695,7 +710,7 @@ def test_post_command_maps_transport_errors_to_none(monkeypatch: pytest.MonkeyPa
     import urllib.error
 
     def _refused(req: Any, timeout: float) -> _Resp:
-        raise urllib.error.URLError("refused")
+        raise urllib.error.URLError(ConnectionRefusedError(111, "refused"))
 
     monkeypatch.setattr(mod.mcp_core, "_api_base", lambda: "http://127.0.0.1:1")
     monkeypatch.setattr(mod.mcp_core, "_internal_secret", lambda: "s")

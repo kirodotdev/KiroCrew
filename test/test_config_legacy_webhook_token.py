@@ -210,7 +210,7 @@ class TestConfigEndpointWire:
             assert _LEGACY not in json.dumps(body)
 
             # The whole masked view goes back, as a careless client would send it.
-            body["agent"] = {"subagent_max_turns": 10}
+            body["agent"] = {"max_subagents": 8}
             put = await client.put("/api/config/kirocrew", json=body)
             assert put.status == 200, await put.text()
             assert _LEGACY not in await put.text()
@@ -307,7 +307,7 @@ class TestPlaintextNotice:
         notes = _notices(caplog)
         assert len(notes) == 1
         assert "channel settings" in notes[0]
-        assert "Webhooks page" not in notes[0]
+        assert "Settings > Webhooks > Advanced" not in notes[0]
 
     def test_legacy_only_has_no_channel_advice(self, cfg_home, caplog):
         _write(cfg_home, {"hooks": {"webhook_token": _LEGACY}})
@@ -315,7 +315,7 @@ class TestPlaintextNotice:
             warn_plaintext_credentials()
         notes = _notices(caplog)
         assert len(notes) == 1
-        assert "Webhooks page" in notes[0]
+        assert "Settings > Webhooks > Advanced" in notes[0]
         assert "channel settings" not in notes[0]
 
     def test_non_credential_schema_secrets_do_not_warn(self, cfg_home, caplog):

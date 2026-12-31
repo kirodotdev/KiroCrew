@@ -46,7 +46,7 @@ registerModuleStateReset(__resetForTests)
  * dashboard as a single intent: path and query, the chat slot it names, and
  * the four things an app's chat exit stages in THIS window before it
  * navigates, each of which a chat page here would have read and the main
- * window's cannot: the `pendingInput` a page puts in the store (Dev Fleet),
+ * window's cannot: the `pendingInput` a page puts in the store,
  * the session an app activated and then left for
  * (`uncarriedSlotSwitch`), the error prompts staged in this window's
  * sessionStorage, and the App SDK's `openChat` intent on

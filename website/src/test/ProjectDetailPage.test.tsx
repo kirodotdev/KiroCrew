@@ -35,6 +35,14 @@ describe('ProjectDetailPage', () => {
     expect(container.querySelector('.skeleton')).not.toBeNull()
   })
 
+  it('says why a run failed, and only while it reads failed', () => {
+    const error = 'Restart this run to do its tasks again. "write 2" did not start. Work that is not on that branch is in /work/run-1'
+    const { rerender } = renderWithProviders(<ProjectDetailPage run={mockRun({ status: 'failed', error })} />)
+    expect(screen.getByTestId('project-detail-run-error')).toHaveTextContent(error)
+    rerender(<ProjectDetailPage run={mockRun({ status: 'running', error })} />)
+    expect(screen.queryByTestId('project-detail-run-error')).toBeNull()
+  })
+
   it('renders Idea and Tasks tabs', () => {
     renderWithProviders(<ProjectDetailPage run={mockRun()} />)
     expect(screen.getByText('Idea')).toBeInTheDocument()

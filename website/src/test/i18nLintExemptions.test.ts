@@ -476,3 +476,10 @@ describe('config-path attributes', () => {
     expect(await lint('export const B = () => <X configKey="session_environments.coder_url" label="Coder URL" />')).toHaveLength(1)
   })
 })
+
+describe('tool-name leads in a call title are exempt', () => {
+  it('stays quiet on the exact leads but still reports a running label', async () => {
+    expect(await lint("const s = 'x'; export const PROBE = [`Running: @${s}/`, `mcp__${s}__`, 'mcp__kirocrew_computer__']")).toEqual([])
+    expect(await lint("export const PROBE = ['Running: 3 tools']")).toHaveLength(1)
+  })
+})

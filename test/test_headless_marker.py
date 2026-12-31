@@ -37,7 +37,7 @@ def test_owner_unattended_send_opens_with_the_gateway_marker(audits):
     assert audits[-1]["operation"] == "chat_headless_run" and audits[-1]["outcome"] == "allowed"
     assert (
         "run=ab12cd34ef56ab78" in audits[-1]["resources"]
-        and "slot=chat-1-1" in audits[-1]["resources"]
+        and "chat-1-1" not in audits[-1]["resources"]
     )
 
 

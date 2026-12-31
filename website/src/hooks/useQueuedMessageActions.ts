@@ -10,6 +10,8 @@ import type { ChatMessage } from '../types'
 import type { PasteBlock } from '../utils/pasteTokens'
 import { secureRandomId } from '../utils/secureId'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { usePaneOnline } from '../lib/offlineReading'
+import { i18nT } from '../i18n/t'
 
 /** Pre-serialization composer state of a send the server QUEUED, written by the
  *  host's send path when the `queued: true` receipt names the entry. */
@@ -188,6 +190,13 @@ export function useQueuedMessageActions({
   projectRef.current = project
   const dictationScopeRef = useRef(dictationScope)
   dictationScopeRef.current = dictationScope
+  // Every action below writes to the gateway. In an embedded pane that is
+  // offline each one returns before it touches the draft or the queue, so a
+  // cancel cannot restore the draft and drop the card while the entry stays
+  // queued on the server. A ref keeps the callbacks stable (see above).
+  const paneOnline = usePaneOnline()
+  const onlineRef = useRef(paneOnline)
+  onlineRef.current = paneOnline
 
   const markPending = useCallback((queueId: string, pending: boolean) => {
     setPendingIds(prev => {
@@ -255,7 +264,7 @@ export function useQueuedMessageActions({
   }, [markPending])
 
   const onCancel = useCallback((queueId: string) => {
-    if (!slot) return
+    if (!slot || !onlineRef.current) return
     const msg = allQueuedRef.current.find(m => queueIdOf(m) === queueId)
     // A server-written entry (an MCP-App message, a resource wake) is
     // cancellable (that is the user's undo for an unwanted one) but never
@@ -321,6 +330,10 @@ export function useQueuedMessageActions({
 
   const onCancelAll = useCallback((queueIds: readonly string[]): Promise<QueuedCancelFailure[]> => {
     if (!slot) return Promise.resolve([])
+    if (!onlineRef.current) {
+      const reason = new Error(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.stop_or_steer_replies') }))
+      return Promise.resolve([...new Set(queueIds)].map(queueId => ({ queueId, reason })))
+    }
     // Re-read now: the dialog stayed open after the ids were read (see the interface doc).
     const visible = new Set(visibleQueuedRef.current
       .filter(m => m.meta?.written !== true || m.meta?.withdrawable === true)
@@ -346,7 +359,7 @@ export function useQueuedMessageActions({
   }, [slot, dispatch, run])
 
   const onInterrupt = useCallback((queueId: string) => {
-    if (!slot) return
+    if (!slot || !onlineRef.current) return
     markPending(queueId, true)
     api.interruptSlot(slot, queueId).then(
       (receipt: { queue_selected?: boolean } | undefined) => {
@@ -384,7 +397,7 @@ export function useQueuedMessageActions({
   }, [])
 
   const onEdit = useCallback((queueId: string, content: string, pastes?: PasteBlock[]) => {
-    if (!slot) return
+    if (!slot || !onlineRef.current) return
     const trimmed = content.trim()
     if (!trimmed) return
     // Optimistically update the card; the WS event reconciles other clients.
@@ -404,7 +417,7 @@ export function useQueuedMessageActions({
   }, [slot, inOrder, holder])
 
   const onReorder = useCallback((queueId: string, direction: 'next' | 'later') => {
-    if (!slot) return
+    if (!slot || !onlineRef.current) return
     const fullIds = allQueuedRef.current.map(queueIdOf).filter((id): id is string => !!id)
     const visibleIds = visibleQueuedRef.current.map(queueIdOf).filter((id): id is string => !!id)
     const vFrom = visibleIds.indexOf(queueId)

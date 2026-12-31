@@ -18,6 +18,8 @@ export const SPAWN_LAUNCH_MARKER = 'subagent(s).'
 /** Entries a slot's tool log keeps: `sseToolActivity` drops the oldest past this. */
 export const TOOL_LOG_CAP = 100
 
+import type { WakeOrigin } from './backgroundTasks/wakeRows'
+
 export type TurnItem =
   | { kind: 'single'; msg: ChatMessage; idx: number }
   | { kind: 'group'; msgs: ChatMessage[]; startIdx: number }
@@ -37,4 +39,11 @@ export type DisplayItem =
        * per-completion summaries that say the same thing.
        */
       interim?: boolean
+      /**
+       * This turn is one the agent started for a background task, and how
+       * (`wakeRows.ts`). Such a turn writes no prompt row, so `groupDisplayItems`
+       * splits it from the turn above at its first row, and TurnBlock draws its
+       * divider above every row it holds, outside any fold.
+       */
+      wake?: WakeOrigin
     }

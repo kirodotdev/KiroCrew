@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from default_data_home_helpers import default_data_home  # noqa: F401
 
 import kiro_crew.sandbox as sandbox_mod
 from kiro_crew.config import loader as loader_mod
@@ -616,6 +617,7 @@ class TestTheRefusalNamesTheRealCauseOnWindows:
         monkeypatch.setattr(sandbox_mod, "_inside_macos_sandbox", lambda: False)
         monkeypatch.setattr(sandbox_mod, "_governance_sandbox_floor", lambda: "")
 
+    @pytest.mark.usefixtures("default_data_home")
     def test_an_unreadable_config_is_named_instead_of_an_unset_key(
         self, no_backend, monkeypatch
     ) -> None:
@@ -664,6 +666,7 @@ class TestTheRefusalNamesTheRealCauseOnWindows:
             loader_mod, "unsandboxed_exec_platform_default", lambda: platform_allows
         )
 
+    @pytest.mark.usefixtures("default_data_home")
     def test_a_missing_config_says_so_where_the_platform_would_allow(
         self, no_backend, monkeypatch, tmp_path
     ) -> None:

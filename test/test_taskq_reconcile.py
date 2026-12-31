@@ -501,8 +501,8 @@ def test_an_unlimited_max_turns_imports_as_the_largest_cap_not_the_default(
 ) -> None:
     from types import SimpleNamespace
 
-    from kiro_crew.config.sections_limits import SUBAGENT_MAX_TURNS_CEILING
     from kiro_crew.subagent_manager.run_lifecycle import _effective_turn_limit_impl
+    from kiro_crew.taskq.migrate import LEGACY_NO_CAP_MAX_TURNS
 
     sub = tmp_path / "home" / "subagents"
     ids = ("aaa11111", "bbb22222", "ccc33333")
@@ -524,7 +524,7 @@ def test_an_unlimited_max_turns_imports_as_the_largest_cap_not_the_default(
             assert row is not None
             info = SimpleNamespace(max_turns=row.params["max_turns"])
             limit = _effective_turn_limit_impl(coordinator, info)  # type: ignore[arg-type]
-            assert limit == SUBAGENT_MAX_TURNS_CEILING, (agent_id, limit)
+            assert limit == LEGACY_NO_CAP_MAX_TURNS == 1000, (agent_id, limit)
     finally:
         s.close()
 

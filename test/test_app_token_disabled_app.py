@@ -385,6 +385,10 @@ def mintable(monkeypatch) -> None:
     quiet = types.SimpleNamespace(log_api_access=lambda **_kw: None)
     monkeypatch.setattr(host_exec_grants, "host_exec_granted", lambda name: name == _APP)
     monkeypatch.setattr(token_auth, "validate_app_secret", lambda name, _secret: name == _APP)
+    # The install the exchange's secret ``s`` names, which it checks again before it mints.
+    from kiro_crew.apps import crew_api_grant
+
+    monkeypatch.setattr(crew_api_grant, "install_of", lambda _n: crew_api_grant.install_digest("s"))
     monkeypatch.setattr(token_auth, "_sel_fn", lambda: quiet)
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: quiet)
 

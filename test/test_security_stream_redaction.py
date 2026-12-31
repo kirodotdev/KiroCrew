@@ -17,7 +17,12 @@ import pytest
 import security_helpers
 
 from kiro_crew import security
-from kiro_crew.security import REDACTED_CREDENTIAL_TAG, redact_and_truncate, scan_history
+from kiro_crew.security import (
+    REDACTED_CREDENTIAL_TAG,
+    deny_gate,
+    redact_and_truncate,
+    scan_history,
+)
 from kiro_crew.security.redaction_structured.stream import TAIL
 from kiro_crew.testing.synthetic_credentials import aws_secret, github_classic, synth
 
@@ -96,7 +101,7 @@ class TestSELEmittersRedactBeforeTruncate:
             def log(self, event: object) -> None:
                 logged.append(event)
 
-        monkeypatch.setattr(security, "SecurityEventLog", lambda: _RecorderLog())
+        monkeypatch.setattr(deny_gate, "sel", lambda: _RecorderLog())
 
         # Build a push command whose token starts a few chars before index 200
         # so the 20-char key straddles the 200-char cut, and the total length
@@ -127,7 +132,7 @@ class TestSELEmittersRedactBeforeTruncate:
             def log(self, event: object) -> None:
                 logged.append(event)
 
-        monkeypatch.setattr(security, "SecurityEventLog", lambda: _RecorderLog())
+        monkeypatch.setattr(deny_gate, "sel", lambda: _RecorderLog())
 
         # The space keeps the secret a run of its own; glued to the pad it
         # would be one long run and no 40-character secret.
@@ -191,6 +196,19 @@ class TestScanHistory:
         assert scanned == 1
         assert [f["snippet"] for f in findings] == ["chmod 777 /srv/app"]
         assert findings[0]["file"] == "dashboard_chat-1-1.jsonl"
+
+    def test_detects_a_command_saved_on_a_later_row(self, tmp_path) -> None:
+        """A call's arguments can come after its row, and are then saved on the next one."""
+        command = _shell_row("chmod 777 /srv/app")["meta"]
+        late = {"late": [{"mid": "m-t", "meta": command}]}
+        rows = [
+            {"role": "tool", "content": "Run", "meta": {"mid": "m-t"}},
+            {"role": "user", "content": "next", "meta": {"mid": "m-u", "crew_tool": late}},
+        ]
+        _write_rows(tmp_path / "s.jsonl", rows)
+        findings, scanned = scan_history(tmp_path)
+        assert scanned == 2
+        assert [f["snippet"] for f in findings] == ["chmod 777 /srv/app"]
 
     def test_detects_a_command_inside_a_use_aws_tool_row(self, tmp_path) -> None:
         """A structured ``use_aws`` payload is audited the way the gate reads it."""

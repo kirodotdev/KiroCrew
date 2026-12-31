@@ -16,6 +16,7 @@ import pytest
 from conftest import requires_symlinks
 from kiro_crew import platform_compat
 from kiro_crew.acp import liveness_proc as proc
+from kiro_crew.acp.liveness_command import complete_command_match
 
 _NET_HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt\n"
 
@@ -281,6 +282,22 @@ class TestLibprocBackend:
         assert backend.row(3) == proc.ProcessRow(pid=3, started=10.5, cmdline="")
         assert backend.row(4) is None
         assert backend.row(5) is None
+
+    def test_empty_edge_arguments_leave_no_edge_space_as_on_linux(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Same row as the /proc arm, so a shell tool's complete-command match holds."""
+        live = SimpleNamespace(zombie=False, start_secs=10.5)
+        self._stub(
+            monkeypatch,
+            facts={1: live, 2: live},
+            children={},
+            argv={1: ["npm", "test", ""], 2: ["", "npm", "test"]},
+        )
+        backend = proc.LibprocBackend()
+        assert backend.row(1).cmdline == "npm test"
+        assert backend.row(2).cmdline == "npm test"
+        assert complete_command_match(backend.row(1).cmdline, "npm test")
 
     def test_cpu_time_and_socket_counts_come_from_the_probes(
         self, monkeypatch: pytest.MonkeyPatch

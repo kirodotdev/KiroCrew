@@ -14,6 +14,7 @@ row waiting only for a stagger tick behind the cap) keeps the existing text.
 from __future__ import annotations
 
 import json
+import urllib.error
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -603,6 +604,14 @@ class TestSpawnSubAgentsReleasesDeferredMembers:
         releases = [c for c in calls if c[1].endswith("/release-deferred")]
         assert len(releases) == 2, "re-sent on the next probe, then not again"
 
+    def test_a_release_that_was_never_sent_is_sent_again(self, monkeypatch) -> None:
+        never_sent = spawn_tools.mcp_core._transport_failure(
+            urllib.error.URLError(FileNotFoundError(2, "no agent socket")), True
+        )
+        _out, calls = self._wave(monkeypatch, "subagent:p7", release_answers=[never_sent])
+        releases = [c for c in calls if c[1].endswith("/release-deferred")]
+        assert len(releases) == 2, "nothing reached the gateway, so it is sent on the next probe"
+
     def test_a_release_that_got_a_store_outage_is_sent_again(self, monkeypatch) -> None:
         _out, calls = self._wave(
             monkeypatch,
@@ -617,6 +626,48 @@ class TestSpawnSubAgentsReleasesDeferredMembers:
         )
         releases = [c for c in calls if c[1].endswith("/release-deferred")]
         assert len(releases) == 2, "re-sent after the 503 answer, then not again"
+
+    def test_a_release_that_fails_twice_survives_failed_probes(self) -> None:
+        """Release fails, the next probe fails too, and the hold must stay open.
+
+        Ending the hold on a failed probe would advance to collection and the
+        release would never be sent again, so the gateway would keep counting
+        the deferred member among those the parent awaits. The release is
+        resent on each following step until a final answer lands.
+        """
+        import time
+
+        posts: list[dict] = []
+        answers = iter(
+            [
+                {"error": "connect failed", "transport_error": True},
+                {"error": "connection refused", "refused": True},
+                {"released": ["q1"], "resumed": False},
+            ]
+        )
+        probes = iter(
+            [
+                {"error": "gateway unreachable"},
+                {"error": "gateway unreachable"},
+                {"known": True, "granted": True},
+            ]
+        )
+
+        def _post(path: str, body: dict, **_kw: object) -> dict:
+            posts.append(body)
+            return next(answers)
+
+        hold = spawn_tools._ResumeHold("subagent:p7", time.monotonic() + 60)
+        with (
+            patch.object(spawn_tools.mcp_core, "_post", side_effect=_post),
+            patch.object(spawn_tools.mcp_core, "_get", side_effect=lambda *_a, **_k: next(probes)),
+        ):
+            for step in range(3):
+                hold.release_deferred({"q1"})
+                done, _note = hold.probe()
+                assert done is (step == 2), f"step {step}: hold ended while release owed"
+        assert posts == [{"ids": ["q1"]}] * 3, "release resent until its final answer"
+        assert hold.released and not hold.release_pending
 
     def test_a_chat_turn_parent_sends_no_release(self, monkeypatch) -> None:
         out, calls = self._wave(monkeypatch, "chat-1")

@@ -46,6 +46,18 @@ describe('DeveloperPanel', () => {
     // panel's own sections, and a real config read cannot succeed under vitest.
     // `decisionsCard.test.tsx` owns that card's states.
     vi.spyOn(api, 'kirocrewConfig').mockResolvedValue({} as never)
+    // The Chats that act on their own section reads the gateway's start values.
+    vi.spyOn(api, 'status').mockResolvedValue({} as never)
+  })
+
+  // The Feature Previews page lazy-loads its last sections: a test that ends
+  // before they resolve leaves their load outside act(), so wait for the last one.
+  afterEach(async () => {
+    if (!document.querySelector('[data-setting-key="feature-previews-section"]')) return
+    // Explicit timeouts: a lazy chunk on a loaded shard can take past the 1 s default.
+    await screen.findByRole('switch', { name: 'Let tools on this computer message a chat on their own' }, { timeout: 5000 })
+    await screen.findByRole('switch', { name: 'Let agents control your other sessions' }, { timeout: 5000 })
+    await waitFor(() => expect(api.status).toHaveBeenCalled(), { timeout: 5000 })
   })
 
   it('has no Developer Mode toggle and no Updates section', () => {
@@ -80,16 +92,16 @@ describe('DeveloperPanel', () => {
     // per-card behaviour (fail-closed reads, ingress links, one key per flag) is
     // pinned in previewSurfaces.test.tsx against the section in isolation; this
     // pins that DeveloperPanel actually MOUNTS it on its Feature Previews page.
-    beforeEach(() => { localStorage.removeItem('mc-preview-webhooks') })
+    beforeEach(() => { localStorage.removeItem('mc-preview-artifact-deploy') })
 
     it('renders the preview toggles under their group headings', () => {
       renderPanel()
-      for (const name of ['Crew and bots', 'Chats and Dashboards', 'Engines and Workspaces', 'Publishing and Sign-in']) {
+      for (const name of ['Crew and bots', 'Channels and integrations', 'Chats and Dashboards', 'Engines and Workspaces', 'Publishing and Sign-in']) {
         expect(screen.getByRole('heading', { name })).toBeInTheDocument()
       }
       // The old separate Bots section is gone: its switch is a Crew and bots row.
       expect(screen.queryByRole('heading', { name: 'Bots' })).toBeNull()
-      expect(screen.getByRole('switch', { name: 'Webhooks' })).toHaveAttribute('aria-checked', 'false')
+      expect(screen.getByRole('switch', { name: 'Artifact Deploy' })).toHaveAttribute('aria-checked', 'false')
       expect(screen.queryByRole('switch', { name: 'Bots' })).toBeNull()
       expect(screen.getByRole('switch', { name: 'Chat on a crew' })).toHaveAttribute('aria-checked', 'false')
     })
@@ -99,16 +111,18 @@ describe('DeveloperPanel', () => {
       renderPanel()
       const headings = screen.getAllByRole('heading').map(h => h.textContent)
       expect(headings.indexOf('Crew and bots')).toBeGreaterThanOrEqual(0)
-      expect(headings.indexOf('Crew and bots')).toBeLessThan(headings.indexOf('Chats and Dashboards'))
+      // Channels and integrations sits right after Crew and bots, before Chats and Dashboards.
+      expect(headings.indexOf('Channels and integrations')).toBe(headings.indexOf('Crew and bots') + 1)
+      expect(headings.indexOf('Channels and integrations')).toBeLessThan(headings.indexOf('Chats and Dashboards'))
       expect(headings.indexOf('Publishing and Sign-in')).toBeLessThan(headings.indexOf('Developer Tools'))
     })
 
     it('flipping a preview writes its own flag and offers the hidden page', () => {
       renderPanel()
-      fireEvent.click(screen.getByRole('switch', { name: 'Webhooks' }))
-      expect(localStorage.getItem('mc-preview-webhooks')).toBe('1')
-      fireEvent.click(screen.getByText('Open Webhooks'))
-      expect(screen.getByTestId('loc').textContent).toBe('/webhooks')
+      fireEvent.click(screen.getByRole('switch', { name: 'Artifact Deploy' }))
+      expect(localStorage.getItem('mc-preview-artifact-deploy')).toBe('1')
+      fireEvent.click(screen.getByText('Open Artifact Deploy'))
+      expect(screen.getByTestId('loc').textContent).toBe('/deploy')
     })
   })
 

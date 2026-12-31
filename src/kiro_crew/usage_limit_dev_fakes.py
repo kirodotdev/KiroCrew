@@ -105,6 +105,8 @@ def install_usage_fake() -> bool:
             expected_arn,
             name_anchor=expected_arn,
             endpoint=api._usage_endpoint(expected_arn),
+            # As the real ARN-less read does, so a body's userInfo names the account.
+            want_email=expected_arn is None,
         )
         return attempt.result or api.UsageResult(None, api.AUTH_OTHER)
 

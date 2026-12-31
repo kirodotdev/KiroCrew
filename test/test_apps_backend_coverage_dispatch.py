@@ -12,6 +12,7 @@ import logging
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -28,6 +29,7 @@ from apps_backend_coverage_helpers import (
 
 import kiro_crew.apps.backend as bmod
 from conftest import requires_symlinks
+from kiro_crew import platform_compat
 from kiro_crew.testing.wait import wait_until
 
 # Node / npm binary resolution
@@ -139,14 +141,14 @@ class TestNvmResolution:
     def test_node_and_npm_prefer_nvm_over_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(bmod, "_resolve_nvm_path", lambda name: f"/nvm/{name}")
         monkeypatch.setattr(
-            bmod.shutil, "which", lambda _n: pytest.fail("PATH consulted despite nvm hit")
+            bmod.shutil, "which", lambda _n, **_kw: pytest.fail("PATH consulted despite nvm hit")
         )
         assert bmod._find_node_binary() == "/nvm/node"
         assert bmod._find_npm_binary() == "/nvm/npm"
 
     def test_node_and_npm_fall_back_to_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(bmod, "_resolve_nvm_path", lambda _name: None)
-        monkeypatch.setattr(bmod.shutil, "which", lambda name: f"/usr/bin/{name}")
+        monkeypatch.setattr(bmod.shutil, "which", lambda name, **_kw: f"/usr/bin/{name}")
         assert bmod._find_node_binary() == "/usr/bin/node"
         assert bmod._find_npm_binary() == "/usr/bin/npm"
 
@@ -184,6 +186,11 @@ class TestEntryHeuristics:
         entry = tmp_path / "run"
         entry.write_text("#!/usr/bin/env bash\n")
         assert bmod._shebang_argv(entry) == ["/usr/bin/env", "bash"]
+
+    def test_shebang_argv_splits_an_interpreter_flag_from_env(self, tmp_path: Any) -> None:
+        entry = tmp_path / "run"
+        entry.write_text("#!/usr/bin/env bash -e\n")
+        assert bmod._shebang_argv(entry) == ["/usr/bin/env", "bash", "-e"]
 
 
 # Shared interpreter resolution (apps/interpreter.py)
@@ -509,6 +516,19 @@ class TestNodeDispatch:
         assert seen["kwargs"]["env"]["NODE_ENV"] == "production"
         assert runs == [["/usr/bin/npm", "install", "--production", "--no-audit", "--no-fund"]]
 
+    def test_a_node_backend_is_told_to_bind_loopback(
+        self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Node's ``listen(PORT)`` with no host binds the wildcard address, so the
+        child gets ``HOST=127.0.0.1`` next to ``PORT`` for frameworks that read it."""
+        (spawn_root / "server.js").write_text("// noop\n")
+        monkeypatch.setenv("HOST", "0.0.0.0")
+        monkeypatch.setattr(bmod, "_find_node_binary", lambda: "/usr/bin/node")
+        seen = _capture_popen(monkeypatch)
+        with pytest.raises(_StopSpawn):
+            bmod._start_app_backend_body("nodehost", _manifest("server.js"))
+        assert seen["kwargs"]["env"]["HOST"] == "127.0.0.1"
+
     def test_an_off_path_npm_reaches_the_backends_node(
         self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -619,7 +639,26 @@ class TestNodeDispatch:
             with pytest.raises(_StopSpawn):
                 bmod._start_app_backend_body("nodeapp5", _manifest("server.js"))
         assert seen["argv"][0] == "/usr/bin/node"
-        assert any("npm exited 1" in r.getMessage() for r in caplog.records)
+        failed = [r.getMessage() for r in caplog.records if "npm exited 1" in r.getMessage()]
+        # Native Windows keeps the user's ~/.npmrc, so its line must not say otherwise.
+        assert failed and ("~/.npmrc" in failed[0]) is not platform_compat.IS_WINDOWS
+
+    def test_a_failed_npm_install_that_read_the_users_config_does_not_deny_it(
+        self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        (spawn_root / "server.js").write_text("// noop\n")
+        (spawn_root / "package.json").write_text(json.dumps({"name": "x"}))
+        monkeypatch.setattr(bmod, "_find_node_binary", lambda: "/usr/bin/node")
+        monkeypatch.setattr(bmod, "_find_npm_binary", lambda: "/usr/bin/npm")
+        # What it yields on native Windows.
+        monkeypatch.setattr(bmod, "isolated_user_config", lambda _root: nullcontext({}))
+        _record_runs(monkeypatch, result=SimpleNamespace(returncode=1, stdout=""))
+        _capture_popen(monkeypatch)
+        with caplog.at_level(logging.WARNING):
+            with pytest.raises(_StopSpawn):
+                bmod._start_app_backend_body("nodeapp5", _manifest("server.js"))
+        failed = [r.getMessage() for r in caplog.records if "npm exited 1" in r.getMessage()]
+        assert failed and "npmrc" not in failed[0]
 
     def test_an_explicit_node_type_wins_over_the_filename_heuristic(
         self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch
@@ -786,6 +825,12 @@ class TestSpawnEnvironment:
         monkeypatch.setenv("KIROCREW_EDITION_DIR", "/edition")
         monkeypatch.setenv("KIROCREW_DEVFLEET_REPO", "/opt/kirocrew")
         monkeypatch.setenv("KIROCREW_DEVFLEET_BIN_GH", "/opt/bin/gh")
+        # Dev Fleet's pin row names these, and its grants apply to a record adopted
+        # under pin trust.
+        monkeypatch.setattr(
+            "kiro_crew.apps.builtin_adoption_gate.adopted_under_pin_trust",
+            lambda name: name == "dev-fleet",
+        )
         seen = _capture_popen(monkeypatch)
         with pytest.raises(_StopSpawn):
             bmod._start_app_backend_body("envapp", _manifest("server.py"))

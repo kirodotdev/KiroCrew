@@ -197,15 +197,22 @@ def _down(cfg: PodConfig, args: argparse.Namespace) -> None:
         # still registered and must be deleted before the HOME is reclaimed.
         # `--json` reports every failed stop, that no-op included, as `failed`: a
         # caller that acts on the outcome must never read an unconfirmed stop as done.
+        # A detached stop of a name with no run record succeeds, so its failure is real.
         if cp.returncode != 0 and (
-            report is not None or was_up or had_home or rt.IS_MACOS or rt.IS_WINDOWS
+            report is not None
+            or was_up
+            or had_home
+            or rt.IS_MACOS
+            or rt.IS_WINDOWS
+            or rt.detached.selected()
         ):
             _facade()._audit(
                 "pod.down", "failure", f"name={name}", error=f"stop rc={cp.returncode}"
             )
             detail = (cp.stderr or "").strip()
-            if rt.IS_WINDOWS:
+            if rt.IS_WINDOWS and rt.HOME_IN_USE_MARKER not in (cp.stdout or ""):
                 # The refusal names what could not be proven; this names the way out.
+                # A HOME still in use names its own, and the procedure deletes it.
                 detail = f"{detail} {rt.win_backend.MANUAL_RETIREMENT_POINTER}"
             _end(
                 report,

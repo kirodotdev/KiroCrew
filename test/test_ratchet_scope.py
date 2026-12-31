@@ -243,6 +243,31 @@ class TestMergeShapes:
 
         assert paths == {"feature.py", "fée.py"}
 
+    def test_a_branch_also_answers_for_edits_not_committed_yet(self, repo: Path) -> None:
+        # The gates read the working tree. A new file nobody added yet would pass here
+        # and fail in CI, after the push.
+        _set_origin_main(repo)
+        _git(repo, "checkout", "feature")
+        (repo / "new.py").write_text("x = 1\n", encoding="utf-8")
+        (repo / "base.txt").write_text("edited\n", encoding="utf-8")
+        (repo / ".gitignore").write_text("*.log\n", encoding="utf-8")
+        (repo / "run.log").write_text("ignored\n", encoding="utf-8")
+
+        paths, _ = scope.changed_paths()
+
+        assert paths == {"feature.py", "new.py", "base.txt", ".gitignore"}
+
+    def test_a_merge_ref_answers_for_its_commit_alone(self, repo: Path) -> None:
+        # CI's shape: a file a step wrote into the checkout is not the change.
+        _set_origin_main(repo)
+        _git(repo, "checkout", "--detach", "main")
+        _git(repo, "merge", "--no-ff", "-m", "merge ref", "feature")
+        (repo / "report.py").write_text("x = 1\n", encoding="utf-8")
+
+        paths, _ = scope.changed_paths()
+
+        assert paths == {"feature.py"}
+
 
 class TestReleaseBase:
     """A backport PR is scoped against the release branch it targets."""
@@ -572,6 +597,9 @@ class TestExplicitBase:
         base = _git(repo, "rev-parse", "HEAD")
         (repo / "base.txt").write_text("base.txt\nnew two\nnew three\n", encoding="utf-8")
 
+        assert scope.added_lines_at(base, "base.txt") == {2, 3}
+        # A developer's own diff tool prints no hunks; every added line would be missed.
+        _git(repo, "config", "diff.external", "true")
         assert scope.added_lines_at(base, "base.txt") == {2, 3}
 
     def test_a_pure_deletion_contributes_nothing_by_default(self, repo: Path) -> None:
@@ -1008,8 +1036,24 @@ class TestChangeMergeBase:
         before = repo.git("rev-parse", "main")
         repo.git("checkout", "-q", "main")
         repo.git("merge", "-q", "--no-ff", "-m", "merge", "change")
-        base, how = scope.change_merge_base(cwd=repo.root, env={"GITHUB_BASE_REF": "main"})
+        env = {"GITHUB_BASE_REF": "main", "GITHUB_ACTIONS": "true"}
+        base, how = scope.change_merge_base(cwd=repo.root, env=env)
         assert base == before and "first parent" in how
+
+    def test_a_branch_that_merged_its_base_is_not_measured_from_its_own_commit(
+        self, repo: _RepoHelper
+    ) -> None:
+        """The pre-push gate names the base the way CI does, and every line the branch had
+        before the merge was then left out of the comparison."""
+        repo.git("checkout", "-q", "main")
+        (repo / "main.txt").write_text("moved\n", encoding="utf-8")
+        repo.git("add", ".")
+        repo.git("commit", "-q", "-m", "main moved")
+        moved = repo.git("rev-parse", "main")
+        repo.git("checkout", "-q", "change")
+        repo.git("merge", "-q", "--no-ff", "-m", "merge main", "main")
+        env = {"GITHUB_BASE_REF": "main"}
+        assert scope.change_merge_base(cwd=repo.root, env=env)[0] == moved
 
     def test_a_push_event_uses_the_first_parent_too(self, repo: _RepoHelper) -> None:
         before = repo.git("rev-parse", "HEAD")

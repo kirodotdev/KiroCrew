@@ -14,6 +14,7 @@ import logging
 
 from aiohttp import web
 
+from kiro_crew.edition_locks import POLICY_ONLY_SCOPES
 from kiro_crew.executors import governance_executor
 from kiro_crew.platform.context import current_context
 from kiro_crew.platform.governance import (
@@ -266,7 +267,13 @@ def build_governance_policy_snapshot() -> dict:
             # The policy level as ``resolve`` enforces it: in an LTS build an
             # unnamed scope reports the built-in baseline, not "ungoverned".
             policy_control = policy_level_control(ceiling, scope)
-            profile_control = profile.get(scope) if profile is not None else None
+            # A policy-only scope is enforced from the ceiling alone, so a host
+            # profile row for it changes nothing and must not be shown in force.
+            profile_control = (
+                profile.get(scope)
+                if profile is not None and scope not in POLICY_ONLY_SCOPES
+                else None
+            )
 
             if policy_control is not None and profile_control is not None:
                 source = "policy+profile"

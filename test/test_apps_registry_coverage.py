@@ -8,8 +8,9 @@ git, npm, or pip. All filesystem work happens under ``tmp_path`` with
 
 This module holds the build step: ``_run_app_build``'s command selection and execution.
 The other helpers are covered by its siblings ``test_apps_registry_coverage_gates.py``,
-``_manifests.py``, ``_provenance.py``, ``_install.py`` and ``_characterization.py``, and
-the desktop refusal for a root ``pyproject.toml`` or ``setup.py`` by ``_desktop_refusal.py``.
+``_manifests.py``, ``_provenance.py``, ``_install.py`` and ``_characterization.py``, the
+desktop refusal for a root ``pyproject.toml`` or ``setup.py`` by ``_desktop_refusal.py``,
+and the pip constraints the build passes by ``_build_ranges.py``.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from unittest.mock import ANY
 
 import pytest
 from apps_registry_coverage_helpers import _explicit_registry_execution_admission  # noqa: F401
@@ -113,7 +115,7 @@ class TestRunAppBuild:
         (tmp_path / "package.json").write_text(
             json.dumps({"scripts": {"test": "vitest"}}), encoding="utf-8"
         )
-        monkeypatch.setattr(registry.shutil, "which", lambda name: "/usr/bin/npm")
+        monkeypatch.setattr(registry.shutil, "which", lambda name, **_kw: "/usr/bin/npm")
         spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
         log: list[str] = []
         assert await registry._run_app_build(tmp_path, "demo", log, manifest=AppManifest.from_dict({}), self_managed=False) == {"ok": True}
@@ -125,7 +127,7 @@ class TestRunAppBuild:
         (tmp_path / "package.json").write_text(
             json.dumps({"scripts": {"build": "vite build"}}), encoding="utf-8"
         )
-        monkeypatch.setattr(registry.shutil, "which", lambda name: "/usr/bin/npm")
+        monkeypatch.setattr(registry.shutil, "which", lambda name, **_kw: "/usr/bin/npm")
         spawned = _fake_sandbox(
             monkeypatch, [_FakeProc(returncode=0), _FakeProc(returncode=0)]
         )
@@ -138,7 +140,7 @@ class TestRunAppBuild:
     @pytest.mark.asyncio
     async def test_unparseable_package_json_still_installs(self, tmp_path, monkeypatch):
         (tmp_path / "package.json").write_text("{ not json", encoding="utf-8")
-        monkeypatch.setattr(registry.shutil, "which", lambda name: "/usr/bin/npm")
+        monkeypatch.setattr(registry.shutil, "which", lambda name, **_kw: "/usr/bin/npm")
         spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
         assert await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False) == {"ok": True}
         assert spawned == [["/usr/bin/npm", "install"]]
@@ -150,7 +152,9 @@ class TestRunAppBuild:
         (tmp_path / "requirements.txt").write_text("pytest\n", encoding="utf-8")
         spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
         assert await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False) == {"ok": True}
-        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "-r", "requirements.txt"]]
+        assert spawned == [
+            [sys.executable, "-s", "-m", "pip", "install", "-c", ANY, "-r", "requirements.txt"]
+        ]
 
     @pytest.mark.asyncio
     async def test_pyproject_installs_the_project(
@@ -160,7 +164,7 @@ class TestRunAppBuild:
         (tmp_path / "requirements.txt").write_text("pytest\n", encoding="utf-8")
         spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
         assert await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False) == {"ok": True}
-        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "."]]
+        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "-c", ANY, "."]]
 
     @pytest.mark.asyncio
     async def test_setup_py_installs_the_project(
@@ -169,7 +173,7 @@ class TestRunAppBuild:
         (tmp_path / "setup.py").write_text("from setuptools import setup\n", encoding="utf-8")
         spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
         assert await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False) == {"ok": True}
-        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "."]]
+        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "-c", ANY, "."]]
 
     @pytest.mark.asyncio
     async def test_missing_path_pip_does_not_skip_the_python_build(
@@ -178,10 +182,10 @@ class TestRunAppBuild:
         """The Python build runs via ``sys.executable -m pip`` — the gateway's own
         interpreter — so a host with no pip anywhere on PATH must still build."""
         (tmp_path / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
-        monkeypatch.setattr(registry.shutil, "which", lambda name: None)
+        monkeypatch.setattr(registry.shutil, "which", lambda name, **_kw: None)
         spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
         assert await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False) == {"ok": True}
-        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "."]]
+        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "-c", ANY, "."]]
 
     @pytest.mark.asyncio
     async def test_desktop_bundled_interpreter_never_runs_pip(self, tmp_path, monkeypatch):
@@ -1517,12 +1521,14 @@ class TestRunAppBuild:
             tmp_path, "demo", [], manifest=_asgi_backend(), self_managed=False
         )
         assert result == {"ok": True}
-        assert spawned == [[sys.executable, "-s", "-m", "pip", "install", "-r", "requirements.txt"]]
+        assert spawned == [
+            [sys.executable, "-s", "-m", "pip", "install", "-c", ANY, "-r", "requirements.txt"]
+        ]
 
     @pytest.mark.asyncio
     async def test_build_output_is_streamed_into_the_log(self, tmp_path, monkeypatch):
         (tmp_path / "package.json").write_text("{}", encoding="utf-8")
-        monkeypatch.setattr(registry.shutil, "which", lambda name: "/usr/bin/npm")
+        monkeypatch.setattr(registry.shutil, "which", lambda name, **_kw: "/usr/bin/npm")
         _fake_sandbox(
             monkeypatch,
             [_FakeProc(returncode=0, stdout_lines=[b"added 1 package\n", b"done\n"])],
@@ -1534,7 +1540,7 @@ class TestRunAppBuild:
     @pytest.mark.asyncio
     async def test_nonzero_exit_fails_the_build(self, tmp_path, monkeypatch):
         (tmp_path / "package.json").write_text("{}", encoding="utf-8")
-        monkeypatch.setattr(registry.shutil, "which", lambda name: "/usr/bin/npm")
+        monkeypatch.setattr(registry.shutil, "which", lambda name, **_kw: "/usr/bin/npm")
         _fake_sandbox(monkeypatch, [_FakeProc(returncode=7)])
         result = await registry._run_app_build(tmp_path, "demo", [], manifest=AppManifest.from_dict({}), self_managed=False)
         assert result["ok"] is False
@@ -1544,7 +1550,7 @@ class TestRunAppBuild:
     @pytest.mark.asyncio
     async def test_timeout_kills_the_group_and_fails(self, tmp_path, monkeypatch):
         (tmp_path / "package.json").write_text("{}", encoding="utf-8")
-        monkeypatch.setattr(registry.shutil, "which", lambda name: "/usr/bin/npm")
+        monkeypatch.setattr(registry.shutil, "which", lambda name, **_kw: "/usr/bin/npm")
         monkeypatch.setattr(registry, "_BUILD_TIMEOUT", 0.05)
 
         class _Hang(_FakeProc):

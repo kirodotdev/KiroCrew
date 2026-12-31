@@ -1272,7 +1272,7 @@ class TestADeletedRecordCannotBuyImmunityFromRevocation:
             execution, "repository_bound_grant_denied", lambda *_a, **_k: "unresolved"
         )
         # The record cannot be read -- which an app can arrange for itself.
-        monkeypatch.setattr("kiro_crew.apps.manager.get_app", lambda _n: None, raising=False)
+        monkeypatch.setattr("kiro_crew.apps.manager.get_app", lambda _n, **_: None, raising=False)
         assert (
             execution.third_party_ceiling_closed(APP) == "unresolved"
         ), "deleting its own metadata must not buy an app a reprieve from the sweep"
@@ -1288,7 +1288,7 @@ class TestADeletedRecordCannotBuyImmunityFromRevocation:
         monkeypatch.setattr(
             execution, "repository_bound_grant_denied", lambda *_a, **_k: "unresolved"
         )
-        monkeypatch.setattr("kiro_crew.apps.manager.get_app", lambda _n: None, raising=False)
+        monkeypatch.setattr("kiro_crew.apps.manager.get_app", lambda _n, **_: None, raising=False)
         assert execution.app_execution_denied(APP, action="module_load") is not None
         assert execution.third_party_ceiling_closed(APP) is not None
 
@@ -1307,7 +1307,7 @@ class TestADeletedRecordCannotBuyImmunityFromRevocation:
 
         _install(tmp_path, monkeypatch)
         _write_config(apps_allow_third_party=False)
-        monkeypatch.setattr("kiro_crew.apps.manager.get_app", lambda _n: None, raising=False)
+        monkeypatch.setattr("kiro_crew.apps.manager.get_app", lambda _n, **_: None, raising=False)
         assert execution.third_party_ceiling_closed(APP) is not None
 
 

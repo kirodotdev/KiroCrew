@@ -32,6 +32,7 @@ from kiro_crew.config.sections import DecisionProviderConfig, DecisionsConfig
 from kiro_crew.decisions import capability, consent
 from kiro_crew.decisions import gate as gate_mod
 from kiro_crew.decisions import local_models
+from kiro_crew.decisions.audit_batch import JOIN as _JOIN
 from kiro_crew.decisions.types import Answer, Choice
 
 POINT = "skills.select"
@@ -263,7 +264,8 @@ class TestTheGateHonoursTheList:
         _install_policy(monkeypatch, _allow("jev"))
         keystone(True)
         assert _decide(_config()) is not None
-        items = [r.get("item") for r in self._rows(monkeypatch)]
+        # An all-permitted decision writes one row naming every item it asked about.
+        items = [i for r in self._rows(monkeypatch) for i in str(r.get("item") or "").split("; ")]
         assert "providers:jev" in items
 
     @pytest.mark.parametrize("policy", [_deny("jev"), _allow("laya"), _allow()])
@@ -330,6 +332,152 @@ class TestTheGateHonoursTheList:
         import kiro_crew.sel as sel_mod
 
         return [c.kwargs for c in sel_mod.sel().log_governance_decision.call_args_list]
+
+
+# The send path's governance rows: one row per check when every item permits
+
+#: The two rows of one sampled send to the hosted default: the consent check's
+#: items, then the target check's.
+_CONSENT_ITEMS = ["capabilities.decisions", "providers:jev"]
+
+
+class TestTheGateWritesOneRowPerCheck:
+    def test_an_all_permitted_decision_writes_one_row_per_check(
+        self, monkeypatch, keystone, oracle, sel_rows
+    ):
+        _install_policy(monkeypatch, {"enabled": True})
+        keystone(True)
+        assert _decide(_config()) is not None
+
+        consent_row, targets_row = sel_rows()
+        assert consent_row["item"].split(_JOIN) == _CONSENT_ITEMS
+        targets = targets_row["item"].split(_JOIN)
+        assert targets[0] == "points:skills.select"
+        assert any(i.startswith("models:") for i in targets)
+        assert any(i.startswith("endpoints:") for i in targets)
+        for row in (consent_row, targets_row):
+            items = row["item"].split(_JOIN)
+            assert row["outcome"] == "allowed"
+            for key in ("rule", "layer", "reason"):
+                assert len(row[key].split(_JOIN)) == len(items), key
+
+    def test_a_denial_writes_its_checks_rows_one_per_item(
+        self, monkeypatch, keystone, oracle, sel_rows
+    ):
+        _install_policy(
+            monkeypatch, {"scopes": {"points": {"mode": "deny", "deny": ["skills.select"]}}}
+        )
+        keystone(True)
+        assert _decide(_config()) is None
+        rows = sel_rows()
+        # The consent check permitted and is one row; the target check denied.
+        assert rows[0]["item"].split(_JOIN) == _CONSENT_ITEMS
+        target_rows = rows[1:]
+        assert len(target_rows) >= 2
+        assert all(_JOIN not in str(r.get("item")) for r in target_rows)
+        assert [r["outcome"] for r in target_rows if r["item"] == "points:skills.select"] == [
+            "denied"
+        ]
+        assert oracle.calls == []
+
+    def test_every_row_is_on_record_before_the_provider_is_asked(
+        self, monkeypatch, keystone, oracle, sel_rows
+    ):
+        _install_policy(monkeypatch, {"enabled": True})
+        keystone(True)
+        seen: list[int] = []
+        real_ask = oracle.ask
+
+        async def _ask(state, questions):
+            seen.append(len(sel_rows()))
+            return await real_ask(state, questions)
+
+        monkeypatch.setattr(oracle, "ask", _ask)
+        assert _decide(_config()) is not None
+        assert seen == [2]
+
+    def test_each_row_is_written_between_two_reads_of_the_bracket(
+        self, monkeypatch, keystone, oracle, sel_rows
+    ):
+        """A move before the write denies row by row; one during it still denies."""
+        _install_policy(monkeypatch, {"enabled": True})
+        keystone(True)
+        at_read: list[int] = []
+        real = capability._answer_generation
+
+        def _reading():
+            at_read.append(len(sel_rows()))
+            return real()
+
+        monkeypatch.setattr(capability, "_answer_generation", _reading)
+        assert _decide(_config()) is not None
+        # Each bracket: an opening read, the closing read before its row is written
+        # (so a move denies it row by row), and one more read after the write.
+        assert at_read == [0, 0, 1, 1, 1, 2]
+
+    def test_a_target_check_that_raises_writes_its_rows_one_per_item(
+        self, monkeypatch, keystone, oracle, sel_rows
+    ):
+        _install_policy(monkeypatch, {"enabled": True})
+        keystone(True)
+        real = capability._row_denied
+        calls: list[str] = []
+
+        def _row_denied(surface_key, scope, item="", **kwargs):
+            calls.append(item)
+            if item.startswith("endpoints:"):
+                raise RuntimeError("boom")
+            return real(surface_key, scope, item, **kwargs)
+
+        monkeypatch.setattr(capability, "_row_denied", _row_denied)
+        assert _decide(_config()) is None
+        rows = sel_rows()
+        assert rows[0]["item"].split(_JOIN) == _CONSENT_ITEMS
+        assert all(_JOIN not in str(r.get("item")) for r in rows[1:])
+        assert oracle.calls == []
+
+    def test_a_check_outside_a_send_writes_one_row_per_item(self, monkeypatch, sel_rows):
+        """The settings, route and runtime-resume checks keep main's rows."""
+        _install_policy(monkeypatch, {"enabled": True})
+        assert capability.is_decisions_denied(provider="jev") is False
+        assert [r["item"] or r["scope"] for r in sel_rows()] == _CONSENT_ITEMS
+        assert capability.targets_denied(point="memory.recall", model=None, endpoint=None) is False
+        assert sel_rows()[-1]["item"] == "points:memory.recall"
+
+    def test_a_policy_swap_inside_a_check_writes_every_row_by_itself(
+        self, monkeypatch, keystone, oracle, sel_rows
+    ):
+        """Every item permitted, but the bracket moved: a denial, so no coalesced row."""
+        _install_policy(monkeypatch, {"enabled": True})
+        keystone(True)
+        # The consent bracket's opening read sees one policy, its closing read the next.
+        reads = iter([1])
+        monkeypatch.setattr(capability, "_answer_generation", lambda: next(reads, 2))
+        assert _decide(_config()) is None
+        rows = sel_rows()
+        assert [r["item"] or r["scope"] for r in rows][:2] == _CONSENT_ITEMS
+        assert all(_JOIN not in str(r.get("item")) for r in rows)
+        assert rows[-1]["outcome"] == "denied"
+        assert oracle.calls == []
+
+    def test_a_policy_swap_during_the_audit_write_sends_nothing(
+        self, monkeypatch, keystone, oracle, sel_rows
+    ):
+        """The bracket is read again after the write, so the write holds no stale permit."""
+        _install_policy(monkeypatch, {"enabled": True})
+        keystone(True)
+        # Opening and closing reads see one policy; the read after the write the next.
+        reads = iter([1, 1])
+        monkeypatch.setattr(capability, "_answer_generation", lambda: next(reads, 2))
+        assert _decide(_config()) is None
+        assert oracle.calls == []
+        assert sel_rows()[-1]["outcome"] == "denied"
+
+    def test_an_unconsented_install_writes_nothing(self, monkeypatch, keystone, oracle, sel_rows):
+        _install_policy(monkeypatch, {"enabled": True})
+        keystone(False)
+        assert _decide(_config()) is None
+        assert sel_rows() == []
 
 
 # Selection: the provider route and the consent route
@@ -705,6 +853,63 @@ def bind_profiles(tmp_path, monkeypatch):
     gp.reset_store()
 
 
+def _refuse_points(*points: str) -> dict:
+    return {"scopes": {"points": {"mode": "deny", "deny": list(points)}}}
+
+
+class TestAPointThePolicyRefuses:
+    """The consent answer says of a refused point what ``decide`` does with its requests."""
+
+    @staticmethod
+    async def _read() -> dict:
+        from kiro_crew.dashboard.handlers.decisions import api_decisions_consent_get
+
+        return json.loads((await api_decisions_consent_get(_request())).text)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("enabled", [False, True])
+    async def test_the_browser_row_says_that_it_is_refused(
+        self, audit, monkeypatch, keystone, sel_rows, enabled
+    ):
+        keystone(enabled)
+        _install_policy(monkeypatch, None)
+        assert (await self._read())["browser_sends"]["outlines"] is True
+        audited = len(sel_rows())
+        _install_policy(monkeypatch, _refuse_points("browser.step"))
+        body = await self._read()
+        # What the switches allow stays said: another surface can still send it.
+        assert body["browser_sends"]["outlines"] is True
+        assert [r["id"] for r in body["points"] if r["status"] == "refused"] == ["browser.step"]
+        # A display read: it is no request, so it leaves no row for the points it asked about.
+        assert len(sel_rows()) == 2 * audited
+        assert gate_mod._targets_denied(_config(), None, "browser.step", "jev-latest", "endpoint")
+
+    @pytest.mark.asyncio
+    async def test_the_row_answers_for_the_dashboard_alone(
+        self, audit, monkeypatch, keystone, bind_profiles
+    ):
+        """The line names dashboard chats, since another surface can have its own rules."""
+        keystone(True)
+        _install_policy(monkeypatch, None)
+        bind_profiles({"slack": _refuse_points("skills.select")})
+        rows = {r["id"]: r["status"] for r in (await self._read())["points"]}
+        assert rows["skills.select"] == "active"
+        bind_profiles({"dashboard": _refuse_points("skills.select"), "slack": {}})
+        rows = {r["id"]: r["status"] for r in (await self._read())["points"]}
+        assert rows["skills.select"] == "refused"
+
+    @pytest.mark.asyncio
+    async def test_a_refused_host_refuses_every_point_but_the_small_model_s(
+        self, audit, monkeypatch, keystone
+    ):
+        keystone(True)
+        host = {"scopes": {"endpoints": {"mode": "deny", "deny": ["api.typesafe.ai"]}}}
+        _install_policy(monkeypatch, host)
+        rows = {r["id"]: r["status"] for r in (await self._read())["points"]}
+        assert rows.pop("nudge.wake") != "refused"
+        assert set(rows.values()) == {"refused"}
+
+
 class TestStillSending:
     """``still_sending`` names the surfaces a model the dashboard refuses still sends from."""
 
@@ -728,7 +933,13 @@ class TestStillSending:
             (None, {"dashboard": _deny("jev")}, False, None),
             (None, {"slack": _deny("jev")}, True, None),
         ],
-        ids=["unbound-only", "surface-permits", "policy-refuses", "no-consent", "no-refusal"],
+        ids=[
+            "unbound-only",
+            "surface-permits",
+            "policy-refuses",
+            "no-consent",
+            "no-refusal",
+        ],
     )
     async def test_the_reading(
         self, audit, monkeypatch, keystone, bind_profiles, policy, profiles, consented, expected

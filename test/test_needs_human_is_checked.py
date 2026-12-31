@@ -14,6 +14,14 @@ from skill_script_helpers import skill_text
 
 from kiro_crew.agent_materialization.worker_agent import worker_prompt
 from kiro_crew.context_assembly.output_contract import (
+    _ASK_AT_AGENT_RANK,
+    _ASK_CASES,
+    _ASK_SAFETY,
+    _CRITICAL_RULES,
+    _CRITICAL_RULES_ASK_HELD,
+    _CRITICAL_RULES_CHANNEL,
+    _CRITICAL_RULES_CHANNEL_ASK_HELD,
+    _CRITICAL_RULES_SUBAGENT,
     _CRITICAL_RULES_VARIANTS,
     ASK_CORE,
     WORKER_ASK_TAIL,
@@ -47,11 +55,25 @@ def test_the_worker_prompt_and_schema_limit_needs_human_to_the_five_asks():
     rule = prompt[start : start + 400]
     assert "A choice you can recommend is `question` WITHOUT `needs_human`" in rule
     assert "recommendation and why" in rule
-    # The schema points at the cases the CRITICAL RULES state, rather than copying them.
+    # The schema points at the cases, rather than copying them, and names no place
+    # for them: a crew agent may hold them in its agent prompt alone.
     schema = _report_description()
-    assert "'needs_human' only for an ask case (a)-(e) in your CRITICAL RULES" in schema
-    for variant in _CRITICAL_RULES_VARIANTS:
+    assert "'needs_human' only for an ask case (a)-(e); leave" in schema
+    assert "CRITICAL RULES" not in schema
+    for variant in (_CRITICAL_RULES, _CRITICAL_RULES_CHANNEL):
         assert ASK_CORE in variant
+    assert _ASK_CASES in _CRITICAL_RULES_SUBAGENT and _ASK_SAFETY in _CRITICAL_RULES_SUBAGENT
+    for twin in (_CRITICAL_RULES_ASK_HELD, _CRITICAL_RULES_CHANNEL_ASK_HELD):
+        assert _ASK_AT_AGENT_RANK in twin and ASK_CORE not in twin
+    # Review list (testing-conventions, "No change-detector tests"): the checks above name
+    # every variant, so a new one makes a person decide which form of the ask cases it holds.
+    assert set(_CRITICAL_RULES_VARIANTS) == {
+        _CRITICAL_RULES,
+        _CRITICAL_RULES_CHANNEL,
+        _CRITICAL_RULES_SUBAGENT,
+        _CRITICAL_RULES_ASK_HELD,
+        _CRITICAL_RULES_CHANNEL_ASK_HELD,
+    }
     assert "without needs_human, naming your recommendation and why" in schema
 
 

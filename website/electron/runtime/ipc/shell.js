@@ -656,8 +656,39 @@ function registerShell(deps) {
     // Electron no-ops setBadgeCount on unsupported platforms. Keep the clamp in
     // the trusted process so a malformed renderer value cannot set an absurd
     // badge on platforms which do support it.
-    deps.ipcMain.on("badge:set", (_event, count) => {
-      deps.app.setBadgeCount((0, deps.clampBadgeCount)(count));
+    //
+    // Every dashboard window's bell sends its own count, and the dock has one
+    // badge. Keep each window's latest count with its gateway and show the sum
+    // over gateways: windows on one gateway count once (the latest report wins),
+    // and a window whose page is gone stops counting.
+    const badgeReports = new Map(); // WebContents id -> { gateway, count }, oldest report first
+    const badgeSenders = new WeakSet();
+    const applyBadge = () => {
+      const perGateway = new Map();
+      for (const { gateway, count } of badgeReports.values()) perGateway.set(gateway, count);
+      let total = 0;
+      for (const count of perGateway.values()) total += count;
+      deps.app.setBadgeCount((0, deps.clampBadgeCount)(total));
+    };
+    deps.ipcMain.on("badge:set", (event, count) => {
+      // The id is read now: a destroyed WebContents answers nothing.
+      const sender = event.sender;
+      const id = sender.id;
+      if (!badgeSenders.has(sender)) {
+        badgeSenders.add(sender);
+        const drop = () => {
+          if (badgeReports.delete(id)) applyBadge();
+        };
+        sender.once("destroyed", drop);
+        sender.on("render-process-gone", drop);
+      }
+      const win = deps.windows.windowForWebContents(sender);
+      badgeReports.delete(id);
+      badgeReports.set(id, {
+        gateway: win && win._mcBackendUrl,
+        count: (0, deps.clampBadgeCount)(count),
+      });
+      applyBadge();
     });
 
     // This setting deliberately has next-launch semantics. Toggling it never
@@ -898,6 +929,14 @@ function registerShell(deps) {
       assertMainWindowDashboard(event, "minimize-to-tray:set");
       return deps.windows.minimizeToTray.set(on);
     });
+    deps.ipcMain.handle("pet-content-protection:get", async (event) => {
+      assertMainWindowDashboard(event, "pet-content-protection:get");
+      return deps.petContentProtection.get();
+    });
+    deps.ipcMain.handle("pet-content-protection:set", async (event, on) => {
+      assertMainWindowDashboard(event, "pet-content-protection:set");
+      return deps.petContentProtection.set(on);
+    });
 
     // Open a file the chat referenced in the user's own editor, by handing its
     // path to the OS default handler on the machine in front of them.
@@ -1111,7 +1150,7 @@ function registerShell(deps) {
       return deps.externalTerminal.launchFromGrant(grant, {
         backendUrl: deps.backendUrl,
         getSecret: () => (0, deps.readInternalSecret)(deps.backendUrl),
-        fetchFn: deps.fetchFn,
+        fetchFn: deps.gatewayFetchFn,
         log: deps.log,
       });
     });
@@ -1247,6 +1286,24 @@ function registerShell(deps) {
     deps.ipcMain.handle("relay-crew:pane-close", (event, endpointId) => {
       const pane = paneForSender(event, "relay-crew:pane-close", endpointId);
       if (pane) pane.close();
+    });
+    // The bell's own reads and answers of an open pane's Crew. The method and path
+    // are checked against a closed list (relay-crew-inbox.js); the token and the
+    // Crew's address stay here, and what a read lists is redacted first. Never rejects.
+    const { redactRead } = require("../../relay-crew-inbox");
+    deps.ipcMain.handle("relay-crew:inbox", async (event, endpointId, method, path, body) => {
+      try {
+        await (0, deps.assertLocalDashboard)(event, "relay-crew:inbox");
+      } catch {
+        return { status: 403, body: { code: "relay_route_denied" } };
+      }
+      if (!paneForSender(event, "relay-crew:inbox", endpointId)) return { status: 503, body: { code: "proxy_peer_not_connected" } };
+      const reply = await deps.relayOpener.inbox(endpointId, { method, path, body });
+      return method === "GET" ? redactRead({ session: event.sender.session, backendUrl: deps.backendUrl }, reply) : reply;
+    });
+    deps.ipcMain.handle("relay-crew:pane-dnd", (event, endpointId, until, manual) => {
+      const pane = paneForSender(event, "relay-crew:pane-dnd", endpointId);
+      if (pane) pane.setHostDnd({ until: Number.isFinite(until) ? until : null, manual: manual === true });
     });
     deps.ipcMain.handle("zoom:get", (event) =>
       deps.windows.chrome.getZoom(event.sender));

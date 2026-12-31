@@ -1,0 +1,211 @@
+"""Crew against the REAL pinned KAS engine, with a loopback fake for its services.
+
+``kas_real/drive_kas.py`` runs the engine this release pins (installed from the
+published, sha-pinned bundle) through Crew's own ACP client, in a throwaway
+``HOME``, ``KIROCREW_HOME`` and ``KIRO_HOME``. A test-only wrapper launcher points
+the engine's runtime and control-plane addresses at ``kas_real/fake_service.py`` on
+``127.0.0.1``, and Crew answers the engine's token request from a placeholder
+sign-in. No account, no credential, no network beyond loopback: both processes load
+a guard that refuses any other address and logs it, and these checks fail on any
+line in either log. The run turns the engine's telemetry off the way a user does
+(kiro-cli's ``KIRO_DISABLE_TELEMETRY``, which Crew hands the engine in
+``initialize``), so zero attempts is also a check that the opt-out reaches it.
+
+The CI job runs this file inside ``kas_real/loopback_netns.sh``: a network
+namespace with only loopback, so a child process or a native module the guards
+cannot see has no route out either. ``test_the_system_block_holds`` proves that
+from inside, with no guard loaded. Where no namespace can be made (a host without
+user namespaces), the guards are the only block, and that check skips.
+
+The engine root comes from ``KIROCREW_KAS_REAL_ENGINE_ROOT`` (``python
+test/kas_real/engine_root.py install <root>``). Without it the checks skip, or fail
+under ``KIROCREW_E2E_REQUIRE=1``, which the "KAS Real Engine" CI job sets.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from real_adapter_gate import require_real_adapter
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+ROOT = Path(__file__).resolve().parents[1]
+KAS_REAL = Path(__file__).resolve().parent / "kas_real"
+sys.path.insert(0, str(KAS_REAL))
+
+import engine_root  # noqa: E402
+import fake_service  # noqa: E402
+
+#: The driver's own bounds add up to about 570 s (spawn, session, turn, kill), and
+#: its process deadline is half this file's timeout.
+DRIVER_DEADLINE_SECS = 600.0
+#: One worker holds the file, so every check reads the same single engine run.
+pytestmark = [
+    pytest.mark.timeout(2 * DRIVER_DEADLINE_SECS),
+    pytest.mark.xdist_group("kas-real-engine"),
+]
+
+_RUN: dict = {}
+
+
+def _run(tmp_path_factory: pytest.TempPathFactory) -> dict:
+    """One driver run for the whole file; a failed run fails every later test at once."""
+    if "failed" in _RUN:
+        pytest.fail(f"the shared driver run failed: {_RUN['failed']}")
+    if _RUN:
+        return _RUN
+    try:
+        _RUN.update(_drive(tmp_path_factory))
+    except BaseException as exc:
+        if not isinstance(exc, pytest.skip.Exception):
+            _RUN["failed"] = f"{type(exc).__name__}: {exc}"[:500]
+        raise
+    return _RUN
+
+
+def _drive(tmp_path_factory: pytest.TempPathFactory) -> dict:
+    # Absolute, because the driver runs in the scratch directory, not the checkout.
+    configured = os.environ.get(engine_root.ENGINE_ROOT_ENV, "")
+    if configured:
+        configured = str(Path(configured).resolve())
+    engine = engine_root.installed(Path(configured)) if configured else None
+    require_real_adapter(
+        engine,
+        what="the pinned KAS engine",
+        install="python test/kas_real/engine_root.py install <root>, then set "
+        f"{engine_root.ENGINE_ROOT_ENV}=<root>",
+    )
+    root = tmp_path_factory.mktemp("kas-real")
+    home, crew, kiro, work = root / "home", root / "crew", root / "kiro", root / "work"
+    for path in (home, crew, kiro, work, root / "tmp"):
+        path.mkdir()
+    # Built from nothing, so no variable of the runner or of a developer's shell
+    # (a real sign-in, a proxy, an endpoint override) reaches either process.
+    env = {
+        "PATH": os.pathsep.join(
+            (os.path.dirname(sys.executable), "/usr/local/bin", "/usr/bin", "/bin")
+        ),
+        "HOME": str(home),
+        "USER": "kas-e2e",
+        "LANG": "C.UTF-8",
+        "TERM": "dumb",
+        "KIROCREW_HOME": str(crew),
+        "KIRO_HOME": str(kiro),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local" / "share"),
+        "XDG_STATE_HOME": str(home / ".local" / "state"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "TMPDIR": str(root / "tmp"),
+        "PYTHONPATH": str(ROOT / "src"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "NO_BROWSER": "1",
+        "DO_NOT_TRACK": "1",
+        "KIROCREW_SKIP_KAS_ENGINE_INSTALL": "1",
+        "KIRO_DISABLE_TELEMETRY": "1",
+        engine_root.ENGINE_ROOT_ENV: configured,
+    }
+    completed = subprocess.run(
+        [sys.executable, str(KAS_REAL / "drive_kas.py"), "kas", str(root)],
+        env=env,
+        cwd=str(work),
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=DRIVER_DEADLINE_SECS,  # flake-ok: sized to a real engine's spawn and turn, half the file timeout
+    )
+    out_file = root / "out.json"
+    if not out_file.exists():
+        pytest.fail(
+            f"no out.json, exit {completed.returncode}\n"
+            f"{completed.stdout[-3000:]}\n{completed.stderr[-3000:]}"
+        )
+    return json.loads(out_file.read_text(encoding="utf-8"))
+
+
+@pytest.mark.real_adapter
+def test_nothing_leaves_loopback(tmp_path_factory):
+    run = _run(tmp_path_factory)
+    assert run["node_guard_loaded"] > 0, "the Node guard never loaded in the engine"
+    assert run["net_node"] == [], run["net_node"]
+    assert run["net_py"] == [], run["net_py"]
+
+
+@pytest.mark.real_adapter
+def test_one_plain_turn_answers_from_the_fake(tmp_path_factory):
+    run = _run(tmp_path_factory)
+    assert run["ok"], run.get("traceback") or run.get("error")
+    assert run["stop_reason"] == "end_turn", run
+    assert run["text"].strip() == "Hello from the loopback fake.", run
+    assert "shutdown_error" not in run, run["shutdown_error"]
+
+
+@pytest.mark.real_adapter
+def test_the_engine_signs_every_call_with_crews_placeholder_token(tmp_path_factory):
+    run = _run(tmp_path_factory)
+    assert fake_service.PROMPT_OPERATION in run["operations"], run["operations"]
+    assert run["placeholder_bearer_everywhere"], run["operations"]
+
+
+@pytest.mark.real_adapter
+def test_no_call_the_fake_does_not_know(tmp_path_factory):
+    """A pin bump that adds a call lands here by name; teach the fake, then re-run."""
+    run = _run(tmp_path_factory)
+    assert run["unexpected"] == [], run["unexpected"]
+
+
+#: Set by ``kas_real/loopback_netns.sh`` inside the namespace it made.
+NETNS_ENV = "KAS_E2E_NETNS"
+
+_UNGUARDED_NODE = """
+const net = require("node:net");
+const s = net.connect({ host: process.argv[1], port: 443 });
+s.setTimeout(5000, () => { console.log("TIMEOUT"); s.destroy(); });
+s.on("connect", () => { console.log("CONNECTED"); s.destroy(); });
+s.on("error", (e) => console.log(e.code));
+"""
+
+
+@pytest.mark.real_adapter
+def test_the_system_block_holds():
+    """From inside the namespace, with no guard: Node and a child process both find
+    no route to an outside address, and loopback still works."""
+    require_real_adapter(
+        os.environ.get(NETNS_ENV) == "1",
+        what="a loopback-only network namespace",
+        install="run pytest through test/kas_real/loopback_netns.sh",
+    )
+    import shutil
+    import socket
+
+    node = shutil.which("node")
+    require_real_adapter(node, what="node", install="install Node 22 or newer")
+    outside = "203.0.113.1"
+    seen = subprocess.run(
+        [node, "-e", _UNGUARDED_NODE, outside],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+    ).stdout.strip()
+    assert seen in {"ENETUNREACH", "EHOSTUNREACH"}, seen
+    child = subprocess.run(
+        [
+            "/bin/sh",
+            "-c",
+            f"exec {sys.executable} -c 'import socket; socket.create_connection((\"{outside}\", 443), {FALLBACK_TIMEOUT_SECS})'",
+        ],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    assert child.returncode != 0 and "unreachable" in child.stderr.lower(), child.stderr
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    socket.create_connection(server.getsockname(), FALLBACK_TIMEOUT_SECS).close()
+    server.close()

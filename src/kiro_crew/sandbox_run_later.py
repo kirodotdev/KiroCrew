@@ -11,7 +11,9 @@ the session services (``keep_session_services``: Dev Fleet's pod verbs, which wr
 their own user units) gets none of them: it reaches the user manager anyway.
 
 * Linux: :data:`LINUX_RUN_LATER_DIRS` under ``$HOME``, plus the same folders under the
-  gateway's own absolute ``XDG_CONFIG_HOME`` / ``XDG_DATA_HOME`` when those are set.
+  gateway's own absolute ``XDG_CONFIG_HOME`` / ``XDG_DATA_HOME`` when those are set,
+  under each absolute ``XDG_CONFIG_DIRS`` / ``XDG_DATA_DIRS`` entry inside the home (the
+  user manager and the bus search those too), and under :data:`FLATPAK_EXPORTS_SHARE`.
 * macOS: no folder (``kirocrew service install`` writes ``~/Library/LaunchAgents``).
 
 The namespace launcher seals only a name that exists, and a folder created later would
@@ -35,7 +37,7 @@ from __future__ import annotations
 import logging
 import os
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
 
 from kiro_crew import platform_compat
@@ -103,16 +105,52 @@ START_FILE_TIERS = frozenset({"cc", "strict"})
 #: Which XDG variable replaces which ``$HOME``-relative prefix.
 _XDG_PREFIXES = ((".config/", "XDG_CONFIG_HOME"), (".local/share/", "XDG_DATA_HOME"))
 
+#: Which XDG search list stands beside which ``$HOME``-relative prefix.
+_XDG_DIRS_PREFIXES = ((".config/", "XDG_CONFIG_DIRS"), (".local/share/", "XDG_DATA_DIRS"))
 
-def _xdg_spellings(env: Mapping[str, str]) -> list[str]:
-    """The Linux folders under the gateway's own absolute ``XDG_*_HOME``, if set."""
-    spellings: list[str] = []
-    for rel in LINUX_RUN_LATER_DIRS:
-        for prefix, var in _XDG_PREFIXES:
-            base = env.get(var, "")
-            if rel.startswith(prefix) and os.path.isabs(base):
-                spellings.append(os.path.normpath(os.path.join(base, rel[len(prefix) :])))
-    return spellings
+#: ``$HOME``-relative: Flatpak's per-user folder, and its exports folder, which Flatpak's
+#: user-environment generator adds to the user manager's ``XDG_DATA_DIRS``. The gateway
+#: may not share that environment, so the exports folder is named outright.
+_FLATPAK_HOME = ".local/share/flatpak"
+FLATPAK_EXPORTS_SHARE = f"{_FLATPAK_HOME}/exports/share"
+
+#: The folders under :data:`FLATPAK_EXPORTS_SHARE` created for the seal, when the person
+#: uses Flatpak: the ones the user manager, the session bus and ``systemd-tmpfiles
+#: --user`` load from.
+_FLATPAK_CREATED = ("systemd", "dbus-1", "user-tmpfiles.d")
+
+
+def _xdg_spellings(home: str, env: Mapping[str, str]) -> list[str]:
+    """The Linux folders under every other folder that stands for a home-relative prefix.
+
+    The gateway's own absolute ``XDG_*_HOME``; each absolute ``XDG_*_DIRS`` entry inside
+    the home (one outside it is the system's, and a home of ``/`` has no inside); and the
+    Flatpak exports folder, under the home and under an absolute ``XDG_DATA_HOME``, where
+    Flatpak keeps its per-user folder when that is set.
+    """
+    homes = list(dict.fromkeys((os.path.normpath(home), os.path.realpath(home))))
+    bases: list[tuple[str, str]] = []
+    for prefix, var in _XDG_PREFIXES:
+        if os.path.isabs(env.get(var, "")):
+            bases.append((prefix, env[var]))
+    for prefix, var in _XDG_DIRS_PREFIXES:
+        for entry in env.get(var, "").split(os.pathsep):
+            if (
+                os.sep not in homes
+                and os.path.isabs(entry)
+                and _inside_any(os.path.normpath(entry), homes)
+            ):
+                bases.append((prefix, entry))
+    bases.append((".local/share/", os.path.join(home, FLATPAK_EXPORTS_SHARE)))
+    if os.path.isabs(env.get("XDG_DATA_HOME", "")):
+        exports = FLATPAK_EXPORTS_SHARE[len(".local/share/") :]
+        bases.append((".local/share/", os.path.join(env["XDG_DATA_HOME"], exports)))
+    return [
+        os.path.normpath(os.path.join(base, rel[len(prefix) :]))
+        for prefix, base in bases
+        for rel in LINUX_RUN_LATER_DIRS
+        if rel.startswith(prefix)
+    ]
 
 
 def _present_files(home: str, tier: str, *, namespace: bool, env: Mapping[str, str]) -> list[str]:
@@ -151,11 +189,13 @@ def _file_in_the_way(path: str) -> str | None:
         ancestors.append(parent)
         parent = os.path.dirname(parent)
     for ancestor in reversed(ancestors):
+        # One ``stat`` per name, read as ``exists`` and ``isdir`` would read it.
         try:
-            if os.path.exists(ancestor) and not os.path.isdir(ancestor):
-                return ancestor
-        except (OSError, ValueError):  # pragma: no cover - defensive; never raises
-            return None
+            mode = os.stat(ancestor).st_mode
+        except (OSError, ValueError):
+            continue
+        if not stat.S_ISDIR(mode):
+            return ancestor
     return None
 
 
@@ -205,24 +245,32 @@ def run_later_targets(
         if sealed:
             continue
         (held if _link_to_hold(blocker, home) else unsealed).append(blocker)
+    # Call-time import: ``sandbox_seals`` is one of the owners ``kiro_crew.sandbox``
+    # is carved into, and this module must not change that facade's census.
+    from kiro_crew.sandbox_seals import _warn_link_once
+
+    def reaches(name: str) -> str:
+        try:
+            return os.path.realpath(name)
+        except (OSError, ValueError, RecursionError):  # pragma: no cover - defensive
+            return ""
+
+    # Each warning is keyed on what the name reaches too, so a repointed link warns again.
     for blocker in dict.fromkeys(held):
-        logger.warning(
+        _warn_link_once(
             "%s links out of the home to a file: the link is held, what it reaches is "
             "not sealed",
-            safe_terminal_line(blocker),
+            blocker,
+            key=(reaches(blocker),),
         )
-    reached = set()
-    for link in held:
-        try:
-            reached.add(os.path.realpath(link))
-        except (OSError, ValueError):  # pragma: no cover - defensive; never raises
-            pass
+    reached = {reaches(link) for link in held}
     # What a held link reaches is named once, by the line above, not again here.
     for blocker in dict.fromkeys(b for b in unsealed if b not in reached):
-        logger.warning(
+        _warn_link_once(
             "%s is not a folder and is not sealed, so the run-later folders under it are "
             "not either",
-            safe_terminal_line(blocker),
+            blocker,
+            key=(reaches(blocker),),
         )
     return list(dict.fromkeys(kept))
 
@@ -262,7 +310,7 @@ def _spellings(home: str, *, namespace: bool, env: Mapping[str, str], tier: str)
     """Every candidate name for this backend and *tier*, each resolved one beside it."""
     if namespace:
         spellings = [os.path.join(home, rel) for rel in LINUX_RUN_LATER_DIRS]
-        spellings += _xdg_spellings(env)
+        spellings += _xdg_spellings(home, env)
     else:
         # No macOS folder: ``kirocrew service install`` writes its launchd plist to
         # ``~/Library/LaunchAgents`` from an agent shell (``service/macos.py``).
@@ -304,12 +352,24 @@ def _make_chain(home: str, rel: str) -> str | None:
     return None
 
 
-def materialize_run_later_dirs(home: str) -> list[str]:
+def _flatpak_dirs(home: str, env: Mapping[str, str]) -> list[str]:
+    """Each Flatpak per-user folder that exists: under the home, and under an absolute
+    ``XDG_DATA_HOME``, where Flatpak keeps it when that is set."""
+    dirs = [os.path.join(home, _FLATPAK_HOME)]
+    if os.path.isabs(env.get("XDG_DATA_HOME", "")):
+        dirs.append(os.path.join(env["XDG_DATA_HOME"], "flatpak"))
+    return [d for d in dict.fromkeys(os.path.normpath(d) for d in dirs) if os.path.isdir(d)]
+
+
+def materialize_run_later_dirs(home: str, env: Mapping[str, str] | None = None) -> list[str]:
     """Create each absent default Linux folder so the namespace seal has one to bind.
 
-    Only the ``$HOME`` spellings, never an ``XDG_*_HOME`` one (it may be a test or
-    scratch tree). A dangling link at a folder's name gets its absent referent created
-    when the referent's own folder is a real directory, as the hooks directory's does
+    Only the ``$HOME`` spellings, never an ``XDG_*`` one (it may be a test or scratch
+    tree), plus :data:`_FLATPAK_CREATED` under the exports folder of each Flatpak per-user
+    folder that exists (:func:`_flatpak_dirs`; *env* defaults to the gateway's own, and
+    an empty folder there reads as none). A
+    dangling link at a folder's name gets its absent referent created when the
+    referent's own folder is a real directory, as the hooks directory's does
     (``sandbox_seals._materialize_kiro_hooks_dirs``). Never raises: a folder that
     cannot be created is logged and stays unsealed for this spawn.
     """
@@ -320,8 +380,15 @@ def materialize_run_later_dirs(home: str) -> list[str]:
     created: list[str] = []
     if not os.path.isdir(home):
         return created
-    for rel in LINUX_RUN_LATER_DIRS:
-        target = os.path.join(home, rel)
+    # Not on a host without Flatpak: its folders are not made for nothing.
+    exports = FLATPAK_EXPORTS_SHARE[len(_FLATPAK_HOME) + 1 :]
+    chains = [(home, rel) for rel in LINUX_RUN_LATER_DIRS] + [
+        (flatpak, f"{exports}/{name}")
+        for flatpak in _flatpak_dirs(home, os.environ if env is None else env)
+        for name in _FLATPAK_CREATED
+    ]
+    for base, rel in chains:
+        target = os.path.join(base, rel)
         try:
             link_value = os.readlink(target)
         except OSError:
@@ -337,7 +404,7 @@ def materialize_run_later_dirs(home: str) -> list[str]:
                 os.mkdir(referent, 0o700)
                 created.append(referent)
                 continue
-            made = _make_chain(home, rel)
+            made = _make_chain(base, rel)
         except FileExistsError:
             continue
         except (OSError, ValueError):
@@ -370,12 +437,9 @@ def run_later_link_folders(
 
     The seal covers a folder's names, not what a link there points to, and the user
     manager or the desktop follows the link when it loads a unit or an entry
-    (``systemctl --user link``, a dotfiles manager). Returns ``(folders, linked, links)``:
-    every folder under a sealed run-later folder, each to be scanned for linked files
-    (``sandbox_seals._linked_kiro_hook_files`` with no suffix filter); every folder
-    outside them that a folder link there reaches and the caller could change, to be
-    sealed as well (and scanned too); and each such folder link, whose chain the caller
-    guards so a link on its way cannot be re-pointed. Never raises.
+    (``systemctl --user link``, a dotfiles manager). Returns :func:`link_folder_walk` of
+    the sealed run-later folders, keeping a folder a link reaches when the caller could
+    change it. Never raises.
     """
     roots: list[str] = []
     for spelling in run_later_targets(home, namespace=namespace, env=env, tier=tier):
@@ -384,6 +448,26 @@ def run_later_link_folders(
                 roots.append(spelling)
         except (OSError, ValueError):
             continue
+    return link_folder_walk(roots, lambda _link, folder: writable_by_caller(folder))
+
+
+def link_folder_walk(
+    roots: list[str],
+    can_seal: Callable[[str, str], bool],
+    *,
+    on_error: Callable[[OSError], None] | None = None,
+) -> tuple[list[str], list[str], list[str]]:
+    """Walk the sealed *roots* and the folders their folder links reach, for the run-later
+    folders and the hooks folders alike.
+
+    Returns ``(folders, linked, links)``: every folder under *roots*, each to be scanned
+    for linked files (``sandbox_seals._linked_kiro_hook_files`` with no suffix filter);
+    every folder outside them that a folder link there reaches and ``can_seal(link,
+    folder)`` keeps, to be sealed as well (and walked and scanned too); and each such
+    folder link, whose chain the caller guards so a link on its way cannot be re-pointed.
+    A folder that cannot be listed is skipped after *on_error* sees its error. Never
+    raises, except what *on_error* raises.
+    """
     folders: list[str] = []
     linked: list[str] = []
     links: list[str] = []
@@ -395,7 +479,7 @@ def run_later_link_folders(
             continue
         seen.add(top)
         try:
-            for dirpath, dirnames, _files in os.walk(top, followlinks=False):
+            for dirpath, dirnames, _files in os.walk(top, followlinks=False, onerror=on_error):
                 folders.append(dirpath)
                 for name in dirnames:
                     entry = os.path.join(dirpath, name)
@@ -408,7 +492,7 @@ def run_later_link_folders(
                     if (
                         os.path.isdir(resolved)
                         and not _inside_any(resolved, roots)
-                        and writable_by_caller(resolved)
+                        and can_seal(entry, resolved)
                     ):
                         linked.append(resolved)
                         pending.append(resolved)

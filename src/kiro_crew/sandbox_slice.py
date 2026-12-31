@@ -568,7 +568,7 @@ def cgroup_scope_argv(argv: list[str]) -> list[str]:
     Prepends ``systemd-run --user --scope`` with ``TasksMax`` (pids.max, the
     fork-bomb ceiling), ``MemoryMax`` + ``MemorySwapMax=0`` (memory.max, the
     RSS balloon ceiling), ``MemoryHigh`` (memory.high, a soft ceiling at
-    ``resource_limits.scope_memory_high_pct`` of MemoryMax, default 90%, so a
+    ``resource_limits.scope_memory_high_pct`` of MemoryMax, default 99%, so a
     runtime that fills page cache reclaims and is throttled on its own before
     the shared slice ceiling slows every runtime; see
     :func:`_scope_memory_high_mb`), and — when the cpu controller is delegated —
@@ -1073,6 +1073,21 @@ def _agents_slice_cgroup_dir() -> Path | None:
     except OSError:
         pass
     return None
+
+
+def _agents_slice_expected_cgroup_dir() -> Path | None:
+    """Where systemd places the agents slice: under ``kirocrew.slice`` in the user manager.
+
+    The path holds whether or not the slice is active, so a reader that must know
+    which cgroups the next wrapped spawn lands under can place it before the first
+    scope brings the directory up (:func:`_agents_slice_cgroup_dir` is None then).
+    None off Linux.
+    """
+    uid = platform_compat.effective_uid()
+    if sys.platform != "linux" or uid is None:
+        return None
+    base = Path(_USER_MANAGER_CGROUP_BASE.format(uid=uid))
+    return base / "kirocrew.slice" / _CGROUP_AGENTS_SLICE
 
 
 def _read_cgroup_counters(path: Path) -> dict[str, int]:

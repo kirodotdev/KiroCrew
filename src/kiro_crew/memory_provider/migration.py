@@ -29,7 +29,9 @@ memory: the owner does that with ``PUT /api/memory/provider``.
 State lives in :func:`kiro_crew.config.loader_locations.memory_provider_migrations_dir`:
 ``<job>.json`` and ``<job>.ledger.jsonl``, holding counts, ids and text hashes only,
 never memory text. The last 20 jobs are kept. A job found ``running`` when the
-gateway starts was interrupted, and reads as ``paused``.
+gateway starts was interrupted: a real move reads as ``paused`` and resumes from its
+checkpoint, while a dry-run plan or a file import reads as ``cancelled`` (plan again,
+or import the file again), since the resume route refuses both.
 
 The export format is JSONL ``kirocrew-memory/1``: a header line, one item per line
 in the contract's wire form (``revisions`` added when asked for), and a trailer line
@@ -58,7 +60,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import append_line, replace_with_retry
 from kiro_crew.memory_provider.contract import (
     LESSON_KINDS,
     MemoryItem,
@@ -177,6 +179,11 @@ class MigrationJob:
     @property
     def from_file(self) -> bool:
         return self.source.startswith("file:")
+
+    @property
+    def resumable(self) -> bool:
+        """What the resume route accepts. A plan and a file import run again instead."""
+        return self.state in RESUMABLE_STATES and not self.dry_run and not self.from_file
 
     def to_record(self) -> dict[str, Any]:
         """The persisted form: no samples, no memory text."""
@@ -334,14 +341,15 @@ def save(job: MigrationJob) -> None:
 
 
 def _append_ledger(job_id: str, lines: Iterable[dict[str, Any]]) -> None:
-    body = "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines)
+    body = "\n".join(json.dumps(line, separators=(",", ":")) for line in lines)
     if not body:
         return
     path = _dir() / f"{job_id}.ledger.jsonl"
     with _io_lock:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(body)
+        # The whole batch or none of it: a line cut by a full disk would make
+        # read_ledger raise for good, so the move could never be undone.
+        append_line(path, body)
 
 
 def read_ledger(job_id: str) -> list[dict[str, Any]]:
@@ -376,6 +384,15 @@ def _load(job_id: str) -> MigrationJob | None:
         if job.state == "rolling_back":
             job.state = "rollback_failed"
             job.notes.append("the undo was interrupted by a restart; undo again to finish it")
+        elif job.dry_run:
+            # A plan keeps no checkpoint worth resuming (its samples live in memory and
+            # are gone), and resume refuses it: it reads as stopped, to plan again.
+            job.state = "cancelled"
+            job.notes.append("interrupted by a restart; plan again")
+        elif job.from_file:
+            # The file is not kept, so resume refuses an import: it reads as stopped too.
+            job.state = "cancelled"
+            job.notes.append("interrupted by a restart; import the file again")
         else:
             job.state = "paused"
             job.notes.append("interrupted by a restart; resume to continue")
@@ -602,15 +619,27 @@ async def iter_pages(
 async def iter_items(
     provider: MemoryProvider, scope: ProviderScope, *, status: str | None = None
 ) -> AsyncIterator[MemoryItem]:
-    """Every item *provider* lists for *scope*; past ``MAX_ITEMS`` it raises."""
+    """Every item *provider* lists for *scope*, once; past ``MAX_ITEMS`` read it raises.
+
+    A provider may list an item again when a section it pages reads itself again from
+    its start (Crew's lessons file after a row it returned changed). An item equal to
+    one already yielded, its meta in any order, is dropped here, so an export writes it
+    once, while two different items that share an id are both yielded. The cap counts
+    every item read, repeats included, so a provider that lists the same page forever
+    still stops.
+    """
     seen = 0
+    yielded: set[bytes] = set()
     async for items, _ in iter_pages(provider, scope, status=status):
         for item in items:
             if seen >= MAX_ITEMS:
                 # More remain past the cap: a move or export never ends as if whole.
                 raise ProviderError(f"stopped after {MAX_ITEMS} items; the rest were not read")
-            yield item
             seen += 1
+            listing = hashlib.sha256(json.dumps(item.to_wire(), sort_keys=True).encode()).digest()
+            if listing not in yielded:
+                yielded.add(listing)
+                yield item
 
 
 # ── Running a job ────────────────────────────────────────────────────────────

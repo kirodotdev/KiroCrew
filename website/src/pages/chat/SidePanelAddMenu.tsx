@@ -11,7 +11,7 @@
  * callers import from there. This module never imports `SidePanel.tsx`.
  */
 import { forwardRef, type ComponentPropsWithoutRef, type ElementRef, type ReactNode } from 'react'
-import { Bot, Search, Workflow, ScrollText, MessageCircleQuestionMark, TerminalSquare, GitPullRequest, GitBranch, History, Component, Globe, CircleDot, Folders, Link as LinkIcon, PanelRight, Layers, ListTree, Pin, Users, Brain } from 'lucide-react'
+import { Bot, Search, Workflow, ScrollText, MessageCircleQuestionMark, TerminalSquare, GitPullRequest, GitBranch, History, Component, Globe, CircleDot, Folders, Link as LinkIcon, PanelRight, Layers, ListTree, Pin, Zap, Brain, Activity } from 'lucide-react'
 import type { ViewKind } from '../../hooks/usePanelTabs'
 import { PINNED_VIEWS } from '../../hooks/usePanelTabs'
 import { DropdownMenuItem } from '../../components/ui/dropdown-menu'
@@ -41,6 +41,7 @@ export const NEW_MENU_LABEL_KEY: Record<AddMenuKind, string> = {
   links: 'pages.chat.sidePanel.menu_links',
   artifacts: 'pages.chat.sidePanel.menu_artifacts',
   subagents: 'pages.chat.sidePanel.menu_subagents',
+  background: 'pages.chat.backgroundTasks.title',
   workflows: 'pages.chat.sidePanel.menu_workflows',
   logs: 'pages.chat.sidePanel.menu_logs',
   crewlog: 'pages.chat.sidePanel.menu_crewlog',
@@ -66,6 +67,7 @@ export const NEW_MENU_DESC_KEY: Record<AddMenuKind, string | null> = {
   links: null,
   artifacts: 'pages.chat.sidePanel.menu_artifacts_desc',
   subagents: 'pages.chat.sidePanel.menu_subagents_desc',
+  background: null,
   workflows: 'pages.chat.sidePanel.menu_workflows_desc',
   logs: null,
   crewlog: 'pages.chat.sidePanel.menu_crewlog_desc',
@@ -115,7 +117,7 @@ const NEW_MENU_GROUPS: { id: string; items: { kind: AddMenuKind; icon: ReactNode
       { kind: 'command-center', icon: <PanelRight size={15} /> },
       // A Crew Mode chat's workers: offered only on a Crew Mode root or one of
       // its workers (`crewMode` below), where the list has something to show.
-      { kind: 'workers', icon: <Users size={15} /> },
+      { kind: 'workers', icon: <Zap size={15} /> },
       { kind: 'summary', icon: <ListTree size={15} /> },
       { kind: 'pins', icon: <Pin size={15} /> },
       { kind: 'pinned-memory', icon: <Brain size={15} /> },
@@ -125,6 +127,9 @@ const NEW_MENU_GROUPS: { id: string; items: { kind: AddMenuKind; icon: ReactNode
       { kind: 'links', icon: <LinkIcon size={15} /> },
       { kind: 'artifacts', icon: <Component size={15} /> },
       { kind: 'subagents', icon: <Bot size={15} /> },
+      // A chat's background tasks: offered only while the feature is on for
+      // the chat (`backgroundTasks` below).
+      { kind: 'background', icon: <Activity size={15} /> },
       { kind: 'workflows', icon: <Workflow size={15} /> },
       { kind: 'git', icon: <GitBranch size={15} /> },
     ],
@@ -167,7 +172,8 @@ const AddMenuItem = forwardRef<ElementRef<typeof DropdownMenuItem>, ComponentPro
  *  Terminal is hidden when the feature is disabled server-side,
  *  **Summary is hidden while session summaries are disabled**,
  *  **Workers is offered only on a Crew Mode root or one of its workers**
- *  (`crewMode`), and **Workflows is hidden until the chat has a workflow run**
+ *  (`crewMode`), **Background tasks only while that feature is on for the chat**
+ *  (`backgroundTasks`), and **Workflows is hidden until the chat has a workflow run**
  *  (`hasWorkflowRuns`): with none, that panel can only say there are none,
  *  and **Search is offered only while the host has a chat to search**
  *  (`searchAvailable`).
@@ -193,7 +199,7 @@ const AddMenuItem = forwardRef<ElementRef<typeof DropdownMenuItem>, ComponentPro
  *  bucket would be orphaned by the re-key). Withheld here and from the pinned
  *  block alike — an empty view is worse than no view. */
 export function newMenuSections(
-  opts: { terminalEnabled: boolean; summaryEnabled: boolean; hasWorkflowRuns: boolean; hiddenViews?: ReadonlySet<SidePanelWithholdable>; crewMode?: boolean; searchAvailable?: boolean },
+  opts: { terminalEnabled: boolean; summaryEnabled: boolean; hasWorkflowRuns: boolean; hiddenViews?: ReadonlySet<SidePanelWithholdable>; crewMode?: boolean; searchAvailable?: boolean; backgroundTasks?: boolean },
 ): { id: string; items: { kind: AddMenuKind; icon: ReactNode }[] }[] {
   return NEW_MENU_GROUPS
     .map(group => ({
@@ -202,6 +208,7 @@ export function newMenuSections(
         (opts.terminalEnabled || item.kind !== 'terminal')
         && (opts.summaryEnabled || item.kind !== 'summary')
         && (!!opts.crewMode || item.kind !== 'workers')
+        && (!!opts.backgroundTasks || item.kind !== 'background')
         && (opts.hasWorkflowRuns || item.kind !== 'workflows')
         && (!!opts.searchAvailable || item.kind !== 'search')
         && (item.kind === 'search' || !opts.hiddenViews?.has(item.kind))

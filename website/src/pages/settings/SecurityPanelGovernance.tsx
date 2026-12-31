@@ -54,6 +54,7 @@ export const SCOPE_LABEL_KEY: Record<string, string> = {
   'capabilities.script_hooks': 'pages.settings.securityPanel.gov_scope_script_hooks',
   'capabilities.theme_persona': 'pages.settings.securityPanel.gov_scope_theme_persona',
   'capabilities.theme_install': 'pages.settings.securityPanel.gov_scope_theme_install',
+  'capabilities.bot_self_apply': 'pages.settings.securityPanel.gov_scope_bot_self_apply',
   // Named "Anonymous telemetry", not the leaf's bare "Telemetry": this scope
   // governs ONLY the outbound anonymous heartbeat. The unrelated
   // `telemetry.enabled` config field is local-only OTEL collection, and a row

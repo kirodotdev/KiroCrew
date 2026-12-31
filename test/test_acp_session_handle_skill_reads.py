@@ -30,6 +30,7 @@ from kiro_crew.skill_usage import get_global_skill_read_observer, set_global_ski
 from kiro_crew.testing.wait import await_until
 
 SKILL = "/x/skills/demo/SKILL.md"
+OPENING = "---\nname: demo\ndescription: A demo skill\n---\n# demo\n"
 SHARED_RUNTIME_BACKENDS = (ACP_BACKEND_KIRO, ACP_BACKEND_KAS, ACP_BACKEND_CODEX)
 
 
@@ -41,9 +42,9 @@ class _Observer:
         self.resolved: list[tuple[str, dict | None, str | None]] = []
         self.credited: list[list[str]] = []
 
-    def resolve_tool_read_keys(self, tool_name="", raw_params=None, command=None):
+    def resolve_tool_read_openings(self, tool_name="", raw_params=None, command=None):
         self.resolved.append((tool_name, raw_params, command))
-        return list(self._keys)
+        return dict.fromkeys(self._keys, OPENING)
 
     def credit_skill_reads(self, keys):
         self.credited.append(list(keys))
@@ -227,3 +228,66 @@ async def test_a_new_turn_forgets_the_previous_turns_reads(observer):
 
     assert len(observer.resolved) == 1
     assert observer.credited == []
+
+
+def _kas_shell(command: str) -> dict:
+    """KAS's ``run_command`` call, as the live frame spells it."""
+    return _update(
+        "sA",
+        {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc-1",
+            "title": "Run Command",
+            "kind": "execute",
+            "status": "pending",
+            "rawInput": {"command": command, "run_in_background": False},
+            "_meta": {"kiro": {"toolOrigin": "default"}},
+        },
+    )
+
+
+def _kas_failed(text: str) -> dict:
+    """KAS's terminal frame for a command it reports failed, with its output."""
+    return _read_result(
+        "failed", content=[{"type": "content", "content": {"type": "text", "text": text}}]
+    )
+
+
+BODY_THEN_FALSE = "Output:\n" + OPENING.replace("\n", "\r\n") + "\n\nExit Code: 1"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_shell_read_whose_output_holds_the_body_is_credited(observer):
+    # `cat SKILL.md; false` delivers the body and exits non-zero, so KAS reports
+    # it failed; the body in its output is the delivery, CRLF or not.
+    await _run_turn(
+        ACP_BACKEND_KAS, [_kas_shell(f"cat {SKILL}; false"), _kas_failed(BODY_THEN_FALSE)]
+    )
+
+    assert observer.credited == [["demo"]]
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_shell_read_is_not_credited(observer):
+    # KAS reports a rejected call failed too, with its refusal as the output.
+    rejected = "Output:\nThe user rejected this tool call.\n\nExit Code: -1"
+    await _run_turn(ACP_BACKEND_KAS, [_kas_shell(f"cat {SKILL}"), _kas_failed(rejected)])
+
+    assert len(observer.resolved) == 1
+    assert observer.credited == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_frame_without_the_body_keeps_the_read_for_its_completion(observer):
+    # A backend can report a running call failed and then complete it under the
+    # same id; the failed frame proved nothing, so the completion still credits.
+    await _run_turn(
+        ACP_BACKEND_KAS,
+        [
+            _kas_shell(f"cat {SKILL}"),
+            _kas_failed("Output:\n\nExit Code: 1"),
+            _read_result("completed"),
+        ],
+    )
+
+    assert observer.credited == [["demo"]]

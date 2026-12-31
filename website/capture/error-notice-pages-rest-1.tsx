@@ -20,6 +20,8 @@
  * produced.
  *
  *   ?theme=dark|light
+ *   ?scene=app-updated   first, a running app page an automatic update replaced;
+ *                        a settings card stands in for the app's own bundle
  */
 import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
@@ -28,7 +30,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import HooksPage from '../src/pages/HooksPage'
 import AppPage from '../src/pages/AppPage'
-import DevFleetPage from '../src/apps/dev-fleet/DevFleetPage'
 import ChannelPage from '../src/pages/ChannelPage'
 import KiroCrewAgentsPage from '../src/pages/KiroCrewAgentsPage'
 import { store } from '../src/store'
@@ -37,6 +38,9 @@ import '../src/index.css'
 
 const params = new URLSearchParams(location.search)
 const theme = params.get('theme') === 'light' ? 'light' : 'dark'
+const appUpdated = params.get('scene') === 'app-updated'
+// The host hears the event only once it is mounted, so it is sent until then.
+if (appUpdated) setInterval(() => window.dispatchEvent(new CustomEvent('mc:app-reload', { detail: { app: 'pad', unattended: true } })), 500)
 
 document.documentElement.dataset.mode = theme
 document.documentElement.dataset.theme = theme === 'light' ? 'kiro-light' : 'kiro-dark'
@@ -63,6 +67,11 @@ window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
       status: 200, headers: { 'Content-Type': 'application/json' },
     }))
   }
+  if (url.endsWith('/api/apps/pad')) {
+    return Promise.resolve(new Response(JSON.stringify({
+      name: 'pad', displayName: 'Pad', enabled: true, manifest: { ui: { entry: '../../../src/pages/settings/ReportProblemCard.tsx' } },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+  }
   return Promise.reject(new TypeError('Failed to fetch: gateway unreachable'))
 }) as typeof fetch
 
@@ -88,6 +97,15 @@ root.render(
         className="flex flex-col gap-3"
         style={{ maxWidth: 1000, margin: '0 auto', padding: 20, background: 'var(--bg)', color: 'var(--text)' }}
       >
+        {appUpdated && (
+          <Scene label="AppPage — an automatic update replaced the running app">
+            <MemoryRouter initialEntries={['/app/pad']}>
+              <div style={{ minHeight: 760 }} className="flex flex-col">
+                <Routes><Route path="/app/:name" element={<AppPage />} /></Routes>
+              </div>
+            </MemoryRouter>
+          </Scene>
+        )}
         <Scene label="HooksPage — provider hooks rejected; one hook whose last run failed; Test rejected">
           <MemoryRouter initialEntries={['/hooks']}>
             <div style={{ maxHeight: 820, overflow: 'hidden' }}>
@@ -115,13 +133,6 @@ root.render(
           <MemoryRouter initialEntries={['/capabilities']}>
             <div style={{ maxHeight: 520, overflow: 'hidden' }}>
               <KiroCrewAgentsPage embedded />
-            </div>
-          </MemoryRouter>
-        </Scene>
-        <Scene label="DevFleetPage — fleet discovery request rejected">
-          <MemoryRouter initialEntries={['/dev-fleet']}>
-            <div style={{ maxHeight: 620, overflow: 'hidden' }}>
-              <DevFleetPage />
             </div>
           </MemoryRouter>
         </Scene>

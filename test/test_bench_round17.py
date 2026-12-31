@@ -4,7 +4,7 @@
 already excludes the unanswerable ones, so counting ``unanswerable`` over the RESULTS is
 structurally always zero. The whole adversarial population would then appear under
 ``skipped_unscorable``, whose summary line reads "with no resolvable gold" -- telling the
-reader that 446 LoCoMo records are broken when 9 are.
+reader that 446 LoCoMo records are broken when 5 are.
 """
 
 from __future__ import annotations
@@ -113,7 +113,7 @@ def test_the_json_report_carries_both_counts() -> None:
     reason="the LoCoMo corpus is not cached on this host",
 )
 def test_the_real_corpus_split_matches_the_documented_figures() -> None:
-    """The published denominator is 1531 of 1986, and the 455 split 446 / 9.
+    """The published denominator is 1535 of 1986, and the 451 split 446 / 5.
 
     The design note quotes these; a corpus revision that moved them would otherwise
     leave the document quietly wrong.
@@ -123,9 +123,9 @@ def test_the_real_corpus_split_matches_the_documented_figures() -> None:
     excluded = [q for q in queries if not q.scorable_retrieval]
 
     assert len(queries) == 1986
-    assert len(queries) - len(excluded) == 1531
+    assert len(queries) - len(excluded) == 1535
     assert sum(1 for q in excluded if q.unanswerable) == 446
-    assert sum(1 for q in excluded if not q.unanswerable) == 9
+    assert sum(1 for q in excluded if not q.unanswerable) == 5
 
 
 def test_the_design_note_does_not_blame_gold_for_the_whole_exclusion() -> None:

@@ -9,6 +9,7 @@ amount of work.
 
 from __future__ import annotations
 
+import errno
 import time
 from unittest.mock import MagicMock
 
@@ -16,6 +17,7 @@ import pytest
 
 from kiro_crew import history_consolidation as hc
 from kiro_crew.history import ConversationLog, HistoryConsolidator
+from kiro_crew.testing.wait import await_until
 
 
 @pytest.fixture
@@ -52,7 +54,13 @@ def test_busy_matches_keys_with_one_filename(consolidator):
     assert not consolidator._busy("dashboard:chat-b")
 
 
-def test_one_sweep_examines_a_bounded_number_of_keys(consolidator, monkeypatch):
+async def _probed(consolidator) -> None:
+    """Wait out the worker-thread stat the sweep started for its examined keys."""
+    await await_until(consolidator._idle_probe, what="the sweep's stat thread")
+
+
+@pytest.mark.asyncio
+async def test_one_sweep_examines_a_bounded_number_of_keys(consolidator, monkeypatch):
     stamped: list[str] = []
 
     def stamp(key):
@@ -66,11 +74,14 @@ def test_one_sweep_examines_a_bounded_number_of_keys(consolidator, monkeypatch):
         consolidator._last_activity[key] = old
 
     consolidator.check_idle_sessions()
+    assert stamped == [], "the sweep stat a transcript on the loop"
+    await _probed(consolidator)
 
     assert len(stamped) == hc._IDLE_EXAMINED_PER_SWEEP
 
 
-def test_keys_past_the_budget_get_their_turn(consolidator, monkeypatch):
+@pytest.mark.asyncio
+async def test_keys_past_the_budget_get_their_turn(consolidator, monkeypatch):
     stamped: list[str] = []
 
     def stamp(key):
@@ -86,6 +97,7 @@ def test_keys_past_the_budget_get_their_turn(consolidator, monkeypatch):
 
     for _ in range(3):
         consolidator.check_idle_sessions()
+        await _probed(consolidator)
 
     assert sorted(stamped) == sorted(keys), "a key past one sweep's budget was never examined"
 
@@ -99,3 +111,30 @@ def test_a_sweep_starts_nothing_while_the_in_flight_cap_is_reached(consolidator,
     consolidator.check_idle_sessions()
 
     assert stamped == []
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_retry_record_skips_only_its_own_key(consolidator, monkeypatch):
+    bad = "dashboard:chat-0"
+    started: list[str] = []
+
+    def deadline(key, *_a):
+        if key == bad:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return False
+
+    monkeypatch.setattr(consolidator, "_transcript_stamp", lambda key: None)
+    monkeypatch.setattr(consolidator, "_inside_retry_deadline", deadline)
+    monkeypatch.setattr(consolidator, "_claim_count", lambda key: started.append(key))
+    old = time.time() - 3600
+    keys = [f"dashboard:chat-{i}" for i in range(3)]
+    for key in keys:
+        consolidator._last_activity[key] = old
+    consolidator._last_activity["dashboard:chat-live"] = time.time()  # not idle: not examined
+
+    consolidator.check_idle_sessions()
+    await _probed(consolidator)
+
+    assert started == keys[1:], "one unreadable record stopped the other keys' counts"
+    # Every examined key moved behind the live one, the unreadable one too.
+    assert list(consolidator._last_activity) == ["dashboard:chat-live", *keys]

@@ -10,7 +10,7 @@ import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
 import type { UseMutationResult } from '@tanstack/react-query'
 import type { ChatSlot } from '../types'
-import dashboardReducer, { fetchSlots, sseConnected, sseSlots } from '../store/dashboardSlice'
+import dashboardReducer, { fetchSlots, sseConnected, sseSlots, sseSlotsPartial } from '../store/dashboardSlice'
 
 vi.mock('../store/chatSlice', async (importOriginal) => ({
   ...await importOriginal<typeof import('../store/chatSlice')>(),
@@ -24,6 +24,9 @@ const slot = { key: 'slot-a', messages: 0, running: false } as unknown as ChatSl
 
 function renderPane(newSlotFailed = false) {
   const store = configureStore({ reducer: { dashboard: dashboardReducer } })
+  // The page's socket is open and labels its lists as whole.
+  store.dispatch(sseConnected())
+  store.dispatch(sseSlotsPartial(false))
   const mutation = { isPending: false, mutate: vi.fn() } as unknown as UseMutationResult<ChatSlot, Error, void, unknown>
   render(
     <Provider store={store}>
@@ -92,6 +95,20 @@ describe('ChatEmptyState before the first slot list lands', () => {
     expect(startButton()).toBeNull()
     act(() => { store.dispatch(fetchSlots.fulfilled([slot], 'r2', undefined)) })
     expect(loading()).toBeNull()
+  })
+
+  it('a person with no chats gets the empty state with the first empty list of the socket', () => {
+    const store = renderPane()
+    act(() => { store.dispatch(sseConnected()) })
+    act(() => { store.dispatch(fetchSlots.fulfilled([], 'r1', undefined)) })
+    // The HTTP reply cannot say whether chats are still being restored.
+    expect(loading()).toBeTruthy()
+    act(() => {
+      store.dispatch(sseSlotsPartial(false))
+      store.dispatch(sseSlots([]))
+    })
+    expect(loading()).toBeNull()
+    expect(startButton()).toBeTruthy()
   })
 
   it('does not wait again on a socket reconnect once a list has landed', () => {

@@ -49,6 +49,8 @@ logger = logging.getLogger(__name__)
 
 #: The tool's name on the ``kirocrew-core`` server (``mcp_tools.catalog.permissions``).
 TOOL_NAME = "permissions"
+#: What the owner says, in their DM with the agent, to move old permission lessons.
+MOVE_ASK = "move my permission lessons"
 
 #: The answer to every caller but a turn the owner's own Slack message opened. The
 #: tool's handler says the same sentence when it cannot name its session
@@ -78,7 +80,8 @@ CARD_TEXT_REFUSED_TEXT = (
     "it. If a stored name or line is the cause, the owner has to fix that one first."
 )
 BAD_REQUEST_TEXT = (
-    "That is not a request this tool takes. Nothing was changed. Use action list or propose."
+    "That is not a request this tool takes. Nothing was changed. Use action list, "
+    "propose or move."
 )
 ONE_CHANGE_TEXT = "One card holds one change: a role, or lines. Nothing was changed. Ask for each."
 NOTHING_ASKED_TEXT = (
@@ -116,7 +119,7 @@ LINE_PROBLEM_TEXT = {
 LAPSE_SECS = 3600.0
 #: The most cards that wait at once; a new card drops the oldest first.
 _WAITING_MAX = 64
-#: The most cards one turn may post.
+#: The most cards one turn may post: a move's item limit.
 _TURN_CARDS_MAX = 20
 TOO_MANY_CARDS_TEXT = (
     f"This turn has already posted {_TURN_CARDS_MAX} cards, so no more are posted. "
@@ -124,8 +127,10 @@ TOO_MANY_CARDS_TEXT = (
 )
 
 SAVE_ACTION_ID = "kc_permission_save"
+#: A move card's "Save and remove the lessons".
+SAVE_REMOVE_ACTION_ID = "kc_permission_save_remove"
 CANCEL_ACTION_ID = "kc_permission_cancel"
-ACTION_IDS = frozenset({SAVE_ACTION_ID, CANCEL_ACTION_ID})
+ACTION_IDS = frozenset({SAVE_ACTION_ID, SAVE_REMOVE_ACTION_ID, CANCEL_ACTION_ID})
 
 OPERATION = "slack.permissions"
 
@@ -333,6 +338,9 @@ class Card:
     goes: tuple[int, ...] = ()
     comes: tuple[str, ...] = ()
     after: tuple[str, ...] = ()
+    #: A move card only (``slack.permission_move``): the lessons it shows whole, which
+    #: its "Save and remove the lessons" press removes after the save.
+    lessons: tuple[Any, ...] = ()
 
     def who(self) -> str:
         """Who the card is for, in words code wrote: the mention and the id."""
@@ -374,13 +382,18 @@ class Card:
         """The card's text, one Slack section each.
 
         The first and the last are words code wrote and may hold a mention. Every
-        stored or offered text (a name, a line) sits in a plain section, where Slack
-        draws no bold, strike-through or link, so the owner reads what the press stores.
+        stored or offered text (a name, a line, a lesson) sits in a plain section,
+        where Slack draws no bold, strike-through or link, so the owner reads what
+        the press stores.
         """
         tail = Section("\n".join([PRESS_ONLY_TEXT, UNTIL_PRESSED_TEXT.format(owner=owner)]))
-        title = "Role change for" if self.kind == "role" else "Permission lines for"
-        body = Section("\n".join(self.name_row() + self._change()), plain=True)
-        return [Section(f"{title} {self.who()}"), body, tail]
+        if not self.lessons:
+            title = "Role change for" if self.kind == "role" else "Permission lines for"
+            body = Section("\n".join(self.name_row() + self._change()), plain=True)
+            return [Section(f"{title} {self.who()}"), body, tail]
+        from kiro_crew.slack import permission_move
+
+        return permission_move.sections(self, self._change(), tail)
 
 
 def _size(lines: Sequence[str], everyone: bool) -> str:
@@ -620,12 +633,26 @@ def _drop_lapsed(*, make_room: bool = False) -> None:
 
 
 def _shown(sections: Sequence[Section]) -> str:
-    """A card's whole text, for the message's plain fallback."""
-    return "\n".join(section.text for section in sections)
+    """A card's whole text, for the message's fallback text.
+
+    Slack reads the fallback as mrkdwn (notifications show it), so a plain
+    section's text is escaped here: a mention or a link inside stored text is shown
+    as written and reaches nobody. The plain section itself holds the text as stored.
+    """
+    from kiro_crew.slack.format import escape_mrkdwn
+
+    return "\n".join(
+        escape_mrkdwn(section.text) if section.plain else section.text for section in sections
+    )
 
 
-def _blocks(sections: Sequence[Section], card_id: str = "") -> list[dict[str, Any]]:
-    """The card: its text, and Save and Cancel while it waits (*card_id* given)."""
+def _blocks(
+    sections: Sequence[Section], card_id: str = "", *, move: bool = False
+) -> list[dict[str, Any]]:
+    """The card: its text, and its buttons while it waits (*card_id* given).
+
+    A move card has three: save and remove the lessons, save and keep them, cancel.
+    """
     blocks: list[dict[str, Any]] = [
         {
             "type": "section",
@@ -648,11 +675,14 @@ def _blocks(sections: Sequence[Section], card_id: str = "") -> list[dict[str, An
             "text": {"type": "plain_text", "text": label},
         }
 
-    buttons = [
-        {**button(SAVE_ACTION_ID, "Save"), "style": "primary"},
-        button(CANCEL_ACTION_ID, "Cancel"),
-    ]
-    blocks.append({"type": "actions", "elements": buttons})
+    if move:
+        buttons = [
+            button(SAVE_REMOVE_ACTION_ID, "Save and remove the lessons"),
+            button(SAVE_ACTION_ID, "Save, keep the lessons"),
+        ]
+    else:
+        buttons = [{**button(SAVE_ACTION_ID, "Save"), "style": "primary"}]
+    blocks.append({"type": "actions", "elements": buttons + [button(CANCEL_ACTION_ID, "Cancel")]})
     return blocks
 
 
@@ -724,7 +754,9 @@ async def _post_card(session_key: str, opener: Opener, card: Card) -> str:
     slack = surface.slack()
     if slack is None or not await surface.outbound_permitted():
         return POST_FAILED_TEXT
-    if card.kind == "role" and card.target.by_mention and not card.target.name:
+    # Not on a move card: a move stores a role or lines, never a name, and its
+    # "saves nothing new" card has no row that would show one.
+    if card.kind == "role" and card.target.by_mention and not card.target.name and not card.lessons:
         card.first_name = await _slack_name(
             slack, handler.slack_cfg(), card.target.sender_id, handler.is_owner
         )
@@ -746,10 +778,12 @@ async def _post_card(session_key: str, opener: Opener, card: Card) -> str:
     _drop_lapsed(make_room=True)
     waiting = _waiting[card_id] = _Waiting(card, opener.channel, sections, clock())
     resources = f"card={card_id} kind={card.kind} target={card.target.key}"
+    if card.lessons:
+        resources += f" lessons={len(card.lessons)}"
     try:
         ts = await slack.post_blocks(
             opener.channel,
-            _blocks(sections, card_id),
+            _blocks(sections, card_id, move=bool(card.lessons)),
             _shown(sections),
             thread_ts=opener.post_thread_ts,
         )
@@ -791,6 +825,12 @@ async def answer(session_key: str, body: object, *, marked: bool = False) -> str
         if isinstance(planned, str):
             return planned
         return await _post_card(session_key, opener, planned)
+    if action == "move" and isinstance(body, dict):
+        if not opener.dm:
+            return ASK_IN_DM_TEXT
+        from kiro_crew.slack import permission_move
+
+        return await permission_move.answer(session_key, opener, cfg, body.get("items"))
     return BAD_REQUEST_TEXT
 
 
@@ -860,7 +900,7 @@ async def handle_press(orch: Any, payload: dict[str, Any]) -> bool:
     _waiting.pop(card_id, None)
     card = waiting.card
     resources += f" kind={card.kind} target={card.target.key}"
-    if action_id != SAVE_ACTION_ID:
+    if action_id not in (SAVE_ACTION_ID, SAVE_REMOVE_ACTION_ID):
         outcome = CANCELLED_TEXT
         _audit(user, "cancel", "allowed", resources)
     else:
@@ -868,6 +908,12 @@ async def handle_press(orch: Any, payload: dict[str, Any]) -> bool:
         if result == people.OK:
             outcome = SAVED_TEXT
             _audit(user, "save", "allowed", resources)
+            if action_id == SAVE_REMOVE_ACTION_ID and card.lessons:
+                # Only now, after the role or the lines are stored, and only a lesson
+                # this card shows whose stored text is still the card's.
+                from kiro_crew.slack import permission_move
+
+                outcome = await permission_move.remove_lessons(card, user, resources)
         else:
             stale = result in (people.STALE, people.LINKED)
             outcome = STALE_TEXT if stale else NOT_SAVED_TEXT

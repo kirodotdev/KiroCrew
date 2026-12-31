@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from pathlib import Path
 
@@ -211,7 +212,12 @@ class TestToolSafety:
     def test_classify_safe_tool(self, tool_name, expected):
         class FakeEvent:
             title = tool_name
+            mcp_identity_trusted = True
+            mcp_server_name = ""
 
+        FakeEvent.tool_name = tool_name
+        # The exact names are served by one MCP server; the prefixes name built-ins.
+        FakeEvent.mcp_server_name = "builder-mcp" if expected == "exact" else ""
         assert EvalRunner._classify_safe_tool(FakeEvent()) == expected
 
 
@@ -430,6 +436,9 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title="WorkspaceSearch",
+                    tool_name="WorkspaceSearch",
+                    mcp_identity_trusted=True,
+                    mcp_server_name="builder-mcp",
                     tool_input='{"searchQuery": "hello"}',
                     request_id="r1",
                 )
@@ -458,6 +467,9 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title="WorkspaceSearch",
+                    tool_name="WorkspaceSearch",
+                    mcp_identity_trusted=True,
+                    mcp_server_name="builder-mcp",
                     tool_input='{"searchQuery": "hello"}',
                     request_id="r-policy",
                 )
@@ -498,6 +510,8 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title="read_file",
+                    tool_name="read_file",
+                    mcp_identity_trusted=True,
                     tool_input="some-opaque-input-no-path",
                     request_id="r1",
                 )
@@ -527,6 +541,8 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title="write_file",
+                    tool_name="write_file",
+                    mcp_identity_trusted=True,
                     tool_input='{"path": "/tmp/safe.txt"}',
                     request_id="r1",
                 )
@@ -556,6 +572,8 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title="read_file",
+                    tool_name="read_file",
+                    mcp_identity_trusted=True,
                     tool_input='{"path": "/tmp/safe.txt"}',
                     request_id="r1",
                 )
@@ -586,6 +604,8 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title="read_file",
+                    tool_name="read_file",
+                    mcp_identity_trusted=True,
                     tool_input=json.dumps({"path": sensitive_path}),
                     request_id="r1",
                 )
@@ -643,6 +663,8 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title="read_file",
+                    tool_name="read_file",
+                    mcp_identity_trusted=True,
                     tool_input=json.dumps({"path": str(target)}),
                     request_id="r1",
                 )
@@ -689,6 +711,9 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title=title,
+                    tool_name=title,
+                    mcp_server_name="builder-mcp" if title == "WorkspaceSearch" else "",
+                    mcp_identity_trusted=True,
                     tool_input=tool_input,
                     request_id="r1",
                 )
@@ -705,7 +730,7 @@ class TestPermissionFlow:
         outcomes = [
             call.kwargs.get("outcome")
             for call in audit.log_tool_invocation.call_args_list
-            if call.kwargs.get("tool_name") == title
+            if call.kwargs.get("tool_name") in (title, f"@builder-mcp/{title}")
         ]
         assert outcomes == [OUTCOME_PENDING_APPROVAL, expected]
 
@@ -731,6 +756,9 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title=title,
+                    tool_name=title,
+                    mcp_server_name="builder-mcp" if title == "WorkspaceSearch" else "",
+                    mcp_identity_trusted=True,
                     tool_input=tool_input,
                     request_id="r-dead",
                 )
@@ -748,7 +776,7 @@ class TestPermissionFlow:
         rows = [
             call.kwargs
             for call in audit.log_tool_invocation.call_args_list
-            if call.kwargs.get("tool_name") == title
+            if call.kwargs.get("tool_name") in (title, f"@builder-mcp/{title}")
         ]
         assert [row["outcome"] for row in rows] == [OUTCOME_PENDING_APPROVAL]
         assert rows[0]["session_key"] == "eval-session"
@@ -970,6 +998,8 @@ class TestConsolidationFailure:
                         Assertion(type=AssertionType.CONTAINS, value="echo"),
                     ])],
                 ),
+                # The pass runs between sessions, so a second session follows.
+                Session(name="s2", turns=[Turn(user="again")]),
             ],
         )
 
@@ -984,7 +1014,7 @@ class TestConsolidationFailure:
 
         assert result.consolidation_failures > 0
         # Session data should still be present despite consolidation failure
-        assert len(result.sessions) == 1
+        assert len(result.sessions) == 2
         assert len(result.sessions[0].turns) == 1
 
 
@@ -1151,3 +1181,49 @@ async def test_eval_context_explicitly_reads_default_store_off_loop(tmp_path):
     assert result.passed
     assert len(calls) == 1 and calls[0].startswith("eval_second_")
     assert provider.messages == ["scenario context: question"]
+
+
+class TestJudgeScoreValues:
+    @pytest.mark.asyncio
+    async def test_an_unparseable_reply_stays_out_of_the_log(self, caplog):
+        from kiro_crew.eval.judge import LLMJudge
+
+        class LeakyProvider(MockProvider):
+            async def stream(self, message):
+                self.messages.append(message)
+                yield LLMEvent(
+                    kind=EVENT_TEXT_CHUNK, text='{"score": null, "reason": "secret-token-123"}'
+                )
+                yield LLMEvent(kind=EVENT_COMPLETE)
+
+        judge = LLMJudge(provider_factory=lambda key, **kw: LeakyProvider())
+        await judge.start()
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.eval.judge"):
+            verdict = await judge.judge_turn("desc", "criteria", "user msg", "assistant msg")
+        await judge.shutdown()
+        assert verdict.score == 0
+        assert "unparseable" in caplog.text
+        assert "secret-token-123" not in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "score",
+        ["null", "[1]", "{}", "NaN", "Infinity", "-Infinity", "1" + "0" * 400, "1e308", "0", "6", "-3"],
+    )
+    async def test_judge_unusable_score_is_a_parse_error(self, score):
+        from kiro_crew.eval.judge import LLMJudge
+
+        class OddProvider(MockProvider):
+            async def stream(self, message):
+                self.messages.append(message)
+                yield LLMEvent(
+                    kind=EVENT_TEXT_CHUNK, text='{"score": ' + score + ', "reason": "x"}'
+                )
+                yield LLMEvent(kind=EVENT_COMPLETE)
+
+        judge = LLMJudge(provider_factory=lambda key, **kw: OddProvider())
+        await judge.start()
+        verdict = await judge.judge_turn("desc", "criteria", "user msg", "assistant msg")
+        await judge.shutdown()
+        assert verdict.score == 0
+        assert "parse_error" in verdict.reason

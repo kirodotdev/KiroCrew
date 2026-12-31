@@ -1,0 +1,14 @@
+{
+  "_doc": "One ring eviction order for the gateway (notifications.inbox.kept_in_ring) and the dashboard (ringGone in notificationsSlice.ts). Notes are oldest first; kept lists the indexes the ring keeps. With Smart notification on an unread waiting note leaves last: every other note (held, no inbox field, or waiting and read) leaves first, oldest first.",
+  "cases": [
+    {"name": "within the cap nothing leaves", "on": true, "cap": 3, "notes": [{"inbox": "waiting"}, {"inbox": "held"}], "kept": [0, 1]},
+    {"name": "off: the oldest leaves whatever it is", "on": false, "cap": 2, "notes": [{"inbox": "waiting"}, {"inbox": "held"}, {}], "kept": [1, 2]},
+    {"name": "on: a held note leaves before an older waiting one", "on": true, "cap": 2, "notes": [{"inbox": "waiting"}, {"inbox": "held"}, {"inbox": "waiting"}], "kept": [0, 2]},
+    {"name": "on: a note with no inbox field counts as not waiting", "on": true, "cap": 1, "notes": [{"inbox": "waiting"}, {}], "kept": [0]},
+    {"name": "on: a waiting note marked read leaves before an older unread one", "on": true, "cap": 2, "notes": [{"inbox": "waiting"}, {"inbox": "waiting", "acked": true}, {"inbox": "waiting"}], "kept": [0, 2]},
+    {"name": "on: read and held notes leave by age before an unread waiting one", "on": true, "cap": 2, "notes": [{"inbox": "waiting"}, {"inbox": "waiting", "acked": true}, {"inbox": "held"}, {"inbox": "waiting"}, {"inbox": "held", "acked": true}], "kept": [0, 3]},
+    {"name": "on: every note unread and waiting, the oldest leaves", "on": true, "cap": 2, "notes": [{"inbox": "waiting"}, {"inbox": "waiting"}, {"inbox": "waiting"}], "kept": [1, 2]},
+    {"name": "on: oldest first among the notes that may leave", "on": true, "cap": 2, "notes": [{"inbox": "waiting", "acked": true}, {"inbox": "waiting", "acked": true}, {"inbox": "waiting"}], "kept": [1, 2]},
+    {"name": "on: a held note newer than a read waiting one outlives it", "on": true, "cap": 2, "notes": [{"inbox": "waiting", "acked": true}, {"inbox": "held"}, {"inbox": "waiting"}], "kept": [1, 2]}
+  ]
+}

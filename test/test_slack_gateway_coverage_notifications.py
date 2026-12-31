@@ -21,6 +21,7 @@ from real_dashboard_state import drain, note_rows, notes, open_feed, real_dashbo
 from slack_gateway_coverage_helpers import _awaited, _make_orchestrator, _mock_dashboard_state
 
 from kiro_crew import subagent as _sa
+from kiro_crew.constants import SUBAGENT_TIMEOUT_SECS
 from kiro_crew.slack import gateway as gw
 
 # ═════════════════════════════════════════════════════════════════════════
@@ -507,11 +508,11 @@ class TestDigestHoldSecs:
         monkeypatch.setenv("KIROCREW_SUBAGENT_DIGEST_HOLD_SECS", "-30")
         assert _sa._digest_hold_secs() == 0.0
 
-    def test_clamped_to_the_per_agent_hard_ceiling(self, monkeypatch):
-        """A deadline beyond the reap window is meaningless — the member is
-        already dead by then and the wave closes on its own."""
+    def test_clamped_to_the_hold_ceiling(self, monkeypatch):
+        """The hold has a fixed ceiling of its own: a run has no default deadline to
+        borrow one from, and a hold longer than this looks like a dead session."""
         monkeypatch.setenv("KIROCREW_SUBAGENT_DIGEST_HOLD_SECS", "999999")
-        assert _sa._digest_hold_secs() == float(_sa._TIMEOUT_SECS)
+        assert _sa._digest_hold_secs() == float(SUBAGENT_TIMEOUT_SECS) > 0
 
     def test_nan_is_malformed_input_not_a_deadline(self, monkeypatch):
         """GPT 5.6 BLOCKING: NaN parses but loses every comparison, so it is
@@ -535,7 +536,7 @@ class TestDigestHoldSecs:
         """+inf clamps to the ceiling; -inf is a valid opt-out. Unlike NaN,
         both order correctly, so neither needs rejecting."""
         monkeypatch.setenv("KIROCREW_SUBAGENT_DIGEST_HOLD_SECS", "inf")
-        assert _sa._digest_hold_secs() == float(_sa._TIMEOUT_SECS)
+        assert _sa._digest_hold_secs() == float(SUBAGENT_TIMEOUT_SECS) > 0
         monkeypatch.setenv("KIROCREW_SUBAGENT_DIGEST_HOLD_SECS", "-inf")
         assert _sa._digest_hold_secs() == 0.0
 

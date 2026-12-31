@@ -20,21 +20,37 @@ BOMB_INFLATED_BYTES = 1200 * 1024 * 1024
 
 
 def make_pdf(
-    stream: bytes, *, compressed: bool = False, font_objs: list[bytes] | None = None
+    stream: bytes,
+    *,
+    compressed: bool = False,
+    font_objs: list[bytes] | None = None,
+    page_boxes: tuple[bytes, ...] = (b"/MediaBox [0 0 612 792]",),
+    tree_boxes: bytes = b"",
 ) -> bytes:
-    """A complete single-page PDF (catalog, page tree, page, content, font, xref).
+    """A complete PDF (catalog, page tree, pages, content, font, xref).
 
     *stream* is the page's content stream; with *compressed* it is already
     Flate-encoded and declared so, which is how a real writer stores it.
     *font_objs* replaces the Helvetica font: its first entry is object 5 (the
     page's /F1) and the rest follow as objects 6, 7, ...
+    *page_boxes* gives one page per entry, the box part of its page dictionary
+    (``/MediaBox [0 0 1224 792] /CropBox [612 0 1224 792]``), every page showing
+    *stream*, as a scanned spread split into two pages does. Each page past the
+    first moves the content and font objects up by one. *tree_boxes* goes in the
+    page tree's dictionary, for boxes every page inherits.
     """
+    pages = len(page_boxes)
+    kids = b" ".join(b"%d 0 R" % (3 + i) for i in range(pages))
+    tree = b" " + tree_boxes if tree_boxes else b""
     objs = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-        b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        b"<< /Type /Pages /Kids [%s] /Count %d%s >>" % (kids, pages, tree),
     ]
+    for boxes in page_boxes:
+        objs.append(
+            b"<< /Type /Page /Parent 2 0 R %s /Resources << /Font << /F1 %d 0 R >> >> "
+            b"/Contents %d 0 R >>" % (boxes, 4 + pages, 3 + pages)
+        )
     filt = b" /Filter /FlateDecode" if compressed else b""
     objs.append(b"<< /Length %d%s >>\nstream\n%s\nendstream" % (len(stream), filt, stream))
     objs.extend(font_objs or [b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"])

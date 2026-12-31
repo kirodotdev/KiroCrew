@@ -12,7 +12,12 @@ import { useLayoutEffect, useRef, type CSSProperties } from 'react'
  * they are, and any other text (a reset, a rewrite) replaces the data whole.
  * The DOM text is the same string at every step either way.
  */
-export function AppendOnlyText({ text, className, style }: { text: string; className?: string; style?: CSSProperties }) {
+export function AppendOnlyText({ text, className, style, dir }: {
+  text: string
+  className?: string
+  style?: CSSProperties
+  dir?: 'auto' | 'ltr' | 'rtl'
+}) {
   const elRef = useRef<HTMLDivElement>(null)
   const nodeRef = useRef<Text | null>(null)
   // No deps: the element can be replaced under the same component (a remount of
@@ -31,5 +36,5 @@ export function AppendOnlyText({ text, className, style }: { text: string; class
     if (text.startsWith(held)) node.appendData(text.slice(held.length))
     else node.data = text
   })
-  return <div ref={elRef} className={className} style={style} />
+  return <div ref={elRef} dir={dir} className={className} style={style} />
 }

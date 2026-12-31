@@ -12,7 +12,6 @@ import { render, screen, fireEvent, renderHook, act } from '@testing-library/rea
 import { Provider } from 'react-redux'
 import { createTestStore, expectWheelToScrollRow, openAllTabsMenu } from './helpers'
 import { sseDisconnected } from '../store/dashboardSlice'
-import en from '../i18n/locales/en.manual.json'
 import type { RootState } from '../store'
 import SessionTabStrip from '../components/SessionTabStrip'
 import { useSessionTabs } from '../hooks/useSessionTabs'
@@ -42,12 +41,16 @@ function renderStrip(props: {
   slots?: Slots
   unread?: string[]
   connected?: boolean
+  /** The gateway dropped, or the page's first socket never opened. */
+  outage?: boolean
 }) {
   const onSelect = props.onSelect ?? vi.fn()
   const onClose = props.onClose ?? vi.fn()
   const onTogglePin = vi.fn()
+  const store = makeStore({ slots: props.slots, unread: props.unread })
+  if (props.outage) store.dispatch(sseDisconnected())
   const utils = render(
-    <Provider store={makeStore({ slots: props.slots, unread: props.unread })}>
+    <Provider store={store}>
       <SessionTabStrip
         tabs={props.tabs}
         pinned={props.pinned}
@@ -224,12 +227,21 @@ describe('SessionTabStrip all-tabs menu', () => {
   })
 
   it('refuses a switch from the menu while offline, keeping the menu open and the status word in the name', () => {
-    const { onSelect } = renderStrip({ tabs: ['chat-1', 'chat-2'], activeKey: 'chat-1', unread: ['chat-2'], connected: false })
+    const { onSelect } = renderStrip({ tabs: ['chat-1', 'chat-2'], activeKey: 'chat-1', unread: ['chat-2'], connected: false, outage: true })
     const rows = openAllTabsMenu()
     expect(rows[1]).toHaveAccessibleName(/Debugging the reaper.*(unread|Unread)/s)
     act(() => { fireEvent.click(rows[1]) })
     expect(onSelect).not.toHaveBeenCalled()
     expect(screen.getByRole('menu')).toBeInTheDocument()
+  })
+
+  it('switches from the menu while the first socket opens', () => {
+    // The strip's store boots with its first socket pending.
+    const { onSelect } = renderStrip({ tabs: ['chat-1', 'chat-2'], activeKey: 'chat-1', connected: false })
+    const rows = openAllTabsMenu()
+    expect(rows[1]).not.toHaveAttribute('aria-disabled', 'true')
+    act(() => { fireEvent.click(rows[1]) })
+    expect(onSelect).toHaveBeenCalledWith('chat-2')
   })
 })
 
@@ -429,17 +441,20 @@ describe('SessionTabStrip interaction', () => {
     expect(tab.className).toContain('cursor-not-allowed')
   })
 
-  it('while the first socket opens the tab keeps its name and says it is connecting (#52479)', () => {
+  it('while the first socket opens the tab is live, and says why once that socket fails', () => {
     const store = makeStore()
+    const onSelect = vi.fn()
     render(
       <Provider store={store}>
-        <SessionTabStrip tabs={['chat-1', 'chat-2']} activeKey="chat-1" connected={false} onSelect={vi.fn()} onClose={vi.fn()} onReorder={vi.fn()} />
+        <SessionTabStrip tabs={['chat-1', 'chat-2']} activeKey="chat-1" connected={false} onSelect={onSelect} onClose={vi.fn()} onReorder={vi.fn()} />
       </Provider>,
     )
     const tab = screen.getByTestId('session-tab-chat-2')
-    expect(tab.getAttribute('aria-disabled')).toBe('true')
-    expect(tab.getAttribute('title')).toBe(en.app.gateway_connecting)
-    expect(tab.getAttribute('aria-label')).toBe('Debugging the reaper')
+    expect(tab.getAttribute('aria-disabled')).toBe('false')
+    expect(tab.getAttribute('title')).toBe('Debugging the reaper')
+    expect(tab.className).not.toContain('cursor-not-allowed')
+    fireEvent.click(tab)
+    expect(onSelect).toHaveBeenCalledWith('chat-2')
     // The strip is memoized and `connected` stays false when the first socket
     // fails, so only the strip's own read of the flag can repaint it.
     act(() => { store.dispatch(sseDisconnected()) })
@@ -499,7 +514,7 @@ describe('useSessionTabs', () => {
   })
 
   describe('a create while createdOpensTab is on', () => {
-    type Created = { slot: string; requestId: string } | null
+    type Created = { slot: string; requestId: string; fromSlot?: string | null } | null
     type P = { active: string; created: Created; on?: boolean }
     const LIVE4 = [...LIVE, { key: 'chat-4' }]
     const mount = (initialProps: P) => renderHook(
@@ -536,6 +551,31 @@ describe('useSessionTabs', () => {
       const { result, rerender } = mount({ active: 'chat-1', created: stale })
       rerender({ active: 'chat-3', created: stale })
       expect(result.current.tabs).toEqual(['chat-3', 'chat-2'])
+    })
+
+    it('mounted on a create no chat page took in, opens it beside the session it opened over', () => {
+      localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+      const { result } = mount({ active: 'chat-3', created: { slot: 'chat-3', requestId: 'r1', fromSlot: 'chat-1' } })
+      expect(result.current.tabs).toEqual(['chat-1', 'chat-3', 'chat-2'])
+    })
+
+    it('mounted on such a create over a set of one tab, keeps that tab', () => {
+      const { result } = mount({ active: 'chat-3', created: { slot: 'chat-3', requestId: 'r1', fromSlot: 'chat-1' } })
+      expect(result.current.tabs).toEqual(['chat-1', 'chat-3'])
+    })
+
+    it('mounted again on a create an earlier mount took in, restores the set as stored', () => {
+      const created = { slot: 'chat-3', requestId: 'r1', fromSlot: 'chat-1' }
+      const first = mount({ active: 'chat-3', created })
+      act(() => { first.result.current.closeTab('chat-1') })
+      first.unmount()
+      const { result } = mount({ active: 'chat-3', created })
+      expect(result.current.tabs).toEqual(['chat-3'])
+    })
+
+    it('off, mounted on such a create, restores the set as stored', () => {
+      const { result } = mount({ active: 'chat-3', created: { slot: 'chat-3', requestId: 'r1', fromSlot: 'chat-1' }, on: false })
+      expect(result.current.tabs).toEqual(['chat-3'])
     })
 
     it('off, replaces the active tab', () => {
@@ -633,6 +673,34 @@ describe('useSessionTabs', () => {
     localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
     const { result } = renderHook(() => useSessionTabs('chat', 'chat-1', [], true))
     expect(result.current.tabs).toEqual(['chat-1', 'chat-2'])
+  })
+
+  it('drops a closed tab also when the list was empty for a moment while sessions are restored', () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-3', 'chat-1', 'chat-2']))
+    const { result, rerender } = renderHook(
+      ({ live }: { live: { key: string }[] }) => useSessionTabs('chat', 'chat-2', live, true, null, false, null, true),
+      { initialProps: { live: [{ key: 'chat-1' }] } },
+    )
+    rerender({ live: [] })
+    rerender({ live: [{ key: 'chat-2' }] })
+    expect(result.current.tabs).toEqual(['chat-3', 'chat-2'])
+  })
+
+  it('keeps a tab whose session is still being restored, and its pin, and drops one closed meanwhile', () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-3', 'chat-1', 'chat-2']))
+    localStorage.setItem('mc-session-tabs-pinned-chat', JSON.stringify(['chat-3']))
+    const { result, rerender } = renderHook(
+      ({ live, waiting }: { live: { key: string }[]; waiting: boolean }) =>
+        useSessionTabs('chat', 'chat-1', live, true, null, false, null, waiting),
+      { initialProps: { live: [{ key: 'chat-1' }, { key: 'chat-2' }], waiting: true } },
+    )
+    expect(result.current.tabs).toEqual(['chat-3', 'chat-1', 'chat-2'])
+    expect(result.current.pinned).toEqual(['chat-3'])
+    rerender({ live: [{ key: 'chat-1' }], waiting: true })
+    expect(result.current.tabs).toEqual(['chat-3', 'chat-1'])
+    // The list is complete and still leaves it out: the session is gone.
+    rerender({ live: [{ key: 'chat-1' }], waiting: false })
+    expect(result.current.tabs).toEqual(['chat-1'])
   })
 
   it('keys storage by surface mode', () => {

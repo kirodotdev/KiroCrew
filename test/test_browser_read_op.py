@@ -1,4 +1,4 @@
-"""The ``browser`` tool's ``read`` op: the page's content as text.
+"""The ``browser`` tool's ``read`` op: the page's content as text or HTML.
 
 The handler (``browser_harness.ops._read``) runs against the scripted page of
 ``test_browser_harness_ops``; the shim's rendering (``mcp_tools.browser``) is
@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from test_browser_harness_ops import FakeBrowser
 
-from kiro_crew.browser_harness import ops
+from kiro_crew.browser_harness import html_read, ops
 from kiro_crew.browser_harness.url_gate import url_allowed
 from kiro_crew.context_assembly.markers import (
     UNTRUSTED_BROWSER_PAGE_FENCE_CLOSE,
@@ -77,6 +77,7 @@ def test_read_asks_the_walker_in_its_isolated_world_with_only_the_ref(
     assert seen == ["e7"]
     (expr,) = [kw["expression"] for h, kw in fake.calls if h == "js_isolated"]
     assert expr == ops.WALKER_SOURCE + '.read("e7")'
+    assert "function readHtml(" not in expr, "the html reader never rides on a walker call"
     assert not [h for h, _ in fake.calls if h == "js"], "never the page's own world"
 
 
@@ -124,12 +125,98 @@ def test_a_cross_origin_frame_ref_is_refused(fake: FakeBrowser) -> None:
     assert "read" not in fake.page_methods()
 
 
-@pytest.mark.parametrize("fmt", ["html", "markdown", "", 1, None])
+@pytest.mark.parametrize("fmt", ["markdown", "HTML", "", 1, None])
 def test_an_unknown_format_is_refused_bad_format(fake: FakeBrowser, fmt: Any) -> None:
     out = run(ops.run_op("read", {"format": fmt}, fake.ctx()))
     assert out["code"] == "bad_format"
-    assert out["ok"] is False and "only text is supported" in out["error"]
+    assert out["ok"] is False and "format must be one of: text, html" in out["error"]
     assert "read" not in fake.page_methods()
+
+
+def test_html_asks_the_walker_for_html_in_its_isolated_world(fake: FakeBrowser) -> None:
+    seen: list[Any] = []
+
+    def answer(ref: Any, fmt: Any) -> dict[str, Any]:
+        seen.append((ref, fmt))
+        return _page("<html><body>…</body></html>")
+
+    fake.page["read"] = answer
+    out = run(ops.run_op("read", {"format": "html", "ref": "e7"}, fake.ctx()))
+    assert out["ok"] is True and out["format"] == "html"
+    assert out["content"] == "<html><body>…</body></html>"
+    assert seen == [("e7", "html")]
+    (expr,) = [kw["expression"] for h, kw in fake.calls if h == "js_isolated"]
+    assert expr == ops.WALKER_SOURCE + '.read("e7", "html")'
+    assert not [h for h, _ in fake.calls if h == "js"], "never the page's own world"
+
+
+def test_html_installs_its_reader_once_where_the_walker_has_none_and_reads_again(
+    fake: FakeBrowser,
+) -> None:
+    answers = [{"ok": False, "code": html_read.ABSENT}, _page("<p>…</p>")]
+    fake.page["read"] = lambda ref, fmt: answers.pop(0)
+    out = run(ops.run_op("read", {"format": "html"}, fake.ctx()))
+    assert out["ok"] is True and out["content"] == "<p>…</p>"
+    sent = [kw["expression"] for h, kw in fake.calls if h == "js_isolated"]
+    read = ops.WALKER_SOURCE + '.read(null, "html")'
+    assert sent == [read, html_read.INSTALL, read]
+    # A document that lost the reader again before the second read gives no content.
+    fake.page["read"] = lambda ref, fmt: {"ok": False, "code": html_read.ABSENT}
+    assert run(ops.run_op("read", {"format": "html"}, fake.ctx()))["code"] == "read_error"
+
+
+def test_a_tab_that_moved_to_a_refused_address_gets_no_html_reader(fake: FakeBrowser) -> None:
+    def moved(ref: Any, fmt: Any) -> dict[str, Any]:
+        fake.helpers["current_tab"] = {"url": "http://169.254.169.254/latest"}
+        return {"ok": False, "code": html_read.ABSENT}
+
+    fake.page["read"] = moved
+    ctx = fake.ctx()
+    ctx.url_allowed = lambda url: "169.254.169.254" not in url
+    out = run(ops.run_op("read", {"format": "html"}, ctx))
+    assert out["code"] == "redirect_refused"
+    sent = [kw["expression"] for h, kw in fake.calls if h == "js_isolated"]
+    assert html_read.INSTALL not in sent and len(sent) == 1
+
+
+def test_html_says_it_is_the_light_dom_and_counts_the_frames_left_out(
+    fake: FakeBrowser,
+) -> None:
+    fake.page["read"] = lambda ref, fmt: _page("<p>…</p>", skippedFrames=3, deepRoots=2)
+    out = run(ops.run_op("read", {"format": "html"}, fake.ctx()))
+    assert out["note"] == (
+        "html is the light DOM of the top document only: shadow roots and frame "
+        "documents are not in it (3 frame(s) left out); each text is left out and shown as "
+        "…: format text gives the words, and reads open shadow roots and same-origin frames"
+    )
+    assert "Browser read (html) of https://docs.example/a" in shim._read_text(out)
+
+
+def test_html_under_a_ref_names_the_document_holding_it_not_the_top_one(
+    fake: FakeBrowser,
+) -> None:
+    fake.page["read"] = lambda ref, fmt: _page("<a>…</a>", skippedFrames=0)
+    out = run(ops.run_op("read", {"format": "html", "ref": "e7"}, fake.ctx()))
+    assert out["note"] == (
+        "html is the markup under ref of the tree holding it, a same-origin frame's "
+        "document or an open shadow root when ref is in one: nested shadow roots and "
+        "other frame documents are not in it (0 frame(s) left out); each text is left "
+        "out and shown as …: format text gives the words, and reads open shadow roots "
+        "and same-origin frames"
+    )
+
+
+def test_html_is_redacted_whole_and_paged_like_text(fake: FakeBrowser, redaction_on: None) -> None:
+    key = github_classic(seed=23)
+    # The walker keeps no page text; a key in a kept attribute still meets the redactor.
+    full = '<p id="' + "a" * (ops.READ_CONTENT_CAP - 30) + '"></p><img alt="' + key + '"><p>…</p>'
+    fake.page["read"] = lambda ref, fmt: _page(full)
+    first = run(ops.run_op("read", {"format": "html"}, fake.ctx()))
+    rest = run(ops.run_op("read", {"format": "html", "offset": first["next_offset"]}, fake.ctx()))
+    joined = first["content"] + rest["content"]
+    assert key not in joined and key[4:20] not in joined
+    assert joined.endswith("<p>…</p>") and first["total"] == len(joined)
+    assert first["digest"] == rest["digest"]
 
 
 @pytest.mark.parametrize("offset", [-1, 1.5, "10", True])
@@ -236,8 +323,12 @@ def test_the_shim_keeps_a_full_page_and_its_header_under_the_result_cap() -> Non
     head = out.split("\n" + content[:10], 1)[0]
     assert content in out, "the whole page survives the cap"
     assert out.endswith(UNTRUSTED_BROWSER_PAGE_FENCE_CLOSE)
-    assert f"call read again with offset {ops.READ_CONTENT_CAP}" in head
+    keep = f"call read again with the same format and ref, and offset {ops.READ_CONTENT_CAP}"
+    assert keep in head
     assert "characters 0-18000 of 54000" in head
+    # An html page goes on as an html read: the hint keeps the format and the ref.
+    html = shim._result_text("read", {**result, "format": "html"})
+    assert html.startswith("Browser read (html) of ") and keep in html.split("\n" + content[:10])[0]
 
 
 def test_the_shim_redacts_credentials_in_read_content(redaction_on: None) -> None:

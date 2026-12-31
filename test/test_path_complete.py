@@ -15,6 +15,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.dashboard.handlers import api_path_complete
+from kiro_crew.testing.links import make_dir_link
 
 
 class _Slot:
@@ -270,7 +271,7 @@ class TestPathComplete:
         outside = tmp_path / "outside"
         outside.mkdir()
         (outside / "secrets.txt").write_text("x")
-        (project / "link").symlink_to(outside, target_is_directory=True)
+        make_dir_link(project / "link", outside)
         status, data = await _get(str(project), path=str(project), dir="./link/")
         assert status == 200
         assert data["results"] == []

@@ -15,13 +15,12 @@ def schemas() -> list[dict[str, Any]]:
         {
             "name": "skill_search",
             "description": (
-                "Search installed skills across names, descriptions and bodies. "
-                "Search, paginated list and exact full-key read use this agent's mapped scope. Returns "
-                "skill keys with a read-by-key hint, or a confined project skill's "
-                "instructions inline; "
-                "$skillname explicitly loads a skill. A body too large for one read is "
-                "read in pages with offset/limit (lines). Use when the compact startup "
-                "discovery entry does not name what you need."
+                "Search, list or read the installed skills in this agent's skill scope "
+                "(names, descriptions, bodies). Use when the compact startup discovery "
+                "entry does not name what you need; $skillname loads a skill explicitly. "
+                "Results give skill keys to read by key, or a confined project skill's "
+                "instructions inline; a body too large for one read comes in pages "
+                "(offset/limit, lines)."
             ),
             "inputSchema": {
                 "type": "object",
@@ -33,26 +32,25 @@ def schemas() -> list[dict[str, Any]]:
                     "limit": {
                         "type": "integer",
                         "description": (
-                            "search/list: max results (default 20, max 50). "
-                            "read: most lines in the page."
+                            "search/list: max results (default 20, max 50); read: lines "
+                            "per page."
                         ),
                     },
                     "offset": {
                         "type": "integer",
                         "description": (
-                            "search/list: result offset for the next page. read: 0-based "
-                            "first line of the page; pass it to read a body larger than "
-                            "one response in pages, each answer naming the next offset."
+                            "search/list: result offset of the next page; read: 0-based "
+                            "first line (each page names the next offset)."
                         ),
                     },
                     "action": {
                         "type": "string",
                         "enum": ["search", "list", "read"],
-                        "description": "Default search; list browses the full scope; read loads an exact key.",
+                        "description": "Default search; list browses the scope; read loads an exact key.",
                     },
                     "key": {
                         "type": "string",
-                        "description": "Stable full key from a result, for action=read.",
+                        "description": "Full key from a result, for action=read.",
                     },
                 },
             },

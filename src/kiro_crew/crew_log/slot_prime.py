@@ -44,13 +44,15 @@ import contextlib
 import logging
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+from kiro_crew.atomic_write import on_event_loop
 from kiro_crew.config import paths as _paths  # stdlib-only leaf, safe at import
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +81,8 @@ _fold_gate = threading.Lock()
 _settled = threading.Condition(_lock)
 _state: "dict[tuple[str, str, str], _Prime]" = {}
 _executor: "ThreadPoolExecutor | None" = None
+#: Held while the pool is built, which starts threads; the loop takes ``_lock`` meanwhile.
+_executor_lock = threading.Lock()
 #: Completed folds per key since the last reset. A test seam and a log figure, bounded
 #: by ``_STATE_LIMIT``: past it the oldest cell's count is forgotten.
 _primes_run: "dict[tuple[str, str, str], int]" = {}
@@ -88,10 +92,45 @@ _batch = threading.local()
 
 
 def _pool() -> ThreadPoolExecutor:
+    """The one prime worker's pool. Enqueue-only: the loop schedules primes."""
     global _executor
     if _executor is None:
-        _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="crew-log-slot-prime")
+        with _executor_lock:
+            if _executor is None:
+                _executor = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix="crew-log-slot-prime"
+                )
     return _executor
+
+
+def _submit(home: Path, key: "tuple[str, str, str]", slot: str, name: str) -> bool:
+    """Queue *key*'s prime; ``False`` when that fails. Never raises.
+
+    Building the pool starts threads and would stop the event loop, so a call on it leaves
+    that to another thread. First requests that come together each hold a worker for it,
+    once per process. A cell that could not be queued is forgotten: a later one asks again.
+    """
+
+    def guarded(submit: "Callable[[], object]") -> bool:
+        try:
+            submit()
+            return True
+        except Exception:
+            _log_exc("crew log slot prime could not be scheduled for %s/%s", slot, name)
+            with _lock:
+                _state.pop(key, None)
+                _settled.notify_all()
+            return False
+
+    def queue() -> bool:
+        run = _paths.run_with_data_home
+        return guarded(lambda: _pool().submit(run, home, _run, key, slot, name))
+
+    if _executor is not None or not on_event_loop():
+        return queue()
+    from kiro_crew.executors import subprocess_executor
+
+    return guarded(lambda: subprocess_executor().submit(queue))
 
 
 def _key(slot: str, name: str, home: "Path | None" = None) -> "tuple[str, str, str]":
@@ -145,9 +184,8 @@ def schedule(slot: str, name: str, *, for_reader: bool = False) -> bool:
         deferred = getattr(_batch, "held", None)
         if deferred is not None:
             deferred.append((home, key, slot, name))
-        else:
-            _pool().submit(_paths.run_with_data_home, home, _run, key, slot, name)
-        return True
+            return True
+        return _submit(home, key, slot, name)
     except Exception:
         _log_exc("crew log slot prime could not be scheduled for %s/%s", slot, name)
         return False
@@ -175,10 +213,7 @@ def batched() -> Iterator[None]:
     finally:
         _batch.held = None
         for home, key, slot, name in held:
-            try:
-                _pool().submit(_paths.run_with_data_home, home, _run, key, slot, name)
-            except Exception:
-                _log_exc("crew log slot prime could not be scheduled for %s/%s", slot, name)
+            _submit(home, key, slot, name)
 
 
 def _run(key: "tuple[str, str, str]", slot: str, name: str) -> None:

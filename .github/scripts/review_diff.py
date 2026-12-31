@@ -92,13 +92,33 @@ _SURFACE_ENTRY = re.compile(r"^\s*'([^']+)'\s*$")
 #: ``SENSITIVE_GLOBS``. These are only for keeping a file's body here: adding
 #: them to ``SENSITIVE_GLOBS`` would widen what Sensitive Change Review demands.
 KEPT_BEYOND_THE_GATE_LISTS: tuple[str, ...] = (
+    # The command floor, the tool gates, secret scrubbing and redaction. Sensitive
+    # Change Review gates only the OS sandbox, but a deletion here still removes a
+    # guard, so a reviewer reads it whole.
+    "src/kiro_crew/security/*",
+    "src/kiro_crew/secrets/*",
+    "src/kiro_crew/log_redaction.py",
+    "src/kiro_crew/snapshot_redact.py",
+    "src/kiro_crew/apps/scrub_sdk.py",
+    "src/kiro_crew/hooks.py",
+    "src/kiro_crew/hook_runtime/*",
+    "src/kiro_crew/deny_guidance.py",
+    "src/kiro_crew/platform/security_authority.py",
+    "src/kiro_crew/agent_sdk/tool_gate.py",
+    "src/kiro_crew/acp_tool_gate.py",
+    "src/kiro_crew/builtin_skills/security-conductor/rules-of-engagement.json",
+    "src/kiro_crew/builtin_skills/security-conductor/golden-paths.json",
+    "src/kiro_crew/security_posture.py",
+    "src/kiro_crew/security_posture_*.py",
+    "src/kiro_crew/computer_use/gate.py",
+    "src/kiro_crew/dashboard/handlers/*redaction*.py",
     # The route access tables: which route is labelled what, and which requests
     # token auth lets through untouched.
     "src/kiro_crew/dashboard/route_access.py",
     "src/kiro_crew/dashboard/token_auth*.py",
     # The evaluators that read the keystone policy files (security_policy.json,
     # profiles/, admission_policy.json). The keystone path list itself lives
-    # under src/kiro_crew/security/, which SENSITIVE_GLOBS already covers.
+    # under src/kiro_crew/security/, listed above.
     "src/kiro_crew/platform/governance*",
     "src/kiro_crew/platform/admission.py",
     # The CI gates and review rules: deleting one whole removes a check.

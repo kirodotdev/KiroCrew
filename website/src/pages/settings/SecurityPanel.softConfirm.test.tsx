@@ -15,6 +15,7 @@ import type { SoftConfirmData } from '../../api/client'
 vi.mock('../../api/client', async () => ({
   ApiError: (await vi.importActual<typeof import('../../api/apiError')>('../../api/apiError')).ApiError,
   api: {
+    viewerOwnerOk: vi.fn(async () => false),
     deniedCommands: vi.fn(),
     kirocrewConfig: vi.fn(),
     tailnetStatus: vi.fn(),
@@ -24,6 +25,9 @@ vi.mock('../../api/client', async () => ({
     removeSoftConfirmAllow: vi.fn(),
   },
 }))
+
+const held = vi.hoisted(() => ({ on: false }))
+vi.mock('../../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: () => held.on }))
 
 import { api } from '../../api/client'
 import { SecurityPanel } from './SecurityPanel'
@@ -43,6 +47,7 @@ async function render(data: SoftConfirmData) {
 
 describe('SecurityPanel - irreversible cloud commands', () => {
   beforeEach(() => {
+    held.on = false
     cleanup()
     vi.resetAllMocks()
     mocked(api.deniedCommands).mockResolvedValue({
@@ -65,6 +70,16 @@ describe('SecurityPanel - irreversible cloud commands', () => {
     await waitFor(() => expect(screen.queryByTestId('soft-confirm-off')).not.toBeInTheDocument())
   })
 
+  it('lets a teammate search the list, and change nothing in it', async () => {
+    held.on = true
+    await render({ rows: [S3, { ...AZ, enabled: true }], all_off: false })
+    expect(await screen.findByTestId('owner-only-notice')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Filter commands'), { target: { value: 'group' } })
+    const rows = screen.getAllByTestId('soft-confirm-row')
+    expect(rows).toHaveLength(1)
+    expect(within(rows[0]).getByRole('switch')).toHaveAttribute('aria-disabled', 'true')
+  })
+
   it('filters the full list by command text', async () => {
     await render({ rows: [S3, { ...AZ, enabled: true }], all_off: false })
     expect(screen.getAllByText('Ask first')).toHaveLength(2)
@@ -80,7 +95,7 @@ describe('SecurityPanel - irreversible cloud commands', () => {
     await render({ rows: [S3, { ...AZ, enabled: true }], all_off: false })
     fireEvent.click(screen.getByRole('button', { name: 'Turn all off' }))
     const dialog = await screen.findByRole('dialog')
-    expect(dialog).toHaveTextContent('These 2 commands will then run with no card')
+    expect(dialog).toHaveTextContent('The commands in these 2 rows then follow your approval settings')
     expect(api.setSoftConfirmAll).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Turn all off' }))
     await waitFor(() => expect(api.setSoftConfirmAll).toHaveBeenCalledTimes(1))
