@@ -25,7 +25,10 @@ from typing import Any
 
 from fake_service import _LoopbackServer
 
-TOKEN_HEADER = "X-Kirocrew-Session-Token"
+from kiro_crew.kas_registry_loopback import TOKEN_HEADER
+
+#: How long one catalog connection may take to finish its TLS handshake.
+HANDSHAKE_S = 10.0
 
 
 def tool_of(server: str) -> str:
@@ -95,6 +98,23 @@ def _rpc(server: str, msg: dict[str, Any]) -> dict[str, Any] | None:
     return {"jsonrpc": "2.0", "id": mid, "result": result}
 
 
+class _TlsLoopbackServer(_LoopbackServer):
+    """A loopback server whose connections speak TLS, each handshake bounded in its own thread."""
+
+    def __init__(self, handler: type[BaseHTTPRequestHandler], context: ssl.SSLContext) -> None:
+        self.context = context
+        super().__init__(("127.0.0.1", 0), handler)
+
+    def finish_request(self, request: Any, client_address: Any) -> None:
+        request.settimeout(HANDSHAKE_S)
+        try:
+            conn = self.context.wrap_socket(request, server_side=True)
+        except OSError:
+            return
+        conn.settimeout(None)
+        super().finish_request(conn, client_address)
+
+
 class RegistryFake:
     """``start(folder)`` binds both listeners; ``calls`` is what was asked of them."""
 
@@ -110,6 +130,12 @@ class RegistryFake:
     def _record(self, entry: dict[str, Any]) -> None:
         with self._lock:
             self.calls.append(entry)
+
+    def listed_all(self) -> bool:
+        """Whether every catalog server has answered a ``tools/list``."""
+        with self._lock:
+            listed = {c.get("server") for c in self.calls if c.get("rpc") == "tools/list"}
+        return listed >= set(self.servers)
 
     def catalog(self) -> dict[str, Any]:
         entries = []
@@ -168,10 +194,9 @@ class RegistryFake:
     def start(self, folder: Path) -> None:
         self.cert, key = write_certificate(folder)
         mcp = _LoopbackServer(("127.0.0.1", 0), self._handler("mcp"))
-        catalog = _LoopbackServer(("127.0.0.1", 0), self._handler("catalog"))
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(self.cert, key)
-        catalog.socket = context.wrap_socket(catalog.socket, server_side=True)
+        catalog = _TlsLoopbackServer(self._handler("catalog"), context)
         self._listeners = [mcp, catalog]
         for listener in self._listeners:
             threading.Thread(target=listener.serve_forever, daemon=True).start()

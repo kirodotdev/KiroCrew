@@ -299,6 +299,7 @@ def test_registry_mode_keeps_a_session_to_the_catalog(tmp_path_factory):
     assert run["ok"], run.get("traceback") or run.get("error")
     assert "shutdown_error" not in run, run["shutdown_error"]
     assert run["catalog_fetches"] > 0, "the engine never fetched the registry catalog"
+    assert run["servers_ready"], "a catalog server never answered tools/list"
     expected = sorted([scenario_registry.SERVER, *scenario_registry.CREW_SERVERS])
     assert run["registry_servers_reached"] == expected, run["registry_servers_reached"]
     assert run["registry_tool_in_catalogue"], "the engine listed no catalog tool to the model"
@@ -308,6 +309,8 @@ def test_registry_mode_keeps_a_session_to_the_catalog(tmp_path_factory):
     assert not run["rogue_started"], "the server the catalog does not list was started"
     assert not run["rogue_in_catalogue"], "the unlisted server's tools reached the model"
     assert run["mcp_registry_dropped"] == [scenario_registry.ROGUE], run["mcp_registry_dropped"]
+    assert run["node_guard_loaded"] > 0, "the Node guard never loaded in the engine"
+    assert run["placeholder_bearer_everywhere"], "a call was signed with something else"
     assert run["stop_reason"] == "end_turn", run
     assert run["net_node"] == [] and run["net_py"] == [], (run["net_node"], run["net_py"])
     assert run["unexpected"] == [], run["unexpected"]

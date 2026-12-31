@@ -68,18 +68,20 @@ def tools_lists(name: str) -> int:
     return log.read_text(encoding="utf-8").count('"ev": "listed"') if log.exists() else 0
 
 
-async def wait_for_server(name: str, seen: int = 0) -> bool:
-    """Until server *name* answers a ``tools/list`` past the *seen* earlier ones."""
+async def _until(check) -> bool:
+    """Whether *check* turns true within the fallback bound."""
     from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
-    def listed() -> bool:
-        return tools_lists(name) > seen
-
     try:
-        await async_wait_until(listed, timeout=FALLBACK_TIMEOUT_SECS, off_loop=True)
+        await async_wait_until(check, timeout=FALLBACK_TIMEOUT_SECS, off_loop=True)
     except AssertionError:
         return False
     return True
+
+
+async def wait_for_server(name: str, seen: int = 0) -> bool:
+    """Until server *name* answers a ``tools/list`` past the *seen* earlier ones."""
+    return await _until(lambda: tools_lists(name) > seen)
 
 
 async def _prompt(handle, prompt: str, seen: dict, prefix: str = "") -> None:
@@ -116,7 +118,7 @@ def _report(handle) -> dict:
     return {"mcp_registry_dropped": sorted(report.registry_dropped), "mcp_report": report.payload()}
 
 
-async def one_turn(prompt: str, server: str | None) -> dict:
+async def one_turn(prompt: str, server: str | None, ready=None) -> dict:
     """One prompt through ``AcpRuntime``, the driver KAS sessions run on."""
     import drive as probe  # noqa: E402 - harness_probe/drive.py, same argv contract
 
@@ -131,6 +133,8 @@ async def one_turn(prompt: str, server: str | None) -> dict:
         )
         if server is not None:
             seen["server_listed"] = await wait_for_server(server)
+        if ready is not None:
+            seen["servers_ready"] = await _until(ready)
         await _prompt(handle, prompt, seen)
         if SCENARIO == "registry":
             seen.update(_report(handle))
@@ -255,7 +259,8 @@ def main() -> None:
         if SCENARIO == "load":
             turns = two_turns_across_a_load(LOAD_FIRST, scenario_env.PROMPT, server)
         else:
-            turns = one_turn(prompt, server)
+            ready = registry.listed_all if SCENARIO == "registry" else None
+            turns = one_turn(prompt, server, ready)
         out.update(asyncio.run(turns))
         out["ok"] = True
     except BaseException as exc:  # noqa: BLE001 - the test reports it
