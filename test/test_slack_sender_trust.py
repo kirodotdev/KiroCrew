@@ -544,8 +544,11 @@ async def test_native_ladder_yolo_keeps_the_soft_confirm_hold_for_a_shared_user(
 
 @pytest.mark.asyncio
 async def test_native_ladder_asks_when_yolo_ends_during_the_awaited_gates(monkeypatch):
-    reads = iter([True, False])
-    client, prompt = await _native_call(monkeypatch, OWNER, Sessions(), yolo=lambda: next(reads))
+    # YOLO is live at the first read only; every read after the awaited gates sees it ended.
+    reads = iter([True])
+    client, prompt = await _native_call(
+        monkeypatch, OWNER, Sessions(), yolo=lambda: next(reads, False)
+    )
     client.approve_tool.assert_not_awaited()
     prompt.assert_awaited_once()
 

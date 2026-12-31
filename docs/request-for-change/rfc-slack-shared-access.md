@@ -101,9 +101,11 @@ owner's:
 approval mode. `agent.approval_mode` (default `auto`) covers a shared user's
 turns, so under `auto` their tool calls run without a prompt. An active owner
 `!yolo` is the owner's grant and does not cover them (amended 2026-12-14, as
-for Telegram, Teams and Webex). This holds for the shared user's own turn; a
-helper agent started from it still runs under the owner's `!yolo` until #52825
-lands. The deny rules, sensitive-path checks and governance ceiling
+for Telegram, Teams and Webex). This holds for the shared user's own turn where
+Slack answers the prompt itself. Two routes still run under the owner's `!yolo`
+until #52825 lands: a helper agent started from that turn, and a shared user's
+message in a thread linked to a dashboard chat (a Conductor thread, a code
+channel or a linked chat), whose prompts the dashboard answers. The deny rules, sensitive-path checks and governance ceiling
 run first and are not overridable. The owner's session Trust does not cover a
 shared user; their own `!trust` covers only their own turns in that thread. A
 shared user cannot turn `!yolo` on or off or change the mode.

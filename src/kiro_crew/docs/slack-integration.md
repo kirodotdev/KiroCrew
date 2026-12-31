@@ -573,8 +573,11 @@ confirmed by Slack: remove them, or fix what their row says, first.
 **Approval mode in a shared user's turn.** A shared user's turn runs under the
 owner's approval mode. With the default `agent.approval_mode` of `auto`, their
 tool calls run without a prompt. The owner's `!yolo` is the owner's grant and
-does not cover a shared user's own turn; a helper agent started from that turn
-still runs under the owner's `!yolo` until #52825 lands. The deny rules,
+does not cover a shared user's own turn where Slack answers the prompt itself.
+Two routes still run under the owner's `!yolo` until #52825 lands: a helper
+agent started from that turn, and a shared user's message in a thread linked to
+a dashboard chat (a Conductor thread, a code channel or a linked chat), whose
+prompts the dashboard answers. The deny rules,
 sensitive-path checks and governance ceiling still apply first. The owner's
 session Trust does not cover a shared user. Their own `!trust` covers only their
 own turns in that thread. They cannot turn `!yolo` on or off or change the mode.

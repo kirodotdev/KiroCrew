@@ -576,7 +576,7 @@ class SlackConfig:
         default_factory=SlackSharedAccessConfig,
         metadata=_meta(
             "Shared Access",
-            "Let other Slack users drive this Crew as you, under your approval mode and any active !yolo. Off by default.",
+            "Let other Slack users drive this Crew as you, under your approval mode. Off by default.",
             tags=["slack"],
         ),
     )
