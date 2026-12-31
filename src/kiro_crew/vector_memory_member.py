@@ -79,13 +79,25 @@ def consolidation_source_digest(messages: list[dict]) -> str:
 
 def _member_identity(db: sqlite3.Connection) -> tuple[str, str]:
     """Validate an existing database without repairing it."""
+    identity = _identity_row(db)
+    if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+        raise ValueError("Member memory database integrity check failed")
+    _probe_tables(db)
+    return identity
+
+
+def _identity_row(db: sqlite3.Connection) -> tuple[str, str]:
+    """The ``member_database`` row's member and store ids; a missing or old row raises."""
     row = db.execute(
         "SELECT format_version, member_id, store_id FROM member_database WHERE singleton=1"
     ).fetchone()
     if row is None or row[0] != memory_schema.MEMBER_DATABASE_FORMAT or not row[1] or not row[2]:
         raise ValueError("Unsupported or incomplete member memory database")
-    if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-        raise ValueError("Member memory database integrity check failed")
+    return str(row[1]), str(row[2])
+
+
+def _probe_tables(db: sqlite3.Connection) -> None:
+    """Read zero rows of every table the store needs, so a missing one raises."""
     for table in (
         "memory_items",
         "memory_record_meta",
@@ -99,7 +111,6 @@ def _member_identity(db: sqlite3.Connection) -> tuple[str, str]:
         "SELECT source_id,source_total,source_count,source_digest,receipt_json,created_at "
         "FROM memory_consolidations LIMIT 0"
     )
-    return str(row[1]), str(row[2])
 
 
 #: ``resolved path -> (file stamp, identity)`` for files that passed every check.
@@ -131,7 +142,23 @@ def _file_stamp(path: Path) -> tuple:
     return tuple(stamps)
 
 
-def read_member_database_identity(path: Path) -> tuple[str, str]:
+def _only_the_wal_grew(old: tuple, new: tuple) -> bool:
+    """Whether *new* differs from *old* only by frames appended to the same WAL.
+
+    ``memory.db`` itself must stamp the same (a checkpoint writes it, a copy or a
+    restore replaces it), and the WAL must be the same file (dev, inode) and not
+    smaller. No WAL before and one now, or a WAL gone, shrunk or replaced, is a
+    different file state.
+    """
+    if new == old or new[0] is None or new[0] != old[0]:
+        return False
+    old_wal, new_wal = old[1], new[1]
+    if old_wal is None or new_wal is None:
+        return False
+    return new_wal[:2] == old_wal[:2] and new_wal[2] >= old_wal[2]
+
+
+def read_member_database_identity(path: Path, *, full: bool = False) -> tuple[str, str]:
     """Inspect only an existing file; missing and old-format files are errors.
 
     The full check (``PRAGMA quick_check`` reads every page) is cached per file
@@ -141,6 +168,13 @@ def read_member_database_identity(path: Path) -> tuple[str, str]:
     rewritten or damaged file moves the stamp and is checked again. Only a file
     that passed is kept, so a failure raises again on every call. A missing file
     raises before the cache is read.
+
+    When only the WAL grew since the kept pass (:func:`_only_the_wal_grew`: every
+    commit appends to it), the identity row and the table probes run but not
+    ``quick_check``: SQLite checksums each WAL frame and skips one that fails, and
+    ``memory.db`` itself is unchanged. ``full=True`` is for a caller that decides
+    about a copy, a backup, a restore or an adoption: it skips that shortcut, so
+    any move of either file runs the full check.
     """
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
@@ -149,19 +183,25 @@ def read_member_database_identity(path: Path) -> tuple[str, str]:
 
     resolved = Path(path).resolve()
     before = _file_stamp(resolved)
-    if before[0] is not None:
-        kept = _IDENTITY_CACHE.get(resolved)
-        if kept is not None and kept[0] == before:
-            return kept[1]
+    kept = _IDENTITY_CACHE.get(resolved) if before[0] is not None else None
+    if kept is not None and kept[0] == before:
+        return kept[1]
     db = sqlite3.connect(read_only_uri(resolved), uri=True)
     try:
+        if not full and kept is not None and _only_the_wal_grew(kept[0], before):
+            identity = _identity_row(db)
+            _probe_tables(db)
+            if identity == kept[1]:
+                _IDENTITY_CACHE[resolved] = (before, identity)
+                return identity
         identity = _member_identity(db)
     finally:
         db.close()
     if any(len(value) > _IDENTITY_CACHE_MAX_CHARS for value in identity):
         return identity
-    # Kept only when nothing wrote the file while it was checked.
-    if before[0] is not None and _file_stamp(resolved) == before:
+    # Kept only when nothing but WAL frames was written while it was checked.
+    after = _file_stamp(resolved)
+    if before[0] is not None and (after == before or _only_the_wal_grew(before, after)):
         if len(_IDENTITY_CACHE) >= _IDENTITY_CACHE_MAX:
             _IDENTITY_CACHE.clear()
         _IDENTITY_CACHE[resolved] = (before, identity)
