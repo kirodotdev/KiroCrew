@@ -5360,6 +5360,29 @@ To prove the fix, make the mock factory `async` and hold it 1.5 s. In
 the RIGHT form passes 13 of 13 with that test at 139 ms. Where the test is about the lazy
 load itself, do not preload: give that one wait a named, longer `timeout`.
 
+**Preload in `beforeAll` and keep the named timeout.** The preload takes the chunk's first
+load out of the wait. The timeout covers the render after it on a starved worker, and the
+`frontend-tests-are-deterministic` review rule asks for it on a wait behind a lazy boundary,
+so a preload is no reason to remove it. A change that turns a static import into
+`React.lazy` needs this in every test that renders the real child, including tests the
+change does not edit.
+
+```tsx
+// WRONG: the 1 s default covers the split view's first import
+await waitFor(() => expect(document.querySelector('[data-split-slot="slot-a"]')).not.toBeNull())
+
+// RIGHT: loaded before any test runs, and the wait names its boundary and limit
+beforeAll(async () => { await import('../components/SessionGridView') })
+// Waits for the lazy SessionGridView boundary.
+await waitFor(() => expect(document.querySelector('[data-split-slot="slot-a"]')).not.toBeNull(), { timeout: 5000 })
+```
+
+Measured on an 8-core Linux host with 16 busy loops, on `ChatPage.splitViewDrafts.test.tsx`
+with no preload and the 1 s default: its first split view test failed in 3 of 6 runs. With
+both halves it failed in 0 of 6. The numbers are for the two together and do not say what
+either gives alone. In the same conditions `ChatPage.crewMode.test.tsx`, which had the
+5 s timeout and no preload, did not fail its first split view test in 10 runs.
+
 ### 3. Leaked async objects
 
 An `AsyncMock` standing in for a **synchronous** method (`StreamWriter.write`,
