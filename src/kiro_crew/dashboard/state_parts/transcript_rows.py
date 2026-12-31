@@ -348,6 +348,7 @@ _TURN_INJECT_KINDS: frozenset[str] = frozenset(
         "heartbeat",
         "subagent_health",
         "terminal_run",
+        "card_result",
         "approval_answered",
         "webhook",
     }

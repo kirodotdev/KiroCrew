@@ -13,6 +13,7 @@ import pytest
 from kiro_crew.computer_use import atspi_tree as at
 from kiro_crew.computer_use import floors
 from kiro_crew.computer_use import snapshot_linux as sl
+from kiro_crew.computer_use import what_changed
 from kiro_crew.computer_use.types import (
     OMITTED_OBSCURED,
     TRAIT_EDITABLE,
@@ -237,6 +238,16 @@ def test_enabled_is_enabled_or_sensitive(states: frozenset[int], enabled: bool) 
 def test_the_value(role: int, states: frozenset[int], fields: dict[str, Any], value: str) -> None:
     node = _node(1, role, parent=0, depth=1, name="Field", states=states, **fields)
     assert _build(_walk(_frame(), node))[0].elements[1].value == value
+
+
+@pytest.mark.parametrize("also", [at.STATE_CHECKED, at.STATE_PRESSED, at.STATE_SHOWING])
+def test_a_box_that_is_ticked_in_part_is_not_off(also: int) -> None:
+    states = SHOWN | {sl.STATE_INDETERMINATE, also}
+    node = _node(1, at.ROLE_CHECK_BOX, parent=0, depth=1, name="All", states=states)
+    rec = _build(_walk(_frame(), node))[0].elements[1]
+    assert (rec.value, rec.mixed, what_changed.state(rec)) == ("", True, "mixed")
+    label = _node(1, at.ROLE_LABEL, parent=0, depth=1, name="All", states=states)
+    assert not _build(_walk(_frame(), label))[0].elements[1].mixed
 
 
 def test_a_text_equal_to_the_name_is_printed_once() -> None:

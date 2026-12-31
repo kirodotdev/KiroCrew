@@ -921,7 +921,7 @@ the cases where Crew's ask rules do not reach Claude Code, such as managed Claud
 settings that take only their own rules. The row says its sign-in once, and leaves out
 the seeded-settings approval sentence, which these two sentences replace, and picking Claude
 Code anywhere in the dashboard is confirmed with the same facts (`useToolUseConfirm`),
-rather than leaving an operator to discover it from a call that never asked. Kiro CLI and KAS have no equivalent
+above the first-run setup screen too, rather than leaving an operator to discover it from a call that never asked. Kiro CLI and KAS have no equivalent
 settings file that can pre-approve past Crew's gate, and deliberately carry no such
 line.
 

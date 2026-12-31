@@ -24,7 +24,7 @@ from typing import Any
 
 from kiro_crew.computer_use.desktop_agent import moves
 from kiro_crew.computer_use.structured import Row, Window
-from kiro_crew.decision_thresholds import NO, PICK_P_MIN, YES
+from kiro_crew.decision_thresholds import NO, PICK_P_MIN, REALTIME_LATENCY_MS, YES
 from kiro_crew.decisions.types import Choice, Noul, Question
 
 POINT = "computer.task"
@@ -101,6 +101,14 @@ class Step:
     op: str
     #: The control or field the move is for, by key; ``""`` for a move that has none.
     target: str
+
+
+def qualifies(caps: Any) -> bool:
+    """Whether the provider declares an answer inside the realtime wait."""
+    latency = getattr(caps, "latency_ms", None)
+    if isinstance(latency, bool) or not isinstance(latency, int):
+        return False
+    return latency <= REALTIME_LATENCY_MS
 
 
 async def _ask(

@@ -190,7 +190,7 @@ In the agent sandbox the store-writing `cron` commands refuse. Use the cron tool
 
 ## MCP Resource Subscriptions
 
-A session subscribes with the `resource_subscribe` MCP tool once `mcp_gateway.resource_subscriptions.enabled` is on (off by default; needs a restart). These commands are the operator's view.
+A session subscribes with the `resource_subscribe` MCP tool once `mcp_gateway.resource_subscriptions.enabled` is on (off by default). These commands are the operator's view.
 
 | Command | Description |
 |---------|-------------|

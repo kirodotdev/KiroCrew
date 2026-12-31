@@ -314,6 +314,7 @@ class TestDashboardImportIsLeaf:
         assert result["sessions_bound"] == [
             "/api/computer-use/desktop-agent/opened",
             "/api/desktop-agent-screen/clear",
+            "/api/desktop-agent-screen/clear-items",
             "/api/desktop-agent-screen/draw",
             "/api/desktop-agent-sessions/find",
             "/api/desktop-agent-sessions/open",

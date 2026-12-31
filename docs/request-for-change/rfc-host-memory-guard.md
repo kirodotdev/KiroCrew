@@ -679,6 +679,21 @@ for the live sessions and for the runtimes no session entry holds, such as a sub
 companion runtime (`session_memory_guard_hold.session_engines`). A cron run's or a
 sub-agent's session is found by the engine it runs on.
 
+The per-engine memory limit compares a resident total, which counts a page several
+processes share once in each of them. So on Linux a job has two sizes, read together
+(`job_groups`): its resident size, and what it holds (PSS, which splits a shared page among
+its sharers; a process whose PSS cannot be read counts by its resident size). Of the jobs
+whose resident size alone covers what the total is over by, the limit stops the one that
+holds the most; when none covers it, the one with the largest resident size
+(`heaviest_job`). By held memory alone it could stop a job that leaves the total over the
+limit, and then another on the next tick. While sizes hold steady and a stop ends the whole
+job, the rule stops no more jobs than the largest resident size would each time; sizes that
+move between the total's read and the jobs' can break that. Of the jobs that cover the
+overshoot, the one with the highest measured PSS is not always the one whose stop frees the
+most: a page it shares with a process outside the job stays in memory. A forked job that
+holds little is still the one stopped when only its stop brings the total under the limit.
+macOS and Windows have one size for a job, and there the largest is stopped.
+
 ### 4.7 The loop watchdog through a host memory stall
 
 The gateway's loop watchdog (`dashboard/loop_watchdog.py`) ends a gateway

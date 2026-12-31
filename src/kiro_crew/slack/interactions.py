@@ -271,6 +271,21 @@ async def dispatch(payload: dict) -> None:
         await permission_cards.handle_press(_orch, payload)
         return
 
+    # ── A change card the owner's own message raised in a linked thread ──
+    # ``kc_card_*`` is on neither list a shared user may press, so the access check
+    # above already refused a listed person; the handler admits the owner alone.
+    from kiro_crew.slack import change_card_actions
+
+    if change_card_actions.is_card_action(action_id):
+        if not (
+            await channel_inbound_permitted("slack")
+            and not channel_refusal(channel, operation="slack.interactive", caller=user_id)
+        ):
+            logger.info("slack change card press dropped: denied by channels governance")
+            return
+        await change_card_actions.handle_press(_orch, payload)
+        return
+
     # ── Slack Code channel: the Workers tab's buttons ──
     # Open in dashboard is a url button (no server work, like the session link
     # above); Stop stops ONE worker's turn after the channel buttons' own gates,

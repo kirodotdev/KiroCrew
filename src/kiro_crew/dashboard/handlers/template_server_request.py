@@ -8,7 +8,9 @@ Three routes, split the way the change cards are:
   operation), never a name from the body, and so is the template: the one that
   session runs on, read from its execution record. A cron, a subagent, a
   messaging channel, a patrol or any other turn the user did not send is
-  refused with the reason, so no card waits where nobody sees it. A crewmate
+  refused with the reason, so no card waits where nobody sees it; the one
+  channel turn admitted is the owner's own Slack or Discord message
+  (``guide_channel_origin``), whose card is posted there too. A crewmate
   asks with ``request_capabilities`` instead. The server is resolved by the
   gateway (:func:`member_capability_catalog.resolve_server`): a server this
   gateway already runs, or an MCP source's install plan -- never a
@@ -16,7 +18,7 @@ Three routes, split the way the change cards are:
   template's sessions (:func:`template_mcp_additions.addition_support`) the
   request is refused with that reason. The card is proposed through
   :func:`handlers.change_cards.propose_for_caller`, the body ``propose_change``
-  runs, and only the owner's browser can apply it.
+  runs, and only the owner can apply it.
 * ``POST /api/agents/detail/{name}/mcp-additions`` and
   ``DELETE /api/agents/detail/{name}/mcp-additions/{server}`` -- the browser half,
   owner-only cookie auth, hooked by the card engine. The POST is a card step
@@ -43,6 +45,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import template_mcp_additions as _additions
+from kiro_crew.change_card_asks import NO_PERSON_ASKED, NO_PERSON_ASKED_CODES
 from kiro_crew.dashboard.guide_runs import GuideError
 from kiro_crew.dashboard.handlers.guide import _audit, _deny, _json_body, _resolve_agent_caller
 
@@ -94,22 +97,11 @@ def _managed_set_entry(template: str, server: Any, *, mount_only: bool) -> dict[
 #: What each caller refusal tells the agent: the reason, in this tool's words, so
 #: it can tell the user plainly instead of retrying from a turn nobody sees.
 _CALLER_REFUSALS: dict[str, str] = {
-    "subagent_caller": (
-        "a subagent cannot raise a card; tell your parent session which server the "
-        "work needs and let it ask"
-    ),
-    "unattended_caller": (
-        "a scheduled run has nobody watching to approve a card; say in your result "
-        "which server the work needs"
-    ),
+    # Automation and apps: only a person asks for a change (``change_card_asks``).
+    **dict.fromkeys(NO_PERSON_ASKED_CODES, NO_PERSON_ASKED),
     "channel_caller": (
-        "this message came from a messaging channel, and a card is approved only in "
-        "the dashboard; tell the user which server the work needs"
-    ),
-    "not_user_turn": (
-        "only a message the user sent in the dashboard can raise this card, not a "
-        "patrol, a wake, a schedule or another session's message; say which server "
-        "the work needs and ask when the user writes next"
+        "this message came from a messaging channel, where only the owner's own Slack "
+        "or Discord message can raise this card; tell the user which server the work needs"
     ),
     "no_dashboard_turn": "this request did not come from a message sent in the dashboard",
     "no_live_slot": "this session is not open in a dashboard tab, so nobody would see the card",

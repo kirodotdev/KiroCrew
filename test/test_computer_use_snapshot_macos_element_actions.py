@@ -229,7 +229,9 @@ class TestTheKeyboardBorrowsTheKeyWindow:
             typing = macos_driver.type_text_macos
             real = typing.type_into
             monkeypatch.setattr(
-                typing, "type_into", lambda *a: held.append(typing.TURN.locked()) or real(*a)
+                typing,
+                "type_into",
+                lambda *a, **k: held.append(typing.TURN.locked()) or real(*a, **k),
             )
             return backend.type_text(_APP, rec, "x")
 

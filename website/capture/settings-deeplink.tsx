@@ -10,12 +10,12 @@
  *
  * The Voice tab is the surface that makes ownership visible, because it holds
  * two collapsible groups and one is NESTED in the other: `PushToTalkConfig`'s
- * "Start dictation with a key" is the last child of "Fine-tuning". A reveal
+ * "Dictation key" is the last child of "Fine-tuning". A reveal
  * that is not scoped to the group holding the target opens both.
  *
  * Scenes: ?scene=plain    -> an ordinary visit (/settings/voice); Fine-tuning
  *                            stays collapsed, Streaming is not on the page.
- *         ?scene=deeplink  -> /settings/voice?highlight=voice.streaming; only
+ *         ?scene=deeplink  -> /settings/voice?highlight=voice.show-words-while-i-speak; only
  *                            the owning group reveals and the row is ringed.
  * Theme:  &theme=dark|light
  */
@@ -38,7 +38,7 @@ const scene = params.get('scene') === 'deeplink' ? 'deeplink' : 'plain'
 document.documentElement.setAttribute('data-theme', params.get('theme') || 'dark')
 
 const entry = scene === 'deeplink'
-  ? '/settings/voice?highlight=voice.streaming'
+  ? '/settings/voice?highlight=voice.show-words-while-i-speak'
   : '/settings/voice'
 
 // What the real `api.sttConfig()` / `api.sttStatus()` would answer, seeded

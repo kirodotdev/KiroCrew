@@ -77,7 +77,7 @@ const AboutPanel = lazy(() =>
 const KiroAccountPanel = lazy(() =>
   import('./developer/KiroAccountPanel').then(m => ({ default: m.KiroAccountPanel })),
 )
-import { SettingsCard } from '../components/settings'
+import { SettingsCard, SettingsLearnMore } from '../components/settings'
 
 import { i18nT } from '../i18n/t'
 import { usePreviewFlag } from '../hooks/usePreviewFlag'
@@ -390,7 +390,7 @@ export default function SettingsPage() {
           </div>
         )}
         {tab === 'usage' && <OverviewPage only="usage" />}
-        {tab === 'general' && <><GeneralSettings /><ImportPanel /></>}
+        {tab === 'general' && <><GeneralSettings /><ImportPanel /><SettingsLearnMore doc="dashboard.md#general" /></>}
         {tab === 'memory' && <MemoryPanel />}
         {tab === 'kiro-account' && (
           <Suspense fallback={<ContentSkeleton rows={6} />}>

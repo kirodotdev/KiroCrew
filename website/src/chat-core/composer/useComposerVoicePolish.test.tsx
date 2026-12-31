@@ -49,11 +49,13 @@ vi.mock('../../api/client', () => ({
 }))
 
 import { useComposerVoice, composerVoiceInputProps, _resetMicOwner } from './useComposerVoice'
+import { newOwnDraft } from './ownDraft'
 
 const BASE = { enabled: true, available: true, streaming: false, dictation_panel: true, provider: 'local' }
 
 function mount(polish: boolean) {
   const inputRef = { current: '' }
+  const own = newOwnDraft()
   // Mutable so a test can simulate the user switching chat slots mid-flight, which
   // is the only way to exercise the response's ownership check.
   const slot = { current: 'slot-a' }
@@ -70,11 +72,12 @@ function mount(polish: boolean) {
       sessionId: slot.current,
       inputRef,
       setInput: (v: string) => { inputRef.current = v },
+      own,
     }),
     { wrapper },
   )
   const switchSlot = (id: string) => { slot.current = id; view.rerender() }
-  return { view, inputRef, switchSlot, deliver: fx.captured.onText as unknown as Delivery }
+  return { view, inputRef, own, switchSlot, deliver: fx.captured.onText as unknown as Delivery }
 }
 
 let sttPolish: ReturnType<typeof vi.fn>
@@ -88,12 +91,13 @@ beforeEach(() => {
 
 describe('transcript polish — the switch is the consent', () => {
   it('sends nothing when stt.polish is off', async () => {
-    const { inputRef, deliver } = mount(false)
+    const { inputRef, own, deliver } = mount(false)
 
     await act(async () => { deliver('hello there', 'slot-a', 'batch') })
 
     // The transcript still lands: the recogniser's own text is never withheld.
     expect(inputRef.current).toBe('hello there')
+    expect(own.of('hello there')).toBe('hello there')
     // And no request was made at all, so an install with the switch off sends
     // nothing anywhere even if the server would have refused it.
     expect(sttPolish).not.toHaveBeenCalled()
@@ -107,7 +111,7 @@ describe('transcript polish: never on a hands-free capture', () => {
     await act(async () => { await view.result.current.startVoice({ duplex: true }) })
     await act(async () => { deliver('did you see the game', 'slot-a', 'batch') })
     expect(inputRef.current).toBe('did you see the game')
-    // Words a hands-free session hears go to no model before its addressee check.
+    // Words a hands-free session hears go to the agent as they are.
     expect(sttPolish).not.toHaveBeenCalled()
 
     sttPolish.mockResolvedValue({ ok: true, changed: false, text: 'hello', original: 'hello' })
@@ -121,7 +125,7 @@ describe('transcript polish: never on a hands-free capture', () => {
 describe('transcript polish — replacement', () => {
   it('replaces the transcript it wrote, after the transcript is already usable', async () => {
     sttPolish.mockResolvedValue({ ok: true, changed: true, text: 'Hello there.', original: 'hello there' })
-    const { inputRef, deliver } = mount(true)
+    const { view, inputRef, own, deliver } = mount(true)
 
     await act(async () => { deliver('hello there', 'slot-a', 'batch') })
 
@@ -129,6 +133,9 @@ describe('transcript polish — replacement', () => {
     // moment the request goes out.
     expect(sttPolish).toHaveBeenCalledWith('hello there')
     await waitFor(() => expect(inputRef.current).toBe('Hello there.'))
+    // A model wrote it now, so it is not the person's own text, on the field or off it.
+    expect(own.of('Hello there.')).toBeUndefined()
+    expect(view.result.current.lastWrite()?.polished).toBe(true)
   })
 
   it('rewrites only its own span, leaving text that was already in the composer', async () => {

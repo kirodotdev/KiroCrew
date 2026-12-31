@@ -5,6 +5,7 @@ import { X } from 'lucide-react'
 
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { useDocumentImeLatch } from '../hooks/useImeGuard'
+import { useScrollEdgesY } from '../hooks/useScrollEdges'
 import { i18nT } from '../i18n/t'
 import { guideTrustRoot, GuideTrustRootProvider, useGuideTrustRoot } from '../guide/trustRoot'
 interface ModalProps {
@@ -96,7 +97,25 @@ const SPRING = { type: 'spring' as const, stiffness: 500, damping: 35 }
 function ModalDialog({ onClose, title, ariaLabel, footer, headerActions, maxWidth, height, layoutId, dismissDisabled = false, interactionDisabled = false, guideTrustRoot: trustRootProp = false, returnFocusTo, deferInitialFocus = false, children }: ModalDialogProps) {
   // Asked for, or opened from inside a trust-root region (it portals out of it).
   const trustRoot = useGuideTrustRoot() || trustRootProp
-  const dialogRef = useRef<HTMLDivElement>(null)
+  const dialogRef = useRef<HTMLDivElement | null>(null)
+  const [attachScroll, edges, remeasure] = useScrollEdgesY<HTMLDivElement>()
+  const panelRef = useCallback((node: HTMLDivElement | null) => {
+    dialogRef.current = node
+    attachScroll(node)
+  }, [attachScroll])
+  const hasBody = children != null && children !== false && children !== ''
+  const hasFooter = !!footer
+  // At its cap the panel keeps its size while a part changes: a title that
+  // grows in place, a footer that goes. So each part is watched too.
+  useEffect(() => {
+    if (!dialogRef.current || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(remeasure)
+    for (const part of dialogRef.current.children) ro.observe(part)
+    return () => ro.disconnect()
+  }, [remeasure, hasBody, hasFooter])
+  // MORE_BELOW_MASK's fade, only in the low windows where the dialog itself
+  // scrolls: no scrollbar shows at rest, and the buttons can be below the edge.
+  const moreBelow = edges.bottom ? '[@media(max-height:280px)]:[mask-image:linear-gradient(to_bottom,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))] [@media(max-height:280px)]:[-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))]' : ''
   const dismiss = useCallback(() => { if (!dismissDisabled) onClose() }, [dismissDisabled, onClose])
   const reactId = useId()
   const titleId = `${reactId}-title`
@@ -169,7 +188,7 @@ function ModalDialog({ onClose, title, ariaLabel, footer, headerActions, maxWidt
 
   const dialog = (
     <motion.div
-      ref={dialogRef}
+      ref={panelRef}
       role="dialog"
       aria-modal="true"
       aria-hidden={interactionDisabled || undefined}
@@ -181,15 +200,16 @@ function ModalDialog({ onClose, title, ariaLabel, footer, headerActions, maxWidt
       onKeyDown={isolateKeys}
       {...(trustRoot ? guideTrustRoot : {})}
       {...motionProps}
-      className={`bg-card border border-border rounded-xl shadow-2xl w-full flex flex-col ${interactionDisabled ? 'pointer-events-none' : 'pointer-events-auto'} overflow-hidden outline-hidden`}
+      className={`bg-card border border-border rounded-xl shadow-2xl w-full flex flex-col ${interactionDisabled ? 'pointer-events-none' : 'pointer-events-auto'} overflow-hidden [@media(max-height:280px)]:overflow-y-auto ${moreBelow} outline-hidden`}
       style={{ maxWidth, height, maxHeight: '90vh' }}
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-3 px-5 min-h-12 py-2 shrink-0 border-b border-border">
         {/* Four lines at most, in every window: a question has to name what it is
             about, and a name of hundreds of letters without a limit would push the
-            buttons off a phone held sideways. A window only about 200px high can
-            still clip them under a four-line title. */}
+            buttons off a phone held sideways. In a window up to 280px high, a page at
+            400% zoom, title and buttons can leave no room: the body then keeps 48px
+            and the dialog scrolls. */}
         <span id={titleId} className="text-base font-semibold text-text-strong line-clamp-4 break-words">{title}</span>
         <div className="flex items-center gap-1.5 shrink-0">
           {headerActions}
@@ -206,8 +226,8 @@ function ModalDialog({ onClose, title, ariaLabel, footer, headerActions, maxWidt
       {/* Body — skipped entirely when the caller renders nothing, so a
           footer-only dialog (e.g. the shared confirm with no detail line)
           doesn't show an empty padded band between header and footer. */}
-      {children != null && children !== false && children !== '' && (
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 py-4">
+      {hasBody && (
+        <div className="flex-1 min-h-0 [@media(max-height:280px)]:min-h-12 overflow-y-auto overflow-x-hidden px-5 py-4">
           {children}
         </div>
       )}

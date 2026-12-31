@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.channel_host import deliver, inbox_worker, wake_rights
+from kiro_crew.channel_host import chat_gone, deliver, inbox_worker, wake_rights
 from kiro_crew.channel_host.wake_receiver import build
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
@@ -254,7 +254,7 @@ async def test_a_loop_job_is_no_schedule_of_the_chat(
         return "dashboard:tab-1"
 
     monkeypatch.setattr(chat_wakes, "session_key_of", session_key)
-    monkeypatch.setattr(chat_wakes, "governance_refusal", lambda *_a: None)
+    monkeypatch.setattr(chat_wakes, "governance_refusal", lambda *_a, **_k: None)
     wakes = await _started()
     try:
         job_id = await _loop(wakes)
@@ -664,12 +664,12 @@ async def test_a_gone_chat_loses_its_loop_jobs(
     key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """NU-A13: a chat whose transcript is gone for good takes its loops with it."""
-    monkeypatch.setattr(chat_wakes, "_is_gone", lambda *_a: True)
-    monkeypatch.setattr(chat_wakes, "_is_trashed", lambda _chat: False)
+    monkeypatch.setattr(chat_gone, "is_gone", lambda *_a: True)
+    monkeypatch.setattr(chat_gone, "is_trashed", lambda _chat: False)
     wakes = await _started()
     try:
         job_id = await _loop(wakes)
-        await wakes._forget(CHAT, wakes._orch.dashboard_state, chat_wakes._GONE_SECS)
+        await wakes.reader._forget(CHAT, wakes._orch.dashboard_state, chat_gone.GONE_SECS)
         assert wakes.cron is not None and wakes.cron.get_job(job_id) is None
         assert wakes.loops.store is not None and job_id not in wakes.loops.store.rows
     finally:
@@ -776,7 +776,7 @@ async def test_its_wake_in_a_closed_chat_waits_with_a_reminders_note(
     async def tell(_state: Any, at: Conversation, _wake_id: str, *, due: float, said: str):
         told.append((at, said))
 
-    monkeypatch.setattr(chat_wakes, "_is_gone", lambda _state, _chat, _late: False)
+    monkeypatch.setattr(chat_gone, "is_gone", lambda _state, _chat, _late: False)
     wakes = await _started()
     try:
         monkeypatch.setattr(wakes.reader._notes, "tell", tell)
@@ -1164,9 +1164,9 @@ async def test_a_gone_chat_kept_only_by_stopped_loops_frees_its_inbox(
         await _wake(wakes, job_id, chat)
         await wakes.loops.stop(job_id, "manual")
         await async_wait_until(lambda: not wakes.reader.reading(CHAT))
-        monkeypatch.setattr(chat_wakes, "_is_gone", lambda *_a: True)
-        monkeypatch.setattr(chat_wakes, "_is_trashed", lambda _chat: False)
-        assert await wakes.reclaim() == 1
+        monkeypatch.setattr(chat_gone, "is_gone", lambda *_a: True)
+        monkeypatch.setattr(chat_gone, "is_trashed", lambda _chat: False)
+        assert await wakes.reader.reclaim() == 1
         assert wakes.loops.jobs_of(CHAT) == []
     finally:
         await wakes.stop()
@@ -1378,3 +1378,45 @@ def test_its_turn_is_the_loops_own_cycle(monkeypatch: pytest.MonkeyPatch) -> Non
     runs.clear()
     deliver._start_loop_turn(state, slot, "p", nudge, untrusted=False, delivery="schq_j_2")
     assert "_card_origin" not in runs[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loops_on", [False, True])
+@pytest.mark.parametrize("claim_on", [False, True])
+async def test_a_loops_wake_meets_no_schedule_policy_check_with_either_switch(
+    key: None,
+    home: Path,
+    host: Host,
+    chat: Chat,
+    monkeypatch: pytest.MonkeyPatch,
+    loops_on: bool,
+    claim_on: bool,
+) -> None:
+    """``channel_servers.loops_on_schedule`` and ``wake_policy_at_claim``, each on or off:
+    a loop's wake keeps the loop's own rules (its cycles, budget and host reads), so neither
+    its fire nor the Receiver's claim judges it against a schedule's policy."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard import dev_switches_at_start
+
+    cfg = KiroCrewConfig()
+    cfg.channel_servers.loops_on_schedule = loops_on
+    cfg.channel_servers.wake_policy_at_claim = claim_on
+    dev_switches_at_start.record(cfg)
+    judged: list[Any] = []
+
+    def refused(*args: Any, **kw: Any) -> str:
+        judged.append((args, kw))
+        return "Error: cron scheduling blocked by governance policy"
+
+    monkeypatch.setattr(chat_wakes, "governance_refusal", refused)
+    orch = _orch()
+    orch._cfg = cfg
+    wakes = build(orch, ENTRY)
+    await wakes.start()
+    try:
+        assert wakes.policy_at_claim is claim_on
+        job_id = await _loop(wakes)
+        await _wake(wakes, job_id, chat)
+        assert judged == [] and len(chat.taken) == 1
+    finally:
+        await wakes.stop()

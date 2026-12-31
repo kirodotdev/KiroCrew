@@ -131,9 +131,10 @@ Current status:
   not stop an update. When the next quit's update cannot go in either, the app stays closed,
   so that you can always quit it. Then, and in an update with a progress window, a box says
   for half a minute why it did not go in and what you
-  can do. If the installer is ended half way, or the power
-  fails within half a minute of an update that was not unpacked beforehand, run it
-  again: it always puts a whole version in place. What it did is in
+  can do. If the installer is ended half way, run it
+  again: it always puts a whole version in place. The new version is written to the disk
+  before it takes the place of the old one, so a power cut after that leaves an app that
+  starts. What the installer did is in
   `%LOCALAPPDATA%\kirocrew-desktop-updater\install.log` (an install for all users
   writes no log).
 - **An update needs about 2 GB of free disk space**, because the old and the new

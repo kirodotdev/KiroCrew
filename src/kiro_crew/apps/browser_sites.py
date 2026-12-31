@@ -30,6 +30,22 @@ update that drops a site ends it at the next call:
 * the browser op route (``dashboard/handlers/browser_ops.py``) holds those
   sessions to the approved pages, so a page off the list is refused and blanked.
 
+Read-only apps (``permissions.browserReadOnly: true``): the app's agent may open and
+read pages on its sites, never act on them. Every op whose
+``op_classes.host_trust_class`` is not ``read`` is refused (``read_only_app``) for the
+app's own sessions, whoever approved it: the tool gate's ``app-browser-read-only``
+row refuses it before any card (:func:`gate_refusal`), and the op route refuses it
+again for every caller, an app's ``ctx.browser`` included (:func:`op_refusal`). The
+route is the check that holds; the gate only spares a card. The flag is a
+restriction, so any value but ``false`` keeps it on (:func:`read_only_declared`).
+
+An approval is stored with the mode it was given under: while the app is read-only,
+each ``browserSites`` grant entry, and each site the owner adds, is
+``read-only:<site>`` (:func:`grant_form`). Such an entry is in force only while the
+manifest still says read-only, so an update or a live edit that drops the flag
+holds every site for the owner's approval again instead of turning clicking and
+typing on there.
+
 Nothing here names an app.
 """
 
@@ -38,16 +54,91 @@ from __future__ import annotations
 import logging
 import re
 import threading
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from kiro_crew.apps.app_hosts import frame_origin_refusal
 
 # The calls the row never approves (each asks the person on the card) follow the
 # rule a person's site grant follows too.
-from kiro_crew.browser_harness.op_classes import card_only
+from kiro_crew.browser_harness.op_classes import CLASS_READ, card_only, host_trust_class
 
 logger = logging.getLogger(__name__)
+
+#: The manifest key under ``permissions`` that makes the app's browser read-only.
+READ_ONLY_KEY = "browserReadOnly"
+#: The refusal code of an op a read-only app's session may not run.
+READ_ONLY_CODE = "read_only_app"
+READ_ONLY_TEXT = (
+    "this app's browser is read-only: the agent may only open, scroll and read pages on "
+    "its approved sites; every op that clicks, types, presses keys, uploads, answers a "
+    "dialog or runs a script is refused, and no approval changes that"
+)
+#: The prefix of a grant entry or an owner-added site given while the app was read-only.
+READ_ONLY_PREFIX = "read-only:"
+#: An app's page ops (``ops.APP_OPS``: ``pick``, ``locate``) only read the page.
+_APP_READ_OPS = frozenset({"pick", "locate"})
+
+
+def read_only_declared(permissions: Any) -> bool:
+    """Whether a manifest's ``permissions`` (parsed or a raw dict) make its browser read-only.
+
+    A restriction: absent or exactly ``false`` is off, any other value is on, so a
+    malformed flag keeps the browser read-only.
+    """
+    if isinstance(permissions, dict):
+        return READ_ONLY_KEY in permissions and permissions[READ_ONLY_KEY] is not False
+    return getattr(permissions, READ_ONLY_KEY, False) is True
+
+
+def grant_form(site: str, read_only: bool) -> str:
+    """How *site* is stored when approved or added in that mode."""
+    return f"{READ_ONLY_PREFIX}{site}" if read_only else site
+
+
+def read_only_op_allowed(op: str, args: Any, *, app_op: bool = False) -> bool:
+    """Whether a read-only app's session may run *op*: only class ``read`` ops.
+
+    *app_op* is an in-gateway caller's own page op (``pick``, ``locate``), which reads.
+    """
+    if app_op and op in _APP_READ_OPS:
+        return True
+    args = args if isinstance(args, dict) else {}
+    if op == "tabs" and str(args.get("action") or "list") == "list":
+        # Listing the session's own tabs reads; no host grant names it, so it has no class.
+        return True
+    return host_trust_class(op, args) == CLASS_READ
+
+
+def app_browser_mode(app: str) -> Literal["act", "read_only", "unknown"]:
+    """Read the named app's mode without treating a failed read as a mode transition."""
+    if not isinstance(app, str) or not app:
+        return "act"
+    try:
+        from kiro_crew.apps.manager import get_app_manifest  # noqa: PLC0415
+
+        manifest = get_app_manifest(app)
+        if manifest is None:
+            return "unknown"
+        return "read_only" if read_only_declared(manifest.permissions) else "act"
+    except Exception:  # noqa: BLE001 - a missing declaration cannot authorize acting
+        logger.warning("could not read whether an app's browser is read-only", exc_info=True)
+        return "unknown"
+
+
+def app_browser_read_only(app: str) -> bool:
+    """Fail closed wherever the caller only needs to know whether acting is allowed."""
+    return app_browser_mode(app) != "act"
+
+
+def op_refusal(app: str, op: str, args: Any, *, app_op: bool = False) -> dict[str, Any] | None:
+    """The op route's refusal of *op* for a session *app* owns, or None. Blocking."""
+    if not app or read_only_op_allowed(op, args, app_op=app_op):
+        return None
+    if not app_browser_read_only(app):
+        return None
+    return {"ok": False, "code": READ_ONLY_CODE, "error": READ_ONLY_TEXT}
+
 
 #: The manifest key under ``permissions``, and the grant family that stores it.
 GRANT_FAMILY = "browserSites"
@@ -289,6 +380,26 @@ def gate_grants(facts: Any) -> bool:
     return True
 
 
+def gate_refusal(facts: Any) -> bool:
+    """Whether the tool gate's ``app-browser-read-only`` row refuses this call.
+
+    Any session that carries a read-only app (its dashboard slots, and a subagent or
+    channel session it spawned too) calling ``@kirocrew-core/browser`` with an op that
+    is not class ``read``, or with params the row cannot read. A deny, so it never
+    asks: a card a person approves in a hurry cannot turn a click on. Reads the
+    manifest only for a browser call of an app.
+    """
+    call = facts.call
+    if not facts.app or call.mcp_server != BROWSER_SERVER or call.mcp_tool != BROWSER_TOOL:
+        return False
+    params = call.raw_params
+    op = params.get("op") if isinstance(params, dict) else None
+    args = (params.get("args") or {}) if isinstance(params, dict) else None
+    if isinstance(op, str) and isinstance(args, dict) and read_only_op_allowed(op, args):
+        return False
+    return app_browser_read_only(facts.app)
+
+
 def _declared(permissions: Any) -> list[str]:
     """The entries a manifest's ``permissions`` (parsed or a raw dict) declare."""
     if isinstance(permissions, dict):
@@ -297,19 +408,42 @@ def _declared(permissions: Any) -> list[str]:
 
 
 def browser_site_grant_entries(permissions: Any) -> dict[str, list[str]]:
-    """The :data:`GRANT_FAMILY` entries a manifest's ``permissions`` declare."""
-    return {GRANT_FAMILY: _declared(permissions)}
+    """The :data:`GRANT_FAMILY` entries a manifest's ``permissions`` declare, in their
+    stored form (:func:`grant_form`): ``read-only:<site>`` while the app is read-only."""
+    read_only = read_only_declared(permissions)
+    return {GRANT_FAMILY: [grant_form(e, read_only) for e in _declared(permissions)]}
 
 
-def _approved(app: str, declared: list[str]) -> list[str]:
-    """The *declared* entries in *app*'s approved-grants set, read fresh."""
+def _forms(site: str, read_only: bool) -> tuple[str, ...]:
+    """The stored forms that put *site* in force in that mode.
+
+    A read-only app accepts a plain approval too (it covered more); an app that may
+    act accepts only a plain one.
+    """
+    return (grant_form(site, True), site) if read_only else (site,)
+
+
+def _approved(app: str, declared: list[str], read_only: bool = False) -> list[str]:
+    """The *declared* entries approved in *app*'s approved-grants set for that mode, read fresh."""
     if not declared:
         return []
     # Deferred: the facade's family imports ``point_grants``, which imports this module.
     from kiro_crew.apps.manager import staged_app_grants  # noqa: PLC0415
 
-    approved = set(staged_app_grants(app, GRANT_FAMILY, lambda: declared))
-    return [entry for entry in declared if entry in approved]
+    forms = [form for entry in declared for form in _forms(entry, read_only)]
+    approved = set(staged_app_grants(app, GRANT_FAMILY, lambda: forms))
+    return [e for e in declared if not approved.isdisjoint(_forms(e, read_only))]
+
+
+def _record_in_mode(record: dict[str, list[str]], read_only: bool) -> dict[str, list[str]]:
+    """Project owner additions into this mode; keep other-mode sites visible for owner edits."""
+    added: list[str] = []
+    inactive: list[str] = []
+    for entry in record["added"]:
+        site = entry.removeprefix(READ_ONLY_PREFIX)
+        if entry_refusal(site) is None:
+            (added if entry == grant_form(site, read_only) else inactive).append(site)
+    return {**record, "added": list(dict.fromkeys(added)), "inactive": inactive}
 
 
 def _owner_record(app: str) -> dict[str, list[str]]:
@@ -334,9 +468,13 @@ def _owner_added(record: dict[str, list[str]]) -> list[str]:
     return valid[:MAX_OWNER_SITES]
 
 
-def _site_state(app: str, declared: list[str]) -> tuple[list[str], list[str], dict[str, list[str]]]:
-    """``(valid declared, approved declared, owner record)`` for *app*, read fresh."""
-    return _site_state_from(app, declared, _owner_record(app))
+def _site_state(app: str, permissions: Any) -> tuple[list[str], list[str], dict[str, list[str]]]:
+    """``(valid declared, approved declared, owner record)`` for *app*, read fresh.
+
+    The record's ``added`` sites are the ones in force in the manifest's mode
+    (:func:`_record_in_mode`).
+    """
+    return _site_state_from(app, permissions, _owner_record(app))
 
 
 def effective_sites(
@@ -369,7 +507,7 @@ def app_browser_sites(app: str) -> tuple[str, ...]:
         manifest = get_app_manifest(app)
         if manifest is None:
             return ()
-        sites = effective_sites(*_site_state(app, _declared(manifest.permissions)))
+        sites = effective_sites(*_site_state(app, manifest.permissions))
         if not sites or not is_app_enabled(app):
             return ()
         if third_party_ceiling_closed(app) is not None:
@@ -402,8 +540,11 @@ def site_rows(
     added = _owner_added(record)
     granted = set(approved) | set(added)
     rows: list[dict[str, str]] = []
-    for site in dict.fromkeys([*declared, *added]):
-        if site in removed and site not in added:
+    inactive = record.get("inactive", [])
+    for site in dict.fromkeys([*declared, *added, *inactive]):
+        if site not in declared and site not in added:
+            status = STATUS_DISABLED
+        elif site in removed and site not in added:
             status = STATUS_REMOVED
         elif site in disabled:
             status = STATUS_DISABLED
@@ -421,7 +562,7 @@ def app_site_rows(app: str) -> list[dict[str, str]] | None:
     manifest = get_app_manifest(app)
     if manifest is None:
         return None
-    return site_rows(*_site_state(app, _declared(manifest.permissions)))
+    return site_rows(*_site_state(app, manifest.permissions))
 
 
 #: What the owner's route may do to one site. Only ``add`` widens what the app's agent
@@ -466,55 +607,69 @@ def site_change(app: str, action: str, site: str) -> list[dict[str, str]]:
         manifest = get_app_manifest(app) if meta is not None else None
         if meta is None or manifest is None:
             raise SiteChangeError("not_found", "app is not installed")
-        return _edit_record(app, meta.installedAt, _declared(manifest.permissions), action, site)
+        return _edit_record(app, meta.installedAt, manifest.permissions, action, site)
 
 
 def _edit_record(
-    app: str, installed_at: str, declared: list[str], action: str, site: str
+    app: str, installed_at: str, permissions: Any, action: str, site: str
 ) -> list[dict[str, str]]:
-    """:func:`site_change`'s edit of the owner record, under the app's record lock."""
+    """:func:`site_change`'s edit of the owner record, under the app's record lock.
+
+    An add is stored in the manifest's mode (:func:`grant_form`), so a site the owner
+    added while the app was read-only stays read-only.
+    """
     from kiro_crew.apps import protected_app_state  # noqa: PLC0415
 
+    declared = _declared(permissions)
+    read_only = read_only_declared(permissions)
+    stored = grant_form(site, read_only)
     with protected_app_state.owner_browser_sites_update(app, installed_at) as record:
         listed = {
-            row["site"]
-            for row in site_rows(*_site_state_from(app, declared, record))
+            row["site"]: row["status"]
+            for row in site_rows(*_site_state_from(app, permissions, record))
             if row["status"] != STATUS_REMOVED
         }
         if action == "add":
             refusal = entry_refusal(site)
             if refusal is not None:
                 raise SiteChangeError("bad_site", f"site is {refusal}")
-            if site not in record["added"] and len(record["added"]) >= MAX_OWNER_SITES:
+            by_site = {e.removeprefix(READ_ONLY_PREFIX): e for e in record["added"]}
+            in_mode = _record_in_mode(record, read_only)["added"]
+            if site not in in_mode and len(in_mode) >= MAX_OWNER_SITES:
                 raise SiteChangeError("too_many", f"at most {MAX_OWNER_SITES} added sites per app")
-            if site not in record["added"]:
-                record["added"].append(site)
+            by_site[site] = stored
+            record["added"] = list(by_site.values())
             record["removed"] = [e for e in record["removed"] if e != site]
             record["disabled"] = [e for e in record["disabled"] if e != site]
         elif site not in listed:
             raise SiteChangeError("not_listed", "that site is not on this app's list")
         elif action == "remove":
-            record["added"] = [e for e in record["added"] if e != site]
+            record["added"] = [
+                e for e in record["added"] if e.removeprefix(READ_ONLY_PREFIX) != site
+            ]
             record["disabled"] = [e for e in record["disabled"] if e != site]
             if site in declared and site not in record["removed"]:
                 record["removed"].append(site)
-        elif site not in record["disabled"]:
+        elif listed[site] != STATUS_DISABLED:
             record["disabled"].append(site)
-        rows = site_rows(*_site_state_from(app, declared, record))
+        rows = site_rows(*_site_state_from(app, permissions, record))
     return rows
 
 
 def _site_state_from(
-    app: str, declared: list[str], record: dict[str, list[str]]
+    app: str, permissions: Any, record: dict[str, list[str]]
 ) -> tuple[list[str], list[str], dict[str, list[str]]]:
-    """``(valid declared, approved declared, record)`` with the owner record given.
+    """``(valid declared, approved declared, record in mode)`` with the owner record given.
 
     A declaration that fails validation counts as none: ``app.json`` is in the app's
-    own writable tree, so it is re-checked on every read.
+    own writable tree, so it is re-checked on every read, the read-only flag with it.
     """
+    declared = _declared(permissions)
+    read_only = read_only_declared(permissions)
+    view = _record_in_mode(record, read_only)
     if not declared or browser_site_errors(declared):
-        return [], [], record
-    return declared, _approved(app, declared), record
+        return [], [], view
+    return declared, _approved(app, declared, read_only), view
 
 
 def browser_sites_grant_row(name: str, manifest: Any) -> dict[str, Any]:
@@ -534,18 +689,26 @@ def browser_sites_grant_row(name: str, manifest: Any) -> dict[str, Any]:
     declared = _declared(permissions)
     if not declared:
         return {}
-    approved = _approved(name, declared)
+    read_only = read_only_declared(permissions)
+    approved = _approved(name, declared, read_only)
     valid = not browser_site_errors(declared)
     try:
-        record = _owner_record(name)
-        held = {*record["removed"], *record["disabled"], *record["added"]}
+        record = _record_in_mode(_owner_record(name), read_only)
+        held = {*record["removed"], *record["disabled"], *_owner_added(record)}
     except (OSError, ValueError):
         # The owner's rulings are unknown, so nothing is offered for approval.
         logger.warning("could not read the owner's browser sites of an app", exc_info=True)
         valid = False
         held = set()
     staged = [e for e in declared if e not in approved and e not in held] if valid else []
-    return {"browserSitesGrant": {"approved": approved, "staged": staged}}
+    row: dict[str, Any] = {
+        "approved": [grant_form(e, read_only) for e in approved],
+        "staged": [grant_form(e, read_only) for e in staged],
+    }
+    if read_only:
+        # The trust prompt says what an approval here allows.
+        row["readOnly"] = True
+    return {"browserSitesGrant": row}
 
 
 __all__ = [
@@ -556,6 +719,17 @@ __all__ = [
     "NO_PAGES",
     "SITE_ACTIONS",
     "SiteChangeError",
+    "READ_ONLY_CODE",
+    "READ_ONLY_KEY",
+    "READ_ONLY_PREFIX",
+    "READ_ONLY_TEXT",
+    "app_browser_mode",
+    "app_browser_read_only",
+    "gate_refusal",
+    "grant_form",
+    "op_refusal",
+    "read_only_declared",
+    "read_only_op_allowed",
     "app_site_rows",
     "effective_sites",
     "site_change",

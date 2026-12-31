@@ -17,7 +17,8 @@ on the class. This module never imports :mod:`kiro_crew.session_allocation` at r
 
 Instance fields read: ``_deps``, ``_owner``, ``state``.
 
-Through ``state`` it adds to ``superseded_speculative_starts``.
+Through ``state`` it adds to ``superseded_speculative_starts``. On the announcement's event
+(``start_tries.StartEnd``) it counts the claims that wait.
 """
 
 from __future__ import annotations
@@ -26,6 +27,8 @@ import asyncio
 import time
 from typing import TYPE_CHECKING
 
+from kiro_crew.agent_sdk.start_tries import note_engines_spent
+from kiro_crew.session_allocation_parts.errors import SpeculativeResumeRefused
 from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:
@@ -54,37 +57,53 @@ async def _wait_for_joined_start(
     caller (a Stop of the waiting turn) propagates and leaves the start running.
     """
     started, priority, _resume, token, task = entry
-    if not (start_priority is StartPriority.FOREGROUND and priority is StartPriority.BACKGROUND):
-        await started.wait()
-        return
-    budget = float(self._owner._cfg.agent.session_start_timeout_secs)
-    waited_from = time.monotonic()
+    started.claims_waiting += 1
     try:
-        await asyncio.wait_for(started.wait(), timeout=budget)
-        return
-    except TimeoutError:
-        # The start can end between the timeout and this line; its cleanup has run, so
-        # a token added now would never be removed.
-        if started.is_set():
+        if (start_priority, priority) != (StartPriority.FOREGROUND, StartPriority.BACKGROUND):
+            await started.wait()
             return
-    self._deps.logger.warning(
-        "session %s: a person's claim waited %.1fs for a background resume prefetch that "
-        "did not finish; ending the prefetch and starting the session at FOREGROUND",
-        key,
-        time.monotonic() - waited_from,
-    )
-    self.state.superseded_speculative_starts.add(token)
-    if task is not None and task is not asyncio.current_task() and not task.done():
-        task.cancel()
+        budget = float(self._owner._cfg.agent.session_start_timeout_secs)
+        waited_from = time.monotonic()
         try:
-            await asyncio.wait_for(started.wait(), timeout=PREFETCH_UNWIND_WAIT_SECS)
+            await asyncio.wait_for(started.wait(), timeout=budget)
+            return
         except TimeoutError:
-            self._deps.logger.warning(
-                "session %s: the cancelled resume prefetch has not unwound after %.0fs; "
-                "starting the session anyway",
-                key,
-                PREFETCH_UNWIND_WAIT_SECS,
-            )
+            # The start can end between the timeout and this line; its cleanup has run, so
+            # a token added now would never be removed.
+            if started.is_set():
+                return
+        self._deps.logger.warning(
+            "session %s: a person's claim waited %.1fs for a background resume prefetch that "
+            "did not finish; ending the prefetch and starting the session at FOREGROUND",
+            key,
+            time.monotonic() - waited_from,
+        )
+        self.state.superseded_speculative_starts.add(token)
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+            try:
+                await asyncio.wait_for(started.wait(), timeout=PREFETCH_UNWIND_WAIT_SECS)
+            except TimeoutError:
+                self._deps.logger.warning(
+                    "session %s: the cancelled resume prefetch has not unwound after %.0fs; "
+                    "starting the session anyway",
+                    key,
+                    PREFETCH_UNWIND_WAIT_SECS,
+                )
+    finally:
+        started.claims_waiting -= 1
+        note_engines_spent(started.engines_spent)
+
+
+def _start_failed(exc: BaseException, speculative: bool) -> bool:
+    """Whether *exc* says that the agent could not start.
+
+    A start ahead of a message that found nothing to load, or that the next click or
+    message cancelled, did not fail: the chat starts with its message.
+    """
+    if isinstance(exc, SpeculativeResumeRefused):
+        return False
+    return not (speculative and isinstance(exc, asyncio.CancelledError))
 
 
 def _start_is_ending(entry: SpeculativeStart) -> bool:

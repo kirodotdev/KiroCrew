@@ -1049,8 +1049,9 @@ async def test_a_whole_start_ends_with_the_search(tmp_path, monkeypatch) -> None
     dash = await asyncio.to_thread(next_start, home)
     await restore(dash)
     assert {"chat-2", "chat-3", "chat-4"} & set(dash._slots) == {"chat-3"}
-    (search,) = [t for t in dash._background_tasks if t.get_name() == "state-line-search"]
-    await await_until(search, what="the search")
+    # None is left when it ended first. The list below is right only after it.
+    for search in [t for t in dash._background_tasks if t.get_name() == "state-line-search"]:
+        await await_until(search, what="the search")
     assert dash.conversation_log is not None
     listed = await asyncio.to_thread(_listed, dash.conversation_log)
     assert {key: listed[key] for key in _RIGHT} == _RIGHT
@@ -1109,7 +1110,9 @@ def test_a_folders_list_keeps_a_chat_whose_close_is_not_found_yet(tmp_path) -> N
 
 def test_the_next_list_after_the_search_has_the_closes_in_order(tmp_path) -> None:
     log = _log(tmp_path)
-    for key, closed_at, changed in [(_PLAIN, 300.0, 1000), (_SHUT, 200.0, 2000)]:
+    # In 2020, two seconds apart: FAT stores two-second stamps and no date before 1980.
+    first = 1_600_000_000
+    for key, closed_at, changed in [(_PLAIN, 300.0, first), (_SHUT, 200.0, first + 2)]:
         head = _head(folder_id="f")
         state = _line(head, {**_CLOSED, "closed_at": closed_at})
         log._path(key).write_bytes(_bytes(head, _row(0), state))

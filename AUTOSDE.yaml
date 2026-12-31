@@ -527,7 +527,13 @@ custom-rules:
           counting or recording spy set through `<mod>.os.<name>` (the stdlib
           module itself) belongs here too when it counts every caller: count
           only calls whose caller is the function under test, or set it on
-          the module's own `os` binding.
+          the module's own `os` binding. The same holds for a NEWLY ADDED
+          count of `builtins.open` (or `io.open`, a `Path` read method) taken
+          around code that leaves work on a thread: cancelling the task does
+          not stop the thread, so its reads join the count
+          (`test_each_archived_chat_is_opened_once`, #63074). Keep that work
+          from starting in the test, or count only the code under test's calls
+          (testing-conventions § Order dependence and shared state).
       12. (D11) A NEWLY ADDED autouse fixture that requests the shared
           `monkeypatch` (use `_floor_monkeypatch`), or a bare
           `monkeypatch.undo()` in a test body (scope the patch with
@@ -751,6 +757,18 @@ custom-rules:
           `test_a_list_reads_each_chat_once`, red on four macOS PRs and once
           on Linux, #60830). Wait in the fixture for the task's own result
           (testing-conventions § Startup tasks).
+      33. (D1) A loop that waits for a task set to empty (`while tasks:`, or
+          `while tasks := [*a, *b]:`) whose body only awaits those tasks
+          (`asyncio.gather`, `asyncio.wait_for(asyncio.gather(...))`, `await
+          task`), when a done callback removes them. On Python 3.12 an await of
+          finished tasks does not yield, so the callback never runs and the
+          loop hangs until pytest-timeout (#63211). Gather the whole set and
+          then `await asyncio.sleep(0)` in the body. Waiting only for
+          unfinished tasks (`if not t.done()`) also ends, but drops the
+          exception of a task that already failed: FLAG it unless the test
+          observes task failures another way. Do not flag a body that already yields (`asyncio.wait`, `await_until`, a
+          sleep) or a set whose task removes itself before it ends
+          (testing-conventions § A hang is a lost run).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
@@ -1423,7 +1441,12 @@ custom-rules:
         bots heard only through "*" until a person writes there. By
         docs/decisions/2026-12-28-a-wake-up-a-listed-slack-senders-turn-sets-follows-the-chats-trust.md,
         a wake-up such a turn sets for its own chat runs as such a turn
-        (`wake_rights.LISTED`), never with more. Still findings
+        (`wake_rights.LISTED`), never with more. By
+        docs/decisions/2026-12-30-a-listed-senders-live-wecom-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md,
+        the same holds on a Bot connected to WeCom through a channel server,
+        for a one-to-one message its server received from WeCom in its
+        current run, from a sender whose id is written in `allow_senders`
+        ("*" admits nobody there). Still findings
         there: a deny-rule override card, a
         confirm-only MCP ask or Approve-for-me answered on such a turn; a new
         "Always allow" saved by anything but the owner's own click in the
@@ -1432,8 +1455,8 @@ custom-rules:
         a Bot that hears its own post, or a run of posts from bots heard
         only through "*" that nothing bounds;
         a grant for a message not proven live or an MCP event wake; the
-        owner label on a post that is not a person's own; and any Slack
-        turn that is trusted while the YOLO grant armed by the gateway's
+        owner label on a post that is not a person's own; and any Slack or
+        WeCom turn that is trusted while the YOLO grant armed by the gateway's
         `--approval yolo` launch flag stands.
       - A grant that skips the re-judge with only the offered key waived,
         PreToolUse hooks, the transport floor, a self-guard key or the
