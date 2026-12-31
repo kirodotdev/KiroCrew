@@ -4262,7 +4262,7 @@
       "engine_load_failed_reload": "Bu kılavuz yüklenemedi. Pano güncellenmiş olabilir: sayfayı yeniden yükleyin veya yeniden deneyin.",
       "error_ended": "Bu rehber zaten sona erdi.",
       "error_generic": "Rehber bunu yapamadı. Yeniden deneyin.",
-      "error_moved": "Bu rehber başka bir sekmede ilerledi ve burada artık güncel. O adımı yeniden deneyin.",
+      "error_moved": "Bu rehber değişti ve burada artık güncel. O adımı yeniden deneyin.",
       "find_ambiguous": "Burada birden fazla denetimin adı “{{label}}”. Kastettiğinizi aşağıdan seçin veya numarasını sohbete yazın.",
       "find_not_found": "“{{label}}” öğesini içeren menüyü veya bölümü açın.",
       "find_nothing_yet": "“{{label}}”, üzerinde işlem yapabileceği bir şey olduğunda görünür.",
