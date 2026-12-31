@@ -1280,7 +1280,10 @@ async def handle_message_transport(
         def _yolo_live() -> bool:
             """Slack's own YOLO (a dashboard-only CLI grant does not reach Slack) or this
             channel's own (``channel_yolo``), read per request: an expiry or ``/yolo off``
-            stops it mid-turn."""
+            stops it mid-turn. Either is the owner's grant: it does not loosen a listed
+            shared user's turn."""
+            if is_shared_listed(user_id):
+                return False
             return is_yolo_mode() or channel_yolo.live(channel)
 
         def _stopped() -> bool:
