@@ -82,10 +82,6 @@ _WSL_LOST_LISTINGS_MAX = 2
 _wsl_fixed: list[tuple[Future[Any], float, bool] | None] = [None]
 #: Each lost /mnt/c/Users listing still running.
 _wsl_lost: list[Future[Any]] = []
-#: Each users folder whose newest finished listing failed (read no name, or a type it could
-#: not read): the gate answers it with an older listing, a reader that needs every profile
-#: cannot (``security.read_gate_disk_targets``).
-_wsl_unread: set[str] = set()
 
 
 def _wsl_windows_profiles(
@@ -282,30 +278,11 @@ def _listed(users: str, devs: frozenset[int] | None) -> _Profiles:
         found = _profiles_under(users, devs)
     except (FileNotFoundError, NotADirectoryError):  # no users folder, as :func:`_folded` answers
         _recorded(users, seq, (), began)
-        _mark_unread(users, seq, False)
         raise
     except OSError:
         _recorded(users, seq, None, began)
-        _mark_unread(users, seq, True)
         raise
-    published = _recorded(users, seq, found, began)
-    _mark_unread(users, seq, any(real is None for _p, real in found))
-    return published
-
-
-def _mark_unread(users: str, seq: int, unread: bool) -> None:
-    """Record whether listing *seq* of *users* left a name unread, if it is the newest one.
-
-    A listing that a later one superseded says nothing about the newest listing, so it
-    changes nothing here (:func:`_recorded` keeps the newest by sequence the same way).
-    """
-    with _WSL_LISTING_LOCK:
-        if _wsl_listed.get(users, (0,))[0] != seq:
-            return
-        if unread:
-            _wsl_unread.add(users)
-        else:
-            _wsl_unread.discard(users)
+    return _recorded(users, seq, found, began)
 
 
 def _table_read() -> dict[str, frozenset[int] | None]:

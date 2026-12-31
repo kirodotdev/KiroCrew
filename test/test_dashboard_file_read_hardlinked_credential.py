@@ -702,44 +702,31 @@ def test_a_hard_link_to_a_case_variant_of_a_refused_name_is_refused(tmp_path, on
     assert _refused(alias) is True
 
 
-def test_an_incomplete_fixed_wsl_users_listing_refuses_a_multi_linked_file(
-    tmp_path, monkeypatch, only_the_test_home
-):
-    # The gate answers a failed listing with the one before it; this list cannot.
-    from kiro_crew import sandbox_probe
-    from kiro_crew.security import paths_wsl_profiles
-
-    users = str(tmp_path / "mnt" / "c" / "Users")
-    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: True)
-    monkeypatch.setattr(paths_wsl_profiles, "_WSL_WINDOWS_USERS", users)
-    alias = _hard_linked_notes(tmp_path)
-    assert _refused(alias) is False  # its newest listing read every profile
-
-    paths_wsl_profiles._wsl_unread.add(users)
-
-    assert _refused(alias) is True
-
-
 @pytest.mark.skipif(
     os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
     reason="needs POSIX directory modes that bind the test's own user",
 )
-def test_a_failed_users_folder_listing_is_recorded_as_unread(tmp_path):
+def test_an_unlistable_fixed_wsl_users_folder_refuses_a_multi_linked_file(
+    tmp_path, monkeypatch, only_the_test_home
+):
+    # The gate answers a failed listing with the one before it; this list lists it itself.
+    from kiro_crew import sandbox_probe
     from kiro_crew.security import paths_wsl_profiles
 
-    users = tmp_path / "Users"
+    users = tmp_path / "mnt" / "c" / "Users"
     (users / "someone").mkdir(parents=True)
-    paths_wsl_profiles._listed(str(users), None)
-    assert str(users) not in paths_wsl_profiles._wsl_unread
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: True)
+    monkeypatch.setattr(paths_wsl_profiles, "_WSL_WINDOWS_USERS", str(users))
+    alias = _hard_linked_notes(tmp_path)
+    assert _refused(alias) is False  # listable: nothing is missing
 
     users.chmod(0o311)
     try:
-        with pytest.raises(OSError):
-            paths_wsl_profiles._listed(str(users), None)
+        refused = _refused(alias)
     finally:
         users.chmod(0o755)
 
-    assert str(users) in paths_wsl_profiles._wsl_unread
+    assert refused is True
 
 
 @pytest.mark.asyncio
@@ -791,17 +778,49 @@ def test_the_machine_token_is_also_judged_at_its_resolved_name(tmp_path, monkeyp
     assert str(real) in disk_targets._machine_token_targets_on_disk()
 
 
-def test_a_superseded_listing_does_not_mark_the_folder_read(tmp_path, monkeypatch):
-    # A newer listing that left a name unread stands; an older one finishing later
-    # must not clear it.
-    from kiro_crew.security import paths_wsl_profiles
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX directory modes that bind the test's own user",
+)
+def test_an_unlistable_credential_folder_refuses_a_multi_linked_file(tmp_path, only_the_test_home):
+    # ``~/.kube`` can be searched but not listed: its case variants cannot be known.
+    kube = only_the_test_home / ".kube"
+    kube.mkdir()
+    alias = _hard_linked_notes(tmp_path)
+    assert _refused(alias) is False
 
-    users = tmp_path / "Users"
-    (users / "someone").mkdir(parents=True)
-    newer = (10**12, 0.0, (), 0.0)
-    monkeypatch.setitem(paths_wsl_profiles._wsl_listed, str(users), newer)
-    paths_wsl_profiles._wsl_unread.add(str(users))
+    kube.chmod(0o311)
+    try:
+        refused = _refused(alias)
+    finally:
+        kube.chmod(0o755)
 
-    paths_wsl_profiles._listed(str(users), None)
+    assert refused is True
 
-    assert str(users) in paths_wsl_profiles._wsl_unread
+
+def test_a_case_variant_of_a_resolved_credential_name_is_refused(tmp_path, only_the_test_home):
+    # A dotfile manager links ``~/.npmrc`` into its store; the gate fences the resolved name
+    # too, so a differently cased file beside the referent is refused by name as well.
+    if not _volume_is_case_sensitive(tmp_path):
+        pytest.skip("needs a case-sensitive volume")
+    store = tmp_path / "dotfiles"
+    store.mkdir()
+    (store / "npmrc").write_text("inert")
+    (only_the_test_home / ".npmrc").symlink_to(store / "npmrc")
+    alias = _link_out(store / "NPMRC", tmp_path)
+
+    assert _refused(alias) is True
+
+
+def test_a_folder_listing_keeps_only_the_names_a_refused_path_asks_for(tmp_path):
+    import threading
+
+    folder = tmp_path / "home"
+    folder.mkdir()
+    for name in ("npmrc", "NPMRC", "unrelated", "other"):
+        (folder / name).write_text("x")
+    memo = sandbox_aliases._spelling_memo((str(folder / "npmrc"),))
+
+    kept = sandbox_aliases._matching_entries(str(folder), memo, threading.Event())
+
+    assert {name for names in kept.values() for name in names} == {"npmrc", "NPMRC"}

@@ -1243,11 +1243,15 @@ def _alias_scan(wanted: tuple[int, int], path: str, stop: threading.Event | None
     except Exception:
         logger.warning("could not list the refused files; refusing %s", path, exc_info=True)
         return True
-    spelled: dict = {}
     walked: set[tuple[int, int]] = set()
     from kiro_crew.security.paths_lists import _KEYSTONE_ARTIFACT_SUFFIXES
 
     try:
+        # Each path as written and as it resolves, as the name gate fences both forms.
+        targets, files, parents, temps = (
+            _with_resolved(group, stop) for group in (targets, files, parents, temps)
+        )
+        spelled = _spelling_memo((*targets, *files, *parents, *temps))
         for target in targets:
             for spelling in _spellings_on_disk(target, spelled, stop):
                 if stop.is_set():
@@ -1268,6 +1272,8 @@ def _alias_scan(wanted: tuple[int, int], path: str, stop: threading.Event | None
                     return True
         for target in files:
             for spelling in _spellings_on_disk(target, spelled, stop):
+                if stop.is_set():
+                    return True
                 if _same_entry(spelling, wanted):
                     return True
         for folders, suffixes in ((parents, _KEYSTONE_ARTIFACT_SUFFIXES), (temps, (".tmp",))):
@@ -1275,10 +1281,44 @@ def _alias_scan(wanted: tuple[int, int], path: str, stop: threading.Event | None
                 for spelling in _spellings_on_disk(parent, spelled, stop):
                     if _children_hold(spelling, suffixes, wanted, stop):
                         return True
-    except _SpellingsUnknown:
-        logger.warning("the hard-link alias check stopped; refusing %s", path)
+    except _SpellingsUnknown as exc:
+        logger.warning("could not list every spelling of %s; refusing %s", exc, path)
         return True
     return False
+
+
+def _with_resolved(paths: list[str], stop: threading.Event) -> list[str]:
+    """*paths*, each followed by its resolved form when that differs (``os.path.realpath``)."""
+    found: list[str] = []
+    for item in paths:
+        if stop.is_set():
+            raise _SpellingsUnknown(item)
+        found.append(item)
+        try:
+            real = os.path.realpath(item)
+        except (OSError, ValueError):
+            continue
+        if real != item:
+            found.append(real)
+    return found
+
+
+def _spelling_memo(paths: tuple[str, ...]) -> dict:
+    """A memo for :func:`_spellings_on_disk` that knows which names each folder is asked for.
+
+    ``("wanted", folded folder) -> folded child names`` for every prefix of *paths*, so a
+    folder's listing keeps only the entries a refused path can name there.
+    """
+    from kiro_crew.security.paths_targets import _match_fold
+
+    memo: dict = {}
+    for item in paths:
+        parent, name = os.path.split(item)
+        while name and parent != item:
+            memo.setdefault(("wanted", _match_fold(parent)), set()).add(_match_fold(name))
+            item = parent
+            parent, name = os.path.split(item)
+    return memo
 
 
 def _children_hold(
@@ -1306,7 +1346,7 @@ def _children_hold(
 
 
 class _SpellingsUnknown(Exception):
-    """The spellings of a refused path were not all found: the scan was told to stop."""
+    """The spellings of a refused path could not all be found, or the scan was told to stop."""
 
 
 def _spellings_on_disk(target: str, memo: dict, stop: threading.Event) -> list[str]:
@@ -1314,10 +1354,9 @@ def _spellings_on_disk(target: str, memo: dict, stop: threading.Event) -> list[s
 
     The gate compares paths folded by ``_match_fold`` (case, and Unicode composition where
     names open in either form), so on a case-sensitive volume ``~/.NPMRC`` is refused as
-    ``~/.npmrc`` is. Each component is matched against its folder's entries the same way;
-    the literal spelling is always kept. A folder that cannot be listed keeps only the
-    literal name. Raises :class:`_SpellingsUnknown` once *stop* is set, so the scan refuses.
-    *memo* holds the answer for each prefix within one scan.
+    ``~/.npmrc`` is. Each component is matched against its folder's entries the same way
+    (:func:`_matching_entries`); the literal spelling is always kept. *memo* is a
+    :func:`_spelling_memo` and holds the answer for each prefix within one scan.
     """
     if target in memo:
         return memo[target]
@@ -1330,36 +1369,56 @@ def _spellings_on_disk(target: str, memo: dict, stop: threading.Event) -> list[s
     wanted = _match_fold(name)
     found: list[str] = []
     for folder in _spellings_on_disk(parent, memo, stop):
-        if stop.is_set():
-            raise _SpellingsUnknown(folder)
         found.append(os.path.join(folder, name))
-        folded = _folded_entries(folder, memo)
+        matching = _matching_entries(folder, memo, stop)
         found.extend(
-            os.path.join(folder, entry) for entry in folded.get(wanted, ()) if entry != name
+            os.path.join(folder, entry) for entry in matching.get(wanted, ()) if entry != name
         )
     memo[target] = found
     return found
 
 
-def _folded_entries(folder: str, memo: dict) -> dict[str, list[str]]:
-    """*folder*'s entry names by the name gate's fold, listed once per scan, kept in *memo*.
+def _matching_entries(folder: str, memo: dict, stop: threading.Event) -> dict[str, list[str]]:
+    """The entries of *folder* a refused path can name there, by their fold; once per scan.
 
-    A folder that cannot be listed has no entries here.
+    The folder is read as a stream and only the entries whose fold a refused path asks for
+    (:func:`_spelling_memo`) are kept, so memory follows the matches, not the folder. A folder
+    that is not there, or is not a folder, has none. One that cannot be listed raises
+    :class:`_SpellingsUnknown`, except a folder the home sits under (``/``, ``/home``): a
+    multi-user host often makes those unlistable, and the files there are no agent's to
+    rename. Stops, by raising, once *stop* is set.
     """
     from kiro_crew.security.paths_targets import _match_fold
 
     key = ("entries", folder)
-    if key not in memo:
-        folded: dict[str, list[str]] = {}
-        try:
-            for entry in os.listdir(folder):
-                folded.setdefault(_match_fold(entry), []).append(entry)
-        except (OSError, ValueError):
-            # shortcut: a folder that cannot be listed keeps the literal name only; refusing
-            # there would refuse every multi-linked file on a host whose /home is 0711.
-            pass
-        memo[key] = folded
-    return memo[key]
+    if key in memo:
+        return memo[key]
+    asked = memo.get(("wanted", _match_fold(folder)), set())
+    kept: dict[str, list[str]] = {}
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if stop.is_set():
+                    raise _SpellingsUnknown(folder)
+                folded = _match_fold(entry.name)
+                if folded in asked:
+                    kept.setdefault(folded, []).append(entry.name)
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except (OSError, ValueError) as exc:
+        if not _holds_the_home(folder):
+            raise _SpellingsUnknown(folder) from exc
+    memo[key] = kept
+    return kept
+
+
+def _holds_the_home(folder: str) -> bool:
+    """Whether the home folder, as written or as it resolves, sits under *folder*."""
+    home = os.path.expanduser("~")
+    for spelled in {home, os.path.realpath(home)}:
+        if spelled.startswith(folder.rstrip(os.sep) + os.sep) and spelled != folder:
+            return True
+    return False
 
 
 def _tree_holds(
