@@ -525,6 +525,7 @@ def test_a_first_start_that_fails_ends_the_launcher_with_127(
     assert relay.exits == [127]
     assert relay.lazy.exit_code == 127
     assert "did not start: no such server" in capsys.readouterr().err
+    assert relay.answer(1)["error"]["message"].endswith(" no such server")
 
 
 def test_a_replayed_handshake_that_fails_answers_the_call_with_an_error(relay: _Relay) -> None:

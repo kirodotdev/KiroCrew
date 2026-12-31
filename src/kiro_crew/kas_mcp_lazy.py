@@ -65,6 +65,7 @@ a new session is declared with the lists the server has at that moment.
 from __future__ import annotations
 
 import contextlib
+import errno
 import importlib
 import importlib.util
 import json
@@ -1260,6 +1261,10 @@ class LazyServer:
                 backend = self.backend or self._start()
             except OSError as exc:
                 sys.stderr.write(f"kas_mcp_lazy: the MCP server did not start: {exc}\n")
+                # The words KAS gives for a command it cannot start itself. It keeps only
+                # this message: the stderr line is a byte count there.
+                why = errno.errorcode.get(exc.errno or 0) or exc
+                self._error(req_id, f"spawn {self.argv[0]} {why}")
                 self.finish(127)
                 os._exit(127)
             self.backend = backend

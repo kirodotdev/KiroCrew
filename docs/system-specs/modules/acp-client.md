@@ -3961,6 +3961,8 @@ that file that fails is made again at the next answer, the same one included, an
 is answered `1` only once the file is written (`test_kas_mcp_lazy_left_behind.py`). At the user's process limit no server or thread starts: the
 request that needed one gets an error answer, and the next request tries again
 (`test_kas_mcp_lazy_process_limit.py`).
+A first start that fails is answered with the engine's own words for it (`spawn <command>
+ENOENT`), the one text of a failed start the engine keeps.
 On Windows each run of the server lives in a job object of its own
 (`kas_mcp_lazy_windows_job._WindowsJob`, kill on close, its struct a pinned copy of
 `platform_compat_native`'s): the server is created suspended, put in the job and then

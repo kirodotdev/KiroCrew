@@ -667,3 +667,20 @@ def test_the_launcher_ends_cleanly_while_a_thread_is_inside_a_write_to_its_clien
         proc.wait(timeout=_WAIT)
         assert proc.stdout is not None
         proc.stdout.close()
+
+
+def test_a_command_that_is_not_there_is_named_to_the_engine(tmp_path: Path) -> None:
+    """The engine keeps only the answer's message, so the cause is said there."""
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+    ended = subprocess.run(
+        [sys.executable, "-I", "-S", kas_mcp_lazy.__file__, "--", "no-such-server-for-test"],
+        input=json.dumps(init) + "\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        cwd=tmp_path,
+        timeout=_WAIT,
+    )
+    assert ended.returncode == 127
+    said = json.loads(ended.stdout)["error"]["message"]
+    assert said == "spawn no-such-server-for-test ENOENT"
