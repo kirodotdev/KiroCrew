@@ -299,7 +299,10 @@ def test_registry_mode_keeps_a_session_to_the_catalog(tmp_path_factory):
     assert run["ok"], run.get("traceback") or run.get("error")
     assert "shutdown_error" not in run, run["shutdown_error"]
     assert run["catalog_fetches"] > 0, "the engine never fetched the registry catalog"
-    assert run["servers_ready"], "a catalog server never answered tools/list"
+    assert run["servers_ready"], (
+        "a catalog server never answered tools/list or e2e-reg was never reported ready",
+        run.get("mcp_report"),
+    )
     expected = sorted([scenario_registry.SERVER, *scenario_registry.CREW_SERVERS])
     assert run["registry_servers_reached"] == expected, run["registry_servers_reached"]
     assert run["registry_tool_in_catalogue"], "the engine listed no catalog tool to the model"
