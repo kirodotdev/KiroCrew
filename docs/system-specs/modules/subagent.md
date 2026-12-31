@@ -4290,9 +4290,7 @@ started…"; a retired card reads "No record". An absent inventory row proves on
 the gateway holds no record of the id: the run never launched, or it is no longer
 retained (`evict_completed_agents` past `MAX_RETAINED_AGENTS` finished runs, or past
 `MAX_RETAINED_FAILED` for failed runs no retry or continuation took, a panel
-dismissal, a gateway restart). Each bound drops the run that started first; with the
-runtime fabric on, the run that ended first, so a child that started early and ended
-late stays readable for the parent that waits for it. A retired card is not tallied as stopped, shows no run
+dismissal, a gateway restart). A retired card is not tallied as stopped, shows no run
 usage, and "Dismiss done" clears it locally without a DELETE.
 
 
@@ -6225,7 +6223,10 @@ name.
 ending rewrites the file only to record `result_complete`), so a status written
 at creation would read as running for every finished run; how a run ended is
 the tombstone's `outcome`, then its `cause` (`classify_persisted_ending`), and a
-folder with no tombstone has recorded no ending yet.
+folder with no tombstone has recorded no ending yet. With the `runtime_fabric`
+preview on, `GET /api/spawn/{id}` answers such a run as done and `completed` when
+its `result_complete` is true: the answer on disk is whole, and the tombstone waits
+only for its delivery to the parent.
 
 ### Gateway Restart Reconciliation
 

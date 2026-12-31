@@ -359,6 +359,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.subagent_read_collected", "answer_full_read"),
         # A long reply's digest is taken in the form KAS sends (spawn_reply_cut_fabric).
         ("kiro_crew.spawn_call_receipts", "reply_digest"),
+        # A finished run's whole answer is read from disk before its tombstone exists.
+        ("kiro_crew.dashboard.messaging_api.run_views", "api_spawn_status"),
         ("kiro_crew.dashboard.messaging_api.spawn", "api_spawn"),
         ("kiro_crew.dashboard.messaging_api.spawn", "api_spawn_continue"),
         ("kiro_crew.dashboard.server_runtime.workflow_startup", "_initialize_workflow_service"),
@@ -724,8 +726,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.session", "_stateless_keys"),
         ("kiro_crew.session_allocation", "SessionAllocationService.open_task_session"),
         ("kiro_crew.start_priority", "registry_lock"),
-        # A finished child is dropped by when it ended, not by when it started.
-        ("kiro_crew.context_management", "evict_completed_agents"),
         ("kiro_crew.session_cleanup", "SessionCleanup._expire_idle"),
         # An engine over its RSS ceiling is emptied in one pass (session_rss_drain_fabric).
         ("kiro_crew.session_cleanup", "SessionCleanup._rss_threshold_check"),

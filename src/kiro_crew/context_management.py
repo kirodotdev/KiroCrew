@@ -15,7 +15,6 @@ import time
 from pathlib import Path
 
 from kiro_crew.config.loader import config_dir
-from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -272,14 +271,6 @@ def evict_completed_agents(
     Returns number of evicted entries.
     """
     completed = sorted(((k, v) for k, v in agents.items() if v.done), key=lambda x: x[1].started)
-    if runtime_fabric_on():
-        # Oldest ENDED first: a child that started early and ended late is the one its
-        # parent still waits to read. Each pass numbers the runs it first sees ended.
-        last = max((getattr(v, "_ended_seen", 0) for _, v in completed), default=0)
-        for _, run in completed:
-            if not getattr(run, "_ended_seen", 0):
-                last = run._ended_seen = last + 1
-        completed.sort(key=lambda x: x[1]._ended_seen)
     failed = [kv for kv in completed if _retryable_failure(kv[1])]
     others = [kv for kv in completed if not _retryable_failure(kv[1])]
     doomed = others[: max(0, len(others) - max_retained)]

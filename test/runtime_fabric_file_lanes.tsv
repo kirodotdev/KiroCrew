@@ -200,6 +200,7 @@ src/kiro_crew/dashboard/listener_guard.py	L9
 src/kiro_crew/dashboard/loop_watchdog.py	L7b
 src/kiro_crew/dashboard/memory_guard_report.py	L7b
 src/kiro_crew/dashboard/messaging_api/run_control.py	L4
+src/kiro_crew/dashboard/messaging_api/run_views.py	L4
 src/kiro_crew/dashboard/messaging_api/spawn.py	L4
 src/kiro_crew/dashboard/quiet_workers.py	L7b
 src/kiro_crew/dashboard/ready_worker.py	L8a
@@ -442,5 +443,4 @@ src/kiro_crew/workflows/runner.py	L4
 src/kiro_crew/workflows/runner_errors.py	L4
 src/kiro_crew/workflows/service.py	L4
 src/kiro_crew/workflows/shared_nodes.py	L4
-src/kiro_crew/context_management.py	L3
 src/kiro_crew/start_priority.py	L3
