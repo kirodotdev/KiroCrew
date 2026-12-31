@@ -1312,8 +1312,7 @@ class _SpellingsUnknown(Exception):
 def _spellings_on_disk(target: str, memo: dict, stop: threading.Event) -> list[str]:
     """Every existing spelling of *target* that the name gate's folded match covers.
 
-    The gate compares paths folded by ``_match_fold`` (case, and Unicode composition where
-    names open in either form), so on a case-sensitive volume ``~/.NPMRC`` is refused as
+    The gate on this line compares casefolded paths, so on a case-sensitive volume ``~/.NPMRC`` is refused as
     ``~/.npmrc`` is. Each component is matched against its folder's entries the same way;
     the literal spelling is always kept. A folder that cannot be listed keeps only the
     literal name. Raises :class:`_SpellingsUnknown` once *stop* is set, so the scan refuses.
@@ -1325,7 +1324,7 @@ def _spellings_on_disk(target: str, memo: dict, stop: threading.Event) -> list[s
     if not name or parent == target:
         memo[target] = [target]
         return memo[target]
-    from kiro_crew.security.paths_targets import _match_fold
+    _match_fold = str.casefold  # this line's name gate compares casefolded paths
 
     wanted = _match_fold(name)
     found: list[str] = []
@@ -1346,7 +1345,7 @@ def _folded_entries(folder: str, memo: dict) -> dict[str, list[str]]:
 
     A folder that cannot be listed has no entries here.
     """
-    from kiro_crew.security.paths_targets import _match_fold
+    _match_fold = str.casefold  # this line's name gate compares casefolded paths
 
     key = ("entries", folder)
     if key not in memo:
