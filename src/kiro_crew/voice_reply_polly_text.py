@@ -8,8 +8,11 @@ For such a launcher the SSML goes into a temp file and the CLI loads it through
 other Windows launcher keeps the text in the argv: AWS CLI v2's ``aws.exe``
 decodes a ``file://`` parameter in the ANSI code page by default, not UTF-8.
 
-On POSIX other local accounts can read a child's argv, so the text goes into an
-owner-only temp file there too, unless the CLI may not read it back as UTF-8.
+On POSIX other local accounts can read a child's argv, so there too the text
+can go into an owner-only temp file. :func:`polly_text_args` keeps it in the
+argv in the cases its code names. One of them, on POSIX: the CLI opens the file
+by name, so the file is used only when :func:`_name_to_hand_over` returns a
+name for it.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import os
+import stat
 import tempfile
 import threading
 
@@ -58,7 +62,12 @@ def polly_text_args(aws_bin: str, text: str) -> tuple[list[str], str | None]:
     (``platform_compat.ensure_utf8_console``). Plain text (not ``<speak``) stays
     in the argv. That is Windows; on POSIX the file holds ``os.fsencode(text)``,
     the bytes the argv would carry, and a lone surrogate raises as it did there.
-    A failed write raises on Windows and keeps the argv on POSIX.
+    A failed write raises on Windows and keeps the argv on POSIX. On POSIX,
+    when :func:`_name_to_hand_over` returns ``None``, no byte is written
+    through the descriptor, ``os.unlink`` is called on the path ``mkstemp``
+    gave, and what is returned is the argv pair. When it returns a name, a
+    file pair that is returned holds that name, in the ``--text`` value and as
+    the path.
     """
     unchanged: tuple[list[str], str | None] = (["--text", text], None)
     if IS_WINDOWS:
@@ -93,9 +102,22 @@ def polly_text_args(aws_bin: str, text: str) -> tuple[list[str], str | None]:
             with open(path, "wb") as f:
                 f.write(data)
         else:
+            try:
+                name = _name_to_hand_over(fd, path)
+            except BaseException:  # not an ``Exception``: the check catches those
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
             # Through the descriptor ``mkstemp`` returned: a path opened again
             # could by then name another account's file in a shared temp folder.
-            _write_and_close(fd, data)
+            # ``b""`` when there is no name to hand over: no byte of the text is written.
+            _write_and_close(fd, data if name else b"")
+            if not name:
+                os.unlink(path)
+                return unchanged
+            path = name
     except BaseException as exc:
         try:
             os.unlink(path)
@@ -105,6 +127,56 @@ def polly_text_args(aws_bin: str, text: str) -> tuple[list[str], str | None]:
             return unchanged
         raise
     return ["--text", f"file://{path}"], path
+
+
+def _name_to_hand_over(fd: int, path: str) -> str | None:
+    """Return the name to give the CLI for the file behind ``fd``, or ``None``.
+
+    The CLI opens the text file by a name, and the kernel walks every folder
+    of that name again. Where ``os`` has no ``geteuid`` (Windows, for one)
+    nothing is read and ``path`` is returned. Elsewhere the name returned is
+    ``os.path.realpath(path)``, and it is returned only when each read below
+    gives what this asks for; ``None`` is returned otherwise, also when a read
+    raises an ``Exception``:
+
+    - the name holds no ``$``; ``os.lstat`` of it and ``os.fstat(fd)`` give the
+      same device and inode, and ``os.lstat`` gives an owner that is this
+      process's effective uid or uid 0;
+    - for each folder of the name, from the file's up to the root, ``os.lstat``
+      gives a folder with such an owner, whose mode has the sticky bit or has
+      no write bit for the group and none for others.
+
+    With those owners and bits, on a file system that holds accounts to them,
+    removing or renaming an entry of the name, or changing the bits, takes
+    this account, uid 0 or a privilege over the bits. Among what this does not
+    decide: an access list on a folder, whether the file system holds accounts
+    to the bits (a network one may not), a change of owner or mode by this
+    account or uid 0 after a read, and what uid 0 or a privileged account does.
+    """
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is None:
+        return path
+    try:
+        ours = (0, geteuid())
+        handed = name = os.path.realpath(path)
+        entry = os.lstat(name)
+        made = os.fstat(fd)
+        if "$" in name or (entry.st_dev, entry.st_ino) != (made.st_dev, made.st_ino):
+            return None
+        if entry.st_uid not in ours:
+            return None
+        while True:
+            folder = os.path.dirname(name)
+            if folder == name:  # the root: no folder above it
+                return handed
+            above = os.lstat(folder)
+            if not stat.S_ISDIR(above.st_mode) or above.st_uid not in ours:
+                return None
+            if not above.st_mode & stat.S_ISVTX and above.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                return None
+            name = folder
+    except Exception:
+        return None
 
 
 def _write_and_close(fd: int, data: bytes) -> None:

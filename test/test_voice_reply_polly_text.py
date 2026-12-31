@@ -9,13 +9,11 @@ every exit of ``_synthesize_polly``, and the child env is main's.
 from __future__ import annotations
 
 import asyncio
-import builtins
 import json
 import os
 import sys
 import tempfile
 import threading
-import types
 from concurrent.futures import Future, ThreadPoolExecutor
 from unittest.mock import AsyncMock, patch
 
@@ -23,6 +21,19 @@ import pytest
 from voice_reply_helpers import _no_argv_prefixers  # noqa: F401
 from voice_reply_helpers import _polly_consented_fixture  # noqa: F401
 from voice_reply_helpers import _mock_subprocess
+from voice_reply_polly_text_helpers import _folders_above_the_run_s_own_temp_roots  # noqa: F401
+from voice_reply_polly_text_helpers import (
+    _MOD,
+    _NOT_OS_ERRORS,
+    _SSML,
+    _break,
+    _folder,
+    _posix,
+    _read_file_arg,
+    _temp_dir,
+    _utf8_fsencode,
+    _watched,
+)
 
 from kiro_crew import platform_compat, voice_reply_polly_text
 from kiro_crew.platform_compat_runtime import _UTF8_PROCESS_ENV
@@ -31,16 +42,8 @@ from kiro_crew.testing.wait import await_until, default_timeout
 from kiro_crew.voice_reply import _synthesize_polly, text_to_ssml
 from kiro_crew.voice_reply_polly_text import polly_text_args
 
-_MOD = "kiro_crew.voice_reply_polly_text"
-_SSML = '<speak><prosody rate="100%">He said "ready &amp; waiting | 50% ^ up.</prosody></speak>'
 # SynthesizeSpeech refuses a request text over 6,000 characters.
 _POLLY_MAX_REQUEST_CHARS = 6000
-
-
-def _read_file_arg(args: list[str]) -> str:
-    assert args[0] == "--text" and args[1].startswith("file://")
-    with open(args[1][len("file://") :], encoding="utf-8") as f:
-        return f.read()
 
 
 def _unlink(path: str | None) -> None:
@@ -59,32 +62,6 @@ def _recording_mkstemp(created: list[str]):
     return recording
 
 
-def _break(m, site: str, fault: type[BaseException]) -> None:
-    """Make the text file's ``mkstemp`` or its ``open`` raise ``fault``."""
-    real_mkstemp = tempfile.mkstemp
-
-    def refuse(*a, **k):
-        if site == "mkstemp" and k.get("suffix") != ".ssml":
-            return real_mkstemp(*a, **k)
-        raise fault(28, "injected") if fault is OSError else fault.__new__(fault)
-
-    if site == "mkstemp":
-        m.setattr(voice_reply_polly_text.tempfile, "mkstemp", refuse)
-    else:
-        m.setattr(voice_reply_polly_text, "open", refuse, raising=False)
-
-
-# Every builtin exception class that is not an OSError (groups need members, so not them).
-_NOT_OS_ERRORS = sorted(
-    (
-        c
-        for c in vars(builtins).values()
-        if isinstance(c, type)
-        and issubclass(c, BaseException)
-        and not issubclass(c, (OSError, BaseExceptionGroup))
-    ),
-    key=lambda c: c.__name__,
-)
 _MARKER = "PRIVATE-REPLY-MARKER"
 # (the locale variables the child sees, whether the text goes to the file)
 _POSIX_CELLS = [
@@ -113,39 +90,6 @@ _TEXTS = [
     "file:///etc/hostname",
     "https://example.com/x",
 ]
-
-
-def _utf8_fsencode(text: str) -> bytes:
-    return text.encode("utf-8", "surrogateescape")
-
-
-def _temp_dir(m, real, name: str = "/clean") -> None:
-    """Make the text file in ``real``; the module reads the temp folder's name as ``name``.
-
-    A ``$`` or ``%`` in that name is the module's cue to keep the argv, and a pytest
-    base path may hold either. Only the module's own ``tempfile`` name is replaced.
-    """
-    real_mkstemp = tempfile.mkstemp
-    stand_in = types.SimpleNamespace(
-        gettempdir=lambda: name,
-        mkstemp=lambda suffix="": real_mkstemp(suffix=suffix, dir=str(real)),
-    )
-    m.setattr(voice_reply_polly_text, "tempfile", stand_in)
-
-
-def _posix(monkeypatch, spec: str = "LANG=en_US.UTF-8") -> None:
-    """A POSIX host whose child sees exactly ``spec`` of the locale variables.
-
-    Its own filesystem encoding is UTF-8, whatever the pytest worker's is.
-    """
-    monkeypatch.setattr(f"{_MOD}.IS_WINDOWS", False)
-    monkeypatch.setattr(os, "fsencode", _utf8_fsencode)
-    for name in ("LC_ALL", "LC_CTYPE", "LANG", "AWS_CLI_FILE_ENCODING"):
-        monkeypatch.delenv(name, raising=False)
-    for pair in filter(None, spec.split(" ")):
-        name, value = pair.split("=")
-        # The value's UTF-8 bytes, as this worker's own encoding reads an environment.
-        monkeypatch.setenv(name, os.fsdecode(value.encode("utf-8")))
 
 
 class TestPosixTextArgs:
@@ -211,7 +155,7 @@ class TestPosixTextArgs:
     def test_the_text_goes_through_the_descriptor_mkstemp_returned(
         self, monkeypatch, tmp_path
     ) -> None:
-        """Another account swaps the entry after ``mkstemp``: its file gets no reply text."""
+        """Another account swaps the entry after ``mkstemp``: no byte goes to a file, main's pair."""
         _posix(monkeypatch)
         real_mkstemp, real_close = tempfile.mkstemp, os.close
         made: list[tuple[int, str]] = []
@@ -234,12 +178,13 @@ class TestPosixTextArgs:
             _temp_dir(m, tmp_path)
             m.setattr(voice_reply_polly_text.tempfile, "mkstemp", swapping)
             m.setattr(os, "close", recording)
-            args, path = polly_text_args("/usr/bin/aws", _SSML)
-        assert [path] == [entry for _fd, entry in made]
-        assert args == ["--text", f"file://{path}"]
+            written, _closed = _watched(m)
+            got = polly_text_args("/usr/bin/aws", _SSML)
+        # The name is not the file behind the descriptor: it is not handed over.
+        assert got == (["--text", _SSML], None)
+        assert [data for _fd, data in written] == [b""], "no byte of the reply reached a file"
         assert closed.count(made[0][0]) == 1, "the descriptor is closed once"
-        with open(path, "rb") as f:
-            assert f.read() == b"", "the swapped-in file holds no reply text"
+        assert list(tmp_path.iterdir()) == []
 
     @pytest.mark.parametrize("fault", [OSError, ValueError])
     def test_a_failed_write_closes_the_descriptor_once(self, monkeypatch, tmp_path, fault) -> None:
@@ -608,6 +553,30 @@ class TestSynthesizePollyPosix(TestSynthesizePollyBatchLauncher):
                 _unlink(await _synthesize_polly(_SSML))
         assert seen["text"] == _SSML
         assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX owner and mode bits")
+    @pytest.mark.asyncio
+    async def test_a_folder_others_can_write_speaks_from_main_s_argv(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        """Mode 0777 with no sticky bit: the CLI gets the reply in its argv, as on main."""
+        folder = _folder(tmp_path, 0o777)
+        seen: dict = {}
+
+        async def fake_exec(*cmd, **kwargs):
+            seen["text"] = cmd[cmd.index("--text") + 1]
+            seen["entries"] = sorted(p.suffix for p in folder.iterdir())
+            with open(cmd[-1], "wb") as f:
+                f.write(b"x" * 200)
+            return _mock_subprocess()
+
+        with monkeypatch.context() as m:
+            m.setattr(voice_reply_polly_text.tempfile, "tempdir", str(folder))
+            with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+                _unlink(await _synthesize_polly(_SSML))
+        assert seen["text"] == _SSML
+        assert seen["entries"] == [".mp3"], "no text file for another account to replace"
+        assert list(folder.iterdir()) == []
 
     @pytest.mark.asyncio
     async def test_no_reply_text_is_on_the_argv(self) -> None:
