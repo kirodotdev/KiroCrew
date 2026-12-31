@@ -3840,14 +3840,17 @@ the text was typed. `type_text_macos` has one rule for every app and no list of 
 - The window is borrowed before anything is sent, not after a look at what went wrong:
   a formula without its first character is already in the sheet by then.
 - The window is kept until the app has the text. Seen means one thing: the text stands
-  in the reading once more than before, as it was typed, the reading grew by its length,
+  in the reading once more than before, the reading grew by its length,
   since a part of a repeated text looks like the whole, and it then stood still for
   `QUIET_SECS` (1 s), since an editor that closes a bracket or indents a line by itself
   shows a text before it has the last key. Standing still alone is no proof: a slide may
   not show an edit at all, and a quick accessibility answer does not mean that the keys
   are done (PowerPoint lost the end of a title that way). So the wait then lasts 1 s and
   0.05 s for each character, at most 5 s more while something changes, and the result
-  says to check (`NOTE_NOT_VERIFIED`). An element that is gone ends the wait at once;
+  says to check (`NOTE_NOT_VERIFIED`). Capitals and the kind of a quote do not count,
+  since TextEdit makes "Good morning" of "good morning" by itself: such a text is there,
+  and the result says that the app changed it and not to type it again
+  (`NOTE_OTHER_LETTERS`). An element that is gone ends the wait at once;
   only a read that timed out is tried again. The window is given back only while the
   window server says clearly that the app is not in front: if the user brought it
   forward meanwhile, the focus is theirs.
