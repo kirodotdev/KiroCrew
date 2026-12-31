@@ -246,7 +246,7 @@ from kiro_crew.user_json import loads_user_json
 
 
 #: First release whose app signatures include the telemetry block (pyproject.toml).
-TELEMETRY_SIGNING_VERSION = "0.19.0"
+TELEMETRY_SIGNING_VERSION = "0.20.0"
 
 # Expected JSON type per CronEntry field that from_dict type-gates; turns a
 # recorded parse-time violation into a message an app author can act on.
