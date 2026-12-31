@@ -99,7 +99,6 @@ src/kiro_crew/runtime_reconcile.py	_leases_on_pid
 src/kiro_crew/sandbox_slice.py	_default_max_total_memory_mb
 src/kiro_crew/session_allocation.py	SessionAllocationService.release
 src/kiro_crew/session_allocation_parts/get_or_create.py	_end_started_provider
-src/kiro_crew/session_allocation_parts/get_or_create.py	_held_start_permit
 src/kiro_crew/session_cleanup_spare.py	rss_limit_for
 src/kiro_crew/session_lifecycle_parts/parent_end.py	_cancel_parent_children
 src/kiro_crew/session_lifecycle_parts/teardown.py	_pid_is_still_held
