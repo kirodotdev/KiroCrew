@@ -51,6 +51,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_OPENCODE,
 )
 from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_CLAUDE_CODE
+from kiro_crew.agent_sdk.start_tries import StartEnd, ahead_of_a_message, note_engines_spent
 from kiro_crew.aws_project_profiles import (
     AWS_PROFILE_ENV,
     bound_profile_env,
@@ -426,15 +427,14 @@ async def get_or_create(
             # reservation (the ending caller's post-pass read must not count
             # it), waits outside the lock, and comes back to this door.
             held = reserved_key in self.state.ending_keys
-            started: asyncio.Event | None = None
+            started: StartEnd | None = None
             if not held:
                 self._allocation_reservations.setdefault(reserved_key, set()).add(token)
                 self.advance_ownership_generation(reserved_key)
-                # An eager start announces itself in the same lock hold that
-                # finds no session, so a real claim arriving while it runs can
-                # join it (``_get_or_create_impl``) instead of spawning a
-                # second process for the key. The reservation token says
-                # whether it is past its spawn door yet.
+                # An eager start announces itself in the same lock hold that finds no
+                # session, so a real claim arriving while it runs can join it
+                # (``_get_or_create_impl``) instead of spawning a second process for the
+                # key. The reservation token says whether it is past its spawn door yet.
                 #
                 # A newer eager start takes over the announcement of one whose
                 # task was cancelled, as an agent switch or a project pick
@@ -456,7 +456,7 @@ async def get_or_create(
                     and reserved_key not in starts
                     and reserved_key not in self._sessions
                 ):
-                    started = asyncio.Event()
+                    started = ahead_of_a_message()
                     starts[reserved_key] = (
                         started,
                         start_priority,
@@ -487,13 +487,10 @@ async def get_or_create(
                     **extra_factory_kwargs,
                 )
             finally:
-                # Every exit -- registered, refused, failed, cancelled -- drops
-                # the agent this start recorded for its own servers' listing.
+                # Every exit drops the agent this start recorded for its own servers'
+                # listing and ends the announcement, so a joined claim never waits on
+                # a start that is over; it cold-starts when that one left no session.
                 self.forget_starting_agent(reserved_key, token)
-                # Every exit -- registered, refused, failed, cancelled -- ends
-                # the announcement, so a joined claim never waits on a start
-                # that is over. A failed start leaves no session, and the
-                # joined claim then cold-starts as it would have.
                 if started is not None:
                     entry = self.state.speculative_starts.get(reserved_key)
                     if entry is not None and entry[0] is started:
@@ -718,10 +715,8 @@ async def _get_or_create_impl(
                 )
 
     if joined_start is not None:
-        # Join the eager start, then claim through the front door: it finds
-        # the session that start registered, or -- when the start failed or
-        # was refused -- no session and no announcement, and cold-starts as
-        # this claim would have without the join.
+        # Join the eager start, then claim through the front door: it finds the session
+        # that start registered, or none, and then cold-starts as without the join.
         await self._wait_for_joined_start(key, joined_start, start_priority)
         return await owner.get_or_create(
             key,
@@ -1683,6 +1678,7 @@ async def _get_or_create_impl(
         if speculative and speculative_resume and not resumed:
             if refused_sid := getattr(provider, "_resume_refused_sid", ""):
                 self.state.refused_resume_sids[key] = refused_sid
+            note_engines_spent()  # a claim that waited for it starts another
             raise SpeculativeResumeRefused(key)
 
         async with self._lock:

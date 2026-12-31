@@ -1662,7 +1662,9 @@ class TranscriptReadProjection(TabChainReads):
                 # The ONE spelling of a roster preview (strip -> sanitize -> cap),
                 # shared with the live `member/message` writer in state_parts/slot_directory.py so
                 # the roster read never disagrees with what the live path folded.
-                preview = speech_preview(text, sanitize, self._log._PREVIEW_MAX_CHARS)
+                preview = speech_preview(
+                    text, sanitize, self._log._PREVIEW_MAX_CHARS, role=data.get("role")
+                )
                 if not preview:
                     continue
                 return preview, newest_epoch or _row_epoch(data), bool(newest_is_stop), True

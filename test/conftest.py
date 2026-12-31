@@ -373,6 +373,7 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _kas_projection_relays_no_runner_auth_env,
     _no_request_limit_gate,
     _reset_harnesses_seen_below_their_floor,
+    _reset_given_up_engines,
     _reset_kas_agent_config_error_reports,
     _reset_kas_parent_notes,
     _reset_kas_secret_storage_unknown_kind_warnings,

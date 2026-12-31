@@ -43,6 +43,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     STOP_RECOVERY_MAX_RETRIES,
     AcpTimeoutError,
     RefusalHopText,
+    ends_text,
     timed_out_continuation,
 )
 from kiro_crew.edition_locks import runtime_fabric_on
@@ -86,6 +87,7 @@ from kiro_crew.llm_helpers_parts.turn_usage import (
     _sum_usage,
 )
 from kiro_crew.messaging.alternation_echo import could_be_echo, echo_prefix_len, is_echo
+from kiro_crew.messaging.steer_ack import close_open_ack
 from kiro_crew.sel import sel as _sel
 
 if TYPE_CHECKING:
@@ -746,6 +748,9 @@ async def stream_and_collect(
                         )
                 if spec_hooks is not None:
                     await spec_hooks.observe(event)
+                if ends_text(event):
+                    # A steering note left open here takes in nothing that follows.
+                    result_text = close_open_ack(result_text)
                 result_text = refusal.fold(event, result_text)
                 if event.kind == EVENT_TEXT_CHUNK:
                     text = event.text

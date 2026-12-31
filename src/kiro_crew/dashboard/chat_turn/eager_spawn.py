@@ -116,6 +116,9 @@ _EAGER_SPAWN_DEBOUNCE_SECS = 1.5
 # A start refused because an update removed this gateway's install
 # (``AcpInstallRemoved``, read by its ``install_removed`` tag) does the same: every
 # retry meets the same missing interpreter.
+# A start that got no answer from Kiro (``KasStartHung``, read by its
+# ``kiro_gave_no_answer`` tag) is not counted: a slow line is no broken agent. The next
+# one waits for the first window, 10s, each time.
 _EAGER_SPAWN_FAILURE_CAP = 3
 _EAGER_SPAWN_BACKOFF_BASE_SECS = 10.0
 _EAGER_SPAWN_BACKOFF_MAX_SECS = 300.0
@@ -1447,6 +1450,8 @@ async def _spawn_admitted_prefetch(
                     "gateway restarts",
                     slot.key,
                 )
+            elif getattr(exc, "kiro_gave_no_answer", False) is True:
+                slot._eager_spawn_retry_at = time.monotonic() + _eager_spawn_backoff_secs(1)
             elif not _is_pre_spawn_refusal(exc):
                 _note_eager_spawn_failure(slot, exc)
             raise

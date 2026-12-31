@@ -613,6 +613,7 @@ class SessionManager:
     _has_allocation_reservation = _claims._has_allocation_reservation
     restoring_start_in_flight = _claims.restoring_start_in_flight
     _spawn_in_flight = _claims._spawn_in_flight
+    past_spawn_door = _claims.past_spawn_door
     try_acquire = _claims.try_acquire
     is_retiring = _claims.is_retiring
     run_identity_check = _claims.run_identity_check

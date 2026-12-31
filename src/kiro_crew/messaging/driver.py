@@ -24,6 +24,8 @@ import contextlib
 import logging
 import re
 import time
+from collections.abc import AsyncIterable, AsyncIterator
+from dataclasses import replace
 from typing import Any, Awaitable, Callable
 
 from kiro_crew import name_grant, redaction_seams
@@ -351,6 +353,12 @@ class _SteeringMarkerFilter:
             return []
         return self._drain(final=True)
 
+    def finish(self) -> str:
+        """What the held text says once nothing follows it, read as a finished text is."""
+        held = "" if self._dropping_oversized else self._buffer
+        self._buffer, self._dropping_oversized = "", False
+        return strip_steering_acks(held)
+
     def _drain(self, *, final: bool) -> list[tuple[str, str]]:
         frames: list[tuple[str, str]] = []
         while self._buffer:
@@ -380,10 +388,6 @@ class _SteeringMarkerFilter:
 
             close = self._buffer.find("]")
             if close < 0:
-                if len(self._buffer) > _MAX_STEER_MARKER_CHARS:
-                    self._buffer = ""
-                    self._dropping_oversized = True
-                    break
                 if _STEER_TAIL_PREFIX_RE.match(self._buffer) is None:
                     # Starting with the sentinel is not the same as being a
                     # marker. This tail cannot become one however the stream
@@ -397,6 +401,10 @@ class _SteeringMarkerFilter:
                     frames.append(("text", self._buffer[0]))
                     self._buffer = self._buffer[1:]
                     continue
+                if len(self._buffer) > _MAX_STEER_MARKER_CHARS:
+                    self._buffer = ""
+                    self._dropping_oversized = True
+                    break
                 # Still a viable prefix: hold it. At `final` it is a marker the
                 # stream was cut in the middle of, and that is dropped rather
                 # than emitted -- leaking half a control frame to a channel is
@@ -439,11 +447,47 @@ class _SteeringMarkerFilter:
         return 0
 
 
-def strip_steering_markers(text: str) -> str:
-    """Remove every complete ``[STEERING steer-…]`` frame from a finished text.
+async def drop_steering_acks(
+    events: AsyncIterable[Any], parser: _SteeringMarkerFilter | None = None
+) -> AsyncIterator[Any]:
+    """Yield one prompt's *events* without the ``[STEERING steer-…]`` frames in its text.
 
-    Unlike the stream filter, the text is whole: an unclosed ``[STEER…`` tail is
-    never a frame cut by a later chunk, so it is the answer's own text and stays.
+    For a turn loop that collects or shows the stream's text itself. Text that
+    could still be a frame waits for the text that settles it, or for an event that
+    ``ends_text``. Every other event passes as it arrives. A loop that keeps the
+    text of a cancelled turn passes its own *parser* and asks it to ``finish``.
+    """
+    from kiro_crew.agent_sdk.drivers.acp_vocab import ends_text
+
+    parser = parser or _SteeringMarkerFilter()
+    last: Any = None
+    failure: Exception | None = None
+    try:
+        async for event in events:
+            text, reply = "", False
+            if ends_text(event):
+                text = parser.finish()
+            elif reply := event.kind == EVENT_TEXT_CHUNK:
+                last = event
+                text = "".join(said for kind, said in parser.feed(event.text) if kind == "text")
+            if text:
+                yield replace(last, text=text)
+            if not reply:
+                yield event
+    except Exception as exc:
+        failure = exc  # the held text arrived before the turn failed
+    if text := parser.finish():
+        yield replace(last, text=text)
+    if failure is not None:
+        raise failure
+
+
+def strip_steering_markers(text: str) -> str:
+    """Remove every ``[STEERING steer-…]`` frame from a finished text.
+
+    Unlike the stream filter, the text is whole: a ``[STEER…`` tail with no
+    ``steer-`` is the answer's own text and stays. One with it is a frame the
+    turn was stopped in, and goes to the end of its line.
     """
     return strip_steering_acks(text)
 

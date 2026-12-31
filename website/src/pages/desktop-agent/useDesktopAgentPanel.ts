@@ -220,11 +220,12 @@ export function isModeToggle(e: Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' |
  *  document before this one), never Working. `listening` reads Listening only
  *  while no run is live: a capture that runs on beside a live run (a hands-free
  *  session's) leaves the status the run's. While it listens, a reply read aloud
- *  (`speaking`) reads Reading aloud. */
-export function panelStatusKey(state: DesktopAgentState | null, live: boolean, listening: boolean, hasFeed: boolean, stopping = false, speaking = false): string | null {
+ *  (`speaking`) reads Reading aloud. `starting`: the live turn waits for a slow
+ *  session start, so it does not work on anything yet. */
+export function panelStatusKey(state: DesktopAgentState | null, live: boolean, listening: boolean, hasFeed: boolean, stopping = false, speaking = false, starting = false): string | null {
   if (listening && !live) return speaking ? 'desktopAgent.panel.status_speaking' : 'desktopAgent.panel.status_listening'
   // No State yet: a run the panel set going reads as working until one comes.
-  if (!state) return live ? (stopping ? 'desktopAgent.panel.status_stopping' : 'desktopAgent.panel.status_working') : null
+  if (!state) return live ? (stopping ? 'desktopAgent.panel.status_stopping' : starting ? 'components.artifactChatPanel.starting_session' : 'desktopAgent.panel.status_working') : null
   if (!state.available) {
     return state.reason === 'computer_use_off' ? 'desktopAgent.panel.computer_use_off' : 'desktopAgent.panel.status_unavailable'
   }
@@ -234,6 +235,7 @@ export function panelStatusKey(state: DesktopAgentState | null, live: boolean, l
   // (a takeover) or their Pause. Resume and Stop show beside it.
   if (runState === 'paused') return 'desktopAgent.panel.status_paused'
   if (live && runState === 'stopped' && reason !== 'computer_use_off') return 'desktopAgent.panel.status_stopping'
+  if (live && starting) return 'components.artifactChatPanel.starting_session'
   if (live || runState === 'running') return app ? 'desktopAgent.panel.status_working_in' : 'desktopAgent.panel.status_working'
   if (runState === 'stopped') {
     if (reason === 'computer_use_off') return 'desktopAgent.panel.computer_use_off'
@@ -342,6 +344,7 @@ export function useDesktopAgentPanel() {
   const toolLog = useAppSelector(s => (slot ? selectSlotToolLog(s, slot) : NO_LOG))
   const turnRunning = useAppSelector(s => (slot ? selectSlotTurnRunning(s, slot) : false))
   const turnStopping = useAppSelector(s => slotRowByKey(s.dashboard.slots, slot)?.stopping === true)
+  const sessionStarting = useAppSelector(s => !!slotRowByKey(s.dashboard.slots, slot)?.session_starting)
   const helpersRun = useAppSelector(s => (slot ? selectSlotSubagentsActive(s, slot) : false))
   const pendingCard = useAppSelector(s => (slot ? selectSlotPendingApproval(s, slot) : null))
 
@@ -1584,6 +1587,7 @@ export function useDesktopAgentPanel() {
     live,
     stoppable,
     helpersOnly,
+    sessionStarting,
     listening,
     sendsHeard,
     speaking,

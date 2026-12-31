@@ -159,6 +159,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "set_approval_policy": ("function", False, "33c822b68141", "facade"),
     "set_continuable_fallback": ("function", False, "b57343683ce0", "facade"),
     "spawn_in_flight": ("function", False, "4b576121a346", "facade"),
+    "past_spawn_door": ("function", False, "1eda252b53bd", "facade"),
     "starting_agent": ("function", False, "f1d40e624ae4", "facade"),
     "touch": ("function", False, "1eda252b53bd", "facade"),
     "try_acquire": ("function", True, "1eda252b53bd", "facade"),

@@ -58,9 +58,10 @@ class TestTheFrameEnd:
         assert strip_steering_acks(text) == "a  b"
         assert find_steering_acks(text, unbalanced=False) == []
 
-    def test_an_unclosed_frame_is_the_texts_own(self):
+    def test_an_unclosed_frame_goes_from_finished_text_alone(self):
         text = "a [STEERING steer-1: opened [PR #7"
-        assert strip_steering_acks(text) == text
+        assert strip_steering_acks(text) == "a "
+        assert find_steering_acks(text) == []
 
     @pytest.mark.parametrize(
         "frame",
