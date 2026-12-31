@@ -2688,15 +2688,15 @@ the account the newest caller read.
   - **Restart**: nothing is persisted. A restored session has no timer until its first turn ends, so its idle clock runs from after the restore.
 - **Crossing the threshold mid-turn** (`SessionManager.compaction_due_after_turn`, `chat_turn.recovery._notice_compaction_after_turn`): compaction still runs only after a turn ends. A dashboard turn whose reading crosses the effective threshold while it is still working gets, ONCE per turn, at the first tool-result boundary where every tool row above is done and no text segment is pending, one `kind="compaction"` row marked `meta.notice="compact_after_turn"` ("Context at N% (limit M%) — will compact after this turn", rendered by `CompactionCard` from the catalog as a calm info row with a clock glyph). With a rotation method configured (`session.compaction_method` `soft`, read once per turn at admission into `_ChatTurn._rotation_method` and narrowed after the session claim to `""` unless the coordinator would rotate this session: its threshold compaction reaches the method ladder (`SessionManager.reaches_method_ladder`; a Claude backend, a `cc_managed` one, a harness-managed backend such as KAS at the global threshold and a KAS chat the `background_compaction` preview covers never do) and `compaction_seed.supports_seed` accepts its key, `_rotation_method_for_session`), the row carries `meta.compaction_method` (`COMPACT_AFTER_TURN_METHOD_KEY`) naming it for the card and `meta.rotation_method` (`ROTATION_NOTICE_META_KEY`) for replay filtering, and the card says the chat "will be compacted" (`after_turn_rotation`) instead of "summarized": a rotation writes no summary, and "compacted" stays true when `native` runs in its place. With `native`, a method that cannot be read, or a session that always runs `native` (a Claude backend, KAS at the global threshold, a cron-linked or other linked tab), the row carries neither method key. It is a display row only: the model is not told anything and the turn runs on unchanged. `compaction_due_after_turn` reads the gate's own side-effect-free rungs (`CompactionCoordinator._gate_rung`, which `_compaction_gate_decision` delegates to after settling a pending verdict) and changes nothing; it is False while a pending verdict waits (its settlement can arm a cooldown) and on the recycle arm (a restart, not a compaction), so Claude-Code backends, harness-managed backends at the global threshold, uncompactable backends, an unconfirmed reading, a compaction in flight and an active cooldown get no row. Slash-command turns are skipped. The threshold and the end-of-turn trigger are unchanged.
 - **Context compaction**: at ≥ configured threshold (`session.autocompact_pct`, default 70%, valid 5–90), compacts **in place** on a member of
-  `ACP_BACKENDS_COMPACT` — kiro-cli, claude, codex, opencode, mimocode, goose, pi and copilot, plus KAS,
+  `ACP_BACKENDS_COMPACT` — kiro-cli, claude, codex, opencode, mimocode, goose, pi, copilot and strands, plus KAS,
   whose harness-managed case is the first bullet below. They divide by WHERE
   the
   done signal lands, which is `ACP_BACKENDS_INLINE_COMPACTION`: kiro-cli sends a
   `/compact` **prompt** (`session/prompt` + `_kiro.dev/compaction/status` watch —
   never the string form of `_kiro.dev/commands/execute`, which kiro-cli 2.14.0
   exits rc=0 on) and its result arrives afterwards, while claude, codex, opencode,
-  mimocode, goose, pi and copilot finish the whole compaction inside the prompt turn. claude, opencode and mimocode emit no
-  status at all, goose emits only a `Compaction complete` chunk, pi only a `Compaction completed` chunk and copilot only a `Compacted conversation history` chunk; codex reports the compaction as a `tool_call` pair, marked
+  mimocode, goose, pi, copilot and strands finish the whole compaction inside the prompt turn. claude, opencode and mimocode emit no
+  status at all, goose emits only a `Compaction complete` chunk, pi only a `Compaction completed` chunk, copilot only a `Compacted conversation history` chunk and strands only a `Conversation compacted` chunk (written by Crew's gate module, which serves the command because the Strands CLI's project-mode ACP parses no slash command: `agent_sdk/gate_extensions/strands/kiro_crew_strands_gate.py`); codex reports the compaction as a `tool_call` pair, marked
   `_meta.contextCompaction` on 1.11.0 and unmarked on 2.2.2 (both translated by
   `_dispatch.parse_codex_compaction_update`; the unmarked shape only for
   `ACP_BACKENDS_UNMARKED_COMPACTION_PAIR`), that arrives before the prompt
@@ -2788,6 +2788,30 @@ the account the newest caller read.
     clock. The entry is bound to the provider it was armed on, so a recycled
     session on the key is not held. Effective compaction or session teardown clears it.
     Every other backend keeps the host budget and the 60 s failure cooldown.
+    A member of `ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION` (strands) takes the
+    same failure verdict without being harness-managed
+    (`SessionCapabilities.keeps_session_on_unhelpful_compaction`): a failed
+    automatic `/compact` arms the 60 s cooldown, posts the failed notice once per
+    failed try and
+    is tried again at the first threshold reading after the cooldown. The
+    session, its process and its history stay. Its `/compact` is Crew's gate
+    module asking the session's own model for a summary, so it fails whenever
+    that one call does, and before Strands joined `ACP_BACKENDS_COMPACT` Crew
+    never ended a Strands session at the threshold. Every other member that is
+    not harness-managed is restarted there (`_restart_after_failure`). A kept
+    session keeps its process, and the Strands worker answers a prompt that
+    arrives during a turn with an error. So when the wait for a member's
+    `/compact` runs out, the coordinator sends `session/cancel` while the
+    stream is still read and waits up to 5 s for the turn's end before it keeps
+    the session (`session_compaction_kept_session.run_then_end_own_turn`); a turn that ended with `end_turn`
+    in that window is counted as a compaction. A cancel that does not end the
+    turn restarts the session, the one case that does. The same
+    membership keeps the session in the still-critical case described below (a
+    compaction that frees under 5 points at 95% or more): the cooldown
+    `_judge_compact_effect` armed stands, the notice is the ordinary
+    "Auto-compacted at N%.", and there is no reset. It does not reach a
+    rotation: with `session.compaction_method` `soft` a Strands chat is rotated
+    at the threshold like every other chat.
     A harness-managed backend
     outside `ACP_BACKENDS_COMPACT` stays declined, with or without an explicit
     threshold.
@@ -2848,7 +2872,9 @@ the account the newest caller read.
   ≥ `_POST_COMPACT_RESET_PCT` (95%) escalates to a reset with the native
   resume sid cleared in the same tick as the pop
   (`reset(clear_conversation=True)` via `_reset_still_critical` — promoted
-  from the task runner's post-check). Deferred (next-reading) verdict
+  from the task runner's post-check), except on a member of
+  `ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION` (strands), which keeps its
+  session and the cooldown. Deferred (next-reading) verdict
   settles are deliberately damping-only: that reading includes the following
   turn's own growth, so it cannot distinguish a failed compaction from a
   successful one regrown by a large turn — it arms the cooldown but never
