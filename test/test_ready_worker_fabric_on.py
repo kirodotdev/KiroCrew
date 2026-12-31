@@ -39,17 +39,16 @@ async def test_with_the_runtime_fabric_on_a_goal_opens_no_session_and_starts_not
     assert ready_worker.unlisted(state) == frozenset()
 
 
-def test_the_prestart_rule_reads_the_switch_at_call_time(
+def test_other_early_starts_do_not_depend_on_the_fabric(
     monkeypatch, started  # noqa: F811 - the fixture
 ) -> None:
-    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    # The Ask Kiro Crew panel's next chat asks the same question and has no item.
     from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
 
-    assert ready_worker._prestarts_on() is True
-    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
-    assert fabric_is_on() and ready_worker._prestarts_on() is False
-    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "0")
-    assert ready_worker._prestarts_on() is True
+    for value in ("0", "1"):
+        monkeypatch.setenv(RUNTIME_FABRIC_ENV, value)
+        assert fabric_is_on() is (value == "1")
+        assert ready_worker.prestarts_on() is True
 
 
 def _take_audits(monkeypatch) -> list[dict]:

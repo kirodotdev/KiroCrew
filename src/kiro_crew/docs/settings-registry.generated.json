@@ -2995,13 +2995,13 @@
       "guidable": true
     },
     {
-      "id": "notifications.learn-when-to-ping-from-my-answers",
-      "label": "Learn when to ping from my answers",
+      "id": "notifications.let-me-choose-how-bots-notify-me",
+      "label": "Let me choose how bots notify me",
       "tab": "notifications",
       "route": "/settings/notifications/sources?highlight=key%3Adashboard.note_feedback",
-      "hint": "Adds Sooner, Later and Not needed to Bot notes. The same answer twice in a row sets a rule for that Bot and source.",
+      "hint": "Adds preferences you can select on your bots' notifications. Choose the same one twice in a row to keep it.",
       "configKey": "dashboard.note_feedback",
-      "searchWords": "notification feedback, sooner later not needed, teach bots when to notify me, learned notification rules, quieter bot notifications, undo a learned rule",
+      "searchWords": "notification feedback, alert me show quietly hide, sooner later not needed, learn when to ping from my answers, teach bots when to notify me, learned notification rules, quieter bot notifications, undo a learned rule",
       "guidable": true
     },
     {
@@ -3776,6 +3776,7 @@
     "display.show-unread-dot-on-session-cards": "chat.show-unread-dot-on-session-cards",
     "display.touch-screen-layout": "general.touch-screen-layout",
     "display.use-command-bar": "general.use-command-bar",
+    "notifications.learn-when-to-ping-from-my-answers": "notifications.let-me-choose-how-bots-notify-me",
     "notifications.show-a-banner-for-new-notifications": "notifications.show-a-banner-while-this-window-is-open",
     "slack.agent-sessions": "channels.agent-sessions-slack",
     "slack.allowed-enterprise-orgs": "channels.allowed-enterprise-orgs-slack",

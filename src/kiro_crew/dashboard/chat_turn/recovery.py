@@ -320,7 +320,7 @@ async def _note_cycle_failure(
 def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     """Row-level kind for a terminal ACP error, or None for a plain error row.
 
-    Fourteen structural tags, read here without looking at the prose. Five are set
+    Fifteen structural tags, read here without looking at the prose. Five are set
     by ``_raise_acp_error`` from the raw frame: a model-entitlement rejection
     (``rejected_model`` / ``advertised``), a sign-in failure (``auth_required``),
     a spent plan allowance (``usage_limit``), a context overflow
@@ -355,7 +355,10 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     KAS readiness deadline; its row carries a notice token so the card reads
     plainly. The thirteenth, ``signed_in_refused``, is set where Kiro refused a prompt
     under a valid sign-in (``acp.kas_refused_sign_in``); its row carries a notice token
-    and offers no sign-in. The fourteenth, ``model_unavailable``,
+    and offers no sign-in. The fourteenth, ``mcp_settings_unread``, is set where Kiro
+    turned a chat's tools off because it could not read the organization's MCP settings
+    (``KasGovernanceOffError``); its row carries a notice token. The fifteenth,
+    ``model_unavailable``,
     ranks last: it is a capacity or rollout refusal of a served model, so every
     more specific verdict wins over it.
 
@@ -453,6 +456,13 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     ):
         return {"kind": CONTEXT_OVERFLOW_KIND}
     if getattr(exc, "session_start_failed", False) is True:
+        waited = getattr(exc, "no_answer_secs", 0)
+        if type(waited) is int and waited > 0:
+            # The token words the card in the reader's language, and as its button says.
+            from kiro_crew.dashboard import gateway_notice as gn
+
+            no_answer = gn.gateway_notice_meta(gn.GATEWAY_NOTICE_KIRO_NO_ANSWER, seconds=waited)
+            return {"kind": SESSION_START_FAILED_KIND, **no_answer}
         return {"kind": SESSION_START_FAILED_KIND}
     if getattr(exc, "agent_unavailable", False) is True:
         return {"kind": APP_AGENT_REFUSED_KIND}
@@ -484,6 +494,11 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         from kiro_crew.dashboard import gateway_notice as gn
 
         return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_ORGANIZATION_BLOCKED)
+    if getattr(exc, "mcp_settings_unread", False) is True:
+        # Below the two reasons a read can fail for that have a fix of their own.
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_MCP_SETTINGS_UNREAD)
     if getattr(exc, "mcp_readiness_timeout", False) is True:
         from kiro_crew.dashboard import gateway_notice as gn
 

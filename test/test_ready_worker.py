@@ -37,7 +37,6 @@ from kiro_crew.dashboard.handlers import _shared
 from kiro_crew.dashboard.handlers import session_control as handlers_sc
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.session_control_parts import session_create as create_part
-from kiro_crew.history_search import _has_user_content
 from kiro_crew.testing.wait import await_until
 
 PLAIN = {"title": "Fix the bug", "agent": "kirocrew-worker", "agent_kind": "template"}
@@ -537,11 +536,37 @@ async def test_an_untaken_ready_worker_closes_with_its_conductor(tmp_path, start
     await chat_handlers.close_slot(state, conductor, conductor.key)
 
     assert set(state._slots) == set() and state._ready_workers == {}
-    # Its empty transcript is a never-used session, which Older Sessions leaves out.
-    log = state.conversation_log
-    stem = log._path(worker_sk).stem
-    (row,) = [row for row in log.list_sessions() if row["key"] == stem]
-    assert not _has_user_content(log, row)
+    assert not state.conversation_log.has_log(worker_sk), "and it leaves no record of itself"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("meanwhile", [False, True], ids=["before-it", "while-it-is-judged"])
+async def test_a_ready_worker_started_before_an_mcp_change_is_not_handed_over(
+    tmp_path, started, after_create, monkeypatch, meanwhile
+):
+    """Its session may keep the servers it started with, and a worker started now has the new ones."""
+    state = _make_state(tmp_path)
+    state.sessions.prestart_stamp = lambda: (0.0, len(changes))
+    changes: list[str] = []
+    conductor = _slot(state, "chat-1")
+    ready = await _goal(state, conductor)
+    create = sc.create_session
+
+    async def changed_in_the_dry_run(*args: Any, **how: Any) -> Any:
+        reply = await create(*args, **how)
+        if how.get("dry_run"):
+            changes.append("weather")
+        return reply
+
+    if meanwhile:
+        monkeypatch.setattr(sc, "create_session", changed_in_the_dry_run)
+    else:
+        changes.append("weather")
+
+    made = await _create(state, conductor, PLAIN)
+
+    assert made["_status"] == 200 and made["target"] != ready.key and changes == ["weather"]
+    assert _listed(state) == {conductor.key, made["target"]} and ready.key not in state._slots
 
 
 @pytest.mark.asyncio

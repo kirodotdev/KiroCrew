@@ -3995,10 +3995,10 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Interrupted dictation"
   },
   {
-    "id": "notifications.learn-when-to-ping-from-my-answers",
-    "label": "Learn when to ping from my answers",
+    "id": "notifications.let-me-choose-how-bots-notify-me",
+    "label": "Let me choose how bots notify me",
     "labelKey": "pages.settings.notificationsLearnedRules.toggle_label",
-    "hint": "Adds Sooner, Later and Not needed to Bot notes. The same answer twice in a row sets a rule for that Bot and source.",
+    "hint": "Adds preferences you can select on your bots' notifications. Choose the same one twice in a row to keep it.",
     "tab": "notifications",
     "type": "toggle",
     "occurrence": 1,

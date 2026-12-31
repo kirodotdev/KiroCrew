@@ -54,7 +54,6 @@ src/kiro_crew/dashboard/handlers/spawn_resume.py	<module>
 src/kiro_crew/dashboard/handlers/work_ledger_conductor.py	<module>
 src/kiro_crew/dashboard/handlers/worker_capabilities.py	<module>
 src/kiro_crew/dashboard/loop_watchdog.py	LoopStallWatchdog._rearm_alarm
-src/kiro_crew/dashboard/ready_worker.py	_prestarts_on
 src/kiro_crew/dashboard/session_memory.py	_claimed_pids
 src/kiro_crew/dashboard/slot_retention.py	<module>
 src/kiro_crew/dashboard/slot_retention.py	sweep_idle_slots

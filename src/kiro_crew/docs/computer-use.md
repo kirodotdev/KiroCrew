@@ -994,7 +994,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   Normal. It also does when **Apply to open chats** put all chats on Normal, and it starts on
   Reads, unless you chose Normal here, when that is your Default Approval Mode.
   Opening the panel wakes the agent of the chat in use when it was idle, so its first step
-  comes sooner. Nothing is sent until you send it. When a request opens a new chat, the
+  comes sooner. **New** starts the next chat's agent at once, for the same reason. If you do
+  not use that chat for ten minutes, it goes again, and no list shows it before you use it.
+  Nothing is sent until you send it. When a request opens a new chat, the
   chat you leave frees its memory sooner: its idle timeout is the shorter of
   `session.timeout_secs` and five minutes, and with that setting at 0 it never times out.
   It stays in the list, and a message wakes it. If
