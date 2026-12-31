@@ -6,7 +6,7 @@ import { crewBoardQueryKey } from '../../../api/crewBoard'
 import { refreshDashboardReads } from '../../../api/dashboardRefresh'
 import type { ChatSlot, CrewWorker } from '../../../types'
 import ErrorNotice from '../../../components/ErrorNotice'
-import { Btn } from '../../../components/ui'
+import { Btn, ContentSkeleton } from '../../../components/ui'
 import { SearchFilterBar } from '../../../components/SearchFilterBar'
 import { RadioChipGroup, radioChip } from '../../../components/RadioChipGroup'
 import { usePersistedString } from '../../../hooks/usePersistedString'
@@ -22,7 +22,8 @@ import { shallowEqual } from 'react-redux'
 import { CREW_CLOSED_PAGE, crewWorkersGapMs, readCrewWorkers, showOlderCrewWorkers } from '../../../lib/crewWorkersPoll'
 import { crewModeRoot, crewRootOf, runsCrewMode } from '../../../lib/crewMode'
 import { creatorParent } from '../../../lib/creatorParent'
-import ConductorModeCrewPanel from './ConductorModeCrewPanel'
+import { lazyRetry } from '../../../components/lazyRetry'
+import { i18nT } from '../../../i18n/t'
 import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 
 /** The status labels, keyed by the wire value `GET .../crew-workers` sends. */
@@ -396,6 +397,17 @@ export function CrewPanelBack({ root }: { root: string }) {
   </div>
 }
 
+// Drawn only in a conductor chat's Crew tab, so it loads when that tab first
+// shows. A failed load shows its notice in the tab, with Try Again.
+// No hand-off: the chat composer beside the panel can hold an unsent draft.
+const ConductorModeCrewPanel = lazyRetry(() => import('./ConductorModeCrewPanel'), {
+  layout: 'block',
+  title: () => i18nT('commandCenter.crew_panel_load_failed'),
+  scope: 'conductor-mode-crew-panel',
+  askAgent: false,
+})
+const crewPanelLoading = <div aria-busy="true"><ContentSkeleton rows={6} /></div>
+
 /** The side panel's Crew tab for `slot`: its root's conductor mode panel when the slot
  *  is a conductor mode root or one of its crew members, and one line saying so otherwise. */
 export function CrewWorkersTab({ slot, active, onAct, onOpenSteering }: { slot: string | null; active: boolean; onAct?: (text: string) => void; onOpenSteering?: () => void }) {
@@ -407,7 +419,7 @@ export function CrewWorkersTab({ slot, active, onAct, onOpenSteering }: { slot: 
   // A chat with messages that was just switched on is in the same gap: it already
   // runs conductor mode while the root stamp has not reached the row.
   if (!root && row && !row.crew_root && (!row.messages
-    || (!row.created_by && !creatorParent(row.parent) && runsCrewMode(row.agent, row.agent_kind, row.crew_mode_agent)))) return <ConductorModeCrewPanel root={row.key} viewing={slot} active={active} onAct={onAct} onOpenSteering={onOpenSteering} />
+    || (!row.created_by && !creatorParent(row.parent) && runsCrewMode(row.agent, row.agent_kind, row.crew_mode_agent)))) return <ConductorModeCrewPanel root={row.key} viewing={slot} active={active} onAct={onAct} onOpenSteering={onOpenSteering} loading={crewPanelLoading} />
   if (!root) return <p className="p-3 text-sm text-muted" data-testid="crew-workers-none">{t('commandCenter.workers_not_crew')}</p>
-  return <ConductorModeCrewPanel root={root} viewing={slot} active={active} onAct={onAct} onOpenSteering={onOpenSteering} />
+  return <ConductorModeCrewPanel root={root} viewing={slot} active={active} onAct={onAct} onOpenSteering={onOpenSteering} loading={crewPanelLoading} />
 }

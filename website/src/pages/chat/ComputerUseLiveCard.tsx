@@ -2,18 +2,14 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
 import { AppWindow, Maximize2 } from 'lucide-react'
 
-import type { ChatMessage } from '../../types'
 import { Btn, IconButton } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { useComputerUseLive, type ComputerUseLiveView } from '../../hooks/useComputerUseLive'
 import { useShows, useTurnRelayedPicture } from '../../hooks/useComputerUseFrame'
-import { stepFromRow } from '../desktop-agent/desktopAgentSteps'
 import { frameBoxStyle, useFrameFit } from './browserLiveFit'
 import { REFUSED_AS, cardCaption } from './computerUseLiveCaption'
 import { AgentName, AppPill, CaptionLine, ComputerUseLiveSheet, DesktopPicture, EmptyPicture, agentLabel, appLabel } from './ComputerUseLiveParts'
-import type { DrivingRun } from '../../types/drivingRun'
-import { runAnchor, type TurnLive } from './turnLiveCards'
 import { LiveBadge, LiveCardRow, liveCardClass, liveCardTransition } from './liveCardShell'
 
 /**
@@ -48,11 +44,6 @@ import { LiveBadge, LiveCardRow, liveCardClass, liveCardTransition } from './liv
  * and watches through the chat, which the gateway checks the run against.
  * Strictly read-only: there is no takeover, no click-through and no input relay.
  */
-
-/** Whether a row is a Computer Use call the card shows (never `computer_end_turn`). */
-export function isComputerUseToolMessage(msg: ChatMessage): boolean {
-  return stepFromRow(msg, 0) !== null
-}
 
 export interface ComputerUseLiveCardProps {
   sessionKey: string
@@ -277,14 +268,4 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running, run }: 
 const LiveCard = memo(ComputerUseLiveCard)
 export default LiveCard
 
-/** The card of a window a sub-agent drives. */
-export const SubagentLiveCard = ({ sessionKey, run }: { sessionKey: string; run: DrivingRun }) => (
-  <LiveCard sessionKey={sessionKey} run={run} anchorKey={runAnchor(run)} anchorTs={run.since} running={run.running} />
-)
-
-/** The same below a row that is no turn of its own: a prompt, or a lone reply, that a
- *  person retried from. The cards show while the row is hidden for the pinned prompt
- *  that stands in for its bubble (`data-pinned-standin`), as its actions do. */
-export const RowLiveCards = ({ sessionKey, live }: { sessionKey: string | null | undefined; live: TurnLive | undefined }) => (
-  sessionKey && live?.runs.length ? <div style={{ visibility: 'visible' }}>{live.runs.map(run => <SubagentLiveCard key={run.id} sessionKey={sessionKey} run={run} />)}</div> : null
-)
+export { isComputerUseToolMessage } from './computerUseRow'

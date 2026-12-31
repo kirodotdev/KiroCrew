@@ -124,11 +124,12 @@ describe('TurnBlock places the card in the transcript', () => {
   const turn = (items: TurnItem[], complete = false): Extract<DisplayItem, { kind: 'turn' }> => ({ kind: 'turn', items, complete })
   const renderItem = (it: TurnItem) => <div data-testid={`row-${it.kind === 'single' ? (it.msg.meta?.tool_call_id as string) ?? it.msg.role : 'group'}`} />
 
-  it('once per turn, after its last Computer Use row, inside the message column', () => {
+  it('once per turn, after its last Computer Use row, inside the message column', async () => {
     const { container } = renderWithProviders(
       <TurnBlock turn={turn([row('1', 'read'), row('2', 'computer_get_state'), row('3', 'computer_click'), row('4', 'shell'), row('5', 'computer_end_turn')])} renderItem={renderItem} browserLiveSessionKey={KEY} />,
     )
-    expect(screen.getAllByTestId('computer-use-live-card')).toHaveLength(1)
+    // The card loads with the first turn that draws one (lazyLiveCards.tsx).
+    expect(await screen.findAllByTestId('computer-use-live-card', undefined, { timeout: 5_000 })).toHaveLength(1)
     const order = Array.from(container.querySelectorAll('[data-testid^="row-"], [data-testid="computer-use-live-card"]')).map(e => e.getAttribute('data-testid'))
     expect(order).toEqual(['row-tc-1', 'row-tc-2', 'row-tc-3', 'computer-use-live-card', 'row-tc-4', 'row-tc-5'])
     // A row of the transcript at the column's width, not a window over the page.
@@ -141,9 +142,9 @@ describe('TurnBlock places the card in the transcript', () => {
     }
   })
 
-  it('anchors on the first Computer Use call, so the card keeps its identity as calls arrive', () => {
+  it('anchors on the first Computer Use call, so the card keeps its identity as calls arrive', async () => {
     const { rerender } = renderWithProviders(<TurnBlock turn={turn([row('2', 'computer_get_state')])} renderItem={renderItem} browserLiveSessionKey={KEY} />)
-    const first = screen.getByTestId('computer-use-live-card')
+    const first = await screen.findByTestId('computer-use-live-card', undefined, { timeout: 5_000 })
     rerender(<TurnBlock turn={turn([row('2', 'computer_get_state'), row('3', 'computer_click')])} renderItem={renderItem} browserLiveSessionKey={KEY} />)
     expect(screen.getByTestId('computer-use-live-card')).toBe(first)
   })
