@@ -64,6 +64,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -163,6 +164,20 @@ async def reminder_jobs(crons: Any, slug: str, cadence: str | None = None) -> li
     return [j for j in await crons.list_jobs_async(include_disabled=True) if j.managed_by in keys]
 
 
+async def live_cadences(crons: Any, slug: str) -> set[str]:
+    """The check-ins of *slug* that have a job. An unreadable store reads as none."""
+    return {c for c in (cadence_of(j) for j in await reminder_jobs(crons, slug)) if c}
+
+
+async def running_cadences(crons: Any, slug: str) -> set[str]:
+    """The check-ins of *slug* whose job is enabled, so it fires.
+
+    A job paused outside the Schedules tab (``kirocrew cron pause``) is still
+    listed by :func:`live_cadences`, but the scheduler skips it.
+    """
+    return {c for j in await reminder_jobs(crons, slug) if j.enabled and (c := cadence_of(j))}
+
+
 _NAMES = {
     member_goals.CADENCE_DAILY: "Daily goal reminder",
     member_goals.CADENCE_WEEKLY: "Weekly report",
@@ -171,16 +186,29 @@ _NAMES = {
 }
 
 
-async def sync_schedule(crons: Any, slug: str, label: str, schedules: dict[str, Any]) -> None:
+async def sync_schedule(
+    crons: Any,
+    slug: str,
+    label: str,
+    schedules: dict[str, Any],
+    resume: Collection[str] = (),
+    hold: Mapping[str, str] | None = None,
+) -> None:
     """Make the store hold exactly the schedules *schedules* asks for, one per switch.
 
-    A cadence whose job already matches (one job, enabled, same cron expression,
+    A cadence whose job already matches (one job, same cron expression,
     timezone and name) is left as it is, run history included: saving one
     switch must not wipe the history of the others. A cadence that changed has
     its old schedule removed first, then a fresh one added with a new id when
     its switch is on: the cron store's installer contract replaces a managed
     job that way (no replace-in-place), so a run in flight only removes a dead
-    one.
+    one. A cadence whose jobs are all paused stays paused, its fresh job paused
+    too, unless it is in *resume*: the save turned that switch on, and a paused
+    job that otherwise matches is resumed in place (or added again when it was
+    removed since it was listed). *hold* maps a cadence to the id of a job to
+    pause again (a card's Undo of its resume): while that job is listed, the
+    cadence ends paused. A resume or hold that also changes the timing edits the
+    same job in the write that resumes or pauses it.
     """
     from kiro_crew.cron_service.schedule import LOCAL_TIMEZONE, default_timezone_name
 
@@ -198,10 +226,12 @@ async def sync_schedule(crons: Any, slug: str, label: str, schedules: dict[str, 
         wanted = bool(schedules.get(cadence))
         expr = cron_expr_for(cadence, schedules) if wanted else None
         name = f"{_NAMES[cadence]}: {label}"[:200]
+        paused = (bool(jobs) and not any(j.enabled for j in jobs) and cadence not in resume) or (
+            (hold or {}).get(cadence) in {j.id for j in jobs}
+        )
         if (
             wanted
             and len(jobs) == 1
-            and jobs[0].enabled
             and jobs[0].schedule.kind == "cron"
             and jobs[0].schedule.cron_expr == expr
             and (
@@ -210,6 +240,22 @@ async def sync_schedule(crons: Any, slug: str, label: str, schedules: dict[str, 
             )
             and jobs[0].name == name
         ):
+            if jobs[0].enabled != paused or await crons.enable_job_async(
+                jobs[0].id, enabled=not paused
+            ):
+                continue
+            # The job was removed since it was listed: a fresh one is added below.
+        elif (
+            wanted
+            and len(jobs) == 1
+            and jobs[0].enabled == paused
+            and await crons.enable_job_async(
+                jobs[0].id,
+                enabled=not paused,
+                edits={"name": name, "cron_expr": expr, "timezone": tz},
+            )
+        ):
+            # A resume or hold that also changes the timing keeps the same job.
             continue
         for job in jobs:
             await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
@@ -233,6 +279,8 @@ async def sync_schedule(crons: Any, slug: str, label: str, schedules: dict[str, 
             # a check-in runs in the Bot's thread whatever these flags say.
             persistent_session=False,
             minimal_context=True,
+            # Created paused in the same write, as a user pause leaves it.
+            enabled=not paused,
         )
 
 
@@ -740,6 +788,7 @@ def heartbeat_prompt(
     milestones_waiting: bool = False,
     ledger: bool = False,
     stale: str = "",
+    upgrade: str = "",
     needs_you: str = "",
 ) -> str:
     """The hidden turn of one heartbeat wake, built from the current goal record.
@@ -755,7 +804,8 @@ def heartbeat_prompt(
     hand-off as a work-ledger item. *stale* is :func:`stale_line_for`: when it names
     out-of-date Dashboard fields it goes above the nothing_to_do rule as work this
     wake can move, so a quiet heartbeat does not end with the page still out of date.
-    *needs_you* is :func:`needs_you_for`, the open work items that wait on this
+    *upgrade* is ``page_upgrade.note_for``'s hint: a question for the owner, never a
+    page change. *needs_you* is :func:`needs_you_for`, the open work items that wait on this
     conductor; it goes in the same place for the same reason.
     """
     every = member_goals.interval_label(heartbeat_interval(rec["schedules"]))
@@ -766,6 +816,7 @@ def heartbeat_prompt(
         + _PREAMBLE
         + f"{member_goals.progress_block(rec)}\n\n"
         + (f"{stale} {HEARTBEAT_STALE_COUNTS}\n\n" if stale else "")
+        + (f"{upgrade}\n\n" if upgrade else "")
         + (f"{needs_you}\n\n" if needs_you else "")
         + (_HEARTBEAT_QUIET_END_LEDGER if ledger and has_session_tools else _HEARTBEAT_QUIET_END)
         + f"This is your heartbeat, a wake every {every}{active_hours_line(rec)} that lets you keep your "
@@ -1034,6 +1085,13 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
         from kiro_crew.dashboard import page_refresh
 
         await page_refresh.run_page_refresh(getattr(state, "crons", None), slug, member)
+        # Summaries of the data already there, when it changed since the last one.
+        from kiro_crew.dashboard import page_summaries
+        from kiro_crew.dashboard.handlers.member_dashboard import _dashboard_slot
+
+        # The slot the page reads, as a record tick derives it, not the DM binding's key.
+        page_slot = await asyncio.to_thread(_dashboard_slot, member, slug)
+        page_summaries.schedule(state, slug, member, page_slot)
     deadline = began + RESUME_WAIT_SECS if deadline is None else deadline
     fired = target
     target = await _after_resume(state, job, target, deadline, waits=waits)
@@ -1053,6 +1111,7 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
     if skip:
         return skip
     finished: list[dict[str, str]] = []
+    upgrade, upgrade_version = "", 0
     dashboard = ""
     page_tools = True
     retro = False
@@ -1094,6 +1153,18 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
 
         ledger = await asyncio.to_thread(member_has_ledger_tools, member)
         stale = await asyncio.to_thread(stale_line_for, slug, member)
+        # Only with the page tools the hint's yes needs, and while no Slack thread or
+        # DM mirrors the reply: the question is the owner's, in this chat. Else it
+        # stays owed (nothing is noted) for a later Heartbeat.
+        from kiro_crew.dashboard.mate_thread_wakes import _mirrored
+        from kiro_crew.member_mate_tools import member_has_page_tools
+
+        if not _mirrored(state, slot) and await asyncio.to_thread(
+            lambda: _page_tools_on() and member_has_page_tools(member)
+        ):
+            from kiro_crew.dashboard import page_upgrade
+
+            upgrade, upgrade_version = await asyncio.to_thread(page_upgrade.note_for, slug)
         needs_you = await asyncio.to_thread(needs_you_for, slot_key) if ledger else ""
         waiting = await milestones_card_waiting(state, slot_key)
         prompt = heartbeat_prompt(
@@ -1102,6 +1173,7 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
             milestones_waiting=waiting,
             ledger=ledger,
             stale=stale,
+            upgrade=upgrade,
             needs_you=needs_you,
         )
     else:
@@ -1145,7 +1217,7 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
         return bot_pause.PAUSED_SKIP
     if cadence == member_goals.CADENCE_HEARTBEAT and _monitor_loop_drives(slot_key):
         return LOOP_SKIP
-    dispatch_hidden_turn(
+    started = dispatch_hidden_turn(
         state,
         slot,
         with_language(prompt, language, in_thread=True),
@@ -1154,6 +1226,11 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
         sound_automation=True,
         goal_checkin=True,
     )
+    if upgrade and started:
+        # Once per page version: a wake that never started says it again next time.
+        from kiro_crew.dashboard import page_upgrade
+
+        await asyncio.to_thread(page_upgrade.mark_noted, slug, upgrade_version)
     return "started"
 
 

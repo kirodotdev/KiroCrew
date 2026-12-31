@@ -16,7 +16,7 @@
  */
 import type { ReactNode } from 'react'
 
-import { fuzzyMatch } from '../../utils/fuzzyMatch'
+import { fuzzyMatch, includesFolded } from '../../utils/fuzzyMatch'
 import { compareText } from '../../i18n/format'
 
 import { frecencyScore, type UsageMap } from './frecency'
@@ -68,7 +68,7 @@ export type RootRowKind =
  * mechanisms (an idle demotion and a group cap) to keep tens of the user's own
  * folders from filling a page they had not typed into.
  */
-export const ROOT_GROUPS = ['attention', 'recent', 'commands', 'apps', 'settings'] as const
+export const ROOT_GROUPS = ['attention', 'recent', 'commands', 'apps', 'customize', 'settings'] as const
 
 export type RootGroup = (typeof ROOT_GROUPS)[number]
 
@@ -383,6 +383,8 @@ export function rankRootRows(
   for (const row of rows) {
     const boost = frecencyScore(usage[row.id], now) * FRECENCY_WEIGHT
     if (!q) {
+      // The Customize tabs answer a typed name only: nobody asked for them on the idle page.
+      if (row.group === 'customize') continue
       // A group whose idle order is a FACT (recency) declines the frecency boost, so
       // neither the boost nor the alphabet can reshuffle an order these rows already
       // carry; source order stands in the tiebreak below.
@@ -408,6 +410,11 @@ export function rankRootRows(
       matchedKeyword: hit.matchedKeyword,
     })
   }
+  // A Customize tab never stands above one of the reader's own sessions whose title
+  // holds the typed text, however short its name is or however often it was opened.
+  const own = ranked.filter(r => (r.group === 'attention' || r.group === 'recent') && includesFolded(r.title, q))
+  const lowestOwn = Math.min(...own.map(r => r.score))
+  const place = (r: RankedRow) => (r.group === 'customize' ? Math.min(r.score, lowestOwn) : r.score)
   // Group order sits between score and the tiebreak so the tiebreak only ever
   // compares rows already in the SAME group. That is required, not cosmetic: the two
   // tiebreak keys differ by group — an idle-ordered group orders by source position,
@@ -415,9 +422,11 @@ export function rankRootRows(
   // Score still leads, so a used row outranks an unused one regardless of group; on
   // an empty query the regroup below restores block order for the display.
   ranked.sort((a, b) => {
-    if (a.score !== b.score) return b.score - a.score
+    if (place(a) !== place(b)) return place(b) - place(a)
     const byGroup = groupOrder(a.group) - groupOrder(b.group)
     if (byGroup !== 0) return byGroup
+    // Tabs held at one place keep the order of their own score: the cap drops the weakest.
+    if (a.score !== b.score) return b.score - a.score
     // Same group. An idle-ordered group keeps the order its caller supplied, but only
     // while the query is empty: a query ranks every row on its match, so the idle
     // order must not decide there.

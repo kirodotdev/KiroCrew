@@ -919,6 +919,7 @@ def validate_package(raw: Any, *, policy: bool = True) -> dict[str, Any]:
             "theme",
             "widgets",
             "refresh",
+            "summaries",
         ),
     )
     kind = package.get("kind")
@@ -956,6 +957,15 @@ def validate_package(raw: Any, *, policy: bool = True) -> dict[str, Any]:
         refresh = validate_refresh(package["refresh"], policy=policy)
         if refresh:
             out["refresh"] = refresh
+    if "summaries" in package:
+        from kiro_crew.artifact_store.dashboard_summaries import validate_summaries
+
+        # Model-written summaries of the page's refresh data; checked against the
+        # refresh types this same package declares.
+        refresh_types = frozenset(e["type"] for e in out.get("refresh") or [])
+        summaries = validate_summaries(package["summaries"], refresh_types, policy=policy)
+        if summaries:
+            out["summaries"] = summaries
     return out
 
 
@@ -1132,6 +1142,8 @@ def _layout_fingerprint(package: Mapping[str, Any]) -> str:
         layout["widgets"] = package["widgets"]
     if "refresh" in package:
         layout["refresh"] = package["refresh"]
+    if "summaries" in package:
+        layout["summaries"] = package["summaries"]
     blob = json.dumps(layout, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 

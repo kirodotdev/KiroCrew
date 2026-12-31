@@ -23,7 +23,8 @@ const { createGatewayArm } = require("./runtime/update/gateway-arm");
 const { sessionFetch } = require("./gateway-request");
 const overnight = require("./runtime/update/overnight");
 const installRetry = require("./runtime/update/install-retry");
-const { isRelaunching } = require("./relaunch-intent");
+const { restartKind } = require("./relaunch-intent");
+const { noteWithoutUpdate } = require("./opened-behind");
 const { detectWsl2 } = require("./wsl-detection");
 const { crashNoticeSummary } = require("./crash-collector");
 const { PREFIX: PANE_ASSETS_PREFIX, purgeableOrigin } = require("./pane-asset-journal");
@@ -92,6 +93,10 @@ function createIpcRegistrar({
   // The install window (runtime/update/install-splash.js). Optional: absent, a
   // quit-time install shows no window of its own.
   installSplash = null,
+  // While a page is ahead of the gateway this launch starts: resolves true once that
+  // gateway serves, false when the page was given up. The owner proof below reads "nobody"
+  // before that, and a refused page does not ask again. Nothing at any other time.
+  whenGatewayServes = () => undefined,
 } = {}) {
   if (!electron) throw new Error("createIpcRegistrar: electron is required");
   if (!store) throw new Error("createIpcRegistrar: store is required");
@@ -285,7 +290,7 @@ function createIpcRegistrar({
   // Shared local-dashboard gate — used by both registerShell() and
   // registerUpdater() so the contract test finds a single spelling.
   // See the comment block inside registerShell() for the full rationale.
-  const assertLocalDashboard = async (event, channel) => {
+  const assertLocalSender = (event, channel) => {
     let origin = "";
     try {
       origin = new URL(event.senderFrame.url).origin;
@@ -304,6 +309,18 @@ function createIpcRegistrar({
         `${channel} rejected for a sender window without a local gateway`,
       );
       throw new Error(`${channel} is restricted to the local dashboard`);
+    }
+  };
+  const assertLocalDashboard = async (event, channel) => {
+    assertLocalSender(event, channel);
+    const serves = whenGatewayServes();
+    if (serves) {
+      if (await serves !== true) {
+        logGateRejection(event.sender, `${channel} rejected for a page the launch has given up`);
+        throw new Error(`${channel} is restricted to the local dashboard`);
+      }
+      // The window can show another page by now.
+      assertLocalSender(event, channel);
     }
     const portOwner = await gateway.probePrimaryPortOwner();
     if (portOwner !== "kirocrew" && portOwner !== "service") {
@@ -514,10 +531,13 @@ function createIpcRegistrar({
         getChannelPreference: () => store.get("updateChannel", ""),
         getRequiredChannel,
         // The gateway's overnight_update switch (cached in the store), never the
-        // old autoDownloadUpdates key: an old OFF does not carry over.
-        getAutoDownloadPreference: () => preferenceGate.allowed(),
+        // old autoDownloadUpdates key: an old OFF does not carry over. A version
+        // that the person chose before and that still waits needs no second yes.
+        getAutoDownloadPreference: (version) => preferenceGate.allowed()
+          || installRetry.waitsForQuit(store, app.getVersion(), version),
         // A relaunch after the install is a restart: the cut chats resume on any build.
-        stopGateway: () => gateway.stopForUpdate({ restart: isRelaunching() }),
+        // The overnight update's also keeps the session yeses (restartKind).
+        stopGateway: () => gateway.stopForUpdate({ restart: restartKind() }),
         // WHY this hook precedes stopGateway: it closes the watchdog race before
         // the intentional shutdown and disarms probing throughout bundle swap.
         // auto-update invokes onInstallDispatched before awaiting stopGateway;
@@ -539,6 +559,7 @@ function createIpcRegistrar({
         },
         onUpdateState: broadcastUpdateState,
         isOsSessionEnding,
+        waitsForQuit: (version) => installRetry.waitsForQuit(store, app.getVersion(), version),
         // macOS: an install that did not land is tried again at the next start.
         onInstallStarting: (install) => installRetry.noteInstall(store, install),
         // Only when no dashboard window is in front of the person: an open one
@@ -549,6 +570,7 @@ function createIpcRegistrar({
         },
         log: makeUpdaterLogger(log),
       });
+      if (installRetry.forgetSettled(store, app.getVersion())) noteWithoutUpdate();
     } catch (error) {
       log(
         "auto-update init failed — continuing WITHOUT auto-update: "

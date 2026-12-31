@@ -7,6 +7,7 @@ Composed onto ``kiro_crew.hooks``; see :mod:`kiro_crew.hook_runtime`.
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace as dataclasses_replace
 from typing import TYPE_CHECKING
 
@@ -81,8 +82,9 @@ def load_denied_commands_state() -> dict:
     keystone trust-root file the agent cannot write, NOT in ``config.json``.
     Returns ``{}`` (= the default: no built-in rule turned on, only governance pins
     and the floors enforced) if the file is absent, unreadable, or not a JSON
-    object. A file saved with a leading UTF-8 byte-order mark is read like the
-    same file without it. A file that is present but unusable logs a WARNING: the
+    object. A file saved with a leading UTF-8 byte-order mark, or as UTF-16 or
+    UTF-32 (Windows PowerShell 5.1's default for ``Out-File`` and ``>``), is read
+    like the same text in plain UTF-8. A file that is present but unusable logs a WARNING: the
     owner's ``user_added`` rules and the built-in rules they turned on drop out of
     the gate, and that must not happen quietly.
 
@@ -139,8 +141,11 @@ def _read_denied_commands_state() -> tuple[dict, bool]:
         _publish_denied_state(key, None, gen)
         return {}, True
     try:
-        text = eff.decode("utf-8")
-        raw = loads_user_json(text)
+        # The encoding ``json.loads`` picks for undecoded bytes: UTF-8 (one leading
+        # mark dropped), or UTF-16 / UTF-32 as a Windows editor saves them. Decoded
+        # strictly, so bytes that are not text in that encoding stay unusable.
+        text = eff.decode(json.detect_encoding(eff))
+        raw = json.loads(text)
     except Exception as exc:
         _publish_denied_state(key, None, gen)
         logger.warning(

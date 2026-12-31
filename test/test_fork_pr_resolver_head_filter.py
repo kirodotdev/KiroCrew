@@ -29,7 +29,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-import yaml
 from ai_review_workflows_helpers import (
     WORKFLOWS,
     _bash,
@@ -40,6 +39,7 @@ from ai_review_workflows_helpers import (
 )
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import default_timeout
 
@@ -73,7 +73,7 @@ def _resolvers() -> list[Resolver]:
     """Every fork-triggered step that can walk the whole open set, with no number to go on."""
     found = []
     for path in sorted(WORKFLOWS.glob("*.yml")):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        doc = load_yaml_file(path)
         triggers = doc.get(True) or doc.get("on") or {}
         if "workflow_run" not in triggers:
             continue

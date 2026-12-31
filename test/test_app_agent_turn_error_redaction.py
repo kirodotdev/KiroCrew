@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import source_corpus
 import test_app_agent_turn_sdk as app_turns
 import test_app_members_sdk as bots
 from test_app_agent_turn_sdk import (  # noqa: F401 -- fixtures register by import
@@ -879,6 +880,7 @@ def _last_name(node: ast.expr) -> str:
     return node.id if isinstance(node, ast.Name) else ""
 
 
+@source_corpus.untraced()
 def _error_attributes() -> dict[str, str]:
     """Each public name an error of ``acp`` or ``apps`` sets, with one place that sets it.
 
@@ -894,7 +896,7 @@ def _error_attributes() -> dict[str, str]:
     writers: list[Path] = []
     for path in sorted(_PACKAGE.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
+        for node in source_corpus.iter_statements(tree):
             if isinstance(node, ast.ClassDef):
                 classes.append((node.name, {_last_name(base) for base in node.bases}))
         for node in tree.body:
@@ -984,6 +986,7 @@ def _error_attributes() -> dict[str, str]:
     return found
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_app_agent_turn_error_redaction")
 def test_every_public_error_attribute_is_carried_or_left_with_a_reason() -> None:
     found = _error_attributes()
     assert {"mcp_readiness_timeout", "scope_start_refused"} <= set(found)

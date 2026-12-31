@@ -265,6 +265,10 @@ def window_above_target(
     window of *pid* above it whose rectangle contains a point, or whose bounds cannot be
     read, refuses at that point, whatever its layer. Another application's window is
     passed over. A target window missing from the list refuses, and so do no points.
+
+    A target on another Space is not in that list. Then every other window of *pid* counts
+    as above it, in whatever order and wherever it is, since macOS promises no order for
+    windows off the screen (:func:`_own_windows_elsewhere`).
     On a refusal ``label`` is a clause that says why. Never raises.
     """
     first: "tuple[float, float] | None" = None
@@ -273,7 +277,10 @@ def window_above_target(
         if not targets:
             return PointVerdict(False, _LABEL_NO_POINTS)
         first = targets[0]
-        above = _own_windows_above(int(pid), int(window_id), on_screen_windows())
+        shown = on_screen_windows()
+        above = _own_windows_above(int(pid), int(window_id), shown)
+        if above is None:
+            above = _own_windows_elsewhere(int(pid), int(window_id))
         if above is None:
             return PointVerdict(False, _LABEL_TARGET_NOT_LISTED, first)
         for point in targets:
@@ -513,6 +520,27 @@ def _own_windows_above(
         if info.pid == pid:
             above.append(info)
     return None
+
+
+def _own_windows_elsewhere(pid: int, window_id: int) -> "list[macos_ffi.WindowInfo] | None":
+    """The other windows of *pid* that can take a click on *window_id*, a window on another
+    Space; ``None`` when it is not on one.
+
+    Those on the screen and those on another Space, of every layer. A helper on no Space is
+    drawn nowhere and takes none.
+    """
+    from kiro_crew.computer_use import macos_skylight  # it reads us through ``apps_macos``
+
+    listed = [w for w in macos_ffi.all_windows() if w.pid == pid]
+    shown = on_screen_windows()  # last, so that a popup that just opened is in it
+    known = {info.window_id for info in shown}
+    rest = [w for w in listed if w.window_id not in known]
+    elsewhere = macos_skylight.on_other_spaces(info.window_id for info in rest)
+    if window_id not in elsewhere:
+        return None
+    return [w for w in shown if w.pid == pid] + [
+        w for w in rest if w.window_id in elsewhere and w.window_id != window_id
+    ]
 
 
 def _accessibility_refusal(gesture: _Gesture, hit: "macos_ffi.AXHit | None") -> str:

@@ -22,16 +22,15 @@ What makes it un-flippable by the agent:
 * every read fails soft to ``{}`` -> **NOT CONSENTED**. A missing, unreadable,
   truncated or hand-mangled file must never mean "send".
 
-Six scopes sit on the keystone beside the switch, and each is a SEPARATE yes:
+Five scopes sit on the keystone beside the switch, and each is a SEPARATE yes:
 ``tool_args`` (one tool-call argument: the task of a sub-agent start the decision
 model routes), ``compaction`` (a whole slot transcript, conversation text and every
 tool input in it), ``memory_text`` (the question a memory recall asks, the start of
 each recalled memory, and the browser's site notes),
 ``nudge_evidence`` (a watched session's transcript tail, and a watched pull
 request's typed facts plus up to six of its newest comment and review bodies, each
-clipped; the loop's monitor record keeps only a fingerprint of each),
-``desktop_text`` (what is said near the desktop agent, and the
-front app's name) and ``desktop_app_text`` (the text of the app window a fast desktop
+clipped; the loop's monitor record keeps only a fingerprint of each)
+and ``desktop_app_text`` (the text of the app window a fast desktop
 run works in, and the request it runs). A ceiling sits beside them --
 ``history_budget_chars``, on prior turns. Absent reads as not consented in every
 case, so a record written before a scope existed authorizes exactly the text its
@@ -206,19 +205,15 @@ GRANT_FIELDS: dict[str, str] = {
 #: (:func:`lapsed_scopes`).
 STATE_KEY_LAPSED = "lapsed_scopes"
 
-#: Whether the owner consented to sending WHAT IS SAID NEAR THE DESKTOP AGENT -- an
-#: utterance the hands-free voice session heard, the agent's own last line and the
-#: name of the app in front -- the category ``voice.addressed`` needs. Its own leaf
-#: because the text may be talk between other people in the room, which no other
-#: scope was reviewed as. Absent reads as NOT consented, with no copy of the
-#: browser's default-on exception.
-STATE_KEY_DESKTOP_TEXT = "desktop_text"
+#: The scope of a point that is gone (it asked whether what the desktop agent heard was
+#: meant for it). Nothing reads it, and every write here takes it out of the record, so a
+#: yes given for it does not come back with an older build.
+_GONE_STATE_KEY = "desktop_text"
 
 #: Whether the owner consented to sending THE TEXT OF THE APP WINDOW a desktop run works
 #: in, with the request it runs -- the category ``computer.task`` needs. It is also what
 #: turns fast desktop runs on, which act without asking at each step, and the switch says
-#: so. Its own leaf beside :data:`STATE_KEY_DESKTOP_TEXT`: a yes to what is heard near the
-#: Mac was never a yes to what its apps show. Absent reads as NOT consented.
+#: so. Absent reads as NOT consented.
 STATE_KEY_DESKTOP_APP_TEXT = "desktop_app_text"
 #: The address that yes was given for, in a leaf of its own: a build without this scope keeps
 #: the yes and moves every other address with a new consent. Only a grant writes it, and the
@@ -274,9 +269,6 @@ KEEP_MEMORY_TEXT: object = object()
 #: lock so an enabling PUT cannot restore a scope a concurrent revoking PUT just
 #: cleared.
 KEEP_NUDGE_EVIDENCE: object = object()
-
-#: "Keep whatever desktop-speech scope is recorded", on the same terms.
-KEEP_DESKTOP_TEXT: object = object()
 
 #: "Keep whatever app-window scope is recorded", on the same terms.
 KEEP_DESKTOP_APP_TEXT: object = object()
@@ -514,22 +506,11 @@ def consented_nudge_evidence(state: "dict | None" = None) -> bool:
     return data.get(STATE_KEY_NUDGE_EVIDENCE) is True and _moved_scopes_stand(data)
 
 
-def consented_desktop_text(state: "dict | None" = None) -> bool:
-    """Whether the owner consented to sending speech heard near the desktop agent.
-
-    Absent reads False. Only a literal ``True`` consents, on the terms of
-    :func:`consented_tool_args`: the text may be people talking to each other, so a
-    value nobody can read back as a deliberate yes is a no.
-    """
-    data = load_state() if state is None else state
-    return data.get(STATE_KEY_DESKTOP_TEXT) is True
-
-
 def consented_desktop_app_text(state: "dict | None" = None) -> bool:
     """Whether the owner consented to sending the text of the window a desktop run works in.
 
     Absent reads False. Only a literal ``True`` consents, for the address it was given for
-    (:data:`STATE_KEY_DESKTOP_APP_ENDPOINT`), and a yes to :func:`consented_desktop_text` is not one.
+    (:data:`STATE_KEY_DESKTOP_APP_ENDPOINT`).
     """
     data = load_state() if state is None else state
     granted_for = normalize_endpoint(data.get(STATE_KEY_DESKTOP_APP_ENDPOINT))
@@ -623,7 +604,6 @@ def save_enabled(
     compaction: object = False,
     memory_text: object = False,
     nudge_evidence: object = False,
-    desktop_text: object = False,
     desktop_app_text: object = False,
     browser: object = KEEP_BROWSER,
     browser_images: object = KEEP_BROWSER_IMAGES,
@@ -692,9 +672,8 @@ def save_enabled(
     their own transcript scored for compaction without the tail of every session they
     are watching leaving the machine.
 
-    *desktop_text* is the DESKTOP-SPEECH scope ``voice.addressed`` needs, on the same
-    terms again, down to :data:`KEEP_DESKTOP_TEXT` and the lock. *desktop_app_text* is the
-    APP-WINDOW scope ``computer.task`` needs, with :data:`KEEP_DESKTOP_APP_TEXT`.
+    *desktop_app_text* is the APP-WINDOW scope ``computer.task`` needs, on the same terms
+    again, with :data:`KEEP_DESKTOP_APP_TEXT`.
 
     This is what makes the route safe rather than careful. A caller that must supply
     ``enabled`` can only supply what it last read, so a view read before a revoke
@@ -745,9 +724,6 @@ def save_enabled(
     keep_nudge = nudge_evidence is KEEP_NUDGE_EVIDENCE
     if not keep_nudge and not isinstance(nudge_evidence, bool):
         raise ValueError("nudge_evidence must be a bool")
-    keep_desktop = desktop_text is KEEP_DESKTOP_TEXT
-    if not keep_desktop and not isinstance(desktop_text, bool):
-        raise ValueError("desktop_text must be a bool")
     keep_app = desktop_app_text is KEEP_DESKTOP_APP_TEXT
     if not keep_app and not isinstance(desktop_app_text, bool):
         raise ValueError("desktop_app_text must be a bool")
@@ -794,8 +770,6 @@ def save_enabled(
             memory_text = consented_memory_text(state)
         if keep_nudge:
             nudge_evidence = consented_nudge_evidence(state)
-        if keep_desktop:
-            desktop_text = consented_desktop_text(state)
         if keep_app:
             desktop_app_text = consented_desktop_app_text(state)
         unanswered = {SCOPE_MEMORY_TEXT: keep_memory, SCOPE_NUDGE_EVIDENCE: keep_nudge}
@@ -810,7 +784,6 @@ def save_enabled(
         state[STATE_KEY_COMPACTION] = compaction is True if enabled else False
         state[STATE_KEY_MEMORY_TEXT] = memory_text is True if enabled else False
         state[STATE_KEY_NUDGE_EVIDENCE] = nudge_evidence is True if enabled else False
-        state[STATE_KEY_DESKTOP_TEXT] = desktop_text is True if enabled else False
         state[STATE_KEY_DESKTOP_APP_TEXT] = desktop_app_text is True if enabled else False
         state.pop(STATE_KEY_DESKTOP_APP_ENDPOINT, None)
         if state[STATE_KEY_DESKTOP_APP_TEXT]:
@@ -850,7 +823,9 @@ def _settle_moved_scopes(state: dict[str, Any]) -> None:
     given for another, so while either holds both new keys are first set to ``False``,
     which is what they read as. What the retired keys
     said about a lapsed grant is kept for the card (:data:`STATE_KEY_LAPSED`).
+    :data:`_GONE_STATE_KEY` goes with every write.
     """
+    state.pop(_GONE_STATE_KEY, None)
     if _moved_scopes_stand(state):
         return
     _keep_lapsed(state, list(lapsed_scopes(state)))
@@ -874,7 +849,6 @@ def _drop_grants(state: dict[str, Any]) -> None:
         STATE_KEY_COMPACTION,
         STATE_KEY_MEMORY_TEXT,
         STATE_KEY_NUDGE_EVIDENCE,
-        STATE_KEY_DESKTOP_TEXT,
         STATE_KEY_DESKTOP_APP_TEXT,
     ):
         state[key] = False

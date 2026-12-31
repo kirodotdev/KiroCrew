@@ -47,7 +47,7 @@ _AUTOMATIC = (
 #: the package and function. A row that names no such turn start fails, so an
 #: exemption cannot outlive the code it describes.
 _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
-    ("dashboard/chat_turn/agent_started.py", "_on_agent_turn"): (
+    ("dashboard/chat_turn/agent_started.py", "_spawn_agent_turn"): (
         f"a turn the agent started between prompts: {_AUTOMATIC}"
     ),
     ("dashboard/crew_api_responses.py", "_run"): (
@@ -75,6 +75,9 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
     ("slack/gateway_runtime/nudge_dashboard_fire.py", "_start_dashboard_wake_turn"): (
         f"a monitor loop wake: {_AUTOMATIC}"
     ),
+    ("channel_host/deliver.py", "_start_loop_turn"): (
+        f"a loop job's wake, the same wake on the schedules' engine: {_AUTOMATIC}"
+    ),
     ("slack/gateway_runtime/result_egress.py", "_deliver_result"): (
         f"a heartbeat result: {_AUTOMATIC}"
     ),
@@ -84,8 +87,9 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
     ("dashboard/server_runtime/workflow_startup.py", "_initialize_workflow_service"): (
         f"a finished workflow's result: {_AUTOMATIC}"
     ),
-    ("dashboard/terminal_run_wake.py", "_start"): (
-        f"a terminal command the user ran has ended: {_AUTOMATIC}"
+    ("dashboard/gateway_wake.py", "start_turn"): (
+        "a terminal command the user ran has ended, or a person answered a change card "
+        f"the chat asked for: {_AUTOMATIC}"
     ),
     ("dashboard/handlers/taskrunner.py", "api_taskrunner_to_chat"): (
         "starts a turn only on the fresh slot it just created, which holds no note"

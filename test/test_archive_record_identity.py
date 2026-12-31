@@ -321,11 +321,11 @@ def test_an_unlisted_segment_does_not_hold_back_the_listed_ones(tmp_path: Path) 
 def test_deleting_the_channel_chat_takes_a_retired_copys_record(tmp_path: Path) -> None:
     _live(tmp_path, OLD)
     record = _record(tmp_path, NEW)
-    channel_transcript_migration._unname_record(tmp_path, KEY)  # another chat's: left
+    channel_transcript_migration._unname_record(tmp_path, KEY, OLD)  # another chat's: left
     assert json.loads(record.read_text())["created_at"] == NEW
 
     record = _record(tmp_path, OLD)
-    channel_transcript_migration._unname_record(tmp_path, KEY)
+    channel_transcript_migration._unname_record(tmp_path, KEY, OLD)
 
     assert "created_at" not in json.loads(record.read_text())
     text.forget_rotated_record(tmp_path / "archive", KEY, NEW)  # the channel chat's identity

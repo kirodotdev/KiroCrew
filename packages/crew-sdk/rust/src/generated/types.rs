@@ -1224,6 +1224,46 @@ pub struct BotRosterRow {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
+#[doc = "What a Bot's running turn waits for. Open enum. approval and question wait for a person. workers: the turn called for Kiro Crew sub-agents and waits for them. timer: the turn set itself a wait that has not ended. rate_limit: the model provider limits requests and the turn is tried again. retry: the turn is tried again for another reason. Either may still show for a few seconds after the engine has started again. engine: the engine has sent nothing yet in this turn. none: none of these was seen; an engine that goes silent later shows as stalled. Known values: none, approval, question, workers, timer, rate_limit, retry, engine. Open set: a later server may send others."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(transparent)]
+pub struct BotWaitingFor(pub ::std::string::String);
+impl ::std::ops::Deref for BotWaitingFor {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<BotWaitingFor> for ::std::string::String {
+    fn from(value: BotWaitingFor) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<::std::string::String> for BotWaitingFor {
+    fn from(value: ::std::string::String) -> Self {
+        Self(value)
+    }
+}
+impl ::std::fmt::Display for BotWaitingFor {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for BotWaitingFor {
+    type Err = ::std::convert::Infallible;
+    fn from_str(value: &str) -> ::std::result::Result<Self, Self::Err> {
+        Ok(Self(value.to_string()))
+    }
+}
 #[doc = "`BotWake`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq,)]
 pub struct BotWake {
@@ -1435,6 +1475,20 @@ pub struct CapabilitiesFeatures {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub background: ::std::option::Option<bool>,
+    #[doc = "Amendment, 2026-12-23, accepted by maintainer rayrayxu on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8137011300: whether GET /v1/crew/owner/bots/{slug}/health is served. False to an app credential."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub bot_health: ::std::option::Option<bool>,
+    #[doc = "Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831: whether POST /v1/crew/chats/{chat_id}/cancel stops the running turn of a chat. False to an app credential: the route is the machine owner's."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub chat_cancel: ::std::option::Option<bool>,
     #[doc = "Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: whether a chat can be closed and reopened (POST /v1/crew/chats/{chat_id}/close and /reopen). False to an app credential: only the machine owner can."]
     #[serde(
         default,
@@ -1456,6 +1510,20 @@ pub struct CapabilitiesFeatures {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub chat_edit: ::std::option::Option<bool>,
+    #[doc = "Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529: whether POST /v1/crew/chats/{chat_id}/messages takes files. False to an app credential: only the machine owner sends to a chat."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub chat_message_files: ::std::option::Option<bool>,
+    #[doc = "Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: whether when_busy of POST /v1/crew/chats/{chat_id}/messages and the operations of /v1/crew/chats/{chat_id}/queue can be used. False to an app credential."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub chat_queue: ::std::option::Option<bool>,
     #[serde(
         default,
         deserialize_with = "::json_serde::deserialize_some",
@@ -1475,6 +1543,20 @@ pub struct CapabilitiesFeatures {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub fork: ::std::option::Option<bool>,
+    #[doc = "Proposed amendment, 2026-12-23: whether GET /v1/crew/owner/settings is served. False to an app credential: only the machine owner can call it."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub gateway_settings: ::std::option::Option<bool>,
+    #[doc = "Accepted amendment, 2026-12-29: whether PATCH /v1/crew/owner/settings is served. False to an app credential: only the machine owner can call it."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub gateway_settings_change: ::std::option::Option<bool>,
     #[doc = "Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be used. False to an app credential: only the machine owner manages them."]
     #[serde(
         default,
@@ -1501,6 +1583,20 @@ pub struct CapabilitiesFeatures {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub mid_turn_question: ::std::option::Option<bool>,
+    #[doc = "Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684, and by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8197126058: whether /v1/crew/owner/bots/{slug}/mcp-servers is served. False to an app credential: only the machine owner may call it."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub owner_bot_mcp_servers: ::std::option::Option<bool>,
+    #[doc = "Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918: whether a server under /v1/crew/owner/bots/{slug}/mcp-servers can be added, changed and removed. False to an app credential: only the machine owner may."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub owner_bot_mcp_servers_change: ::std::option::Option<bool>,
     #[doc = "Amendment, 2026-12-23, proposed: whether a tool call and an approval of a chat carry the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an OwnerApproval) and the chat stream's Response its `crew.stop_reason`. False to an app credential: only the machine owner's routes give them."]
     #[serde(
         default,
@@ -1557,6 +1653,88 @@ pub struct CapabilitiesLimits {
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "A stop the turn of a chat took. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct ChatCancel {
+    #[doc = "The chat whose turn was stopped."]
+    pub chat: ::std::string::String,
+    pub object: ChatCancelObject,
+    #[doc = "The turn that was stopped."]
+    pub response_id: ::std::string::String,
+    #[doc = "An open set. cancelling: the turn took the stop, or ended by itself while the stop was on its way. It can still finish up, and a repeat answers the same and stops nothing more. Whether it ended is on GET /v1/crew/chats/{chat_id}/stream with this response_id: 200 while it has not, 410 response_ended once it has. The status of the response in the stream's last event is how it ended."]
+    pub status: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`ChatCancelObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum ChatCancelObject {
+    #[serde(rename = "chat.cancel")]
+    ChatCancel,
+}
+impl ::std::convert::TryFrom<&str> for ChatCancelObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ChatCancelObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for ChatCancelObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ChatCancel => f.write_str("chat.cancel"),
+        }
+    }
+}
+impl ::std::str::FromStr for ChatCancelObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "chat.cancel" => Ok(Self::ChatCancel),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "The turn to stop. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ChatCancelRequest {
+    #[doc = "The running turn, the id in response.created of GET /v1/crew/chats/{chat_id}/stream."]
+    pub response_id: ::std::string::String,
 }
 #[doc = "What a close did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545."]
 #[derive(
@@ -1806,7 +1984,7 @@ impl ::std::str::FromStr for ChatListObject {
 pub struct ChatMessage {
     #[doc = "The chat the message was sent to."]
     pub chat: ::std::string::String,
-    #[doc = "The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream."]
+    #[doc = "The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream. It is not the id of the message's item in GET /v1/crew/chats/{chat_id}/items."]
     pub id: ::std::string::String,
     pub object: ChatMessageObject,
     #[doc = "The turn the message started or joined, the id in response.created of GET /v1/crew/chats/{chat_id}/stream; null when no turn is known."]
@@ -1875,61 +2053,131 @@ impl ::std::str::FromStr for ChatMessageObject {
 )]
 #[serde(deny_unknown_fields)]
 pub struct ChatMessageRequest {
-    #[doc = "The message, as typed in the dashboard. Not only white space."]
-    pub text: ChatMessageRequestText,
+    #[doc = "The ids of files the machine owner uploaded with POST /v1/files, to attach to the message. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub files: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "The message, as typed in the dashboard. Not empty and not only white space, unless files is given."]
+    pub text: ::std::string::String,
+    #[doc = "What the message does while a turn runs. steer, also when the field is absent, it joins that turn as the dashboard's default does. queue, it waits for a later turn and leaves the running one alone; 409 chat_busy when a scheduled job holds the chat's session as the gateway takes the send."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub when_busy: ::std::option::Option<ChatMessageRequestWhenBusy>,
 }
-#[doc = "The message, as typed in the dashboard. Not only white space."]
-#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
-#[serde(transparent)]
-pub struct ChatMessageRequestText(::std::string::String);
-impl ::std::ops::Deref for ChatMessageRequestText {
-    type Target = ::std::string::String;
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
+#[doc = "What the message does while a turn runs. steer, also when the field is absent, it joins that turn as the dashboard's default does. queue, it waits for a later turn and leaves the running one alone; 409 chat_busy when a scheduled job holds the chat's session as the gateway takes the send."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum ChatMessageRequestWhenBusy {
+    #[serde(rename = "steer")]
+    Steer,
+    #[serde(rename = "queue")]
+    Queue,
 }
-impl ::std::convert::From<ChatMessageRequestText> for ::std::string::String {
-    fn from(value: ChatMessageRequestText) -> Self {
-        value.0
-    }
-}
-impl ::std::convert::TryFrom<&str> for ChatMessageRequestText {
+impl ::std::convert::TryFrom<&str> for ChatMessageRequestWhenBusy {
     type Error = self::error::ConversionError;
     fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        if value.chars().count() < 1usize {
-            return Err("shorter than 1 characters".into());
-        }
-        Ok(Self(value.to_string()))
+        value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String> for ChatMessageRequestText {
+impl ::std::convert::TryFrom<::std::string::String> for ChatMessageRequestWhenBusy {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        ::std::convert::TryFrom::try_from(value.as_str())
+        value.parse()
     }
 }
-impl ::std::fmt::Display for ChatMessageRequestText {
+impl ::std::fmt::Display for ChatMessageRequestWhenBusy {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        self.0.fmt(f)
+        match *self {
+            Self::Steer => f.write_str("steer"),
+            Self::Queue => f.write_str("queue"),
+        }
     }
 }
-impl ::std::str::FromStr for ChatMessageRequestText {
+impl ::std::str::FromStr for ChatMessageRequestWhenBusy {
     type Err = self::error::ConversionError;
     fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        ::std::convert::TryFrom::try_from(value)
+        match value {
+            "steer" => Ok(Self::Steer),
+            "queue" => Ok(Self::Queue),
+            _ => Err("invalid value".into()),
+        }
     }
 }
-impl<'de> ::serde::Deserialize<'de> for ChatMessageRequestText {
-    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
-    where
-        D: ::serde::Deserializer<'de>,
-    {
-        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
-            .map_err(|e: self::error::ConversionError| {
-                <D::Error as ::serde::de::Error>::custom(e.to_string())
-            })
+#[doc = "The messages that wait in a chat for a later turn. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct ChatQueue {
+    #[doc = "The waiting messages sent with POST /v1/crew/chats/{chat_id}/messages, in the order of the queue."]
+    pub data: ::std::vec::Vec<QueuedChatMessage>,
+    pub object: ChatQueueObject,
+    #[doc = "How many other entries wait in the same queue. They are not described."]
+    pub other_waiting: u64,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`ChatQueueObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum ChatQueueObject {
+    #[serde(rename = "list")]
+    List,
+}
+impl ::std::convert::TryFrom<&str> for ChatQueueObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ChatQueueObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for ChatQueueObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::List => f.write_str("list"),
+        }
+    }
+}
+impl ::std::str::FromStr for ChatQueueObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "list" => Ok(Self::List),
+            _ => Err("invalid value".into()),
+        }
     }
 }
 #[doc = "What a reopen did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545."]
@@ -3692,7 +3940,27 @@ impl ::std::str::FromStr for CreateOwnerRemoteGrantRequestScopesItem {
         }
     }
 }
-#[doc = "Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed)."]
+#[doc = "Crew's own settings for this turn. Amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct CreateResponseCrew {
+    #[doc = "A soft cap on the credits this request's own turns are billed; omit for none. It is not a limit on what the request costs in total. It counts the first turn, each continuation of it, and a second json_schema attempt. With a cap, an error or a refusal is not retried automatically: the first failure ends the request as `failed`, with the error and what was billed, and the caller decides whether to send it again. A turn that ended normally with its work unfinished, such as an empty reply or a promise to act with no action, is no error: it is continued as without a cap, until the cap is spent. The engine reports credits when a prompt ends, so a running prompt is not cut and the request can pass the cap by any amount. Once its turns were billed the cap or more the request sends no further prompt, and one that still needed one is `incomplete` with reason `budget_exceeded`. The two are compared to nine decimal places. The cap stops nothing else: what a sub-agent spends, and a sub-agent's report, a workflow's result or a wake that comes later, is handled as without a cap, and whatever of it runs is billed and not counted. One exception: a message steered into a prompt the request is already running is part of that prompt, so what it costs counts. Helpers the engine runs inside that prompt and bills with it count toward the cap. (amendment, 2026-12-25, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541). A request whose answer was finished is `completed`, over the cap or not; `usage.credits` says what was billed up to the answer. A background turn the cap stopped ends with a response.incomplete event, which does not say why; read the turn for the reason. The cap holds for this request alone. On an agent whose engine does not report credits it is 422 capability_unavailable and nothing runs. When the engine is changed to such a one while the request waits, its next prompt is not sent and the response is `failed`; a json_schema result already handed in is given all the same, as `completed`."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub max_credits: ::std::option::Option<f64>,
+}
+#[doc = "Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. `crew` takes `max_credits` alone (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667). A null `crew` and any other field in it are 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct CreateResponseRequest {
     #[doc = "Returns queued at once. A run started by a delegated credential, background or not, holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified."]
@@ -3709,6 +3977,12 @@ pub struct CreateResponseRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub conversation: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub crew: ::std::option::Option<CreateResponseCrew>,
     pub input: CreateResponseRequestInput,
     #[doc = "Appended after the agent's own prompt; cannot replace it."]
     #[serde(
@@ -3905,7 +4179,7 @@ pub struct CreateResponseRequestText {
 pub enum CreateResponseRequestTextFormat {
     #[serde(rename = "text")]
     Text,
-    #[doc = "Amendment, 2026-12-18, proposed, in place of a failed turn with error.code structured_output_invalid: the turn's session is given one tool, submit_result, whose input schema is `schema`, and the agent hands its result in it. Arguments that do not match are answered as the tool's error, so the agent can call again in the same turn. The answer's output_text is the last matching arguments, as JSON. A turn that ends without a result is asked once more; with still none it is incomplete with reason output_schema_mismatch and no output. A schema outside the subset the gateway checks is 400 invalid_request."]
+    #[doc = "Amendment, 2026-12-18, proposed, in place of a failed turn with error.code structured_output_invalid: the turn's session is given one tool, submit_result, whose input schema is `schema`, and the agent hands its result in it. Arguments that do not match are answered as the tool's error, so the agent can call again in the same turn. The answer's output_text is the last matching arguments, as JSON. A turn that ends without a result is asked once more; with still none it is incomplete with reason output_schema_mismatch and no output. A turn that runs out of time is incomplete with reason turn_time_limit, and gives the last matching arguments when it handed any in. A schema outside the subset the gateway checks is 400 invalid_request."]
     #[serde(rename = "json_schema")]
     JsonSchema {
         #[doc = "What the result is; the agent reads it with the tool."]
@@ -6376,7 +6650,7 @@ pub struct InboundWebhookTarget {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
-#[doc = "Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch. Open set: a later server may send others."]
+#[doc = "Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the request's own turns were billed its `crew.max_credits` or more and it still needed another prompt. grant_unverified (amendment, 2026-12-23, proposed): the user took away the scope, the Bot or the work folder the turn needs while it ran, with or without background, or its grant could not be verified when its lease ran out; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message. A turn stopped because its grant was revoked, given up or paused, or its App was turned off, reads status cancelled and has no reason. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch, budget_exceeded. Open set: a later server may send others."]
 #[derive(
     :: serde :: Deserialize,
     :: serde :: Serialize,
@@ -9480,6 +9754,668 @@ pub struct OwnerBotGoals {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
+#[doc = "`OwnerBotHealth`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerBotHealth {
+    #[doc = "The Bot's name."]
+    pub bot: ::std::string::String,
+    #[doc = "The engine session of the Bot's chat. stopped: its process has ended. not_started: none is held, so the next message starts one. unknown: the engine could not be asked. Known values: running, stopped, starting, not_started, unknown. Open set: a later server may send others."]
+    pub engine: ::std::string::String,
+    pub object: OwnerBotHealthObject,
+    #[doc = "Messages that wait for the running turn to end. null when the chat is not open or could not be read."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub queued: ::std::option::Option<i64>,
+    #[doc = "How long a turn may go without progress before stalled is true."]
+    pub stall_after_seconds: i64,
+    #[doc = "running: a turn runs. idle: no turn runs, and no Kiro Crew sub-agent or workflow of the chat runs, waits to start or still hands back its result. A Bot that asked a question and ended its turn is idle. unknown: one of those runs or cannot be ruled out, the Bot's chat could not be read, or the gateway started again and has not brought it back yet. The engine's own background sub-agents make it unknown when the gateway knows of them; it does not know of all of them, so idle does not rule them out. Each field answers unknown, or null, when it was not read; idle and 0 only after a real read. Treat unknown, and any value you do not know, as work may be running: do not end or replace the Bot's session on it. Known values: idle, running, unknown. Open set: a later server may send others."]
+    pub status: ::std::string::String,
+    #[doc = "null when no turn runs."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub turn: ::std::option::Option<OwnerBotHealthTurn>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerBotHealthObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum OwnerBotHealthObject {
+    #[serde(rename = "bot.health")]
+    BotHealth,
+}
+impl ::std::convert::TryFrom<&str> for OwnerBotHealthObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerBotHealthObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for OwnerBotHealthObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::BotHealth => f.write_str("bot.health"),
+        }
+    }
+}
+impl ::std::str::FromStr for OwnerBotHealthObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "bot.health" => Ok(Self::BotHealth),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "null when no turn runs."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerBotHealthTurn {
+    pub last_activity_at: Timestamp,
+    pub stalled: bool,
+    pub started_at: Timestamp,
+    pub waiting_for: BotWaitingFor,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(transparent)]
+pub struct OwnerBotMcpPendingWorkers(pub u64);
+impl ::std::ops::Deref for OwnerBotMcpPendingWorkers {
+    type Target = u64;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<OwnerBotMcpPendingWorkers> for u64 {
+    fn from(value: OwnerBotMcpPendingWorkers) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<u64> for OwnerBotMcpPendingWorkers {
+    fn from(value: u64) -> Self {
+        Self(value)
+    }
+}
+impl ::std::fmt::Display for OwnerBotMcpPendingWorkers {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for OwnerBotMcpPendingWorkers {
+    type Err = <u64 as ::std::str::FromStr>::Err;
+    fn from_str(value: &str) -> ::std::result::Result<Self, Self::Err> {
+        Ok(Self(value.parse()?))
+    }
+}
+#[doc = "`OwnerBotMcpServer`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
+pub struct OwnerBotMcpServer {
+    #[doc = "Only on a command server."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub args: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "Only on a command server."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub command: ::std::option::Option<::std::string::String>,
+    #[doc = "Only on a command server."]
+    #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
+    pub env: ::std::collections::HashMap<::std::string::String, OwnerBotMcpServerEnvValue>,
+    #[doc = "Only on a URL server."]
+    #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
+    pub headers: ::std::collections::HashMap<::std::string::String, OwnerBotMcpServerHeadersValue>,
+    pub name: ::std::string::String,
+    pub object: OwnerBotMcpServerObject,
+    #[doc = "The agent file's revision; a write sends it back."]
+    pub revision: ::std::string::String,
+    pub status: OwnerBotMcpServerStatus,
+    #[doc = "Only on a URL server."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub url: ::std::option::Option<::std::string::String>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerBotMcpServerCreate`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerBotMcpServerCreate {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub args: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays."]
+    #[serde(
+        rename = "autoApprove",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub auto_approve: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub command: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub disabled: ::std::option::Option<bool>,
+    #[serde(
+        rename = "disabledTools",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub disabled_tools: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "Write only. No answer carries a value."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub env: ::std::option::Option<
+        ::std::collections::HashMap<
+            ::std::string::String,
+            ::std::option::Option<::std::string::String>,
+        >,
+    >,
+    #[doc = "Write only. No answer carries a value."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub headers: ::std::option::Option<
+        ::std::collections::HashMap<
+            ::std::string::String,
+            ::std::option::Option<::std::string::String>,
+        >,
+    >,
+    #[doc = "Not . or .., and not a word the engine keeps for itself, such as builtin, mcp or sandbox."]
+    pub name: OwnerBotMcpServerCreateName,
+    pub revision: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub timeout: ::std::option::Option<f64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub url: ::std::option::Option<::std::string::String>,
+}
+#[doc = "Not . or .., and not a word the engine keeps for itself, such as builtin, mcp or sandbox."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct OwnerBotMcpServerCreateName(::std::string::String);
+impl ::std::ops::Deref for OwnerBotMcpServerCreateName {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<OwnerBotMcpServerCreateName> for ::std::string::String {
+    fn from(value: OwnerBotMcpServerCreateName) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for OwnerBotMcpServerCreateName {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        if value.chars().count() > 128usize {
+            return Err("longer than 128 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerBotMcpServerCreateName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for OwnerBotMcpServerCreateName {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for OwnerBotMcpServerCreateName {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for OwnerBotMcpServerCreateName {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`OwnerBotMcpServerDeleted`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerBotMcpServerDeleted {
+    pub deleted: bool,
+    pub name: ::std::string::String,
+    pub object: OwnerBotMcpServerDeletedObject,
+    pub pending_workers: OwnerBotMcpPendingWorkers,
+    pub revision: ::std::string::String,
+    #[doc = "Whether nothing runs the server any more. True exactly when the status is 200."]
+    pub stopped: bool,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerBotMcpServerDeletedObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum OwnerBotMcpServerDeletedObject {
+    #[serde(rename = "crew.bot_mcp_server")]
+    CrewBotMcpServer,
+}
+impl ::std::convert::TryFrom<&str> for OwnerBotMcpServerDeletedObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerBotMcpServerDeletedObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for OwnerBotMcpServerDeletedObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::CrewBotMcpServer => f.write_str("crew.bot_mcp_server"),
+        }
+    }
+}
+impl ::std::str::FromStr for OwnerBotMcpServerDeletedObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "crew.bot_mcp_server" => Ok(Self::CrewBotMcpServer),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "`OwnerBotMcpServerEnvValue`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerBotMcpServerEnvValue {
+    #[doc = "Whether it has a value that is not empty."]
+    pub set: bool,
+    #[doc = "Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source."]
+    pub stored_in: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerBotMcpServerHeadersValue`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerBotMcpServerHeadersValue {
+    #[doc = "Whether it has a value that is not empty."]
+    pub set: bool,
+    #[doc = "Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source."]
+    pub stored_in: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerBotMcpServerList`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
+pub struct OwnerBotMcpServerList {
+    pub data: ::std::vec::Vec<OwnerBotMcpServer>,
+    pub object: OwnerBotMcpServerListObject,
+    pub revision: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerBotMcpServerListObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum OwnerBotMcpServerListObject {
+    #[serde(rename = "list")]
+    List,
+}
+impl ::std::convert::TryFrom<&str> for OwnerBotMcpServerListObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerBotMcpServerListObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for OwnerBotMcpServerListObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::List => f.write_str("list"),
+        }
+    }
+}
+impl ::std::str::FromStr for OwnerBotMcpServerListObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "list" => Ok(Self::List),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "`OwnerBotMcpServerObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum OwnerBotMcpServerObject {
+    #[serde(rename = "crew.bot_mcp_server")]
+    CrewBotMcpServer,
+}
+impl ::std::convert::TryFrom<&str> for OwnerBotMcpServerObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerBotMcpServerObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for OwnerBotMcpServerObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::CrewBotMcpServer => f.write_str("crew.bot_mcp_server"),
+        }
+    }
+}
+impl ::std::str::FromStr for OwnerBotMcpServerObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "crew.bot_mcp_server" => Ok(Self::CrewBotMcpServer),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "What is known about the server. No route tries it, so nothing here says that it works or why it does not start."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerBotMcpServerStatus {
+    #[doc = "Open enum: values will be added, and a client must treat one it does not know as not known. disabled: the Bot's file turns the server off. not_checked: nothing has checked the server; it does not mean the server works."]
+    pub state: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerBotMcpServerUpdate`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerBotMcpServerUpdate {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub args: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays."]
+    #[serde(
+        rename = "autoApprove",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub auto_approve: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub command: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub disabled: ::std::option::Option<bool>,
+    #[serde(
+        rename = "disabledTools",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub disabled_tools: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "Write only. No answer carries a value."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub env: ::std::option::Option<
+        ::std::collections::HashMap<
+            ::std::string::String,
+            ::std::option::Option<::std::string::String>,
+        >,
+    >,
+    #[doc = "Write only. No answer carries a value."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub headers: ::std::option::Option<
+        ::std::collections::HashMap<
+            ::std::string::String,
+            ::std::option::Option<::std::string::String>,
+        >,
+    >,
+    pub revision: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub timeout: ::std::option::Option<f64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub url: ::std::option::Option<::std::string::String>,
+}
+#[doc = "`OwnerBotMcpServerWritten`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
+pub struct OwnerBotMcpServerWritten {
+    #[doc = "Only on a command server."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub args: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "Only on a command server."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub command: ::std::option::Option<::std::string::String>,
+    #[doc = "Only on a command server."]
+    #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
+    pub env: ::std::collections::HashMap<::std::string::String, OwnerBotMcpServerWrittenEnvValue>,
+    #[doc = "Whether a server the MCP gateway shares changes only when the gateway restarts."]
+    pub gateway_restart_required: bool,
+    #[doc = "Only on a URL server."]
+    #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
+    pub headers:
+        ::std::collections::HashMap<::std::string::String, OwnerBotMcpServerWrittenHeadersValue>,
+    pub name: ::std::string::String,
+    #[doc = "Each approval the server has now and did not have before, as @server, @server/tool or a pattern that covers it."]
+    pub newly_auto_approved: ::std::vec::Vec<::std::string::String>,
+    pub object: OwnerBotMcpServerWrittenObject,
+    pub pending_workers: OwnerBotMcpPendingWorkers,
+    #[doc = "The agent file's revision; a write sends it back."]
+    pub revision: ::std::string::String,
+    pub status: OwnerBotMcpServerStatus,
+    #[doc = "Only on a URL server."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub url: ::std::option::Option<::std::string::String>,
+    #[doc = "Each approval the request asked for that the policy did not allow, so the tool still asks. An approval for a server that an app starts is always one."]
+    pub withheld_approvals: ::std::vec::Vec<::std::string::String>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerBotMcpServerWrittenEnvValue`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerBotMcpServerWrittenEnvValue {
+    #[doc = "Whether it has a value that is not empty."]
+    pub set: bool,
+    #[doc = "Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source."]
+    pub stored_in: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerBotMcpServerWrittenHeadersValue`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerBotMcpServerWrittenHeadersValue {
+    #[doc = "Whether it has a value that is not empty."]
+    pub set: bool,
+    #[doc = "Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source."]
+    pub stored_in: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerBotMcpServerWrittenObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum OwnerBotMcpServerWrittenObject {
+    #[serde(rename = "crew.bot_mcp_server")]
+    CrewBotMcpServer,
+}
+impl ::std::convert::TryFrom<&str> for OwnerBotMcpServerWrittenObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerBotMcpServerWrittenObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for OwnerBotMcpServerWrittenObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::CrewBotMcpServer => f.write_str("crew.bot_mcp_server"),
+        }
+    }
+}
+impl ::std::str::FromStr for OwnerBotMcpServerWrittenObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "crew.bot_mcp_server" => Ok(Self::CrewBotMcpServer),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
 #[doc = "The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists."]
 #[derive(
     :: serde :: Deserialize,
@@ -9598,6 +10534,31 @@ pub struct OwnerBotRegistered {
 )]
 pub struct OwnerBotRemoved {
     pub ok: bool,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerBotRestart`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerBotRestart {
+    #[doc = "The Bot's name."]
+    pub bot: ::std::string::String,
+    #[doc = "Known values: bot.restart. Open set: a later server may send others."]
+    pub object: ::std::string::String,
+    #[doc = "Messages waiting in the chat's queue; they run in order once the restart ends."]
+    pub queued: i64,
+    #[doc = "Whether the chat's old engine was ended, or left when other chats share it. The next one starts at once or with the chat's next turn. Always true on 200."]
+    pub replaced: bool,
+    #[doc = "Whether a running turn was stopped. A stopped turn is not sent again."]
+    pub stopped: bool,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -10451,6 +11412,236 @@ impl ::std::str::FromStr for OwnerQuestionState {
         Ok(Self(value.to_string()))
     }
 }
+#[doc = "One gateway-wide setting."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq)]
+pub struct OwnerSetting {
+    #[doc = "On agent.acp_backend only, the harnesses this machine's policy allows."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub choices: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "True when the running gateway does not use the saved value yet. For cron.max_workers that lasts until the cron worker pool restarts with the new size, which a running gateway does by itself after the save. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart."]
+    pub restart_pending: bool,
+    #[doc = "What config.json stores, in the version the gateway accepted; null when it stores nothing for this setting. A change made to the file by hand that waits for the owner's review is not in use, and no field shows it. A number that JSON has no form for, such as NaN, is given as text."]
+    pub saved: ::serde_json::Value,
+    #[doc = "Which file sets it. config is config.json. local_override is config.local.json, which wins over config.json, also when it replaces the whole section the setting is in. default means that neither does. Known values: default, config, local_override. Open set: a later server may send others."]
+    pub source: ::std::string::String,
+    #[doc = "When a change reaches the running gateway. new_sessions is for new chats; an open chat that has no pick of its own can move to it later. Known values: now, new_sessions, restart. Open set: a later server may send others."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub takes_effect: ::std::option::Option<::std::string::String>,
+    #[doc = "The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override."]
+    pub value: OwnerSettingValue,
+    #[doc = "False when a change is refused whatever its value, because config.local.json decides the setting, this build fixes it, or config.json cannot take a change now (an edit waits for review, a value is nested too deeply, or its section is not an object). For the harness, also when no allowed one can start on this machine."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub writable: ::std::option::Option<bool>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(untagged)]
+pub enum OwnerSettingValue {
+    Null,
+    Integer(i64),
+    String(::std::string::String),
+}
+impl ::std::convert::From<i64> for OwnerSettingValue {
+    fn from(value: i64) -> Self {
+        Self::Integer(value)
+    }
+}
+#[doc = "The gateway-wide settings the Owner API serves."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
+pub struct OwnerSettings {
+    #[doc = "One entry per setting on the list, by its key, such as agent.model."]
+    pub settings: ::std::collections::HashMap<::std::string::String, OwnerSetting>,
+    #[doc = "Send it with a change. It moves when config.json or config.local.json holds another value for a setting on the list, and only then."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub version: ::std::option::Option<::std::string::String>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "A change to one or more gateway-wide settings."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerSettingsUpdate {
+    #[doc = "The new value of each setting to change, by its key."]
+    pub settings:
+        ::std::collections::HashMap<::std::string::String, OwnerSettingsUpdateSettingsValue>,
+    #[doc = "The version of the last read."]
+    pub version: OwnerSettingsUpdateVersion,
+}
+#[doc = "`OwnerSettingsUpdateSettingsValue`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(untagged)]
+pub enum OwnerSettingsUpdateSettingsValue {
+    Integer(i64),
+    String(::std::string::String),
+}
+impl ::std::convert::From<i64> for OwnerSettingsUpdateSettingsValue {
+    fn from(value: i64) -> Self {
+        Self::Integer(value)
+    }
+}
+impl ::std::fmt::Display for OwnerSettingsUpdateSettingsValue {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::Integer(x) => x.fmt(f),
+            Self::String(x) => x.fmt(f),
+        }
+    }
+}
+#[doc = "The version of the last read."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct OwnerSettingsUpdateVersion(::std::string::String);
+impl ::std::ops::Deref for OwnerSettingsUpdateVersion {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<OwnerSettingsUpdateVersion> for ::std::string::String {
+    fn from(value: OwnerSettingsUpdateVersion) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for OwnerSettingsUpdateVersion {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerSettingsUpdateVersion {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for OwnerSettingsUpdateVersion {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for OwnerSettingsUpdateVersion {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for OwnerSettingsUpdateVersion {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "One waiting message. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct QueuedChatMessage {
+    #[doc = "Whether it can be taken back. False when the chat already shows it, as far as the gateway holds the chat's messages in memory, and while POST /v1/crew/chats/{chat_id}/queue/{message_id}/run runs it."]
+    pub deletable: bool,
+    #[doc = "Whether the message waits for the owner. The gateway restarted while it waited, and no turn takes it now; it runs when the owner runs it. Resume all or Continue also runs the first one, when Pause all had stopped the chat's turn and nothing newer waits. On a Shared Crew gateway with Fair Admission on, a message that waited normally runs by itself after the restart."]
+    pub held: bool,
+    #[doc = "The id the send answered; crew.message_ids of the turn that takes the message holds it."]
+    pub id: ::std::string::String,
+    pub object: QueuedChatMessageObject,
+    #[doc = "The message as the dashboard's queue shows it, with each attached file given by its name, never by its path. After a restart of the gateway, secrets in it are redacted here; the agent still gets the message as sent."]
+    pub text: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`QueuedChatMessageObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum QueuedChatMessageObject {
+    #[serde(rename = "chat.queued_message")]
+    ChatQueuedMessage,
+}
+impl ::std::convert::TryFrom<&str> for QueuedChatMessageObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for QueuedChatMessageObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for QueuedChatMessageObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ChatQueuedMessage => f.write_str("chat.queued_message"),
+        }
+    }
+}
+impl ::std::str::FromStr for QueuedChatMessageObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "chat.queued_message" => Ok(Self::ChatQueuedMessage),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
 #[doc = "This grant's quota and usage."]
 #[derive(
     :: serde :: Deserialize,
@@ -10948,7 +12139,7 @@ impl ::std::str::FromStr for ResponseObject {
         }
     }
 }
-#[doc = "requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). Known values: queued, in_progress, requires_action, completed, failed, cancelled, incomplete. Open set: a later server may send others."]
+#[doc = "requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). Not served yet: a turn that waits for an approval reads in_progress. Its stream sends the mcp_approval_request item, and GET /v1/crew/approvals?state=pending lists the approval of a turn that ran in a conversation. Known values: queued, in_progress, requires_action, completed, failed, cancelled, incomplete. Open set: a later server may send others."]
 #[derive(
     :: serde :: Deserialize,
     :: serde :: Serialize,

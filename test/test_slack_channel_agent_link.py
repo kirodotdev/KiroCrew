@@ -561,6 +561,7 @@ def _pinned_linked_namespace(agent="restricted-agent"):
         _slack_linked=True,
         _slack_channel=PINNED,
         crew_mode_agent="",
+        _workspace_from_bot=False,
     )
     slot.append = lambda role, text, cls, **_kw: notices.append((role, text, _kw.get("meta")))
     return slot, notices

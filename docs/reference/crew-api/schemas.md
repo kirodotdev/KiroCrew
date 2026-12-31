@@ -244,6 +244,12 @@ One roster row. The fields are the ones GET /api/members returns today; the Owne
 | `has_dm_message` | boolean | no |  |
 | `projections` | object | no |  |
 
+## BotWaitingFor
+
+What a Bot's running turn waits for. Open enum. approval and question wait for a person. workers: the turn called for Kiro Crew sub-agents and waits for them. timer: the turn set itself a wait that has not ended. rate_limit: the model provider limits requests and the turn is tried again. retry: the turn is tried again for another reason. Either may still show for a few seconds after the engine has started again. engine: the engine has sent nothing yet in this turn. none: none of these was seen; an engine that goes silent later shows as stalled.
+
+Type: string: `none`, `approval`, `question`, `workers`, `timer`, `rate_limit`, `retry`, `engine`.
+
 ## BotWake
 
 | Field | Type | Required | Description |
@@ -605,6 +611,25 @@ Type: `mentions`, `all`.
 | `member` | string | yes |  |
 | `status` | `started`, `queued`, `coalesced`, `deferred`, `paused`, `rate_limited`, `waiting_for_person` | yes |  |
 
+## ChatCancel
+
+A stop the turn of a chat took. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `chat.cancel` | yes |  |
+| `chat` | string | yes | The chat whose turn was stopped. |
+| `response_id` | string | yes | The turn that was stopped. |
+| `status` | string | yes | An open set. cancelling: the turn took the stop, or ended by itself while the stop was on its way. It can still finish up, and a repeat answers the same and stops nothing more. Whether it ended is on GET /v1/crew/chats/{chat_id}/stream with this response_id: 200 while it has not, 410 response_ended once it has. The status of the response in the stream's last event is how it ended. |
+
+## ChatCancelRequest
+
+The turn to stop. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `response_id` | string | yes | The running turn, the id in response.created of GET /v1/crew/chats/{chat_id}/stream. |
+
 ## ChatClosed
 
 What a close did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.
@@ -656,7 +681,7 @@ What became of a message sent to a chat. Amendment, 2026-12-23, proposed.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes | The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream. |
+| `id` | string | yes | The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream. It is not the id of the message's item in GET /v1/crew/chats/{chat_id}/items. |
 | `object` | `chat.message` | yes |  |
 | `chat` | string | yes | The chat the message was sent to. |
 | `status` | string | yes | An open set; a client reads a value it does not know as accepted. started: a turn opened for the message. steered: it joined the running turn; outside a Bot's own chat, an approval that turn was waiting on is declined. In a Bot's own chat that turn is stopped when its agent does not confirm the message within 3 seconds, and the next turn takes it. queued: it waits in the chat's queue for a later turn, whether or not a turn runs now. no_turn: it is settled and no turn will ever open for it, such as /clear answered by Kiro Crew itself, a turn that failed before it started, or a chat that refused to run it. Kiro Crew's own answer is in the chat's items; the error of the other two is only in the chat's own record in the dashboard. Do not send the message again for it. accepted: it was taken, and no turn is confirmed to have opened for it; one can still open. response_id is then null: wait on the chat's stream for the turn whose crew.message_ids hold id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. The status is what was true when the gateway looked at the chat, right after its last save of the message; the chat's stream and items tell what happens later. |
@@ -668,7 +693,19 @@ The message to send. Amendment, 2026-12-23, proposed.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `text` | string | yes | The message, as typed in the dashboard. Not only white space. |
+| `text` | string | yes | The message, as typed in the dashboard. Not empty and not only white space, unless files is given. |
+| `files` | array of string | no | The ids of files the machine owner uploaded with POST /v1/files, to attach to the message. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529. |
+| `when_busy` | string: `steer`, `queue` | no | What the message does while a turn runs. steer, also when the field is absent, it joins that turn as the dashboard's default does. queue, it waits for a later turn and leaves the running one alone; 409 chat_busy when a scheduled job holds the chat's session as the gateway takes the send. |
+
+## ChatQueue
+
+The messages that wait in a chat for a later turn. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [QueuedChatMessage](schemas.md#queuedchatmessage) | yes | The waiting messages sent with POST /v1/crew/chats/{chat_id}/messages, in the order of the queue. |
+| `other_waiting` | integer (at least 0) | yes | How many other entries wait in the same queue. They are not described. |
 
 ## ChatReopened
 
@@ -905,12 +942,21 @@ Dashboard bell only; the panel always labels it "from \<app name>" and the app c
 | `scopes` | array of `responses:write`, `approvals:answer`, `bots:manage`, `owner:read` | yes |  |
 | `expires_in_days` | integer (1 to 90) | no | Left out, 30. |
 
-## CreateResponseRequest
+## CreateResponseCrew
 
-Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
+Crew's own settings for this turn. Amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `max_credits` | number | no | A soft cap on the credits this request's own turns are billed; omit for none. It is not a limit on what the request costs in total. It counts the first turn, each continuation of it, and a second json_schema attempt. With a cap, an error or a refusal is not retried automatically: the first failure ends the request as `failed`, with the error and what was billed, and the caller decides whether to send it again. A turn that ended normally with its work unfinished, such as an empty reply or a promise to act with no action, is no error: it is continued as without a cap, until the cap is spent. The engine reports credits when a prompt ends, so a running prompt is not cut and the request can pass the cap by any amount. Once its turns were billed the cap or more the request sends no further prompt, and one that still needed one is `incomplete` with reason `budget_exceeded`. The two are compared to nine decimal places. The cap stops nothing else: what a sub-agent spends, and a sub-agent's report, a workflow's result or a wake that comes later, is handled as without a cap, and whatever of it runs is billed and not counted. One exception: a message steered into a prompt the request is already running is part of that prompt, so what it costs counts. Helpers the engine runs inside that prompt and bills with it count toward the cap. (amendment, 2026-12-25, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541). A request whose answer was finished is `completed`, over the cap or not; `usage.credits` says what was billed up to the answer. A background turn the cap stopped ends with a response.incomplete event, which does not say why; read the turn for the reason. The cap holds for this request alone. On an agent whose engine does not report credits it is 422 capability_unavailable and nothing runs. When the engine is changed to such a one while the request waits, its next prompt is not sent and the response is `failed`; a json_schema result already handed in is given all the same, as `completed`. |
+
+## CreateResponseRequest
+
+Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. `crew` takes `max_credits` alone (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667). A null `crew` and any other field in it are 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `crew` | [CreateResponseCrew](schemas.md#createresponsecrew) | no |  |
 | `model` | string | yes | For a delegated credential: the template id of the app's capability bundle, \<client_id>/\<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found. Accepted amendment, 2026-12-22: a remote owner credential may pass any Bot or template name, as the owner may. |
 | `input` | string or array of [InputItem](schemas.md#inputitem) | yes |  |
 | `instructions` | string | no | Appended after the agent's own prompt; cannot replace it. |
@@ -1288,9 +1334,9 @@ The one place an inbound webhook sends to.
 
 ## IncompleteReason
 
-Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message.
+Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the request's own turns were billed its `crew.max_credits` or more and it still needed another prompt. grant_unverified (amendment, 2026-12-23, proposed): the user took away the scope, the Bot or the work folder the turn needs while it ran, with or without background, or its grant could not be verified when its lease ran out; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message. A turn stopped because its grant was revoked, given up or paused, or its App was turned off, reads status cancelled and has no reason.
 
-Type: `turn_token_limit`, `tool_call_limit`, `turn_time_limit`, `grant_unverified`, `output_schema_mismatch`.
+Type: `turn_token_limit`, `tool_call_limit`, `turn_time_limit`, `grant_unverified`, `output_schema_mismatch`, `budget_exceeded`.
 
 ## InputContentPart
 
@@ -1743,6 +1789,114 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `spend` | object or null | no |  |
 | `limits` | object | yes |  |
 
+## OwnerBotHealth
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `bot.health` | yes |  |
+| `bot` | string | yes | The Bot's name. |
+| `status` | `idle`, `running`, `unknown` | yes | running: a turn runs. idle: no turn runs, and no Kiro Crew sub-agent or workflow of the chat runs, waits to start or still hands back its result. A Bot that asked a question and ended its turn is idle. unknown: one of those runs or cannot be ruled out, the Bot's chat could not be read, or the gateway started again and has not brought it back yet. The engine's own background sub-agents make it unknown when the gateway knows of them; it does not know of all of them, so idle does not rule them out. Each field answers unknown, or null, when it was not read; idle and 0 only after a real read. Treat unknown, and any value you do not know, as work may be running: do not end or replace the Bot's session on it. |
+| `engine` | `running`, `stopped`, `starting`, `not_started`, `unknown` | yes | The engine session of the Bot's chat. stopped: its process has ended. not_started: none is held, so the next message starts one. unknown: the engine could not be asked. |
+| `queued` | integer or null | yes | Messages that wait for the running turn to end. null when the chat is not open or could not be read. |
+| `stall_after_seconds` | integer | yes | How long a turn may go without progress before stalled is true. |
+| `turn` | object or null | yes | null when no turn runs. |
+
+## OwnerBotMcpPendingWorkers
+
+The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends.
+
+Type: integer (at least 0).
+
+## OwnerBotMcpServer
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `revision` | string | yes | The agent file's revision; a write sends it back. |
+| `command` | string | no | Only on a command server. |
+| `args` | array of string | no | Only on a command server. |
+| `env` | object | no | Only on a command server. |
+| `url` | string | no | Only on a URL server. |
+| `headers` | object | no | Only on a URL server. |
+| `status` | [OwnerBotMcpServerStatus](schemas.md#ownerbotmcpserverstatus) | yes |  |
+
+## OwnerBotMcpServerCreate
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes | Not . or .., and not a word the engine keeps for itself, such as builtin, mcp or sandbox. |
+| `revision` | string | yes |  |
+| `command` | string or null | no |  |
+| `args` | array or null | no |  |
+| `env` | object or null | no | Write only. No answer carries a value. |
+| `url` | string or null | no |  |
+| `headers` | object or null | no | Write only. No answer carries a value. |
+| `disabled` | boolean or null | no |  |
+| `disabledTools` | array or null | no |  |
+| `timeout` | number or null | no |  |
+| `autoApprove` | array or null | no | The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays. |
+
+## OwnerBotMcpServerDeleted
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `deleted` | `true` | yes |  |
+| `revision` | string | yes |  |
+| `stopped` | boolean | yes | Whether nothing runs the server any more. True exactly when the status is 200. |
+| `pending_workers` | [OwnerBotMcpPendingWorkers](schemas.md#ownerbotmcppendingworkers) | yes | The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends. |
+
+## OwnerBotMcpServerList
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `revision` | string | yes |  |
+| `data` | array of [OwnerBotMcpServer](schemas.md#ownerbotmcpserver) | yes |  |
+
+## OwnerBotMcpServerStatus
+
+What is known about the server. No route tries it, so nothing here says that it works or why it does not start.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `state` | string | yes | Open enum: values will be added, and a client must treat one it does not know as not known. disabled: the Bot's file turns the server off. not_checked: nothing has checked the server; it does not mean the server works. |
+
+## OwnerBotMcpServerUpdate
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `revision` | string | yes |  |
+| `command` | string or null | no |  |
+| `args` | array or null | no |  |
+| `env` | object or null | no | Write only. No answer carries a value. |
+| `url` | string or null | no |  |
+| `headers` | object or null | no | Write only. No answer carries a value. |
+| `disabled` | boolean or null | no |  |
+| `disabledTools` | array or null | no |  |
+| `timeout` | number or null | no |  |
+| `autoApprove` | array or null | no | The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays. |
+
+## OwnerBotMcpServerWritten
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `revision` | string | yes | The agent file's revision; a write sends it back. |
+| `command` | string | no | Only on a command server. |
+| `args` | array of string | no | Only on a command server. |
+| `env` | object | no | Only on a command server. |
+| `url` | string | no | Only on a URL server. |
+| `headers` | object | no | Only on a URL server. |
+| `status` | [OwnerBotMcpServerStatus](schemas.md#ownerbotmcpserverstatus) | yes |  |
+| `newly_auto_approved` | array of string | yes | Each approval the server has now and did not have before, as @server, @server/tool or a pattern that covers it. |
+| `withheld_approvals` | array of string | yes | Each approval the request asked for that the policy did not allow, so the tool still asks. An approval for a server that an app starts is always one. |
+| `pending_workers` | [OwnerBotMcpPendingWorkers](schemas.md#ownerbotmcppendingworkers) | yes | The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends. |
+| `gateway_restart_required` | boolean | yes | Whether a server the MCP gateway shares changes only when the gateway restarts. |
+
 ## OwnerBotRegister
 
 The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists.
@@ -1775,6 +1929,16 @@ The POST /api/agents fields a register may set. The path names the Bot, a new Bo
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `ok` | boolean | yes |  |
+
+## OwnerBotRestart
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | string: `bot.restart` | yes |  |
+| `bot` | string | yes | The Bot's name. |
+| `stopped` | boolean | yes | Whether a running turn was stopped. A stopped turn is not sent again. |
+| `replaced` | boolean | yes | Whether the chat's old engine was ended, or left when other chats share it. The next one starts at once or with the chat's next turn. Always true on 200. |
+| `queued` | integer | yes | Messages waiting in the chat's queue; they run in order once the restart ends. |
 
 ## OwnerBotWake
 
@@ -1941,6 +2105,50 @@ One field of a form, as the dashboard's card receives it. Limits the server did 
 
 Type: `pending`, `answered`, `declined`, `expired`, `withdrawn`.
 
+## OwnerSetting
+
+One gateway-wide setting.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `value` | string or integer or null | yes | The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override. |
+| `saved` | any | yes | What config.json stores, in the version the gateway accepted; null when it stores nothing for this setting. A change made to the file by hand that waits for the owner's review is not in use, and no field shows it. A number that JSON has no form for, such as NaN, is given as text. |
+| `source` | `default`, `config`, `local_override` | yes | Which file sets it. config is config.json. local_override is config.local.json, which wins over config.json, also when it replaces the whole section the setting is in. default means that neither does. |
+| `writable` | boolean | no | False when a change is refused whatever its value, because config.local.json decides the setting, this build fixes it, or config.json cannot take a change now (an edit waits for review, a value is nested too deeply, or its section is not an object). For the harness, also when no allowed one can start on this machine. |
+| `takes_effect` | `now`, `new_sessions`, `restart` | no | When a change reaches the running gateway. new_sessions is for new chats; an open chat that has no pick of its own can move to it later. |
+| `restart_pending` | boolean | yes | True when the running gateway does not use the saved value yet. For cron.max_workers that lasts until the cron worker pool restarts with the new size, which a running gateway does by itself after the save. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart. |
+| `choices` | array of string | no | On agent.acp_backend only, the harnesses this machine's policy allows. |
+
+## OwnerSettings
+
+The gateway-wide settings the Owner API serves.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `version` | string | no | Send it with a change. It moves when config.json or config.local.json holds another value for a setting on the list, and only then. |
+| `settings` | object | yes | One entry per setting on the list, by its key, such as agent.model. |
+
+## OwnerSettingsUpdate
+
+A change to one or more gateway-wide settings.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `version` | string | yes | The version of the last read. |
+| `settings` | object | yes | The new value of each setting to change, by its key. |
+
+## QueuedChatMessage
+
+One waiting message. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes | The id the send answered; crew.message_ids of the turn that takes the message holds it. |
+| `object` | `chat.queued_message` | yes |  |
+| `text` | string | yes | The message as the dashboard's queue shows it, with each attached file given by its name, never by its path. After a restart of the gateway, secrets in it are redacted here; the agent still gets the message as sent. |
+| `held` | boolean | yes | Whether the message waits for the owner. The gateway restarted while it waited, and no turn takes it now; it runs when the owner runs it. Resume all or Continue also runs the first one, when Pause all had stopped the chat's turn and nothing newer waits. On a Shared Crew gateway with Fair Admission on, a message that waited normally runs by itself after the restart. |
+| `deletable` | boolean | yes | Whether it can be taken back. False when the chat already shows it, as far as the gateway holds the chat's messages in memory, and while POST /v1/crew/chats/{chat_id}/queue/{message_id}/run runs it. |
+
 ## Quota
 
 This grant's quota and usage.
@@ -1994,7 +2202,7 @@ Retention: stored responses (with the stream events used to resume), the event i
 | `id` | string | yes |  |
 | `object` | `response` | yes |  |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
-| `status` | [ResponseStatus](schemas.md#responsestatus) | yes | requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). |
+| `status` | [ResponseStatus](schemas.md#responsestatus) | yes | requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). Not served yet: a turn that waits for an approval reads in_progress. Its stream sends the mcp_approval_request item, and GET /v1/crew/approvals?state=pending lists the approval of a turn that ran in a conversation. |
 | `model` | string | yes |  |
 | `output` | array of [OutputItem](schemas.md#outputitem) | yes |  |
 | `error` | object or null | no |  |
@@ -2006,7 +2214,7 @@ Retention: stored responses (with the stream events used to resume), the event i
 
 ## ResponseStatus
 
-requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request).
+requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). Not served yet: a turn that waits for an approval reads in_progress. Its stream sends the mcp_approval_request item, and GET /v1/crew/approvals?state=pending lists the approval of a turn that ran in a conversation.
 
 Type: `queued`, `in_progress`, `requires_action`, `completed`, `failed`, `cancelled`, `incomplete`.
 

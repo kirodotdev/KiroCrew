@@ -439,6 +439,7 @@ def snapshot_slot(
         handle = client
     ingress = None
     text_chunks = None
+    thinking_chunks = None
     dispatch_ts = None
     if handle is not None:
         snap.handle_present = True
@@ -471,11 +472,13 @@ def snapshot_slot(
         ingress = _getattr_soft(handle, "_ingress_seq", None)
         stats = _getattr_soft(handle, "last_prompt_stats", None)
         text_chunks = _getattr_soft(stats, "text_chunks", None) if stats is not None else None
+        thinking_chunks = _getattr_soft(stats, "thinking_chunks", None)
     snap.progress_marker = (
         n_messages,
         snap.last_message_ts,
         ingress if isinstance(ingress, int) else None,
         text_chunks if isinstance(text_chunks, int) else None,
+        thinking_chunks if isinstance(thinking_chunks, int) else None,
         dispatch_ts if isinstance(dispatch_ts, (int, float)) else None,
     )
     return snap
@@ -648,6 +651,12 @@ class SessionHealthMonitor:
             self._progress[snap.key] = (snap.progress_marker, mono_now)
             return 0.0
         return max(0.0, mono_now - prev[1])
+
+    def progress_age(self, key: str, mono_now: float) -> float | None:
+        """Seconds since *key*'s progress marker last moved. A scheduled retry wait does
+        not shorten it, as it does the age a stall is judged on."""
+        prev = self._progress.get(key)
+        return None if prev is None else max(0.0, mono_now - prev[1])
 
     def classify_slot(
         self, snap: SlotSnapshot, *, mono_now: float, log_hit: Mapping[str, Any] | None = None

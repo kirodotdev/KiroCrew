@@ -47,8 +47,7 @@ MAX_DURABLE_QUEUE_ENTRIES = 32
 #: ONE metadata line, which export, pins and ``/note`` read only up to
 #: ``TRANSCRIPT_HEADER_MAX_BYTES`` and treat as unreadable past it, so the budget
 #: keeps the queue alone under that ceiling with 16 KiB left for the line's other
-#: fields and a pin, the reserve ``slot_buffers.TURN_PROMPT_LINE_MAX_BYTES`` keeps
-#: for the in-flight prompt copy. Entries are admitted front-first until the budget
+#: fields and a pin. Entries are admitted front-first until the budget
 #: is spent; a prompt is never truncated, because a shortened prompt replayed as the
 #: user's own words is worse than one reported as not carried.
 MAX_DURABLE_QUEUE_BYTES = TRANSCRIPT_HEADER_MAX_BYTES - 16 * 1024
@@ -122,6 +121,12 @@ LIVE_SENDER_KEY = "_live_sender"
 #: retry of such a turn (``approval_opener``): the approval answers this entry's turn, and
 #: no other's. Gateway-written and never durable, as the sender above.
 APPROVAL_OPENER_KEY = "_approval_opener"
+#: Entry key: the ``(server, bot, conversation)`` a channel message came from, so the
+#: turn a drain starts may reply there in text without asking
+#: (``channel_host.reply_grant``). A merge run ends where it differs. Gateway-written
+#: and never durable, as the sender above: a restart or an edit drops it, and the reply
+#: asks again.
+CHANNEL_REPLIES_KEY = "_channel_replies"
 #: Group id a signed-out turn stamps on entries it puts back; the group drains alone.
 PUT_BACK_KEY = "_signout_put_back"
 #: How many put-back entries share one row: it is theirs only when they drain together.
@@ -168,6 +173,26 @@ def stamp_live_sender(owner: Any, queue_id: str, sender_key: str) -> None:
         if item.get("id") == queue_id:
             item[LIVE_SENDER_KEY] = sender_key
             return
+
+
+def stamp_channel_replies(owner: Any, queue_id: str, replies: frozenset) -> None:
+    """Record *replies* on the queued entry *queue_id* (:data:`CHANNEL_REPLIES_KEY`)."""
+    if not replies:
+        return
+    for item in owner._queue:
+        if item.get("id") == queue_id:
+            item[CHANNEL_REPLIES_KEY] = frozenset(replies)
+            return
+
+
+def batch_channel_replies(consumed: list[dict[str, Any]]) -> frozenset:
+    """The :data:`CHANNEL_REPLIES_KEY` mark *consumed* shares, or none when its entries
+    do not all carry the same one (a merge run never joins two; this holds for any
+    other batch too)."""
+    from kiro_crew.channel_host.reply_grant import marks
+
+    found = {marks(item.get(CHANNEL_REPLIES_KEY)) for item in consumed}
+    return found.pop() if len(found) == 1 else frozenset()
 
 
 def stamp_approval_opener(owner: Any, queue_id: str, opener: str) -> None:
@@ -227,6 +252,14 @@ def holds_sendable_entry(queue: Any) -> bool:
     """Whether *queue* holds an entry a drain sends on its own: any entry that is
     not held (:func:`is_held_queue_entry`). A queue of held cards alone is idle."""
     return any(not is_held_queue_entry(item) for item in queue or ())
+
+
+def without_notices(queue: Any) -> list[Any]:
+    """*queue* less its automation notices: one queued in an idle chat waits for the
+    next turn and starts none."""
+    from kiro_crew.dashboard.chat_utils_injected_rows import AUTOMATION_NOTICE_KIND
+
+    return [item for item in queue or () if item.get("kind") != AUTOMATION_NOTICE_KIND]
 
 
 #: Marks the entry a ``session_run_queued`` chose on a running target. The verb
@@ -342,7 +375,13 @@ def durable_queue_entries(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     out: list[dict[str, Any]] = []
     budget = MAX_DURABLE_QUEUE_BYTES
-    for item in queue:
+    queue = list(queue)
+    # A decision card's answer was told taken because it was in the saved queue, so an
+    # entry put before it later does not push it out: answers are counted first. One
+    # still being saved (``_saving``) has only the room behind what waits already.
+    taken = [i for i in queue if _is_card_answer(i)]
+    rest = [i for i in queue if not _is_card_answer(i)] if taken else queue
+    for item in taken + rest:
         if not _is_durable_queue_entry(item):
             continue
         if len(out) >= MAX_DURABLE_QUEUE_ENTRIES:
@@ -364,6 +403,7 @@ def durable_queue_entries(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 # past the budget. A restored send's row shows the full text
                 # instead of chips; no words are lost.
                 value.pop(PASTES_META_KEY, None)
+                value = _without_card_page(value)
             entry[key] = value
         entry_id = entry.get("id")
         if not isinstance(entry_id, str) or not entry_id:
@@ -375,12 +415,37 @@ def durable_queue_entries(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
         put_back = _durable_put_back(item)
         if put_back:
             entry[DURABLE_PUT_BACK_KEY] = put_back
-        cost = len(json.dumps(entry))
+        # ``_room``: what a steered card answer may still gain (``decision_cards_busy``).
+        cost = len(json.dumps(entry)) + item.get("_room", 0)
         if cost > budget:
             continue
         budget -= cost
         out.append(entry)
+    if taken:
+        place = {i.get("id"): at for at, i in enumerate(queue) if isinstance(i, dict)}
+        out.sort(key=lambda entry: place[entry["id"]])
     return out
+
+
+def _without_card_page(meta: dict[str, Any]) -> dict[str, Any]:
+    """*meta* without an answered card's page, which the card's own record still holds.
+
+    A page is up to 128 KB, more than the whole line may carry. The drain takes it back
+    from the record (``decision_cards_busy.put_pages_back``).
+    """
+    from kiro_crew.dashboard.decision_card_face import without_page
+
+    return without_page(meta)
+
+
+def _is_card_answer(item: Any) -> bool:
+    """Whether *item* is a decision card's answer the queue has taken."""
+    from kiro_crew.dashboard.chat_utils_injected_rows import DECISION_CARD_ID_META_KEY
+
+    meta = item.get("meta") if isinstance(item, dict) else None
+    return isinstance(meta, dict) and bool(
+        meta.get(DECISION_CARD_ID_META_KEY) and not item.get("_saving")
+    )
 
 
 def count_durable_candidates(queue: list[dict[str, Any]]) -> int:
@@ -612,7 +677,7 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
         TURN_ACTOR_META_KEY,
     )
     from kiro_crew.dashboard.chat_utils_injected_rows import COMPOSER_SEND_META
-    from kiro_crew.dashboard.session_control import (
+    from kiro_crew.dashboard.session_control_parts.delivery_containment import (
         CHANNEL_RECIPIENT_META_KEY,
         QUEUED_CONTAINMENT_META_KEY,
         SEND_ORIGIN_META_KEY,
@@ -855,6 +920,11 @@ def _release_boot_acceptance(state: Any, keys: list[str]) -> None:
     """End the startup drain's attempt: an accepted card it did not start waits
     for a person like any other restored card, so readers stop counting it as
     work coming. A started card's successor is picked by id, not by this mark."""
+    from contextvars import copy_context
+
+    from kiro_crew.dashboard import mate_thread_wakes
+    from kiro_crew.dashboard.chat_runner import _RESTORED_DRAIN_IDS
+
     released = False
     for key in keys:
         slot = state._slots.get(key)
@@ -862,6 +932,18 @@ def _release_boot_acceptance(state: Any, keys: list[str]) -> None:
             released = item.pop(RESTORED_BOOT_ACCEPTED_KEY, False) or released
     if released:
         state.push_slots_update()
+    # An accepted card kept its thread busy, and one the drain let go or dropped left no
+    # turn end for a report that waited behind it: each such thread's reports go now.
+    # Outside the drain's accepted ids, so the report turn's own drain never sends a
+    # card the start let go.
+    due = [key for key in keys if mate_thread_wakes.has_pending(state, key)]
+    if not due:
+        return
+    outside_the_drain = copy_context()
+    outside_the_drain.run(_RESTORED_DRAIN_IDS.set, {})
+    loop = asyncio.get_running_loop()
+    for key in due:
+        loop.call_soon(mate_thread_wakes.schedule_flush, state, key, context=outside_the_drain)
 
 
 # Startup publishes the memory task after restoring slots; there is no event for that assignment.
@@ -1261,6 +1343,7 @@ class SlotQueueRepository:
             from kiro_crew.dashboard.chat_utils_injected_rows import (
                 AUTOMATION_STEER_META,
                 CARRIED_USER_SEGMENT_META_KEY,
+                DECISION_CARD_ID_META_KEY,
                 GATEWAY_PROMPT_INJECT_KINDS,
                 MENTION_TYPED_WORDS_META_KEY,
                 RESOURCE_WAKE_KIND,
@@ -1271,6 +1354,9 @@ class SlotQueueRepository:
             if (
                 kind in (MCP_APP_MESSAGE_KIND, RESOURCE_WAKE_KIND)
                 or kind in GATEWAY_PROMPT_INJECT_KINDS
+                # A decision card's answer: its row would settle the card with
+                # words the card never offered. Cancel opens the card again.
+                or (item.get("meta") or {}).get(DECISION_CARD_ID_META_KEY)
             ):
                 return False
             # The lists index the OLD text's markers; drop only what this edit
@@ -1319,6 +1405,7 @@ class SlotQueueRepository:
             item.pop(REPORT_AGENT_KEY, None)
             item.pop(LIVE_SENDER_KEY, None)
             item.pop(APPROVAL_OPENER_KEY, None)
+            item.pop(CHANNEL_REPLIES_KEY, None)
             if item["content"] != previous and isinstance(item.get("meta"), dict):
                 # A code channel's Slack sender names whose words these are;
                 # replacement text is the editor's, so the name goes.

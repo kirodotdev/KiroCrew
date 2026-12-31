@@ -192,7 +192,8 @@ and rendered like the loader art through `PackLoaderImage`, so an animated image
 plays in place and holds its first frame under `prefers-reduced-motion: reduce`).
 Precedence: compiled `registerThemeBranding()` `logo` → pack welcome image →
 pack `logo` → the stock ghost. So a pack that ships only a logo shows it there
-too, matching the left rail. The left rail and the narrow-screen header draw the
+too, matching the left rail. The mark floats while the window has the focus and holds still,
+where it is, while it has not (`useWindowAway`): an endless animation keeps the page painting. The left rail and the narrow-screen header draw the
 logo through `PackLoaderImage` as well, so an animated logo holds its first frame
 under reduced motion.
 
@@ -209,8 +210,8 @@ the stored art, as it keeps the render cache.
 in the shell's own userData directory and refuses any other type, an empty body
 or one over 512 KB, which clears the stored art. `splashQuery` passes the file as
 `?splash=` on every splash paint, cold boot and reconnect alike. The art takes the
-place of the ghosts and of the closing wordmark, over the theme accent the splash
-already follows; with no art, or art that fails to load, the stock ghosts play.
+place of the ghosts, over the theme accent the splash already follows; with no
+art, or art that fails to load, the stock ghosts play.
 Under `prefers-reduced-motion: reduce` the art's `<img>` stays hidden and only
 decodes it, and one frame is painted onto a canvas, as the dashboard's
 `PackLoaderImage` does, so an animated SVG holds still.
@@ -659,7 +660,11 @@ rather than re-downloading.
 - **Notices.** `customThemesLoadError` reports a catalog that will not load (a
   gateway auth denial excluded; a proxy challenge included), and
   `installedThemeLoadFailed` reports a selected pack that is listed but whose
-  detail failed. The Display panel renders both, with a Retry for the catalog.
+  detail failed. The Display panel renders both, with a Retry for the catalog. A
+  pack the gateway refused answers 500 `invalid_installed_theme` with a `reason`, the
+  finding a reinstall would show, and the panel shows it under the notice
+  (`installedThemeLoadReason`). Paths on disk are taken out of `reason`; the
+  gateway log has the whole text.
 - **Listed but unstyled.** While `installedThemeLoadFailed` holds, the default
   built-in theme's attribute is painted and the user's selection is kept, so the
   picker still shows it and the notice explains the state.

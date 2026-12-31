@@ -46,7 +46,7 @@ from turn_harness import (
 import kiro_crew.dashboard.chat_runner as cr
 from kiro_crew import session_directive
 from kiro_crew.acp.kas_route import OWN_ENGINE
-from kiro_crew.acp.transport_errors import AcpError, AcpProcessDied
+from kiro_crew.acp.transport_errors import AcpAuthRequired, AcpError, AcpProcessDied
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_TEXT_CHUNK,
@@ -57,7 +57,7 @@ from kiro_crew.acp.types import (
     AcpEvent,
 )
 from kiro_crew.agent_sdk import host_auth
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 from kiro_crew.constants import CHAT_TURN_TIMEOUT
 from kiro_crew.dashboard import turn_dispatch
 from kiro_crew.dashboard.chat_utils_injected_rows import AUTH_REQUIRED_KIND, KIRO_CLI_SIGN_IN_KIND
@@ -278,6 +278,23 @@ class TestTheErrorCardNamesASignIn:
 
         record = await run_turn(TurnScript(events=[Raise(err)], setup=_setup))
         assert (record.rows("error")[-1].get("meta") or {}).get("kind") == row_kind
+        assert [note["i18n"] for note in bus.delivered] == [{"id": note_id}]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("backend", "note_id"),
+        [(ACP_BACKEND_KAS, "chat_stopped_signed_out"), (ACP_BACKEND_CODEX, "chat_stopped_error")],
+    )
+    async def test_a_typed_sign_out_promises_a_sign_in_only_where_the_chat_has_one(
+        self, backend: str, note_id: str
+    ) -> None:
+        bus = BusState()
+
+        def _setup(ctx: TurnContext) -> None:
+            ctx.state.notification_bus = bus.notification_bus
+
+        err = AcpAuthRequired("Not signed in", backend=backend)
+        await run_turn(TurnScript(events=[Raise(err)], setup=_setup))
         assert [note["i18n"] for note in bus.delivered] == [{"id": note_id}]
 
     @pytest.mark.asyncio

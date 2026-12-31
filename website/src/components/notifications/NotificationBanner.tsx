@@ -14,6 +14,7 @@ import Clickable from '../Clickable'
 import Glass from '../Glass'
 import ErrorNotice from '../ErrorNotice'
 import { MC_LIVE_NOTIFICATION_EVENT, type McLiveNotificationDetail } from '../../hooks/notificationEvent'
+import { hostDndQuietsNote } from '../../hooks/hostDnd'
 import { isWindowAway } from '../../hooks/windowAway'
 import { getViewedThreadSlot } from '../../lib/viewedThread'
 import {
@@ -266,7 +267,8 @@ export default function NotificationBanner({ bellRef, popoverOpen, onOpenNote, a
   useEffect(() => {
     const onLive = (e: Event) => {
       const note = (e as CustomEvent<McLiveNotificationDetail>).detail?.note
-      if (!note || !note.ts) return
+      // The arrival itself still fires under the hub's Do Not Disturb, for its other listeners.
+      if (!note || !note.ts || hostDndQuietsNote(note)) return
       const ctx = ctxRef.current
       const ok = shouldBannerNote(note, {
         ...ctx,

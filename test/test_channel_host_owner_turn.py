@@ -163,7 +163,7 @@ async def _host_delivery(
     # The save is not what these tests read; a refused one would be retried on a timer.
     state.flush_slot_now = MagicMock(return_value=True)
     cfg = KiroCrewConfig()
-    cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "mcp_events": True}
+    cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "wecom_v2": True, "mcp_events": True}
     if workflows:
         # Kiro Workflows can run: the switch on a Kiro Agent gateway.
         cfg.agent.acp_backend = ACP_BACKEND_KAS
@@ -451,6 +451,59 @@ async def test_a_sender_heard_only_through_the_wildcard_still_asks(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("member", "refusal", "lines"),
+    [("slack", None, 1), ("discord", None, 0), ("slack", "messaging blocked", 0)],
+    ids=["slack", "another chat app", "messaging denied"],
+)
+async def test_a_card_the_turn_waits_on_gets_one_line_in_its_slack_thread(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    member: str,
+    refusal: str | None,
+    lines: int,
+) -> None:
+    """The card shows in the dashboard alone, so the thread the turn came from is told
+    once, by the receiving bot, with the tool's name and never its input; unless the
+    gates the bot's own messaging tools ask refuse it."""
+    from kiro_crew.channel_host import card_notice
+
+    asked: list[tuple[str, str]] = []
+
+    def gate(session_key: str, channel: str) -> str | None:
+        asked.append((session_key, channel))
+        return refusal
+
+    monkeypatch.setattr(card_notice, "channel_refusal", gate)
+    monkeypatch.setattr(card_notice, "_chat_link", lambda slot_key: f"https://crew/{slot_key}")
+    posted: list[tuple[str, str, str, dict[str, Any]]] = []
+    state, client = _runner_state(tmp_path)
+    slot = _slot()
+    # Open in the dashboard, where the host reads the turn it started.
+    state._slots[slot.key] = slot
+    _set_stream(client, [_permission(tool_input=_LS), _complete()])
+
+    # The card waits a moment for its answer, as a real one does, and then expires.
+    with patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.5):
+        async with _host_delivery(
+            monkeypatch, tmp_path, state, slot, channel_type=member, posts=posted
+        ) as host_deliver:
+            assert await host_deliver(_message(WILD, thread_id="170.9")) is True
+            await _turn_ended(slot)
+        await asyncio.gather(*card_notice._posting)
+
+    assert len(_cards(slot)) == 1
+    assert len(posted) == lines
+    assert asked == ([] if member != "slack" else [(f"dashboard:{slot.key}", "slack")])
+    if lines:
+        ((server, bot, tool, args),) = posted
+        assert (server, bot, tool) == (SERVER, "momo", "reply_in_thread")
+        assert (args["conversation"], args["thread_id"]) == ("D1", "170.9")
+        assert "a tool approval" in args["text"] and f"https://crew/{slot.key}" in args["text"]
+        assert "ls -la" not in args["text"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("grant", ["trust", "yolo"])
 async def test_an_entry_bound_to_a_session_key_by_hand_keeps_a_listed_sender_asking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grant: str
@@ -620,6 +673,90 @@ async def test_a_listed_bot_s_message_not_proven_live_still_asks(
 
     assert _asked(slot, client)
     assert _header(slot) == "[Channel message, untrusted]"
+
+
+_LISTED = (OWNER, OTHER)
+_REPLY_MARK = {
+    "live": ({}, OWNER, _LISTED, True, True),
+    # The decision covers a message the server itself received, read back after a
+    # restart included.
+    "read back after a restart": ({"live": "false"}, OWNER, _LISTED, True, True),
+    "a reaction": ({"kind": "reaction"}, OWNER, _LISTED, True, False),
+    "a button press": ({"kind": "interactive"}, OWNER, _LISTED, True, False),
+    "someone the Bot does not list": ({}, "U0NOBODY9", _LISTED, True, False),
+    # ``*`` covers everyone in a listed channel, never a one-to-one direct message.
+    "anyone under * in a direct message": ({}, "U0NOBODY9", (OWNER, "*"), True, False),
+    # A page the running server did not vouch for proves nothing, a replay included.
+    "a page no running server vouched for": ({"live": "false"}, OWNER, _LISTED, False, False),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("data", "sender", "allow", "vouched", "marked"),
+    _REPLY_MARK.values(),
+    ids=_REPLY_MARK.keys(),
+)
+async def test_a_heard_message_marks_where_its_text_reply_may_go(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    data: dict[str, str],
+    sender: str,
+    allow: tuple[str, ...],
+    vouched: bool,
+    marked: bool,
+) -> None:
+    seen: list[Any] = []
+    real = deliver.deliver_to_session
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("replies_to"))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(deliver, "deliver_to_session", spy)
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, "trust")
+    _set_stream(client, [_complete()])
+    event = _message(sender, **data)
+    # As the shim sets them: ``vouched`` on a live event of a vouched page only, and
+    # the page's own proof on every event of it, a read-back one included.
+    event["page_vouched"] = (lambda: True) if vouched else None
+    event["vouched"] = event["page_vouched"] if event["data"]["live"] == "true" else None
+    async with _host_delivery(
+        monkeypatch, tmp_path, state, slot, allow_senders=allow
+    ) as host_deliver:
+        await host_deliver(event)
+        await _turn_ended(slot)
+
+    assert seen == [frozenset({(SERVER, "momo", "D1")}) if marked else frozenset()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("sender", "marked"), [(OWNER, True), (OTHER, False)])
+async def test_a_wecom_one_to_one_message_marks_its_chat_for_a_text_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sender: str, marked: bool
+) -> None:
+    # The same grant for a WeCom entry: a listed sender's chat ``u:<id>``.
+    seen: list[Any] = []
+    real = deliver.deliver_to_session
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("replies_to"))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(deliver, "deliver_to_session", spy)
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, "trust")
+    _set_stream(client, [_complete()])
+    event = _message(sender, channel_type="wecom", conversation_id=f"u:{sender}")
+    event["page_vouched"] = event["vouched"]
+    async with _host_delivery(
+        monkeypatch, tmp_path, state, slot, channel_type="wecom", allow_senders=(OWNER,)
+    ) as host_deliver:
+        await host_deliver(event)
+        await _turn_ended(slot)
+
+    assert seen == [frozenset({(SERVER, "momo", f"u:{OWNER}")}) if marked else frozenset()]
 
 
 @pytest.mark.asyncio
@@ -968,10 +1105,13 @@ def test_the_bot_turn_limit_is_the_built_in_slack_s_own_and_never_under_one(
         {"allow_senders": ("*",)},
         # A loopback stand-in for Slack: whatever answers on its port is heard.
         {"env": {}},
+        # A chat app with no recorded decision of its own (boot.TRUSTED_LIVE_MEMBERS).
+        {"channel_type": "chat"},
     ],
     ids=[
         "the id heard only through the wildcard",
         "an entry that does not talk to real Slack",
+        "a chat app with no decision of its own",
     ],
 )
 async def test_a_live_message_follows_the_grants_only_from_a_named_sender_on_real_slack(
@@ -992,7 +1132,6 @@ async def test_a_live_message_follows_the_grants_only_from_a_named_sender_on_rea
 #: The owner's own id where the gateway does not name it the owner's.
 _NOT_NAMED_OWNER = {
     "no owner id is saved": ({"owner_id": ""}, _message(OWNER)),
-    "the same id on another chat app": ({"channel_type": "chat"}, _message(OWNER)),
     "the id in another workspace": ({}, _message(OWNER, workspace="T0ELSEWHERE")),
     "a server that proved no workspace": ({}, _message(OWNER, workspace="")),
 }
@@ -1114,3 +1253,221 @@ class TestQueuedBehindWaitingWork:
     ) -> None:
         meta = await self._queued_meta(monkeypatch, trusted=False)
         assert meta[CARD_ORIGIN_META_KEY] is True
+
+
+#: A WeCom user id (letters, digits and ``. _ @ -``).
+WECOM_USER = "zhang.san"
+_WECOM: dict[str, Any] = {"channel_type": "wecom", "allow_senders": (WECOM_USER,)}
+
+
+def _wecom(user: str = WECOM_USER, **data: str) -> dict[str, Any]:
+    """A one-to-one WeCom message as the WeCom server queues it."""
+    return _message(
+        user, **{"channel_type": "wecom", "conversation_id": f"u:{user}", "workspace": "", **data}
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant", ["trust", "yolo"])
+async def test_a_listed_wecom_sender_s_live_message_runs_as_a_listed_slack_sender_s_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grant: str
+) -> None:
+    """No card for an ordinary tool; a wake-up it sets may do the same; and it does not
+    follow the chat's mode, so no override card or confirm-only ask is answered on it."""
+    from kiro_crew.channel_host import wake_rights
+    from kiro_crew.dashboard import deny_override, grant_answers
+
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, grant, monkeypatch)
+    _set_stream(client, [_permission(tool_input=_LS), _complete()])
+    seen: list[tuple[object, ...]] = []
+
+    async def approved(_request_id: str) -> None:
+        turn = SimpleNamespace(
+            _card_origin=False, _no_auto_approve=False, _directive_channel_origin=False
+        )
+        seen.append(
+            (
+                wake_rights.setter_follows(slot),
+                deny_override.turn_follows_chat_mode(slot),
+                grant_answers.grant_answering(state, slot, turn),
+                grant_answers.grant_answering(state, slot, turn, per_request=False),
+            )
+        )
+
+    client.approve_tool.side_effect = approved
+    async with _host_delivery(monkeypatch, tmp_path, state, slot, **_WECOM) as host_deliver:
+        assert await host_deliver(_wecom()) is True
+        await _turn_ended(slot)
+
+    assert _ran_with_no_card(slot, client)
+    assert _header(slot) == "[Channel message, allowed sender]"
+    assert seen == [(wake_rights.LISTED, False, "", "")]
+
+
+_WECOM_STILL_ASKS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
+    "a sender who is not listed": ({}, _wecom("li.si")),
+    "a listed id in other letters": ({}, _wecom("Zhang.San")),
+    "read back from the server's state file": ({}, _wecom(live="false")),
+    "a page no running server vouched for": ({}, {**_wecom(), "vouched": lambda: False}),
+    "an event that is not a message": ({}, _wecom(kind="interactive")),
+    "a one-to-one chat under *": ({"allow_senders": ("*",)}, _wecom()),
+    "an entry that does not talk to real WeCom": ({"env": {}}, _wecom()),
+    "an entry bound to a session key by hand": ({"by_session_key": True}, _wecom()),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("connection", "event"), _WECOM_STILL_ASKS.values(), ids=_WECOM_STILL_ASKS.keys()
+)
+async def test_any_other_wecom_message_still_asks_under_trust(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    connection: dict[str, Any],
+    event: dict[str, Any],
+) -> None:
+    slot, client = await _delivered(tmp_path, monkeypatch, event, **{**_WECOM, **connection})
+    assert _asked(slot, client)
+    assert _header(slot) == "[Channel message, untrusted]"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["normal", "launch grant"])
+async def test_a_listed_wecom_sender_s_live_message_asks_on_normal_and_under_the_launch_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    state, client = _runner_state(tmp_path)
+    slot = _slot() if why == "normal" else _granting(state, "yolo", monkeypatch)
+    slot._empty_response_retries = 2
+    if why == "launch grant":
+        monkeypatch.setattr(SafetyOverride, "is_cli_launch", property(lambda self: True))
+    _set_stream(client, [_permission(tool_input=_LS), _complete()])
+    async with _host_delivery(monkeypatch, tmp_path, state, slot, **_WECOM) as host_deliver:
+        assert await host_deliver(_wecom()) is True
+        await _turn_ended(slot)
+    assert _asked(slot, client)
+
+
+async def _wake(state: Any, slot: Any) -> None:
+    """A listed sender's wake-up in *slot*'s chat, as the inbox hands it over
+    (``inbox_worker._receive``, whose call is pinned in ``test_inbox_worker.py``)."""
+    text = "[Wake-up this chat scheduled for itself] list the folder"
+    assert await deliver.deliver_to_session(
+        lambda: state, f"dashboard:{slot.key}", text, trusted=True
+    )
+    await _turn_ended(slot)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant", ["trust", "yolo"])
+@pytest.mark.parametrize("sender", [OWNER, OTHER])
+async def test_a_wake_a_listed_senders_turn_sets_runs_as_that_turn_did(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    grant: str,
+    sender: str,
+) -> None:
+    """The turn may give a wake-up its own right, the wake's turn takes the chat's grant with
+    no card, may give the same right again, and never follows the chat's mode."""
+    from kiro_crew.channel_host import wake_rights
+    from kiro_crew.dashboard import deny_override
+
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, grant, monkeypatch)
+    _script_turns(client, [_permission(tool_input=_LS), _complete()], turns=2)
+    rights: list[tuple[object, bool]] = []
+
+    async def approved(_request_id: str) -> None:
+        rights.append(
+            (wake_rights.setter_follows(slot), deny_override.turn_follows_chat_mode(slot))
+        )
+
+    client.approve_tool.side_effect = approved
+
+    async with _host_delivery(monkeypatch, tmp_path, state, slot) as host_deliver:
+        assert await host_deliver(_message(sender)) is True
+        await _turn_ended(slot)
+        assert wake_rights.setter_follows(slot) is False  # no turn runs
+        await _wake(state, slot)
+
+    assert rights == [(wake_rights.LISTED, False)] * 2
+    assert _cards(slot) == []
+
+
+@pytest.mark.asyncio
+async def test_a_wake_of_a_listed_sender_asks_in_a_chat_on_normal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mode is the chat's when the wake runs, not when it was set."""
+    state, client = _runner_state(tmp_path)
+    slot = _slot()
+    slot._empty_response_retries = 2
+    _set_stream(client, [_permission(tool_input=_LS), _complete()])
+    async with _host_delivery(monkeypatch, tmp_path, state, slot):
+        await _wake(state, slot)
+    client.approve_tool.assert_not_awaited()
+    assert len(_cards(slot)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["wildcard direct message", "not proven live", "launch grant"])
+async def test_a_sender_kept_untrusted_gives_a_wake_no_right(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    why: str,
+) -> None:
+    """Whoever the recorded decisions keep untrusted sets a wake-up that asks, as their turn
+    does."""
+    from kiro_crew.dashboard import deny_override
+
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, "trust")
+    message = _message(OTHER)
+    if why == "wildcard direct message":
+        message = _message(WILD)
+    elif why == "not proven live":
+        message = _message(OTHER, live="false")
+    else:
+        monkeypatch.setattr(SafetyOverride, "is_cli_launch", property(lambda self: True))
+    listed: list[bool] = []
+
+    async def stream(*_args: Any, **_kwargs: Any) -> AsyncIterator[Any]:
+        listed.append(deny_override.turn_is_listed_senders(slot))
+        yield _permission(tool_input=_LS)
+        yield _complete()
+
+    client.stream = stream
+
+    async with _host_delivery(monkeypatch, tmp_path, state, slot) as host_deliver:
+        assert await host_deliver(message) is True
+        await _turn_ended(slot)
+
+    assert listed == [False]
+    client.approve_tool.assert_not_awaited()
+    assert len(_cards(slot)) == 1
+
+
+@pytest.mark.asyncio
+async def test_other_text_in_a_listed_senders_turn_ends_the_right(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Text of someone else steered into the turn: a wake-up it sets then asks."""
+    from kiro_crew.channel_host import wake_rights
+    from kiro_crew.dashboard import deny_override
+
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, "trust")
+    _set_stream(client, [_permission(tool_input=_LS), _complete()])
+    rights: list[object] = []
+
+    async def approved(_request_id: str) -> None:
+        rights.append(wake_rights.setter_follows(slot))
+        deny_override.note_steer(slot, loop_wake=False, outside_text=True)
+        rights.append(wake_rights.setter_follows(slot))
+
+    client.approve_tool.side_effect = approved
+    async with _host_delivery(monkeypatch, tmp_path, state, slot) as host_deliver:
+        assert await host_deliver(_message(OTHER)) is True
+        await _turn_ended(slot)
+    assert rights == [wake_rights.LISTED, False]

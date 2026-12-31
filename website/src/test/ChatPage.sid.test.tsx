@@ -1910,7 +1910,7 @@ describe('late slot-list load does not override a user switch (deep-link race)',
   })
 })
 
-/** Every tab and popout of the origin writes `mc-active-slot-chat` on each slots
+/** Every tab of the origin writes `mc-active-slot-chat` on each slots
  *  frame, so when the chat a window shows leaves the list, the stored key names
  *  whatever ANOTHER window showed last. */
 describe('the active chat leaves the list mid-session', () => {

@@ -405,9 +405,10 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
     // through the owner-only proxy. `path` is the peer path (`api/chat/...`,
     // query included); the hub refuses anything outside `api/chat`,
     // `api/stream` and its three room routes (list, read, post), and redacts
-    // every reply before it reaches the browser.
-    crewPeerGet: (instanceId: string, path: string) =>
-      get(crewPeerUrl(instanceId, path)).then(j),
+    // every reply before it reaches the browser. A crew that has just started and
+    // still loads its chats is asked again, as our own gateway is.
+    crewPeerGet: (instanceId: string, path: string, signal?: AbortSignal) =>
+      get(crewPeerUrl(instanceId, path), undefined, signal).then(j),
     // The sidebar's folder poll: a connected crew's folder tree, over the same
     // wire as `crewPeerGet`. A crew that answers `proxy_peer_not_connected` or
     // `proxy_peer_restarting` is shown offline in its own group, not journaled as
@@ -421,9 +422,11 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
     crewPeerRooms: (instanceId: string, path: string) =>
       get(crewPeerUrl(instanceId, path)).then(jCrewPeerRooms),
     // The bell's poll of what waits on the person on that crew (`useRemoteInbox`).
+    // `whole`: a crew that has just started answers once its chats are back, or a routine
+    // `session_loading`, never with part of its list: what it lists later would ring as new.
     // `unknown` on purpose: `remoteItems` checks each field it draws.
     crewPeerInbox: (instanceId: string): Promise<unknown> =>
-      get(crewPeerUrl(instanceId, 'api/notifications/inbox')).then(jCrewPeerInbox),
+      get(crewPeerUrl(instanceId, 'api/notifications/inbox') + '?whole=1').then(jCrewPeerInbox),
     crewPeerDelete: (instanceId: string, path: string, body: object) =>
       del(crewPeerUrl(instanceId, path), body).then(j),
     crewPeerPost: (instanceId: string, path: string, body: object = {}) =>

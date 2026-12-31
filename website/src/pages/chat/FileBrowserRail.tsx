@@ -3,9 +3,9 @@ import { useDebouncedValue } from '../../hooks/useDebouncedValue'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Files, Diff, Search, X, RefreshCw, FileText, Folder, Eye, EyeOff } from 'lucide-react'
+import { Files, Diff, Search, X, RefreshCw, Folder, Eye, EyeOff } from 'lucide-react'
 import { api } from '../../api/client'
-import { asFrontRead } from '../../api/readGate'
+import { frontUntilRead } from '../../api/readGate'
 import { SHOW_HIDDEN_FILES_KEY } from '../../api/client/files'
 import { fileGrep, type FileGrepHit } from '../../api/fileGrep'
 import ChatDropOverlay, { useChatFileDrop } from '../../components/ChatDropOverlay'
@@ -26,6 +26,7 @@ import {
   TREE_FAILURE_KEYS,
 } from '../../lib/searchErrorCause'
 import { cn } from '../../lib/utils'
+import { fileTypeIcon } from '../../lib/fileTypeIcon'
 import { useColumnResize } from '../../hooks/useColumnResize'
 import { safeGetItem } from '../../utils/safeStorage'
 import { PierreWorkspaceTree, type TreeReveal } from '../../pierre/tree'
@@ -129,10 +130,7 @@ export function useTreeQuery(projectDir: string | null | undefined, active = tru
   return useQuery({
     queryKey: ['project-tree', projectDir ?? ''],
     // Fronted until a tree is drawn, as the tree's own query does (`PierreWorkspaceTreeImpl`).
-    queryFn: ({ client, queryKey }) => {
-      const read = () => api.projectTree(projectDir ?? '')
-      return client.getQueryData(queryKey) === undefined ? asFrontRead(read) : read()
-    },
+    queryFn: ctx => frontUntilRead(ctx, () => api.projectTree(projectDir ?? '')),
     // Off while hidden, or a window focus would re-walk the project for a tab
     // nobody is looking at: any one enabled observer of the key refetches it.
     enabled: !!projectDir && active,
@@ -308,39 +306,42 @@ function ContentResults({ query, projectDir, active, onOpen }: {
         {!isFetching && !error && results.length === 0 ? (
           <EmptyState icon={<Search size={20} />} title={t('pages.chat.fileBrowserRail.content_no_matches')} />
         ) : (
-          results.map((hit, index) => (
-            <Clickable
-              key={`${hit.file}:${hit.line}:${hit.label ?? ''}:${index}`}
-              className="block w-full text-left px-2 py-1 rounded-md hover:bg-bg-hover cursor-pointer"
-              onClick={() => onOpen(hit)}
-            >
-              <div className="flex items-center gap-1 text-[11.5px] text-text truncate">
-                <FileText size={11} className="shrink-0 opacity-60" />
-                {/* Relative to the searched root: the absolute prefix is the same on every
-                    row and pushes the informative tail out of a 300px rail. */}
-                <span className="truncate">{relativeToRoot(hit.file, data?.root ?? projectDir)}</span>
-                {/* A document has no line to jump to, so the row names the place
-                    inside itself instead — "p 3", "slide 7", "Sheet1 row 12".
-                    The note above the list says the click opens the document at
-                    its start. */}
-                {/* No tooltip. It restated the visible note above the list AND
-                    the label this span already renders, and being gated on the
-                    label it was absent exactly where a reader most wanted it --
-                    a .docx hit, which has no location to name. One explanation,
-                    always visible, beats a hover that is missing on the row that
-                    needs it. */}
-                <span className="shrink-0 text-muted tabular-nums">
-                  {/* A document hit carries line 0, so the `:line` fallback would
-                      render `:0` -- a line that does not exist. A hit with no
-                      position shows no tag at all. */}
-                  {hit.label ? hit.label : hit.line > 0 ? `:${hit.line}` : ''}
-                </span>
-              </div>
-              <div className="text-[11px] text-muted truncate pl-[16px]">
-                <HighlightedPreview text={hit.preview} query={settled} />
-              </div>
-            </Clickable>
-          ))
+          results.map((hit, index) => {
+            const { Icon } = fileTypeIcon(hit.file)
+            return (
+              <Clickable
+                key={`${hit.file}:${hit.line}:${hit.label ?? ''}:${index}`}
+                className="block w-full text-left px-2 py-1 rounded-md hover:bg-bg-hover cursor-pointer"
+                onClick={() => onOpen(hit)}
+              >
+                <div className="flex items-center gap-1 text-[11.5px] text-text truncate">
+                  <Icon size={11} className="shrink-0 opacity-60" />
+                  {/* Relative to the searched root: the absolute prefix is the same on every
+                      row and pushes the informative tail out of a 300px rail. */}
+                  <span className="truncate">{relativeToRoot(hit.file, data?.root ?? projectDir)}</span>
+                  {/* A document has no line to jump to, so the row names the place
+                      inside itself instead — "p 3", "slide 7", "Sheet1 row 12".
+                      The note above the list says the click opens the document at
+                      its start. */}
+                  {/* No tooltip. It restated the visible note above the list AND
+                      the label this span already renders, and being gated on the
+                      label it was absent exactly where a reader most wanted it --
+                      a .docx hit, which has no location to name. One explanation,
+                      always visible, beats a hover that is missing on the row that
+                      needs it. */}
+                  <span className="shrink-0 text-muted tabular-nums">
+                    {/* A document hit carries line 0, so the `:line` fallback would
+                        render `:0` -- a line that does not exist. A hit with no
+                        position shows no tag at all. */}
+                    {hit.label ? hit.label : hit.line > 0 ? `:${hit.line}` : ''}
+                  </span>
+                </div>
+                <div className="text-[11px] text-muted truncate pl-[16px]">
+                  <HighlightedPreview text={hit.preview} query={settled} />
+                </div>
+              </Clickable>
+            )
+          })
         )}
       </div>
     </div>
@@ -436,6 +437,7 @@ function NameSearchResults({ query, projectRoot, active, treeRows, onOpenFile, o
           results.map(hit => {
             const rel = relative(hit.path)
             const isDir = hit.kind === 'dir'
+            const { Icon } = fileTypeIcon(hit.path)
             return (
               <Clickable
                 key={hit.path}
@@ -448,7 +450,7 @@ function NameSearchResults({ query, projectRoot, active, treeRows, onOpenFile, o
               >
                 {isDir
                   ? <Folder size={11} className="shrink-0 opacity-60" />
-                  : <FileText size={11} className="shrink-0 opacity-60" />}
+                  : <Icon size={11} className="shrink-0 opacity-60" />}
                 <span className="truncate">{rel ?? hit.path}</span>
               </Clickable>
             )

@@ -53,3 +53,14 @@ async def test_a_turn_waiting_in_admission_reads_as_running_and_queued(state):
         admission_entry.mark_admission_pending(slot.key, False)
         hold.set()
         await slot.task
+
+
+def test_the_slot_row_names_the_waiting_turn_and_clears_it_once_admitted(state):
+    slot = state.get_or_create_slot("waits-named")
+    admission_entry.mark_admission_pending(slot.key, True, "w-queued-1")
+    try:
+        assert slot.to_dict()["admission_work_id"] == "w-queued-1"
+        admission_entry.mark_admission_pending(slot.key, False, "w-queued-1")
+        assert slot.to_dict()["admission_work_id"] == ""
+    finally:
+        admission_entry.mark_admission_pending(slot.key, False)

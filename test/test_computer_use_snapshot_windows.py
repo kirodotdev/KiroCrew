@@ -18,7 +18,7 @@ import pytest
 
 from kiro_crew.computer_use import render
 from kiro_crew.computer_use import snapshot_windows as S
-from kiro_crew.computer_use import windows_ffi
+from kiro_crew.computer_use import what_changed, windows_ffi
 from kiro_crew.computer_use.types import (
     WINDOWS_SUPPORTED_ACTIONS,
     AppRef,
@@ -538,6 +538,26 @@ class TestToggleState:
     def test_anything_but_on_or_off_shows_no_value(self, monkeypatch, state, why) -> None:
         (rec,) = self._snapshot(monkeypatch, {"box": self._box("Mixed", state)}).elements
         assert rec.value == "", why
+        assert (rec.on, rec.mixed) == (None, state == 2 and type(state) is int)
+
+    @pytest.mark.parametrize(
+        ("value", "state", "says"),
+        [
+            ("1", 0, "(off)"),
+            ("0", 1, "(on)"),
+            ("75", 1, "(on)"),
+            ("1", 1, ""),
+            ("75", 2, "(mixed)"),
+        ],
+    )
+    def test_a_value_of_its_own_does_not_hide_the_state(self, monkeypatch, value, state, says):
+        """A box can show 1 and be off."""
+        snap = self._snapshot(monkeypatch, {"box": self._box("Volume", state, value=value)})
+        line = next(
+            x for x in render.render_tree(snap, text_limit=80).splitlines() if "Volume" in x
+        )
+        assert line.strip() == f'0 checkbox "Volume" = "{value}" {says}'.strip()
+        assert what_changed.state(snap.elements[0]) == (says.strip("()") or "on")
 
     def test_a_value_the_provider_gives_is_kept(self, monkeypatch) -> None:
         """The state fills an empty value only; a control's own value is what it shows."""
@@ -622,6 +642,7 @@ class TestBuildSnapshot:
         walk = windows_ffi.WalkResult(
             elements=list(elements),
             parents=[None] * len(elements),
+            places=[(at,) for at in range(len(elements))],
             truncated=truncated,
             depth_truncated=depth_truncated,
         )
@@ -794,19 +815,21 @@ class TestBuildSnapshot:
         recs = S.build_snapshot(self._APP, self._req()).elements
         assert [r.focused for r in recs] == [True, False]
 
-    def test_text_is_CLIPPED_to_the_caller_budget(self, monkeypatch) -> None:
+    def test_a_row_is_CLIPPED_to_the_caller_budget(self, monkeypatch) -> None:
         props = {"a": {self._CT: 50004, self._NAME: "x" * 500}}
         self._tree(monkeypatch, ["a"], props=props)
-        (rec,) = S.build_snapshot(self._APP, self._req(text_limit=10)).elements
-        assert len(rec.title) == 10
+        snap = S.build_snapshot(self._APP, self._req(text_limit=10))
+        assert snap.elements[0].title == "x" * 500
+        assert f'"{"x" * 10}…"' in render.render_tree(snap, text_limit=10)
 
-    def test_newlines_are_FLATTENED(self, monkeypatch) -> None:
+    def test_a_row_is_FLATTENED(self, monkeypatch) -> None:
         """A record is one tree line, so an embedded newline would break the rendering
-        the model reads."""
+        the model reads. The record keeps it: what a credential is depends on its lines."""
         props = {"a": {self._CT: 50004, self._NAME: "one\r\ntwo\nthree"}}
         self._tree(monkeypatch, ["a"], props=props)
-        (rec,) = S.build_snapshot(self._APP, self._req()).elements
-        assert "\n" not in rec.title and "\r" not in rec.title
+        snap = S.build_snapshot(self._APP, self._req())
+        assert snap.elements[0].title == "one\r\ntwo\nthree"
+        assert '"one two three"' in render.render_tree(snap, text_limit=80)
 
     def test_a_VANISHED_window_is_a_refusal_not_an_empty_tree(self, monkeypatch) -> None:
         """An empty tree would read as "this app has no controls"; the refusal names

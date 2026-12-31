@@ -293,9 +293,9 @@ def test_memo_store_is_declined_when_a_writer_pops_mid_read(tmp_path, monkeypatc
     log._tab_id_by_key.clear()
 
     # Patch the method the rebuild actually calls: it reads through
-    # _read_metadata_status so a transient failure is distinguishable from an
+    # first_line_status so a transient failure is distinguishable from an
     # empty record, and a patch on the flag-dropping wrapper would not intercept.
-    real = log._read_metadata_status
+    real = log.first_line_status
 
     def racing_read(k, *a, **kw):
         out = real(k, *a, **kw)
@@ -303,7 +303,7 @@ def test_memo_store_is_declined_when_a_writer_pops_mid_read(tmp_path, monkeypatc
         log._invalidate_cache(k)
         return out
 
-    monkeypatch.setattr(log, "_read_metadata_status", racing_read)
+    monkeypatch.setattr(log, "first_line_status", racing_read)
     _rebuild(log)
 
     assert (
@@ -369,7 +369,7 @@ def test_a_transient_read_failure_is_not_memoized_as_no_tab_id(tmp_path, monkeyp
     arrives as ``{}``. Memoizing that against an unchanged stamp would drop the
     session from its chain on every later rebuild until its next write -- the
     vanished-history failure this index exists to prevent. Reading through
-    ``_read_metadata_status`` and skipping the store is what keeps it self-healing.
+    ``first_line_status`` and skipping the store is what keeps it self-healing.
     """
     log, keys = _seed(tmp_path, n=1, tab_id="aaaaaaaaaaaa")
     key = keys[0]
@@ -378,7 +378,7 @@ def test_a_transient_read_failure_is_not_memoized_as_no_tab_id(tmp_path, monkeyp
     log._tab_id_by_key.clear()
     log._meta_cache.pop(stem, None)
 
-    real_status = log._read_metadata_status
+    real_status = log.first_line_status
     failing = {"on": True}
 
     def flaky_status(k, *a, **kw):
@@ -386,7 +386,7 @@ def test_a_transient_read_failure_is_not_memoized_as_no_tab_id(tmp_path, monkeyp
             return ({}, False)  # what an exhausted-retry read returns
         return real_status(k, *a, **kw)
 
-    monkeypatch.setattr(log, "_read_metadata_status", flaky_status)
+    monkeypatch.setattr(log, "first_line_status", flaky_status)
     _rebuild(log)
 
     assert key not in log._tab_id_by_key, (

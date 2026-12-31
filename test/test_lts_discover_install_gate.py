@@ -1,7 +1,7 @@
 """LTS: a Discover install asks the ``skill`` and ``mcp`` install terms (RFC D13).
 
 ``/api/skills/-/discover/install`` checks each skill the fetched bundle holds before
-anything is written; the official MCP registry plan (``official_install_plan``, read
+anything is written; the official MCP registry plan (``registry_install_plan``, read
 by ``/api/mcp/discover/install`` and by ``resolve_server``) checks the registry id
 before the entry is fetched. With no rule the LTS baseline keeps install off. The
 ``oss`` edition asks neither.
@@ -268,18 +268,18 @@ class TestOfficialMcpPlan:
     async def test_lts_with_no_rule_refuses_before_the_fetch(self, lts, fake_home, monkeypatch):
         _policy(monkeypatch, {})
         official = _official(monkeypatch)
-        with pytest.raises(mcp_discover.OfficialPlanError) as err:
-            await mcp_discover.official_install_plan("io.github.acme/tool")
+        with pytest.raises(mcp_discover.RegistryPlanError) as err:
+            await mcp_discover.registry_install_plan("io.github.acme/tool")
         assert (err.value.status, err.value.code) == (403, "blocked_by_policy")
         assert official.fetched == []
 
     async def test_lts_a_named_server_is_planned(self, lts, fake_home, monkeypatch):
         _policy(monkeypatch, _extensions("allow", ["mcp:io.github.acme/tool"]))
         official = _official(monkeypatch)
-        await mcp_discover.official_install_plan("io.github.acme/tool")
+        await mcp_discover.registry_install_plan("io.github.acme/tool")
         assert official.fetched == ["io.github.acme/tool"]
-        with pytest.raises(mcp_discover.OfficialPlanError):
-            await mcp_discover.official_install_plan("io.github.acme/other")
+        with pytest.raises(mcp_discover.RegistryPlanError):
+            await mcp_discover.registry_install_plan("io.github.acme/other")
 
     async def test_lts_refusal_reaches_a_server_request(self, lts, fake_home, monkeypatch):
         _policy(monkeypatch, {})
@@ -291,7 +291,7 @@ class TestOfficialMcpPlan:
     async def test_oss_with_no_policy_is_unchanged(self, fake_home, monkeypatch):
         _policy(monkeypatch, None)
         official = _official(monkeypatch)
-        await mcp_discover.official_install_plan("io.github.acme/tool")
+        await mcp_discover.registry_install_plan("io.github.acme/tool")
         assert official.fetched == ["io.github.acme/tool"]
 
     async def test_lts_a_refusal_redacts_the_registry_id(self, lts, fake_home, monkeypatch):
@@ -300,6 +300,6 @@ class TestOfficialMcpPlan:
         secret = github_classic()
         _policy(monkeypatch, _extensions("allow", ["mcp:github"]))
         _official(monkeypatch)
-        with pytest.raises(mcp_discover.OfficialPlanError) as err:
-            await mcp_discover.official_install_plan(f"x-{secret}")
+        with pytest.raises(mcp_discover.RegistryPlanError) as err:
+            await mcp_discover.registry_install_plan(f"x-{secret}")
         assert err.value.code == "blocked_by_policy" and secret not in err.value.message

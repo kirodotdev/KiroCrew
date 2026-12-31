@@ -16,7 +16,6 @@ import pytest
 from credential_cut_cases import CUT_CORPUS, spans_of
 
 from kiro_crew import irq
-from kiro_crew.computer_use.desktop_agent import addressed
 from kiro_crew.decisions import gate, points
 from kiro_crew.decisions.points import (
     compaction_keep,
@@ -26,8 +25,6 @@ from kiro_crew.decisions.points import (
     nudge_wake,
     skills_select,
 )
-
-CAP = 700
 
 
 def _unread() -> list[tuple[str, str, str]]:
@@ -134,16 +131,6 @@ def _label(form: str):
     return build
 
 
-def _spoken(field: str):
-    def build(text: str) -> tuple[Any, list, str]:
-        given = {"last_line": "", "front_app": ""} | ({field: text} if field != "said" else {})
-        said = text if field == "said" else "open it"
-        state = addressed.request_state(said, spoke_recently=False, text_limit=CAP, **given)
-        return state, [], "\n".join((said, *given.values()))
-
-    return build
-
-
 POINTS = {
     "history turn": _history,
     "clipped history turn": _clipped_history,
@@ -163,9 +150,6 @@ POINTS = {
     "quiet_when": _loop_text("quiet_when"),
     "check name": _label("failing: CI / {}"),
     "author name": _label("{} commented: looks good"),
-    "spoken words": _spoken("said"),
-    "last line": _spoken("last_line"),
-    "front app": _spoken("front_app"),
 }
 
 

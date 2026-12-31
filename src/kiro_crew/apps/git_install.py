@@ -148,7 +148,7 @@ def is_git_install_source(source: str) -> bool:
         return False
     try:
         return not Path(source).expanduser().exists()
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):  # RuntimeError: an unknown ``~user``
         return True
 
 

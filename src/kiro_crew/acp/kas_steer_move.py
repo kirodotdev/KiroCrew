@@ -39,9 +39,6 @@ _MOVE_TIMEOUT_SECS = 10.0
 #: How many unread steers a turn keeps, the newest: KAS reads them in the order sent, so
 #: a turn with older ones left out still ends its watch at the last one.
 STEERS_KEPT = 64
-#: Moves KAS has not answered, in every session, as ``(session id, call id)``. Each takes
-#: a place under the job cap that the store may not show yet.
-_unanswered: set[tuple[str, str]] = set()
 #: The loop's clock; tests replace it with a gate they release.
 _sleep = asyncio.sleep
 
@@ -129,7 +126,7 @@ def _running_commands(handle: AcpSessionHandle) -> list[str]:
         and state.running
         and call_id not in held
         and call_id not in jobs
-        and not bt.STORE.stops_at_once(handle._session_id, call_id, len(_unanswered))
+        and not bt.STORE.stops_at_once(handle._session_id, call_id)
     ]
 
 
@@ -155,7 +152,7 @@ async def _watch(handle: AcpSessionHandle) -> None:
         for call_id, ticks in seen.items():
             if ticks < _GRACE_TICKS or call_id in asked:
                 continue
-            # Read again for each: the move before it took time and a place under the job cap.
+            # Read again for each: the move before it took time.
             if not _unread(handle) or call_id not in _running_commands(handle):
                 continue
             asked.add(call_id)
@@ -179,14 +176,9 @@ async def _watch(handle: AcpSessionHandle) -> None:
 
 async def _move(handle: AcpSessionHandle, call_id: str) -> bool:
     """Ask KAS to move *call_id*; whether it did (KAS can also answer that it cannot)."""
-    asked = (handle._session_id, call_id)
-    _unanswered.add(asked)
-    try:
-        answer = await bt.provider_job_call(
-            handle, bt.METHOD_JOB_MOVE, {"toolCallId": call_id}, _MOVE_TIMEOUT_SECS
-        )
-    finally:
-        _unanswered.discard(asked)
+    answer = await bt.provider_job_call(
+        handle, bt.METHOD_JOB_MOVE, {"toolCallId": call_id}, _MOVE_TIMEOUT_SECS
+    )
     outcome = (answer or {}).get("outcome")
     moved = outcome == "moved"
     logger.log(

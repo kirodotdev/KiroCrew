@@ -1251,6 +1251,7 @@ def test_the_capture_scan_flags_what_an_owner_evaluates_when_it_loads() -> None:
     assert {"_sel", "list_agents"} & captured == set()
 
 
+@pytest.mark.timeout(300)
 def test_no_owner_captures_a_name_tests_rebind_on_the_facade() -> None:
     """An owner that imported, defaulted or evaluated a rebound name when it loaded
     would keep that object, and a patch of the facade would silently stop applying

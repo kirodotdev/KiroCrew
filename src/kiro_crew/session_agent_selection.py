@@ -9,6 +9,7 @@ collapse a Bot to its template by one rule.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import uuid
@@ -29,6 +30,7 @@ from kiro_crew.execution_context import (
     bind_session_execution,
     member_config_for_id,
     read_session_execution,
+    read_session_execution_from,
     resolve_member_execution,
 )
 from kiro_crew.memory_stores import UnknownMemoryStore
@@ -74,8 +76,16 @@ def _revision(execution: ExecutionContext | None) -> str:
     )
 
 
-def session_agent_selection_name(session_key: str) -> str | None:
-    execution = read_session_execution(session_key)
+def session_agent_selection_name(
+    session_key: str, *, line: dict[str, Any] | None = None
+) -> str | None:
+    """The agent the session's execution record names. *line* is its metadata line, for a
+    caller that has just read it."""
+    execution = (
+        read_session_execution(session_key)
+        if line is None
+        else read_session_execution_from(session_key, line)
+    )
     return (execution.selection_name or execution.template_id) if execution else None
 
 
@@ -416,15 +426,20 @@ def restore_agent_selection(session_key: str, change: SelectionChange | None) ->
             return
         path = log._path(session_key)
         from kiro_crew.history_projection import _head_and_undecodable_rows
+        from kiro_crew.history_schema import without_running_turn
+        from kiro_crew.history_state_line import folded
 
         # Rows that are not UTF-8 are carried through as bytes, as every
         # metadata-line write carries them.
-        split = _head_and_undecodable_rows(path.read_bytes())
+        data = folded(path.read_bytes())
+        split = _head_and_undecodable_rows(data)
         body = b""
         if split is not None:
             rows, body = [split[0]], split[1]
         else:
-            rows = path.read_text(encoding="utf-8").splitlines(keepends=True)
+            with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8") as text:
+                rows = text.read().splitlines(keepends=True)
+        metadata = without_running_turn(metadata)
         metadata.pop("execution_context", None)
         # The line's own pre-write binding comes back exactly as it was read: a
         # field it carried is restored, a field it did not carry is removed.

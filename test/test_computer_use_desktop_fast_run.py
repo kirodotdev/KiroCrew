@@ -800,9 +800,9 @@ async def test_a_window_that_grew_past_the_last_look_is_not_touched(
 ) -> None:
     look = structured.confirm
 
-    def cut(read: Any, rec: Any) -> None:
+    def cut(read: Any, rec: Any, **kw: Any) -> None:
         shown = read()
-        look(lambda: replace(shown, snapshot=replace(shown.snapshot, truncated=True)), rec)
+        look(lambda: replace(shown, snapshot=replace(shown.snapshot, truncated=True)), rec, **kw)
 
     monkeypatch.setattr(structured, "confirm", cut)
     outcome = await _run(IN_CALC)

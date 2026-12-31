@@ -218,6 +218,12 @@ CODE_EXTRA_MISSING = "stt_extra_missing"
 CODE_NO_WHEEL = "stt_no_wheel_for_platform"
 CODE_IMPORT_FAILED = "stt_import_failed"
 CODE_MODEL_MISSING = "stt_model_missing"
+#: The user's own model file was refused or did not load. The browser has this sentence in each
+#: language (``UNAVAILABLE_CODE_KEY``); this one is for a client that has none.
+CODE_CUSTOM_MODEL = "stt_custom_model_unusable"
+_CUSTOM_MODEL_UNUSABLE = (
+    "Your own speech model file could not be used. Check it or choose another in Settings, Voice."
+)
 #: A decode that RAN AND FAILED, as opposed to one that heard nothing. Its own code
 #: because collapsing the two is what made the failure invisible: a failed decode
 #: answered ``""``, the session read that as silence, the transport dropped the empty
@@ -666,6 +672,8 @@ class WhisperEngine:
                     # Not "not downloaded": the file is present and a download would
                     # not help. The detail names the file and the remedy.
                     return Availability(False, CODE_IMPORT_FAILED, str(status.get("error", "")))
+                if model.name == models.CUSTOM_MODEL:
+                    return Availability(False, CODE_CUSTOM_MODEL, _CUSTOM_MODEL_UNUSABLE)
                 return Availability(
                     False,
                     CODE_MODEL_MISSING,
@@ -759,6 +767,12 @@ class WhisperEngine:
                     self._model = future.result().pop()
                 except Exception as exc:
                     logger.warning("Failed to load whisper model from %s: %s", path, exc)
+                    # A full disk, a broken library or too little memory is not the file's fault.
+                    host_fault = isinstance(
+                        exc, (preflight.LoadMarkerError, ImportError, MemoryError)
+                    )
+                    if model.name == models.CUSTOM_MODEL and not host_fault:
+                        return Availability(False, CODE_CUSTOM_MODEL, _CUSTOM_MODEL_UNUSABLE)
                     return Availability(False, CODE_IMPORT_FAILED, f"model load failed: {exc}")
                 self._key = key
                 self._last_used = time.monotonic()

@@ -92,7 +92,7 @@ describe('useChatPins', () => {
   it('fetches pins on mount when slotKey is provided', async () => {
     const { result } = renderHook(() => useChatPins('slot-abc'), { wrapper: createWrapper() })
     await waitFor(() => expect(result.current.pins).toHaveLength(1))
-    expect(pinsApi.list).toHaveBeenCalledWith('slot-abc')
+    expect(pinsApi.list).toHaveBeenCalledWith('slot-abc', expect.any(AbortSignal))
     expect(result.current.pins[0].id).toBe('pin-1')
   })
 

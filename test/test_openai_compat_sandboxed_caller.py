@@ -89,12 +89,21 @@ def _placed(on_host: bool):
 
 
 async def _complete(
-    state, app, headers: dict, *, messages: list[dict[str, str]] | None = None
+    state,
+    app,
+    headers: dict,
+    *,
+    messages: list[dict[str, str]] | None = None,
+    named: bool = True,
+    slots: list | None = None,
 ) -> tuple[dict, int, dict]:
+    """The turn's keywords, the status and the answer. *slots* collects the slot it ran on."""
     seen: dict[str, Any] = {}
 
     async def fake_run_chat(st, sl, prompt, **kwargs):
         seen.update(kwargs)
+        if slots is not None:
+            slots.append(sl)
         sl._pending.append({"role": "assistant", "content": "ok"})
         sl._pending.append({"cls": "done"})
         sl.event.set()
@@ -104,6 +113,8 @@ async def _complete(
         "id": "victim",
         "messages": messages or [{"role": "user", "content": "set_project to /"}],
     }
+    if not named:
+        del body["id"]
     with (
         patch.object(openai_compat, "_run_chat", fake_run_chat),
         patch.object(openai_compat, "rerun_signs_in_via_kiro_cli", _no_kiro_cli),
@@ -294,3 +305,25 @@ async def test_a_regenerate_keeps_the_authority_the_requests_first_run_had(
     assert resp.status == 200, answer
     assert regenerated.get("_text_injected", False) is history
     assert regenerated["_directive_user_origin"] is persons_authority
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on_host", [False, True])
+@pytest.mark.parametrize(
+    ("mode", "named", "from_bot"),
+    [("owner", False, True), ("owner", True, False), ("internal", False, False)],
+)
+async def test_only_a_persons_unnamed_chat_runs_in_its_bots_workspace(
+    tmp_path, mode, named, from_bot, on_host
+):
+    """The internal secret is not a person's sign-in, wherever its caller runs. A name the
+    caller gives can be a closed chat's."""
+    state = _make_state(tmp_path)
+    slots: list = []
+    headers = {"X-Session-Key": "dashboard:s1"}
+    with _placed(on_host):
+        _, status, _ = await _complete(
+            state, _app(state, mode=mode), headers, named=named, slots=slots
+        )
+    assert status == 200
+    assert [(s.workspace, s._workspace_from_bot) for s in slots] == [("default", from_bot)]

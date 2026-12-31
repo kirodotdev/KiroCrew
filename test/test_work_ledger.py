@@ -1595,6 +1595,10 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # named there is the unit's own header slot, never a caller-supplied value,
         # and the relay writes nothing to the store.
         "crew_log/work_relay.py",
+        # The slot-retention paths (the open-tab restore budget and the idle sweep) ask
+        # ONE yes or no, ``worker_holds_open_item``, of the slot the gateway itself is
+        # about to leave without a tab: no request, no supplied key, nothing written.
+        "dashboard/slot_retention.py",
         # The Crew panel's steer route reads ONE thing, the binding of the crew
         # member the person typed into, to land the ``steer`` event on that member's
         # item. Same principal argument as the Crew page below: the caller is the
@@ -1682,7 +1686,8 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # messaging driver) already authenticated for that turn, and the store
         # writes only the derived undelivered-call record for an open item that
         # key is bound to, never an item and never another session's. Reads nothing
-        # but the worker's own binding and item.
+        # but the worker's own binding and item. It reads the same two for a worker
+        # that a person stopped or closed, to find whose conductor to tell.
         "undelivered_call_watch.py",
         # The trace's crew attributes (tracing RFC §5.5). A traced dashboard turn on a
         # crew worker slot carries the work item that worker is bound to, so one

@@ -15,6 +15,7 @@ never collected.
 
 from __future__ import annotations
 
+import gc
 import sys
 
 from conftest_guards import per_test_guard
@@ -74,7 +75,7 @@ def _undecided_opt2_launch():
     """Start and end each test with no ``-OO`` launch decision made and fills open.
 
     ``opt2_pycache._ready`` is decided once per process from the install and the
-    cache on disk, and ``_stopping`` closes the process to fills after a stop, so one
+    cache on disk, and a stop closes the process to later background compiles, so one
     test's state would otherwise be every later test's.
     """
 
@@ -82,10 +83,50 @@ def _undecided_opt2_launch():
         module = sys.modules.get("kiro_crew.opt2_pycache")
         if module is not None:
             module._ready = module._UNDECIDED
-            module._stopping = False
+            module._compile.stopping = False
+        module = sys.modules.get("kiro_crew.boot_image_refresh")
+        if module is not None:
+            module._compile.stopping = False
 
     reset()
     try:
         yield
     finally:
         reset()
+
+
+@per_test_guard
+def _imports_as_python_ships_them():
+    """End each test with no boot image serving the worker's imports, and with its GC.
+
+    ``_bootstrap.main`` and ``cli.main`` for ``gateway`` put :mod:`kiro_crew.boot_image` and
+    :mod:`kiro_crew.docstring_drop` in front of ``sys.meta_path``, ``dataclasses`` and
+    ``re`` and pause the cyclic GC, for the life of the process. ``boot_image._State`` also
+    keeps the modules a start had loaded when it was ready, which a later test's image would
+    name, and ``boot_prefetch.started`` that this process reads ahead, which keeps a later
+    test's :func:`~kiro_crew.boot_prefetch.start` from reading.
+    """
+
+    def forget() -> None:
+        module = sys.modules.get("kiro_crew.boot_image")
+        if module is not None:
+            if module._State.installed:
+                module.uninstall()
+            module._State.installed = False
+            module._State.finder = module._State.codegen = None
+            module._State.already_loaded = frozenset()
+            module._State.at_ready = ()
+        prefetch = sys.modules.get("kiro_crew.boot_prefetch")
+        if prefetch is not None:
+            prefetch.started = False
+
+    collecting = gc.isenabled()
+    before = list(sys.meta_path)
+    forget()
+    yield
+    if collecting:
+        gc.enable()
+    dropping = sys.modules.get("kiro_crew.docstring_drop")
+    if dropping is not None and dropping._Finder not in before:
+        sys.meta_path[:] = [f for f in sys.meta_path if f is not dropping._Finder]
+    forget()

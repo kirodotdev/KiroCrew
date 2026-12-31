@@ -7,16 +7,19 @@ it, and the live ``taskrunner.*`` config each run entry adopts (``_refresh_from_
 the host-safe parallel cap and ``_live_config_with_cap``, which sizes it off the event
 loop). A new check on what a run may read, or where it may run, goes here.
 
-Instance fields written: ``_max_parallel_steps``, ``_work_dir``, ``_workspace_dir``.
+Instance fields written: ``_max_parallel_steps``, ``_require_verification``, ``_test_cmd``,
+``_work_dir``, ``_workspace_dir``.
 
 Instance fields read: ``_config_baseline``, ``_ctor_max_parallel_steps``,
-``_ctor_work_dir``, ``_ctor_workspace_dir``.
+``_ctor_require_verification``, ``_ctor_test_cmd``, ``_ctor_work_dir``,
+``_ctor_workspace_dir``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import codecs
+import contextlib
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -321,15 +324,35 @@ async def _live_config_with_cap(self: TaskRunner) -> tuple[KiroCrewConfig, int] 
             return cfg, auto_cap
 
 
+async def _configured_work_dir(runner: TaskRunner, stem: str) -> str:
+    """The folder a run started now works in when its start picks none.
+
+    The rule of ``_refresh_from_config`` for ``workspace_dir``, read without adopting it: a
+    moved setting is resolved on a worker thread, because it can name a slow mount.
+    """
+    chosen = runner._workspace_dir
+    cfg = live.snapshot()
+    if runner._config_baseline is not None and cfg is not None:
+        setting = str(cfg.taskrunner.workspace_dir)
+        if setting == runner._config_baseline[1]:
+            chosen = runner._ctor_workspace_dir
+        else:
+            with contextlib.suppress(ValueError):  # refused: the current folder stands
+                chosen = await asyncio.to_thread(_resolve_workspace_dir, setting)
+    return chosen or str(runner._ctor_work_dir / stem)
+
+
 def _refresh_from_config(
     self: TaskRunner, cfg: KiroCrewConfig | None = None, auto_cap: int | None = None
 ) -> None:
-    """Adopt ``taskrunner.max_parallel_steps`` / ``workspace_dir`` for the NEXT run.
+    """Adopt the live ``taskrunner.*`` fields for the NEXT run.
 
-    Called at each run entry so a write to ``config.json`` from any writer
-    takes effect on the next run without a gateway restart, while a run that
-    is already executing keeps the values it started with (its parallel cap
-    and work dir are bound per run, not read from ``self`` mid-flight).
+    The fields are ``max_parallel_steps``, ``workspace_dir``, ``test_command`` and
+    ``require_verification``. Called at each run entry so a write to ``config.json``
+    from any writer takes effect on the next run without a gateway restart, while a
+    run that is already executing keeps the values it started with (its parallel
+    cap, work dir and verification are bound per run, not read from ``self``
+    mid-flight).
 
     Reads the watcher's last applied snapshot (a plain attribute read); before
     the watcher has primed there is none and the refresh is skipped, never
@@ -354,12 +377,21 @@ def _refresh_from_config(
         cfg = live.snapshot()
         if cfg is None:
             return
-    base_steps, base_ws = self._config_baseline
+    base_steps, base_ws, base_test_cmd, base_require = self._config_baseline
     try:
         new_steps = int(cfg.taskrunner.max_parallel_steps)
         new_ws = str(cfg.taskrunner.workspace_dir)
+        new_test_cmd = tuple(str(arg) for arg in (cfg.taskrunner.test_command or ()))
+        new_require = bool(cfg.taskrunner.require_verification)
     except (AttributeError, TypeError, ValueError):
         return
+    if new_test_cmd != base_test_cmd:
+        self._test_cmd = list(new_test_cmd) or None
+    else:
+        self._test_cmd = self._ctor_test_cmd
+    self._require_verification = (
+        new_require if new_require != base_require else self._ctor_require_verification
+    )
     if new_steps != base_steps:
         requested: int | None = new_steps
     else:

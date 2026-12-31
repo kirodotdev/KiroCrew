@@ -69,6 +69,7 @@ from aiohttp import web
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+from kiro_crew.dashboard import tab_waits
 from kiro_crew.dashboard.channel_folders import CHANNEL_CONFIG_SECTIONS
 from kiro_crew.dashboard.chat_folders import (
     _CHAT_FOLDER_ICON_EPOCHS,
@@ -415,7 +416,7 @@ def _unreadable(exc: Exception) -> web.Response:
 def _cron_unreadable() -> web.Response:
     return web.json_response(
         {
-            "error": "scheduled jobs could not be read, so no folder was deleted",
+            "error": "Scheduled jobs could not be read. Try again.",
             "code": "cron_unreadable",
         },
         status=503,
@@ -425,7 +426,7 @@ def _cron_unreadable() -> web.Response:
 def _config_unreadable() -> web.Response:
     return web.json_response(
         {
-            "error": "channel settings could not be read, so no folder was deleted",
+            "error": "Channel settings could not be read. Try again.",
             "code": "config_unreadable",
         },
         status=503,
@@ -435,7 +436,7 @@ def _config_unreadable() -> web.Response:
 def _history_unreadable() -> web.Response:
     return web.json_response(
         {
-            "error": "archived sessions could not be read, so no folder was deleted",
+            "error": "Archived sessions could not be read. Try again.",
             "code": "history_unreadable",
         },
         status=503,
@@ -545,6 +546,9 @@ async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
             {"error": "ids must list the previewed folder ids", "code": "invalid_ids"},
             status=400,
         )
+    # A folder whose chats the startup restore has not brought back yet looks empty.
+    if (loading := await tab_waits.hold_for_every_chat(state)) is not None:
+        return loading
 
     async def _referents() -> tuple[set[str], set[str], set[str]]:
         """Folder ids saved jobs file into, the default folder's id, and folder

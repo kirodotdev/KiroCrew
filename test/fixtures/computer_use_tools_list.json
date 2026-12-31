@@ -327,7 +327,7 @@
       "tools": {
         "computer_list_apps": {
           "why": "the text main advertised when this pin was added",
-          "description": "List desktop applications that currently have an on-screen window, with their bundle id and window title. Start here when you do not already know how the user names the app.",
+          "description": "List open desktop applications, with their bundle id and window title. Start here when you do not already know how the user names the app.",
           "arguments": {}
         },
         "computer_launch_app": {
@@ -381,7 +381,7 @@
           "description": "Type text into an application, as keystrokes. Name the target field with element_index from the most recent computer_get_state result. Refused for password fields and for text that looks like a destructive shell command.",
           "arguments": {
             "app": "Application to target: a display name ('Finder', 'Preview') or a bundle id ('com.apple.finder'). Call computer_list_apps to see what is on screen.",
-            "text": "The literal text to type. A newline is typed as the character U+000A, which each app handles its own way; to press Enter, use computer_press_key with key 'return'.",
+            "text": "The literal text to type. A newline goes in as a line break where the field takes one. One at the start or end is left out where it could count as Enter, as in a terminal, and the result says so. In a terminal one inside the text can run the line before it. To press Enter, use computer_press_key with key 'return'.",
             "element_index": "The field to type into, from the most recent computer_get_state result."
           }
         },
@@ -436,7 +436,7 @@
       "tools": {
         "computer_list_apps": {
           "why": "the text main advertised when this pin was added",
-          "description": "List desktop applications that currently have an on-screen window, with their image name and window title. Start here when you do not already know how the user names the app.",
+          "description": "List open desktop applications, with their image name and window title. Start here when you do not already know how the user names the app.",
           "arguments": {}
         },
         "computer_launch_app": {
@@ -490,7 +490,7 @@
           "description": "Type text into an application, as keystrokes. Name the target field with element_index from the most recent computer_get_state result. Refused for password fields and for text that looks like a destructive shell command.",
           "arguments": {
             "app": "Application to target: an app name ('Notepad') or an image name ('notepad.exe'). Call computer_list_apps to see what is on screen.",
-            "text": "The literal text to type. A newline is typed as the character U+000A, which each app handles its own way; to press Enter, use computer_press_key with key 'return'.",
+            "text": "The literal text to type. A newline goes in as a line break where the field takes one. One at the start or end is left out where it could count as Enter, as in a terminal, and the result says so. In a terminal one inside the text can run the line before it. To press Enter, use computer_press_key with key 'return'.",
             "element_index": "The field to type into, from the most recent computer_get_state result."
           }
         },

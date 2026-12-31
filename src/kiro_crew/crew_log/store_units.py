@@ -479,20 +479,37 @@ def _unit_directory_absent(directory: Path) -> bool:
     return False
 
 
+def _unit_segments(directory: Path) -> "frozenset[tuple[str, int]] | None":
+    """*directory*'s segments by name and inode, or ``None`` when it will not list."""
+    try:
+        with os.scandir(directory) as entries:
+            return frozenset(
+                (entry.name, entry.inode())
+                for entry in entries
+                if _segment_first_seq(Path(entry.name)) is not None
+            )
+    except OSError:
+        return None
+
+
 def _unprovable_unit(directory: Path) -> bool:
     """Whether *directory* is a unit whose header does not prove and that holds content.
 
     ``create`` makes the folder and publishes the header as a second step, and retention
     removes the folder last, so a unit met as either runs can look headerless for a
-    moment. A folder that is gone, holds no content, or proves when asked again is the
-    store changing, not a unit no fold will see, and does not count.
+    moment. A folder that is gone, holds no content, proves when asked again, or whose
+    segments changed while it was asked (retention removes them one at a time, header
+    segment first) is the store changing, not a unit no fold will see, and does not count.
     """
+    if _proved_header(directory) is not None:
+        return False
+    before = _unit_segments(directory)
     return (
-        _proved_header(directory) is None
-        and not _holds_no_segment(directory)
+        not _holds_no_segment(directory)
         and _proved_header(directory) is None
         and not _holds_no_segment(directory)
         and not _unit_directory_absent(directory)
+        and _unit_segments(directory) == before
     )
 
 
@@ -977,18 +994,21 @@ def _refuse_unprovable_unit(
     """Raise when a strict listing cannot account for a child that holds entries.
 
     A child whose header proves by now was a unit ``create`` published while the scan
-    read it, and a child gone by now was a unit retention removed: either way the store
-    changed under the decision and a fresh listing reads it (:class:`ListedUnitUnreadable`).
+    read it, and a child gone by now, or whose segments changed while it was checked, was
+    a unit retention is removing: either way the store changed under the decision and a
+    fresh listing reads it (:class:`ListedUnitUnreadable`).
     A child still there and still unproven stays a plain refusal.
     """
     blocked = _unproven_holding_content(root, unproven, omit_disproved=omit_disproved)
     if blocked is None:
         return
     directory = root / blocked
+    before = _unit_segments(directory)
     if (
         _proved_header(directory) is not None
         or _holds_no_segment(directory)
         or _unit_directory_absent(directory)
+        or _unit_segments(directory) != before
     ):
         raise ListedUnitUnreadable(
             f"session crew log {blocked!r} changed while the listing read it, so "

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.chat_attachments import same_text_modulo_images
-from kiro_crew.dashboard import restored_rows
+from kiro_crew.dashboard import owed_tabs, restored_rows
 from kiro_crew.dashboard.chat_persistence import (
     _restore_dismissed_source_links,
     _validate_turn_timeout_secs,
@@ -730,6 +730,11 @@ def _bind_cron_slot(
     # bound or surfaced instead.
     if app_holds_gateway_key(state, name, "cron.bind_slot"):
         return None
+    if owed_tabs.refuses_create(state, name):
+        # The job's saved tab did not come back in time, and a new one here would be
+        # saved over it. The result still reaches the bell and the run's history.
+        logger.warning("Cron '%s': its saved tab is still loading; result not shown there", job.id)
+        return None
     # Whether this call MINTS the tab decides whether it is filed into the job's
     # chat folder (see the end): a tab found in the table -- filed, unfiled or
     # dragged somewhere by the reader -- is left exactly where it is.
@@ -1394,7 +1399,12 @@ def _copy_hidden_rows_to_history(
 
 
 def _history_copy_row(row: dict[str, Any]) -> dict[str, Any]:
-    """*row* as a History copy stores it: an agent's text redacted, as a fork redacts it."""
+    """*row* as a History copy stores it: an agent's text redacted, as a fork redacts it,
+    and without the tool results it carries for rows that are not copied."""
+    from kiro_crew.history_late_results import without_carried
+
+    if isinstance(row.get("meta"), dict):
+        row = {**row, "meta": without_carried(row["meta"])}
     if row.get("role") == "user" or not isinstance(row.get("content"), str):
         return row
     content, _ = redact_exfiltration_urls(row["content"])
@@ -1674,6 +1684,8 @@ async def ensure_cron_slot(state: DashboardState, job: "CronJob") -> None:
     # Resolved before the turn starts, so the turn's own session_create meets a
     # tab in the workspace the turn runs in, an already linked tab included.
     workspace = await asyncio.to_thread(cron_tab_workspace, job)
+    # The tab this job had before a restart is the restore's to build.
+    await owed_tabs.until_not_owed(state, f"cron-{job.id}", owed_tabs.WORK_WAIT_SECONDS)
     slot = state.get_slot(f"cron-{job.id}")
     if _held_by_another(slot):
         # Never adopted (see _bind_cron_slot). Returned before any transcript

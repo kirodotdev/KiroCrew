@@ -74,7 +74,7 @@ export default function LibraryPage() {
     apps, appsLoading, appsError, registryError,
     browseApps, installedApps, updatables, announceAppsChanged, sources,
     registriesUnknown,
-  } = useAppsData()
+  } = useAppsData({ rereadOnMount: true })
 
   const [query, setQuery] = useState('')
   const [successMsg, setSuccessMsg] = useState('')

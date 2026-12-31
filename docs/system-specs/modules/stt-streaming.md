@@ -159,8 +159,9 @@ connection. Codex selects the spoken language automatically, so its settings hid
 the language picker rather than offering an ineffective preference.
 
 Neither the gateway nor the user's AWS account keeps dictation audio, and
-**Settings -> Voice** answers "Is my audio kept?" in one line under the provider
-picker, with the detail in its info tip (`pages/settings/SttRetentionNote.tsx`).
+**Settings -> Voice** says where the audio goes in the one line of the provider
+row (`pages/settings/SttRetentionNote.tsx`); the detail is in the user guide
+(`src/kiro_crew/docs/configuration.md`, "Where your audio goes").
 
 - **Gateway.** The live socket never writes PCM to disk. The batch endpoint
   streams an upload to a temp file that its `finally` unlinks on every exit path.
@@ -330,9 +331,10 @@ option is named: where the resolver can read the backing device it reads
 `System default (<device>)` (`components.micSourceMenu.system_default_named`
 in the composer's `MicSourceMenu`, `pages.settings.sttSettings.system_default_named`
 in the Settings picker), both folding Chromium's `default` pseudo-device through
-`selectableMicrophones`/`defaultMicName` in `website/src/hooks/mic.ts`. Under the
-Settings picker a **Test microphone** strip (`website/src/components/MicTestStrip.tsx`)
-opens the selected input, or the system default, and shows its live level through
+`selectableMicrophones`/`defaultMicName` in `website/src/hooks/mic.ts`. Beside the
+Settings picker a **Test** button (`website/src/components/MicTestStrip.tsx`)
+opens the selected input, or the system default, and shows its live level in the
+picker's row through
 an `AnalyserNode` only -- no recorder, upload or transcription -- releasing
 capture on Stop, on a device change, and on unmount.
 
@@ -537,6 +539,9 @@ Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider'
 - `{"type":"partial","text":"..."}`: an in-progress hypothesis that replaces the
   previous one.
 - `{"type":"final","text":"..."}`: the committed transcript for the utterance. An empty final explicitly retracts the previous partial, including a hypothesis removed by hallucination filtering or redaction. It contributes no text to semantic endpointing. The client clears that live hypothesis so disconnect recovery cannot restore it.
+- `{"type":"stop","code":...}`: `local` only. The recogniser is slower than the
+  speaker and the server is about to run out of room for audio. The client ends its
+  capture, says why from `code` (`_CODE_MAX_DURATION`), and sends its own `stop`.
 - `{"type":"endpoint","complete":true}`: the utterance ended. On a stream opened
   with `?endpoint=vad`, silence alone ended it, whatever `stt.endpointing` says;
   on any other stream the semantic endpointer judged it a finished request, so the
@@ -549,8 +554,7 @@ Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider'
 The semantic endpointer sends each finished phrase to a background session-LLM
 turn (`run_bg_oneliner`, `sel_source="stt_endpointing"`). That is fine for the
 person's own dictation, which they chose to send, and wrong for a capture that hears
-the room: the desktop agent's hands-free session must keep what it hears on this
-machine until its addressee check has judged it. So a stream opened with
+the room: the desktop agent's hands-free session ends each phrase with no model in the way. So a stream opened with
 `?endpoint=vad` (`stt_stream_endpointer.ENDPOINT_QUERY`, `ENDPOINT_VAD`) gets
 `_VadEndpointer` from `_build_endpointer` before `stt.endpointing` is read, on every
 streaming path (`local`, `apple`, `transcribe`, a registered provider, and the
@@ -561,8 +565,7 @@ adapted streams), and never the semantic `_Endpointer`. It calls no model:
   relay sends the final, then `after_audio_final` sends its frame, before any newer
   transcript. That holds while the decoder is still behind speech heard since:
   that speech followed the silence and is the next utterance's, so holding the
-  frame for it would make the client take both as one, and a leading name on the
-  first would carry the second to the agent with no check of its own. Speech past
+  frame for it would make the client take both as one, and the first would wait for the second. Speech past
   that final's audio already confirmed (`can_submit` false) means the next
   utterance began before the frame went, so the frame says `next_began`: the
   client cannot date that utterance by when the frame arrived. A final the
@@ -605,8 +608,7 @@ adapted streams), and never the semantic `_Endpointer`. It calls no model:
 
 The client never runs AI Cleanup on a duplex capture either
 ([Tidying a finished transcript](#tidying-a-finished-transcript)), so on such a
-stream the speech recognizer is the only thing the words reach before the
-addressee check. Tests: `test_stt_endpointing.py` (the vad tests: two utterances on
+stream the speech recognizer is the only thing the words reach before they are sent. Tests: `test_stt_endpointing.py` (the vad tests: two utterances on
 one stream with `stt.endpointing` on and off and zero judgments, a local final that lands after the next onset still ending its own utterance first with `next_began`, no mark once the decoder has caught up, the decoder hold for a cut final,
 the silence wait, a request spoken across the `local` length ceiling and the builder), `test_stt_vad_endpoint_audio.py` (the hold while
 the audio holds speech or a partial waits for its final, through the helper driver
@@ -690,6 +692,7 @@ After the three gates, each provider has its own precondition and failure frame:
   Source/PyPI installs can still add the `voice` extra without a gateway restart.
   What cannot be fixed by waiting arrives as an `error` frame
   carrying `stt_extra_missing`, `stt_no_wheel_for_platform`, `stt_import_failed`,
+  `stt_custom_model_unusable` (the user's own model file was refused or did not load),
   or one of the preflight's `stt_unsupported_cpu`, `stt_load_crashed` and
   `stt_native_probe_crashed` ([Native preflight and the load fuse](#native-preflight-and-the-load-fuse)).
   The detail of `stt_extra_missing` and `stt_no_wheel_for_platform`, which
@@ -730,9 +733,19 @@ Transcribe bills per second of audio, so the socket is refused before the client
 is constructed and before any audio is read, and the refusal is reported over the
 same `error` frame as every other setup failure so the audit pair stays balanced.
 The grant is recorded per profile, per region and per resolved account in
-`aws_service_consent.json` under the data home, which sits on the read and write
-keystone floor, so the agent can neither read the record nor grant itself
-permission to spend. The authenticated dashboard is the only writer: there is
+`aws_service_consent.json` under the data home. The leaf is on the file tools'
+read and write floor (`security._CREW_SECRET_LEAVES`) and is a `READONLY` leaf of
+the OS sandbox (`sandbox._CREW_READONLY_LEAVES`), not a hidden one: a first-class
+harness's sandboxed shell can read the record and cannot write it through that
+mount, and the credential mask keeps it from an enforced harness's child
+(`sandbox._CREW_CHILD_WITHHELD_LEAVES`). The store has no endorsed copy
+(`loosening_provenance.PROTECTED_LEAVES` does not list it), and a shell command
+is not path-matched, so where no Kiro Crew sandbox wraps the shell (native
+Windows for a harness that runs unconfined there, KAS, the default, among them,
+and `agent.sandbox` `off`) the shell can write the file, and `is_granted` and
+`authorize` accept a row that names the profile, the region and the account the
+profile resolves to. There the tool approval of the writing command is what
+stands before the grant. The authenticated dashboard is the only writer: there is
 deliberately no CLI verb, because a terminal command that records a grant on
 request is a grant an automated caller can take.
 
@@ -753,6 +766,18 @@ A configured SOCKS or other unsupported scheme fails closed through the streamin
 path's existing safe error contract; it never routes the audio around that proxy.
 `.netrc` is never read, and the credential lookups the SDK's default chain makes itself are not routed. `test/test_transcribe_proxy.py`
 pins each value and both paths.
+
+### A body that waits (`transcribe` only)
+
+`awscrt` asks a request that stays open for more to send without a pause, on its network thread, and
+the SDK's own body answers "nothing yet" at once. A live stream took a whole processor core that way,
+and each step of the event loop waited for that thread. So the live socket calls
+`transcribe.use_waiting_body` after the proxy: that one client's requests get `transcribe.waiting_body`,
+which waits up to 10 ms when it has nothing to send and stops waiting as sound comes in. The SDK's
+classes stay as they are. Amazon Nova Sonic sends through the same body. A voice note
+(`transcribe._transcribe_aws`) does not need it: all its sound is there at once, and then the body
+ends. An SDK that writes its requests another way works as before, with a warning in the log.
+Pinned by `test/test_transcribe_waiting_body.py`.
 
 ### Custom vocabulary (`transcribe` only)
 
@@ -889,8 +914,10 @@ phrase-commit decodes. This prevents a slow model from repeatedly transcribing
 stale frames while the speaker's latest audio waits unread. A stop preserves
 the entire queued tail for final recognition and signals the session's abort
 predicate to stop an in-flight cosmetic decode. Phrase commits are cosmetic too;
-the final never honors that predicate. Overflow reports a coded error;
-audio is never silently dropped to meet the memory budget. The receiver and
+the final never honors that predicate. A backlog over `_STOP_LOCAL_BUFFER_BYTES`
+asks the client once to stop (`{"type":"stop"}`), and the queued speech is then
+drained as after its own `stop`. Overflow, from a client that goes on, reports a
+coded error; audio is never silently dropped to meet the memory budget. The receiver and
 deadline tasks are joined on teardown.
 
 When an endpointer runs (semantic endpointing enabled, or a stream opened with
@@ -934,10 +961,30 @@ in both storage and recognition. The picker offers `auto` for the local provider
 language means there is that provider's to decide, so the response serves the stored
 `auto` rather than a locale nobody chose (`core_stt_settings._offers_auto`).
 
-**The final.** One decode of the entire buffer, so the text that reaches the
-message box has the full context the model would have had if it had never been
+**The final.** One decode of the entire buffer but a long quiet ahead of the speech, so
+the text that reaches the message box has the full context the model would have had if it had never been
 streamed, followed by `filter_hallucinations`. Partials are fast and approximate
 on purpose; the final is the accurate one.
+
+**Quiet ahead of the speech.** An utterance's buffer starts where the last one ended, so
+in a session that stays open it can begin with a minute of a quiet room. With `auto`,
+whisper picks the language from the start of the buffer (after a sized preview it hears
+about the first 10 s of it, `PREVIEW_AUDIO_CTX_FLOOR`), and it invents words for quiet:
+a Chinese or English sentence said 20 s into the buffer came out in another language or
+made up. So once the detector hears speech, `stt.session._leading_quiet` leaves the audio
+up to `LEAD_IN_SECS` before it (`Endpointer.speech_start_sample`) out of the final and of
+the utterance's first phrase, which live text decodes. It leaves out all of that part or
+none, and none under `MIN_LEADING_QUIET_SECS`, so a dictation after a pause is decoded as
+recorded. A lost word is worse than a wrong language, so nothing is left out when the
+part holds either evidence of speech described below, with
+the room measured on that part alone and exact zeros counted as quiet: a soft first word
+is kept whatever is louder after it, also between the zeros of a noise gate. Nothing is
+left out either when the detector heard no speech, or in the batch path. Audio positions
+(`audio_end_sample`) count every sample, the quiet included.
+`test/test_stt_session_leading_quiet.py` pins this. The accepted residual is a knock or
+another sound in the quiet, or a microphone that gives exact zeros for a tenth of it:
+the whole buffer is then decoded, and the language can still come out wrong. A voice that
+never rises `SUSTAINED_RISE_DB` above the room counts as quiet, as it does below.
 
 Room tone left after a pause clears the digital-silence floor, so it is decoded, and
 whisper turns it into a lone "you" or "Thank you". So a later utterance (one after a
@@ -1138,7 +1185,13 @@ harm than good:
   `asyncio.to_thread` for the import, exactly as the idle sweep does it.
 - It does not run when memory is short: `subagent._gateway_available_memory_gb` must report at
   least twice the model's size, and a reading that could not be taken is treated as
-  "do not speculate". `large-v3-turbo` measured 1861 MB resident on a reviewer's Mac,
+  "do not speculate". Even when the model fits, the boot prewarm skips loading
+  if available memory is at or below the tight line from `resource_status.resolve_memory_lines`.
+  When the tight line is disabled, the critical line applies instead. These lines
+  include percentage scaling for default thresholds. Disabling both lines leaves
+  the model-size and unreadable-memory checks in place.
+
+  `large-v3-turbo` measured 1861 MB resident on a reviewer's Mac,
   and a desktop install restarts the gateway with the app -- so without this an 8 GB
   machine pays that per launch for `idle_evict_secs` whether or not its owner dictates.
   The pointer-down prewarm still covers the case.
@@ -1192,7 +1245,8 @@ an alternating one. A gateway killed from outside mid-load (`SIGKILL`, power los
 trips it too; that is the false positive, and it is accepted because a load takes
 0.1-7 s and the message says exactly what to do.
 
-The fuse must arm or the load does not run. `write_load_marker` raises `OSError` when
+The fuse must arm or the load does not run. `write_load_marker` raises `LoadMarkerError`
+(an `OSError`; the code is `stt_import_failed`, for the user's own model file too) when
 the models directory will not take the marker (read-only, full), and the raise happens
 BEFORE the native call, so `ensure_loaded` reports it as a failed load naming the path
 and the gateway stays up with speech unavailable. The alternative -- a best-effort
@@ -1468,8 +1522,8 @@ through -- a setting that is honoured only sometimes is a decoration.
 Polish runs only in the chat composer (`useComposerVoice.polishDictation`):
 comment-box dictation skips it ([Comment-box dictation](#comment-box-dictation)),
 and so does a duplex capture (`startVoice({ duplex: true })`, the desktop agent's
-hands-free session), at both of its sites: its words may be other people talking
-until the addressee check takes them, and the `stt.polish` consent covers the
+hands-free session), at both of its sites: its words go to the agent as each phrase
+ends, with no model in the way, and the `stt.polish` consent covers the
 person's own dictation only. The skip is per capture, so the next ordinary capture
 polishes again.
 
@@ -1495,7 +1549,8 @@ Five properties, each with a test:
   later or does not arrive at all.
 - **Never changes a WORD.** The load-bearing guard, and the length band alone was not
   it. A reply is accepted only when its letters and digits, lowercased, are identical
-  to the original's; the 0.6-1.8x length band is kept for a reply that keeps every
+  to the original's (here `İ` is the same letter as `i`, never as `I`, and an `ı` may
+  come back as `I`, its Turkish capital); the 0.6-1.8x length band is kept for a reply that keeps every
   word and piles up marks around them. A length check by itself admits every substitution of a
   similar length, which is every meaning-changing rewrite there is: `deploy to
   staging` comes back as `deploy to production`, passes, and lands in the composer of
@@ -1547,9 +1602,9 @@ Five properties, each with a test:
   NOTHING else, and that is deliberate. Whatever else it dropped would become a class
   the model may change unobserved: symbols (`hello` -> `hello 🚀`), combining marks
   (`कि` -> `क.`) and a symbol RELOCATED rather than added (`$100 fee` -> `100$ fee`,
-  same letters, same symbol, same divisions). So the two strings are case-folded,
-  punctuation and whitespace are left out, and everything that remains must be equal, in
-  order. The check runs on the gateway's event loop, so its cost has to stay linear in
+  same letters, same symbol, same divisions). So punctuation and
+  whitespace are left out of the two strings, and everything that remains must be equal
+  but for its case, in order. The check runs on the gateway's event loop, so its cost has to stay linear in
   the two lengths: aligning the strings with `difflib` is quadratic on text that repeats
   a few words. That one rule covers words changed, added, removed or
   reordered, symbols and control codes inserted, deleted or moved, and combining marks
@@ -1854,7 +1909,7 @@ not pull model weights".
 
 The catalog is not the whole set. `stt.model` also accepts `custom`, which runs a file the user has already put in the models directory: `stt.custom_model_path` names it and `stt.custom_model_sha256` pins it. Nothing is downloaded for it.
 
-- The path must resolve, symlinks followed, to a regular file strictly inside `models_dir()`. Any `..` component, an absolute path elsewhere, a symlink out of the directory, a catalog file name (the catalog download deletes or overwrites a file there) and a `.part` staging file are refused by `models.custom_model_file`, which returns the real path the engine then loads, and which runs when `PUT /api/config/stt` saves the field and again on every load.
+- The path must resolve, symlinks followed, to a regular file strictly inside `models_dir()`. Any `..` component, an absolute path elsewhere, a symlink out of the directory, a catalog file name (the catalog download deletes or overwrites a file there), a `.part` staging file and a file without the first bytes of a Whisper model are refused by `models.custom_model_file`, which returns the real path the engine then loads, and which runs when `PUT /api/config/stt` saves the field and again on every load.
 - The file is hashed on every load and refused on a mismatch, like a catalog file. A refused custom file is left in place, because it is the user's own file.
 - The catalog's seal checks apply too, and refuse the load with a `failed` status flagged `refused`: `models` and the whisper folder must be real directories (`sandbox.require_real_model_path`), so the resolved file sits under the read-only seal, and the hash is the same one-descriptor check (`_sha256_verified_file`), so a second hard link, a symlinked leaf or a change during the read refuses it. A link below the folder is followed and must stay inside it.
 - A half-configured pair degrades to the default model with a warning. A complete pair whose file is missing does NOT degrade: it fails at load with the reason in `ModelStore.status_for("custom")` (and in `ModelStore.status` unless another model is downloading), so a different model is never run in its place without a word.
@@ -1872,12 +1927,14 @@ restated here, because a copied constant goes stale silently.
 | `_MAX_WS_MSG_SIZE` | `dashboard/stt_stream_wire.py` | One inbound audio frame |
 | `_MAX_TEXT_FRAME_BYTES` | `dashboard/stt_stream_wire.py` | One inbound control frame |
 | `_MAX_LOCAL_BUFFER_BYTES`, `_MAX_LOCAL_BUFFER_FRAMES` | `dashboard/stt_stream_local.py` | PCM awaiting local inference, by bytes and frame count |
+| `_STOP_LOCAL_BUFFER_BYTES` | `dashboard/stt_stream_local.py` | PCM awaiting local inference before the client is asked to stop |
 | `_MAX_MODEL_PREPARE_SECS` | `dashboard/stt_stream_local.py` | The one-time model fetch a first-ever `local` session waits on |
 | `_CAP_READER_GRACE_SECS` | `dashboard/stt_stream_wire.py` | After the cap, how long an `apple` or `transcribe` reader may stay inside the frame it is forwarding before it is cancelled |
 | `heartbeat` on `WebSocketResponse` | `dashboard/stt_stream.py` | Idle liveness ping interval |
 | `MAX_SESSION_SECS` | `stt/session.py` | Audio one local session buffers |
 | `MAX_PHRASE_SECS` | `stt/session.py` | Phrase length before a commit is forced |
 | `PHRASE_SILENCE_MS` | `stt/session.py` | Sustained quiet needed to commit a phrase |
+| `LEAD_IN_SECS`, `MIN_LEADING_QUIET_SECS` | `stt/session.py` | Quiet kept ahead of the speech when the rest is left out, and the shortest quiet left out |
 | `MIN_DECODE_SECS`, `MIN_COMMIT_SECS` | `stt/session.py` | Floors below which a decode or a commit is not worth doing |
 | `THREAD_CEILING` | `stt/limits.py` | Ceiling on the auto (derived) thread count; an explicit `stt.threads` is not bounded by it |
 | `MAX_THREADS` | `stt/limits.py` | A stored `stt.threads`; the engine lowers an explicit count to the cores this process may run on |

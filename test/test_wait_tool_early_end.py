@@ -183,7 +183,11 @@ class TestWaitLoopEarlyEnd:
         assert result == (
             f"Wait ended early after {WAIT_PING_SECS:.1f}s of the requested {MIN_WAIT}s: "
             "a message is queued for this session. It reaches you only after this turn "
-            "ends, so end the turn instead of waiting again. Was waiting for: farm build"
+            "ends, so end the turn instead of waiting again. If the user asked for this at a "
+            f"set time, first call `schedule` for the {MIN_WAIT - round(WAIT_PING_SECS)}s left, "
+            "or it is lost. If `schedule` is missing or refuses, `wait` "
+            f"{MIN_WAIT}s more in the turn that message starts. "
+            "Was waiting for: farm build"
         )
 
     def test_a_queued_reason_on_a_reply_for_another_wait_is_ignored(self):

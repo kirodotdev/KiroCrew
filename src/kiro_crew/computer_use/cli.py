@@ -95,6 +95,7 @@ from kiro_crew.computer_use.types import (
     TOOL_LIST_APPS,
 )
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.terminal_safe import strip_control_characters
 
 logger = logging.getLogger(__name__)
 
@@ -184,7 +185,7 @@ def _responsible_reading() -> dict[str, str]:
         logger.debug("doctor: gateway lock probe failed", exc_info=True)
     subject = SUBJECT_GATEWAY if gateway_pid else SUBJECT_COMMAND
     app = permissions.responsible_app(gateway_pid or os.getpid())
-    return {**app.as_dict(), KEY_SUBJECT: subject}
+    return {KEY_KIND: app.kind, KEY_NAME: app.name, KEY_SUBJECT: subject}
 
 
 # The report key ``doctor`` adds on a Linux computer where the private desktop applies:
@@ -495,6 +496,15 @@ def _state_path() -> object:
         return "(unresolved)"
 
 
+def _terminal_text(text: str) -> str:
+    """A tool reply as the terminal is given it: no control characters, no CR.
+
+    Window titles and accessibility text are the apps' own, so a code in one would
+    drive the terminal; newlines and tabs stay, so the rendered rows keep their shape.
+    """
+    return strip_control_characters(text).replace("\r", "")
+
+
 def _cmd_apps() -> None:
     """Print the on-screen application list, through the SAME gate as ``call``.
 
@@ -511,7 +521,7 @@ def _cmd_apps() -> None:
     the TCC state and the agent spec's backend projection, never the window list)
     is still the ungated way to find out why the feature is off.
     """
-    print(tools.dispatch_tool(TOOL_LIST_APPS, {}, session_key=_session_key()))
+    print(_terminal_text(tools.dispatch_tool(TOOL_LIST_APPS, {}, session_key=_session_key())))
 
 
 def _cmd_call(argv: list[str]) -> None:
@@ -565,7 +575,7 @@ def _cmd_call(argv: list[str]) -> None:
                 # Only label in a batch: a single call's reply should be pasteable
                 # as-is, and a header would corrupt a copy of the rendered tree.
                 print(f"── {position + 1}/{len(results)} {entry[_CALL_KEY_TOOL]} ──")
-            print(entry["text"])
+            print(_terminal_text(str(entry["text"])))
     if failed:
         sys.exit(_EXIT_PROBLEM)
 
@@ -692,7 +702,8 @@ def _parse_kv_args(tokens: list[str]) -> dict[str, Any]:
             raise ValueError(f"expected key=value, got {token!r}")
         if key in parsed:
             raise ValueError(f"{key} given twice")
-        parsed[key] = _coerce(raw)
+        # A text for an app stays as it is: a number would lose the line break after it.
+        parsed[key] = raw if key in (tools.ARG_TEXT, tools.ARG_VALUE) else _coerce(raw)
     return parsed
 
 

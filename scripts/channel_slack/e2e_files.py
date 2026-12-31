@@ -5,7 +5,8 @@ channel host, the bot facade over stdio); only the file tools are exercised:
 
 * upload a file from the bot's work dir (its session work dir under the
   workspace root) into a thread (getUploadURLExternal, upload,
-  completeUploadExternal, through slack_sdk's files_upload_v2), edit its comment by
+  completeUploadExternal, through slack_sdk's files_upload_v2), its comment shown as a
+  markdown block, edit that comment by
   the message_id the upload returned, and upload a file from the outbox; both
   uploads pass Kiro Crew's file_send gate (``gate-file``);
 * a file holding a fake AWS key is refused by that gate's credential scan;
@@ -162,16 +163,18 @@ async def main(out: Path) -> int:
     folder.mkdir(parents=True, exist_ok=True)
     payload = b"col1,col2\n1,2\n" * 50
     (folder / "report.csv").write_bytes(payload)
+    comment = "**Here** it is\n\n| a | b |\n| - | - |\n| 1 | 2 |"
     up = await call(
         "upload_file",
         {
             "conversation": "C-proj",
             "path": "report.csv",
             "thread_id": thread,
-            "comment": "here it is",
+            "comment": comment,
         },
     )
     posted_id = up[1].get("message_id") if up[0] else None
+    comment_blocks = [m.get("blocks") for m in fake_log(base)["messages"] if m["ts"] == posted_id]
     edited = await call(
         "update_message",
         {"conversation": "C-proj", "message_id": posted_id or "", "text": "here it is, v2"},
@@ -189,6 +192,7 @@ async def main(out: Path) -> int:
         ),
         "thread_ts": stored.get("thread_ts"),
         "size": stored.get("size"),
+        "comment_blocks": comment_blocks,
         "edited": edited,
     }
     upload_pass = (
@@ -198,6 +202,7 @@ async def main(out: Path) -> int:
         and stored.get("thread_ts") == thread
         and stored.get("size") == len(payload)
         and checks["upload_into_thread"]["upload_url_got_no_token"]
+        and comment_blocks == [[{"type": "markdown", "text": comment}]]
         and edited[0]
         and [m["text"] for m in log["messages"] if m["ts"] == posted_id] == ["here it is, v2"]
     )

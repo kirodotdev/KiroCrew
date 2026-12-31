@@ -33,6 +33,9 @@ import EditResendCodeView, { type EditResendCodeViewHandle } from './EditResendC
 import { draftHasCode } from './editDraftParts'
 import { isMacOSPlatform } from '../../utils/platform'
 import QuoteCard from './QuoteCard'
+import { AnsweredCard, answeredFaceOf } from '../../decisionCards/AnsweredCard'
+import { cardLook } from '../../decisionCards/cardLook'
+import { DECLINED_ANSWER_ID } from '../../api/decisionCards'
 import PinnedMark from './PinnedMark'
 import { QuoteJumpCtx } from '../../components/markdown/contexts'
 import MessageContextMenu, { type MessageMenuItem } from './MessageContextMenu'
@@ -147,11 +150,12 @@ interface UserMessageProps {
    *  work that ended (#9037 UX review). Fail-closed: no claim without a
    *  running turn. */
   slotRunning?: boolean
-  /** Shared Crew: this is the session's newest user message, so it carries the
-   *  "Queued" line and its Cancel while the host holds a chat turn for capacity.
-   *  The host passes it only while the session has no queue-stack rows: a busy
-   *  session's queued sends are those rows instead. */
+  /** Shared Crew: this row owns the turn waiting in fair admission, so it
+   *  carries the queued line and Cancel. A parked follow-up may add a later
+   *  queue-stack row; the slot's admission fields keep Start now on this turn. */
   showQueuedSend?: boolean
+  admissionQueued?: boolean
+  admissionWorkId?: string
   /** Shared Crew: the message above is the same person's, so this one's byline
    *  is left off and the run is named once (`continuesAuthorRun`). */
   continuesRun?: boolean
@@ -213,7 +217,7 @@ interface UserMessageProps {
   steerActionRequestFailed?: boolean
 }
 
-const UserMessage = memo(function UserMessage({ content, meta, timestamp: timestampProp, timestampTitle, renderContent, canEdit, messageIndex, messageTs, onEditResend, doubleClickToEdit = false, slotKey, slotTitle, editSkillPicker, sessions, onSessionOpen, mode, pinned, onTogglePin, onShowPins, onReplyInThread, slotRunning, showQueuedSend, continuesRun, hideSteerBadge, steerSlot, tone = 'default', editRequest, onEditConsumed, onQuoteMessage, onJumpToQuote, onJumpToQuotedText, onSteerAction, steerActionPending, steerActionRefusal, steerActionRequestFailed }: UserMessageProps) {
+const UserMessage = memo(function UserMessage({ content, meta, timestamp: timestampProp, timestampTitle, renderContent, canEdit, messageIndex, messageTs, onEditResend, doubleClickToEdit = false, slotKey, slotTitle, editSkillPicker, sessions, onSessionOpen, mode, pinned, onTogglePin, onShowPins, onReplyInThread, slotRunning, showQueuedSend, admissionQueued, admissionWorkId, continuesRun, hideSteerBadge, steerSlot, tone = 'default', editRequest, onEditConsumed, onQuoteMessage, onJumpToQuote, onJumpToQuotedText, onSteerAction, steerActionPending, steerActionRefusal, steerActionRequestFailed }: UserMessageProps) {
   const paneOnline = usePaneOnline()
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Settings -> Chat -> Show Timestamps, read here so every surface that draws
@@ -400,6 +404,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   // bubble, and the matching `>` block is dropped from the rendered body so the
   // same text is not shown twice. See `messageQuote.ts`.
   const carriedQuote = readMessageQuote(meta)
+  const answered = useMemo(() => answeredFaceOf(meta), [meta])
   // A message another session delivered: its `[sent by session <key> ...]` line
   // is for the agent, so the bubble shows the text under who sent it, by role.
   // The gateway-set `meta.relay` (only the delivery path writes it) names the
@@ -836,7 +841,12 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   // it is (`OtherSenderBubble`'s `other` and `held`, the byline's own rule), so
   // the bubble is outlined rather than filled and reads apart from the viewer's.
   // It wins over the accent fill; a steer keeps its own surface.
-  const bubble = (outlined: boolean) => (
+  const bubble = (outlined: boolean) => answered ? (
+    // An answered decision card stands as the card it was, not as the line that went to the Bot.
+    <div ref={userRef} data-hl-scope="" onCopy={handleCopy} className={`message-bubble relative ${answered.chosen === DECLINED_ANSWER_ID ? 'w-fit' : 'mt-4 w-[420px]'} max-w-full min-w-0 rounded-[var(--card-radius,14px)] border border-border bg-card text-card-fg`} style={cardLook(answered)}>
+      <AnsweredCard face={answered} meta={meta} ts={messageTs} slotKey={steerSlot ?? slotKey} />
+    </div>
+  ) : (
     // 'message-bubble' is a stable theming hook — see website/docs/theming-contract.md
     // `max-w-full`, not a pixel cap: the bubble's maximum is the content column
     // the transcript row clamps to --mc-content-width, so Settings → Chat →
@@ -1001,7 +1011,14 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
           {/* Shared Crew: who sent this, when it was someone other than the viewer. */}
           <MessageByline meta={meta} slotKey={slotKey} continuesRun={continuesRun} />
           {/* Shared Crew: the host is holding this send for capacity. */}
-          {showQueuedSend && slotKey && <QueuedSendLabel slotKey={slotKey} meta={meta} />}
+          {showQueuedSend && slotKey && (
+            <QueuedSendLabel
+              slotKey={slotKey}
+              meta={meta}
+              admissionQueued={admissionQueued}
+              admissionWorkId={admissionWorkId}
+            />
+          )}
           {pendingSend && (
             /* The plain send's counterpart to the steer line below: same slot,
                same muted weight, same pulse for a wait still open (a late echo

@@ -256,8 +256,18 @@ _EXTERNAL_REPO_MARKERS: tuple[str, ...] = (
 # The check is deliberately data-driven rather than a grep, so that adding a
 # coupling is a one-line change here and is impossible to forget silently.
 CODE_COUPLED_DOCS: dict[str, tuple[str, ...]] = {
-    "src/kiro_crew/docs/conductor-rules-and-worker-guidance.md": ("website/src/lib/workerGuidance.ts",),
-    "src/kiro_crew/docs/configuration.md": ("website/src/utils/previewFlags.ts",),
+    "src/kiro_crew/docs/browser-control.md": ("website/src/pages/settings/BrowserPanel.tsx",),
+    "src/kiro_crew/docs/computer-use.md": (
+        "website/src/pages/desktop-agent/NovaSonicSetup.tsx",
+        "website/src/pages/settings/ComputerUsePanel.tsx",
+    ),
+    "src/kiro_crew/docs/conductor-rules-and-worker-guidance.md": (
+        "website/src/lib/workerGuidance.ts",
+    ),
+    "src/kiro_crew/docs/configuration.md": (
+        "website/src/utils/previewFlags.ts",
+        "website/src/pages/settings/VoicePanel.tsx",
+    ),
     "src/kiro_crew/docs/connections.md": ("website/src/pages/settings/mcpManagementModel.ts",),
     "src/kiro_crew/docs/discord-integration.md": ("website/src/pages/settings/DiscordPanel.tsx",),
     "src/kiro_crew/docs/feishu-integration.md": ("website/src/pages/settings/FeishuPanel.tsx",),
@@ -312,6 +322,8 @@ _INLINE_CODE_RE = re.compile(r"`+[^`\n]*`+")
 _CONFLICT_MARKER_RE = re.compile(r"^(?:[<>|]{7}(?:\s|$)|={7}$)")
 # A documentation path cited from source code, e.g. ``docs/system-specs/x.md``.
 _CODE_DOC_REF_RE = re.compile(r"(?:website/)?docs/[A-Za-z0-9][A-Za-z0-9/_.-]*\.md")
+# What every match of the pattern above contains, so a line without it is not searched.
+_CODE_DOC_REF_MARK = "docs/"
 
 # A SOURCE path cited from documentation -- the opposite direction from
 # ``_CODE_DOC_REF_RE`` -- optionally with a line or line range:
@@ -979,11 +991,15 @@ def check_code_citations(root: Path, findings: Findings) -> None:
                     text = _read(path)
                 except OSError:
                     continue
+                if _CODE_DOC_REF_MARK not in text:
+                    continue
                 if path.suffix == ".md":
                     # In a markdown file a fenced block is sample output, not a
                     # citation (e.g. a doc showing what a source listing looks like).
                     text = _strip_fences(text)
                 for lineno, line in enumerate(text.splitlines(), start=1):
+                    if _CODE_DOC_REF_MARK not in line:
+                        continue
                     # A line naming another repository is citing that repo's layout.
                     if any(m in line for m in _EXTERNAL_REPO_MARKERS):
                         continue

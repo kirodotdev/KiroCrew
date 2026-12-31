@@ -903,9 +903,17 @@ def _orchestrator() -> SimpleNamespace:
         _mcp_resource_subscription_task=None,
         _background_tasks=set(),
         _refresh_mcp_overlays=lambda *_a, **_k: None,
+        _apply_mcp_stub=lambda *_a, **_k: None,
         _schedule_mcp_launch_approval_persist=lambda *_a, **_k: None,
+        # Resource subscriptions are off here: nothing starts, nothing to stop.
+        _start_resource_subscriptions=lambda *_a, **_k: None,
+        _stop_resource_subscriptions=_no_subscriptions_to_stop,
         dashboard_state=None,
     )
+
+
+async def _no_subscriptions_to_stop() -> None:
+    return None
 
 
 @pytest.fixture

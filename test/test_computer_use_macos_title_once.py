@@ -164,7 +164,7 @@ def test_an_action_right_after_a_read_does_not_drift(fakes: _Fakes) -> None:
     with snapshot_macos.resolve_element(_APP, rec, budget=_req()) as (element, found):
         assert element is not None and found is not None
         assert render.fingerprint(found) == render.fingerprint(rec)
-    assert render.fingerprint(rec) == "AXTextField||Name:"
+    assert rec.title == "Name:"
 
 
 def test_a_title_element_that_is_not_an_element_is_not_read(fakes: _Fakes) -> None:

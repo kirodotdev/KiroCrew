@@ -528,7 +528,7 @@ def test_a_send_revive_keeps_the_fence_the_request_was_admitted_under(tmp_path, 
         )
     )
 
-    assert got == foreign_key
+    assert got == (foreign_key, False)
     assert foreign_key not in state._slots
 
 

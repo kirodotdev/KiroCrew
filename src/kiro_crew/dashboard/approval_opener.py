@@ -55,6 +55,11 @@ _MIXED_TURN_MARKS = (
 )
 
 
+def is_chats_own(slot: Any, turn: Any) -> bool:
+    """Whether *turn* is one of the chat's own, whose opener is ``""``."""
+    return _crew_is_owners_alone() and takes_answers(slot, turn)
+
+
 def opener_of(slot: Any, turn: Any) -> str | None:
     """The opener *turn*'s cards are asked for, or ``None`` when no late answer may be kept.
 
@@ -71,7 +76,7 @@ def opener_of(slot: Any, turn: Any) -> str | None:
       runs, and the session's shared mark, which keeps the owner's data from it, can be
       cleared before a later turn (``slack.turn_requester``).
     """
-    if _crew_is_owners_alone() and takes_answers(slot, turn):
+    if is_chats_own(slot, turn):
         return ""
     if any(getattr(slot, mark, False) is True for mark in _MIXED_TURN_MARKS):
         return None

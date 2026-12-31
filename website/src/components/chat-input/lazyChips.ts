@@ -33,7 +33,7 @@ const SessionEnvironmentChipLoader = lazyRetry(() => import('../SessionEnvironme
 export function SessionEnvironmentChip(props: ComponentProps<typeof SessionEnvironmentChipLoader>) {
   const { data, error, failureReason } = useQuery({
     queryKey: slotEnvironmentQueryKey(props.slot),
-    queryFn: () => api.chatSlotEnvironment(props.slot),
+    queryFn: ({ signal }) => api.chatSlotEnvironment(props.slot, signal),
     staleTime: 30_000,
     ...SLOT_ENVIRONMENT_RETRY,
   })
