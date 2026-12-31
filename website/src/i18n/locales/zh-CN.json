@@ -1813,7 +1813,7 @@
       "yolo_approves_everything": "YOLO 会直接批准，不显示卡片，包括你开启的大多数拦截规则。",
       "normal_line": "更改前会先询问。",
       "reads_line": "还会搜索记忆和过去的聊天。",
-      "approve_for_me_line": "批准常规操作。不确定时会询问或拒绝。",
+      "approve_for_me_line": "批准常规操作。不确定时会询问。",
       "trust_line": "只在有风险的操作时询问。",
       "yolo_line": "除固定限制和 YOLO 停止规则外，全部批准。",
       "how_approvals_work_link": "查看模式详情",
@@ -8083,6 +8083,10 @@
       "restore": "恢复",
       "restoring": "正在恢复…",
       "restore_failed": "无法恢复此技能，请重试。"
+    },
+    "safetyFlag": {
+      "flagged": "Kiro 的安全检查认为这一步有风险。",
+      "reason": "有风险：{{reason}}"
     },
     "softConfirm": {
       "high_risk": "高风险：此云命令无法撤销。“允许一次”只放行这一次调用。",
@@ -18277,7 +18281,7 @@
           "trace_ready": "就绪 · {{tool}}，{{mode}}，{{edition}}。按“播放”或“单步”。",
           "parts_title": "部件",
           "footnote": "假设的规则，每个作用域一条。不会读取你的真实规则。小球代表一次工具调用。每根柱子的高度代表其规则（无、评估、允许、询问、拒绝），横梁落在最严格的那根上。",
-          "footnote_not_shown": "未展示：“替我批准”预设 allow 和显式 ask、针对你自己 deny 规则的覆盖卡片、“替我批准”次数上限、Kiro 受保护路径、不受信任工作区里的 shell，以及子代理。",
+          "footnote_not_shown": "未展示：“替我批准”预设 allow 和显式 ask、针对你自己 deny 规则的覆盖卡片、Kiro 受保护路径、不受信任工作区里的 shell，以及子代理。",
           "rule_item": "{{scope}} {{effect}}",
           "controls": {
             "back_label": "后退一步",
@@ -18389,7 +18393,6 @@
           },
           "decided": {
             "scope": "{{scope}}规则",
-            "classifier": "Kiro Agent 的信任分类器",
             "crew_deny_rows": "{{productName}} 的 deny 行",
             "hook": "一个 PreToolUse 钩子",
             "latch": "{{productName}} 的仅限人工检查",
@@ -18415,6 +18418,7 @@
             "handoff_auto": "request_permission 发送给 {{productName}}，带有 autoApproval 标记。",
             "handoff_consent": "request_permission 发送给 {{productName}}，标明是来自{{scope}}的 ask。",
             "handoff_both": "request_permission 发送给 {{productName}}，带有 autoApproval 标记，并标明是来自{{scope}}的 ask。",
+            "latch_flagged": "被标为不安全。只有你可以批准。",
             "latch_locked": "LTS 版本：来自{{scope}}的 ask 需要人来决定。所有自动批准都被锁定。",
             "latch_ignored": "OSS 版本：来自{{scope}}的标明被忽略。锁扣保持打开。",
             "latch_open": "没有仅限人工的标明。锁扣保持打开。",
@@ -18432,7 +18436,6 @@
             "mode_afm_untagged": "“替我批准”需要 autoApproval 标记。这次调用没有。",
             "mode_card": "{{mode}}不批准这类调用。",
             "end_ka_refused": "在 Kiro Agent 内被拒绝。{{productName}} 不会看到它。",
-            "end_ka_blocked": "被 Kiro Agent 阻止：它自己拒绝了这次调用。{{productName}} 没有被询问。",
             "end_ka_runs": "在 Kiro Agent 内运行。{{productName}} 不会被询问。",
             "end_crew_deny": "被 {{productName}} 的 deny 行拒绝。",
             "end_crew_hook": "被一个 PreToolUse 钩子拒绝。",
@@ -18446,7 +18449,6 @@
           "mode_approve_for_me": "在此聊天中，Kiro Agent 会替你批准常规命令和文件编辑。操作需要你判断时会问你。",
           "mode_approve_for_me_checks": "{{productName}} 会先检查每次批准是否涉及有风险的命令、敏感文件、你的审批规则和钩子。",
           "mode_approve_for_me_fails": "检查不通过时，{{productName}} 会阻止该操作或问你。",
-          "mode_approve_for_me_blocks": "Kiro Agent 也可以阻止操作。此时该行显示“Blocked by Kiro Agent”。",
           "mode_approve_for_me_allows": "你的“始终允许”规则和预设允许仍会直接运行，不再询问。",
           "mode_approve_for_me_off": "对来自频道、计划任务或除你以外任何人的消息，以及管理员配置生效期间，它保持关闭。",
           "mode_approve_for_me_logged": "安全日志会记录 Kiro Agent 批准或阻止的每个操作。",

@@ -1854,7 +1854,7 @@
       "yolo_approves_everything": "YOLO genehmigt ohne Karte, auch die meisten Sperrregeln, die du eingeschaltet hast.",
       "normal_line": "Fragt vor Änderungen.",
       "reads_line": "Durchsucht auch Erinnerungen und frühere Chats.",
-      "approve_for_me_line": "Genehmigt Routineaktionen. Fragt oder lehnt ab, wenn unsicher.",
+      "approve_for_me_line": "Genehmigt Routineaktionen. Fragt, wenn unsicher.",
       "trust_line": "Fragt nur bei riskanten Aktionen.",
       "yolo_line": "Genehmigt alles außer festen Grenzen und YOLO-Stopp-Regeln.",
       "how_approvals_work_link": "Modusdetails ansehen",
@@ -8241,6 +8241,10 @@
       "restore": "Wiederherstellen",
       "restoring": "Wird wiederhergestellt…",
       "restore_failed": "Dieser Skill konnte nicht wiederhergestellt werden. Versuche es erneut."
+    },
+    "safetyFlag": {
+      "flagged": "Die Sicherheitsprüfung von Kiro hat diesen Schritt markiert.",
+      "reason": "Markiert: {{reason}}"
     },
     "softConfirm": {
       "high_risk": "Hohes Risiko: Dieser Cloud-Befehl kann nicht rückgängig gemacht werden. Einmal erlauben lässt nur diesen Aufruf zu.",
@@ -18744,7 +18748,7 @@
           "trace_ready": "Bereit · {{tool}}, {{mode}}, {{edition}}. Drück Abspielen oder Schritt.",
           "parts_title": "Teile",
           "footnote": "Hypothetische Regeln, eine pro Geltungsbereich. Deine echten Regeln werden nicht gelesen. Die Kugel ist ein Tool-Aufruf. Die Höhe eines Stifts ist seine Regel (keine, auswerten, erlauben, fragen, ablehnen), und der Balken ruht auf der strengsten.",
-          "footnote_not_shown": "Nicht gezeigt: voreingestellte allows und ausdrückliche asks unter Für mich genehmigen, die Übersteuerungskarte für deine eigenen deny-Regeln, das Fehlerlimit von Für mich genehmigen, die geschützten Pfade von Kiro, Shell in einem nicht vertrauenswürdigen Workspace und Sub-Agents.",
+          "footnote_not_shown": "Nicht gezeigt: voreingestellte allows und ausdrückliche asks unter Für mich genehmigen, die Übersteuerungskarte für deine eigenen deny-Regeln, die geschützten Pfade von Kiro, Shell in einem nicht vertrauenswürdigen Workspace und Sub-Agents.",
           "rule_item": "{{scope}} {{effect}}",
           "controls": {
             "back_label": "Einen Schritt zurück",
@@ -18856,7 +18860,6 @@
           },
           "decided": {
             "scope": "die Regel aus {{scope}}",
-            "classifier": "den Vertrauensklassifikator von Kiro Agent",
             "crew_deny_rows": "die Deny-Zeilen von {{productName}}",
             "hook": "einen PreToolUse-Hook",
             "latch": "die Nur-Mensch-Prüfung von {{productName}}",
@@ -18882,6 +18885,7 @@
             "handoff_auto": "request_permission geht an {{productName}}, markiert mit autoApproval.",
             "handoff_consent": "request_permission geht an {{productName}}, gekennzeichnet als ask aus {{scope}}.",
             "handoff_both": "request_permission geht an {{productName}}, markiert mit autoApproval und gekennzeichnet als ask aus {{scope}}.",
+            "latch_flagged": "Als unsicher markiert. Nur du kannst das genehmigen.",
             "latch_locked": "LTS-Edition: Ein ask aus {{scope}} ist für einen Menschen. Jede automatische Genehmigung ist gesperrt.",
             "latch_ignored": "OSS-Edition: Die Kennzeichnung aus {{scope}} wird ignoriert. Der Riegel bleibt offen.",
             "latch_open": "Keine Nur-Mensch-Kennzeichnung. Der Riegel bleibt offen.",
@@ -18899,7 +18903,6 @@
             "mode_afm_untagged": "Für mich genehmigen braucht eine autoApproval-Markierung. Dieser Aufruf hat keine.",
             "mode_card": "{{mode}} genehmigt diese Art von Aufruf nicht.",
             "end_ka_refused": "Abgelehnt in Kiro Agent. {{productName}} sieht ihn nie.",
-            "end_ka_blocked": "Von Kiro Agent blockiert: Er hat diesen Aufruf selbst abgelehnt. {{productName}} wurde nicht gefragt.",
             "end_ka_runs": "Läuft in Kiro Agent. {{productName}} wird nie gefragt.",
             "end_crew_deny": "Abgelehnt von den Deny-Zeilen von {{productName}}.",
             "end_crew_hook": "Abgelehnt von einem PreToolUse-Hook.",
@@ -18913,7 +18916,6 @@
           "mode_approve_for_me": "Kiro Agent genehmigt in diesem Chat routinemäßige Befehle und Dateiänderungen für dich. Es fragt dich, wenn eine Aktion dein Urteil braucht.",
           "mode_approve_for_me_checks": "{{productName}} prüft jede Genehmigung zuerst auf riskante Befehle, sensible Dateien, deine Genehmigungsregeln und Hooks.",
           "mode_approve_for_me_fails": "Schlägt eine Prüfung fehl, blockiert {{productName}} die Aktion oder fragt dich.",
-          "mode_approve_for_me_blocks": "Kiro Agent kann eine Aktion auch blockieren. Die Zeile der Aktion zeigt dann „Blocked by Kiro Agent“.",
           "mode_approve_for_me_allows": "Deine Immer-erlauben-Regeln und voreingestellten Freigaben laufen weiter ohne Nachfrage.",
           "mode_approve_for_me_off": "Er bleibt aus für Nachrichten aus einem Kanal, aus einem Zeitplan oder von anderen als dir, und solange ein Admin-Profil gilt.",
           "mode_approve_for_me_logged": "Das Sicherheitsprotokoll hält jede Aktion fest, die Kiro Agent genehmigt oder blockiert.",

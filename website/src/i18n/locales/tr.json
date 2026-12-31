@@ -1482,7 +1482,7 @@
       "yolo_approves_everything": "YOLO, açtığınız engelleme kurallarının çoğu dahil, kart göstermeden onaylar.",
       "normal_line": "Değişiklik yapmadan önce sorar.",
       "reads_line": "Bellekte ve geçmiş sohbetlerde de arar.",
-      "approve_for_me_line": "Rutin işlemleri onaylar. Emin değilse sorar veya reddeder.",
+      "approve_for_me_line": "Rutin işlemleri onaylar. Emin değilse sorar.",
       "trust_line": "Yalnızca riskli eylemlerde sorar.",
       "yolo_line": "Sabit sınırlar ve YOLO durdurma kuralları dışında her şeyi onaylar.",
       "how_approvals_work_link": "Mod ayrıntılarını gör",
@@ -7351,6 +7351,10 @@
       "drag_to_capture_an_area_release_to_attach_esc_to": "Alan yakalamak için sürükleyin · eklemek için bırakın · iptal için Esc",
       "drag_to_select_the_screen_region_to_capture": "Yakalanacak ekran bölgesini seçmek için sürükleyin",
       "screen_capture_drag_the_area_you_want_it_attache": "Ekran yakalama — istediğiniz alanı sürükleyin; bıraktığınızda otomatik olarak eklenir"
+    },
+    "safetyFlag": {
+      "flagged": "Kiro'nun güvenlik denetimi bu adımı işaretledi.",
+      "reason": "İşaretlendi: {{reason}}"
     },
     "softConfirm": {
       "always_allow": "Her zaman izin ver",
@@ -20430,7 +20434,6 @@
           },
           "decided": {
             "afm": "Kiro Agent'ın sınıflandırıcı etiketi ve {{productName}} denetimleri",
-            "classifier": "Kiro Agent'ın güven sınıflandırıcısı",
             "crew_deny_rows": "{{productName}} reddetme satırları",
             "hook": "bir PreToolUse kancası",
             "hook_ask": "kancanın ask'ından sonra {{mode}} sohbet modu",
@@ -20452,7 +20455,7 @@
           },
           "fig": "Şekil 1",
           "footnote": "Kapsam başına bir tane olmak üzere varsayımsal kurallar. Gerçek kurallarınız okunmaz. Top bir araç çağrısıdır. Bir pimin yüksekliği onun kuralıdır (yok, değerlendir, izin ver, sor, reddet) ve kiriş en katı olana dayanır.",
-          "footnote_not_shown": "Gösterilmeyenler: Benim için onayla altındaki hazır allow'lar ve açık ask'lar, kendi reddetme kurallarınız için geçersiz kılma kartı, Benim için onayla modunun ihlal sınırı, Kiro'nun korumalı yolları, güvenilmeyen bir çalışma alanında kabuk ve alt ajanlar.",
+          "footnote_not_shown": "Gösterilmeyenler: Benim için onayla altındaki hazır allow'lar ve açık ask'lar, kendi reddetme kurallarınız için geçersiz kılma kartı, Kiro'nun korumalı yolları, güvenilmeyen bir çalışma alanında kabuk ve alt ajanlar.",
           "group": {
             "crew": "{{productName}}",
             "handoff": "Devir",
@@ -20544,7 +20547,6 @@
             "end_crew_deny": "{{productName}} reddetme satırları tarafından reddedildi.",
             "end_crew_hook": "Bir PreToolUse kancası tarafından reddedildi.",
             "end_crew_runs": "{{productName}} denetimlerinden sonra çalışır.",
-            "end_ka_blocked": "Kiro Agent tarafından engellendi: bu çağrıyı kendisi reddetti. {{productName}} ürününe sorulmadı.",
             "end_ka_refused": "Kiro Agent içinde reddedildi. {{productName}} bunu hiç görmez.",
             "end_ka_runs": "Kiro Agent içinde çalışır. {{productName}} ürününe hiç sorulmaz.",
             "handoff": "request_permission, {{productName}} ürününe gider.",
@@ -20555,6 +20557,7 @@
             "hook_none": "Bu aracı hiçbir kanca kapsamıyor.",
             "hook_pass": "Bir PreToolUse kancası çalışır ve geçer.",
             "latch_ignored": "OSS sürümü: {{scope}} kapsamından gelen işaret yok sayılır. Mandal açık kalır.",
+            "latch_flagged": "Güvensiz olarak işaretlendi. Bunu yalnızca siz onaylayabilirsiniz.",
             "latch_locked": "LTS sürümü: {{scope}} kapsamından gelen bir ask bir kişiye bırakılır. Tüm otomatik onaylar kilitlenir.",
             "latch_open": "Yalnızca insan onayı işareti yok. Mandal açık kalır.",
             "merge_none": "Hiçbir kural eşleşmiyor. Yanıt sor olur.",
@@ -20586,7 +20589,6 @@
           "mode_approve_for_me": "Kiro Agent bu sohbette rutin komutları ve dosya düzenlemelerini senin yerine onaylar. Bir eylem senin kararını gerektirdiğinde sana sorar.",
           "mode_approve_for_me_checks": "{{productName}} her onayı önce riskli komutlar, hassas dosyalar, onay kuralların ve hook'lar için denetler.",
           "mode_approve_for_me_fails": "Bir denetim geçmezse {{productName}} eylemi engeller ya da sana sorar.",
-          "mode_approve_for_me_blocks": "Kiro Agent da bir eylemi engelleyebilir. Bu durumda satırında “Blocked by Kiro Agent” yazar.",
           "mode_approve_for_me_allows": "Her zaman izin ver kuralların ve hazır izinler sormadan çalışmaya devam eder.",
           "mode_approve_for_me_off": "Bir kanaldan, bir zamanlamadan ya da senden başkasından gelen mesajlarda ve bir yönetici profili geçerliyken kapalı kalır.",
           "mode_approve_for_me_logged": "Güvenlik günlüğü, Kiro Agent'ın onayladığı ya da engellediği her eylemi kaydeder.",

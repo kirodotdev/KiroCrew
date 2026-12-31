@@ -1748,7 +1748,7 @@
       "yolo_approves_everything": "YOLO はカードを表示せずに承認します。あなたがオンにしたブロックルールのほとんども含みます。",
       "normal_line": "変更する前に確認します。",
       "reads_line": "メモリと過去のチャットも検索します。",
-      "approve_for_me_line": "定型の操作を承認します。迷ったら確認するか拒否します。",
+      "approve_for_me_line": "定型の操作を承認します。迷ったら確認します。",
       "trust_line": "危険な操作だけ確認します。",
       "yolo_line": "固定の制限と YOLO 停止ルール以外はすべて承認します。",
       "how_approvals_work_link": "モードの詳細を見る",
@@ -8083,6 +8083,10 @@
       "restore": "復元",
       "restoring": "復元中…",
       "restore_failed": "このスキルを復元できませんでした。もう一度お試しください。"
+    },
+    "safetyFlag": {
+      "flagged": "Kiro の安全チェックが、この操作には注意が必要だと判断しました。",
+      "reason": "要注意: {{reason}}"
     },
     "softConfirm": {
       "high_risk": "高リスク：このクラウドコマンドは元に戻せません。「1 回だけ許可」はこの呼び出しのみ実行します。",
@@ -18277,7 +18281,7 @@
           "trace_ready": "準備完了 · {{tool}}、{{mode}}、{{edition}}。「再生」か「ステップ」を押してください。",
           "parts_title": "部品",
           "footnote": "スコープごとに 1 つの仮のルールです。実際のルールは読み取りません。ボールは 1 回のツール呼び出しです。ピンの高さはそのルール（なし、評価、許可、確認、拒否）を表し、梁は最も厳しいピンの上に乗ります。",
-          "footnote_not_shown": "図にないもの：「代わりに承認」でのプリセットの allow と明示的な ask、自分の deny ルールに対する上書きカード、「代わりに承認」のストライク上限、Kiro の保護パス、信頼されていないワークスペースでのシェル、サブエージェント。",
+          "footnote_not_shown": "図にないもの：「代わりに承認」でのプリセットの allow と明示的な ask、自分の deny ルールに対する上書きカード、Kiro の保護パス、信頼されていないワークスペースでのシェル、サブエージェント。",
           "rule_item": "{{scope}} {{effect}}",
           "controls": {
             "back_label": "1 ステップ戻る",
@@ -18389,7 +18393,6 @@
           },
           "decided": {
             "scope": "{{scope}}のルール",
-            "classifier": "Kiro Agent の信頼分類器",
             "crew_deny_rows": "{{productName}} の deny 行",
             "hook": "PreToolUse フック",
             "latch": "{{productName}} の人のみのチェック",
@@ -18415,6 +18418,7 @@
             "handoff_auto": "request_permission が autoApproval のタグ付きで {{productName}} に送られます。",
             "handoff_consent": "request_permission が、{{scope}}からの ask という印付きで {{productName}} に送られます。",
             "handoff_both": "request_permission が、autoApproval のタグと{{scope}}からの ask という印付きで {{productName}} に送られます。",
+            "latch_flagged": "危険と判定されました。承認できるのはあなただけです。",
             "latch_locked": "LTS 版：{{scope}}からの ask は人が判断するものです。自動承認はすべてロックされます。",
             "latch_ignored": "OSS 版：{{scope}}からの印は無視されます。ラッチは開いたままです。",
             "latch_open": "人のみの印はありません。ラッチは開いたままです。",
@@ -18432,7 +18436,6 @@
             "mode_afm_untagged": "「代わりに承認」には autoApproval のタグが必要です。この呼び出しにはありません。",
             "mode_card": "{{mode}}はこの種類の呼び出しを承認しません。",
             "end_ka_refused": "Kiro Agent 内で拒否されました。{{productName}} には届きません。",
-            "end_ka_blocked": "Kiro Agent がブロック：Kiro Agent 自身がこの呼び出しを拒否しました。{{productName}} には確認されていません。",
             "end_ka_runs": "Kiro Agent 内で実行されます。{{productName}} には確認されません。",
             "end_crew_deny": "{{productName}} の deny 行が拒否しました。",
             "end_crew_hook": "PreToolUse フックが拒否しました。",
@@ -18446,7 +18449,6 @@
           "mode_approve_for_me": "このチャットでは、Kiro Agent が日常的なコマンドとファイル編集をあなたの代わりに承認します。判断が必要な操作のときはあなたに確認します。",
           "mode_approve_for_me_checks": "{{productName}} はまず、各承認について危険なコマンド、機密ファイル、あなたの承認ルールとフックを確認します。",
           "mode_approve_for_me_fails": "チェックで問題があれば、{{productName}} は操作をブロックするか、あなたに確認します。",
-          "mode_approve_for_me_blocks": "Kiro Agent が操作をブロックすることもあります。その行には「Blocked by Kiro Agent」と表示されます。",
           "mode_approve_for_me_allows": "あなたの「常に許可」ルールとプリセットの許可は、これまでどおり確認なしで実行されます。",
           "mode_approve_for_me_off": "チャネルやスケジュール、あなた以外からのメッセージ、また管理者プロファイルが適用されている間はオフのままです。",
           "mode_approve_for_me_logged": "Kiro Agent が承認またはブロックした操作は、すべてセキュリティログに記録されます。",

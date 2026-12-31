@@ -1895,7 +1895,7 @@
       "yolo_approves_everything": "YOLO approuve sans carte, y compris la plupart des règles de blocage que tu as activées.",
       "normal_line": "Demande avant de modifier.",
       "reads_line": "Cherche aussi dans la mémoire et les anciennes conversations.",
-      "approve_for_me_line": "Approuve les actions courantes. En cas de doute, demande ou refuse.",
+      "approve_for_me_line": "Approuve les actions courantes. En cas de doute, demande.",
       "trust_line": "Ne demande que pour les actions risquées.",
       "yolo_line": "Approuve tout, sauf les limites fixes et les règles d’arrêt YOLO.",
       "how_approvals_work_link": "Voir le détail des modes",
@@ -8399,6 +8399,10 @@
       "restore": "Restaurer",
       "restoring": "Restauration…",
       "restore_failed": "Impossible de restaurer cette compétence. Réessaie."
+    },
+    "safetyFlag": {
+      "flagged": "Le contrôle de sécurité de Kiro a signalé cette étape.",
+      "reason": "Signalé : {{reason}}"
     },
     "softConfirm": {
       "high_risk": "Risque élevé : cette commande cloud est irréversible. Autoriser une fois ne laisse passer que cet appel.",
@@ -19211,7 +19215,7 @@
           "trace_ready": "Prêt · {{tool}}, {{mode}}, {{edition}}. Appuie sur Lecture ou Étape.",
           "parts_title": "Pièces",
           "footnote": "Règles hypothétiques, une par portée. Tes vraies règles ne sont pas lues. La bille est un appel d’outil. La hauteur d’une goupille est sa règle (aucune, évaluer, autoriser, demander, refuser), et la poutre repose sur la plus stricte.",
-          "footnote_not_shown": "Non représentés : les allow prédéfinis et les ask explicites d’Approuver pour moi, la carte de dérogation pour tes propres règles deny, la limite d’échecs d’Approuver pour moi, les chemins protégés de Kiro, le shell dans un espace de travail non approuvé, et les sous-agents.",
+          "footnote_not_shown": "Non représentés : les allow prédéfinis et les ask explicites d’Approuver pour moi, la carte de dérogation pour tes propres règles deny, les chemins protégés de Kiro, le shell dans un espace de travail non approuvé, et les sous-agents.",
           "rule_item": "{{scope}} {{effect}}",
           "controls": {
             "back_label": "Reculer d’une étape",
@@ -19323,7 +19327,6 @@
           },
           "decided": {
             "scope": "la règle {{scope}}",
-            "classifier": "le classifieur de confiance de Kiro Agent",
             "crew_deny_rows": "les rangées deny de {{productName}}",
             "hook": "un hook PreToolUse",
             "latch": "la vérification réservée aux personnes de {{productName}}",
@@ -19349,6 +19352,7 @@
             "handoff_auto": "request_permission part vers {{productName}}, avec l’étiquette autoApproval.",
             "handoff_consent": "request_permission part vers {{productName}}, marqué comme un ask de {{scope}}.",
             "handoff_both": "request_permission part vers {{productName}}, avec l’étiquette autoApproval et marqué comme un ask de {{scope}}.",
+            "latch_flagged": "Marqué comme risqué. Il n’y a que toi qui puisses l’approuver.",
             "latch_locked": "Édition LTS : un ask de {{scope}} est réservé à une personne. Toute approbation automatique est verrouillée.",
             "latch_ignored": "Édition OSS : la marque de {{scope}} est ignorée. Le verrou reste ouvert.",
             "latch_open": "Aucune marque réservée aux personnes. Le verrou reste ouvert.",
@@ -19366,7 +19370,6 @@
             "mode_afm_untagged": "Approuver pour moi exige une étiquette autoApproval. Cet appel n’en a pas.",
             "mode_card": "{{mode}} n’approuve pas ce type d’appel.",
             "end_ka_refused": "Refusé dans Kiro Agent. {{productName}} ne le voit jamais.",
-            "end_ka_blocked": "Bloqué par Kiro Agent : il a refusé cet appel lui-même. {{productName}} n’a pas été consulté.",
             "end_ka_runs": "Exécuté dans Kiro Agent. {{productName}} n’est jamais consulté.",
             "end_crew_deny": "Refusé par les rangées deny de {{productName}}.",
             "end_crew_hook": "Refusé par un hook PreToolUse.",
@@ -19380,7 +19383,6 @@
           "mode_approve_for_me": "Kiro Agent approuve pour toi les commandes et les modifications de fichiers courantes dans cette conversation. Il te demande quand une action a besoin de ton avis.",
           "mode_approve_for_me_checks": "{{productName}} vérifie d’abord chaque approbation : commandes risquées, fichiers sensibles, tes règles d’approbation et hooks.",
           "mode_approve_for_me_fails": "Si une vérification échoue, {{productName}} bloque l’action ou te demande.",
-          "mode_approve_for_me_blocks": "Kiro Agent peut aussi bloquer une action. Sa ligne indique alors « Blocked by Kiro Agent ».",
           "mode_approve_for_me_allows": "Tes règles « toujours autoriser » et les autorisations prédéfinies s’exécutent toujours sans demander.",
           "mode_approve_for_me_off": "Il reste désactivé pour les messages venant d’un canal, d’une planification ou de quelqu’un d’autre que toi, et tant qu’un profil administrateur s’applique.",
           "mode_approve_for_me_logged": "Le journal de sécurité enregistre chaque action que Kiro Agent approuve ou bloque.",
