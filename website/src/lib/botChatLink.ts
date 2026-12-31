@@ -3,7 +3,7 @@
  *  nothing; the link opens that chat on the Bots page instead, at the message.
  *  The jump rides `pendingMessageJump`, which the Bot's chat takes
  *  (`useCrewmateMessageJump`). */
-import { useEffect, useRef } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAppSelector } from '../store'
 import { requestMessageJump } from './pendingMessageJump'
@@ -17,28 +17,32 @@ export function botChatPath(rows: readonly { key?: string; mode?: string; agent?
   return `/members?member=${encodeURIComponent(row.agent)}`
 }
 
-/** Sends the chat page's first address on to the Bots page when its `sid`
- *  names a Bot's chat. Reads the address of the mount only, and drops it once
- *  the reader opens another chat here (`activeSlot` moves off its mount value),
- *  as the chat page drops its own link: a later switch is the reader's own. */
+/** Sends a chat page address on to the Bots page when its `sid` names a Bot's
+ *  chat: the address the page mounted on, and each link followed inside the
+ *  app later. Each address counts once, and it is dropped once the reader
+ *  opens another chat here (`activeSlot` moves off its value when the address
+ *  came), as the chat page drops its own link: a later switch is the reader's own. */
 export function useBotChatLinkRedirect(search: URLSearchParams, off: boolean, activeSlot: string | null) {
   const navigate = useNavigate()
-  const first = useRef(off ? null : { sid: search.get('sid'), msg: search.get('msg'), mid: search.get('mid') })
-  const mountSlot = useRef(activeSlot)
+  const sid = off ? null : search.get('sid')
+  const msg = search.get('msg')
+  const mid = search.get('mid')
+  const key = `${sid}|${msg}|${mid}`
+  const [link, setLink] = useState(() => ({ key, sid, msg, mid, fromSlot: activeSlot, live: !!sid }))
+  if (link.key !== key) setLink({ key, sid, msg, mid, fromSlot: activeSlot, live: !!sid })
   const rows = useAppSelector(s => s.dashboard.slots)
   useEffect(() => {
-    const link = first.current
-    if (!link?.sid) return
-    if (activeSlot !== mountSlot.current && activeSlot !== link.sid) {
-      first.current = null
+    if (!link.live || !link.sid) return
+    if (activeSlot !== link.fromSlot && activeSlot !== link.sid) {
+      setLink(l => ({ ...l, live: false }))
       return
     }
     const to = botChatPath(rows, link.sid)
     if (!to) return
-    first.current = null
+    setLink(l => ({ ...l, live: false }))
     // shortcut: the Bots page opens the Bot's current chat, so a link to an
     // older chat of the same Bot opens that Bot without the jump.
     if (link.msg) requestMessageJump({ slotKey: link.sid, ts: link.msg, mid: link.mid ?? undefined })
     navigate(to, { replace: true })
-  }, [rows, navigate, activeSlot])
+  }, [link, rows, navigate, activeSlot])
 }

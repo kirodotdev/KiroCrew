@@ -31,7 +31,7 @@ import { useMutation, type QueryClient } from '@tanstack/react-query'
 import { timeAgo } from '../../utils/timeAgo'
 import { findReport, type ErrorReport } from '../../utils/errorReport'
 import { useAppDispatch, useAppSelector } from '../../store'
-import { requestMessageJump } from '../../lib/pendingMessageJump'
+import { hasMessageJumpFor, requestMessageJump } from '../../lib/pendingMessageJump'
 import { selectSlotStreamState } from '../../store/chatSlice'
 import { markSlotRead, confirmOrphanUnread } from '../../store/dashboardSlice'
 import { localCovered } from '../../store/instancesSlice'
@@ -591,7 +591,8 @@ export function useMembersPageThreadView({
     if (openedSlot.current !== activeSlot) {
       openedSlot.current = activeSlot
       markHeld.current = false
-      if (markedReply) requestMessageJump({ slotKey: activeSlot, ...markedReply })
+      // A link to one of its messages, still waiting, lands there instead.
+      if (markedReply && !hasMessageJumpFor(activeSlot)) requestMessageJump({ slotKey: activeSlot, ...markedReply })
     } else {
       markHeld.current = !!markedReply
     }

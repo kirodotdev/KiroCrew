@@ -43,6 +43,18 @@ describe('useBotChatLinkRedirect', () => {
     expect(navigate).toHaveBeenCalledWith('/members?member=nova%20sky', { replace: true })
   })
 
+  it("follows a Bot link opened inside the app while the chat page is already open", () => {
+    navigate.mockClear(); jumps.length = 0
+    let search = new URLSearchParams('sid=dashboard_abc')
+    const { store, rerender } = renderHookWithProviders(() => useBotChatLinkRedirect(search, false, 'dashboard_abc'))
+    act(() => { store.dispatch(listBot()) })
+    expect(navigate).not.toHaveBeenCalled()
+    search = link
+    rerender()
+    expect(jumps).toEqual([{ slotKey: 'member-nova-sky', ts: '2026-12-30T18:01:00Z', mid: 'm-1' }])
+    expect(navigate).toHaveBeenCalledWith('/members?member=nova%20sky', { replace: true })
+  })
+
   it('stays put once the reader opened another chat before the list named the Bot', () => {
     navigate.mockClear(); jumps.length = 0
     let active: string | null = null

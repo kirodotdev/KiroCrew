@@ -43,6 +43,11 @@ export function clearMessageJump(target: MessageJumpTarget | null): void {
 }
 registerModuleStateReset(() => clearMessageJump(null))
 
+/** True while a jump for *slotKey* waits to be taken (a link to one of its messages). */
+export function hasMessageJumpFor(slotKey: string): boolean {
+  return current?.slotKey === slotKey
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener)
   return () => { listeners.delete(listener) }
