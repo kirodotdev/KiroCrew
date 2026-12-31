@@ -5554,6 +5554,38 @@ def counting(path=".", *args, **kwargs):
 monkeypatch.setattr(os, "scandir", counting)
 ```
 
+**A cancelled task does not stop its thread, and a spy on `open` counts that thread.**
+Cancelling `asyncio.to_thread(...)` ends the await; the function goes on to its end.
+`task.cancel()` followed by `gather` therefore proves nothing about the thread. Since
+[#62792](https://github.com/kirodotdev/KiroCrew/pull/62792) a start ends with a search of
+every transcript (`ConversationLog.search_state_lines`) on such a thread.
+`test_each_archived_chat_is_opened_once` counted `builtins.open` of every `.jsonl` until
+the restore returned and its tasks were cancelled, so on a slow macOS runner the search's
+reads fell into the count (`chat-28-28: 2 != 1`,
+[#63074](https://github.com/kirodotdev/KiroCrew/issues/63074)). The same search also
+asked a test's stuck file and stretched a wait measured on the test's clock. Filtering by
+thread does not help when the code under test reads on worker threads too. When the
+background work is not the subject, keep it from starting, and leave its own tests to
+prove it:
+
+```python
+# Wrong: the search's thread outlives the cancel and reads into the count.
+with monkeypatch.context() as m:
+    m.setattr(builtins, "open", counting)
+    await _restore(state)
+
+# Right: the start does not search (test/restore_window_helpers.py).
+no_search_after_the_restore(monkeypatch)
+with monkeypatch.context() as m:
+    m.setattr(builtins, "open", counting)
+    await _restore(state)
+```
+
+A change that adds threaded work to a start or a shutdown path forces it to matter before
+it merges: make the path wait for that work, and run the test files that reach the path.
+In [#63091](https://github.com/kirodotdev/KiroCrew/pull/63091) that run found the two
+tests above and a third that expected the search to be still running.
+
 **A reload or a `sys.modules` eviction leaves the parent package pointing somewhere
 else.** A string target (`monkeypatch.setattr("kiro_crew.agent_state.config_dir", ...)`)
 is resolved through the PARENT PACKAGE's attribute, not through `sys.modules`. Three shapes
