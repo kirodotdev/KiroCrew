@@ -472,6 +472,8 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode, memoryWri
               id={approvalReadingId}
               args={payload}
               title={title}
+              // The steps end under a whole step, in the room this region has.
+              capSteps
               // Kind, time, and why the card appeared when a rule made it.
               meta={readable ? [kindLabel || showInvisible(toolName), approvalTs > 0 ? fmtDateFields(approvalTs, { hour: '2-digit', minute: '2-digit' }) : '', whyText(readable.why)].filter(Boolean).join(' · ') : undefined}
               fallback={command ? <ApprovalCommand command={command} label={commandKey} id={commandBoxId} open={commandOpen} onCut={markCommandCut} rowRef={setCommandRowEl} /> : payload.startsWith('{') ? null : inputBox}

@@ -14,6 +14,17 @@ const HANG = 2
 /** The pill's height on one line; taller, its text wraps. */
 const ONE_LINE = 32
 
+/** The pill's drawn height inside *root*, or undefined before it is drawn. */
+function pillHeight(root: HTMLElement): number | undefined {
+  return root.querySelector<HTMLElement>('[data-testid=approval-more-below] > span')?.offsetHeight
+}
+
+/** The room the cue takes at the bottom of *root*'s visible part: its pill,
+ *  wrapped or not, and the room around it. A step that starts in it is unseen. */
+export function cueRoom(root: HTMLElement): number {
+  return Math.max(LIFT, (pillHeight(root) ?? 0) + GAP + HANG)
+}
+
 /** Where *node*'s visible part ends, from its own top, or null when nothing of
  *  it is cut off. Every box that clips counts, and so does the screen. */
 function cutAt(node: HTMLElement): number | null {
@@ -56,7 +67,8 @@ function unseenLoss(root: HTMLElement, bottom: number, lift: number): HTMLElemen
   for (const marked of ['[data-bad]', '[data-warn]']) {
     for (const step of root.querySelectorAll<HTMLElement>(marked)) {
       // Seen once its title line is above the bar's own room.
-      if (step.getBoundingClientRect().top + lift > bottom) return step
+      // A step that starts right at the bar's top edge is under it too.
+      if (step.getBoundingClientRect().top + lift >= bottom - 1) return step
     }
   }
   return null
@@ -99,9 +111,8 @@ export function MoreBelow() {
     const measure = () => {
       const at = cutAt(root)
       // A cue that wraps covers more than one line's room.
-      const drawn = root.querySelector<HTMLElement>('[data-testid=approval-more-below] > span')?.offsetHeight
-      const lift = Math.max(LIFT, (drawn ?? 0) + GAP + HANG)
-      setWraps((drawn ?? 0) > ONE_LINE)
+      const lift = cueRoom(root)
+      setWraps((pillHeight(root) ?? 0) > ONE_LINE)
       setCut(at)
       if (at !== null) {
         const own = root.getBoundingClientRect().top

@@ -1,10 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { MoreBelow } from './MoreBelow'
+import { MoreBelow, cueRoom } from './MoreBelow'
 
-/** Room under the cue's pill, as MoreBelow leaves it. */
-const GAP = 8
-/** The cue's height before it has been drawn once. */
-const CUE = 34
 /** The most of the screen the steps take before they scroll, and a ceiling in px. */
 const SHARE = 0.45
 const CEILING = 420
@@ -23,7 +19,8 @@ function scroller(node: HTMLElement): HTMLElement | null {
 function capOf(box: HTMLElement, content: HTMLElement): number | null {
   const steps = [...(content.querySelector('ol')?.children ?? [])] as HTMLElement[]
   const top = content.getBoundingClientRect().top
-  const cue = (content.querySelector<HTMLElement>('[data-testid=approval-more-below]')?.offsetHeight || CUE) + GAP
+  // The same room the cue judges a step unseen by, so the step under it is named.
+  const cue = cueRoom(content)
   let budget = Math.min(window.innerHeight * SHARE, CEILING)
   const host = scroller(box)
   if (host && host.clientHeight > 0) {
@@ -34,7 +31,10 @@ function capOf(box: HTMLElement, content: HTMLElement): number | null {
   // One or two steps taller than the budget: one of them is long, and only
   // scrolling shows all of it.
   if (steps.length < 3) return Math.ceil(Math.max(budget, cue * 2))
-  const ends = steps.map(step => step.getBoundingClientRect().bottom - top)
+  // Each step's box ends where the next step starts, so the cue's bar and its
+  // fade sit in the gap between steps, not over the last whole one.
+  const rects = steps.map(step => step.getBoundingClientRect())
+  const ends = rects.map((rect, i) => Math.max(rect.bottom, rects[i + 1]?.top ?? rect.bottom) - top)
   let last = 1
   while (last + 1 < ends.length && ends[last + 1] + cue <= budget) last++
   return Math.ceil(ends[last] + cue)
@@ -59,7 +59,8 @@ export function StepsBox({ children }: { children: ReactNode }) {
     if (host) sizes?.observe(host)
     // The cue appears once the box is cut, and its height decides the cut.
     const cue = new MutationObserver(measure)
-    cue.observe(node, { childList: true })
+    // Its words change with the step it names, and wrapped words take more room.
+    cue.observe(node, { childList: true, subtree: true, characterData: true })
     window.addEventListener('resize', measure)
     return () => {
       sizes?.disconnect()
