@@ -155,8 +155,8 @@ def draws_unasked(server: str, tool: str, session_key: str) -> bool:
     The narrowest exemption there is: these two names of ``kirocrew-core``, from a desktop
     agent chat's own session, on a Mac. They are no reads, and no other tool or chat gets
     this. What makes it safe is what a drawing is held to, not that anyone agreed to it:
-    clicks go through it, the ghost says whose it is, it is cleared by time, by Stop and by
-    the next action, and no text of it lies over System Settings.
+    clicks go through it, the ghost says whose it is, a clear and Stop end it, it is hidden
+    beside a password field or a macOS prompt, and no text of it lies over System Settings.
     """
     if tool not in DRAWING_TOOLS or server != CORE_MCP_SERVER or not platform_compat.IS_MACOS:
         return False
@@ -258,12 +258,12 @@ def drawings() -> "Drawings | None":
     return made() if made is not None else None
 
 
-def acting() -> None:
-    """BLOCKING, for a moment. A desktop session's mutating verb was admitted and begins, or
-    is over, so the drawing goes: the act may change what it points at."""
+def end_drawings(reason: str, session_key: str = "", *, ago: float = 0.0) -> None:
+    """The person ended what the chat *session_key* has drawn, or for ``""`` every chat, *ago*
+    seconds before now. For any thread; never raises."""
     drawn = drawings()
     if drawn is not None:
-        drawn.acted()
+        drawn.end(reason, session_key, ago=ago)
 
 
 def note_target(name: str, pid: int, *, since_ask: bool = False) -> None:
@@ -294,7 +294,6 @@ def own_input() -> Iterator[None]:
 
 __all__ = [
     "DesktopCaller",
-    "acting",
     "approval_declined",
     "approval_declined_as_ended",
     "call_attested",
@@ -303,6 +302,7 @@ __all__ = [
     "desktop_caller",
     "drawings",
     "draws_unasked",
+    "end_drawings",
     "hold",
     "admitted_refusal",
     "hold_refusal",

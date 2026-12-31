@@ -15,11 +15,9 @@
  * `check-arm-double-click` is one real double-click, on Choose how to allow of
  * a card at its cap. No shot is taken.
  */
-import { holdClock } from './desktop-agent-frame-probe.mjs'
 import { speakIn } from './desktop-agent-languages.mjs'
-import { HELD_MS } from './desktop-agent-press-scenes.mjs'
+import { HELD_MS, holdClock, sessionRuns } from './desktop-agent-page-tools.mjs'
 import { keepTo } from './desktop-agent-reach-scenes.mjs'
-import { sessionRuns } from './desktop-agent-voice-scenes.mjs'
 
 /** Just short of the arm's 500 ms, and just past it. */
 const EARLY = 460
@@ -161,7 +159,13 @@ export function armScenes(kit) {
     ]
   }
 
-  const windowMove = page => ['a move of the window', () => page.evaluate(() => { const at = window.screenX + 140; Object.defineProperty(window, 'screenX', { configurable: true, get: () => at }) })]
+  const windowMove = page => ['a move of the window', () => page.evaluate(() => {
+    // Onto another place of a display that has the same room right of it.
+    const at = window.screenX + 140
+    const right = screen.availWidth + 140
+    Object.defineProperty(window, 'screenX', { configurable: true, get: () => at })
+    Object.defineProperty(screen, 'availWidth', { configurable: true, get: () => right })
+  })]
   const newWords = page => ['its words in another language', () => speakIn(page, 'de'), () => speakIn(page, 'en')]
   /** The voice's row under the card, here as a reply is read aloud, and gone. */
   let chunks = 0
@@ -225,7 +229,7 @@ export function armScenes(kit) {
     assert(`${label}: one double-click after the wait answers once on ${id}`, sent.length === had + 1, sent.slice(had).join())
   }
 
-  const base = { shot: false, once: true, clock: true, state: { ...RUNNING, speak_replies: true }, running: true, rows: [REQUEST, LAUNCHED, READ], view0: 'mark', routes }
+  const base = { shot: false, once: true, clock: true, state: { ...RUNNING, speak_replies: true }, running: true, rows: [REQUEST, LAUNCHED, READ], view0: 'island', routes }
   const session = { state: agentState(), running: false, rows: [], streaming: true, view0: 'pill' }
   const sizes = [['below the cap', 360], ['at the cap', 170]]
 

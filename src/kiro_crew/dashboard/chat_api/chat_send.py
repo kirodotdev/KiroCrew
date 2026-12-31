@@ -1003,6 +1003,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 still_may=(
                     (lambda: decision_cards_busy.may_steer(state, slot)) if _dc_answer else None
                 ),
+                spoken=user_meta is not None and user_meta.get("spoken") is True,
                 **_responsive_steer_kwargs,
             )
             outcome = await steered_answer(slot, _answers, steering)

@@ -302,8 +302,8 @@ export function useComposerVoice(host: ComposerVoiceHost) {
   const sttPolishRef = useRef(sttPolish)
   sttPolishRef.current = sttPolish
   // The current capture is a `duplex` one: the desktop agent's hands-free
-  // session, whose words must reach no model before its addressee check takes
-  // them. Nothing it delivers is polished, whatever the switch says, and typing
+  // session, whose words go to the agent as each phrase ends.
+  // Nothing it delivers is polished, whatever the switch says, and typing
   // beside its words leaves them the recognizer's to rewrite. Set at each
   // start; a capture's delivery always lands before the next start is allowed.
   const rawCaptureRef = useRef(false)
