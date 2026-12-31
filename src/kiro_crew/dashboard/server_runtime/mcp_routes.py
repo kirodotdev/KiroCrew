@@ -6,6 +6,7 @@ its module on the gateway boot path.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from importlib import import_module
 from typing import TYPE_CHECKING
@@ -627,6 +628,15 @@ def _register_mcp_routes(app: web.Application) -> None:
     from kiro_crew.dashboard import full_chat_waits
 
     app.on_startup.append(full_chat_waits.startup_warm)
+
+    async def _stop_channel_card_redraws(app: web.Application) -> None:
+        # A change card's redraws in Slack or Discord end with the gateway. Only a
+        # gateway that showed a card in a channel loaded the module that keeps them.
+        posts = sys.modules.get("kiro_crew.dashboard.change_card_channel_posts")
+        if posts is not None:
+            await posts.stop(app)
+
+    app.on_shutdown.append(_stop_channel_card_redraws)
     # ``request_server`` (kirocrew-core): any template session asks for an MCP
     # server; MCP-only under the same strict "/api/cards/agent" prefix.
     for _method, _path, _name in (

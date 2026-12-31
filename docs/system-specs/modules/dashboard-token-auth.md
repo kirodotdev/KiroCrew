@@ -662,6 +662,54 @@ Request flow:
 9. Return 403 with JSON for `/api/*`, HTML for pages — **except** non-API `GET`/`HEAD` navigations, which are served the public SPA shell (see below)
    The JSON `code` is `forbidden` for a refused token, with one exception: a `?token=` query link (not the cookie, not a Crew API bearer) that is not an app token, refused because its signature does not verify (`token_auth_tokens.INVALID_SIGNATURE_REASON`), answers `code: "invalid_signature"` (a Crew API path refuses a query token before this step). The status, `X-Auth-Required`, the `error` reason and the SEL row are unchanged, and a session cookie beside the link that authenticates still wins. The sign-in banner reads that code to tell a link another install signed, or one cut short, from one this gateway can re-mint (`test_token_auth_query_refusal_log.py`). For that code it also names the serving gateway by the first 8 characters of its gateway id when `/api/health` gives the browser one, so the reader can compare it with the id `kirocrew token` printed beside the URL ([cli](cli.md), Token Command Output Streams).
 
+#### A change card's channel press
+
+The owner presses Apply, Decline or Undo on a change card a Slack thread or a
+Discord conversation shows
+([messaging § Change cards in a channel](messaging.md#change-cards-in-a-channel)).
+The gateway turns the press into one request to its own loopback listener, the
+owner's decision on the card, `POST /v1/crew/owner/cards/{card_id}/decision`
+(`change_card_channel_press.press`), carrying a press token in `X-Card-Press`.
+That header is decided by its own arm, the first one after the relay arm in
+`_token_flow` (`change_card_press_gate`), and by nothing else: a request that
+carries it is admitted only when every check holds, and refused `403
+card_press_refused` with a `denied` SEL row (`change_card.channel_press`)
+otherwise. It never falls through to another credential.
+
+- The request came over loopback TCP, not the agent socket, with no forwarding
+  header, and carries no `X-Internal-Secret`.
+- It is a `POST` that the router matched to the decision route, for the card its
+  `X-Card-Id` names. `X-Card-Revision` and `X-Card-Step` are ASCII digits
+  (`str.isdigit` alone also passes a superscript or another script's digit,
+  which `int` then refuses), else the request is refused as malformed.
+- The token is one this process minted and still holds
+  (`change_card_press_token.check`). A token is a random nonce; the gateway keeps
+  the request it was minted for beside it (the card id, revision, op, step,
+  method, path, the body's SHA-256, the owner's press it was minted for and a
+  60 s expiry), at most 256 at a time, and the first check pops it and compares
+  every field. Nothing outside the gateway's memory can make or read one, so it
+  carries no signature: a token answers once, in this process, and not after a
+  restart.
+
+A verified press is the machine owner: the arm publishes `request["user"]` as the
+owner id (`local-app` when none is set), `request["app"] = ""`,
+`is_dashboard_user`, an empty `auth_token`, and the grant under
+`request["card_press"]`, then the Shared Crew actor, as the cookie arm does. Its
+`allowed` SEL row names the press (`presser=slack:<user id>` or
+`discord:<user id>`). The
+decision route's own owner gate (`owner_route`, `_host_owner_twin`) and every
+later middleware judge it as the owner's own decision; the route runs each plan
+step in process through `change_card_middleware`, and a step does not inherit the
+`X-Card-Press` header (`crew_api_owner_cards._DROPPED_HEADERS`).
+
+This adds a credential and tightens none, so no client outside this repository
+changes: a token is minted only by the gateway, for its own listener.
+Pinned by `test_change_card_press_token.py` (replay, another step, card, revision,
+op, method or path, an expired token, an edited body, a token this process never
+minted or no longer holds, a non-ASCII-digit card header, the internal secret, a
+non-loopback peer, another route), `test_change_card_channel_slack.py` and
+`test_change_card_channel_discord.py`.
+
 #### Crew API paths: the `Authorization` header
 
 On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completions`;
