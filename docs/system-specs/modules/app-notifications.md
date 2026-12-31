@@ -371,7 +371,7 @@ backtick run in that command (minimum three). Empty input adds no fence. The
 live WebSocket event appends its optional purpose; reconciliation keeps its
 source-and-command-only content. This preserves balanced globs, home paths,
 redirects and command backticks in both previews. The feed slices the flattened
-text to 80/140 characters, so wrapper fences do not consume its excerpt budget;
+text to 80/140 characters (a `wake_*` note shows whole), so wrapper fences do not consume its excerpt budget;
 the detail panel renders the fenced input as one code block, behind the
 Formatted view above when it is a JSON object. That body is the
 only surface naming the requesting system: the detail panel's metadata row
@@ -1009,7 +1009,10 @@ card's `body` prop replaces the two-line clamp: the feed passes the full
 read-only approval render for every approval row, because the popover card
 keeps one-click Approve/Reject and a clamped excerpt hides the tail of the
 command they authorize. The banner, which offers only Review, keeps the
-excerpt. A critical note is signalled only by its danger dot and the approval
+excerpt. A note about a wake-up nobody could take (`i18n.id` starts with
+`wake_`) ends with what to do next, so the card and the feed's panel row wrap
+its whole title and body, with no clamp or character cut (`showsWhole` in
+`NotificationCard.tsx`). A critical note is signalled only by its danger dot and the approval
 icon tint, never an edge or a label. Nothing about the banner is persisted
 server-side.
 

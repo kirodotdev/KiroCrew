@@ -423,7 +423,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Notifications
   'notifications.do-not-disturb': ['do not disturb', 'dnd', 'pause all notifications', 'snooze notifications', 'silence notifications for an hour', 'stop notifications until i turn them off'],
-  'notifications.let-me-choose-how-bots-notify-me': ['notification feedback', 'alert me show quietly hide', 'sooner later not needed', 'learn when to ping', 'teach bots when to notify me', 'learned notification rules', 'quieter bot notifications', 'undo a learned rule'],
+  'notifications.let-me-choose-how-bots-notify-me': ['notification feedback', 'alert me show quietly hide', 'sooner later not needed', 'learn when to ping from my answers', 'teach bots when to notify me', 'learned notification rules', 'quieter bot notifications', 'undo a learned rule'],
   'notifications.mark-sessions-unread-only-when-they-need-you': ['unread only when needed', 'fewer unread chats', 'unread badge rules'],
   'notifications.mute-sounds': ['silence all sounds', 'no sounds', 'turn off sounds'],
   'notifications.notify-me-even-when-kiro-crew-is-closed': ['push notifications', 'notifications when closed', 'background notifications'],
