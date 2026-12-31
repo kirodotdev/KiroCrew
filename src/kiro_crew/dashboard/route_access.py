@@ -85,6 +85,18 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/watches/test"): RouteAccess("watches.test", UNSTABLE),
     ("PATCH", "/api/watches/{watch_id}"): RouteAccess("watches.update", UNSTABLE),
     ("DELETE", "/api/watches/{watch_id}"): RouteAccess("watches.delete", UNSTABLE),
+    # A chat's schedules, for the nudge popover (handlers/chat_schedules.py): the owner
+    # gate, or an app token for its own slot, as the /api/autonudge writes.
+    ("GET", "/api/chat-schedules/slot/{slot_key}"): RouteAccess("chat_schedules.list", UNSTABLE),
+    ("PATCH", "/api/chat-schedules/slot/{slot_key}/{job_id}"): RouteAccess(
+        "chat_schedules.update", UNSTABLE
+    ),
+    ("DELETE", "/api/chat-schedules/slot/{slot_key}/{job_id}"): RouteAccess(
+        "chat_schedules.delete", UNSTABLE
+    ),
+    ("POST", "/api/chat-schedules/slot/{slot_key}/{job_id}/run"): RouteAccess(
+        "chat_schedules.run", UNSTABLE
+    ),
     # Strict internal paths: the ``webhook_connection`` tool's gateway legs, called with
     # the internal secret for an attested session (same module). A session reaches only
     # connections it made, each bound to its own chat.
