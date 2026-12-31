@@ -1054,6 +1054,7 @@ class TestSendHandlerHook:
             _directive_user_origin,
             _directive_owner_origin=False,
             _from_composer=False,
+            _directive_teammate_origin=False,
             _current_message=None,
         ):
             # The runner's own echo reads the link at turn start; it must already be there.
@@ -1197,7 +1198,7 @@ class TestSendHandlerHook:
         owed: list[str] = []
         monkeypatch.setattr(crew_pause, "holds_slot", lambda sl: paused["on"])
 
-        def _owe(key: str) -> bool:
+        def _owe(key: str, **_: object) -> bool:
             owed.append(key)
             if mode == "write_failed":
                 raise OSError("disk full")

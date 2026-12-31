@@ -24,14 +24,14 @@ import type { IslandFit } from './useIslandWindow'
 
 const fn = vi.hoisted(() => ({
   stop: vi.fn(), stopListening: vi.fn(), stopReply: vi.fn(), pause: vi.fn(), resume: vi.fn(), startNew: vi.fn(), submit: vi.fn(), takeHeard: vi.fn(),
-  toggleMode: vi.fn(), startInput: vi.fn(), openVoiceSettings: vi.fn(), expand: vi.fn(), collapse: vi.fn(), ask: vi.fn(),
+  toggleMode: vi.fn(), startInput: vi.fn(), openVoiceSettings: vi.fn(), expand: vi.fn(), collapse: vi.fn(), ask: vi.fn(), closePanel: vi.fn(),
 }))
 
 const UNTIL = 1_000
 type Over = Record<string, unknown>
 const panelOf = ({ handsFree, ...over }: Over = {}): DesktopAgentPanel => ({
   ...fn, live: false, run: 'idle', stopping: false, sending: false, sendingWords: '', speaking: false, listening: false, text: '', mode: 'typing',
-  voiceError: null, voiceModelMissing: false, feed: { steps: [{}], reply: '' }, fieldRef: () => {}, fieldInView: () => true, setText: () => {},
+  voiceError: null, voiceNeedsSettings: false, feed: { steps: [{}], reply: '' }, fieldRef: () => {}, fieldInView: () => true, setText: () => {},
   voice: { noteComposerValue: () => {}, noteUserInput: () => {} },
   handsFree: { open: false, holding: false, heard: null, heardUntil: UNTIL, level: 0, pulse: 0, takeHeard: fn.takeHeard, ...(handsFree as Over | undefined) }, ...over,
 }) as unknown as DesktopAgentPanel
@@ -57,8 +57,9 @@ const ROWS: Record<Act, Row> = {
   'use-voice': { face: 'pill', copy: field({}), live: field({}), does: fn.toggleMode, stale: field({ mode: 'voice' }) },
   type: { face: 'pill', copy: field({ mode: 'voice' }), live: field({ mode: 'voice' }), does: fn.toggleMode, stale: field({}) },
   retry: { face: 'pill', copy: field({ mode: 'voice', voiceError: 'No.' }, true), live: field({ mode: 'voice', voiceError: 'No.' }, true), does: fn.startInput },
-  'voice-settings': { face: 'pill', copy: field({ mode: 'voice', voiceError: 'No.', voiceModelMissing: true }, true), live: field({ mode: 'voice', voiceError: 'No.', voiceModelMissing: true }, true), does: fn.openVoiceSettings },
-  ask: { face: 'orb', copy: <RestOrb onOpen={fn.ask} />, live: <RestOrb onOpen={fn.ask} />, does: fn.ask },
+  'voice-settings': { face: 'pill', copy: field({ mode: 'voice', voiceError: 'No.', voiceNeedsSettings: true }, true), live: field({ mode: 'voice', voiceError: 'No.', voiceNeedsSettings: true }, true), does: fn.openVoiceSettings },
+  ask: { face: 'orb', copy: <RestOrb panel={panelOf()} revealed onOpen={fn.ask} />, live: <RestOrb panel={panelOf()} revealed onOpen={fn.ask} />, does: fn.ask },
+  hide: { face: 'orb', copy: <RestOrb panel={panelOf()} revealed onOpen={fn.ask} />, live: field({}), does: fn.closePanel, stale: mark(RUNNING) },
   open: { face: 'pill', copy: <OrbButton label="Steps" onPress={fn.expand} act="open" testId="orb" />, live: <OrbButton label="Steps" onPress={fn.expand} act="open" testId="orb" />, does: fn.expand },
   close: { face: 'island', copy: head(RUNNING), live: head(RUNNING), does: fn.collapse, stale: mark(RUNNING) },
 }
@@ -92,6 +93,37 @@ function covered(face: IslandView, copy: ReactNode, live: ReactNode) {
 const down = (el: Element) => fireEvent.pointerDown(el, { pointerId: 1, button: 0, clientX: 5, clientY: 5 })
 const up = (el: Element, x = 6) => fireEvent.pointerUp(el, { pointerId: 1, button: 0, clientX: x, clientY: 5 })
 const nothingRan = () => expect(Object.values(fn).filter(spy => spy.mock.calls.length > 0)).toEqual([])
+
+describe('the click that activates the window', () => {
+  let firstClick: (at: { down: boolean; x: number; y: number }) => void
+  beforeEach(() => {
+    window.desktopAgentAPI = { onFirstClick: (cb: typeof firstClick) => { firstClick = cb; return () => {} } } as unknown as DesktopAgentAPI
+  })
+  afterEach(() => { delete window.desktopAgentAPI; delete (document as { elementFromPoint?: unknown }).elementFromPoint })
+  const click = (down: boolean, x: number) => run(() => firstClick({ down, x, y: 150 }))
+
+  it('opens the run by its row\'s copy, unless it came up outside the row', () => {
+    covered('mark', mark(RUNNING), head(RUNNING))
+    click(true, 60)
+    click(false, 600)
+    expect(fn.expand).not.toHaveBeenCalled()
+    click(true, 60)
+    click(false, 60)
+    expect(fn.expand).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens the run also when what it opens changed between down and up', () => {
+    const at = (open: () => void) => <DesktopAgentSurface face="mark" fit={fit(false)} still={false} ghost={null} coverPress={{ mark: open }}>{mark(RUNNING)}</DesktopAgentSurface>
+    const before = vi.fn()
+    const shown = render(at(before))
+    document.elementFromPoint = () => shown.container.querySelector('[data-face="mark"]')
+    click(true, 60)
+    shown.rerender(at(fn.expand))
+    click(false, 60)
+    expect(before).not.toHaveBeenCalled()
+    expect(fn.expand).toHaveBeenCalledTimes(1)
+  })
+})
 
 describe('a press on the copy of the last face', () => {
   it.each(Object.entries(ROWS) as [Act, Row][])('%s: once on a whole click; never on the way down, dragged away, cancelled, or with no such control left', (act, { face, copy, live, does, stale, of }) => {
@@ -128,6 +160,17 @@ describe('a press on the copy of the last face', () => {
     shown.rerender(at('island', false, ROWS.stop.live))
     up(screen.getByTestId('desktop-agent-stop'))
     expect(fn.stop).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['ask', 'open'] as const)('the icon (%s) opens its face by its own press, with no control of that name on the face that comes', act => {
+    target = named(act)
+    const at = (now: IslandView, held: boolean, content: ReactNode) => <DesktopAgentSurface face={now} fit={fit(held)} still={false} ghost={null} coverPress={{ orb: fn.expand }}>{content}</DesktopAgentSurface>
+    const shown = render(at('orb', false, <RestOrb panel={panelOf()} revealed={false} label="Ask" act={act} onOpen={fn.ask} />))
+    shown.rerender(at('pill', true, field({ text: 'open Notes' })))
+    const layer = screen.getByTestId('desktop-agent-leaving')
+    down(layer)
+    up(layer)
+    expect(fn.expand).toHaveBeenCalledTimes(1)
   })
 
   // A key's click carries a `detail` of 0, as a screen reader's does.

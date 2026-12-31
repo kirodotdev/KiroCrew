@@ -339,6 +339,20 @@ export const REASON_LABEL_KEY: Record<string, string> = {
 }
 
 /**
+ * A server row as every view reads it. A remote server the gateway shares as one session
+ * has no stdio pipe to stub (`can_stub` is false), yet it has the same per-server switch,
+ * written to the same setting (an opt-out; switching on drops it, with no launch to
+ * approve). It is drawn as a switchable row, on while the gateway reports `remote_shared`.
+ * Applied once where the rows are read, so the Servers and Assessment views, the counts
+ * and the bulk actions all see the same state.
+ */
+export function remoteShareView(s: McpManagedServer): McpManagedServer {
+  if (s.remote_share !== true || s.can_stub) return s
+  // A remote server has no working-folder question, so none is asked.
+  return { ...s, can_stub: true, stub: s.remote_shared === true, cwd_proven: true }
+}
+
+/**
  * The states a row can be in, as a closed set -- deliberately not the i18n keys,
  * so "is this row shared" is a type check rather than a string compare against a
  * key that lives in 13 catalogs.
@@ -365,6 +379,9 @@ export function rowState(
 ): McpRowState {
   if (!s.can_stub) return 'no_stub'
   if (s.stub && refused?.[s.name]) return 'needs_reapproval'
+  // A remote server has no stdio env to withhold: the gateway's own answer (`remote_shared`)
+  // decides, ahead of the env rule below.
+  if (s.remote_share === true) return s.remote_shared === true ? 'shared' : 'direct'
   if (s.stub && s.pooling_blocked_by_env === true) return 'direct_env'
   // A server whose env names a vault secret is wrapped onto a backend of its
   // own: started by the gateway, but never shared. That is what `stub` means
@@ -400,9 +417,9 @@ export function stateLabelKey(state: McpRowState, refusal?: LaunchRefusal): stri
  * The one line a row's Details gives for WHY it is in its state. Read only from
  * what the gateway sent: the row's own flags and, for a paused row, its refusal.
  * A row that cannot share names its reason in this order: it opts into the
- * session label, the edition keeps it per chat, it asks for the chat's roots, it
- * is denylisted. A row with none of these has no stdio pipe. The label and the
- * edition come first because no folder answer changes them, so a server that
+ * session label, the edition keeps it per chat, it is denylisted, it asks for
+ * the chat's roots. A row with none of these has no stdio pipe. Roots come
+ * last because no folder answer changes the others, so a server that
  * also asks for roots must not offer the roots answer that would change nothing
  * (`offersRootsAnswer`).
  */
@@ -415,8 +432,8 @@ export function detailsWhyKey(
     case 'no_stub':
       if (s.session_label === true) return 'pages.mcpManagement.why_session_label'
       if (s.edition_per_chat === true) return 'pages.mcpManagement.why_edition_per_chat'
-      if (s.cwd_roots === true) return 'pages.mcpManagement.why_roots'
-      return s.denylisted ? 'pages.mcpManagement.why_credentials' : 'pages.mcpManagement.why_no_stdio'
+      if (s.denylisted) return 'pages.mcpManagement.why_credentials'
+      return s.cwd_roots === true ? 'pages.mcpManagement.why_roots' : 'pages.mcpManagement.why_no_stdio'
     case 'needs_reapproval':
       if (refusal && !launchIsApprovable(refusal)) return 'pages.mcpManagement.approval_not_approvable_here'
       if (refusal?.reason === 'added_outside_dashboard') {
@@ -477,7 +494,8 @@ export function needsCwdAnswer(s: McpManagedServer): boolean {
  * owner's answer that it does not use the folder. That answer (`not_used`)
  * disagrees with roots, so once it is saved the gateway reports the row as
  * shareable again and the offer goes. A server that also opts into the session
- * label, or that the edition keeps per chat, is never offered it: either keeps it
+ * label, that the edition keeps per chat, or that hands out credentials
+ * (`denylisted`) is never offered it: each keeps it
  * per chat whatever the folder answer says, so the offer would promise a share
  * that cannot happen.
  */
@@ -486,7 +504,8 @@ export function offersRootsAnswer(s: McpManagedServer): boolean {
     s.cwd_roots === true &&
     s.cwd_use !== 'not_used' &&
     s.session_label !== true &&
-    s.edition_per_chat !== true
+    s.edition_per_chat !== true &&
+    !s.denylisted
   )
 }
 
@@ -553,9 +572,15 @@ export function launchDiff(refusal: LaunchRefusal): {
   }
 }
 
-/** Bytes as GiB with one decimal, the number only: the unit is in the catalog. */
-export function gibNumber(bytes: number): number {
-  return Math.round((bytes / 1024 ** 3) * 10) / 10
+/**
+ * Bytes as whole MiB below 1 GiB, else GiB with one decimal, stepping by 1024 as
+ * the Services page does. A reading above zero never rounds down to 0. The
+ * number and unit only: the unit's text is in the catalog.
+ */
+export function memorySize(bytes: number): { value: number; unit: 'mb' | 'gb' } {
+  const mib = Math.round(bytes / 1024 ** 2)
+  if (mib < 1024) return { value: bytes > 0 ? Math.max(1, mib) : 0, unit: 'mb' }
+  return { value: Math.round((bytes / 1024 ** 3) * 10) / 10, unit: 'gb' }
 }
 
 /** One argv as a person would type it: an arg with a space or quote is quoted. */
@@ -606,17 +631,23 @@ export type ShareManyOutcome = {
 
 /**
  * Share each planned server, pinned to the launch read for it, then apply them
- * all at once. Each write is recorded with `defer_apply`, so the broker restarts
+ * all at once. Each write is recorded with `defer_apply`, so the broker changes
  * and open chats reset once for the whole gesture, not once per server. A failed
  * apply counts every server it would have applied as failed, as a failed write does.
  */
-export async function shareMany(plan: ReadonlyArray<{ name: string; expected: string }>): Promise<ShareManyOutcome> {
+export async function shareMany(plan: ReadonlyArray<{ name: string; expected: string; remote?: boolean }>): Promise<ShareManyOutcome> {
   const written: string[] = []
   const skipped: string[] = []
   const failed: string[] = []
   let sharingOn: boolean | undefined
-  for (const { name, expected } of plan) {
+  for (const { name, expected, remote } of plan) {
     try {
+      if (remote) {
+        // No launch to approve: the write only drops the operator's opt-out.
+        await api.mcpGatewaySetStub(name, true)
+        written.push(name)
+        continue
+      }
       const w = await api.mcpGatewaySetStub(name, true, expected, true, undefined, false, true)
       if (w.stubbed?.includes(name)) written.push(name)
       else skipped.push(name)

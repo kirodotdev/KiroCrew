@@ -166,7 +166,7 @@ test('missing configured model and no inherited vectors: short pointer to the fi
   // …so the setup status in the Embedding Model card renders the SHORT pointer, not the message or the path.
   const pointer = page.getByTestId('embedding-setup-error-pointer')
   await expect(pointer).toHaveCount(1)
-  await expect(pointer).toContainText('memory uses keyword search meanwhile')
+  await expect(pointer).toContainText('Memory uses keyword search meanwhile')
   await expect(pointer).not.toContainText('No file at that path.')
   // The destination is named once, by the link; the prose stops at the consequence.
   await expect(pointer).not.toContainText('Fix the path')

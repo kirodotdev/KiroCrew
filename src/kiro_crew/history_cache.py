@@ -388,8 +388,8 @@ class _SearchTextCache(Generic[_V]):
                 self._refused += 1
                 self._refused_since_prune += 1
                 warn = not self._warned
-                self._warned = True
                 if warn:
+                    self._warned = True
                     logger.warning(
                         "search memo %s hit its %d MB ceiling (%d entries, %d "
                         "admitted); sessions past it fall back to re-reading "

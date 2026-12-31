@@ -16,7 +16,7 @@ Composed onto :mod:`kiro_crew.slack.handler`; see
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from kiro_crew.slack.handler import (
@@ -326,6 +326,7 @@ async def post_linked_approval(
     thread_trust: bool = False,
     offer_trust: bool = True,
     requester: str = "",
+    withdrawn: Callable[[], bool] | None = None,
 ) -> str | None:
     """Mirror a dashboard tool-approval prompt into a linked Slack thread.
 
@@ -345,7 +346,10 @@ async def post_linked_approval(
     (a Conductor thread's conductor) the button reads "Trust this thread". With
     ``offer_trust`` False (Approve already covers the session) neither is drawn.
 
-    Returns the Slack message ts on success, or ``None`` if the post failed.
+    A post Slack refuses with a 429 waits and is sent again (:func:`retry.post_card`),
+    unless *future* is answered or *withdrawn* says not to ask in the thread any more.
+
+    Returns the Slack message ts on success, or ``None`` if no card was posted.
     The caller (``_on_permission_prompt`` in chat_turn/permission_prompt.py) treats ``None``
     as "delivery failed" and surfaces it rather than silently parking on an unanswerable prompt.
 
@@ -400,9 +404,15 @@ async def post_linked_approval(
         thread_trust=thread_trust,
         offer_trust=offer_trust,
     )
+    from kiro_crew.slack.retry import post_card
+
+    def _unwanted() -> bool:
+        return (future is not None and future.done()) or (withdrawn is not None and withdrawn())
+
     try:
-        approval_ts = await slack.post_blocks(
-            channel, blocks, "Manual approval required", thread_ts
+        approval_ts = await post_card(
+            lambda: slack.post_blocks(channel, blocks, "Manual approval required", thread_ts),
+            unwanted=_unwanted,
         )
     except Exception:
         logger.warning(
@@ -411,6 +421,8 @@ async def post_linked_approval(
             request_id,
             exc_info=True,
         )
+        return None
+    if approval_ts is None:
         return None
     _linked_approvals[f"{channel}:{approval_ts}"] = _LinkedApproval(
         request_id, session_key, trust_grantable, slot_key, future, requester
@@ -538,9 +550,9 @@ def _build_approval_blocks(
     from kiro_crew.slack.format import escape_mrkdwn
 
     def _esc(text: str) -> str:
-        # A code channel's card lands in a shared channel: agent-authored text
-        # must not carry <!channel>/<@U…> entities into it.
-        return escape_mrkdwn(text) if channel_trust else text
+        # Agent-authored text must not carry <!channel>/<@U…> entities into any
+        # card, a DM's included, as approval_card.py's cards already escape.
+        return escape_mrkdwn(text)
 
     footer = f":lock: {tag}*{_esc(title_safe)}*"
     if event.tool_purpose:
@@ -582,15 +594,14 @@ def _build_approval_blocks(
             if input_is_hidden(part):
                 blocks.append(input_hidden_block())
                 continue
-            # The input can close the code fence itself, so on a code channel's
-            # card its entities are escaped too, not only the footer's.
+            # The input can close the code fence itself, so its entities are
+            # escaped too, not only the footer's.
             part = _esc(part)
-            if channel_trust:
-                # A literal fence in the input would end the code block, and the
-                # rest would render as formatted text styled like the card's own.
-                from kiro_crew.slack.format import CODE_FENCE_STAND_IN
+            # A literal fence in the input would end the code block, and the
+            # rest would render as formatted text styled like the card's own.
+            from kiro_crew.slack.format import CODE_FENCE_STAND_IN
 
-                part = part.replace("```", CODE_FENCE_STAND_IN)
+            part = part.replace("```", CODE_FENCE_STAND_IN)
             # Truncate with marker if exceeds Slack limit
             if len(part) > _SLACK_SECTION_TEXT_LIMIT:
                 part = (

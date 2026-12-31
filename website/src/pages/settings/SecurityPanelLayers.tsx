@@ -5,14 +5,16 @@
  * `FEATURE_LABEL_KEY` and `FEATURE_DESCRIPTION_KEY`.
  */
 import React from 'react'
+import { useQuery } from '@tanstack/react-query'
 import {
   ShieldCheck, Lock, Eye, EyeOff, FileWarning, Terminal, Globe, Fingerprint, KeyRound, ScanLine,
   Layers, AlertTriangle, CheckCircle2,
 } from 'lucide-react'
 import { Badge } from '../../components/ui'
+import ErrorNotice from '../../components/ErrorNotice'
 import { SettingsSection, SettingsCard } from '../../components/settings'
 import { i18nT } from '../../i18n/t'
-import { ControlSettingsLink } from './PostureDisclosure'
+import { ControlSettingsLink, NotRecordingBadge, RecordingProblemNotice, securityPostureQuery } from './PostureDisclosure'
 
 /* ── Security feature registry ──
  *
@@ -124,7 +126,12 @@ function layerLabel(layer: SecurityLayer): string {
 }
 
 /* ── Feature row ── */
-function FeatureRow({ feature }: { feature: SecurityFeature }) {
+function FeatureRow({ feature, mark = <CheckCircle2 size={14} className="text-ok shrink-0 mt-1" />, notice }: {
+  feature: SecurityFeature
+  /** The row's state mark; null claims nothing. */
+  mark?: React.ReactNode
+  notice?: React.ReactNode
+}) {
   return (
     <div className="flex items-start gap-3 py-2.5 group">
       <div className="mt-0.5 shrink-0 w-7 h-7 rounded-md bg-accent-subtle flex items-center justify-center text-accent">
@@ -136,10 +143,40 @@ function FeatureRow({ feature }: { feature: SecurityFeature }) {
           <Badge variant={layerColor(feature.layer)}>{layerLabel(feature.layer)}</Badge>
         </div>
         <div className="text-[12px] text-muted mt-0.5 leading-relaxed">{i18nT(FEATURE_DESCRIPTION_KEY[feature.key])}</div>
+        {notice}
         <ControlSettingsLink controlKey={feature.key} />
       </div>
-      <CheckCircle2 size={14} className="text-ok shrink-0 mt-1" />
+      {mark}
     </div>
+  )
+}
+
+/** The SEL row follows the live posture answer (the posture section's query, one
+ *  shared cache entry): the log can stop recording while the layer still ships.
+ *  Until that answer is read the row carries no mark. */
+function SelAuditRow({ feature }: { feature: SecurityFeature }) {
+  const { data: posture, isLoading, isError, error } = useQuery(securityPostureQuery)
+  if (isLoading) return <FeatureRow feature={feature} mark={null} />
+  const audit = isError ? undefined : posture?.controls.find(c => c.key === 'audit_surfaces')
+  if (!audit || audit.unavailable) {
+    // A failed read gives its own message; a control the gateway could not
+    // resolve has none. askAgent on: a read-only list holds nothing to lose.
+    return (
+      <FeatureRow
+        feature={feature}
+        mark={<Badge variant="warn" className="shrink-0"><AlertTriangle className="lucide-inline" /> {i18nT('pages.settings.postureDisclosure.unavailable')}</Badge>}
+        notice={<ErrorNotice variant="inline" impact="partial" askAgent
+          message={error?.message || i18nT('pages.settings.postureDisclosure.live_count_unavailable')} />}
+      />
+    )
+  }
+  if (!audit.recording_problem) return <FeatureRow feature={feature} />
+  return (
+    <FeatureRow
+      feature={feature}
+      mark={<NotRecordingBadge />}
+      notice={<RecordingProblemNotice problem={audit.recording_problem} />}
+    />
   )
 }
 
@@ -149,7 +186,9 @@ export function LayersSection() {
     <SettingsSection title={i18nT('pages.settings.securityPanel.defense_in_depth_architecture')} hint={i18nT('pages.settings.securityPanel.kirocrew_implements_6_security_layers_each_layer')}>
       <SettingsCard>
         <div className="divide-y divide-border">
-          {FEATURES.map(f => <FeatureRow key={f.key} feature={f} />)}
+          {FEATURES.map(f => f.key === 'sel_audit'
+            ? <SelAuditRow key={f.key} feature={f} />
+            : <FeatureRow key={f.key} feature={f} />)}
         </div>
       </SettingsCard>
     </SettingsSection>

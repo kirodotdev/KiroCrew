@@ -125,6 +125,7 @@ def probe(name: str) -> dict[str, object]:
     purged = sys.modules.pop(owner_name)
     fresh = importlib.import_module(owner_name)
     result["reimport_is_new"] = fresh is not purged
+    held = getattr(fresh, attribute)
     setattr(fresh, attribute, SENTINEL)
 
     try:
@@ -135,6 +136,8 @@ def probe(name: str) -> dict[str, object]:
     else:
         result["read_resolves"] = read == SENTINEL
         result["read"] = SENTINEL if read == SENTINEL else f"{type(read).__name__} from elsewhere"
+    # A module that a later probe imports for the first time may need the real value.
+    setattr(fresh, attribute, held)
 
     result["retained"] = sorted(
         attr

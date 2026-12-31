@@ -1,5 +1,6 @@
 import { memo } from 'react'
-import { Anchor, ChevronRight, Info, Layers, RotateCcw, TriangleAlert } from 'lucide-react'
+import { motion } from 'framer-motion'
+import { AlarmClock, Anchor, ChevronRight, Info, Layers, MessageSquareReply, RotateCcw, TriangleAlert } from 'lucide-react'
 
 import { i18nT } from '../../i18n/t'
 import { DENY_REASON_MARKER } from '../../utils/denyReason'
@@ -7,6 +8,7 @@ import { useRowDisclosure } from './rowDisclosure'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import type { ChatMessage } from '../../types'
 import { TURN_OPENER_ROLES } from './groupDisplayItems'
+import { readEnvelope, withoutEnvelope } from './sessionRelay'
 
 /**
  * The synthetic-continuation prefixes the gateway prepends when it recovers a
@@ -15,7 +17,7 @@ import { TURN_OPENER_ROLES } from './groupDisplayItems'
  * STALE_RECOVERY_PREFIX, TOOL_STALL_RECOVERY_PREFIX, CONN_RECOVERY_PREFIX,
  * BUSY_RECOVERY_PREFIX, POSTTOKEN_RECOVERY_PREFIX,
  * EMPTY_RESPONSE_RECOVERY_PREFIX, COMPACTION_RECOVERY_PREFIX,
- * HOOK_CONTINUATION_RECOVERY_PREFIX, HOOK_HALTED_RECOVERY_PREFIX,
+ * HOOK_CONTINUATION_RECOVERY_PREFIX, HOOK_HALTED_RECOVERY_PREFIX, APPROVAL_ANSWERED_RECOVERY_PREFIX,
  * SUBAGENT_SYNTHESIS_PREFIX).
  *
  * Detection is by content prefix rather than a meta flag on purpose: the rows
@@ -33,12 +35,16 @@ export type RecoveryKind =
   | 'posttoken'
   | 'empty'
   | 'promise_only'
+  | 'approval_answered'
   | 'compaction'
   | 'manual'
+  | 'auto_resume'
   | 'refusal_fallback'
   | 'hook'
   | 'hook_halted'
   | 'synthesis'
+  /** A wake-up the chat's own agent set (`meta.wake`, {@link resolveWakeCard}). */
+  | 'wake'
   /**
    * Catch-all for an `inject` row this build has no dedicated prefix for — a
    * gateway newer than the frontend, or a shape nobody has written copy for yet.
@@ -71,6 +77,9 @@ const PREFIXES: ReadonlyArray<[RecoveryKind, string]> = [
   ['posttoken', '[Interrupted turn — automatic recovery]'],
   ['empty', '[Empty response — automatic recovery]'],
   ['promise_only', '[Unfinished action — automatic recovery]'],
+  // Not a recovery: a person answered an approval card after its turn had gone on
+  // without the answer, and this prompt tells the agent.
+  ['approval_answered', '[Approval answered]'],
   // The context window filled mid-turn, the backend summarized, and the turn
   // then ended without finishing the request. Distinct from `posttoken`: nothing
   // errored and nothing was lost — the earlier messages were deliberately
@@ -81,6 +90,9 @@ const PREFIXES: ReadonlyArray<[RecoveryKind, string]> = [
   // the same shape (an `inject` continuation the model reads), but its copy must
   // not claim an automatic recovery — a person pressed Continue.
   ['manual', '[Continue — requested by the user]'],
+  // The same continuation when nobody asked: the resume after a restart, an agent's
+  // retry of a chat. Its copy must not name the reader.
+  ['auto_resume', '[Continue — automatic]'],
   // A content-filter refusal landed after the turn had already run tools, and a
   // fallback model is configured. The user's message is not replayed (the tools
   // would run twice); the session is moved to the fallback model and handed the
@@ -145,6 +157,11 @@ export interface ParsedRecovery {
   /** The verbatim injected prompt, minus the prefix line. */
   body: string
 }
+
+/** Leads in the gateway's prompt about a late approval answer (`approval_defer.py`). */
+const FURTHER_QUESTION = 'It is a further question about this call: '
+const ANSWER_NOTE = '\nIt did not run.\nThey wrote: '
+const ANSWER_NOTE_END = '\nDo not make it again.'
 
 /**
  * Parse a recovery continuation into card fields, or null when `content` is not
@@ -214,6 +231,25 @@ export function parseRecoveryMessage(content: string): ParsedRecovery | null {
     }
   }
 
+  if (kind === 'approval_answered') {
+    // The gateway's own wording: the answer on the first line, the call on the next. The
+    // rest is for the agent, so opened, the row shows the call and the person's own note.
+    const [answer = '', call = '', next = ''] = body.split('\n')
+    const about = next.startsWith(FURTHER_QUESTION) ? next.slice(FURTHER_QUESTION.length) : ''
+    const noteAt = body.lastIndexOf(ANSWER_NOTE)
+    const note = noteAt < 0 || !body.endsWith(ANSWER_NOTE_END) ? '' : body.slice(noteAt + ANSWER_NOTE.length, -ANSWER_NOTE_END.length)
+    return {
+      kind,
+      title: answer.startsWith('The approval card for this call closed')
+        ? i18nT('pages.chat.recoveryCard.approval_card_closed')
+        : answer.startsWith('The person rejected')
+        ? i18nT('pages.chat.recoveryCard.approval_answered_no')
+        : i18nT('pages.chat.recoveryCard.approval_answered_yes'),
+      detail: '',
+      chip: call,
+      body: [call, about, note].filter(Boolean).join('\n'),
+    }
+  }
   if (kind === 'promise_only') {
     // The turn announced an immediate action ("I'll do that now") then yielded
     // without doing it. Title states the event; detail names the cause + the one
@@ -240,12 +276,15 @@ export function parseRecoveryMessage(content: string): ParsedRecovery | null {
     }
   }
 
-  if (kind === 'manual') {
+  if (kind === 'manual' || kind === 'auto_resume') {
     // One card covers Continue after an interruption and after a clean finish, so
     // the detail claims neither; past tense because it outlives the turn.
     return {
       kind,
-      title: i18nT('pages.chat.recoveryCard.continued_by_you'),
+      title:
+        kind === 'manual'
+          ? i18nT('pages.chat.recoveryCard.continued_by_you')
+          : i18nT('pages.chat.recoveryCard.continued_automatically'),
       detail: i18nT('pages.chat.recoveryCard.sent_without_a_new_instruction'),
       chip: '',
       body,
@@ -398,6 +437,9 @@ export type InjectKind =
   | 'workflow'
   | 'heartbeat'
   | 'subagent_health'
+  | 'terminal_run'
+  | 'approval_answered'
+  | 'webhook'
 
 /**
  * Whether each gateway-stamped inject kind OPENS a turn of its own, or
@@ -446,6 +488,13 @@ export const INJECT_KIND_OPENS_TURN: Readonly<Record<InjectKind, boolean>> = {
   heartbeat: true,
   // A running sub-agent's health notice: it wakes the parent to decide, a dispatch of its own.
   subagent_health: true,
+  // A command the user ran in the terminal ended: a dispatch of its own.
+  terminal_run: true,
+  // A person answered an approval card after its turn went on: a dispatch of its own, and
+  // other requests can stand between it and the one that made the call.
+  approval_answered: true,
+  // A message a program sent on a webhook connection: a dispatch of its own.
+  webhook: true,
 }
 
 /**
@@ -527,18 +576,50 @@ export function resolveInjectCard(m: { content: string; meta?: Record<string, un
     kind !== 'workflow' &&
     kind !== 'heartbeat' &&
     kind !== 'resource' &&
-    kind !== 'subagent_health'
+    kind !== 'subagent_health' &&
+    kind !== 'terminal_run' &&
+    kind !== 'approval_answered'
   ) {
     return null
   }
 
+  const ofRun = kind === 'terminal_run'
   return {
     kind: 'generic',
-    title: i18nT('pages.chat.recoveryCard.system_notice'),
-    detail: i18nT('pages.chat.recoveryCard.injected_by_the_gateway'),
+    title: ofRun ? i18nT('pages.chat.recoveryCard.command_finished') : i18nT('pages.chat.recoveryCard.system_notice'),
+    detail: ofRun ? i18nT('pages.chat.recoveryCard.output_sent_to_the_agent') : i18nT('pages.chat.recoveryCard.injected_by_the_gateway'),
     chip: '',
     body: m.content ?? '',
   }
+}
+
+/**
+ * The note a wake-up's row gets, or null for any other row. The row's role is `user`, as
+ * a peer's message, because it opens a turn as one does; the gateway marks it with
+ * `meta.wake` (`channel_host/wake_receiver.py`), which no client can send. `envelope`
+ * names the gateway's own words in it, so the closed note reads the reminder alone.
+ */
+export function resolveWakeCard(m: Pick<ChatMessage, 'role' | 'content' | 'meta'>): ParsedRecovery | null {
+  const wake = (m.meta as { wake?: unknown } | undefined)?.wake
+  if (m.role !== 'user' || !wake || typeof wake !== 'object') return null
+  const body = m.content ?? ''
+  return {
+    kind: 'wake',
+    title: i18nT('pages.chat.recoveryCard.wake_up'),
+    detail: withoutEnvelope(body, readEnvelope((wake as { envelope?: unknown }).envelope)) ?? '',
+    chip: '',
+    body,
+  }
+}
+
+/** The folded note a row draws as, or null when another renderer owns it. */
+export const resolveNoteCard = (m: ChatMessage): ParsedRecovery | null =>
+  m.role === 'inject' ? resolveInjectCard(m) : resolveWakeCard(m)
+
+/** The `inject` row that goes on with a turn: a Resume press (`manual`), or a resume nobody pressed (`auto_resume`). */
+export const isResumePress = (m: ChatMessage): boolean => {
+  const kind = m.role === 'inject' ? resolveInjectCard(m)?.kind : undefined
+  return kind === 'manual' || kind === 'auto_resume'
 }
 
 /**
@@ -554,7 +635,13 @@ export function resolveInjectCard(m: { content: string; meta?: Record<string, un
  * virtualized, so a scrolled-away row remounts collapsed. Same behaviour as
  * NudgeCard.
  */
-export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: ParsedRecovery; disclosureKey?: string }) {
+export default memo(function RecoveryCard({ parsed, disclosureKey, layoutId }: {
+  parsed: ParsedRecovery
+  disclosureKey?: string
+  /** A steered resource wake's shared `layoutId` (`resourceWakeLayoutId`): the
+   *  card it drains as is the same element as its steer row. */
+  layoutId?: string
+}) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [expanded, setExpanded] = useRowDisclosure(disclosureKey, false)
   const { kind, title, detail, chip, body } = parsed
@@ -569,11 +656,14 @@ export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: P
     kind === 'posttoken' ||
     kind === 'empty' ||
     kind === 'promise_only' ||
+    kind === 'approval_answered' ||
     kind === 'compaction' ||
     kind === 'manual' ||
+    kind === 'auto_resume' ||
     kind === 'refusal_fallback' ||
     kind === 'hook' ||
     kind === 'synthesis' ||
+    kind === 'wake' ||
     kind === 'generic'
   // Synthesis is routine, but the retry glyph would misdescribe it — nothing is
   // being retried, several results are being folded into one. Layers says that.
@@ -587,12 +677,17 @@ export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: P
         ? Info
         : kind === 'hook'
           ? Anchor
-          : routine
-            ? RotateCcw
-            : TriangleAlert
+          : kind === 'approval_answered'
+            ? MessageSquareReply
+            : kind === 'wake'
+              ? AlarmClock
+              : routine
+                ? RotateCcw
+                : TriangleAlert
 
   return (
-    <div
+    <motion.div
+      layoutId={layoutId}
       className="self-center w-full max-w-full min-w-0 rounded-md ring-1 ring-inset forced-colors:border ring-border bg-card text-muted animate-scale-in"
       data-testid="recovery-card"
       data-kind={kind}
@@ -641,6 +736,6 @@ export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: P
           {body}
         </div>
       )}
-    </div>
+    </motion.div>
   )
 })

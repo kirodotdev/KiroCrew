@@ -8,9 +8,9 @@ page's hooks and the step agent's own spec hooks, through
 :class:`~kiro_crew.messaging.tool_hooks.ChannelTurnHooks`.
 
 Every fire runs inside :func:`~kiro_crew.hook_event_governance.governed_as` for the
-agent the session runs at that moment and the run's app, so the hook runner judges
-each hook, just before it runs, under the profile bound to that agent or app, not
-only the one the session key resolves.
+agent the session runs at that moment and the run's app, so the hook runner, just
+before each hook runs, asks the surface's profile as on any fire and then the profiles
+bound to that agent and that app; any refusal refuses, so they only narrow.
 """
 
 from __future__ import annotations

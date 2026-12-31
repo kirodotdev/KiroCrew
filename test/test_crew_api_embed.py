@@ -12,13 +12,13 @@ from __future__ import annotations
 import asyncio
 import html
 import json
-import shutil
 import subprocess
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
 import pytest_asyncio
+from node_vm_child import require_node
 from test_crew_api_app_credential import _bearer, _error, _grant, _send
 from test_crew_api_app_credential import audit as _audit_fixture
 from test_crew_api_app_credential import clear_nonces as _clear_nonces_fixture
@@ -32,6 +32,7 @@ from test_crew_api_grant_turn import (  # noqa: F401 -- the autouse fixture regi
     OWNER,
     ROSTER,
     _hermetic_home,
+    _verify,
 )
 from test_crew_api_grant_turn import client as _grant_turn_client
 from test_crew_api_public_approvals_app import AS_APP, AS_OTHER_APP, OWNER_ROUTE, _waiting
@@ -69,6 +70,7 @@ def grants(monkeypatch) -> Mock:
             "grant",
             "active_now",
             "stopped_in_memory",
+            "verify",
         ]
     )
     found.holds_scope.return_value = True
@@ -79,6 +81,7 @@ def grants(monkeypatch) -> Mock:
     found.grant.side_effect = lambda grant_id: {"client_name": f"Notely <{grant_id}>"}
     found.active_now.return_value = True
     found.stopped_in_memory.return_value = False
+    found.verify.side_effect = _verify
     monkeypatch.setattr(la, "gateway_local_authorization", lambda: found)
     monkeypatch.setattr(crew_api_grant_turn, "_bot_identities", lambda cfg: dict(ROSTER))
     monkeypatch.setattr(crew_api_grant_turn.KiroCrewConfig, "load", lambda: object())
@@ -367,9 +370,7 @@ return {
 def page_scripts() -> dict[str, Any]:
     """Run the shipped scripts with fake DOM and fetch, without a gateway or timers, in
     ONE Node child for the module (testing conventions D8)."""
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
+    node = require_node()
     drivers = {
         "answer": _ANSWER_DRIVER.replace(
             "SCRIPTS", json.dumps({"confirm": embed.page.CONFIRM_JS, "frame": embed.page.EMBED_JS})

@@ -33,6 +33,13 @@ export const BasePathCtx = createContext<string | null>(null)
  */
 export const ChatProjectDirCtx = createContext<string | null>(null)
 
+/** The local chat slot a transcript's file peek reads on behalf of, sent as
+ *  `?slot=` so the gateway can refuse a chat that runs on a remote
+ *  environment (its files are not this machine's). Read by the peek alone.
+ *  Null outside a chat and for another gateway's rows (the crew window); a
+ *  link under a null slot gets no peek. */
+export const ChatSlotCtx = createContext<string | null>(null)
+
 /**
  * Whether the chat a transcript belongs to is confirmed to run on this computer
  * (`useSlotRunsHere`). A path in a chat that runs in a session environment names
@@ -61,6 +68,13 @@ export const CompactImagesCtx = createContext<boolean>(false)
  * Default false.
  */
 export const ReadOnlyCodeCtx = createContext<boolean>(false)
+
+/**
+ * When true, raw HTML in the subtree's messages shows as the characters that
+ * were typed (`remarkLiteralHtml`). For a user's own message
+ * (`renderUserContent`), whose `softBreaks` renderers read it. Default false.
+ */
+export const LiteralHtmlCtx = createContext<boolean>(false)
 
 /**
  * When true, the subtree is a copy of another row's text (the sent quote
@@ -224,6 +238,9 @@ export type SessionActions = {
    *  (see `sessionKeyFromShort`). Absent on surfaces that render markdown with no
    *  message identity, and there NO short name resolves — the full key still does. */
   writtenAtEpoch?: number
+  /** Chat message text: offer a plain click on a chat link to a routed app page's
+   *  `useClaimChatLinks` claim before the session switcher opens it. */
+  claimChatLinks?: boolean
 }
 export const SessionActionCtx = createContext<SessionActions>({})
 

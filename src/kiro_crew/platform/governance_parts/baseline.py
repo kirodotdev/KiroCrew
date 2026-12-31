@@ -118,6 +118,7 @@ BASELINE_UNGATED: Dict[str, str] = {
     "crew_sandbox_min_level can only raise it (RFC D7)",
     "command_chains": "ordinal; unnamed keeps the whole-command reading",
     "mcp": _OPEN + "MCP servers are meant to be governed by KAS and KGL",
+    "mcp_servers": _OPEN + "every MCP server runs unless a policy names the key",
     "unattended_web_tools": _OPEN
     + "with no `ask` rule on `web_fetch` or `web_search`, trust approves them as before",
     "tools": _OPEN + "a remote policy that names tools still decides; each call meets its own rows",

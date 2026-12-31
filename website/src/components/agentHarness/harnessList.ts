@@ -34,6 +34,15 @@ const PINNED_ORDER = [KAS, STRANDS]
 export const stable = (value: string) => value === DEFAULT_ACP_BACKEND
 
 /**
+ * The detail sentence of an installed harness on both screens: ready to use, or which
+ * release it must be when the gateway could not read the one installed.
+ */
+export const agentInstalledLine = (name: string, row: AcpBackendProbe): string =>
+  row.required_version
+    ? i18nT('components.kiroPrerequisiteGate.agent_version_unreadable_detail', { name, version: row.required_version })
+    : i18nT('components.kiroPrerequisiteGate.agent_ready_to_use', { name })
+
+/**
  * The one harness list Settings > Agent Harness and first-run setup both read:
  * which ids get a row, in what order, which may be switched to, each row's
  * install and use verdict, its display name and its status sentence. Pure: the
@@ -243,6 +252,8 @@ export function harnessList({ backends, selectable, current }: {
    */
   const status = (value: string): { text: string; named?: boolean } => {
     const row = probe(value)
+    if (row?.policy_denied === true)
+      return { text: row.policy_refusal || i18nT('components.kiroPrerequisiteGate.agent_policy_denied') }
     if (buildExcluded(value)) return { text: i18nT('pages.developer.agentBackendTab.not_offered_by_this_build') }
     if (row?.sandbox_refusal) return { text: sandboxRefusalLine(value), named: true }
     if (row?.installed === 'missing' && row.found_version)

@@ -224,7 +224,8 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
         ),
         "apps/app_redaction.py": (
             "redacted_for_app: the output of a gh command the gateway ran for an app, the "
-            "reply an app's agent turn hands back, a pooled turn's tool title and a pull "
+            "reply an app's agent turn hands back, the error a failed one raises, a pooled "
+            "turn's tool title and a pull "
             "request an app reads through ctx.source go to the app's own code, never the "
             "owner alone"
         ),
@@ -273,6 +274,14 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
             "SSE stream or an HTTP request the owner does not alone read receives is redacted "
             "in full"
         ),
+        "dashboard/short_list.py": (
+            "_save and _body: the saved short session rows outlive the owner's setting on "
+            "disk, and one answer serves the owner and a Shared Crew teammate alike"
+        ),
+        "dashboard/short_list_boot.py": (
+            "_held_against_transcripts: a row made from a transcript's first line is shown "
+            "to the same readers as the saved ones, so it is redacted the same way"
+        ),
         "dashboard/slot_list_pass.py": (
             "_serialize: a shared slot list pass for any audience whose redaction does not "
             "stand down runs in full, since a trailing pass runs in its first caller's "
@@ -311,6 +320,10 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
         "security/blocked_links.py": (
             "_credential_clean decides whether a blocked link can open without sending a "
             "credential: a safety decision"
+        ),
+        "security/mcp_body_fields.py": (
+            "_has_credential and _credential_matches decide whether a listed MCP body field "
+            "over the scan limit is refused for a credential: a refusal gate"
         ),
         "security/deny_gate.py": (
             "_audit_clip: the SEL rows of the deny and injection gates, scanned before "

@@ -20,6 +20,7 @@ function isGoogleRegistrySlug(slug: string): boolean {
 export const KEPT_SETTING_IDS: ReadonlyMap<string, string> = new Map([
   ['developer.who-decides-whether-to-wake', 'developer.which-judge-answers'],
   ['developer.model-at-your-model-provider', 'developer.model-for-the-small-model-judge'],
+  ['connections.remember-sign-ins-across-sessions', 'connections.remember-mcp-sign-ins-across-sessions'],
 ])
 
 /**
@@ -198,6 +199,18 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     occurrence: 1,
     params: { section: 'posture' },
     settingId: 'security.config-pending',
+  },
+  // The card for Bots that went missing (SecurityPanelBotsMissing.tsx), in the same
+  // banner and with the same wait as the cards above.
+  {
+    id: 'security.bots-missing',
+    labelKey: 'components.notifications.systemNote.bots_missing_title',
+    descriptionKey: 'pages.settings.securityPanel.botsMissing.search_description',
+    tab: 'security',
+    type: 'buttonGroup',
+    occurrence: 1,
+    params: { section: 'posture' },
+    settingId: 'security.bots-missing',
   },
   {
     id: 'security.trust-this-machine-s-tailnet-name',
@@ -446,6 +459,18 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     occurrence: 1,
     settingId: 'instances.remote-control',
   },
+  {
+    // The phone card is raw markup too; both of its forms carry this id.
+    // find_ui names it in every build, on purpose: its index is one file shipped to
+    // all of them. Where suppressOverviewBuiltin removes the card, its link opens
+    // Remote Crew without it; the dashboard's own searches withhold the entry there.
+    id: 'instances.phone-access',
+    labelKey: 'components.tailnetMobile.card_title',
+    tab: 'instances',
+    type: 'buttonGroup',
+    occurrence: 1,
+    settingId: 'instances.phone-access',
+  },
   // BotChannelPanel's SecretFields take their labels from each channel's spec, so the
   // extractor never sees them; each spec passes a literal catalog key, indexed here.
   {
@@ -571,7 +596,28 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     type: 'buttonGroup',
     occurrence: 1,
   },
-  // Settings → Connections opens one OAuth app part per PRE-REGISTERED registry
+  // Settings → Connections & MCP's two pages, so a search for the page itself
+  // finds it. Each `settingId` is the page's heading (ConnectionsMcpPanel.tsx).
+  {
+    id: 'connections.connections',
+    labelKey: 'pages.connectionsPage.connections',
+    tab: 'connections',
+    params: { sub: 'connections' },
+    type: 'buttonGroup',
+    occurrence: 1,
+    settingId: 'connections.connections',
+  },
+  {
+    id: 'connections.mcp-servers',
+    labelKey: 'nav.mcp_servers',
+    descriptionKey: 'pages.capabilitiesPage.mcp_servers_description',
+    tab: 'connections',
+    params: { sub: 'mcp-servers' },
+    type: 'buttonGroup',
+    occurrence: 1,
+    settingId: 'connections.mcp-servers',
+  },
+  // Its Connections page opens one OAuth app part per PRE-REGISTERED registry
   // provider, so the parts are data, not JSX the extractor can see. Derive an
   // entry per provider from the registry itself. A hit opens that card's part
   // (ConnectionsPage reads the highlight), and `settingId` is what lets the
@@ -587,6 +633,7 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
       labelSuffix: provider.name,
       descriptionKey: 'pages.settings.connectionsPanel.oauth_app_search_description',
       tab: 'connections',
+      params: { sub: 'connections' },
       type: 'input',
       occurrence: 1,
       settingId: `connections-oauth-client-${provider.slug}`,
@@ -597,6 +644,7 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     labelSuffix: 'Google',
     descriptionKey: 'pages.settings.connectionsPanel.oauth_app_google',
     tab: 'connections',
+    params: { sub: 'connections' },
     type: 'input',
     occurrence: 1,
     settingId: 'connections-oauth-client-google',

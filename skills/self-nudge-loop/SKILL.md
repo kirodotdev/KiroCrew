@@ -19,7 +19,7 @@ Use when the user wants:
 Do NOT use for:
 - work best run in fresh isolated session → use plain `cron_add`
 - parallel independent tasks → use `spawn_run`
-- external-system callbacks → use `register_hook`
+- external-system callbacks → use `webhook_connection` (wakes this chat) or `register_hook` (a separate session)
 
 ## Feature flag
 

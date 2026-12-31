@@ -162,8 +162,8 @@ def copilot_mcp_config(elements: list[Any]) -> dict[str, Any] | None:
     ``name``, ``command``, ``args``, ``env`` as name/value pairs). Only stdio
     elements are taken -- an element carrying ``url`` stays on the wire, where
     Copilot CLI accepts it. ``tools: ["*"]`` because the projection already decided
-    which servers enter the array; narrowing a server per tool withholds it whole
-    (``providers/mirrors/copilot.py``), so there is nothing finer to say here.
+    which servers enter the array, and Crew's relay hides a switched-off tool in front
+    of its server (``acp/mcp_relay_launch.py``), so there is nothing finer to say here.
     ``None`` when no stdio element is left, so no file and no argument is added.
     """
     servers: dict[str, Any] = {}

@@ -104,8 +104,10 @@ def rewrite_counter_fixture(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
 
 
 def _bump_mtime(path: Path) -> None:
+    """Move *path*'s mtime two seconds ahead: a step that a volume with coarse stamps
+    (whole seconds on HFS+, two seconds on FAT) still stores as a different stamp."""
     st = path.stat()
-    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
 
 
 @contextlib.contextmanager

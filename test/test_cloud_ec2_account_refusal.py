@@ -24,12 +24,12 @@ _VCPU_REASON = (
     "(RequestToken: f52f585a, HandlerErrorCode: InvalidRequest)"
 )
 _QUOTA_LEAD = (
-    "cloudformation deploy failed: this AWS account's vCPU quota in this Region has no "
+    "creating the stack failed: this AWS account's vCPU quota in this Region has no "
     "room for the {vcpu} vCPU of the {label} size: request a higher Running On-Demand "
     "Standard instances quota (L-1216C47A) in Service Quotas{smaller} and retry — aws: [ERROR]:"
 )
 _VALIDATION_LEAD = (
-    "cloudformation deploy failed: this AWS account is still being validated for "
+    "creating the stack failed: this AWS account is still being validated for "
     "launches in this Region: AWS emails you when it is done (usually within minutes, "
     "up to 4 hours), then retry — aws: [ERROR]:"
 )

@@ -195,7 +195,9 @@ def step_input_denial(
         _validate_tool_name(
             title,
             is_shell=bool(getattr(event, "is_shell", False)),
-            canonical_name=str(getattr(event, "tool_name", "") or ""),
+            canonical_name=str(
+                getattr(event, "tool_name", "") or getattr(event, "harness_tool_id", "") or ""
+            ),
         )
     except ValueError as e:
         return str(e)

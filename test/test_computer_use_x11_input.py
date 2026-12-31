@@ -1056,6 +1056,120 @@ def test_send_chord_reads_the_second_layout(display: FakeDisplay, conn: xw.X11Co
     assert display.fake_inputs == []
 
 
+#: Keys of a ``us,ru`` map as ``xmodmap -pke`` prints them, and of a ``us,gr`` one:
+#: the Greek layout types ';' on the q key.
+US_RU_KEYS: dict[int, tuple[int, ...]] = {
+    12: (0x33, 0x23, 0x33, 0x6B0),
+    34: (0x5B, 0x7B, 0x6C8, 0x6E8),
+    39: (0x73, 0x53, 0x6D9, 0x6F9),
+    54: (0x63, 0x43, 0x6D3, 0x6F3),
+}
+US_GR_KEYS: dict[int, tuple[int, ...]] = {
+    24: (0x71, 0x51, 0x3B, 0x3A),
+    39: (0x73, 0x53, 0x7F2, 0x7D2),
+}
+#: ``us,de``: '[' is AltGr there and its US key types an u with diaeresis.
+US_DE_KEYS: dict[int, tuple[int, ...]] = {34: (0x5B, 0x7B, 0xFC, 0xDC)}
+#: ``us,tr``: '[' types a g with breve there, a Latin letter past Latin-1.
+US_TR_KEYS: dict[int, tuple[int, ...]] = {34: (0x5B, 0x7B, 0x2BB, 0x2AB)}
+#: ``us,in``: the s key types a Devanagari vowel sign, and a vowel with Shift.
+US_IN_KEYS: dict[int, tuple[int, ...]] = {39: (0x73, 0x53, 0x01000947, 0x0100090F)}
+#: ``us,vn`` and ``us,th``: a combining accent and a tone mark.
+US_VN_KEYS: dict[int, tuple[int, ...]] = {14: (0x35, 0x25, 0x01000300, 0x25)}
+US_TH_KEYS: dict[int, tuple[int, ...]] = {44: (0x6A, 0x4A, 0xDE8, 0xDEB)}
+#: The Russian layout first, as in ``ru,us``.
+RU_US_KEYS = {code: (*syms[2:], *syms[:2]) for code, syms in US_RU_KEYS.items()}
+#: A map whose second layout has a named key, or no key, where the first has a letter.
+ODD_KEYS: dict[int, tuple[int, ...]] = {
+    39: (0x73, 0x53, 0xFFFF, 0xFFFF),
+    54: (0x63, 0x43, 0, 0, 0x63),
+    56: (0x62, 0x42, 0x01000061, 0x01000041),
+}
+
+
+def group_chord(keys: dict[int, tuple[int, ...]], group: int, spec: str) -> list[int]:
+    """The keycodes *spec* presses with layout *group* of *keys* active."""
+    display = us_display()
+    for code, syms in keys.items():
+        display.set_keysyms(code, *syms)
+    display.modifiers = group << 13
+    with FakeXServer(display=display) as own:
+        conn = connect_fake(own)
+        try:
+            chord(conn, spec)
+        finally:
+            conn.close()
+            pressed = [code for type_, code in key_events(display) if type_ == xw.KEY_PRESS]
+    return pressed
+
+
+@pytest.mark.parametrize(
+    ("keys", "group", "spec", "presses"),
+    [
+        (US_RU_KEYS, 1, "ctrl+s", [37, 39]),
+        (US_RU_KEYS, 1, "ctrl+c", [37, 54]),
+        (US_RU_KEYS, 1, "alt+c", [64, 54]),
+        (US_RU_KEYS, 1, "win+s", [133, 39]),
+        (US_RU_KEYS, 1, "ctrl+shift+s", [37, 50, 39]),
+        (US_RU_KEYS, 1, "ctrl+S", [37, 50, 39]),
+        (US_RU_KEYS, 1, "ctrl+leftbracket", [37, 34]),
+        (US_RU_KEYS, 0, "ctrl+s", [37, 39]),
+        (RU_US_KEYS, 0, "ctrl+s", [37, 39]),
+        (US_GR_KEYS, 1, "ctrl+s", [37, 39]),
+        (US_IN_KEYS, 1, "ctrl+s", [37, 39]),
+        (US_IN_KEYS, 1, "ctrl+shift+s", [37, 50, 39]),
+    ],
+)
+def test_send_chord_takes_a_shortcut_key_from_the_other_layout(
+    keys: dict[int, tuple[int, ...]], group: int, spec: str, presses: list[int]
+) -> None:
+    try:
+        pressed = group_chord(keys, group, spec)
+    except xi.InputRefused as exc:
+        pytest.fail(f"{spec} was refused: {exc}")
+    assert pressed == presses
+
+
+@pytest.mark.parametrize(
+    ("keys", "group", "spec"),
+    [
+        # Text follows the active layout.
+        (US_RU_KEYS, 1, "s"),
+        (US_RU_KEYS, 1, "shift+s"),
+        (US_RU_KEYS, 1, "S"),
+        (RU_US_KEYS, 0, "s"),
+        # The active layout types a sign, a Latin letter or a named key there, so an
+        # app could read another chord.
+        (US_GR_KEYS, 1, "ctrl+q"),
+        (US_DE_KEYS, 1, "ctrl+leftbracket"),
+        (US_TR_KEYS, 1, "ctrl+leftbracket"),
+        (US_RU_KEYS, 1, "ctrl+#"),
+        (US_VN_KEYS, 1, "ctrl+5"),
+        (US_TH_KEYS, 1, "ctrl+j"),
+        (ODD_KEYS, 1, "ctrl+alt+s"),
+        (ODD_KEYS, 1, "ctrl+c"),
+        (ODD_KEYS, 1, "ctrl+b"),
+        # Neither layout has the key.
+        (US_RU_KEYS, 1, "ctrl+f5"),
+    ],
+)
+def test_send_chord_refuses_a_key_the_active_layout_reads_otherwise(
+    keys: dict[int, tuple[int, ...]], group: int, spec: str
+) -> None:
+    with pytest.raises(xi.InputRefused):
+        group_chord(keys, group, spec)
+
+
+def test_a_refused_shortcut_presses_nothing(display: FakeDisplay, conn: xw.X11Connection) -> None:
+    for code, syms in US_GR_KEYS.items():
+        display.set_keysyms(code, *syms)
+    display.modifiers = 1 << 13
+    with pytest.raises(xi.InputRefused) as caught:
+        chord(conn, "ctrl+q")
+    assert str(caught.value) == xi.ERR_UNMAPPED_KEY.format(key="q")
+    assert display.fake_inputs == []
+
+
 def test_send_chord_refuses_a_layout_past_the_second(
     display: FakeDisplay, conn: xw.X11Connection
 ) -> None:

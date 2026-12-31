@@ -40,7 +40,7 @@
  * no change, which the card would lose as it goes, but keep the focus: a
  * request that failed leaves them as they were.
  */
-import { memo, useCallback, useId, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { Check, ChevronLeft, ChevronRight } from 'lucide-react'
 import { Btn, IconButton, Input } from './ui'
 import { useScrollEdgesY } from '../hooks/useScrollEdges'
@@ -74,16 +74,20 @@ export interface CompactQuestionCardProps {
   onDraftChange?: (answers: DraftAnswers) => void
   /** The head row's first control, in the slot: the run's Stop. */
   lead?: ReactNode
+  /** The page to open at, else the first question with no answer, and the page on screen. */
+  at?: number
+  onPage?: (page: number) => void
 }
 
-function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, busy = false, closed = false, onDraftChange, lead }: CompactQuestionCardProps) {
+function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, busy = false, closed = false, onDraftChange, lead, at, onPage }: CompactQuestionCardProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [turn, setTurn] = useState(0)
   const press = usePressArm(turn)
   const answerLimit = askId ? ASK_MAX_ANSWER_LEN : NATIVE_MAX_ANSWER_LEN
-  const card = useQuestionCard({ questions, onSubmit, draftAnswers, busy, onDraftChange, ready: press.ready, ownsEnter: true, resumes: true })
+  const card = useQuestionCard({ questions, onSubmit, draftAnswers, busy, onDraftChange, ready: press.ready, ownsEnter: true, resumes: true, at })
   const { q, page, paged, isLast, selections, questionTextId, selectionRuleId, allAnswered, unansweredCount } = card
   if (turn !== page) setTurn(page)
+  useEffect(() => { onPage?.(page) }, [onPage, page])
   const dismissHintId = `${useId()}-dismiss`
   const choiceId = `${useId()}-choice`
   const multi = q.multiSelect ?? false

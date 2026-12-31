@@ -8,9 +8,9 @@
  * the room when the window says no or does not answer in time.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, render, renderHook } from '@testing-library/react'
-import { useLayoutEffect } from 'react'
-import { ISLAND_DOCUMENT_ATTR, WINDOW_GROW_WAIT_MS, roomStyle, useIslandDocument, useIslandFit, type IslandFit, type IslandReport, type IslandSize } from './useIslandWindow'
+import { act, fireEvent, render, renderHook } from '@testing-library/react'
+import { useLayoutEffect, useRef } from 'react'
+import { ISLAND_DOCUMENT_ATTR, WINDOW_GROW_WAIT_MS, roomStyle, useClearCorners, useIslandDocument, useIslandFit, type IslandFit, type IslandReport, type IslandSize } from './useIslandWindow'
 
 /** A ResizeObserver whose callback the test fires. */
 const observers: { fire: () => void; disconnected: boolean }[] = []
@@ -451,5 +451,86 @@ describe('useIslandDocument', () => {
     expect(document.documentElement.hasAttribute(ISLAND_DOCUMENT_ATTR)).toBe(true)
     hook.unmount()
     expect(document.documentElement.hasAttribute(ISLAND_DOCUMENT_ATTR)).toBe(false)
+  })
+})
+
+describe('useClearCorners', () => {
+  const passClicks = vi.fn()
+  function Panel({ inView = true }: { inView?: boolean }) {
+    const frame = useRef<HTMLDivElement | null>(null)
+    useClearCorners(frame, inView, passClicks)
+    return <div data-testid="corner"><div ref={frame}><button type="button">face</button></div></div>
+  }
+  function shown() {
+    passClicks.mockReset()
+    const view = render(<Panel />)
+    return { ...view, corner: view.getByTestId('corner'), face: view.getByRole('button') }
+  }
+
+  it('lets clicks through over a clear corner only, told once for each change', () => {
+    const { corner, face } = shown()
+    fireEvent.pointerMove(face)
+    expect(passClicks).not.toHaveBeenCalled()
+    fireEvent.pointerMove(corner)
+    fireEvent.pointerMove(corner)
+    fireEvent.pointerMove(face)
+    expect(passClicks.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('takes them again as the pointer leaves the window, the panel goes out of view or the page goes', () => {
+    for (const end of [
+      () => fireEvent.pointerLeave(document.documentElement),
+      (view: ReturnType<typeof shown>) => view.rerender(<Panel inView={false} />),
+      (view: ReturnType<typeof shown>) => view.unmount(),
+    ]) {
+      const view = shown()
+      fireEvent.pointerMove(view.corner)
+      end(view)
+      expect(passClicks.mock.calls).toEqual([[true], [false]])
+      view.unmount()
+    }
+  })
+
+  it('changes nothing under a button held down, until it comes up', () => {
+    const { corner } = shown()
+    fireEvent.pointerMove(corner, { buttons: 1 })
+    expect(passClicks).not.toHaveBeenCalled()
+    fireEvent.pointerUp(corner, { buttons: 0 })
+    expect(passClicks.mock.calls).toEqual([[true]])
+  })
+
+  it('asks nothing of a face that changes size under a button held down, until it comes up', () => {
+    const { corner } = shown()
+    fireEvent.pointerMove(corner, { buttons: 1, clientX: 35, clientY: 1 })
+    document.elementFromPoint = vi.fn(() => corner)
+    try {
+      act(() => observers.at(-1)!.fire())
+      expect(passClicks).not.toHaveBeenCalled()
+      fireEvent.pointerUp(corner, { buttons: 0, clientX: 35, clientY: 1 })
+      expect(passClicks.mock.calls).toEqual([[true]])
+    } finally {
+      delete (document as { elementFromPoint?: unknown }).elementFromPoint
+    }
+  })
+
+  it('asks again as the face changes size under a pointer that rests', () => {
+    const { corner, face } = shown()
+    fireEvent.pointerMove(corner, { clientX: 35, clientY: 1 })
+    const at = vi.fn(() => face)
+    document.elementFromPoint = at
+    try {
+      act(() => observers.at(-1)!.fire())
+      expect(at).toHaveBeenCalledWith(35, 1)
+      expect(passClicks.mock.calls).toEqual([[true], [false]])
+    } finally {
+      delete (document as { elementFromPoint?: unknown }).elementFromPoint
+    }
+  })
+
+  it('does nothing on an app that cannot let clicks through', () => {
+    const frame = { current: document.body }
+    const { unmount } = renderHook(() => useClearCorners(frame, true, undefined))
+    fireEvent.pointerMove(document.documentElement)
+    unmount()
   })
 })

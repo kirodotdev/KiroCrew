@@ -800,6 +800,9 @@ async def manifest_status(cfg: Any, bot_token: str, *, refresh: bool = False) ->
             # feature off): lift that latch too.
             slack_features.clear_private_latches()
         known = _known_scopes() - slack_manifest.OPTIONAL_BOT_SCOPES
+        # An install that holds it reads its private channels with it, code
+        # channels or not: no leftover.
+        known -= {slack_manifest.PRIVATE_HISTORY_SCOPE}
         if getattr(getattr(cfg, "slack", None), "thread_conductor", False) is True:
             # Conductor threads keep their channel's work in a canvas with it (the
             # manifest's opt-in line): held without code channels, it is no leftover.

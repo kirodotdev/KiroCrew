@@ -750,10 +750,11 @@ class TestStartupLessonsAreScrubbed:
         block = self._jsonl(tmp_path).get_context()
 
         _assert_lessons_scrubbed(block)
-        # A lesson with no marker is placed as stored, em dash included: the
-        # per-message block finds a lesson in this block by its stored text.
-        assert f"- {_PLAIN_RULE} — {_PLAIN_NEGATIVE}\n" in block
-        assert _ShownLessons(block).shown(f"{_PLAIN_RULE} — {_PLAIN_NEGATIVE}")
+        # A lesson with no marker is placed in the same form the vector store
+        # renders: the per-message block finds a lesson in this block by that text.
+        plain = f"{_PLAIN_RULE} — NOT: {_PLAIN_NEGATIVE}"
+        assert f"- {plain}\n" in block
+        assert _ShownLessons(block).shown(plain)
         assert _ShownLessons(block).shown(_FORGED_RULE)
 
     def test_the_vector_block_scrubs_each_lesson(self, tmp_path):

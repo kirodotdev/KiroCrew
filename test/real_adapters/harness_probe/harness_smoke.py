@@ -283,6 +283,7 @@ def _err(exc: BaseException) -> str:
 
 
 def main() -> None:
+    drive.refuse_a_real_home()
     WORK.mkdir(parents=True, exist_ok=True)
     drive.LOGS.mkdir(parents=True, exist_ok=True)
     drive.write_spec()

@@ -41,6 +41,7 @@ from .ingestion import (
     ImportChunkBudgetError,
     IngestionPipeline,
 )
+from .partial_index import partial_lines
 from .store import AUTO_ADDED_PROP, KnowledgeStore
 
 logger = logging.getLogger(__name__)
@@ -476,7 +477,9 @@ async def add_agent_document(
     other source gets -- and the same pre-ingest duplicate gate.
 
     Returns a result dict with ``status`` in ``added`` / ``duplicate`` /
-    ``deferred`` / ``error``.
+    ``deferred`` / ``error``. When the stored copy holds only the document's first
+    part, an ``added`` or ``duplicate`` result also carries ``indexed_lines`` and
+    ``document_lines`` (``partial_index.partial_lines``).
     """
     async with _ADD_LOCK:
         return await _add_agent_document(
@@ -583,7 +586,8 @@ async def _add_agent_document(
                 store.db.commit()
         await asyncio.to_thread(_backfill_uri)
         return {"status": "duplicate", "reason": "unchanged since last add",
-                "slug": slug, "source_id": source_id}
+                "slug": slug, "source_id": source_id,
+                **await asyncio.to_thread(partial_lines, store, content_hash, source_id)}
 
     # Runs BEFORE the ingest and before any state write, so a refusal leaves no
     # row behind and deleting the holder later lets this document be added
@@ -593,7 +597,8 @@ async def _add_agent_document(
     if twin:
         return {"status": "duplicate",
                 "reason": f"identical content is already stored as {twin[1]!r}",
-                "slug": slug, "source_id": source_id}
+                "slug": slug, "source_id": source_id,
+                **await asyncio.to_thread(partial_lines, store, content_hash, source_id)}
 
     # Checked only here, on the paths that store the title: both duplicate
     # returns above never encode it, and main answered them 200.
@@ -765,7 +770,8 @@ async def _add_agent_document(
             # write here.
             return {"status": "duplicate",
                     "reason": "this content is already in the knowledge library",
-                    "slug": slug, "source_id": source_id}
+                    "slug": slug, "source_id": source_id,
+                    **await asyncio.to_thread(partial_lines, store, content_hash, source_id)}
         if status != "completed":
             # Nothing was committed for THIS attempt, but preserve the shared
             # marker while an earlier crashed attempt's unowned same-hash orphan
@@ -780,7 +786,8 @@ async def _add_agent_document(
         return {"status": "duplicate",
                 "reason": "the stored version was kept: one of its chunks was edited "
                           "while this version was read",
-                "slug": slug, "source_id": source_id}
+                "slug": slug, "source_id": source_id,
+                **await asyncio.to_thread(partial_lines, store, prev_hash, source_id)}
     new_ids = list(recorded_ids)
     sel().log_tool_invocation(
         session_key="gateway", agent="knowledge-agent-source",
@@ -797,4 +804,5 @@ async def _add_agent_document(
     # keeps the redacted title, so slug -> title stays recoverable for support.
     logger.info("Agent added knowledge document %s (%d chunk(s))", slug, len(new_ids))
     return {"status": "added", "slug": slug, "source_id": source_id,
-            "items": len(new_ids), "title": title, "source_uri": source_uri}
+            "items": len(new_ids), "title": title, "source_uri": source_uri,
+            **await asyncio.to_thread(partial_lines, store, content_hash, source_id)}

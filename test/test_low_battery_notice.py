@@ -138,6 +138,8 @@ async def test_the_note_is_on_the_host_battery_channel():
     await host.check()
     assert host.notes[0].channel == "system.battery"
     assert host.notes[0].group_key == notice.NOTE_GROUP_KEY
+    # The person asked to be told, so Smart notification never holds it.
+    assert host.notes[0].waits_on_person is True
 
 
 @pytest.mark.asyncio

@@ -163,6 +163,57 @@ def test_the_launcher_above_the_sweeper_does_not_keep_the_tree_it_was_started_in
     assert not tree.exists()
 
 
+_RUNNING_OWNER, _ENDED_OWNER = 1001, 1002
+
+
+@pytest.fixture
+def pinned_liveness(monkeypatch) -> None:
+    """Only ``_RUNNING_OWNER`` runs, and no process of the host uses a tree."""
+    monkeypatch.setattr(sc, "_pgroup_alive", lambda pid: pid == _RUNNING_OWNER)
+    monkeypatch.setattr(sc.agent_scratch_users, "scratch_users", lambda *_args: {})
+
+
+def test_a_running_owner_keeps_its_tree_without_a_walk(
+    scratch_root: Path, pinned_liveness: None, monkeypatch
+) -> None:
+    walked: list[Path] = []
+    walk = sc._tree_newest_mtime
+
+    def record(root: Path, fallback: float) -> float:
+        walked.append(root)
+        return walk(root, fallback)
+
+    monkeypatch.setattr(sc, "_tree_newest_mtime", record)
+    running, dead = sc.allocate_scratch("running"), sc.allocate_scratch("dead")
+    sc.record_owner(running, _RUNNING_OWNER)
+    sc.record_owner(dead, _ENDED_OWNER)
+
+    assert sc.sweep_dead_scratch(now=time.time() + 2 * sc._UNOWNED_GRACE_SECONDS) == 1
+    assert walked == [dead]
+    assert running.is_dir() and not dead.exists()
+
+
+def test_an_owner_that_joins_during_the_walk_keeps_the_tree(
+    scratch_root: Path, pinned_liveness: None, monkeypatch
+) -> None:
+    tree = sc.allocate_scratch("joined")
+    sc.record_owner(tree, _ENDED_OWNER)
+    joined: list[Path] = []
+    walk = sc._tree_newest_mtime
+
+    def join(root: Path, fallback: float) -> float:
+        newest = walk(root, fallback)
+        sc.record_owner(tree, _RUNNING_OWNER)
+        joined.append(root)
+        return newest
+
+    monkeypatch.setattr(sc, "_tree_newest_mtime", join)
+
+    assert sc.sweep_dead_scratch(now=time.time() + 2 * sc._UNOWNED_GRACE_SECONDS) == 0
+    assert joined == [tree]
+    assert tree.is_dir()
+
+
 def test_only_scratch_exports_count_and_never_the_sweepers_own(tmp_path: Path) -> None:
     """The kernel keeps a process's exec-time environment for its whole life, so
     a gateway started from an agent shell still shows that shell's ``TMPDIR``

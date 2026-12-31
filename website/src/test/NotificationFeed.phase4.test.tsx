@@ -84,6 +84,12 @@ describe('NotificationFeed Phase 4: inline approval actions', () => {
     expect(mockResolveApproval).toHaveBeenCalledWith({ ...target, scope: 'session' }, 'approve')
   })
 
+  it.each(['panel', 'mac'] as const)('warns on a cloud command that cannot be undone outside Trust too (%s)', (variant) => {
+    renderFeed([mkN({ ...approval, soft_confirm: 'aws-s3-rb' })], variant)
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
+  })
+
   it('one-click reject resolves via the approvals endpoint', async () => {
     renderFeed([approval])
     await act(async () => {

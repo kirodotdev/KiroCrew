@@ -1,4 +1,6 @@
 import { forwardRef, type ComponentPropsWithoutRef, type MutableRefObject, type Dispatch, type SetStateAction, type ReactNode } from 'react'
+import { offlineProps } from '../../../utils/offline'
+import { usePaneOnline } from '../../../lib/offlineReading'
 import { CrewWorkerBreadcrumb } from '../../../components/crew/CrewWorkerBreadcrumb'
 import { Undo2, ExternalLink, Columns2, Search } from 'lucide-react'
 import type { SidePanelDock } from '../../../hooks/useSidePanelDock'
@@ -16,11 +18,13 @@ import { CodeChannelBadge, SlackThreadLink } from '../../../components/CodeChann
 import { PinnedPrompt } from '..'
 import { pinCandidateKey } from '../usePinnedPrompt'
 import SessionTitleControl from '../SessionTitleControl'
+import { heldLook } from './OpeningSession'
 import { EdgeFade } from '../../../app-sdk/ChatScrollChrome'
 import { SidePanelGlyph } from '../../../components/SidePanelGlyph'
 import Clickable from '../../../components/Clickable'
 import { useLabelTip } from '../../../components/InstantTip'
 import { i18nT } from '../../../i18n/t'
+import { isHostedDesktopWindow } from '../../../desktopWindow/desktopWindowTarget'
 import { uiLocation } from '../../../uiLocations/uiLocation'
 import { crewRootOf, mateRootOf } from '../../../lib/crewMode'
 import { platformShortcut } from '../../../utils/platform'
@@ -63,6 +67,8 @@ interface ChatTitleOverlayProps {
   headerBand?: boolean
   effectiveMode: string | undefined
   title: string
+  /** The host holds the row (`heldWhile`): its controls are drawn faint, the title is not. */
+  held?: boolean
   activeIsSplitAnchor: boolean
   editingTitle: boolean
   enterSplit: (anchor: string | null, dir?: SplitDir) => void
@@ -113,10 +119,11 @@ const TipClickable = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<typeof 
  */
 export default function ChatTitleOverlay({
   embedMode, popout, activeSlot, dispatch, filteredSlots, isMobile, titleInTopbar, activityOpen, setActionError, showActionError, onPinCollapsedHeight, pinCardRef, pinExpanded, pinFoldRef, pinned, pinnedSpinner, headerSpinner,
-  scrollToPinnedPrompt, scrollTranscriptBy, noteReaderInput, setPinExpanded, activePoppedOut, focusActivePopout, openActivePopout, returnSelfToMain, splitFeatureEnabled, currentSlot, headerColorStyle, headerBand = true, effectiveMode, title,
+  scrollToPinnedPrompt, scrollTranscriptBy, noteReaderInput, setPinExpanded, activePoppedOut, focusActivePopout, openActivePopout, returnSelfToMain, splitFeatureEnabled, currentSlot, headerColorStyle, headerBand = true, effectiveMode, title, held = false,
   activeIsSplitAnchor, editingTitle, enterSplit, setEditingTitleSlot, setSidebarPinned, sidebarAutoHidden, sidebarPinned, sidePanelDock, splitAnchorForActive, toggleAct, openSidebar, sidebarOnScreen,
   sidebarOpen, sidePanelWantsMount, mobileNewSessionItem, mobileSessionsToggle, onPromote, promoting, onOpenSearch,
 }: ChatTitleOverlayProps) {
+  const paneOnline = usePaneOnline()
   const currentCrewRoot = crewRootOf(currentSlot)
   // A crewmate's session, which its Bot's Sessions tab lists: the same
   // breadcrumb, back to the mate.
@@ -205,6 +212,7 @@ export default function ChatTitleOverlay({
           <div className="flex items-center rounded-l-md rounded-r-[2px] px-1.5 py-0.5 group-hover/header:bg-bg-hover transition-colors">
           <ChatHeaderMenu
             activeSlot={activeSlot}
+            arrowClass={heldLook(held)}
             agent={currentSlot?.agent}
             onReveal={activeSlot && embedMode !== 'chat' ? () => {
               // The request rides the store, not a window event: with the
@@ -272,7 +280,7 @@ export default function ChatTitleOverlay({
             below) or docked at the bottom. Right-docked and showing, the
             panel is at that edge instead and carries the reserve itself, so
             reserving here too would indent these controls for nothing. */}
-        <div className={`ml-auto flex shrink-0 items-center gap-1.5 pointer-events-none${!sidePanelWantsMount || sidePanelDock === 'bottom' ? ' focus-caption-reserve' : ''}`}>
+        <div className={`ml-auto flex shrink-0 items-center gap-1.5 pointer-events-none ${heldLook(held)}${!sidePanelWantsMount || sidePanelDock === 'bottom' ? ' focus-caption-reserve' : ''}`}>
         {/* Pop-out control, promoted to the title bar (menu items remain for
             sidebar parity). Mirrors the split-view pattern to its left: a
             dimmed icon to act, an accent chip when the state is active.
@@ -285,8 +293,8 @@ export default function ChatTitleOverlay({
           <Clickable className="flex items-center gap-1 text-accent bg-accent/10 hover:bg-accent/20 transition-colors cursor-pointer pointer-events-auto text-[11px] font-medium px-1.5 py-0.5 rounded" onClick={() => focusActivePopout(activeSlot)} title={i18nT('pages.chatPage.this_session_is_open_in_its_own_window_focus_it')} aria-label={i18nT('pages.chatPage.focus_popped_out_window')}>
             <ExternalLink size={13} /> {i18nT('pages.chatPage.popped_out')}
           </Clickable>
-        ) : (
-          <TipClickable className="flex items-center justify-center w-7 h-7 rounded-md hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0 text-muted hover:text-text pointer-events-auto" onClick={() => openActivePopout(activeSlot, currentSlot?.title)} aria-label={i18nT('pages.chatPage.pop_out_session_to_its_own_window')}>
+        ) : !isHostedDesktopWindow() && (
+          <TipClickable className="flex items-center justify-center w-7 h-7 rounded-md hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0 text-muted hover:text-text pointer-events-auto" onClick={() => openActivePopout(activeSlot, currentSlot?.title)} aria-label={i18nT('pages.chatPage.pop_out_session_to_its_own_window')} {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.pop_out_sessions')))}>
             <ExternalLink size={15} />
           </TipClickable>
         ))}

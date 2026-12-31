@@ -13,7 +13,7 @@ from typing import Any, Final
 
 from aiohttp import web
 
-from kiro_crew.dashboard import crew_api_chat_rows, crew_api_event_sse
+from kiro_crew.dashboard import crew_api_chat_rows, crew_api_event_sse, tab_waits
 from kiro_crew.dashboard.chat_handlers import write_sse_or_abort
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_chat_names import PATH as CHATS_PATH
@@ -61,7 +61,8 @@ def _still_listed(state: Any, record: _Turn, ctx: Any) -> bool:
     """Whether the chat of *record* is still the one the list shows under its id."""
     slot = state._slots.get(record.key)
     if slot is None:
-        return False
+        # A close took the chat out and has yet to end this stream: keep it for that.
+        return record.closing > 0
     row = state.serialize_slot(slot)
     return (
         crew_api_chat_rows.listed(row, slot, ctx.is_owner(), shared=ctx.shared)
@@ -93,10 +94,12 @@ async def _stream(request: web.Request) -> web.StreamResponse:
     try:
         if state is None:
             raise RuntimeError("no dashboard state")
-        found = await _find(state, chat)
+        found, loading = await tab_waits.crew_api_find(request, lambda: _find(state, chat))
     except Exception as exc:
         logger.warning("Crew API chat stream read failed: %s", type(exc).__name__)
         return contract_error(503, "instance_unavailable", "the chat is unavailable", request_id)
+    if loading is not None:
+        return loading
     if found is None:
         await audit(request, OPERATION, "found=no")
         return contract_error(404, "not_found", "no chat has that id", request_id)
@@ -148,13 +151,16 @@ async def _serve(
     resp = crew_api_event_sse.stream_response(request)
     clock = crew_api_event_sse.clock
     builder = _Builder(record, chat)
+    let_goes = record.let_goes
     checked_at = clock()
 
     async def still_valid() -> bool:
         nonlocal checked_at
         checked_at = clock()
-        return _still_listed(
-            state, record, ctx
+        # A reader a close let go is owed its end also once that close is over.
+        owed = record.let_goes != let_goes and record.key not in state._slots
+        return (
+            owed or _still_listed(state, record, ctx)
         ) and await crew_api_event_sse.credential_still_valid(request, ())
 
     try:
@@ -167,9 +173,10 @@ async def _serve(
             taken, used = builder.take(record.parts[sent:])
             sent += used
             events += taken
-            ended = record.result is not None and sent == len(record.parts)
+            result = "incomplete" if record.let_goes != let_goes else record.result
+            ended = result is not None and sent == len(record.parts)
             if ended:
-                events += builder.end(record.result)  # type: ignore[arg-type]
+                events += builder.end(result)  # type: ignore[arg-type]
             frames = [
                 encode(event)
                 for event in events

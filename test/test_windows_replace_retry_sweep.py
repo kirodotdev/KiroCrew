@@ -31,6 +31,9 @@ from kiro_crew import platform_compat
 
 _SRC = Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
 
+#: A session expiry no run of this file reaches.
+_LATER = 4_000_000_000.0
+
 
 @pytest.fixture(autouse=True)
 def _windows_without_backoff(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
@@ -96,18 +99,6 @@ def test_register_hook_write_survives_a_contended_rename() -> None:
     assert _temps(path.parent) == []
 
 
-def test_auto_improvement_json_write_survives_a_contended_rename(tmp_path: Path) -> None:
-    from kiro_crew.apps.builtins.auto_improvement.backend import store
-
-    path = tmp_path / "ruler.json"
-    with replace_sharing_violation(match="ruler.json", times=2) as sim:
-        store.write_json_atomic(path, {"calibrated": True})
-
-    assert sim["n"] == 3
-    assert json.loads(path.read_text("utf-8")) == {"calibrated": True}
-    assert _temps(tmp_path) == []
-
-
 def test_resolved_launch_record_survives_a_contended_rename(tmp_path: Path) -> None:
     from kiro_crew.mcp_gateway import resolve_once
 
@@ -151,6 +142,27 @@ def test_token_revocation_bump_survives_a_contended_rename(
     assert sim["n"] == 3
     assert (tmp_path / rg._REVOCATION_FILE).read_text("utf-8") == str(new_gen)
     assert _temps(tmp_path) == []
+
+
+@pytest.mark.parametrize("faults", [2, aw._REPLACE_MAX_ATTEMPTS])
+def test_a_used_sign_in_link_stays_dead_when_its_record_meets_a_held_file(
+    tmp_path: Path, faults: int
+) -> None:
+    """The exchange records the used link's nonce. Lost, a restart would forget it and a saved
+    copy of the link would work as a session cookie. A hold that outlasts the retry is still
+    refused by this process and is told to the caller, and the next record stores both."""
+    from kiro_crew.dashboard.token_auth_tokens import _REVOKED_NONCES_FILE, RevokedNonceStore
+
+    path = tmp_path / _REVOKED_NONCES_FILE
+    store = RevokedNonceStore(path)
+    lasts = faults == aw._REPLACE_MAX_ATTEMPTS
+    with replace_sharing_violation(match=_REVOKED_NONCES_FILE, times=faults):
+        assert store.revoke("used-link", _LATER) is not lasts
+    assert store.is_revoked("used-link")
+    assert RevokedNonceStore(path).is_revoked("used-link") is not lasts
+
+    assert store.revoke("another", _LATER) is True
+    assert RevokedNonceStore(path).is_revoked("used-link")
 
 
 def test_pinned_source_write_by_name_survives_a_contended_rename(
@@ -272,7 +284,6 @@ _CONVERTED: list[tuple[str, str]] = [
     ("eval/tasks.py", "_copy_transcript"),
     ("eval/tasks.py", "_write_record"),
     ("memory_provider/migration.py", "_atomic_write"),
-    ("apps/builtins/auto_improvement/backend/store.py", "write_json_atomic"),
     ("embeddings_download.py", "_install_file"),
     ("sel_rotation.py", "_prune_live_locked"),
     ("crewmate_stage.py", "_write_private"),

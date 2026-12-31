@@ -71,6 +71,7 @@ from kiro_crew.workflows.agent_exec import (
     step_effort_kwargs,
     step_gate_agent,
     step_gate_app_kwargs,
+    step_limit_continue,
     step_on_event,
     step_session_name,
     step_text,
@@ -157,6 +158,7 @@ async def _run_step(
         on_event=watch.observe(step_on_event(key, refusals, opts, provider)),
         spec_hooks=hooks or SessionSpecGate(provider, key),
         agent=agent,
+        request_limit_continue=step_limit_continue(),
         **step_gate_app_kwargs(app),
         **(await unattended_kwargs()),
     )

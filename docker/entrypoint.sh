@@ -99,6 +99,18 @@ for KEY in $CRED_KEYS $JIRA_DYNAMIC; do
         fi
         printf '%s=%s\n' "$KEY" "$VAL" >> "$TMP"
         chmod 600 "$TMP"
+        # Named before the line is written (config/launch_cred_keys.py): a recreated
+        # container that does not set the key still knows the line is the launch's, and
+        # a start cut short never leaves a launch credential that reads as the owner's.
+        if ! grep -qx "$KEY" "$ACTIVE_HOME/.env-launch-keys" 2>/dev/null \
+            && ! printf '%s\n' "$KEY" >> "$ACTIVE_HOME/.env-launch-keys"; then
+            # Stops here: going on would start the gateway with the credential still in
+            # this process's environment, which the scrub below exists to empty.
+            rm -f "$TMP"
+            echo "[entrypoint] ERROR: could not write $ACTIVE_HOME/.env-launch-keys;" \
+                 "$ENV_FILE was left as it was. Make the data home writable and start again." >&2
+            exit 1
+        fi
         mv "$TMP" "$ENV_FILE"
         _KIROCREW_LAUNCH_CRED_KEYS="${_KIROCREW_LAUNCH_CRED_KEYS:+$_KIROCREW_LAUNCH_CRED_KEYS }$KEY"
         unset "$KEY"

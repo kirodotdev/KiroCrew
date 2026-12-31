@@ -25,6 +25,7 @@ from kiro_crew.dashboard.chat_utils import (
     turn_armed_a_wake,
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
+from kiro_crew.dashboard.state import retry_wait
 from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.hooks import HOOK_EVENT_STOP
 from kiro_crew.messaging.empty_turn_copy import STEP_LIMIT_TURN_NOTICE
@@ -120,7 +121,7 @@ def _correct_leak_on_next_turn(slot: _ChatSlot) -> None:
         "ephemeral": True,
         "injectedAt": time.time(),
     }
-    if not slot.append_pending_context(entry):
+    if not slot.append_pending_context(entry, own_note=True):
         logger.warning(
             "Leak correction for slot %s not queued: its context queue is full", slot.key
         )
@@ -374,7 +375,8 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
             # seed, and brings the swap onto agent.fallback_model that many
             # errors closer — for a wait the model had no part in.
             slot._infra_retries += 1
-            await _recovery_delay(_l1.delay_secs)
+            with retry_wait(slot, _l1.delay_secs):
+                await _recovery_delay(_l1.delay_secs)
             # Re-read the interrupt signals AFTER the wait, exactly as the throttle-exhaustion
             # re-queue in _on_acp_transient_exhausted does: the guards in the
             # condition above were read seconds ago, and a Stop, steer or

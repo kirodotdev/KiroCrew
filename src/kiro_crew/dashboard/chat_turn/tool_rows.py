@@ -12,6 +12,7 @@ from kiro_crew import redaction_seams
 from kiro_crew.agent_sdk.spec_hooks import post_tool_identity
 from kiro_crew.dashboard.chat_utils import (
     _tool_identity_fields,
+    folder_round_row_id,
     open_construct_at_end,
     restore_replacement_if_handover_did_not_land,
     slack_mirror_is_paused,
@@ -185,7 +186,7 @@ def _note_sel_tool_label(turn: _ChatTurn, tool_call_id: str | None, title: str, 
     return True
 
 
-def _tool_meta(event: "LLMEvent") -> dict[str, str] | None:
+def _tool_meta(event: "LLMEvent", *, refusal: bool = False) -> dict[str, str] | None:
     """Build the meta dict persisted on a tool message — `tool_call_id`,
     `purpose`, and the full redacted `input`. Output is appended later by the
     EVENT_TOOL_RESULT handler. The inline detail panel is the only source of
@@ -201,7 +202,7 @@ def _tool_meta(event: "LLMEvent") -> dict[str, str] | None:
     redact `event.tool_call_id` before matching against the stored value."""
     if not event.tool_call_id:
         return None
-    return {
+    meta: dict[str, Any] = {
         "tool_call_id": _redact_tool_field(event.tool_call_id),
         "purpose": _redact_tool_field(event.tool_purpose, limit=_MAX_TOOL_PURPOSE),
         "input": _redact_tool_field(event.tool_input),
@@ -221,6 +222,14 @@ def _tool_meta(event: "LLMEvent") -> dict[str, str] | None:
         # the input under that name, so a live row and a replayed one preview alike.
         **_read_path_fields(event),
     }
+    if getattr(event, "folder_round", False) is True and not refusal:
+        # KAS's folder round of a shell call gets a row of its own, done once drawn: a
+        # result or patch keyed on the call id stays on the command's row. A refusal
+        # row (``refusal=True``) keeps the command's id: the folder round draws no row
+        # of its own, and the command's row is the one the refusal stopped.
+        meta["tool_call_id"] = folder_round_row_id(meta["tool_call_id"])
+        meta["done"] = True
+    return meta
 
 
 def _read_path_fields(event: "LLMEvent") -> dict[str, str]:
@@ -326,6 +335,33 @@ def _withdraw_read_path_arg(state: Any, slot: Any, tcid: str, keep_mids: frozens
             # The stored row is already unmarked; a client reconciles from slot
             # detail on its next fetch.
             logger.debug("read mark withdrawal broadcast failed", exc_info=True)
+
+
+def _mark_call_failed(
+    state: Any, slot: Any, tcid: str, keep_mids: frozenset[str], before: frozenset[str]
+) -> None:
+    """Mark the tool rows of call *tcid* as not having done what was asked, stored and live.
+
+    ``meta.done`` says only that the call returned, and its output is content nobody can tell
+    an error by. Each row is patched by its own ``ts``, so the mark holds whichever frame
+    closes the call, and reaches the drawn ``Tool:`` row and its ``Approved:`` sibling alike.
+    A row of another call that holds the same id keeps none: one another session appended
+    (*keep_mids*), and one the turn started with (*before*).
+    """
+    for row in slot.messages:
+        meta = row.get("meta") if row.get("role") == "tool" else None
+        if not isinstance(meta, dict) or meta.get("tool_call_id") != tcid:
+            continue
+        ts = str(row.get("ts") or "")
+        if row_mid(row) in keep_mids or ts in before or meta.get("tool_failed"):
+            continue
+        meta["tool_failed"] = True
+        try:
+            patch = {"slot": slot.key, "ts": ts, "meta": {"tool_failed": True}}
+            state.broadcast_ws("chat_message_update", patch)
+        except Exception:
+            # The stored row has it; a client reads it with its next fetch of the chat.
+            logger.debug("failed call broadcast failed", exc_info=True)
 
 
 def _refine_approved_call_row(
@@ -532,6 +568,7 @@ async def _refine_mirror_step(turn: _ChatTurn, event: Any) -> None:
 
 async def _on_tool_call(turn: _ChatTurn, event) -> None:
     """A tool call the stream announces: count it, row it and open its card."""
+    turn.leave_quiet_end()
     _activity_after_terminal = turn._activity_after_terminal
     _crew_log_sid = turn._crew_log_sid
     _crew_log_turn_no = turn._crew_log_turn_no

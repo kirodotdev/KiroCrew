@@ -91,6 +91,8 @@ __all__ = [
     "bounded_for_delivery",
     "iter_fence_spans",
     "close_open_fence",
+    "cut_head_fence_safe",
+    "cut_tail_fence_safe",
     "rewrite_outside_fences",
     "iter_fence_lines",
     "rebalance_fenced_cuts",
@@ -1238,6 +1240,85 @@ def fence_line_safe_offset(text: str, offset: int) -> int:
     if partial and _DELIMITER_PREFIX_RE.match(text, offset):
         return line_start
     return offset
+
+
+def cut_head_fence_safe(text: str, limit: int) -> tuple[str, int]:
+    """The head of *text* in at most *limit* chars, with a fence the cut left open closed.
+
+    Returns ``(kept, carried)``: *kept* is the text to show and *carried* how many
+    characters of *text* it holds, so a caller's omission count stays exact. A cut
+    inside a fenced block ends with that block's closer on its own line, so the notice
+    a caller appends after it is not read as code. The closer is charged to *limit*:
+    *kept* is never longer than a bare ``text[:limit]``. A cut whose last line part
+    would open or close a block, as the fence reader reads it, moves to that line's
+    start; any other cut stays put.
+    """
+    if len(text) <= limit:
+        return text, len(text)
+    cut = max(0, limit)
+    while True:
+        line_start = text.rfind("\n", 0, cut) + 1
+        if line_start < cut:
+            fence: _Fence | None = None
+            for line, _full, _terminated in _lines(text[:line_start]):
+                fence = _advance(fence, line)
+            if (_advance(fence, text[line_start:cut]) is None) != (fence is None):
+                cut = line_start
+        kept = close_open_fence(text[:cut])
+        over = len(kept) - limit
+        if over <= 0:
+            return kept, cut
+        cut = max(0, cut - over)
+
+
+def cut_tail_fence_safe(text: str, limit: int) -> str:
+    """The tail of *text* in at most *limit* chars, reopening a fence the cut starts inside.
+
+    When the cut lands inside a fenced block that closes later in *text*, the block's
+    own opener line is put back in front of the tail, so the kept text never starts
+    with a closer that has no opener (which would turn everything after it into code).
+    A block that never closes is not reopened: its closer is not in the tail either.
+    The opener is charged to *limit*: the result is never longer than a bare
+    ``text[-limit:]``, and paying for it never moves the cut past the end of a line. A
+    cut that would split a delimiter line, or leave a line part that reads as one,
+    starts at the next line instead. Any other cut stays where ``text[-limit:]`` puts
+    it, so a long line keeps its tail. ``""`` when nothing fits.
+    """
+    if len(text) <= limit:
+        return text
+    # (line start, line end, role, index of the fence open before the line). Only
+    # "\n" ends a line, as in the fence reader, so the offsets line up with it.
+    lines: list[tuple[int, int, str, int | None]] = []
+    openers: list[str] = []
+    closed: set[int] = set()
+    pos = 0
+    fence: int | None = None
+    for segment, (line, role) in zip(text.split("\n"), iter_fence_lines(text)):
+        end = min(len(text), pos + len(segment) + 1)
+        lines.append((pos, end, role, fence))
+        if role == FENCE_OPEN:
+            openers.append(line)
+            fence = len(openers) - 1
+        elif role == FENCE_CLOSE and fence is not None:
+            closed.add(fence)
+            fence = None
+        pos = end
+    start = len(text) - max(0, limit)
+    index = 0
+    while start < len(text):
+        while lines[index][1] <= start:
+            index += 1
+        line_start, line_end, role, before = lines[index]
+        mid_line = start > line_start
+        if mid_line and (role in (FENCE_OPEN, FENCE_CLOSE) or _OPENER_LEAD.match(text, start)):
+            start = line_end
+            continue
+        prefix = openers[before] + "\n" if before in closed else ""
+        over = len(prefix) + len(text) - start - limit
+        if over <= 0:
+            return prefix + text[start:]
+        start = min(start + over, line_end)
+    return ""
 
 
 def rebalance_fenced_cuts(pieces: Sequence[str]) -> list[str]:

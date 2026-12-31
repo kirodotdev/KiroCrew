@@ -159,6 +159,19 @@ async def on_callback(self: TelegramDispatcher, cb: "TelegramCallback") -> None:
         rest, _, flag = body.rpartition(":")
         rid, _, nonce = rest.rpartition(":")
         approved = flag in ("1", "t")
+        from kiro_crew.messaging.spawn_approval_delivery import OWNER_QUESTION_PREFIX
+
+        if rid.startswith(OWNER_QUESTION_PREFIX) and not self._is_owner(cb.user_id):
+            # An owner question is the owner's to answer, Deny too: the prompt stays.
+            facade.sel().log_api_access(
+                caller=str(cb.user_id) or "unknown",
+                operation="telegram.owner_question",
+                outcome="denied",
+                source="telegram",
+                resources=f"chat={cb.chat_id}",
+                error="not_owner",
+            )
+            return
         # A Trust press under a policy that denies ``trust`` approves this one tool
         # only; the reply then says "Approved", not "Trusted".
         from kiro_crew.messaging.session_trust import trust_permitted

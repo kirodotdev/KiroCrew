@@ -1,4 +1,4 @@
-"""Serve Strands Decider 2B on this machine's CPU for Kiro Crew's decision seam.
+"""Serve Strands Decider 2B for Kiro Crew's decision seam.
 
 Runs inside the model's own environment, never the gateway's: it imports torch,
 transformers, peft and strands_decider, which Kiro Crew does not depend on. The
@@ -10,6 +10,7 @@ nothing here reaches the network.
 import argparse
 import asyncio
 import contextlib
+import gc
 import json
 import os
 import sys
@@ -103,7 +104,42 @@ def _from_json_local_base(path: str) -> "modeling.StrandsDeciderConfig":
 
 modeling.StrandsDeciderConfig.from_json = staticmethod(_from_json_local_base)  # type: ignore[method-assign]
 
-app = create_app(args.weights, device="cpu", model_name="strands-decider-2b")
+
+def _model_device() -> str:
+    try:
+        if torch.backends.mps.is_available():
+            return "mps"
+    except Exception:
+        return "cpu"
+    return "cpu"
+
+
+def _release_mps() -> None:
+    gc.collect()
+    try:
+        torch.mps.empty_cache()
+    except Exception:
+        pass
+
+
+def _load_app(weights: str) -> Any:
+    device = _model_device()
+    try:
+        app = create_app(weights, device=device, model_name="strands-decider-2b")
+    except Exception as exc:
+        if device == "cpu":
+            raise
+        print(f"strands-decider: loading on {device} failed ({exc!r})", file=sys.stderr, flush=True)
+        app = None
+    if app is None:
+        _release_mps()
+        device = "cpu"
+        app = create_app(weights, device=device, model_name="strands-decider-2b")
+    print(f"strands-decider device={device}", file=sys.stderr, flush=True)
+    return app
+
+
+app = _load_app(args.weights)
 
 
 @app.get("/kirocrew-attest", include_in_schema=False)

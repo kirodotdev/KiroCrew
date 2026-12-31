@@ -24,7 +24,7 @@ import { oneShotRunAt } from './oneShot'
 import { CardRow, UserInputs } from './kindBodies'
 import CardResultLine from './CardResultLine'
 import { runCardPlan, userFields } from './runPlan'
-import { isTerminalProblem, problemFrom, problemText, wantsRefresh, type CardProblem } from './refusals'
+import { isTerminalProblem, problemFrom, problemText, recordedProblem, wantsRefresh, type CardProblem } from './refusals'
 import ConnectionNoSignInNotice, { noSignInOutcome, useCrewSignInRead } from './ConnectionNoSignInNotice'
 import { ConnectionDraftHoldContext, useConnectionAppNeed } from './ConnectionAppSetup'
 import { useCardCorners } from './cardCorners'
@@ -278,7 +278,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
           setSigninUrl(typeof url === 'string' ? safeHttpUrl(url) || null : null)
         },
       })
-      if (!outcome.ok) report(problemFrom(outcome.error))
+      if (!outcome.ok) report(problemFrom(outcome.error, op))
       else if (outcome.card) store(outcome.card)
     } catch (error) {
       // A step's own refusal comes back as a PlanOutcome; anything else the plan
@@ -335,7 +335,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   }, [card, preview, reload, report])
 
   const failure: CardProblem | null = problem
-    ?? (card.error && (card.status === 'failed' || card.status === 'partial' || card.status === 'applied') ? { code: card.error.code, message: card.error.message } : null)
+    ?? (card.status === 'failed' || card.status === 'partial' || card.status === 'applied' ? recordedProblem(card.error) : null)
   const failureKey = failure ? JSON.stringify([failure.code, failure.message]) : null
   // The kind's lead row (what the change does) reads above the warning; the rest below it.
   const rows = cardChanges(card)
@@ -392,7 +392,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
           headingId={headingId}
           undoing={running === 'undo' || stepRunning}
           statusText={running === 'undo' || stepRunning ? statusText : ''}
-          problem={problem ?? (card.error && errorKey !== dismissedError ? { code: card.error.code, message: card.error.message } : null)}
+          problem={problem ?? (errorKey !== dismissedError ? recordedProblem(card.error) : null)}
           onUndo={() => void run('undo')}
           onRecover={recover}
           onClearError={() => {
@@ -439,7 +439,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
               <div className="mt-3 rounded-md border border-warn/30 bg-warn-subtle px-3 py-2 text-[13px] leading-5 text-text" data-testid="change-card-risk">
                 <div className="flex items-start gap-2">
                   <AlertTriangle size={14} className="mt-[3px] shrink-0 text-warn" aria-hidden="true" />
-                  <span>{card.risk === 'widen' ? widenText(card) : (spec?.riskNote?.() ?? i18nT('components.changeCards.risk_code_exec'))}</span>
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{card.risk === 'widen' ? widenText(card) : (spec?.riskNote?.(card) ?? i18nT('components.changeCards.risk_code_exec'))}</span>
                 </div>
                 {/* What the press does, read beside the warning, before any code. */}
                 {spec?.pressNote && card.status === 'pending' && !expired && (

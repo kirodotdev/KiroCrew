@@ -117,7 +117,7 @@ def _app_may_claim_transcript(log: ConversationLog, request_app: str, key: str) 
 
 
 def _app_owned_messages(log: ConversationLog, request_app: str, key: str) -> list[dict] | None:
-    """*key*'s rows while *request_app* owns it, else None.
+    """*key*'s rows, its rotated archive head first, while *request_app* owns it, else None.
 
     The ownership verdict and the read run under one hold of *key*'s transcript
     locks, so a same-key delete and recreate cannot land between them and hand
@@ -129,7 +129,7 @@ def _app_owned_messages(log: ConversationLog, request_app: str, key: str) -> lis
     with log.locked_stems(transcript_lock_stems(key)):
         if not _app_owns_transcript(log, request_app, key):
             return None
-        return log.read_messages(key)
+        return log._read_messages_with_rotated_head(key)
 
 
 async def _app_transcript_refusal(

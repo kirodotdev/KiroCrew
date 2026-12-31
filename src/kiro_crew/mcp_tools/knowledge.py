@@ -34,33 +34,6 @@ from kiro_crew.validation import (
 )
 
 
-def _fetch_remote_results(query: str, limit: int, source_id: str | None) -> list[dict]:
-    """The Bedrock remote leg, via the gateway's internal route.
-
-    Runs in the GATEWAY process because this MCP server is sandboxed and the
-    sandbox seals ``aws_service_consent.json`` with an inode-pinning
-    self-bind: a host-side consent withdrawal (atomic rename) never becomes
-    visible in here, so an in-process consent read could keep authorizing
-    paid retrievals after the operator withdrew. Dialled through
-    :func:`mcp_core._post` — the shared gateway chokepoint every other MCP
-    tool uses — which owns target resolution, per-generation secret
-    handling, and the moved-gateway replay. Fail-OPEN to [] on any
-    transport or error payload — the remote leg's standing contract.
-    """
-    try:
-        payload = mcp_core._post(
-            "/api/knowledge/remote-search",
-            {"query": query, "limit": limit, "source_id": source_id},
-            timeout=10.0,
-        )
-    except Exception:
-        return []
-    if not isinstance(payload, dict) or payload.get("error"):
-        return []
-    results = payload.get("results")
-    return [r for r in results if isinstance(r, dict)] if isinstance(results, list) else []
-
-
 def _caller_scope(db: Any) -> knowledge_audience.Scope:
     """What this caller may not read: every leg of its search, and its counts.
 
@@ -106,7 +79,11 @@ _KEYWORD_ONLY_NOTE = " (vector path unavailable; keyword results only)"
 #: (``test_mcp_gateway_inflight_report.py`` pins the relation).
 _ADD_DOCUMENT_TIMEOUT_SECS = 180.0
 
-_MIN_CONFIDENCE_SCORE = 0.012
+#: Bound on the search POST. The gateway answers before it: a search that waits
+#: past ``knowledge.agent_search.EMBED_ADMISSION_SECS`` for the model answers
+#: without it, and the gap between the two leaves room for the embed itself
+#: (``test_the_admission_wait_leaves_the_embed_room`` pins the relation).
+_SEARCH_TIMEOUT_SECS = 60.0
 
 
 def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
@@ -126,100 +103,60 @@ def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
         )
         return "Knowledge Library is not configured. Ingest documents via the dashboard first."
 
-    # Reuse a cached store + embedder across calls; rebuilt only when the
-    # knowledge DB (or its -wal) or config.json changes (see
-    # _get_knowledge_search). Avoids the per-call schema/migrate/graph-load
-    # and the embedder availability probe.
-    cfg_path = Path(mcp_core.config_dir()) / "config.json"
-    store, embedder = mcp_core._get_knowledge_search(db_path, cfg_path)
+    # The search runs in the gateway, on its one embedding model
+    # (``POST /api/knowledge/agent-search``); this process loads none. Who reads
+    # is decided there, from this session.
     try:
-        return _search(store, embedder, query, limit, source_id, namespace)
-    finally:
-        # Each call runs on a thread of its own and nothing else closes this thread's
-        # connection. The garbage collector's close keeps the -wal only where the
-        # driver has the keep_wal_on_close option; KnowledgeStore.close also keeps it
-        # on a driver without it.
-        store.close()
+        resp = mcp_core._post(
+            "/api/knowledge/agent-search",
+            {"query": query, "limit": limit, "source_id": source_id, "namespace": namespace},
+            timeout=_SEARCH_TIMEOUT_SECS,
+        )
+    except Exception as exc:
+        resp = {"error": str(exc) or exc.__class__.__name__}
+    return _render(resp, query, source_id)
 
 
-def _search(
-    store: Any, embedder: Any, query: str, limit: int, source_id: str | None, namespace: str | None
-) -> str:
+def _render(resp: Any, query: str, source_id: str | None) -> str:
     # The query is caller-supplied free text and SEL is persisted and
     # dashboard-readable, so redact it before any audit write (mirrors
     # knowledge_add_document's audit_title). The search itself keeps the
     # raw query.
+    from kiro_crew.platform import redact_log_via_context
     from kiro_crew.security import redact
 
-    audit_query = redact(query)
-    scope = _caller_scope(store.db)
-
-    if source_id is not None:
+    audit_query = redact_log_via_context(query)
+    if not isinstance(resp, dict):
+        resp = {"error": "the gateway sent no answer"}
+    if resp.get("code") == "unknown_source":
         # An unknown source would silently degrade the seed legs to empty; tell
         # the caller which tool discovers valid IDs instead of raising. Another
         # bot's source answers the same way, so its id tells nothing.
-        row = store.db.execute("SELECT 1 FROM sources WHERE id = ?", (source_id,)).fetchone()
-        if row is None or scope.hides_source(store.db, source_id):
-            mcp_core.sel().log_tool_invocation(
-                session_key=mcp_core._resolve_session_key(),
-                source="mcp",
-                tool_name="local_knowledge_search",
-                outcome="unknown_source",
-                metadata={"query": audit_query},
-            )
-            message = (
-                f"No knowledge source with id {source_id!r}. "
-                "Call knowledge_list_sources to see the valid source IDs."
-            )
-            # The id is caller-supplied free text echoed back into chat.
-            from kiro_crew.security import redact
-
-            message = redact(message)
-            return message
-
-    available = bool(embedder) and embedder.is_available()
-    embed_fn, embed_sig = mcp_core.vector_leg(embedder if available else None)
-    retriever = mcp_core.HybridRetriever(store, embedder=embed_fn, embed_sig=embed_sig)
-
-    results = retriever.search(
-        query, limit=limit, source_id=source_id, namespace=namespace, scope=scope
-    )
-
-    results = [r for r in results if r.get("score", 0) >= _MIN_CONFIDENCE_SCORE]
-
-    # Remote leg: registered bedrock_kb sources are queried live (they hold
-    # no local items) under a hard timeout and fail OPEN -- local results
-    # stand alone when the remote side is slow, broken, or absent. The leg
-    # runs THROUGH THE GATEWAY, not in-process: this MCP server is sandboxed,
-    # and the sandbox seals the consent store with a file-level self-bind
-    # that PINS THE INODE -- a host-side withdrawal (atomic rename) would be
-    # invisible here, so an in-process consent read could authorize paid
-    # calls after consent was withdrawn. The gateway reads the live store.
-    # Fast path first: the sources TABLE is not consent data and this
-    # process already holds the store, so the common no-bedrock install
-    # skips the loopback hop entirely.
-    has_remote = False
-    try:
-        has_remote = (
-            store.db.execute(
-                "SELECT 1 FROM sources WHERE source_type = 'bedrock_kb' LIMIT 1"
-            ).fetchone()
-            is not None
+        mcp_core.sel().log_tool_invocation(
+            session_key=mcp_core._resolve_session_key(),
+            source="mcp",
+            tool_name="local_knowledge_search",
+            outcome="unknown_source",
+            metadata={"query": audit_query},
         )
-    except Exception:
-        has_remote = False
-    # A namespace scope is an intersection over ``items.namespace``, and a
-    # bedrock_kb source holds no items (the store refuses them), so no remote
-    # hit can fall inside any namespace: the leg is skipped and the search
-    # answers from local results alone. A source_id scope keeps the leg --
-    # the gateway route applies that filter to the remote rows itself.
-    remote = (
-        _fetch_remote_results(query, limit, source_id) if has_remote and namespace is None else []
-    )
-    if remote:
-        from kiro_crew.knowledge.connectors import bedrock_kb
-
-        results = bedrock_kb.merge_by_rank(results, remote, limit)
+        # The id is caller-supplied free text echoed back into chat.
+        return redact(
+            f"No knowledge source with id {source_id!r}. "
+            "Call knowledge_list_sources to see the valid source IDs."
+        )
+    rows = resp.get("results")
+    if resp.get("error") or not isinstance(rows, list):
+        mcp_core.sel().log_tool_invocation(
+            session_key=mcp_core._resolve_session_key(),
+            source="mcp",
+            tool_name="local_knowledge_search",
+            outcome="error",
+            metadata={"query": audit_query},
+        )
+        reason = resp.get("error") or "the gateway sent no results"
+        return redact(f"Could not search the knowledge library: {reason}")
+    results = [r for r in rows if isinstance(r, dict)]
+    available = resp.get("available") is True
 
     if not results:
         mcp_core.sel().log_tool_invocation(
@@ -294,6 +231,20 @@ def _search(
     return output
 
 
+def _partial_note(resp: dict[str, Any]) -> str:
+    """What an add's reply says when the stored copy lacks the document's end, else ``""``."""
+    total = resp.get("document_lines")
+    if not total:
+        return ""
+    # Whole lines only: a cut inside a line leaves that line's start stored too.
+    lines = resp.get("indexed_lines") or 0
+    kept = f"the first {lines} of its {total} lines are" if lines else "the start of its text is"
+    return (
+        f" Only {kept} stored in full; the document's end was left out and is NOT searchable. "
+        f"To cover the end, add it as separate smaller documents, each with its own source_uri."
+    )
+
+
 def knowledge_add_document(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, KNOWLEDGE_ADD_DOCUMENT_SCHEMA)
     title = args["title"]
@@ -338,7 +289,7 @@ def knowledge_add_document(name: str, args: dict[str, Any]) -> str:
     if add_status == "duplicate":
         return (
             f"Already in the knowledge library, nothing added "
-            f"({resp.get('reason', 'duplicate content')})."
+            f"({resp.get('reason', 'duplicate content')}).{_partial_note(resp)}"
         )
     if add_status == "deferred":
         # The cross-file import budget refused this add, and the route reports that
@@ -356,11 +307,8 @@ def knowledge_add_document(name: str, args: dict[str, Any]) -> str:
     # enough to carry a credential, and this string is rendered into chat and
     # persisted in the transcript -- a wider audience than the audit log that
     # already takes the redacted form. Redaction is a no-op for an ordinary name.
-    return (
-        f"Added {audit_title!r} to the knowledge library "
-        f"({resp.get('items', 0)} chunk(s)). It is now searchable via "
-        f"local_knowledge_search."
-    )
+    added = f"Added {audit_title!r} to the knowledge library ({resp.get('items', 0)} chunk(s))."
+    return added + (_partial_note(resp) or " It is now searchable via local_knowledge_search.")
 
 
 def knowledge_dedup(name: str, args: dict[str, Any]) -> str:

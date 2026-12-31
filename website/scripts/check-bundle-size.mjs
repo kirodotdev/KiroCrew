@@ -275,8 +275,9 @@ export const CHUNK_BUDGETS = {
   // through `apps/mochi/mochiLanguage.tsx`; it is not on the dashboard's first load.
   // Most of it is the dashboard's compiled stylesheet as one string
   // (`apps/mochi/src/shared/themes.ts` imports `index.css?inline`), so it grows with
-  // every Tailwind utility class the dashboard uses for the first time.
-  mochiLanguage: 525 * KB, // measured 511,949 B
+  // every Tailwind utility class the dashboard uses for the first time. The decision
+  // cards' classes took it from 532,903 B, on `main` before them, over a 525 KB ceiling.
+  mochiLanguage: 558 * KB, // measured 543,429 B
 }
 
 const REPORT_PATH = path.resolve('dist', 'bundle-report.json')

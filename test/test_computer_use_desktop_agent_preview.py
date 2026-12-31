@@ -135,6 +135,7 @@ class _State:
     def __init__(self) -> None:
         self._slots: dict[str, Any] = {}
         self.made = 0
+        self._background_tasks: set[Any] = set()
 
     def get_or_create_slot(self, _name: Any, *, origin: Any = None, **_: Any) -> Any:
         self.made += 1
@@ -275,7 +276,7 @@ async def test_a_run_going_when_the_preview_goes_off_keeps_pause_resume_and_stop
     config(_switch(True))
     async with TestClient(TestServer(_app(_State()))) as client:
         assert (await (await client.get(mod.PATH)).json())["preview"] is True
-        held.start_run("dashboard:chat-1", stops_seen=held.snapshot().stops)
+        held.start_run("dashboard:chat-1", seen=(held.snapshot().stops, held.snapshot().pauses))
         config(_switch(False))
         body = await (await client.get(mod.PATH)).json()
         assert (body["preview"], body["run"]["state"]) == (False, "running")

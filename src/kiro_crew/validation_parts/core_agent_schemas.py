@@ -545,6 +545,8 @@ MONITOR_WATCH_SCHEMA = ToolSchema(
         FieldSpec("wake_instructions", str, max_len=MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS),
         FieldSpec("wake_on_terminal", bool),
         _MONITOR_ALSO_WAKE_ON_FIELD,
+        # "events": the watch runs on MCP events (``control_parts.monitor._events_watch``).
+        FieldSpec("deliver", str, allowed=frozenset({"events"})),
     ],
 )
 
@@ -593,6 +595,8 @@ MONITOR_START_SCHEMA = ToolSchema(
         # the whole chain carries it: the payload, the applier and the authz forward
         # all pass it through, so a request naming it is never silently discarded.
         _MONITOR_WATCH_FIELD,
+        # "events": the gated watch runs on MCP events (``control_parts.monitor._events_start``).
+        FieldSpec("deliver", str, allowed=frozenset({"events"})),
     ],
 )
 

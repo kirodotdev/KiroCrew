@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Search, BookOpen, Circle, Network, FolderSync, HelpCircle, FileText, Copy, Settings } from 'lucide-react'
@@ -7,6 +8,7 @@ import SimpleSelect from '../../components/SimpleSelect'
 import ErrorNotice from '../../components/ErrorNotice'
 import { errMessage } from '../../utils/thunkError'
 import { knowledgeApi } from './api'
+import { frontUntilRead } from '../../api/readGate'
 import { usePagerFocus } from '../../hooks/usePagerFocus'
 import { useCopy, ITEM_TYPES, STATUSES, DEFAULT_STATUS_FILTER, ONBOARDING, FALLBACK_SUPPORTED_FORMATS, formatSupportedFormats } from './helpers'
 import DetailView from './DetailView'
@@ -180,6 +182,7 @@ function BulkActions({ selectedIds, items, onDone, onActed }: { selectedIds: Set
     },
   })
 
+  const deleteHeld = useOwnerOnlyAction('library.delete')
   const bulkDeleteMutation = useMutation({
     mutationFn: async ({ ids }: { ids: string[] }) => {
       await settleAll(ids.map(id =>
@@ -248,7 +251,7 @@ function BulkActions({ selectedIds, items, onDone, onActed }: { selectedIds: Set
       <span className="text-[13px] text-text-strong font-medium">{i18nT('pages.knowledge.index.selected_count', { count: selectedIds.size })}</span>
       {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
       <Btn className="border-border-strong bg-bg-elevated" disabled={pending} onClick={() => bulkArchiveMutation.mutate({ status: 'archived', ids: Array.from(selectedIds) })}>{i18nT('pages.knowledge.index.archive')}</Btn>
-      <Btn className="border-border-strong bg-bg-elevated" disabled={pending} onClick={() => { void handleBulkDelete() }}>{i18nT('pages.knowledge.index.delete')}</Btn>
+      <Btn className="border-border-strong bg-bg-elevated" disabled={pending || deleteHeld} title={deleteHeld ? i18nT('sharedCrew.owner_only') : undefined} onClick={() => { void handleBulkDelete() }}>{i18nT('pages.knowledge.index.delete')}</Btn>
       <Btn className="border-border-strong bg-bg-elevated" onClick={copySelected}><Copy size={12} /> {copied ? i18nT('pages.knowledge.index.copied') : i18nT('pages.knowledge.index.copy_content')}</Btn>
       <button onClick={onDone} className="ml-auto text-[12px] text-muted hover:text-text bg-transparent border-none cursor-pointer">{i18nT('pages.knowledge.index.clear')}</button>
     </div>
@@ -362,7 +365,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
 
   const { data: itemsData, isLoading: itemsLoading, error: itemsError } = useQuery({
     queryKey: ['knowledge-items', { page, query, typeFilter, statusFilter, namespaceFilter, sortOrder, addedFrom, addedTo, limit, audience }],
-    queryFn: () => {
+    queryFn: ctx => {
       const params = new URLSearchParams({ page: String(page), limit: String(limit) })
       if (audience) params.set('audience', audience)
       if (query) params.set('q', query)
@@ -372,7 +375,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
       if (sortOrder) params.set('sort', sortOrder)
       if (addedFrom) params.set('added_from', addedFrom)
       if (addedTo) params.set('added_to', addedTo)
-      return knowledgeApi<{ items: KnowledgeItem[]; total: number }>(`/items?${params}`)
+      return frontUntilRead(ctx, () => knowledgeApi<{ items: KnowledgeItem[]; total: number }>(`/items?${params}`))
     },
     enabled: !sourceFirst,
   })
@@ -390,14 +393,14 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   const { data: countsData, isLoading: countsLoading, error: countsError } = useQuery({
     // Shared 'knowledge-items' prefix: see SourceGroup for the rationale.
     queryKey: ['knowledge-items', 'source-counts', { typeFilter, statusFilter, namespaceFilter, audience }],
-    queryFn: () => {
+    queryFn: ctx => {
       const params = new URLSearchParams()
       if (audience) params.set('audience', audience)
       if (typeFilter) params.set('type', typeFilter)
       if (statusFilter) params.set('status', statusFilter)
       if (namespaceFilter) params.set('namespace', namespaceFilter)
       const qs = params.toString()
-      return knowledgeApi<{ counts: Record<string, number>; total: number }>(`/source-counts${qs ? `?${qs}` : ''}`)
+      return frontUntilRead(ctx, () => knowledgeApi<{ counts: Record<string, number>; total: number }>(`/source-counts${qs ? `?${qs}` : ''}`))
     },
     enabled: sourceFirst,
   })
@@ -441,7 +444,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
 
   const { data: sources = [], isSuccess: sourcesLoaded } = useQuery({
     queryKey: ['knowledge-sources'],
-    queryFn: () => knowledgeApi<Source[]>('/sources'),
+    queryFn: ctx => frontUntilRead(ctx, () => knowledgeApi<Source[]>('/sources')),
     refetchInterval: (query) => {
       const data = query.state.data
       if (data?.some(s => displaySyncStatus(s) === 'syncing' || s.sync_status === 'active')) return 5000

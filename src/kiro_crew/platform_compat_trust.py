@@ -156,11 +156,19 @@ _POWERSHELL_USER_PROFILES = (
 )
 
 
-def windows_documents_dir() -> str | None:
-    """The user's Documents Known Folder, or ``None`` when Windows cannot say.
+_KF_FLAG_DONT_VERIFY = 0x00004000
+_FOLDERID_DESKTOP = "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}"
+_FOLDERID_DOWNLOADS = "{374DE290-123F-4565-9164-39C4925E467B}"
+
+
+def windows_known_folder(folder_id: str, *, verify: bool = True) -> str | None:
+    """A Known Folder's current path, or ``None`` when Windows cannot say.
 
     ``None`` is the fail-closed answer for every caller: a check that needs to
-    know what is in Documents cannot proceed on a guess.
+    know what is in the folder cannot proceed on a guess. The folder may have been
+    moved (OneDrive backup, folder redirection), so it need not sit under the profile.
+    ``verify=False`` passes ``KF_FLAG_DONT_VERIFY``, so a folder on an offline share is
+    answered without waiting on the network.
     """
 
     if not IS_WINDOWS:
@@ -175,7 +183,7 @@ def windows_documents_dir() -> str | None:
                 ("Data4", ctypes.c_uint8 * 8),
             ]
 
-        text = _FOLDERID_DOCUMENTS.strip("{}")
+        text = folder_id.strip("{}")
         parts = text.split("-")
         guid = _GUID()
         guid.Data1 = int(parts[0], 16)
@@ -186,7 +194,9 @@ def windows_documents_dir() -> str | None:
         out = ctypes.c_wchar_p()
         shell32 = ctypes.windll.shell32  # type: ignore[attr-defined]
         ole32 = ctypes.windll.ole32  # type: ignore[attr-defined]
-        result = shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(out))
+        result = shell32.SHGetKnownFolderPath(
+            ctypes.byref(guid), 0 if verify else _KF_FLAG_DONT_VERIFY, None, ctypes.byref(out)
+        )
         if result != 0 or not out.value:
             return None
         try:
@@ -195,6 +205,12 @@ def windows_documents_dir() -> str | None:
             ole32.CoTaskMemFree(out)
     except Exception:
         return None
+
+
+def windows_documents_dir() -> str | None:
+    """The user's Documents Known Folder, or ``None`` when Windows cannot say."""
+
+    return windows_known_folder(_FOLDERID_DOCUMENTS)
 
 
 def windows_powershell_profile_paths() -> tuple[str, ...] | None:
@@ -945,7 +961,13 @@ def desktop_launcher_available() -> bool:
         return os.path.isfile(r"C:\Windows\explorer.exe") and (
             windows_desktop.refusal_reason(windows_desktop.session_id()) is None
         )
-    if not os.path.isfile("/usr/bin/xdg-open"):
+    # NixOS keeps only `env` in /usr/bin and installs xdg-open in its root-owned
+    # system profile, which _TRUSTED_SYSTEM_BIN_DIRS already lists after /usr/bin.
+    # Both are fixed literals, so no PATH entry can supply the launcher, and the
+    # spawns below pick between the same two in the same order.
+    if not os.path.isfile("/usr/bin/xdg-open") and not os.path.isfile(
+        "/run/current-system/sw/bin/xdg-open"
+    ):
         return False
     # The display servers a launcher reaches a desktop session through, X11 and
     # Wayland; an empty value names neither.
@@ -1068,7 +1090,7 @@ _desktop_session_lock = threading.Lock()
 _desktop_session_cache: tuple[float, dict[str, str]] | None = None
 
 
-def _user_manager_desktop_session() -> dict[str, str]:
+def _user_manager_desktop_session(*, recheck_absent: bool = False) -> dict[str, str]:
     """The live desktop session the user's systemd manager names, or ``{}``.
 
     A desktop login (GNOME, KDE) exports its display variables to the user's
@@ -1083,7 +1105,8 @@ def _user_manager_desktop_session() -> dict[str, str]:
     a logout is seen at once. One lookup runs at a time: a caller arriving during
     one waits for it and shares its answer. Asked only off macOS and Windows; the
     callers ask it only when the gateway's own environment names no display
-    server.
+    server. *recheck_absent* asks again when the kept answer names no live session,
+    for a caller whose decision outlasts the answer.
     """
 
     global _desktop_session_cache
@@ -1091,7 +1114,11 @@ def _user_manager_desktop_session() -> dict[str, str]:
         return {}
     with _desktop_session_lock:
         cached = _desktop_session_cache
-        if cached is None or time.monotonic() >= cached[0]:
+        if (
+            cached is None
+            or time.monotonic() >= cached[0]
+            or (recheck_absent and not _live_desktop_session(cached[1]))
+        ):
             lines = _user_manager_environment()
             values = _desktop_session_from(lines) if lines is not None else {}
             cached = (time.monotonic() + _DESKTOP_SESSION_TTL_SECS, values)
@@ -1287,7 +1314,11 @@ def reveal_in_file_manager(target: str) -> bool:
             # reads as "no file manager here" rather than spawning something else.
             subprocess.Popen([r"C:\Windows\explorer.exe", folder], env=env)
             return True
-        subprocess.Popen(["/usr/bin/xdg-open", folder], env=env)
+        # The launcher check above found one of the two; see that function.
+        if os.path.isfile("/usr/bin/xdg-open"):
+            subprocess.Popen(["/usr/bin/xdg-open", folder], env=env)
+        else:
+            subprocess.Popen(["/run/current-system/sw/bin/xdg-open", folder], env=env)
         return True
     except OSError:
         logger.warning(
@@ -1324,8 +1355,10 @@ def open_with_default_app(target: str, *, wait_for_exit: float | None = None) ->
     try:
         if sys.platform == "darwin":
             proc = subprocess.Popen(["/usr/bin/open", target], env=env)
-        else:
+        elif os.path.isfile("/usr/bin/xdg-open"):
             proc = subprocess.Popen(["/usr/bin/xdg-open", target], env=env)
+        else:
+            proc = subprocess.Popen(["/run/current-system/sw/bin/xdg-open", target], env=env)
     except OSError:
         logger.warning(
             "default application did not start for %s; caller should degrade", target, exc_info=True

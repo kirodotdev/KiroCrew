@@ -9,9 +9,10 @@ why. When *slot* is a crewmate's own pinned thread the crewmate is told in one
 A run that names its tab (``session_id``) is watched until it ends
 (:mod:`kiro_crew.dashboard.terminal_run_output`): its exit code and output tail go
 to a crewmate thread in that line instead of the plain "ran" one, and to any other
-chat as context for its next turn. A copied or failed run sends no output; a run
-in a tab that cannot be watched falls back to the plain line, and any other slot
-is then answered ``{"noted": false}``.
+chat as context for a turn the gateway then starts
+(:mod:`kiro_crew.dashboard.terminal_run_wake`). A copied or failed run, or one in a
+tab that cannot be watched, sends no output: a crewmate thread gets the plain line,
+and any other chat a row saying so, answered ``{"noted": false}``.
 
 Owner-only, app tokens refused, the same gate as the slot's other side-panel
 routes. It writes nothing: what it sends is held in memory until the thread is
@@ -92,4 +93,5 @@ async def api_slot_terminal_run(request: web.Request) -> web.Response:
         reason=reason,
         command=command,
     )
+    terminal_run_output.say_not_read(state, slot, session_id)
     return web.json_response({"ok": True, "noted": noted})

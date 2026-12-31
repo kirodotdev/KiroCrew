@@ -98,6 +98,20 @@ finish, read the browser console, take a screenshot (saved as a PNG it can show
 you in the chat), and list, switch or close its own tabs. Like typing, filling
 never reaches a password field.
 
+A read can also return the page's HTML structure instead of its words
+(`read` with `format: "html"`): the tags of the top document, or of one
+element's subtree, with only a fixed set of attributes (ids, classes, roles,
+links, image sources). Every text between tags is shown as `…`, but a kept
+attribute can still carry words: an image's `alt` text, a field's `name`, an
+`id` or a `class` can name a person or a caption. Field values are left
+out, and `data-*`, `style` and `title` attributes, nested shadow roots and
+frames are left out too. An `http` or `https` link or image address keeps its
+scheme, host and path but loses its query and fragment; any other address,
+such as `mailto:`, keeps only its scheme, and recognized credentials are
+redacted from the result. A path can still hold something private, such as
+the access code of an "anyone with the link" share, so the agent can see it.
+The agent reads the words with the ordinary text read.
+
 When the agent reads a page, what a field marked as secret holds is left out: a
 password box, and a field whose name, id or autocomplete says it takes a password,
 passcode, one-time code, card code or token. The agent still sees that the field is
@@ -298,7 +312,7 @@ whose content only exists once its scripts have run.
 ## Local addresses are refused
 
 The agent cannot navigate to `localhost`, a loopback address, or a literal
-private-network or link-local IP address. Those are where your own control
+private-network, link-local or cloud metadata IP address. Those are where your own control
 planes live, this dashboard among them, so driving one would let the agent reach
 an interface it is not supposed to operate. Only public HTTP(S) targets open,
 plus the exact `host:port` origins you list under **Settings → Browser → Local
@@ -313,7 +327,8 @@ recognised.
 A host name is also looked up before it opens, and refused when an answer is
 loopback, unspecified (`0.0.0.0/8`, `::`), IPv4 link-local (`169.254.0.0/16`) or
 one of the cloud metadata addresses outside that range (`fd00:ec2::254`,
-`fd20:ce::254`, `100.100.100.200`), including the IPv4 address inside an
+`fd00:ec2::23`, `fd20:ce::254`, `100.100.100.200`, `168.63.129.16`,
+`192.0.0.192`), including the IPv4 address inside an
 IPv4-mapped or NAT64 answer. A listed local preview origin is not looked up.
 Other private, CGNAT, ULA, IPv6 link-local, `198.18.0.0/15` (fake-ip) and NAT64
 answers are admitted, so this is not an intranet fence, and a successful

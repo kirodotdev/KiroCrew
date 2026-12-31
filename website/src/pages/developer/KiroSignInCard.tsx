@@ -9,6 +9,7 @@ import { isPermissionRefusal } from '../../api/apiError'
 import { isAccountOnly, parseKiroUsagePayload } from '../../api/kiroUsage'
 import { kasInUse, type AcpBackendConfig } from '../../api/acpBackend'
 import {
+  ApiKeyOfferedContext,
   KasLoginEmbedded,
   SIGN_IN_TEXT_BUTTON,
   SignInOwnerOnly,
@@ -347,7 +348,9 @@ function SignInBody({
     content = (
       <div className={signedOut ? 'mx-auto flex w-full max-w-[320px] flex-col gap-6' : undefined}>
         <div data-testid={signedOut ? 'kiro-sign-in-inline' : undefined}>
-          <KiroSignInFlow renderSignedIn={signedIn => renderSignedIn(signedIn, () => setReauthOpen(true))} />
+          <ApiKeyOfferedContext.Provider value={signedOut && !!extraChoice}>
+            <KiroSignInFlow renderSignedIn={signedIn => renderSignedIn(signedIn, () => setReauthOpen(true))} />
+          </ApiKeyOfferedContext.Provider>
           {signedOut && extraChoice ? <div className="mt-2">{extraChoice}</div> : null}
         </div>
         {signedOut ? <KiroAccountUnlocksList /> : null}

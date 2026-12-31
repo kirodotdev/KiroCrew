@@ -1036,6 +1036,7 @@ def test_the_dispatch_exits_with_the_commands_code(gateway, monkeypatch) -> None
     not sys.platform.startswith("linux") or shutil.which("script") is None,
     reason="needs util-linux script (BSD script on macOS takes other flags)",
 )
+@pytest.mark.xdist_group("cli_grants_child")
 def test_approve_under_script_from_an_agent_session_is_refused(tmp_path) -> None:
     """``script -qc`` hands the command a terminal; the agent-session check still holds."""
     command = shlex.join([sys.executable, "-B", "-m", "kiro_crew", "grants", "approve", REQUEST])
@@ -1059,6 +1060,94 @@ def test_approve_under_script_from_an_agent_session_is_refused(tmp_path) -> None
     )
     assert done.returncode != 0
     assert "does not run from an agent session's shell" in done.stdout + done.stderr
+
+
+# One child runs every case below in turn, so the module starts one interpreter for
+# them. Each case sets or clears the session variable in the child's real
+# environment, then runs the CLI's own entry point; nothing is patched. stdin is the
+# null device and stdout a pipe for every case.
+_CHILD_CASES = {
+    "approve-session": (["approve", REQUEST], {"KIROCREW_SESSION_KEY": "chat-1"}),
+    "resume-session": (["resume", "grt_1"], {"KIROCREW_SESSION_KEY": "chat-1"}),
+    "approve-no-terminal": (["approve", REQUEST], {}),
+    "resume-no-terminal": (["resume", "grt_1"], {}),
+}
+
+_CHILD_DRIVER = """
+import contextlib, io, json, os, sys
+from kiro_crew import cli
+
+class _Captured(io.StringIO):
+    def __init__(self, real):
+        super().__init__()
+        self._real = real
+
+    def isatty(self):
+        return self._real.isatty()
+
+results = {}
+for name, (argv, env) in json.loads(sys.argv[1]).items():
+    os.environ.pop("KIROCREW_SESSION_KEY", None)
+    os.environ.update(env)
+    out, err = _Captured(sys.__stdout__), _Captured(sys.__stderr__)
+    sys.argv = ["kirocrew", "grants", *argv]
+    code = 0
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            cli.main()
+        except SystemExit as stop:
+            code = stop.code if isinstance(stop.code, int) else 1
+    results[name] = {"code": code, "text": out.getvalue() + err.getvalue()}
+print("RESULTS " + json.dumps(results), file=sys.__stdout__)
+"""
+
+
+@pytest.fixture(scope="module")
+def cli_child_results(tmp_path_factory) -> "dict[str, dict[str, Any]]":
+    home = tmp_path_factory.mktemp("cli-child")
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "KIROCREW_HOME": str(home / "crew"),
+        "KIRO_HOME": str(home / "kiro"),
+        "PYTHONPATH": os.pathsep.join(sys.path),
+        # Windows sockets (asyncio's ``_overlapped``) do not load without these.
+        **{k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR") if k in os.environ},
+    }
+    done = subprocess.run(
+        [sys.executable, "-B", "-c", _CHILD_DRIVER, json.dumps(_CHILD_CASES)],
+        cwd=home,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,  # flake-ok: backstop for one child whose four cases refuse at once
+        check=False,
+    )
+    lines = [ln for ln in done.stdout.splitlines() if ln.startswith("RESULTS ")]
+    assert lines, f"the child reported nothing: {done.stdout[-2000:]} {done.stderr[-2000:]}"
+    return json.loads(lines[-1][len("RESULTS ") :])
+
+
+@pytest.mark.xdist_group("cli_grants_child")
+@pytest.mark.parametrize("case", ["approve-session", "resume-session"])
+def test_a_real_session_key_in_the_environment_refuses_the_verb(cli_child_results, case) -> None:
+    """The session variable a gateway sets for an agent's shell, not a patched lookup."""
+    result = cli_child_results[case]
+    assert result["code"] != 0
+    assert "does not run from an agent session's shell" in result["text"]
+
+
+@pytest.mark.xdist_group("cli_grants_child")
+@pytest.mark.parametrize("case", ["approve-no-terminal", "resume-no-terminal"])
+def test_a_real_child_without_a_terminal_refuses_the_verb(cli_child_results, case) -> None:
+    """No session variable, stdin from the null device and stdout a pipe: the terminal
+    check refuses."""
+    result = cli_child_results[case]
+    assert result["code"] != 0
+    assert "needs an interactive terminal" in result["text"]
 
 
 @pytest.mark.parametrize("option", ["--port", "--po", "-p"])

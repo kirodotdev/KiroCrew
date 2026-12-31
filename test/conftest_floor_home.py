@@ -527,8 +527,9 @@ def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
     # Cleared for the test AND removed again at teardown. ``monkeypatch.delenv`` on a
     # variable that is absent records no undo, so a value the code under test WRITES
     # -- ``_export_bound_port`` publishing KIROCREW_BOUND_PORT when a server boots,
-    # ``cli.main`` pinning KIROCREW_PROJECT_DIR -- outlived its test and reached the
-    # next one on the worker (observed for both in a full run). Recording the
+    # ``cli.main`` pinning KIROCREW_PROJECT_DIR, a re-exec whose ``os.execv`` is a stub
+    # handing on _KIROCREW_ENV_OWNED_KEYS -- outlived its test and reached the
+    # next one on the worker (observed for each in a full run). Recording the
     # absence first makes teardown delete whatever landed.
     for _name in (
         "KIROCREW_PROJECT_DIR",
@@ -539,6 +540,10 @@ def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
         "KIROCREW_DEV_MODE",
         "KIROCREW_STRICT_ON_LOOP_PERSIST",
         "KIROCREW_SCRATCH_ROOT",
+        "_KIROCREW_ENV_OWNED_KEYS",
+        # A shell inside a pod carries both, and they decide "is this a pod" and its unit.
+        "KIROCREW_POD",
+        "KIROCREW_POD_UNIT_PREFIX",
     ):
         if _name in os.environ:
             monkeypatch.delenv(_name)
@@ -625,6 +630,22 @@ def _breadcrumb_guard(real):
                 "the test is about; see conftest._breadcrumb_guard."
             )
         return real(data_home)
+
+    return _guarded
+
+
+def _mcp_note_guard(real, folder):
+    """Keep the recovery notes of kiro-cli's ``mcp.json`` out of the operator's ``~/.kiro/crew``.
+
+    Every gateway of an account shares that folder, so it follows ``Path.home()`` and not
+    ``KIROCREW_HOME``. With ``Path.home()`` still the real home the notes go to *folder*;
+    a test that fakes its home keeps the real place.
+    """
+
+    def _guarded():
+        shared = (_REAL_USER_HOME / ".kiro" / "crew").resolve()
+        notes = real()
+        return {p: folder / n.name if n.is_relative_to(shared) else n for p, n in notes.items()}
 
     return _guarded
 
@@ -849,7 +870,10 @@ _SHARED_KIRO_PATHS: tuple[tuple[str, str, str], ...] = (
 #: module at setup and the spawn would create the run-later folders in the operator's
 #: real home. It is a light leaf (``platform_compat`` and ``terminal_safe``), so the
 #: import costs milliseconds once per worker.
-_SHARED_KIRO_PATHS_IMPORTED: tuple[str, ...] = ("kiro_crew.sandbox_run_later",)
+_SHARED_KIRO_PATHS_IMPORTED: tuple[str, ...] = (
+    "kiro_crew.sandbox_run_later",
+    "kiro_crew.mcp_file_save",
+)
 
 
 @floor_guard
@@ -882,6 +906,10 @@ def _isolate_shared_kiro_paths(_isolation_dirs, _floor_monkeypatch):
                 importlib.import_module(module)
             except ImportError:  # pragma: no cover - partial checkout
                 pass
+    saves = sys.modules.get("kiro_crew.mcp_file_save")
+    if saves is not None:
+        notes = _isolation_dirs("mcp-notes") / "config-provenance"
+        monkeypatch.setattr(saves, "_sealed", _mcp_note_guard(saves._sealed, notes))
     targets = [
         (module, attr, relative)
         for module, attr, relative in _SHARED_KIRO_PATHS

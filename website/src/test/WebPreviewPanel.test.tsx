@@ -28,6 +28,7 @@ vi.mock('../utils/errorReport', async (importOriginal) => ({
 
 const kirocrewConfig = vi.fn()
 const patchConfig = vi.fn()
+const viewerOwnerOk = vi.fn()
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
   return {
@@ -36,6 +37,8 @@ vi.mock('../api/client', async (importOriginal) => {
       ...actual.api,
       kirocrewConfig: () => kirocrewConfig(),
       patchConfig: (path: string, value: unknown) => patchConfig(path, value),
+      viewerOwnerOk: () => viewerOwnerOk(),
+      viewerOwnerOnlyActions: async () => ['config.security'],
     },
   }
 })
@@ -51,6 +54,7 @@ async function renderPanel(ui: React.ReactElement) {
 beforeEach(() => {
   kirocrewConfig.mockReset().mockResolvedValue({ dashboard: { browser_local_origins: ORIGINS } })
   patchConfig.mockReset().mockResolvedValue({ ok: true })
+  viewerOwnerOk.mockReset().mockResolvedValue(true)
   sendErrorToChat.mockClear()
 })
 
@@ -476,6 +480,17 @@ describe('WebPreviewPanel', () => {
     fireEvent.click(screen.getByTestId('web-preview-allow-origin'))
     await waitFor(() => expect(patchConfig).toHaveBeenCalledWith('dashboard.browser_local_origins', ['localhost:5173', '127.0.0.1:4200']))
     await waitFor(() => expect(screen.getByTitle('Web preview')).toBeInTheDocument())
+  })
+
+  it('shows a teammate that only the owner adds an address', async () => {
+    viewerOwnerOk.mockResolvedValue(false)
+    kirocrewConfig.mockResolvedValue({ dashboard: { browser_local_origins: ['localhost:5173'] } })
+    await renderPanel(<WebPreviewPanel sessionKey="sess-1" />)
+    const input = screen.getByLabelText('Preview URL')
+    fireEvent.change(input, { target: { value: 'http://127.0.0.1:4200/app' } })
+    fireEvent.submit(input.closest('form') as HTMLFormElement)
+    expect(await screen.findByTestId('owner-only-notice')).toBeInTheDocument()
+    expect(screen.getByTestId('web-preview-allow-origin')).toBeDisabled()
   })
 
   it('names an unreadable config.json when the Allow save is refused, and links its note', async () => {

@@ -378,6 +378,27 @@ async def test_a_silent_job_is_unchanged(fail) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_silent_jobs_changed_script_is_still_told_once() -> None:
+    """A script changed after the owner's yes is a sign someone else wrote it: the
+    owner hears it although the job is silent, and a repeat is not told again."""
+    orch = _orchestrator()
+    job = _job(silent=True)
+    with patch.object(gw, "sel", lambda: MagicMock()):
+        sent = await orch._alert_cron_failure(
+            job, "Error: this script changed on disk", denied=True, changed_script=True
+        )
+        again = await orch._alert_cron_failure(
+            job, "Error: this script changed on disk", denied=True, changed_script=True
+        )
+        other = await orch._alert_cron_failure(job, "Error: blocked", denied=True)
+    assert sent is True and again is False and other is False
+    # One alert that sounds; the repeat is a quiet row, as for any job.
+    assert [kind for _title, kind in _bell(orch)] == ["sounds", "no_sound"]
+    orch.slack.post_message.assert_awaited_once()
+    assert "script changed after you approved it" in str(orch.slack.post_message.await_args)
+
+
+@pytest.mark.asyncio
 async def test_a_hand_over_run_that_pauses_the_job_alerts_under_the_threshold() -> None:
     """The hand-over raises the counter to the pause line, so this run pauses the job."""
     orch = _orchestrator()

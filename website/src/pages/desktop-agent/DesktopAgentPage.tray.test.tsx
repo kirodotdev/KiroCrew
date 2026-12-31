@@ -1,15 +1,16 @@
 /**
  * The menu bar item's face as the desktop agent panel's page reports it.
  * Every state report carries the face the page rules in the same render
- * (`orbRuling.ts` `trayFace`): `rest` while a run is live, a card included,
- * since the panel shows those; `done` and `notdone` while an ending is
- * unread, even after its face is gone, else `rest`. An ending that comes
- * while the opened run shows is read; one under a card's own face is not, nor
+ * (`orbRuling.ts` `trayFace`): `needs` while a card waits, live or not, and
+ * `mic` while the panel listens, since the icon shows neither in words; `rest`
+ * while a run is live; `done` and `notdone` while an ending is unread, however
+ * long it stays so, else `rest`. An ending that comes while the run shows is
+ * read; one under a card's own face is not, nor one the icon alone shows, nor
  * one that comes behind a lock, whatever the pointer or the focus was on.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
-import { bridge, endDesktopAgentPageCase, enter, escape, field, fx, mount, panelHidden, panelShown, ready, reply, resetDesktopAgentPageCase, shortcut, SLOT, state, tool, type, viewIs } from '../../test/desktopAgentPageSetup'
+import { bridge, endDesktopAgentPageCase, enter, escape, field, fx, iconRuns, mount, panelHidden, panelShown, ready, reply, resetDesktopAgentPageCase, shortcut, SLOT, state, tool, type, viewIs } from '../../test/desktopAgentPageSetup'
 import { appendSlotMessage, clearQuestionCard, clearSlotCache, resolveNativeApprovalRows, setQuestionCard } from '../../store/chatSlice'
 import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import { INPUT_MODE_STORAGE_KEY } from './useDesktopAgentPanel'
@@ -42,23 +43,38 @@ describe('desktop agent panel: the menu bar item\'s face', () => {
     await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith({ live: true, listening: false, tray: 'rest' }))
   })
 
-  it('stays rest while a card waits and once it is answered: the card is on screen', async () => {
+  it('is needs while a card waits, and rest once it is answered', async () => {
     const view = mount(state('running'))
     await faceIs('rest')
     act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: CARD })) })
     await screen.findByTestId('desktop-agent-approval')
-    expect(lastFace()).toBe('rest')
+    await faceIs('needs')
     act(() => { view.store.dispatch(resolveNativeApprovalRows({ id: 'ap-1', slot: SLOT, decision: 'approved' })) })
     await waitFor(() => expect(screen.queryByTestId('desktop-agent-approval')).toBeNull())
-    expect(lastFace()).toBe('rest')
+    await faceIs('rest')
     act(() => { view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-1', questions: QUESTIONS })) })
     await screen.findByTestId('compact-question-card')
-    expect(lastFace()).toBe('rest')
+    await faceIs('needs')
   })
 
-  it('is rest while a card waits after the run ended with its ending unread: the card holds the panel open', async () => {
+  it('is mic while the panel listens, during a run too, and a card that waits comes first', async () => {
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'voice')
+    fx.attends = false
+    const view = mount(state('idle'))
+    await ready()
+    act(() => shortcut())
+    await faceIs('mic')
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running')) })
+    await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith({ live: true, listening: true, tray: 'mic' }))
+    act(() => { view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-1', questions: QUESTIONS })) })
+    await faceIs('needs')
+    expect(screen.getByTestId('desktop-agent-panel')).toHaveAttribute('data-view', 'orb')
+  })
+
+  it('is needs while a card waits after the run ended with its ending unread, and the ending\'s once it is answered', async () => {
+    fx.attends = false
     const view = mount(state('running'))
-    await viewIs('mark')
+    await iconRuns()
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
@@ -66,9 +82,9 @@ describe('desktop agent panel: the menu bar item\'s face', () => {
     })
     await faceIs('done')
     act(() => { view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-2', questions: QUESTIONS })) })
-    await screen.findByTestId('compact-question-card')
-    await viewIs('island')
-    await faceIs('rest')
+    await faceIs('needs')
+    act(() => { view.store.dispatch(clearQuestionCard({ slot: SLOT })) })
+    await faceIs('done')
   })
 
   it.each([
@@ -111,15 +127,18 @@ describe('desktop agent panel: the menu bar item\'s face', () => {
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, DONE)
     })
     await waitFor(() => expect(screen.getByTestId('desktop-agent-panel')).toHaveAttribute('data-live', 'false'))
-    expect(lastFace()).toBe('rest')
+    expect(lastFace()).toBe('needs')
+    // The person looked at the card, not at the run, and left.
+    fx.attends = false
     act(() => { view.store.dispatch(clearQuestionCard({ slot: SLOT })) })
-    await viewIs('mark')
+    await viewIs('orb')
     await faceIs('done')
   })
 
-  it('keeps done after the ending\'s face is gone unseen, until a summons', async () => {
+  it('keeps an ending nobody has read for as long as it takes, on the icon and in the menu bar, until the person looks', async () => {
+    fx.attends = false
     const view = mount(state('running'))
-    await viewIs('mark')
+    await iconRuns()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       act(() => {
@@ -127,39 +146,38 @@ describe('desktop agent panel: the menu bar item\'s face', () => {
         view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
         view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, DONE)
       })
+      act(() => { vi.advanceTimersByTime(3_600_000) })
       expect(lastFace()).toBe('done')
-      act(() => { vi.advanceTimersByTime(8_000) })
-      act(() => { vi.advanceTimersByTime(300) })
-      expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
-      expect(screen.getByTestId('desktop-agent-panel')).toHaveAttribute('data-view', 'pill')
-      expect(lastFace()).toBe('done')
+      expect(screen.getByTestId('desktop-agent-icon-mark')).toHaveAttribute('data-mark', 'done')
+      expect(bridge.hidePanel).not.toHaveBeenCalled()
+      fireEvent.pointerEnter(screen.getByTestId('desktop-agent-frame'), { pointerType: 'mouse' })
+      act(() => { vi.advanceTimersByTime(200) })
+      expect(screen.getByTestId('desktop-agent-caption')).toHaveTextContent('It is 4.')
+      expect(lastFace()).toBe('rest')
+      fireEvent.pointerLeave(screen.getByTestId('desktop-agent-frame'), { pointerType: 'mouse' })
+      act(() => { vi.advanceTimersByTime(500) })
+      // Read, so the icon rests, and stays on the screen.
+      expect(screen.getByTestId('desktop-agent-panel')).toHaveAttribute('data-view', 'orb')
+      expect(screen.queryByTestId('desktop-agent-ring')).toBeNull()
+      expect(bridge.hidePanel).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
     }
-    act(() => shortcut())
-    await faceIs('rest')
   })
 
   it.each([
-    ['New', () => { fireEvent.click(screen.getByTestId('desktop-agent-new')) }],
     ['its rows gone', (view: ReturnType<typeof mount>) => { view.store.dispatch(clearSlotCache(SLOT)) }],
     ['another chat', (view: ReturnType<typeof mount>) => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...DONE, slot: 'desktop-2', session_key: 'session-2' }) }],
   ])('lets the ending go with its run: after %s it is rest, and the next summons shows the input', async (_way, leave) => {
+    fx.attends = false
     const view = mount(state('running'))
-    await viewIs('mark')
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      act(() => {
-        view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
-        view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
-        view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, DONE)
-      })
-      act(() => { vi.advanceTimersByTime(8_000) })
-      act(() => { vi.advanceTimersByTime(300) })
-      expect(lastFace()).toBe('done')
-    } finally {
-      vi.useRealTimers()
-    }
+    await iconRuns()
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
+      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, DONE)
+    })
+    await faceIs('done')
     act(() => { leave(view) })
     await faceIs('rest')
     act(() => shortcut())
@@ -170,15 +188,19 @@ describe('desktop agent panel: the menu bar item\'s face', () => {
   // The order a Mac gives them in: the shell shows the panel with the keys, the
   // window's focus comes, then the focused element's, then the shortcut.
   it('the shortcut opens a run that ended not done while another app had the keys', async () => {
+    fx.attends = false
     const view = mount(state('idle'))
     await ready()
+    act(() => shortcut())
+    await viewIs('pill')
     act(() => { field().focus() })
     type('add milk to my groceries')
     enter()
     await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
-    await viewIs('mark')
+    // The request is on its way: the icon again.
+    await viewIs('orb')
     act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running')) })
-    const orb = () => screen.getByTestId('desktop-agent-mark')
+    const orb = () => screen.getByTestId('desktop-agent-orb')
     await waitFor(() => expect(document.activeElement).toBe(orb()))
     act(() => { fireEvent.blur(orb()); fireEvent.blur(window) })
     act(() => {
@@ -195,12 +217,13 @@ describe('desktop agent panel: the menu bar item\'s face', () => {
   })
 
   it.each([
-    ['the pointer rests on the orb', () => { fireEvent.pointerEnter(screen.getByTestId('desktop-agent-mark-face')) }],
-    ['the keyboard\'s focus is on the orb', () => { screen.getByTestId('desktop-agent-mark').focus() }],
-    ['a press on the face is still down', () => { fireEvent.pointerDown(screen.getByTestId('desktop-agent-mark-face'), { pointerId: 1, button: 0 }) }],
+    ['the pointer rests on the orb', () => { fireEvent.pointerEnter(screen.getByTestId('desktop-agent-frame'), { pointerType: 'mouse' }) }],
+    ['the keyboard\'s focus is on the orb', () => { fireEvent.keyDown(document.body, { key: 'Tab' }); screen.getByTestId('desktop-agent-orb').focus() }],
+    ['a press on it is still down', () => { fireEvent.pointerDown(screen.getByTestId('desktop-agent-orb'), { pointerId: 1, button: 0 }) }],
   ])('keeps an ending that comes behind a lock unread while %s: the badge is there after the unlock, and the summons opens the run', async (_what, rests) => {
+    fx.attends = false
     const view = mount(state('running'))
-    await viewIs('mark')
+    await iconRuns()
     act(() => { rests() })
     act(() => panelHidden())
     act(() => {
@@ -208,12 +231,12 @@ describe('desktop agent panel: the menu bar item\'s face', () => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, DONE)
     })
-    await viewIs('mark')
+    await viewIs('orb')
     await faceIs('done')
     act(() => panelShown())
     // The release of a press from before the lock opens nothing.
     fireEvent.pointerUp(document.body, { pointerId: 1, button: 0 })
-    await viewIs('mark')
+    await viewIs('orb')
     expect(lastFace()).toBe('done')
     act(() => shortcut())
     await viewIs('island')
@@ -222,8 +245,9 @@ describe('desktop agent panel: the menu bar item\'s face', () => {
   })
 
   it('keeps an unread ending whose run was closed before the window had room to show it: Escape loses neither the badge nor the run', async () => {
+    fx.attends = false
     const view = mount(state('running'))
-    await viewIs('mark')
+    await iconRuns()
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, DONE)
@@ -234,7 +258,8 @@ describe('desktop agent panel: the menu bar item\'s face', () => {
     await viewIs('island')
     expect(lastFace()).toBe('done')
     escape()
-    await viewIs('pill')
+    // Closed to the run's one row, which waits for room too.
+    await viewIs('mark')
     expect(lastFace()).toBe('done')
     fx.held = false
     act(() => shortcut())
@@ -243,31 +268,33 @@ describe('desktop agent panel: the menu bar item\'s face', () => {
   })
 
   it('reads an ending from behind a lock once the pointer comes onto it after the unlock, not before', async () => {
+    fx.attends = false
     const view = mount(state('running'))
-    await viewIs('mark')
+    await iconRuns()
     act(() => panelHidden())
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, DONE)
     })
     await faceIs('done')
-    fireEvent.pointerEnter(screen.getByTestId('desktop-agent-mark-face'))
+    fireEvent.pointerEnter(screen.getByTestId('desktop-agent-frame'), { pointerType: 'mouse' })
     act(() => panelShown())
     expect(lastFace()).toBe('done')
-    fireEvent.pointerEnter(screen.getByTestId('desktop-agent-mark-face'))
+    fireEvent.pointerEnter(screen.getByTestId('desktop-agent-frame'), { pointerType: 'mouse' })
     await faceIs('rest')
   })
 
   it('is notdone while a not done ending is unread, and rest once the run is opened', async () => {
+    fx.attends = false
     const view = mount(state('running'))
-    await viewIs('mark')
+    await iconRuns()
     act(() => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { role: 'tool', content: 'Refused: computer_click', cls: 'msg msg-t', meta: { tool_call_id: 'call-1' } } as never }))
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, DONE)
     })
     await faceIs('notdone')
-    fireEvent.click(screen.getByTestId('desktop-agent-mark'))
+    fireEvent.click(screen.getByTestId('desktop-agent-orb'))
     await viewIs('island')
     await faceIs('rest')
   })

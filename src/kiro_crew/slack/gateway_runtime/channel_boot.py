@@ -448,6 +448,27 @@ async def _start_channel_transports(
     from kiro_crew.channel_host.auto_boot import start_auto_events
 
     await start_auto_events(self)
+    # Durable inboxes (``channel_servers.inboxes``): with none, nothing is imported.
+    if self._cfg.channel_servers.inboxes:
+        from kiro_crew.channel_host.inbox_worker import start_inboxes
+
+        start_inboxes(self, self._cfg.channel_servers.inboxes)
+    # The schedules a chat sets for itself, and the inbox the Event service sends through
+    # (``default_store.inbox``). A setting this build cannot use, null too, is refused
+    # there with a log line.
+    from kiro_crew.scheduling.default_store import inbox
+
+    found = inbox(self._cfg.channel_servers.wakes, no_crons=getattr(self, "_no_crons", False))
+    if found is not None:
+        from kiro_crew.channel_host.wake_receiver import start_chat_wakes
+
+        await start_chat_wakes(self, found.entry, lazy=found.lazy)
+    # Webhook messages kept across a restart (``channel_servers.webhook_inbox``, off by
+    # default): with it off, nothing is imported.
+    if self._cfg.channel_servers.webhook_inbox:
+        from kiro_crew.dashboard.webhook_inbox import start_webhook_inbox
+
+        await start_webhook_inbox(self)
     # Tell the sender of whatever the SHUTDOWN GATE refused on the way down
     # that it was never processed. Ordered AFTER the transports
     # because the notice is sent through the channel that received the

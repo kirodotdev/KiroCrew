@@ -122,6 +122,20 @@ class TestResolveClaudeAcpBin:
         assert str(bin_path) in argv
 
     @_POSIX_EXEC_PATHS_ONLY
+    def test_a_relative_override_resolves_to_an_absolute_path(self, tmp_path, monkeypatch):
+        from kiro_crew.acp import client as client_mod
+
+        bin_path = tmp_path / "my-adapter"
+        bin_path.write_text("#!/bin/sh\nexit 0\n")
+        bin_path.chmod(0o755)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("CLAUDE_AGENT_ACP_BIN", "my-adapter")
+        monkeypatch.setattr(client_mod, "_mise_which", lambda tool: None)
+        argv, _search_path = client_mod._resolve_claude_acp_bin()
+        assert argv is not None and len(argv) == 1
+        assert os.path.isabs(argv[0]) and os.path.samefile(argv[0], bin_path)
+
+    @_POSIX_EXEC_PATHS_ONLY
     def test_path_lookup(self, tmp_path, monkeypatch):
         from kiro_crew.acp import client as client_mod
 

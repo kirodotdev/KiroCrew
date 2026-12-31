@@ -25,6 +25,10 @@ from kiro_crew.service import common
 from kiro_crew.service.common import kirocrew_bin, service_environment
 from kiro_crew.testing.links import make_dir_link
 
+#: An absolute launcher path in this host's own form: a bare "/usr/..." is not
+#: absolute on Windows, so the resolver would prefix the working drive.
+_NATIVE_LAUNCHER = os.path.abspath(os.path.join(os.sep, "usr", "local", "bin", "kirocrew"))
+
 
 @pytest.fixture
 def _interpreter_without_console_script(monkeypatch, tmp_path):
@@ -61,7 +65,7 @@ class TestKirocrewBinOverride:
         clone = self._console_script(tmp_path / "clone" / ".venv" / "bin")
         monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
         monkeypatch.setattr(common.sys, "executable", str(mine.parent / "python3"))
-        monkeypatch.setattr(common.shutil, "which", lambda _name: str(clone))
+        monkeypatch.setattr(common.shutil, "which", lambda _name, **_kw: str(clone))
 
         assert kirocrew_bin() == str(mine)
 
@@ -72,9 +76,9 @@ class TestKirocrewBinOverride:
         (worktree / ".git").write_text("gitdir: /repo/.git/worktrees/wt\n", encoding="utf-8")
         monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
         monkeypatch.setattr(common.sys, "executable", str(mine.parent / "python3"))
-        monkeypatch.setattr(common.shutil, "which", lambda _name: "/usr/local/bin/kirocrew")
+        monkeypatch.setattr(common.shutil, "which", lambda _name, **_kw: _NATIVE_LAUNCHER)
 
-        assert kirocrew_bin() == "/usr/local/bin/kirocrew"
+        assert kirocrew_bin() == _NATIVE_LAUNCHER
 
     def test_service_bin_override_wins_over_the_running_install(self, monkeypatch, tmp_path):
         mine = self._console_script(tmp_path / "crew-venv" / "bin")
@@ -102,7 +106,7 @@ class TestKirocrewBinOverride:
         monkeypatch.setattr(wheel_engine, "stable_launch_path", rewrite)
         monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
         monkeypatch.setattr(
-            common.shutil, "which", lambda _name: str(binary) if source == "which" else None
+            common.shutil, "which", lambda _name, **_kw: str(binary) if source == "which" else None
         )
         monkeypatch.setattr(common.sys, "argv", [str(binary)])
 
@@ -217,17 +221,17 @@ class TestKirocrewBinOverride:
         monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
         with patch(
             "kiro_crew.service.common.shutil.which",
-            return_value="/usr/local/bin/kirocrew",
+            return_value=_NATIVE_LAUNCHER,
         ):
-            assert kirocrew_bin() == "/usr/local/bin/kirocrew"
+            assert kirocrew_bin() == _NATIVE_LAUNCHER
 
     def test_blank_override_is_ignored(self, monkeypatch):
         monkeypatch.setenv("KIROCREW_SERVICE_BIN", "   ")
         with patch(
             "kiro_crew.service.common.shutil.which",
-            return_value="/usr/local/bin/kirocrew",
+            return_value=_NATIVE_LAUNCHER,
         ):
-            assert kirocrew_bin() == "/usr/local/bin/kirocrew"
+            assert kirocrew_bin() == _NATIVE_LAUNCHER
 
     def test_relative_override_is_made_absolute(self, monkeypatch):
         # A relative override would produce an invalid ExecStart/ProgramArguments

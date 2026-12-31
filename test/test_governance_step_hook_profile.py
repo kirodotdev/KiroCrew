@@ -1,0 +1,89 @@
+"""A workflow step's hook (``governed_as``) is judged by the surface and by the step's
+agent and app profiles, read from real profile files: any one of them that refuses refuses."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from governance_chokepoints_helpers import _isolate  # noqa: F401 (autouse)
+from governance_chokepoints_helpers import _install
+from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture  # noqa: F401
+
+import kiro_crew.hook_event_governance as heg_mod
+import kiro_crew.hooks as hooks_mod
+from kiro_crew.hook_runtime.governance_gate import _script_hooks_capability_denied
+from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, ScriptHook, run_script_hook
+from kiro_crew.platform import governance_profiles as gp
+
+_AGENT = "step-agent"
+_APP = "step-app"
+_KEY = "cron:job"
+
+#: What a profile names to refuse the Hooks-page hook below, per check.
+_REFUSING = {"capability": {"enabled": False}} | {
+    row: {"enabled": True, "scopes": {row: {"mode": "allow", "allow": [item]}}}
+    for row, item in (("events", "Stop"), ("hooks", "other"), ("commands", "x"))
+}
+
+
+@pytest.fixture(autouse=True)
+def _quiet(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    _floor_monkeypatch.setattr("kiro_crew.edition.EDITION", "oss")
+    _install(None)
+    _floor_monkeypatch.setattr("kiro_crew.sandbox.wrap_argv", lambda argv, **k: (list(argv), None))
+    _floor_monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: list(argv))
+    _floor_monkeypatch.setattr(hooks_mod, "get_global_hook_store", lambda: None)
+
+
+def _profile(name: str, bind_type: str, bind_id: str, caps: dict) -> None:
+    assert gp._PROFILES_DIR is not None
+    doc = {"name": name, "bind": {"type": bind_type, "id": bind_id}, "capabilities": caps}
+    (gp._PROFILES_DIR / f"{name}.json").write_text(json.dumps(doc), encoding="utf-8")
+    gp.reset_store()
+
+
+def _hook() -> ScriptHook:
+    return ScriptHook("page-1", "page", HOOK_EVENT_PRE_TOOL_USE, command="exit 0")
+
+
+async def _runs(agent: str = "", app: str = "") -> bool:
+    with heg_mod.governed_as(agent, app):
+        result = await run_script_hook(_hook(), "", {"session_key": _KEY})
+    assert result.refused or result.exit_code == 0, result
+    return not result.refused
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent_names_row", [False, True], ids=["agent-silent", "agent-allows"])
+@pytest.mark.parametrize("check", sorted(_REFUSING))
+async def test_the_surface_refusal_holds_whatever_the_step_agent_profile_says(
+    check: str, agent_names_row: bool
+) -> None:
+    _profile("cron", "surface", "cron", {"script_hooks": _REFUSING[check]})
+    caps = {"script_hooks": {"enabled": True}} if agent_names_row else {"spawn": {"enabled": False}}
+    _profile(f"task-{_AGENT}", "task", _AGENT, caps)
+    assert not await _runs(_AGENT)
+    assert not await _runs(_AGENT, _APP)
+    if check == "capability":
+        with heg_mod.governed_as(_AGENT, _APP):
+            assert _script_hooks_capability_denied(_KEY)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decider", ["agent", "app"])
+@pytest.mark.parametrize("check", sorted(_REFUSING))
+async def test_the_step_agent_or_app_profile_refuses_a_hook_the_surface_allows(
+    check: str, decider: str
+) -> None:
+    _profile("cron", "surface", "cron", {"script_hooks": {"enabled": True}})
+    if decider == "agent":
+        _profile(f"task-{_AGENT}", "task", _AGENT, {"script_hooks": _REFUSING[check]})
+    else:
+        _profile(f"app-{_APP}", "app", _APP, {"script_hooks": _REFUSING[check]})
+    assert await _runs()  # outside a step the surface alone decides
+    assert not await _runs(_AGENT, _APP)
+    if check == "capability":
+        with heg_mod.governed_as(_AGENT, _APP):
+            assert _script_hooks_capability_denied(_KEY)
+        assert _script_hooks_capability_denied(_KEY) is None

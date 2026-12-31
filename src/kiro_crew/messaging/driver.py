@@ -60,11 +60,21 @@ from kiro_crew.constants import (
     DENY_CAUSE_SURFACE_POLICY,
     STEER_NOTICE_BOUND_SECS,
 )
-from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
+from kiro_crew.deny_notice import (
+    DENY_CAUSE_BOT_WAKE_NO_ASKER,
+    decider_reject_kwargs,
+    host_reject_kwargs,
+    steer_refusal_notice,
+)
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import approver_present
-from kiro_crew.messaging import session_trust
+from kiro_crew.late_approvals import ApprovalDeferred
+from kiro_crew.messaging import late_cards, session_trust
 from kiro_crew.messaging.alternation_echo import could_be_echo, drop_echo, echo_prefix_len, is_echo
+from kiro_crew.messaging.compaction_notice import (
+    _CompactionNoticeFilter,
+    is_internal_compaction_notice,
+)
 from kiro_crew.messaging.directive_tracker import DirectiveTracker
 from kiro_crew.messaging.driver_quoted_markers import QuotedDirectiveFilter
 from kiro_crew.messaging.empty_turn_copy import (
@@ -75,15 +85,15 @@ from kiro_crew.messaging.empty_turn_copy import (
     EMPTY_TURN_NOTICE_REFUSAL,
     EMPTY_TURN_NOTICE_UNCLOSED,
     EMPTY_TURN_NOTICE_UNCLOSED_AFTER_WORK,
+    GATEWAY_EXIT_TURN_NOTICE,
     STEP_LIMIT_TURN_NOTICE,
     UNFINISHED_TURN_NOTICE,
 )
 from kiro_crew.messaging.link import CHANNEL_SESSION_NAMESPACES, channel_namespace_of
-from kiro_crew.messaging.person_holds import asks_person, held_for_person, mode_approves
+from kiro_crew.messaging.person_holds import held_for_person, mode_approves
 from kiro_crew.messaging.renderer import (
     COMPACTION,
     DONE,
-    PROMPT_CHOICE,
     REFUSAL_HOP,
     REFUSAL_KEPT,
     STEER_CONSUMED,
@@ -94,7 +104,6 @@ from kiro_crew.messaging.renderer import (
     TOOL_TITLE,
     OutputEvent,
     Renderer,
-    trusted_mcp_identity,
 )
 from kiro_crew.messaging.script_hooks import ScriptHookTurn, with_hook_context
 from kiro_crew.messaging.steer_ack import STEER_MARKER_RE as _STEER_MARKER_RE
@@ -112,6 +121,7 @@ from kiro_crew.security import StreamRedactor, redact_credentials, redact_exfilt
 from kiro_crew.sel import sel
 from kiro_crew.tool_call_title import derive_tool_call_title
 from kiro_crew.tool_gate_busy import TOOL_GATE_BUSY_REASON
+from kiro_crew.tool_grant_launch_audit import follow_agent_switch
 from kiro_crew.tracing import steps as trace_steps
 from kiro_crew.tracing import surfaces as trace_surfaces
 
@@ -137,7 +147,7 @@ APPROVAL_INTERACTIVE = "interactive"
 #: the running turn BEFORE it rejects, each with its own reason, so the model is
 #: not left with kiro-cli's generic "User denied tool execution" for a call
 #: nobody answered. A plain callable without the attribute is a denial with no
-#: cause.
+#: cause. One offering ``take_person_reason`` hands over a reason typed with a Deny.
 ApprovalDecider = Callable[[Any], Awaitable[bool]]
 
 #: Strong references to the teardown-time orphan rejects scheduled by
@@ -312,70 +322,6 @@ _MAX_STEER_MARKER_CHARS = 16_384
 #: a probe stricter than the recognizer beside it would leak the very frames
 #: ``[steering steer-4a2f: ...]`` is accepted as.
 _STEER_TAIL_PREFIX_RE = re.compile(_STEERING_TAIL_PREFIX_RE.pattern, re.IGNORECASE | re.DOTALL)
-
-# These are KiroCrew-generated status prefixes, not model-authored prose. A
-# legacy dashboard transcript can contain the completed summary as an assistant
-# message; after a cold resume that provenance is lost and kiro-cli can echo it
-# back as an ordinary text chunk. The channel boundary is the last layer that
-# still knows the destination is external, so reserve the prefixes and replace
-# the internal summary with a terse user-safe status. The dashboard does not use
-# TurnDriver and retains its authoritative transcript/audit record.
-# Current writers lead with no glyph; the U+2705 forms are what saved
-# transcripts and older gateways carry, so both stay reserved.
-_COMPACTION_NOTICE_PREFIXES = (
-    "\u2705 Conversation compacted:",  # emoji-ok: old saved lead
-    "Conversation compacted:",
-    "\u2705 Compacted:",  # emoji-ok: old saved lead
-)
-_COMPACTION_NOTICE_REPLACEMENT = "Context compacted."
-_COMPACTION_PROBE_MAX = max(map(len, _COMPACTION_NOTICE_PREFIXES)) + 64
-
-
-def is_internal_compaction_notice(text: str) -> bool:
-    """Return whether *text* starts with a reserved summary-bearing notice."""
-    probe = (text or "").lstrip()
-    return any(probe.startswith(prefix) for prefix in _COMPACTION_NOTICE_PREFIXES)
-
-
-class _CompactionNoticeFilter:
-    """Classify a streamed turn before exposing its leading text.
-
-    Only a whole-turn reserved prefix is suppressed. Ordinary mentions later in
-    an answer and the user-facing ``[OPTIONS: ...]`` trailer pass unchanged.
-    """
-
-    __slots__ = ("_buffer", "_decided", "_suppress")
-
-    def __init__(self) -> None:
-        self._buffer = ""
-        self._decided = False
-        self._suppress = False
-
-    def feed(self, chunk: str) -> str:
-        if not chunk or self._suppress:
-            return ""
-        if self._decided:
-            return chunk
-        self._buffer += chunk
-        probe = self._buffer.lstrip()
-        if is_internal_compaction_notice(self._buffer):
-            self._buffer = ""
-            self._suppress = True
-            return _COMPACTION_NOTICE_REPLACEMENT
-        if (
-            not probe or any(prefix.startswith(probe) for prefix in _COMPACTION_NOTICE_PREFIXES)
-        ) and (len(self._buffer) <= _COMPACTION_PROBE_MAX):
-            return ""
-        self._decided = True
-        out, self._buffer = self._buffer, ""
-        return out
-
-    def flush(self) -> str:
-        if self._suppress:
-            return ""
-        out, self._buffer = self._buffer, ""
-        self._decided = True
-        return out
 
 
 class _SteeringMarkerFilter:
@@ -587,6 +533,10 @@ class TurnDriver:
         permission request in this turn is auto-approved immediately (no
         buttons, no wait). Injected by the caller to honor per-session Trust /
         global YOLO without the driver depending on any channel module.
+    nobody_to_ask:
+        Optional sync predicate ``(permission_event) -> bool``: True for a call no person's
+        message asked for (a background job's end turn read by this one). What no rung
+        above the ladder approved is then denied with no prompt (``late_cards.answer``).
     auto_approve_sender:
         Optional sync predicate ``(permission_event) -> bool``, asked after
         ``auto_approve_session``. For a grant that covers the turn sender's own
@@ -647,6 +597,7 @@ class TurnDriver:
         auto_approve_tool: AutoApprovePredicate | None = None,
         auto_approve_session: Callable[[], bool] | None = None,
         auto_approve_sender: AutoApprovePredicate | None = None,
+        nobody_to_ask: AutoApprovePredicate | None = None,
         owners_turn: bool = True,
         deny_all_tools: bool = False,
         tool_gate: Callable[[Any], str] | None = None,
@@ -663,6 +614,8 @@ class TurnDriver:
         is_new_session: bool = False,
         soft_confirm_yolo: Callable[[], bool] | None = None,
         stopped: Callable[[], bool] | None = None,
+        turn_awaited: Callable[[], bool] | None = None,
+        gateway_exiting: Callable[[], bool] | None = None,
     ) -> None:
         self.provider = provider
         # A surface a person drives passes its own YOLO check: a cloud command
@@ -690,6 +643,7 @@ class TurnDriver:
         self.auto_approve_tool = auto_approve_tool
         self.auto_approve_session = auto_approve_session
         self.auto_approve_sender = auto_approve_sender
+        self.nobody_to_ask = nobody_to_ask
         self.owners_turn = owners_turn
         self.deny_all_tools = deny_all_tools
         # Audit identity ONLY — injected by the caller (which owns the session
@@ -753,6 +707,9 @@ class TurnDriver:
         # behaviour, so a stand-in predating the parameter still works.
         self.closing_gate, self.prompt_gate = closing_gate, prompt_gate
         self.stopped = stopped  # a user Stop since the claim, read by ``retry_refused_model``
+        self.gateway_exiting = gateway_exiting  # a cancel then is the exit's, not a person's
+        # Whether something waits for this turn to end; None: it waits each card out.
+        self.turn_awaited, self.cards = turn_awaited, late_cards.of_turn(None)
 
     async def run(self, message: str) -> str:
         """Drive one turn; return the accumulated channel-safe assistant text."""
@@ -760,7 +717,12 @@ class TurnDriver:
             trace_surfaces.root(trace_surfaces.TRIGGER_CHANNEL, channel=self._trace_channel()),
             redaction_seams.output_seam(redaction_seams.CHANNELS),
         ):
-            return await self._drive(message)
+            self.cards = late_cards.of_turn(self)
+            try:
+                return await self._drive(message)
+            finally:
+                if self.cards is not None:
+                    self.cards.close()
 
     def _soft_confirm_asks(self) -> bool:
         """Whether a cloud command that cannot be undone waits for this turn's person."""
@@ -1169,7 +1131,7 @@ class TurnDriver:
             return stream if opened == 1 else drop_echo(stream)
 
         async for event in retry_refused_model(
-            lambda prompt: continue_timed_out_calls(open_prompt, prompt),
+            lambda prompt: continue_timed_out_calls(open_prompt, prompt, late=self.cards),
             self.provider,
             message,
             session_key=self.audit_session_key,
@@ -1356,9 +1318,8 @@ class TurnDriver:
                     )
                 await hooks.on_tool_result(event)
             elif kind == EVENT_AGENT_SWITCHED:
-                # The harness switched this session's agent in place: a grant a
-                # sender made for their own turns named the agent before it.
-                self._end_sender_grants("agent_switched")
+                self._end_sender_grants("agent_switched")  # sender grants named the old agent
+                follow_agent_switch(self.tool_gate, self.provider, event)
             elif kind == EVENT_PERMISSION_REQUEST:
                 # Untrusted sender: no tool runs, full stop. This precedes even
                 # the PreToolUse gate's auto_approve branch and the
@@ -1488,7 +1449,6 @@ class TurnDriver:
                     await self.provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
                 from kiro_crew.messaging.person_holds import auto_reason, holds_on
-                from kiro_crew.person_ask import soft_card_line
 
                 # A held Bot limit (``mate_held_rules``), or a call no rule may approve
                 # (``person_ask``): a person or a mode answers it (``person_holds``);
@@ -1518,6 +1478,7 @@ class TurnDriver:
                     # check's filesystem work.
                     _ng_refusal = await name_grant.refusal_for_event(event)
                     if _ng_refusal is None:
+                        late_cards.note_approved(self, event)
                         approval_sent = await self.provider.approve_tool(event.request_id)
                         sel().log_api_access(
                             caller="turn_driver",
@@ -1575,6 +1536,7 @@ class TurnDriver:
                 #  - per-session Trust / global YOLO (injected predicate)
                 _auto_reason = auto_reason(self, event, _held)
                 if _auto_reason:
+                    late_cards.note_approved(self, event)
                     approval_sent = await self.provider.approve_tool(event.request_id)
                     sel().log_api_access(
                         caller="turn_driver",
@@ -1591,48 +1553,18 @@ class TurnDriver:
                         ),
                     )
                     continue
-                # Only render approve/deny buttons when there's a decider to
-                # await the click. Without one, _approve() denies by default,
-                # so posting buttons would leave the user with dead controls.
-                # The prompt is answerable from its dispatch: its wait starts here.
-                _asked = trace_steps.asked_now()
-                if asks_person(self, _held) and self.decider is not None:
-                    # The prompt names the tool from the PERMISSION event's own
-                    # title, and its purpose from the tool_call that shares the
-                    # id. A renderer that instead remembers the last titled
-                    # tool_call names the PREVIOUS tool whenever a permission is
-                    # not immediately preceded by its own, informed consent on a
-                    # security prompt, so the correct name travels WITH the ask.
-                    _tool_call_id = str(getattr(event, "tool_call_id", "") or "")
-                    # WHICH server the call goes to, from the trusted identity
-                    # only: the title cannot say, and the model wrote it.
-                    _mcp_server, _mcp_tool = trusted_mcp_identity(event)
-                    await self.renderer.dispatch(
-                        OutputEvent(
-                            kind=PROMPT_CHOICE,
-                            options=[
-                                {k: _redact(v) if isinstance(v, str) else v for k, v in o.items()}
-                                for o in (event.options or [])
-                            ],
-                            request_id=event.request_id,
-                            title=_redact(getattr(event, "title", "") or ""),
-                            tool_purpose=tool_purposes.get(_tool_call_id, ""),
-                            # The tool's own arguments, so a renderer can show what
-                            # is being approved. Provider-authored text reaching a
-                            # channel, so it takes the same redaction as everything
-                            # else on this path.
-                            tool_input=_redact(getattr(event, "tool_input", "") or ""),
-                            mcp_server=_redact(_mcp_server),
-                            tool_name=_redact(_mcp_tool),
-                            # A held irreversible cloud command's high-risk line.
-                            notice=await soft_card_line(_held, event),
-                        )
-                    )
-                approved = await self._approve(event, asked=_asked, held=_held)
-                if approved:
+                # The call_id's own purpose: the prompt names what it asks about.
+                _purpose = tool_purposes.get(str(getattr(event, "tool_call_id", "") or ""), "")
+                try:
+                    answer = await late_cards.answer(self, event, held=_held, purpose=_purpose)
+                except ApprovalDeferred:
+                    await late_cards.decline_for_now(self, event)
+                    continue
+                if answer:
+                    late_cards.note_approved(self, event)
                     approval_sent = await self.provider.approve_tool(event.request_id)
                     permission_outcome = (
-                        "approved"
+                        ("auto_approved" if answer.mode else "approved")
                         if approval_sent is not False
                         else OUTCOME_REJECTED_TRANSPORT_FLOOR
                     )
@@ -1642,14 +1574,15 @@ class TurnDriver:
                     # is unanswered the turn is provably in flight, so a
                     # host-caused denial (an expired prompt) can be explained
                     # to the model in-band instead of arriving as "User denied".
-                    reject_kwargs = await self._steer_deny_cause(event)
+                    reject_kwargs = await self._steer_deny_cause(event, answer.cause)
                     await self.provider.reject_tool(event.request_id, **reject_kwargs)
                 sel().log_api_access(
                     caller="turn_driver",
                     operation="tool_permission",
                     outcome=permission_outcome,
                     source="messaging",
-                    resources=f"request_id={event.request_id} mode={self.approval_mode}",
+                    resources=f"request_id={event.request_id} mode={self.approval_mode}"
+                    + (f" reason={answer.mode}" if answer.mode else ""),
                 )
             elif kind == EVENT_MODEL_FALLBACK:
                 notice = event.model_fallback
@@ -1740,6 +1673,18 @@ class TurnDriver:
                         OutputEvent(kind=TEXT_CHUNK, text=separator + STEP_LIMIT_TURN_NOTICE)
                     )
                     accumulated += separator + STEP_LIMIT_TURN_NOTICE
+                elif (
+                    event.stop_reason == STOP_REASON_CANCELLED
+                    and self.gateway_exiting is not None
+                    and self.gateway_exiting()
+                    and not (self.stopped is not None and self.stopped())
+                ):
+                    # Same shape as the cap: no person stopped it, so the reader is told.
+                    separator = "\n\n" if accumulated.strip() else ""
+                    await self.renderer.dispatch(
+                        OutputEvent(kind=TEXT_CHUNK, text=separator + GATEWAY_EXIT_TURN_NOTICE)
+                    )
+                    accumulated += separator + GATEWAY_EXIT_TURN_NOTICE
                 elif _is_error_terminal(event.stop_reason or "") and accumulated.strip():
                     # An ``error:`` terminal after text: what streamed is the start
                     # of an answer the turn never finished, and the textless verdict
@@ -1825,22 +1770,22 @@ class TurnDriver:
                 ),
             )
 
-    async def _steer_deny_cause(self, event: Any) -> dict[str, str]:
+    async def _steer_deny_cause(self, event: Any, cause: str) -> dict[str, str]:
         """Explain a host-caused denial to the model before the reject goes out.
 
-        Reads the decider's ``last_deny_cause`` (see :data:`ApprovalDecider`).
-        Steers :data:`DENY_CAUSE_APPROVAL_TIMEOUT` (prompt expired) and
-        :data:`DENY_CAUSE_APPROVAL_UNDELIVERABLE` (prompt not delivered): a
+        *cause* is the decider's ``last_deny_cause`` (see :data:`ApprovalDecider`).
+        Steers :data:`DENY_CAUSE_APPROVAL_TIMEOUT` (prompt expired),
+        :data:`DENY_CAUSE_APPROVAL_UNDELIVERABLE` (prompt not delivered) and
+        :data:`DENY_CAUSE_BOT_WAKE_NO_ASKER` (``nobody_to_ask``): a
         human's Deny is a real decision the generic tool result already describes
         correctly, and deny-by-default with no decider is a configuration the
         model cannot act on. Best-effort and bounded through
         :func:`kiro_crew.deny_notice.steer_refusal_notice`; a failure there
         never blocks the reject that follows.
 
-        Returns the ``reject_tool`` keyword arguments for that reject: Crew's own
-        reason (:func:`~kiro_crew.deny_notice.host_reject_kwargs`) for a host
-        cause on a request that takes one, else ``{}``, so a human's Deny stays
-        the bare reject.
+        Returns the ``reject_tool`` keyword arguments for that reject, only on a
+        request that takes a reason: Crew's own for a host cause, else the one a
+        person typed with their Deny (:func:`~kiro_crew.deny_notice.decider_reject_kwargs`).
 
         Cancellation mid-steer (turn teardown) must still answer the wire: a
         stranded ``session/request_permission`` blocks the subprocess forever and
@@ -1851,14 +1796,17 @@ class TurnDriver:
         rejection that reached the wire but not the SEL trail is a gap in a
         security control), and the cancellation re-raises.
         """
-        cause = getattr(self.decider, "last_deny_cause", "") if self.decider is not None else ""
-        if cause not in (DENY_CAUSE_APPROVAL_TIMEOUT, DENY_CAUSE_APPROVAL_UNDELIVERABLE):
-            return {}
-        reason = (
-            "the tool-approval prompt went unanswered until its window closed"
-            if cause == DENY_CAUSE_APPROVAL_TIMEOUT
-            else "the tool-approval prompt could not be delivered to the channel"
-        )
+        reason = {
+            DENY_CAUSE_APPROVAL_TIMEOUT: (
+                "the tool-approval prompt went unanswered until its window closed"
+            ),
+            DENY_CAUSE_APPROVAL_UNDELIVERABLE: (
+                "the tool-approval prompt could not be delivered to the channel"
+            ),
+            DENY_CAUSE_BOT_WAKE_NO_ASKER: "no message started this turn (a background job did)",
+        }.get(cause)
+        if reason is None:
+            return decider_reject_kwargs(event, self.decider)
         reject_kwargs = host_reject_kwargs(event, reason, cause=cause)
         await self._steer_host_deny(
             event,

@@ -179,6 +179,7 @@ async def test_private_taskrunner_start_forwards_protected_origin(env):
     runner = SimpleNamespace(
         _work_dir=env.home / "tasks",
         _ctx=env.state.context_builder,
+        _runs={},
         start_background=mock.AsyncMock(return_value="run-1"),
         _capture_execution=read_session_execution,
     )
@@ -216,7 +217,9 @@ async def test_taskrunner_status_uses_ordinary_internal_transport(env):
         _work_dir=env.home / "tasks",
     )
     env.state.task_runner = runner
-    response = await taskrunner.api_taskrunner_status(request(env, internal=True))
+    # A host caller: a sandboxed one sees only its own runs (test_sandboxed_caller_own_target).
+    with mock.patch("kiro_crew.dashboard.token_auth_sessionless._caller_on_host", lambda r: True):
+        response = await taskrunner.api_taskrunner_status(request(env, internal=True))
     assert response.status == 200
     assert [row["task_id"] for row in json.loads(response.text)["runs"]] == [
         "alice-run",

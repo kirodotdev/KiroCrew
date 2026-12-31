@@ -1,17 +1,17 @@
-"""The broker applies one routed server's launch change without a daemon restart.
+"""The broker adds, drops and changes one server without a daemon restart.
 
-Reported on Slack: whenever one shared MCP server's declared launch changed, the
-gateway stopped its daemon and reset every open chat, even chats that never use
-that server. ``_replace_mcp_targets`` runs the start's rewrite pass, saves the
-approvals it records, has the running daemon swap just that server's target
-(``replace-targets``) and only then rewrites the overlays. Anything else moving
-in the same pass, or a daemon that refuses, leaves everything as it was, and the
-caller restarts as before.
+A stop of the gateway's daemon fails every call that does not end within the stop's
+drain, in every chat and on every server, so these changes keep the daemon up.
+``_replace_mcp_targets`` runs the start's rewrite pass, saves the approvals it records,
+has the running daemon take just those servers' targets (``replace-targets``) and only
+then rewrites the overlays. Anything else moving in the same pass, or a daemon that
+refuses, leaves everything as it was, and the caller restarts.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import json
 import shlex
@@ -24,10 +24,11 @@ from mcp_launch_approval_helpers import (  # noqa: F401 -- the fixture is reques
     toggle_home_fixture,
 )
 
+from kiro_crew import mcp_hot_reload
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.mcp_gateway import folder_use
+from kiro_crew.mcp_gateway import auto_share, folder_use
 from kiro_crew.mcp_gateway import launch_approval as la
-from kiro_crew.mcp_gateway import overlay_refresh, rewriter
+from kiro_crew.mcp_gateway import overlay_refresh, owned_targets, rewriter
 from kiro_crew.mcp_gateway.launch_resolve import rewrite_kwargs
 from kiro_crew.mcp_gateway.manager import GatewayManager, GatewaySpec
 from kiro_crew.slack.gateway import GatewayOrchestrator
@@ -39,12 +40,20 @@ AUTO_SHARE = True
 
 
 def _declare(
-    agents: Path, srv_args: list[str], two_args: list[str], srv_env: dict | None = None
+    agents: Path,
+    srv_args: list[str],
+    two_args: list[str],
+    srv_env: dict | None = None,
+    new_args: list[str] | None = None,
+    new_name: str = "new",
+    new_command: str = _APPROVED_CMD,
 ) -> None:
     servers = {
         "srv": {"command": _APPROVED_CMD, "args": srv_args, "env": srv_env or {"API_URL": "x"}},
         "two": {"command": _APPROVED_CMD, "args": two_args},
     }
+    if new_args is not None:
+        servers[new_name] = {"command": new_command, "args": new_args}
     (agents / "a.json").write_text(json.dumps({"name": "a", "tools": ["*"], "mcpServers": servers}))
 
 
@@ -62,11 +71,13 @@ class _Sessions:
 
     ``chat-used`` is a Kiro chat whose stubs registered ``srv``; ``chat-other``
     is one that never used it; ``chat-claude`` runs a provider with no stub
-    session token, which the mount ledger cannot place.
+    session token, which the mount ledger cannot place. A chat in ``reinjects`` takes
+    an MCP change at its next turn, as a KAS chat does.
     """
 
     def __init__(self) -> None:
         self.tokens = {"chat-used": "tok-used", "chat-other": "tok-other", "chat-claude": ""}
+        self.reinjects: set[str] = set()
         self.reset: list[str] = []
         self.refreshed = 0
 
@@ -74,7 +85,10 @@ class _Sessions:
         return frozenset(self.tokens)
 
     def get_provider(self, key):
-        return SimpleNamespace(session_identity_token=self.tokens[key])
+        return SimpleNamespace(
+            session_identity_token=self.tokens[key],
+            mcp_config_wire_reinject=key in self.reinjects,
+        )
 
     async def reset_after_turns(self, keys):
         self.reset.extend(keys)
@@ -141,6 +155,9 @@ def broker(tmp_path, toggle_home, monkeypatch):
     orch._mcp_resolve_prefetch = None
     orch._mcp_unsaved_approvals = None
     orch.sessions = _Sessions()
+    orch.dashboard_state = SimpleNamespace(_mcp_events=None)
+    marked: list = []
+    monkeypatch.setattr(mcp_hot_reload, "mark_sessions_for_mcp_change", marked.append)
 
     async def _quiet(*_a, **_k):
         return None
@@ -158,6 +175,7 @@ def broker(tmp_path, toggle_home, monkeypatch):
             "env": dict(env),
             "agents": toggle_home,
             "sessions": orch.sessions,
+            "marked": marked,
             "overlay": Path(inputs["overlay_dir"]) / "a.json",
         },
     )
@@ -188,8 +206,10 @@ def test_one_servers_launch_edit_swaps_only_its_target(broker):
     # reads this store.
     stored = la.load_approvals()
     assert stored.admits_command("SRV", rewriter.hash_command(_APPROVED_CMD, ["-c", "pass"]))
-    # The overlays were rewritten for the new launch.
+    # The overlays were rewritten for the new launch, which can add the server to
+    # another agent: a chat that applies an MCP change at its next turn is marked.
     assert _overlay_args(broker) != before
+    assert broker.marked == [broker.sessions]
 
 
 def test_two_servers_moving_at_once_are_left_to_the_restart(broker):
@@ -290,13 +310,226 @@ def test_a_chat_that_opens_during_the_swap_is_reset(broker):
     assert "chat-other" not in sessions.reset
 
 
-def test_a_changed_routed_set_is_left_to_the_restart(broker, tmp_path):
-    (tmp_path / "config.json").write_text(
-        json.dumps({"mcp_gateway": {"stub_overrides": {"srv": True, "two": False}}})
+def _route(tmp_path: Path, **stubs: bool) -> None:
+    """What a press on the MCP Servers page, or the share pass, saves."""
+    (tmp_path / "config.json").write_text(json.dumps({"mcp_gateway": {"stub_overrides": stubs}}))
+
+
+def _names(frame: dict) -> dict:
+    return {k: frame[k] for k in ("servers", "added", "dropped")}
+
+
+def test_an_added_server_is_routed_with_no_restart(broker, tmp_path):
+    _declare(broker.agents, [], ["-V"], new_args=["-c", "1"])
+    _route(tmp_path, srv=True, two=True, new=True)
+    broker.sessions.reinjects = {"chat-other"}
+
+    result = asyncio.run(broker.orch._replace_mcp_targets())
+
+    assert result == {"applied": True, "sessions_reset": 2}
+    (frame,) = broker.frames
+    assert _names(frame) == {"servers": ["new"], "added": ["new"], "dropped": []}
+    assert set(frame["targets"]) == set(_stem_entries(broker.orch._mcp_target_env, "NEW"))
+    # The other servers' targets are what the daemon already held.
+    for stem in ("SRV", "TWO"):
+        assert _stem_entries(broker.orch._mcp_target_env, stem) == _stem_entries(broker.env, stem)
+    assert broker.orch._mcp_stub_servers_started == {"srv", "two", "new"}
+    # The daemon's spawn check admits it, and the agent's overlay mounts its stub.
+    assert la.load_approvals().admits_command(
+        "NEW", rewriter.hash_command(_APPROVED_CMD, ["-c", "1"])
     )
-    _declare(broker.agents, ["-c", "pass"], ["-V"])
+    assert "new" in json.loads(broker.overlay.read_text())["mcpServers"]
+    # A chat that takes an MCP change at its next turn is marked for it, not reset. The
+    # others read their stubs once, so they get the server from a reset after their turn.
+    assert broker.sessions.reset == ["chat-claude", "chat-used"]
+    assert broker.marked == [broker.sessions]
+
+
+def test_an_added_server_with_no_target_resets_the_chats_that_read_servers_once(broker, tmp_path):
+    """Its command does not resolve, so the daemon gets nothing and each chat runs it itself."""
+    _declare(broker.agents, [], ["-V"], new_args=[], new_command="no-such-mcp-command")
+    _route(tmp_path, srv=True, two=True, new=True)
+    broker.sessions.reinjects = {"chat-other"}
+
+    result = asyncio.run(broker.orch._replace_mcp_targets())
+
+    assert result == {"applied": True, "sessions_reset": 2}
+    assert broker.frames == []
+    assert _stem_entries(broker.orch._mcp_target_env, "NEW") == {}
+    assert broker.sessions.reset == ["chat-claude", "chat-used"]
+    assert broker.marked == [broker.sessions]
+
+
+def test_a_server_with_a_slash_in_its_name_is_changed_in_place(broker, tmp_path):
+    """The daemon keys its target by the name in the spec, not by the slash-free alias."""
+    _declare(broker.agents, [], ["-V"], new_args=[], new_name="acme/new")
+    _route(tmp_path, **{"srv": True, "two": True, "acme/new": True})
+
+    assert asyncio.run(broker.orch._replace_mcp_targets())["applied"] is True
+    assert _names(broker.frames[0])["added"] == ["acme/new"]
+
+    broker.orch._mcp_overlay_refresh_lock = None
+    _route(tmp_path, srv=True, two=True)
+    assert asyncio.run(broker.orch._replace_mcp_targets())["applied"] is True
+    assert _names(broker.frames[1])["dropped"] == ["acme/new"]
+    assert broker.orch._mcp_target_env == broker.env
+
+
+def test_a_dropped_server_resets_only_the_chats_that_used_it(broker, tmp_path):
+    _route(tmp_path, srv=False, two=True)
+
+    result = asyncio.run(broker.orch._replace_mcp_targets())
+
+    assert result == {"applied": True, "sessions_reset": 2}
+    (frame,) = broker.frames
+    assert _names(frame) == {"servers": ["srv"], "added": [], "dropped": ["srv"]}
+    assert frame["targets"] == {}
+    assert _stem_entries(broker.orch._mcp_target_env, "SRV") == {}
+    assert _stem_entries(broker.orch._mcp_target_env, "TWO") == _stem_entries(broker.env, "TWO")
+    assert broker.manager._spec.mcp_target_env == broker.orch._mcp_target_env
+    assert broker.orch._mcp_stub_servers_started == {"two"}
+    assert broker.sessions.reset == ["chat-claude", "chat-used"]
+
+
+def test_a_server_can_be_switched_off_and_on_again(broker, tmp_path):
+    _route(tmp_path, srv=False, two=True)
+    asyncio.run(broker.orch._replace_mcp_targets())
+    broker.orch._mcp_overlay_refresh_lock = None
+    _route(tmp_path, srv=True, two=True)
+
+    result = asyncio.run(broker.orch._replace_mcp_targets())
+
+    assert result["applied"] is True
+    assert [_names(f)["added"] for f in broker.frames] == [[], ["srv"]]
+    assert broker.orch._mcp_target_env == broker.env
+
+
+def test_an_edit_an_add_and_a_drop_in_one_pass_are_one_change(broker, tmp_path):
+    _declare(broker.agents, ["-c", "pass"], ["-V"], new_args=[])
+    _route(tmp_path, srv=True, two=False, new=True)
 
     result = asyncio.run(broker.orch._replace_mcp_targets(["srv"]))
 
-    assert result == {"applied": False}
+    assert result["applied"] is True
+    (frame,) = broker.frames
+    assert _names(frame) == {
+        "servers": ["new", "srv", "two"],
+        "added": ["new"],
+        "dropped": ["two"],
+    }
+
+
+def test_a_pass_with_nothing_to_change_changes_nothing(broker):
+    assert asyncio.run(broker.orch._replace_mcp_targets()) == {"applied": False}
+    assert (broker.frames, broker.sessions.reset, broker.marked) == ([], [], [])
+
+
+def test_the_last_server_gone_is_left_to_the_restart_which_stops_the_broker(broker, tmp_path):
+    _route(tmp_path, srv=False, two=False)
+
+    assert asyncio.run(broker.orch._replace_mcp_targets()) == {"applied": False}
     assert broker.frames == []
+
+
+def test_a_setting_fixed_at_start_is_left_to_the_restart(broker, tmp_path):
+    """The restart reads it; a change in place would keep the old value."""
+    _declare(broker.agents, [], ["-V"], new_args=[])
+    _route(tmp_path, srv=True, two=True, new=True)
+    broker.orch._mcp_rewrite_inputs["socket_path"] = tmp_path / "other.sock"
+
+    assert asyncio.run(broker.orch._replace_mcp_targets()) == {"applied": False}
+    assert broker.frames == []
+
+
+def test_more_servers_than_backend_slots_are_left_to_the_restart(broker, tmp_path):
+    """The daemon's slot count is fixed at its start, one per server at least."""
+    _declare(broker.agents, [], ["-V"], new_args=[])
+    _route(tmp_path, srv=True, two=True, new=True)
+    broker.manager._spec = dataclasses.replace(broker.manager._spec, max_backends=2)
+
+    assert asyncio.run(broker.orch._replace_mcp_targets()) == {"applied": False}
+    assert broker.frames == []
+
+
+def test_a_server_that_takes_an_owned_name_is_left_to_the_restart(broker, tmp_path, monkeypatch):
+    """The offer of the gateway's own server is in the daemon's start env."""
+    broker.orch._mcp_owned_servers = frozenset({"kirocrew-watch"})
+    monkeypatch.setattr(owned_targets, "names_to_offer", lambda _cfg, _stubs: frozenset())
+    _declare(broker.agents, [], ["-V"], new_args=[])
+    _route(tmp_path, srv=True, two=True, new=True)
+
+    assert asyncio.run(broker.orch._replace_mcp_targets()) == {"applied": False}
+    assert broker.frames == []
+
+
+def test_the_idle_exemption_follows_an_added_and_a_dropped_server(broker, tmp_path, monkeypatch):
+    monkeypatch.setattr(auto_share, "app_servers_kept_alive", lambda stubs: {"new"} & set(stubs))
+    broker.manager._spec = dataclasses.replace(
+        broker.manager._spec, keep_alive_servers=("srv", "two")
+    )
+    _declare(broker.agents, [], ["-V"], new_args=[])
+    _route(tmp_path, srv=False, two=True, new=True)
+
+    assert asyncio.run(broker.orch._replace_mcp_targets())["applied"] is True
+
+    assert broker.frames[0]["keep_alive"] == ["new", "two"]
+    assert broker.manager._spec.keep_alive_servers == ("new", "two")
+
+
+def test_an_added_server_lifts_its_withhold_and_wakes_its_event_holders(broker, tmp_path):
+    """A subscription kept while its server was off polls again at once, and the agent
+    spec that withheld a server with a vault reference is rebuilt before chats reset."""
+    order: list = []
+
+    async def _lift():
+        order.append(("lift", list(broker.sessions.reset)))
+
+    broker.orch._lift_withheld_mcp_servers = _lift
+    broker.orch.dashboard_state._mcp_events = SimpleNamespace(
+        holders=SimpleNamespace(kick=lambda names: order.append(("kick", list(names))))
+    )
+    _declare(broker.agents, [], ["-V"], new_args=[])
+    _route(tmp_path, srv=True, two=True, new=True)
+
+    assert asyncio.run(broker.orch._replace_mcp_targets())["applied"] is True
+
+    assert order == [("lift", []), ("kick", ["new"])]
+
+
+def test_a_press_is_applied_in_place_and_restarts_only_when_it_cannot(broker, tmp_path):
+    """``_apply_mcp_stub`` is what a press on the MCP Servers page runs."""
+    orch, stopped = broker.orch, []
+
+    async def _stop():
+        stopped.append(True)
+        orch._mcp_gateway_manager = None
+
+    async def _start(stub_servers=None):
+        orch._mcp_gateway_manager = broker.manager
+        orch._mcp_stub_servers_started = stub_servers
+
+    orch._stop_mcp_broker, orch._init_mcp_gateway = _stop, _start
+    orch._mcp_gateway_pending = None
+    orch.sessions = None
+    _declare(broker.agents, [], ["-V"], new_args=[])
+    _route(tmp_path, srv=True, two=True, new=True)
+
+    answer = asyncio.run(orch._apply_mcp_stub(launch_approved=True, servers=["new"]))
+
+    assert answer == {
+        "applied": True,
+        "restart_required": False,
+        "stub_servers": ["new", "srv", "two"],
+        "sessions_reset": 0,
+    }
+    assert stopped == []
+
+    # The daemon refuses (one that does not know an added server, say).
+    broker.answer.clear()
+    broker.answer.update({"type": "replace-targets-rejected", "reason": "not routed"})
+    orch._mcp_overlay_refresh_lock = None
+    _route(tmp_path, srv=True, two=True, new=False)
+
+    assert asyncio.run(orch._apply_mcp_stub())["applied"] is True
+    assert stopped == [True]
+    assert orch._mcp_stub_servers_started == {"srv", "two"}

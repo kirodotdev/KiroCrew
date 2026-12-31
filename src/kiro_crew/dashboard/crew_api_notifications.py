@@ -42,6 +42,7 @@ from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.crew_api_stream_pool import stream_ask
 from kiro_crew.notifications.bus import NotificationPayload, NotificationValidationError
 from kiro_crew.sel import sel
 
@@ -274,7 +275,7 @@ async def _conversation_refusal(
         record = (
             None
             if store is None
-            else await asyncio.to_thread(store.load, conversation, Caller(grant_id))
+            else await stream_ask(request, store.load, conversation, Caller(grant_id))
         )
     except OSError:
         return await _refused(

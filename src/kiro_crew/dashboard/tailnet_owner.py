@@ -70,6 +70,52 @@ def confirm_required_response() -> web.Response:
     )
 
 
+def admit_owner(request: web.Request) -> tuple[str, web.Response | None]:
+    """``(subject, None)`` for the owner's token-free request, or ``("", 428)`` to refuse it.
+
+    An irreversible action without the confirmation header is refused; any other
+    request carries the owner's subject and :data:`OWNER_WHOIS_REQUEST_KEY`.
+    """
+    if irreversible(request) and not confirmed(request):
+        return "", confirm_required_response()
+    request[OWNER_WHOIS_REQUEST_KEY] = True
+    return owner_subject(request), None
+
+
+def carries_app_credential(request: web.Request, port: int) -> bool:
+    """Whether a query token, the port's access cookie or a Crew API bearer claims an app.
+
+    An app credential runs the token flow so the app keeps its scope; a token-free
+    owner admission must never stand in for it.
+    """
+    from kiro_crew.dashboard.crew_api_auth import crew_api_bearer
+    from kiro_crew.dashboard.token_auth_tokens import (
+        _cookie_port_from_host,
+        claims_an_app_unverified,
+    )
+
+    carried = (
+        request.query.get("token") or "",
+        request.cookies.get(f"mc_token_{_cookie_port_from_host(request, port)}", ""),
+        crew_api_bearer(request) or "",
+    )
+    return any(t and claims_an_app_unverified(t) for t in carried)
+
+
+def mark_token_free(request: web.Request, subject: str) -> None:
+    """Record that *subject* was admitted by the Tailscale daemon's identity, with no token.
+
+    ``auth_tailnet_direct`` is what refuses this request a bearer link
+    (``_caller_bounds``) and reports ``auth_method: tailnet_direct``.
+    """
+    request["user"] = subject
+    request["app"] = ""
+    request["auth_token"] = ""
+    request["auth_tailnet_direct"] = True
+    request["is_dashboard_user"] = True
+    request["auth_from_query_token"] = False
+
+
 def direct_subject(
     request: web.Request, gate: DirectGate, peer: DirectPeer
 ) -> tuple[str, web.Response | None]:
@@ -80,10 +126,7 @@ def direct_subject(
     gets ``tailnet:uid:<id>`` (a tagged node ``tailnet:node:<name>``).
     """
     if gate.is_owner(peer):
-        if irreversible(request) and not confirmed(request):
-            return "", confirm_required_response()
-        request[OWNER_WHOIS_REQUEST_KEY] = True
-        return owner_subject(request), None
+        return admit_owner(request)
     if peer.user_id:
         return f"tailnet:uid:{peer.user_id}", None
     return f"tailnet:node:{peer.node}", None
@@ -95,9 +138,12 @@ __all__ = [
     "CONFIRM_VALUE",
     "IRREVERSIBLE_ROUTES",
     "OWNER_WHOIS_REQUEST_KEY",
+    "admit_owner",
+    "carries_app_credential",
     "confirm_required_response",
     "confirmed",
     "direct_subject",
     "irreversible",
+    "mark_token_free",
     "owner_subject",
 ]

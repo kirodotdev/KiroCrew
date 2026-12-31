@@ -176,30 +176,49 @@ def test_every_step_hook_is_judged_as_the_steps_agent_and_app(monkeypatch, tmp_p
     assert all(who == {"agent": "a1", "app": "my-app"} for _, who in judged)
 
 
-def test_the_hook_runner_checks_ask_the_governed_agent_and_app(monkeypatch):
+def test_the_hook_runner_checks_ask_the_surface_then_the_steps_agent_and_app(monkeypatch):
     import kiro_crew.platform.governance_profiles as profiles
     from kiro_crew import hook_event_governance as gov
     from kiro_crew.hook_runtime.governance_gate import _script_hooks_capability_denied
 
-    asked: list[dict] = []
+    asked: list[tuple[str, str]] = []
 
     def _permits(scope, item, **kw):
-        asked.append({k: kw.get(k, "") for k in ("agent", "app")})
-        return MagicMock(permitted=False, explicit_deny=True, rule="r", layer="profile")
+        asked.append((kw.get("agent", ""), kw.get("app", "")))
+        return MagicMock(permitted=True, explicit_deny=False, rule="r", layer="profile")
 
     monkeypatch.setattr(profiles, "governance_permits", _permits)
     monkeypatch.setattr(
         profiles, "vet_and_audit", lambda scope, item, **kw: _permits(scope, item, **kw)
     )
     hook = hooks_mod.ScriptHook(id="h1", name="h1", event="Stop", command="x")
+    each = [("", ""), ("a1", ""), ("", "my-app")]
     with gov.governed_as("a1", "my-app"):
-        assert _script_hooks_capability_denied("wf:wf1:0")
-        assert gov.event_refusal("wf:wf1:0", "Stop")
-        assert gov.hook_refusal("wf:wf1:0", hook)
-    assert asked and all(a == {"agent": "a1", "app": "my-app"} for a in asked)
+        _script_hooks_capability_denied("wf:wf1:0")
+        assert asked == each
+        asked.clear()
+        assert gov.event_refusal("wf:wf1:0", "Stop") is None
+        assert asked == each
+        asked.clear()
+        assert gov.hook_refusal("wf:wf1:0", hook) is None
+        assert set(asked) == set(each) and asked[0] == ("", "")
     asked.clear()
     gov.event_refusal("wf:wf1:0", "Stop")
-    assert asked == [{"agent": "", "app": ""}]
+    assert asked == [("", "")]
+
+
+def test_any_one_refusal_refuses_a_step_hook(monkeypatch):
+    import kiro_crew.platform.governance_profiles as profiles
+    from kiro_crew import hook_event_governance as gov
+
+    def _permits(scope, item, **kw):
+        refused = kw.get("app", "") == "my-app"
+        return MagicMock(permitted=not refused, explicit_deny=refused, rule="r", layer="profile")
+
+    monkeypatch.setattr(profiles, "governance_permits", _permits)
+    assert gov.event_refusal("wf:wf1:0", "Stop") is None
+    with gov.governed_as("a1", "my-app"):
+        assert gov.event_refusal("wf:wf1:0", "Stop")
 
 
 class _SwitchingSession(_Session):

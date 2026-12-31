@@ -59,6 +59,12 @@ export function BarsRoom({ children }: { children: ReactNode }) {
   )
 }
 
+/** Words on their way, in plain sight, at the end of the row that shows. The status line says it
+ *  too. As wide as Send and the switch, whose place it takes beside the field. */
+export function SendingWord() {
+  return <span aria-hidden="true" className="min-w-14.5 shrink-0 px-0.5 text-center text-[13px] leading-4.5 font-medium whitespace-nowrap text-accent" data-testid="desktop-agent-sending">{i18nT('pages.chat.elicitationCard.sending')}</span>
+}
+
 /** What a listening face shows in the field's place: the reply being read
  *  aloud. Null when the words heard, which are the field's, show there. */
 export function VoiceWords({ line }: { line: FaceLine }) {
@@ -105,29 +111,30 @@ export function KeptRow({ panel }: { panel: DesktopAgentPanel }) {
 /** The two actions' look: a quiet capsule. */
 const FAILED_ACTION = 'h-6 shrink-0 rounded-full border-border-strong px-2.5 py-0 text-[12px] text-text hover:bg-transparent'
 
-/** The way out of a voice that failed: Retry, or Open settings while no speech
- *  model is downloaded. */
+/** The way out of a voice that failed: Retry, or Open settings when another try
+ *  would fail the same way (`voiceNeedsSettings`). */
 export function VoiceWayOut({ panel }: { panel: DesktopAgentPanel }) {
-  const download = panel.voiceModelMissing
+  const settings = panel.voiceNeedsSettings
   return (
     <Btn
       type="button"
       onPointerDown={e => e.stopPropagation()}
-      onClick={download ? panel.openVoiceSettings : panel.startInput}
+      onClick={settings ? panel.openVoiceSettings : panel.startInput}
       className={FAILED_ACTION}
       {...carryAs('voice')}
-      {...actAs(download ? 'voice-settings' : 'retry')}
-      data-testid={download ? 'desktop-agent-voice-download' : 'desktop-agent-voice-retry'}
+      {...actAs(settings ? 'voice-settings' : 'retry')}
+      data-testid={settings ? 'desktop-agent-voice-download' : 'desktop-agent-voice-retry'}
     >
-      {i18nT(download ? 'components.voiceDisabledModal.open_settings' : 'pages.settings.computerUsePanel.retry')}
+      {i18nT(settings ? 'components.voiceDisabledModal.open_settings' : 'pages.settings.computerUsePanel.retry')}
     </Btn>
   )
 }
 
 /** The voice failed: a short word and the face's two actions. Retry listens
  *  again, as the shortcut does in voice mode (`startInput`), so the error
- *  line's "try again" has its control, or, when the speech model is not
- *  downloaded and another try would fail the same way, Open settings, which
+ *  line's "try again" has its control, or, when another try would fail the
+ *  same way (no speech model downloaded, or the provider cannot run until the
+ *  person signs in or sets it up), Open settings, which
  *  shows Settings > Voice in the main window; Type instead switches to typing. The
  *  ghost is no button here: it would be Type instead again. The word is a
  *  state's; the error line under the row says it aloud. Retry's keys go to Stop listening once

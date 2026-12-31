@@ -30,6 +30,7 @@ import { useAutoGrowTextarea } from '../hooks/useAutoGrowTextarea'
 import ListDetailBack from '../components/ListDetailBack'
 import { fmtDateFields, fmtList } from '../i18n/format'
 import { showInvisible } from '../utils/invisibleText'
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 // ── Types ──
 
 interface ChannelAgent {
@@ -71,6 +72,10 @@ export interface ApprovalMeta {
   base_derivable?: string
   base_command?: string
   name_grants_refused?: string
+  /** Names this card, so the server never takes a click on it for a later one. */
+  approval_id?: string
+  /** "1" when a reason typed with Reject reaches the model for this request. */
+  rejection_reason_accepted?: string
 }
 
 export interface Channel {
@@ -189,7 +194,7 @@ export function approvalToolTitle(content: string): string {
  *  the prose is parsed as before, unchanged, so those cards render as they
  *  did. Exported for the capture entries and the coverage tests. */
 export function approvalCardProps(msg: Pick<ChannelMessage, 'content' | 'fromRole' | 'meta'>): {
-  title: string; toolInput: string; hasCommand: boolean; baseCommand?: string; baseDerivable?: boolean
+  title: string; toolInput: string; hasCommand: boolean; baseCommand?: string; baseDerivable?: boolean; takesReason?: boolean
 } {
   const meta = msg.meta
   if (meta) {
@@ -199,6 +204,8 @@ export function approvalCardProps(msg: Pick<ChannelMessage, 'content' | 'fromRol
       hasCommand: meta.command_grantable === '1',
       baseCommand: meta.base_command || undefined,
       baseDerivable: meta.base_derivable === '1',
+      // The server's word that a reason typed with Reject reaches the model.
+      ...(meta.rejection_reason_accepted === '1' ? { takesReason: true } : {}),
     }
   }
   const title = approvalToolTitle(msg.content)
@@ -229,7 +236,7 @@ const CHANNEL_REFUSED_LABEL_KEYS = {
  *  mounts the card alone cannot show what a channel reader actually reads. */
 export function MessageBubble({ msg, agents, onReply, onOpenThread, onApprove }: {
   msg: ChannelMessage; agents: ChannelAgent[]
-  onReply?: () => void; onOpenThread?: () => void; onApprove?: (action: string, pattern?: string) => Promise<unknown>
+  onReply?: () => void; onOpenThread?: () => void; onApprove?: (action: string, pattern?: string, reason?: string) => Promise<unknown>
 }) {
   const isHuman = msg.fromId === 'human'
   const approvalMode = useAppSelector((s: RootState) => s.dashboard.approvalMode)
@@ -637,6 +644,7 @@ export function MentionInput({ agents, value, onChange, onSend }: {
       )}
       <textarea ref={ref} value={value} onChange={handleChange}
         rows={1}
+        data-composer-editor=""
         aria-label={i18nT('pages.channelPage.message_the_channel')}
         className="w-full bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden flex-1 transition-colors focus-ring resize-none"
         placeholder={i18nT('pages.channelPage.message_the_channel_type_to_mention')}
@@ -737,6 +745,7 @@ const apiError = (err: unknown, fallback: string) => {
 }
 
 export default function ChannelPage() {
+  const closeHeld = useOwnerOnlyAction('session.delete')
   const [channels, setChannels] = useState<Channel[]>([])
   const [presets, setPresets] = useState<Preset[]>(FALLBACK_PRESETS)
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -1265,7 +1274,7 @@ export default function ChannelPage() {
                   ? <Loader2 className="lucide-inline animate-spin" aria-hidden="true" />
                   : <RotateCcw className="lucide-inline" />} {i18nT('pages.channelPage.clear_context_2')}
               </Btn>
-              <Btn onClick={async () => {
+              <Btn disabled={closeHeld} onClick={async () => {
                 if (confirmOpen) return
                 const channelId = channel.id
                 const ok = await askConfirm({
@@ -1291,7 +1300,7 @@ export default function ChannelPage() {
                 const keepsPane = selected !== null && selected !== channelId
                   && channelsRef.current.some(c => c.id === selected)
                 if (!keepsPane && !crewRoomOpenRef.current) closeDetail()
-              }} danger title={i18nT('pages.channelPage.close_channel')}>
+              }} danger title={closeHeld ? i18nT('sharedCrew.owner_only') : i18nT('pages.channelPage.close_channel')}>
                 <X className="lucide-inline" /> {i18nT('pages.channelPage.close')}
               </Btn>
             </div>
@@ -1336,7 +1345,7 @@ export default function ChannelPage() {
                 <MessageBubble key={msg.id} msg={msg} agents={channel.agents}
                   onReply={() => openThread(msg.id)}
                   onOpenThread={() => openThread(msg.id)}
-                  onApprove={msg.msgType === 'approval' ? (action, pattern) => api.channelApproveAgent(channel.id, msg.fromId, action, pattern) : undefined} />
+                  onApprove={msg.msgType === 'approval' ? (action, pattern, reason) => api.channelApproveAgent(channel.id, msg.fromId, action, pattern, msg.meta?.approval_id, reason) : undefined} />
               ))}
               {channel.agents.filter(a => a.state === 'working' || a.state === 'tool_running').map(a => (
                 <div key={a.id + '-typing'} className="flex items-center gap-2 px-3 py-1.5 text-[13px] text-muted animate-pulse">
@@ -1368,11 +1377,11 @@ export default function ChannelPage() {
                 }>
                   <div className="flex flex-col gap-1 -mx-3 -mt-2">
                     {parent && <MessageBubble key={parent.id} msg={parent} agents={channel.agents}
-                      onApprove={parent.msgType === 'approval' ? (action, pattern) => api.channelApproveAgent(channel.id, parent.fromId, action, pattern) : undefined} />}
+                      onApprove={parent.msgType === 'approval' ? (action, pattern, reason) => api.channelApproveAgent(channel.id, parent.fromId, action, pattern, parent.meta?.approval_id, reason) : undefined} />}
                     {replies.length > 0 && <div className="border-t border-border my-2" />}
                     {replies.map(msg => (
                       <MessageBubble key={msg.id} msg={msg} agents={channel.agents}
-                        onApprove={msg.msgType === 'approval' ? (action, pattern) => api.channelApproveAgent(channel.id, msg.fromId, action, pattern) : undefined} />
+                        onApprove={msg.msgType === 'approval' ? (action, pattern, reason) => api.channelApproveAgent(channel.id, msg.fromId, action, pattern, msg.meta?.approval_id, reason) : undefined} />
                     ))}
                     {channel.agents.filter(a => a.state === 'working' || a.state === 'tool_running').map(a => (
                       <div key={a.id + '-typing-t'} className="flex items-center gap-2 px-2 py-1 text-[13px] text-muted animate-pulse">
@@ -1436,7 +1445,8 @@ export default function ChannelPage() {
           </div>
         </div>
       ) : (
-        <div className="flex-1 flex items-center justify-center">
+        // The phone's list view says the same on its own, at full width.
+        <div className={`flex-1 items-center justify-center ${showDetail ? 'flex' : 'hidden'}`}>
           {!listFailed && <EmptyState icon={<Users className="lucide-inline" />} title={i18nT(crewsShown ? 'pages.channelPage.open_a_channel_from_the_list_or_create_one' : 'pages.channelPage.create_a_channel_to_get_started')} />}
         </div>
       )}

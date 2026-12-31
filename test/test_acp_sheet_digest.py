@@ -297,9 +297,15 @@ def test_a_longer_name_that_only_starts_like_a_sheet_gets_no_digest(uploads, dig
 
 def test_a_key_redacted_across_csv_rows_keeps_the_counts_and_shows_no_cells(uploads, digest_on):
     body = [synth(64, B64, seed) for seed in (5, 6)]
-    pem = ["head", "-----BEGIN " "PRIVATE KEY-----", *body, "-----END " "PRIVATE KEY-----", "tail"]
+    pem = [
+        "first cell",
+        "-----BEGIN " "PRIVATE KEY-----",
+        *body,
+        "-----END " "PRIVATE KEY-----",
+        "last cell",
+    ]
     text = _text(str(_stage(uploads, "ab_pem.csv", "".join(f"{v},1\n" for v in pem))))
-    assert not any(piece in text for piece in (*body, "head", "tail"))
+    assert not any(piece in text for piece in (*body, "first cell", "last cell"))
     assert text.endswith(
         "[sheet digest: ab_pem.csv]\n5 data rows; 2 columns\n"
         "column names, types and samples left out: a redacted value spans rows or cells"
@@ -483,9 +489,15 @@ def test_a_secret_in_a_workbook_cell_is_redacted_before_the_digest(uploads, dige
 
 def test_a_key_redacted_across_rows_keeps_the_counts_and_shows_no_cells(uploads, digest_on):
     body = [synth(64, B64, seed) for seed in (5, 6)]
-    pem = ["head", "-----BEGIN " "PRIVATE KEY-----", *body, "-----END " "PRIVATE KEY-----", "tail"]
+    pem = [
+        "first cell",
+        "-----BEGIN " "PRIVATE KEY-----",
+        *body,
+        "-----END " "PRIVATE KEY-----",
+        "last cell",
+    ]
     text = _text(str(_book(uploads / "ab_pem.xlsx", {"S": [[v, 1] for v in pem]})))
-    assert not any(piece in text for piece in (*body, "head", "tail"))
+    assert not any(piece in text for piece in (*body, "first cell", "last cell"))
     assert text.endswith(
         "[sheet digest: ab_pem.xlsx · S]\n5 data rows; 2 columns\n"
         "column names, types and samples left out: a redacted value spans rows or cells"

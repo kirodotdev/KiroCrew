@@ -20,11 +20,11 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``, ``_
 ``_fold_mcp_frame``, ``_hold_project_servers``, ``_host_sends_mcp_init``, ``_initialized``,
 ``_kas_telemetry_sent``, ``_learn_unprojected_agent``,
 ``_mcp_gateway_overlay``, ``_member_context``, ``_model``, ``_open_mcp_report``,
-``_pending_init_notifications``,
-``_pid``, ``_pool_lookup``, ``_process``, ``_record_tree_in_background``,
+``_pending_init_notifications``, ``_pid``, ``_pool_lookup``, ``_process``, ``_record_tree_in_background``,
 ``_refuse_over_ceiling_start``, ``_remote_session_servers``, ``_remote_workspace_agents``,
-``_sandbox_wrapped_by_crew``, ``_session_label_elements``, ``_start_collect_timeout``,
-``_start_time``, ``_wire_mode_id``, ``_work_dir``, ``_workflow_sink``, ``_write_remote_token``.
+``_sandbox_wrapped_by_crew``, ``_scratch_dir``, ``_session_label_elements``,
+``_start_collect_timeout``, ``_start_time``, ``_wire_mode_id``, ``_work_dir``,
+``_workflow_sink``, ``_write_remote_token``.
 """
 
 from __future__ import annotations
@@ -51,21 +51,22 @@ from kiro_crew.acp._dispatch import (
 )
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_agents_session_hoist import waited_start_secs
-from kiro_crew.acp.kas_background_jobs import auto_background_on, jobs_settings, kas_jobs_on
-from kiro_crew.acp.kas_client_secret import client_credentials_names
+from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on, moves_long_calls
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.mcp_projection_fingerprint import projection_fingerprint
 from kiro_crew.acp.mcp_prune import PruneResult, prune_session_servers, record_pruned
 from kiro_crew.acp.mcp_reattempt import retried_over_loopback
+from kiro_crew.acp.mcp_relay_note import record_stand_ins
+from kiro_crew.acp.mcp_start_reason import record_sent_entries
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.member_goal_mount import mount_member_goal_tools
 from kiro_crew.acp.runtime_models import _substitute_model_from_advisory
 from kiro_crew.acp.runtime_session_setup import (
+    _as_sent,
     _disable_check_scope,
     _drop_withdrawn_stubs,
     _kas_worker_stub_names,
     _pooled_session_servers_and_ref_spec,
-    _with_runtime_ipc_pickups,
     registry_record_waits,
 )
 from kiro_crew.acp.runtime_start import _START_COLLECT_TIMEOUT_DEFAULT, StartCollector, StartPermit
@@ -601,10 +602,8 @@ async def create_session(
         )
     _add_start_phase(compose_steps, "session_new.compose.mcp", compose_mcp_t0)
     mirror_used = mirrored is not None
-    if mirror_used:
-        # Once, on the array as it will be sent: the member entries above replace
-        # same-name projected ones, so issuing before them left those unserved.
-        mcp_servers = _with_runtime_ipc_pickups(self, mcp_servers, stub_token)
+    if mirrored is not None:
+        mcp_servers = _as_sent(self, mcp_servers, mirrored)
     # The agent to run: an explicit request, else the runtime default. KAS
     # has no --agent spawn flag, so its default must be BOTH injected (below)
     # and activated (via set_mode after session/new); the kiro default is
@@ -719,6 +718,7 @@ async def create_session(
         started=getattr(self, "_start_time", None),
         channel_id=channel_id,
     )
+    stdio_servers = wire_servers  # The form a load digests, before any web entries.
     if crew_web_port:
         # The start the engine's sandbox rule refused, sent again: the engine
         # starts no process for a web entry, it connects to the same site.
@@ -766,8 +766,8 @@ async def create_session(
     if workflow_setting is not None:
         params = with_client_meta_settings(params, workflow_setting)
     if self._harness.client_meta_settings:
-        # The Auto background switch, read at this start like the jobs setting itself.
-        auto = await asyncio.to_thread(auto_background_on, session_key or "") if kas_jobs else True
+        # The Auto background switch, as this start's jobs record read it (``kas_jobs_on``).
+        auto = moves_long_calls(session_key or "") if kas_jobs else True
         params = with_client_meta_settings(params, jobs_settings(kas_jobs, auto_move=auto))
     # The host's last word on the request and on the agent it activates
     # (harness-parity H13): every served host returns both unchanged, except
@@ -1103,7 +1103,7 @@ async def create_session(
             # Only a host that re-injects compares it; every other host computes none.
             mcp_fingerprint=(
                 projection_fingerprint(
-                    params,
+                    {**params, "mcpServers": stdio_servers},
                     stub_token,
                     projection=kas_agents,
                     spec=ref_spec,
@@ -1428,8 +1428,8 @@ async def _finish_create_session(
         withheld,
         wait_for_host=not mirror_used or registry_record_waits(self.acp_backend, session_key),
     )
-    # Which servers it sent as client-credentials ones, read off the sent entry.
-    report.record_client_credentials(client_credentials_names(kas_agents, active_agent))
+    # What it sent: the client-credentials servers, and each entry for a failed start's reason.
+    record_sent_entries(report, kas_agents, active_agent, mcp_servers)
     # A host with per-session state (claude) can start a turn on its own; its
     # queue tells the handle (``session_handle_agent_turns``). One flag read.
     # A KAS chat with background jobs on reads the turn a job's end starts, too.
@@ -1444,12 +1444,13 @@ async def _finish_create_session(
     # Unclaimed until the handle is returned: every refusal arm below tears
     # the session down, and with no handle out nothing could reopen it.
     self._unclaimed_new_sessions.add(session_id)
+    if mirror_used:
+        await record_stand_ins(report, self._scratch_dir, mcp_servers, stub_token)
 
-    # Resolve the watchdog snapshot OFF the loop before constructing the
-    # handle: the load is config file reads + jsonschema validation on a
-    # config change, and the handle constructor is synchronous. The crew
-    # identity is canonical (a cfg.agents key) — the kiro ``agent`` name
-    # is a different namespace and is not stored on the handle.
+    # Resolve the watchdog snapshot OFF the loop before constructing the handle: the load is
+    # config file reads + jsonschema validation on a config change, and the handle constructor
+    # is synchronous. The crew identity is canonical (a cfg.agents key) — the kiro ``agent``
+    # name is a different namespace and is not stored on the handle.
     _crew = crew_agent if crew_agent is not None else self._crew_agent
     _wd = await asyncio.to_thread(_load_watchdog_settings, _crew)
     handle = AcpSessionHandle(
@@ -1542,10 +1543,10 @@ async def _finish_create_session(
         await self.terminate_session(session_id)
         raise
     self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, mcp_servers, mcp_json)
-    # How the session's stdio servers were launched, from the spec and array
-    # already in hand: the watchdog's remote_flat scan finds the in-flight
-    # tool's own server process by it. In-memory, so no scheduling point.
+    # How its stdio servers were launched, in memory: the watchdog's remote_flat scan
+    # finds the in-flight tool's own server process by it. Then what they are to policy.
     handle.record_mcp_launches(ref_spec, mcp_servers)
+    await self._harness.note_mcp_servers(handle, active_agent, ref_spec, mcp_servers, kas_agents)
     self._start_mount_check(handle, mcp_servers, session_id, session_key, request_sent_at)
 
     mode_switched = False
@@ -1556,8 +1557,7 @@ async def _finish_create_session(
     # to the caller, so terminate the session we just created above —
     # session/new already succeeded so the session exists in kiro-cli; a
     # plain local unregister would leak it in the shared process. terminate_
-    # session also unregisters the queue. Mirrors the same cleanup in
-    # load_session().
+    # session also unregisters the queue. Mirrors the same cleanup in load_session().
     #
     # Guard (A): only activate the mode when the backend advertised it in the
     # session/new `modes` list, or advertised no modes at all (older kiro-cli

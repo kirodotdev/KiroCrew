@@ -56,6 +56,10 @@ UNKEYED_LOCKS: Dict[str, str] = {
     # RFC D12: the dashboard hides Settings > Developer > Debug tools. Browser-only;
     # the config read lists it in ``locked_controls`` so the dashboard learns of it.
     "debug_tools": "Settings > Developer > Debug tools is hidden; its overlays stay off",
+    "trusted_front": (
+        "KIROCREW_TRUSTED_FRONT_MODE is ignored; no trusted-front port is opened, so "
+        "no caller is admitted on a front's word"
+    ),
 }
 
 #: Config path prefix of every Feature Preview switch (``dashboard.feature_previews.<name>``).
@@ -209,11 +213,16 @@ def _previews_unread(cfg: Any) -> bool:
     ``feature_previews`` was discarded. Reads only *cfg*,
     never the filesystem, so it is safe on the event loop. A non-boolean or non-object
     value is read as off by the loader itself (``loader_builders._feature_previews``)."""
+    return section_unread(cfg, "dashboard", "dashboard.feature_previews")
+
+
+def section_unread(cfg: Any, *names: str) -> bool:
+    """:func:`_previews_unread` for any config section, by each name its loss is noted under."""
     degraded = getattr(cfg, "_read_degraded_sections", None)
     if degraded is None:
         degraded = getattr(cfg, "degraded_sections", ())
     try:
-        dropped = {"dashboard", "dashboard.feature_previews"} & set(degraded or ())
+        dropped = set(names) & set(degraded or ())
     except TypeError:
         return True
     return bool(dropped) or bool(

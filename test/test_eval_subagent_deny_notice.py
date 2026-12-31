@@ -102,6 +102,8 @@ class _Provider:
         yield LLMEvent(
             kind=EVENT_PERMISSION_REQUEST,
             title=self._title,
+            tool_name=self._title,
+            mcp_identity_trusted=True,
             tool_input=self._tool_input,
             request_id=self._request_id,
         )
@@ -771,6 +773,9 @@ class _WebAskProvider(_Provider):
         yield LLMEvent(
             kind=EVENT_PERMISSION_REQUEST,
             title="WorkspaceSearch",
+            tool_name="WorkspaceSearch",
+            mcp_server_name="builder-mcp",
+            mcp_identity_trusted=True,
             request_id=self._request_id,
             harness_tool_id=self.tool_id,
             kas_builtin_ids=True,

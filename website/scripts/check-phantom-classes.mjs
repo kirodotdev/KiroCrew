@@ -562,7 +562,7 @@ export function hunkTouchedLines(diff) {
 
 const touchedLines = (from, path) =>
   hunkTouchedLines(
-    git(['diff', '--unified=0', '--no-color', '--text', from, '--', path]),
+    git(['diff', '--no-ext-diff', '--unified=0', '--no-color', '--text', from, '--', path]),
   )
 
 // ---------------------------------------------------------------------------

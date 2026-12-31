@@ -96,7 +96,7 @@ def test_a_crew_held_card_reports_the_redirect_its_connect_registers(monkeypatch
     import kiro_crew.mcp_oauth_discovery as disc
 
     monkeypatch.setattr(paths, "config_dir", lambda: tmp_path)
-    monkeypatch.setattr(crew_oauth_dcr, "_public_origin", lambda: origin)
+    monkeypatch.setattr(crew_oauth_dcr, "_public_base", lambda: origin)
     monkeypatch.setattr(crew_oauth_dcr, "_audit", lambda *a, **k: None)
     issuer = get_provider("atlassian")["l0_expectations"]["authorization_server"]
     base = "https://auth.example"

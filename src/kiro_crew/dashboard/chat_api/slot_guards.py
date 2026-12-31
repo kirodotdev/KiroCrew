@@ -74,8 +74,10 @@ async def _subagents_attached_response(
     return None
 
 
-def _background_jobs_response(provider: object) -> web.Response | None:
+def _background_jobs_response(provider: object, then: str = "switch") -> web.Response | None:
     """409 while a KAS background job of *provider*'s live session runs, else None.
+
+    *then* is what the person can do once no job runs, as the refusal says it.
 
     A session reset ends the KAS session, which stops the job, and the turn its end
     would start never arrives. *provider* is what ``state.sessions.get_provider``
@@ -91,7 +93,7 @@ def _background_jobs_response(provider: object) -> web.Response | None:
     return web.json_response(
         {
             "error": "a background job is running in this chat; "
-            "stop it or wait for it to end, then switch",
+            f"stop it or wait for it to end, then {then}",
             # The code the work ledger's ``done`` refusal and the session close answer.
             "code": "background_jobs_running",
             "jobs": jobs,
