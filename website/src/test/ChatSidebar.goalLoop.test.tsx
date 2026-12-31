@@ -416,8 +416,8 @@ describe('chat sidebar — interrupted ordinary session', () => {
     )
 
     const row = container.querySelector('[data-session-row="k"]')
-    expect(row?.textContent).toContain('Turn interrupted · Resume')
-    expect(getByTitle('Turn interrupted · Resume')).toBeTruthy()
+    expect(row?.textContent).toContain('Message interrupted')
+    expect(getByTitle('Message interrupted')).toBeTruthy()
     expect(container.querySelector('.lucide-triangle-alert.text-danger')).toBeTruthy()
     // The specific attention state replaces the generic unread marker.
     expect(queryByTitle(UNREAD_DOT_TITLE)).toBeNull()
@@ -434,7 +434,7 @@ describe('chat sidebar — interrupted ordinary session', () => {
     const { container } = renderSidebar(slots, {})
 
     const row = container.querySelector('[data-session-row="k"]')
-    expect(row?.textContent).toContain('Turn interrupted')
+    expect(row?.textContent).toContain('Message interrupted')
     expect(row?.textContent).not.toContain('Resume')
     expect(container.querySelector('.lucide-triangle-alert.text-danger')).toBeTruthy()
   })
@@ -446,7 +446,7 @@ describe('chat sidebar — interrupted ordinary session', () => {
     })
 
     expect(getByText(/1 agent running/)).toBeTruthy()
-    expect(queryByText('Turn interrupted')).toBeNull()
+    expect(queryByText('Message interrupted')).toBeNull()
   })
 
   it('trusts snapshot child activity before reconnect details hydrate', () => {
@@ -472,13 +472,13 @@ describe('chat sidebar — interrupted ordinary session', () => {
       goalLoops: { loop: { cycle_count: 9, max_cycles: 24 } },
     })
 
-    expect(container.querySelector('[data-session-row="plain"]')?.textContent).not.toContain('Turn interrupted')
+    expect(container.querySelector('[data-session-row="plain"]')?.textContent).not.toContain('Message interrupted')
     expect(container.querySelector('[data-session-row="plain"]')?.textContent).toContain('In progress')
     expect(container.querySelector('[data-session-row="loop"]')?.textContent).not.toContain('interrupted')
     expect(container.querySelector('[data-session-row="loop"]')?.textContent).toContain('In progress')
     // A legacy orchestrating flag is not live work: the interruption still shows.
-    expect(container.querySelector('[data-session-row="legacy-orchestrating"]')?.textContent).toContain('Turn interrupted')
-    expect(container.querySelector('[data-session-row="queued"]')?.textContent).not.toContain('Turn interrupted')
+    expect(container.querySelector('[data-session-row="legacy-orchestrating"]')?.textContent).toContain('Message interrupted')
+    expect(container.querySelector('[data-session-row="queued"]')?.textContent).not.toContain('Message interrupted')
     expect(container.querySelector('[data-session-row="queued"]')?.textContent).toContain('In progress')
   })
 
@@ -487,6 +487,6 @@ describe('chat sidebar — interrupted ordinary session', () => {
     const { getByText, queryByText } = renderSidebar(slots, {})
 
     expect(getByText('Done')).toBeTruthy()
-    expect(queryByText('Turn interrupted')).toBeNull()
+    expect(queryByText('Message interrupted')).toBeNull()
   })
 })

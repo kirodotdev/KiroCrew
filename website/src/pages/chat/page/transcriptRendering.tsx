@@ -150,6 +150,7 @@ interface TranscriptRenderingOptions {
   repairImages: RepairImagesState
   handleRepairImages: () => void
   interrupted: boolean
+  resumeResends: boolean
   openDefaultModelSetting: () => void
   openKiroSignIn: () => void
   openMemberCapabilities: (member: string, fix?: CapabilityFix) => void
@@ -220,7 +221,7 @@ export function useTranscriptRendering({
   embedded, mode, popout, filteredSlots, connected, activeSlot, voiceRecoverySlot, appToolCallIds, mcpAppPanel, messages, messagesRef, slotRunning, toolDisclosure, setToolDisclosureFor,
   activityOpen, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, chatConfig, activeSlotRemoteBound, automationId, setAutomationOpen, handleArtifactOpen, handleFileOpen,
   handleFolderOpen, handleOpenDiff, handleSubagentPanelOpen, sessionTitles, handleFork, forkDirectionChoice, forkWorktreeSupported, highlightTs, landedTs, jumpMid, selectSessionTab, linkPreviewsOn, socialShareOn, connectionsUiOn, planTaskId, showRefusedPress, handleOpenCrewTab,
-  decideRow, revealAppInPanel, lastTextIdx, regenerateIdx, regenerating, handleRegenerate, replacingMids, continuable, continuing, freshSession, handleContinue, handleFreshSession, repairImages, handleRepairImages, interrupted,
+  decideRow, revealAppInPanel, lastTextIdx, regenerateIdx, regenerating, handleRegenerate, replacingMids, continuable, continuing, freshSession, handleContinue, handleFreshSession, repairImages, handleRepairImages, interrupted, resumeResends,
   openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openModelPickerFromError, openTurnLimitSetting, quoteWholeMessage, handleAsk, handleQuote, handleEditResend, editLast, farmPassRef,
   setProject, openProjectPickerFromError, projectLocked,
   handleEditConsumed, renderUserContentCb, transcriptHot, crewItemsOverlay, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, turnLive, rowsShown, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
@@ -597,6 +598,7 @@ export function useTranscriptRendering({
       onOpenNudgeLoop: () => setAutomationOpen(true),
       continuable,
       interrupted,
+      resumeResends,
       continuing,
       onContinue: handleContinue,
       onPickModel: openModelPickerFromError,
@@ -652,7 +654,7 @@ export function useTranscriptRendering({
       bubble,
     ])
     return { renderers, fallback: bubble }
-  }, [editViewer, slotRunning, handleFileOpen, handleArtifactOpen, selectSessionTab, sessionTitles, forkPoints, connected, handleFork, handleForkWithModel, handleForkWithMemoryMode, handleForkInWorktree, forkWorktreeOffered, forkWorktreeName, forkWorktreeParent, forkWorktreeProject, activeSlotMemoryMode, forkDirectionChoice, forkHasLaterMessages, handleQuote, handleAsk, stableJumpToQuote, stableQuoteJumpFor, quoteMark, chatConfig, copyOnSelect, activeSlot, regenerating, replacingMids, firstNewReplyIdx, newReplyStarted, activeSlotRemoteBound, stableRegenerate, stableEditResend, rowHandlersFor, editLast, handleEditConsumed, slotHasMore, loadingOlder, cursorIsForActiveSlot, slotOldestIndex, handleLoadEarlier, renderUserContentCb, highlightTs, landedTs, jumpMid, activeSlotTitle, queuedLabel, admissionQueued, mode, embedded, popout, handleOpenDiff, planTaskId, artifactPaths, automationId, toolDisclosure, setToolDisclosureFor, linkPreviewsOn, socialShareOn, voiceRecoverySlot, handleSubagentPanelOpen, isPinned, markedReply, offersUnread, handleShowPins, showRefusedPress, transcriptHot, crewItemsOverlay, revealAppInPanel, continuable, interrupted, continuing, handleContinue, openModelPickerFromError, openDefaultModelSetting, openKiroSignIn, kiroSignedIn, kasStatusError, kasStatusOutage, framed, openMemberCapabilities, setProject, openProjectPickerFromError, projectSwitchOff, openTurnLimitSetting, handleFreshSession, freshSession, handleRepairImages, repairImages, handleFolderOpen, handleSpeak, handleApplyPlan, mcpAppPanel, redactionCoachTs, setAutomationOpen, farmPassRef, messagesRef, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures, handleOpenCrewTab, editSkillPicker])
+  }, [editViewer, slotRunning, handleFileOpen, handleArtifactOpen, selectSessionTab, sessionTitles, forkPoints, connected, handleFork, handleForkWithModel, handleForkWithMemoryMode, handleForkInWorktree, forkWorktreeOffered, forkWorktreeName, forkWorktreeParent, forkWorktreeProject, activeSlotMemoryMode, forkDirectionChoice, forkHasLaterMessages, handleQuote, handleAsk, stableJumpToQuote, stableQuoteJumpFor, quoteMark, chatConfig, copyOnSelect, activeSlot, regenerating, replacingMids, firstNewReplyIdx, newReplyStarted, activeSlotRemoteBound, stableRegenerate, stableEditResend, rowHandlersFor, editLast, handleEditConsumed, slotHasMore, loadingOlder, cursorIsForActiveSlot, slotOldestIndex, handleLoadEarlier, renderUserContentCb, highlightTs, landedTs, jumpMid, activeSlotTitle, queuedLabel, admissionQueued, mode, embedded, popout, handleOpenDiff, planTaskId, artifactPaths, automationId, toolDisclosure, setToolDisclosureFor, linkPreviewsOn, socialShareOn, voiceRecoverySlot, handleSubagentPanelOpen, isPinned, markedReply, offersUnread, handleShowPins, showRefusedPress, transcriptHot, crewItemsOverlay, revealAppInPanel, continuable, interrupted, resumeResends, continuing, handleContinue, openModelPickerFromError, openDefaultModelSetting, openKiroSignIn, kiroSignedIn, kasStatusError, kasStatusOutage, framed, openMemberCapabilities, setProject, openProjectPickerFromError, projectSwitchOff, openTurnLimitSetting, handleFreshSession, freshSession, handleRepairImages, repairImages, handleFolderOpen, handleSpeak, handleApplyPlan, mcpAppPanel, redactionCoachTs, setAutomationOpen, farmPassRef, messagesRef, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures, handleOpenCrewTab, editSkillPicker])
 
   const showSectionMarkers = useChatSetting('showSectionMarkers')
   const renderMessage = useCallback((i: number, m: ChatMessage) => {

@@ -363,6 +363,9 @@ export interface ChatInputProps {
   /** The newest error row is a sign-in error: Resume stays (it works once the
    *  sign-in lands), and its placeholder names the sign-in first. */
   resumeAfterSignIn?: boolean
+  /** The newest error stopped the message before the agent got it
+   *  (`resumeSaysRetry`): the button says Retry, as the error's card does. */
+  resumeRetries?: boolean
   /** Queue cards restored from before a gateway restart. Resume runs only the
    *  interrupted turn and leaves them for the user to send, so while Resume is
    *  offered the placeholder says how many wait. */

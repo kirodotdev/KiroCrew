@@ -31,7 +31,7 @@ export const CREW_GROUP_LABEL_KEY: Record<CrewWorkerGroup, string> = {
   approval: 'commandCenter.worker_group_approval',
   working: 'commandCenter.worker_group_working',
   with_conductor: 'commandCenter.worker_group_with_conductor',
-  // The words the sidebar's session row and the chat's recovery card use for the same turn.
+  // The words the chat's recovery card uses for the same turn: the group holds failed and cut-off turns.
   interrupted: 'pages.chat.recoveryCard.turn_interrupted',
   waiting: 'commandCenter.worker_group_waiting',
   done: 'commandCenter.worker_group_done',

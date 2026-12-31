@@ -50,9 +50,10 @@ describe('Conductor mode Board: a member whose turn got no reply', () => {
   afterEach(() => { vi.clearAllMocks(); localStorage.clear() })
 
   it.each([
-    ['a local member: the marker, then Resume', {}, 'Turn interrupted · Resume'],
-    ['a turn that ended on a sign-in error: the sign-in first', { interrupted_by_sign_in: true }, 'Turn interrupted · Sign in, then Resume'],
-    ['a remote-bound member, whose composer has no Resume: the marker alone', { executor: 'remote' }, 'Turn interrupted'],
+    ['a local member cut off by a restart', {}, 'Message interrupted'],
+    ['a local member whose turn ended in an error', { interrupted_by_error: true }, 'Message failed'],
+    ['a turn that ended on a sign-in error', { interrupted_by_sign_in: true }, 'Sign-in needed'],
+    ['a remote-bound member, whose composer has no Resume: the marker alone', { executor: 'remote' }, 'Message interrupted'],
   ])('%s', async (_name, over, words) => {
     mount([member('w-1', 'interrupted', { ledger_item: 'it_w' })], [slot(over)])
     expect(await screen.findByTestId('conductor-mode-interrupted')).toHaveTextContent(new RegExp(`^${words}$`))
@@ -67,7 +68,7 @@ describe('Conductor mode Board: a member whose turn got no reply', () => {
     api.crewBoard.mockResolvedValue({ conductor: null, conductor_alive: 'idle', items: [ITEM({ pr: 62 })], take_over_available: false })
     mount([member('w-1', 'interrupted', { ledger_item: 'it_w' })], [slot({})])
     const mark = await screen.findByTestId('conductor-mode-interrupted')
-    expect(mark.parentElement).toHaveTextContent(/^Turn interrupted · Resume· PR #62/)
+    expect(mark.parentElement).toHaveTextContent(/^Message interrupted· PR #62/)
     // The words wrap in a narrow panel; only the PR number keeps its width.
     expect(mark.className).toContain('[overflow-wrap:anywhere]')
     expect(mark.className).not.toContain('shrink-0')

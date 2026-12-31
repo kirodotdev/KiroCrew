@@ -10,16 +10,23 @@ from __future__ import annotations
 
 import json
 
-#: What every surface says. The dashboard translates it.
-ORGANIZATION_BLOCKED_TEXT = (
-    "Your organization's security settings are blocking Kiro. If you're not on your "
-    "organization's network or VPN, connect and try again. If that doesn't help, ask your "
+#: The rule and the steps, after a lead that names what failed.
+ORGANIZATION_BLOCKED_WHY = (
+    "your organization's security rules don't allow this connection to Kiro. Connect to "
+    "your organization's network or VPN, then try again. If that doesn't help, ask your "
     "admin to allow Kiro."
 )
+#: What a chat and a messaging channel say. The dashboard translates each of these.
+ORGANIZATION_BLOCKED_TEXT = f"Your message failed because {ORGANIZATION_BLOCKED_WHY}"
+#: What a sign-in says.
+ORGANIZATION_BLOCKED_SIGN_IN_TEXT = f"You can't sign in because {ORGANIZATION_BLOCKED_WHY}"
 #: The code the sign-in answers carry for it.
 ORGANIZATION_BLOCKED_CODE = "organization_blocked"
-#: Both, as a refusal's arguments.
-ORGANIZATION_BLOCKED = (ORGANIZATION_BLOCKED_CODE, ORGANIZATION_BLOCKED_TEXT)
+#: The code and the text of a refused profile change, as a refusal's arguments.
+ORGANIZATION_BLOCKED_PROFILE_CHANGE = (
+    ORGANIZATION_BLOCKED_CODE,
+    f"You can't change your profile because {ORGANIZATION_BLOCKED_WHY}",
+)
 
 #: How every key rule's reason starts, in any case (``KMS_AccessDeniedException``).
 _KEY_REASON_PREFIX = "kms"

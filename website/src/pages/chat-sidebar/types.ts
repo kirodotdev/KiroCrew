@@ -104,6 +104,9 @@ export interface Slot {
   // The interrupted turn ended on a sign-in error with nothing after it
   // (`newest_error_is_sign_in`), so the row names the sign-in first.
   interrupted_by_sign_in?: boolean
+  // The interrupted turn ended in an error; without it a restart or a close cut it off
+  // (`newest_error_is_failure`).
+  interrupted_by_error?: boolean
   // A resume run (Resume all, or the restart's own) holds this interrupted chat
   // behind its bound; its turn starts by itself (`resume_waiting` in slots_frame).
   resume_waiting?: boolean

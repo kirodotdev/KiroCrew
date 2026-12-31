@@ -268,13 +268,16 @@ async def test_a_lasting_refusal_reads_one_file_per_folder_per_sweep_even_in_a_q
         str(KnowledgeKasSignedOut())[:500],
         str(KnowledgeSignInNotRenewed())[:500],
         # KnowledgeOrganizationBlocked's.
-        "Couldn't add the document because your organization's security settings are blocking "
-        "Kiro.",
+        "Couldn't add the document because your organization's security rules don't allow this "
+        "connection to Kiro.",
         str(KnowledgeHostMemoryCritical())[:500],
         str(KnowledgeKasUnstartable(KasUnavailable("KAS could not start", "Restart.")))[:500],
         f"{llm_pool.KnowledgeSpecUnconfirmed.code}: the background agent's spec could not be "
         "confirmed to mount nothing",
-        # As an older build stored them, with a Retry step.
+        # As an older build stored them.
+        "Couldn't add the document because your organization's security settings are blocking "
+        "Kiro.",
+        # The same, with a Retry step.
         "Knowledge Library extraction needs Kiro CLI signed in when it runs on Kiro CLI. Kiro "
         "CLI is not signed in here, so nothing was added. Run `kiro-cli login` in a terminal "
         "on the gateway host, then add the document again (a watched-folder file: press Retry "
@@ -296,6 +299,7 @@ async def test_a_lasting_refusal_reads_one_file_per_folder_per_sweep_even_in_a_q
         "memory",
         "kas_unstartable",
         "spec",
+        "legacy_organization_blocked",
         "legacy_kiro_cli",
         "legacy_memory",
         "legacy_sign_in_not_renewed",

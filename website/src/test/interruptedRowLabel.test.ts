@@ -25,31 +25,37 @@ describe('useInterruptedRowLabel', () => {
   const label = (extra: Partial<Slot>) =>
     renderHook(() => useInterruptedRowLabel({ key: 'chat-1', running: false, interrupted: true, ...extra } as Slot)).result.current
 
-  it('names the sign-in first when the turn ended on a sign-in error', () => {
-    expect(label({ interrupted_by_sign_in: true })).toBe('Turn interrupted · Sign in, then Resume')
+  it('names the sign-in when the turn ended on a sign-in error', () => {
+    expect(label({ interrupted_by_sign_in: true })).toBe('Sign-in needed')
   })
 
-  it('names Resume alone otherwise', () => {
-    expect(label({})).toBe('Turn interrupted · Resume')
-    expect(label({ interrupted_by_sign_in: false })).toBe('Turn interrupted · Resume')
+  it('says that the message failed after an error, and that it was interrupted otherwise', () => {
+    expect(label({ interrupted_by_error: true })).toBe('Message failed')
+    expect(label({ interrupted_by_error: false })).toBe('Message interrupted')
+    // An older gateway says neither.
+    expect(label({})).toBe('Message interrupted')
   })
 
   it('names no instruction on a crew-bound row, sign-in or not', () => {
-    expect(label({ interrupted_by_sign_in: true, executor: 'remote' })).toBe('Turn interrupted')
+    expect(label({ interrupted_by_sign_in: true, interrupted_by_error: true, executor: 'remote' })).toBe('Message failed')
+  })
+
+  it('keeps a remote sign-in failure label from an older gateway', () => {
+    expect(label({ interrupted_by_sign_in: true, executor: 'remote' })).toBe('Message failed')
   })
 
   it('says it is waiting when the gateway marks the row as held by a resume run', () => {
-    expect(label({ resume_waiting: true })).toBe('Turn interrupted · Waiting to resume')
+    expect(label({ resume_waiting: true })).toBe('Message interrupted · Waiting to resume')
   })
 
   it('keeps naming the sign-in on a held row that ended on a sign-in error', () => {
-    expect(label({ resume_waiting: true, interrupted_by_sign_in: true })).toBe('Turn interrupted · Sign in, then Resume')
+    expect(label({ resume_waiting: true, interrupted_by_sign_in: true })).toBe('Sign-in needed')
   })
 
   it('says it is waiting while a Resume-all run is about to reach it', () => {
     act(() => setResumeAllWaiting(['chat-1']))
     try {
-      expect(label({ interrupted_by_sign_in: true })).toBe('Turn interrupted · Waiting to resume')
+      expect(label({ interrupted_by_sign_in: true })).toBe('Sign-in needed · Waiting to resume')
     } finally {
       act(() => setResumeAllWaiting([]))
     }

@@ -549,7 +549,7 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             "msg msg-err",
             meta=_unentitled_meta,
         )
-        if getattr(exc, "signed_in_refused", False) is True and not _turn_emitted:
+        if _ended_before_running(turn, exc):
             _unsent = _unsent_resend(turn, refused=True)
             slot._unsent_resends = None if _unsent is None else (_err_row, *_unsent)
         # The turn ended on a terminal provider/runtime error the user
@@ -855,20 +855,39 @@ async def _tool_limits_row(session_key: str, exc: BaseException) -> tuple[str, d
     return text, meta
 
 
+#: The tags of an error that ends a turn before the agent runs its message: Kiro or the
+#: organization refused it, or the session or its built-in tools did not start.
+_ENDED_BEFORE_RUNNING_TAGS = (
+    "signed_in_refused",
+    "organization_blocked",
+    "sign_in_not_renewed",
+    "mcp_readiness_timeout",
+    "session_start_failed",
+)
+
+
+def _ended_before_running(turn: _ChatTurn, exc: BaseException) -> bool:
+    """Whether *exc* ended this turn with nothing of its message run."""
+    return not turn._turn_emitted and any(
+        getattr(exc, tag, False) is True for tag in _ENDED_BEFORE_RUNNING_TAGS
+    )
+
+
 def _unsent_resend(turn: _ChatTurn, *, refused: bool = False) -> tuple[str, dict[str, Any]] | None:
     """The text and queue meta Resume may resend for this failed turn, or None.
 
-    Recorded with a ``memory_unavailable`` error row in the slot's
-    ``_unsent_resends`` so the Continue endpoint resends that message instead of
+    Recorded with a ``memory_unavailable`` error row, or one of
+    :data:`_ENDED_BEFORE_RUNNING_TAGS`, in the slot's ``_unsent_resends`` so the
+    Continue endpoint resends that message instead of
     asking the agent to finish "the most recent request", which in its own
     session is the one before. Only a person's own dashboard prompt qualifies,
     or a verbatim replay of one that Resume queued, because the resend runs as
     the presser's own turn. A turn the agent already consumed records nothing.
 
-    *refused* says Kiro refused the prompt before any answer
-    (``AcpError.signed_in_refused``): it was handed over, but nothing says the
-    engine kept it, so Resume sends it again rather than name a request the agent
-    may not hold. An engine that did keep it reads it twice.
+    *refused* says the turn ended before any answer (:func:`_ended_before_running`):
+    the prompt may have been handed over, but nothing says the engine kept it, so
+    Resume sends it again rather than name a request the agent may not hold. An
+    engine that did keep it reads it twice.
 
     Everything is taken from what this process handed the runner, never from a
     transcript row: the text is ``_incoming_message``, the ``message`` argument
@@ -1015,6 +1034,8 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
         # returns False and counts nothing. Every other exception reaching
         # this arm carries none of the tags and keeps its plain row.
         _err_meta = _terminal_error_meta(exc)
+        if _ended_before_running(turn, exc):
+            _unsent = _unsent_resend(turn, refused=True)
     _err_row = slot.append("error", _err_text, "msg msg-err", meta=_err_meta)
     # Bound to this exact row object: a window rebuilt from disk holds new ones.
     slot._unsent_resends = None if _unsent is None else (_err_row, *_unsent)

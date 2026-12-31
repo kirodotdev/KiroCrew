@@ -81,7 +81,7 @@ function ssoRefusalText(code: string, reason: string, keyOffered: boolean): stri
   }
   if (code === 'invalid_region') return i18nT('components.kasLogin.sso_region_not_a_name')
   if (code === 'region_not_served') return i18nT('components.kasLogin.sso_region_not_served')
-  if (code === 'organization_blocked') return i18nT('pages.chat.gatewayNotice.organization_blocked')
+  if (code === 'organization_blocked') return i18nT('components.kasLogin.organization_blocked')
   if (code === 'start_url_or_region_rejected') {
     return i18nT('components.kasLogin.sso_refused_in_region')
   }
@@ -1123,7 +1123,7 @@ function SignInProblem({
       : code === 'no_kiro_profile'
         ? i18nT('components.kasLogin.no_kiro_profile_body')
         : code === 'organization_blocked'
-          ? i18nT('pages.chat.gatewayNotice.organization_blocked')
+          ? i18nT('components.kasLogin.organization_blocked')
           : code === 'profile_lookup_throttled'
             ? i18nT('components.kasLogin.profile_lookup_throttled_body')
             : lookupTitle

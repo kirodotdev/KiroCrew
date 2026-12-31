@@ -45,7 +45,7 @@ import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAge
 import { isFeatureRequestRow } from '../../prompts/featureRequest'
 import { feedbackTracker } from '../../feedbackTracker'
 import NoticeCard from './NoticeCard'
-import { installRemovedCanRestart, isKasSignedOut, isKiroProfileGone, resolveGatewayNotice, toolLimitsOpensHarnessSetting } from './gatewayNotice'
+import { installRemovedCanRestart, isKasSignedOut, isKiroProfileGone, isNeverSentNotice, resolveGatewayNotice, toolLimitsOpensHarnessSetting } from './gatewayNotice'
 import KiroProfileGoneChooser from './KiroProfileGoneChooser'
 import { selectErrorRuns } from './errorRuns'
 import CrewDispatchNoticeCard from './CrewDispatchNoticeCard'
@@ -173,6 +173,8 @@ export interface TranscriptRendererOptions {
    *  `selectTurnInterrupted` take the slot to ask about. */
   continuable?: boolean
   interrupted?: boolean
+  /** The slot row's `resume_resends`: the button then reads Retry (`resumeSaysRetry`). */
+  resumeResends?: boolean
   continuing?: boolean
   onContinue?: () => void
   /** Fix affordances for a model-entitlement error row (`model_unentitled`
@@ -507,6 +509,14 @@ export function authRequiredIsNewest(messages: readonly ChatMessage[]): boolean 
     if (followsUpError(messages, idx, j)) return false
   }
   return isAuthRequired(messages[idx]) || isKiroCliSignIn(messages[idx])
+}
+
+/** Whether the card and the composer say Retry: *resends* is the gateway's word that the
+ *  press sends the message again (`resume_resends`), and the newest error is one whose
+ *  copy fits that button. Every other press is Resume. */
+export function resumeSaysRetry(messages: readonly ChatMessage[], resends: boolean | undefined): boolean {
+  const row = resends ? messages[lastErrorIndex(messages)] : undefined
+  return row !== undefined && (isNeverSentNotice(row) || isSessionStartFailed(row))
 }
 
 /** Index of the last `error` row, so only that one offers Continue. Derived
@@ -1081,6 +1091,7 @@ export function createTranscriptRenderers(
         // Signed in since this row: Resume, with the kept sign-in button,
         // reruns its turn in this chat, with copy that says so.
         const signInWorks = authRequired && onContinue !== undefined
+        const retries = onContinue !== undefined && resumeSaysRetry(ctx.messages, o.resumeResends)
         // The project switch fixes the chat's current state, so only the newest
         // unresolved project-changed row offers it; an older one is settled.
         const projectSwitch =
@@ -1091,8 +1102,9 @@ export function createTranscriptRenderers(
             resumeContent={
               signInWorks
                 ? i18nT('pages.chat.errorCard.retry_kas_signed_in')
-                : transient?.card === 'error' ? transient.resumeText : undefined
+                : transient?.card === 'error' ? (retries ? transient.retryText : transient.resumeText) : undefined
             }
+            retries={retries}
             meta={toolLimitsRow.meta}
             onContinue={onContinue}
             sessionStartRepeat={sessionStartRepeat}

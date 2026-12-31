@@ -48,7 +48,10 @@ from kiro_crew.auth.login.profile_listing import (
     lookup_failure,
 )
 from kiro_crew.auth.login.reach import ReachCheck
-from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED, ORGANIZATION_BLOCKED_CODE
+from kiro_crew.auth.organization_block import (
+    ORGANIZATION_BLOCKED_CODE,
+    ORGANIZATION_BLOCKED_PROFILE_CHANGE,
+)
 from kiro_crew.auth.refresh import (
     HTTP_TIMEOUT,
     IdentitySignedOut,
@@ -1079,7 +1082,7 @@ class KasLoginService:
                 "sign_in_expired", "This sign-in has expired. Sign in again."
             ) from None
         except RefreshBlockedByOrganization:
-            raise ProfileChoiceUnavailable(*ORGANIZATION_BLOCKED) from None
+            raise ProfileChoiceUnavailable(*ORGANIZATION_BLOCKED_PROFILE_CHANGE) from None
         except RefreshError as err:
             # The type only: the message quotes the issuer's answer.
             logger.warning("could not renew the stored sign-in (%s)", type(err).__name__)
@@ -1095,7 +1098,7 @@ class KasLoginService:
                 token_type="EXTERNAL_IDP" if token.identity == "external_idp" else "",
             )
         except control_plane.ControlPlaneBlocked:
-            raise ProfileChoiceUnavailable(*ORGANIZATION_BLOCKED) from None
+            raise ProfileChoiceUnavailable(*ORGANIZATION_BLOCKED_PROFILE_CHANGE) from None
         except control_plane.ControlPlaneError as err:
             logger.warning("could not list the stored sign-in's Kiro profiles: %s", err)
             raise ProfileChoiceUnavailable(
@@ -1105,7 +1108,7 @@ class KasLoginService:
         if len(profiles) < 2 and listing.incomplete:
             # A control plane failed, so another profile may only be unlisted.
             if listing.blocked:
-                raise ProfileChoiceUnavailable(*ORGANIZATION_BLOCKED)
+                raise ProfileChoiceUnavailable(*ORGANIZATION_BLOCKED_PROFILE_CHANGE)
             raise ProfileChoiceUnavailable(
                 "profile_lookup_failed", "Could not look up your Kiro profiles. Try again."
             )

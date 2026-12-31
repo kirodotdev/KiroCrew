@@ -53,7 +53,7 @@ import type { ChatMessage, ChatSlot } from '../../../types'
 import { capsRetryInterval, closeCrewWindow, crewVersionMismatchText, markCrewWindowShown, readCrewDraft, subscribeCrewDraft, writeCrewDraft, type CrewWindowTarget } from './crewWindowStore'
 import { coverSiblings } from '../../../utils/coverSiblings'
 import { createCrewWindowRenderers, crewWindowSlot } from './crewWindowRenderers'
-import { authRequiredIsNewest } from '../transcriptRenderers'
+import { authRequiredIsNewest, resumeSaysRetry } from '../transcriptRenderers'
 import { useChatSetting } from '../../../hooks/useChatSetting'
 import JumpRevealContext from '../../../hooks/JumpRevealContext'
 import { useCrewWindowModelPicker, type PeerModelFields } from './crewWindowModelPicker'
@@ -82,7 +82,7 @@ interface PeerApproval { origin?: string; request_id?: string; request_mid?: str
 interface PeerSlot extends PeerModelFields, PeerAgentModeFields {
   /** Shared Crew: the running turn still waits in fair admission and has not started. */
   admission_queued?: boolean
-  key?: string; title?: string; running?: boolean; interrupted?: boolean; agent?: string; pending_approval_info?: PeerApproval | null
+  key?: string; title?: string; running?: boolean; interrupted?: boolean; resume_resends?: boolean; agent?: string; pending_approval_info?: PeerApproval | null
   // The peer's own turn state, drawn by the composer as it draws a local one.
   stopping?: boolean; stop_state?: ChatSlot['stop_state']; stop_declined?: boolean; compacting?: boolean; project?: string
   turn?: number; turn_gen?: string
@@ -540,6 +540,8 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   // A sign-in error keeps Resume; the composer's hint names the sign-in first.
   // Memoised: the window re-renders per keystroke.
   const resumeAfterSignIn = useMemo(() => authRequiredIsNewest(messages), [messages])
+  const resumeResends = slotQ.data?.resume_resends
+  const resumeRetries = useMemo(() => resumeSaysRetry(messages, resumeResends), [messages, resumeResends])
   // Sends the peer holds behind its running turn, from the same slot detail,
   // through the hydration and split the local panes use (a sub-agent delivery
   // shows as the progress line, not a user card). Read-only: cancel and edit
@@ -967,6 +969,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
             continuable={continuable}
             continueIsRecovery
             resumeAfterSignIn={resumeAfterSignIn}
+            resumeRetries={resumeRetries}
             continuing={continuing}
             onContinue={() => { if (continuable && !action.isPending) action.mutate({ path: slotPath + '/continue' }) }}
             contextPct={detailQ.data?.context_pct}

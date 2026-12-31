@@ -326,6 +326,9 @@ export interface ErrorCardProps {
    * Shown in place of `content` only beside the Resume button.
    */
   resumeContent?: string
+  /** The message never got to the agent, so the button says Retry; `resumeContent`
+   *  is then the copy that names it. */
+  retries?: boolean
   meta?: ChatMessage['meta']
   /**
    * True on a `model_unentitled` row rendered by a surface that cannot offer
@@ -806,6 +809,7 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
   const {
     content: wireContent,
     resumeContent,
+    retries = false,
     meta,
     onContinue,
     continuing,
@@ -989,13 +993,13 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
       onClick={onContinue}
       disabled={continuing}
       className={`${ACTION_BTN} bg-accent text-accent-fg hover:bg-accent-hover`}
-      title={i18nT('pages.chat.errorCard.resume_hint')}
+      title={retries ? undefined : i18nT('pages.chat.errorCard.resume_hint')}
       data-testid="error-card-continue"
     >
       {continuing
         ? <Loader2 size={12} className="lucide-inline shrink-0 animate-spin" aria-hidden="true" />
         : <RotateCw size={12} className="lucide-inline shrink-0" aria-hidden="true" />}
-      {i18nT('pages.chat.errorCard.resume')}
+      {i18nT(retries ? 'pages.chat.errorCard.retry' : 'pages.chat.errorCard.resume')}
     </button>
   )
   const signInCheckNotice = signInCheckError && (

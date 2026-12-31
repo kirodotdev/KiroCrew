@@ -485,9 +485,10 @@ by-flavor are not.
 An organization's own network or key rule can refuse Kiro. `auth/organization_block`
 tells it by the typed `reason` beside the error code, in an SSO-OIDC or a profile list
 answer, and never reads the message. A declined sign-in, an expired code and a revoked
-grant name no such reason and keep their answers. The text shows
-everywhere (`ORGANIZATION_BLOCKED_TEXT`): connect to the organization's network or VPN and
-try again, else ask the admin.
+grant name no such reason and keep their answers. The steps are the
+same everywhere (`ORGANIZATION_BLOCKED_WHY`: connect to the organization's network or VPN,
+then try again, else ask the admin), after a lead that names what failed: a message
+(`ORGANIZATION_BLOCKED_TEXT`), a sign-in, a profile change or a Knowledge document.
 Limit: a rule first met by a chat, with a token that needs no renewal, has no typed reason
 here and keeps its own error.
 
@@ -1158,7 +1159,8 @@ the message again; a dashboard row with a Resume button says to press it instead
 (`RESUME_KEY` in `gatewayNotice.ts`). On the dashboard, Resume on that row sends the
 refused message again, attachments included
 (`turn_failures._unsent_resend`), because nothing shows whether the engine kept it; a
-turn that had already streamed an answer keeps the usual Resume body. Readers that act on a refused
+turn that had already streamed an answer keeps the usual Resume body. A turn ended by
+`organization_blocked` or `sign_in_not_renewed` does the same. Readers that act on a refused
 account rather than offer a sign-in (the `auth` trigger of `agent.acp_failover`, the cron
 failure count, the task queue) treat it as they treat a sign-in error.
 

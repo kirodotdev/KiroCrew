@@ -102,7 +102,7 @@ describe('ChatSidebar – the interrupted row shares the composer’s predicate'
   it('builds the interrupted label from slotIsRemoteBound, not an inline field read', () => {
     expect(sidebarSrc).toMatch(/const interruptedLabel = useInterruptedRowLabel\(s\)/)
     expect(interruptedLabelSrc).toMatch(/import \{[^}]*\bslotIsRemoteBound\b[^}]*\} from '(?:\.\.\/)+store\/dashboardSlice'/)
-    expect(interruptedLabelSrc).toMatch(/const label = slotIsRemoteBound\(s\)/)
+    expect(interruptedLabelSrc).toMatch(/const remote = slotIsRemoteBound\(s\)/)
     expect(interruptedLabelSrc).not.toMatch(/s\.executor === 'remote'/)
   })
 

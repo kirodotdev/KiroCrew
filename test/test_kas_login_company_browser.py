@@ -280,7 +280,7 @@ async def test_a_newer_sign_in_during_the_lookup_is_kept(tmp_path, loopback_shap
     assert TokenStore(tmp_path).load("identity_center") is None
 
 
-_TEXT = "Your organization's security settings are blocking Kiro."
+_TEXT = "You can't sign in because your organization's security rules don't allow this connection"
 _RULES = [
     {"error": "access_denied", "reason": "A_NETWORK_RULE"},
     {"error": "invalid_request", "reason": "KMS_DisabledException"},

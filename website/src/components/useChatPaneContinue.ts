@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useMemo } from 'react'
 import { useAppSelector } from '../store'
-import { selectContinuable, selectResumeInterrupted } from '../store/chatSlice'
-import { authRequiredIsNewest, newestErrorOwnsRecovery } from '../pages/chat/transcriptRenderers'
+import { selectContinuable, selectResumeInterrupted, selectResumeResends } from '../store/chatSlice'
+import { authRequiredIsNewest, resumeSaysRetry, newestErrorOwnsRecovery } from '../pages/chat/transcriptRenderers'
 import { useContinuePress } from '../hooks/useContinuePress'
 import type { ChatMessage } from '../types'
 
@@ -44,6 +44,8 @@ export function useChatPaneContinue({ slotKey, messages, turnRunning, sendPendin
   const cardOwnsRecovery = useMemo(() => newestErrorOwnsRecovery(messages), [messages])
   // A sign-in error keeps Resume; the composer's hint names the sign-in first.
   const resumeAfterSignIn = useMemo(() => authRequiredIsNewest(messages), [messages])
+  const resumeResends = useAppSelector((s) => selectResumeResends(s, slotKey))
+  const resumeRetries = useMemo(() => resumeSaysRetry(messages, resumeResends), [messages, resumeResends])
   const [continueError, setContinueError] = useState('')
   const { continuing, press } = useContinuePress({
     slot: slotKey,
@@ -66,6 +68,8 @@ export function useChatPaneContinue({ slotKey, messages, turnRunning, sendPendin
     interrupted,
     composerResume: continuable && interrupted && !cardOwnsRecovery,
     resumeAfterSignIn,
+    resumeResends,
+    resumeRetries,
     continuing,
     onContinue,
     continueError,

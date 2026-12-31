@@ -48,7 +48,10 @@ import aiohttp
 
 from kiro_crew import kiro_cps_hosts
 from kiro_crew.auth.login.endpoints import USER_AGENT
-from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT, blocked_by_organization
+from kiro_crew.auth.organization_block import (
+    ORGANIZATION_BLOCKED_SIGN_IN_TEXT,
+    blocked_by_organization,
+)
 from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.relay_client.lease import error_type
 
@@ -231,7 +234,7 @@ async def _profiles_page(
                 kind = _error_type(text)
                 if blocked_by_organization(text):
                     raise ControlPlaneBlocked(
-                        ORGANIZATION_BLOCKED_TEXT, status=resp.status, kind=kind
+                        ORGANIZATION_BLOCKED_SIGN_IN_TEXT, status=resp.status, kind=kind
                     )
                 throttled = kind == "ThrottlingException"
             message = f"ListAvailableProfiles failed: HTTP {resp.status} {kind}".rstrip()
