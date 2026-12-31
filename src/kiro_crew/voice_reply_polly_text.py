@@ -14,6 +14,7 @@ owner-only temp file there too, unless the CLI may not read it back as UTF-8.
 
 from __future__ import annotations
 
+import asyncio
 import codecs
 import os
 import tempfile
@@ -85,10 +86,16 @@ def polly_text_args(aws_bin: str, text: str) -> tuple[list[str], str | None]:
         if IS_WINDOWS:
             raise
         return unchanged
-    os.close(fd)
+    if IS_WINDOWS:
+        os.close(fd)
     try:
-        with open(path, "wb") as f:
-            f.write(data)
+        if IS_WINDOWS:
+            with open(path, "wb") as f:
+                f.write(data)
+        else:
+            # Through the descriptor ``mkstemp`` returned: a path opened again
+            # could by then name another account's file in a shared temp folder.
+            _write_and_close(fd, data)
     except BaseException as exc:
         try:
             os.unlink(path)
@@ -100,17 +107,33 @@ def polly_text_args(aws_bin: str, text: str) -> tuple[list[str], str | None]:
     return ["--text", f"file://{path}"], path
 
 
+def _write_and_close(fd: int, data: bytes) -> None:
+    """Write ``data`` through ``fd`` and close it once, also when the write fails."""
+    try:
+        with open(fd, "wb", closefd=False) as f:
+            f.write(data)
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+
+
 async def polly_text_args_async(aws_bin: str, text: str) -> tuple[list[str], str | None]:
     """:func:`polly_text_args` with the temp-file work off the event loop.
 
     The hop is shielded: when the caller is cancelled while the worker is still
-    writing, the file it creates is removed before the cancellation propagates.
+    writing, the file it creates does not stay behind.
 
     The file is owned here, not by the shared hop. When the hop's own task is
     cancelled together with the caller (``asyncio.run`` cancels every task as
     its loop ends) nobody receives the worker's result, so the hop cannot remove
     what the worker made. Whichever comes last, the worker returning or this
-    call ending without a result, removes the file.
+    call ending without a result, removes the file. A cancelled call hands the
+    removal to a thread of its own (:func:`_remove_off_the_loop`): the unlink
+    is not on the loop's thread, and the file is gone once that thread ends.
     """
     lock = threading.Lock()
     made: list[str | None] = [None]  # the worker's file, until the caller has it
@@ -129,12 +152,33 @@ async def polly_text_args_async(aws_bin: str, text: str) -> tuple[list[str], str
 
     try:
         args, _unused_env, _unused_cleanup = await shielded_prepare_off_loop(prepare)
-    except BaseException:
+    except BaseException as exc:
         with lock:
             ended = True
-            _remove(made[0])
+            orphan = made[0]
+        if orphan and isinstance(exc, asyncio.CancelledError):
+            _remove_off_the_loop(orphan)
+        else:
+            # Closed where it stands (``GeneratorExit``): on the spot.
+            _remove(orphan)
         raise
     return args, made[0]
+
+
+def _remove_off_the_loop(path: str) -> None:
+    """Start a thread that unlinks ``path``; do not wait for it.
+
+    Nothing is awaited between the claim of the path and the cancellation
+    going on to the caller, so no second cancel and no deadline can land in
+    between. Not a pool job: one still queued in a busy pool is dropped when
+    every task is cancelled, and a pool being shut down refuses it. Not a
+    daemon: the interpreter does not end before the file is gone.
+    """
+    thread = threading.Thread(target=_remove, args=(path,), name="polly-text-remove", daemon=False)
+    try:
+        thread.start()
+    except Exception:  # no thread to be had: removed here, on the loop's thread
+        _remove(path)
 
 
 def _remove(path: str | None) -> None:

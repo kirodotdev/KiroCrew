@@ -15,6 +15,8 @@ import os
 import sys
 import tempfile
 import threading
+import types
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -113,13 +115,37 @@ _TEXTS = [
 ]
 
 
+def _utf8_fsencode(text: str) -> bytes:
+    return text.encode("utf-8", "surrogateescape")
+
+
+def _temp_dir(m, real, name: str = "/clean") -> None:
+    """Make the text file in ``real``; the module reads the temp folder's name as ``name``.
+
+    A ``$`` or ``%`` in that name is the module's cue to keep the argv, and a pytest
+    base path may hold either. Only the module's own ``tempfile`` name is replaced.
+    """
+    real_mkstemp = tempfile.mkstemp
+    stand_in = types.SimpleNamespace(
+        gettempdir=lambda: name,
+        mkstemp=lambda suffix="": real_mkstemp(suffix=suffix, dir=str(real)),
+    )
+    m.setattr(voice_reply_polly_text, "tempfile", stand_in)
+
+
 def _posix(monkeypatch, spec: str = "LANG=en_US.UTF-8") -> None:
-    """A POSIX host whose child sees exactly ``spec`` of the locale variables."""
+    """A POSIX host whose child sees exactly ``spec`` of the locale variables.
+
+    Its own filesystem encoding is UTF-8, whatever the pytest worker's is.
+    """
     monkeypatch.setattr(f"{_MOD}.IS_WINDOWS", False)
+    monkeypatch.setattr(os, "fsencode", _utf8_fsencode)
     for name in ("LC_ALL", "LC_CTYPE", "LANG", "AWS_CLI_FILE_ENCODING"):
         monkeypatch.delenv(name, raising=False)
     for pair in filter(None, spec.split(" ")):
-        monkeypatch.setenv(*pair.split("="))
+        name, value = pair.split("=")
+        # The value's UTF-8 bytes, as this worker's own encoding reads an environment.
+        monkeypatch.setenv(name, os.fsdecode(value.encode("utf-8")))
 
 
 class TestPosixTextArgs:
@@ -130,16 +156,17 @@ class TestPosixTextArgs:
     ) -> None:
         _posix(monkeypatch, spec)
         with monkeypatch.context() as m:
-            m.setattr(voice_reply_polly_text.tempfile, "tempdir", str(tmp_path))
+            _temp_dir(m, tmp_path)
             args, path = polly_text_args("/usr/bin/aws", text)
         if not to_file:
             assert (args, path) == (["--text", text], None)
             assert list(tmp_path.iterdir()) == []
             return
         assert path is not None and args == ["--text", f"file://{path}"]
+        assert os.path.dirname(path) == str(tmp_path)
         assert text not in args[1] and _MARKER not in args[1]
         with open(path, "rb") as f:
-            assert f.read() == os.fsencode(text), "the bytes the argv would have carried"
+            assert f.read() == _utf8_fsencode(text), "the bytes the argv would have carried"
         assert os.name != "posix" or os.stat(path).st_mode & 0o777 == 0o600
 
     @pytest.mark.parametrize("marker,kept", [("$", True), ("%", False)])
@@ -147,19 +174,107 @@ class TestPosixTextArgs:
         self, monkeypatch, tmp_path, marker, kept
     ) -> None:
         _posix(monkeypatch)
-        odd = tmp_path / f"a{marker}b"
-        odd.mkdir()
         with monkeypatch.context() as m:
-            m.setattr(voice_reply_polly_text.tempfile, "tempdir", str(odd))
+            _temp_dir(m, tmp_path, name=f"/shared/a{marker}b")
             args, path = polly_text_args("/usr/bin/aws", _SSML)
-        assert (args == ["--text", _SSML]) is kept
+        if kept:
+            assert (args, path) == (["--text", _SSML], None)
+            assert list(tmp_path.iterdir()) == []
+        else:
+            assert path is not None and args == ["--text", f"file://{path}"]
+            assert [str(p) for p in tmp_path.iterdir()] == [path]
+
+    @pytest.mark.parametrize(
+        "text,raised",
+        [
+            (f"<speak>{_MARKER} plain ascii</speak>", False),
+            (f"<speak>{_MARKER} caf\u00e9</speak>", True),
+        ],
+    )
+    def test_a_parent_whose_own_encoding_is_ascii(
+        self, monkeypatch, tmp_path, text, raised
+    ) -> None:
+        """Text the parent cannot encode raises here; main's spawn raises on the same text."""
+        _posix(monkeypatch)
+        with monkeypatch.context() as m:
+            m.setattr(os, "fsencode", lambda value: value.encode("ascii", "surrogateescape"))
+            _temp_dir(m, tmp_path)
+            if raised:
+                with pytest.raises(UnicodeEncodeError):
+                    polly_text_args("/usr/bin/aws", text)
+                assert list(tmp_path.iterdir()) == []
+            else:
+                args, path = polly_text_args("/usr/bin/aws", text)
+                assert path is not None and args == ["--text", f"file://{path}"]
+
+    def test_the_text_goes_through_the_descriptor_mkstemp_returned(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        """Another account swaps the entry after ``mkstemp``: its file gets no reply text."""
+        _posix(monkeypatch)
+        real_mkstemp, real_close = tempfile.mkstemp, os.close
+        made: list[tuple[int, str]] = []
+        closed: list[int] = []
+
+        def swapping(suffix=""):
+            fd, path = real_mkstemp(suffix=suffix, dir=str(tmp_path))
+            os.unlink(path)
+            with open(path, "wb"):
+                pass  # the other account's file, under the same name
+            os.chmod(path, 0o644)
+            made.append((fd, path))
+            return fd, path
+
+        def recording(fd):
+            closed.append(fd)
+            return real_close(fd)
+
+        with monkeypatch.context() as m:
+            _temp_dir(m, tmp_path)
+            m.setattr(voice_reply_polly_text.tempfile, "mkstemp", swapping)
+            m.setattr(os, "close", recording)
+            args, path = polly_text_args("/usr/bin/aws", _SSML)
+        assert [path] == [entry for _fd, entry in made]
+        assert args == ["--text", f"file://{path}"]
+        assert closed.count(made[0][0]) == 1, "the descriptor is closed once"
+        with open(path, "rb") as f:
+            assert f.read() == b"", "the swapped-in file holds no reply text"
+
+    @pytest.mark.parametrize("fault", [OSError, ValueError])
+    def test_a_failed_write_closes_the_descriptor_once(self, monkeypatch, tmp_path, fault) -> None:
+        _posix(monkeypatch)
+        real_mkstemp, real_close = tempfile.mkstemp, os.close
+        made: list[int] = []
+        closed: list[int] = []
+
+        def noting(suffix=""):
+            fd, path = real_mkstemp(suffix=suffix, dir=str(tmp_path))
+            made.append(fd)
+            return fd, path
+
+        def recording(fd):
+            closed.append(fd)
+            return real_close(fd)
+
+        with monkeypatch.context() as m:
+            _temp_dir(m, tmp_path)
+            m.setattr(voice_reply_polly_text.tempfile, "mkstemp", noting)
+            _break(m, "open", fault)
+            m.setattr(os, "close", recording)
+            if fault is OSError:
+                assert polly_text_args("/usr/bin/aws", _SSML) == (["--text", _SSML], None)
+            else:
+                with pytest.raises(fault):
+                    polly_text_args("/usr/bin/aws", _SSML)
+        assert len(made) == 1 and closed.count(made[0]) == 1
+        assert list(tmp_path.iterdir()) == []
 
     @pytest.mark.skipif(sys.platform == "win32", reason="the POSIX argv encoding")
     def test_a_lone_surrogate_ends_as_it_did_on_the_argv(self, monkeypatch, tmp_path) -> None:
         _posix(monkeypatch)
         escaped = "<speak>\udc80</speak>"  # the argv carries this one as a raw byte
         with monkeypatch.context() as m:
-            m.setattr(voice_reply_polly_text.tempfile, "tempdir", str(tmp_path))
+            _temp_dir(m, tmp_path)
             assert polly_text_args("/usr/bin/aws", escaped) == (["--text", escaped], None)
             with pytest.raises(UnicodeEncodeError):
                 polly_text_args("/usr/bin/aws", "<speak>lone \ud800 one</speak>")
@@ -178,7 +293,7 @@ class TestPosixTextArgs:
         # KeyboardInterrupt and its kind: an interrupt is raised, never swallowed.
         _posix(monkeypatch)
         with monkeypatch.context() as m:
-            m.setattr(voice_reply_polly_text.tempfile, "tempdir", str(tmp_path))
+            _temp_dir(m, tmp_path)
             _break(m, site, fault)
             if fault is OSError:
                 assert polly_text_args("/usr/bin/aws", _SSML) == (["--text", _SSML], None)
@@ -265,11 +380,35 @@ class TestPollyTextArgs:
         # Main's answer for a batch launcher, measured on main for each site and fault.
         monkeypatch.setattr(f"{_MOD}.IS_WINDOWS", True)
         with monkeypatch.context() as m:
-            m.setattr(voice_reply_polly_text.tempfile, "tempdir", str(tmp_path))
+            _temp_dir(m, tmp_path)
             _break(m, site, fault)
             with pytest.raises(fault):
                 polly_text_args("C:\\aws\\aws.cmd", _SSML)
         assert list(tmp_path.iterdir()) == []
+
+    def test_a_batch_launcher_s_descriptor_is_closed_once(self, monkeypatch, tmp_path) -> None:
+        # Main's answer for a batch launcher: the path is written, the descriptor closed.
+        monkeypatch.setattr(f"{_MOD}.IS_WINDOWS", True)
+        real_mkstemp, real_close = tempfile.mkstemp, os.close
+        made: list[int] = []
+        closed: list[int] = []
+
+        def noting(suffix=""):
+            fd, path = real_mkstemp(suffix=suffix, dir=str(tmp_path))
+            made.append(fd)
+            return fd, path
+
+        def recording(fd):
+            closed.append(fd)
+            return real_close(fd)
+
+        with monkeypatch.context() as m:
+            _temp_dir(m, tmp_path)
+            m.setattr(voice_reply_polly_text.tempfile, "mkstemp", noting)
+            m.setattr(os, "close", recording)
+            args, _path = polly_text_args("C:\\aws\\aws.cmd", _SSML)
+        assert len(made) == 1 and closed.count(made[0]) == 1
+        assert _read_file_arg(args) == _SSML
 
     def test_a_failed_removal_still_raises_the_write_s_error(self, monkeypatch, tmp_path) -> None:
         # Main's answer for a batch launcher, measured on main.
@@ -282,7 +421,7 @@ class TestPollyTextArgs:
             return real_unlink(path, *a, **k)
 
         with monkeypatch.context() as m:
-            m.setattr(voice_reply_polly_text.tempfile, "tempdir", str(tmp_path))
+            _temp_dir(m, tmp_path)
             _break(m, "open", OSError)
             m.setattr(voice_reply_polly_text.os, "unlink", locked)
             with pytest.raises(OSError) as raised:
@@ -459,6 +598,7 @@ class TestSynthesizePollyPosix(TestSynthesizePollyBatchLauncher):
 
         with monkeypatch.context() as m:
             m.setattr(voice_reply_polly_text.tempfile, "tempdir", str(tmp_path))
+            _temp_dir(m, tmp_path)
             if broken == "mkstemp":
                 m.setattr(voice_reply_polly_text.tempfile, "mkstemp", refuse)
             else:
@@ -483,6 +623,13 @@ class TestSynthesizePollyPosix(TestSynthesizePollyBatchLauncher):
         assert seen["content"] == ssml and _MARKER in ssml
         assert not [arg for arg in seen["argv"] if _MARKER in arg or "<speak" in arg]
         assert not os.path.exists(seen["text_path"])
+
+
+def _removal_threads_ended() -> None:
+    """A cancelled call does not wait for the thread that removes its file: a test does."""
+    for thread in threading.enumerate():
+        if thread.name == "polly-text-remove":
+            thread.join(default_timeout())
 
 
 class TestPreparedOffTheLoop:
@@ -541,6 +688,7 @@ class TestPreparedOffTheLoop:
                 await asyncio.wait_for(task, default_timeout())
         spawned.assert_not_called()
         assert len(made) == 1 and made[0]
+        _removal_threads_ended()
         assert not os.path.exists(made[0])
 
     @staticmethod
@@ -556,9 +704,22 @@ class TestPreparedOffTheLoop:
             "release": threading.Event(),
             "returned": threading.Event(),
             "made": [],
+            "loop_thread": threading.get_ident(),
+            "unlinked_on": [],  # the thread of each unlink of the text file
+            "removed": threading.Event(),
         }
         real_args = voice_reply_polly_text.polly_text_args
         real_hop = voice_reply_polly_text.shielded_prepare_off_loop
+        real_unlink = os.unlink
+
+        def noting(path, *a, **k):
+            if os.fspath(path).endswith(".ssml"):
+                gates["unlinked_on"].append(threading.get_ident())
+            try:
+                return real_unlink(path, *a, **k)
+            finally:
+                if os.fspath(path).endswith(".ssml"):
+                    gates["removed"].set()
 
         def held(aws_bin, text):
             if hold == "before":
@@ -582,9 +743,18 @@ class TestPreparedOffTheLoop:
             return await real_hop(watched, **kwargs)
 
         monkeypatch.setattr(voice_reply_polly_text.tempfile, "tempdir", str(tmp_path))
+        _temp_dir(monkeypatch, tmp_path)
+        monkeypatch.setattr(os, "unlink", noting)
         monkeypatch.setattr(voice_reply_polly_text, "polly_text_args", held)
         monkeypatch.setattr(voice_reply_polly_text, "shielded_prepare_off_loop", hop)
         return gates
+
+    @staticmethod
+    def _one_unlink_off_the_loop(gates) -> None:
+        """One owner, one unlink of the text file, and never on the event loop's thread."""
+        _removal_threads_ended()
+        assert len(gates["unlinked_on"]) == 1
+        assert gates["loop_thread"] not in gates["unlinked_on"]
 
     @staticmethod
     async def _cancel_every_task() -> list:
@@ -611,6 +781,7 @@ class TestPreparedOffTheLoop:
             assert gates["returned"].wait(default_timeout())
         assert task.cancelled() and len(ended) >= 2
         spawned.assert_not_called()
+        self._one_unlink_off_the_loop(gates)
         assert len(gates["made"]) == 1 and gates["made"][0]
         assert list(tmp_path.iterdir()) == []
 
@@ -629,6 +800,7 @@ class TestPreparedOffTheLoop:
             await self._cancel_every_task()
         assert task.cancelled()
         spawned.assert_not_called()
+        self._one_unlink_off_the_loop(gates)
         assert len(gates["made"]) == 1 and gates["made"][0]
         assert list(tmp_path.iterdir()) == []
 
@@ -647,6 +819,30 @@ class TestPreparedOffTheLoop:
             await self._cancel_every_task()
         assert task.done()
         spawned.assert_not_called()
+        self._one_unlink_off_the_loop(gates)
+        assert len(gates["made"]) == 1 and gates["made"][0]
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
+    async def test_a_call_closed_once_the_worker_has_returned_leaves_nothing(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        gates = self._gates(monkeypatch, tmp_path, hold="before")
+        with patch("asyncio.create_subprocess_exec", AsyncMock()) as spawned:
+            call = _synthesize_polly(_SSML)
+            task = asyncio.ensure_future(call)
+            await await_until(gates["entered"], what="the worker about to make the ssml file")
+            gates["release"].set()
+            # No await between the worker's return and the close: the call holds no path yet.
+            assert gates["returned"].wait(default_timeout())
+            call.close()  # nothing can be awaited at this end: removed where it stands
+            left = list(tmp_path.iterdir())
+            await self._cancel_every_task()
+        assert left == [], "gone before the close returned"
+        assert task.done()
+        spawned.assert_not_called()
+        # One unlink, on the thread that closed the call: no hand-off at this end.
+        assert gates["unlinked_on"] == [gates["loop_thread"]]
         assert len(gates["made"]) == 1 and gates["made"][0]
         assert list(tmp_path.iterdir()) == []
 
@@ -679,6 +875,7 @@ class TestPreparedOffTheLoop:
 
         class Threading:
             Lock = Gate
+            Thread = threading.Thread
 
         def let_the_worker_finish() -> None:
             end_waited.wait(default_timeout())
@@ -700,20 +897,13 @@ class TestPreparedOffTheLoop:
             assert gates["returned"].wait(default_timeout())
         assert waited and task.cancelled()
         spawned.assert_not_called()
+        self._one_unlink_off_the_loop(gates)
         assert len(gates["made"]) == 1 and gates["made"][0]
         assert list(tmp_path.iterdir()) == []
 
     @pytest.mark.asyncio
     async def test_cancel_while_writing_unlinks_the_file_once(self, monkeypatch, tmp_path) -> None:
         gates = self._gates(monkeypatch, tmp_path, hold="after")
-        real_unlink = os.unlink
-        unlinked: list[str] = []
-
-        def counting(path, *a, **k):
-            unlinked.append(os.fspath(path))
-            return real_unlink(path, *a, **k)
-
-        monkeypatch.setattr(os, "unlink", counting)
         with patch("asyncio.create_subprocess_exec", AsyncMock()):
             task = asyncio.ensure_future(_synthesize_polly(_SSML))
             await await_until(gates["entered"], what="the worker having made the ssml file")
@@ -721,7 +911,171 @@ class TestPreparedOffTheLoop:
             gates["release"].set()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(task, default_timeout())
-        assert unlinked.count(gates["made"][0]) == 1
+        self._one_unlink_off_the_loop(gates)
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize("first", ["a cancel", "a deadline"])
+    @pytest.mark.asyncio
+    async def test_a_cancelled_call_does_not_wait_for_its_removal(
+        self, monkeypatch, tmp_path, first
+    ) -> None:
+        """Nothing is awaited between the claim of the file and the caller's answer.
+
+        So no second event (a cancel after a deadline, a deadline after a cancel)
+        can land in between and change that answer.
+        """
+        gates = self._gates(monkeypatch, tmp_path, hold="after")
+        loop = asyncio.get_running_loop()
+        finish = threading.Event()
+        unlink = os.unlink
+        deadline = asyncio.timeout(None)
+        daemon: list = []
+
+        def held(path, *a, **k):
+            off_loop = threading.get_ident() != gates["loop_thread"]
+            if os.fspath(path).endswith(".ssml") and off_loop:
+                # Bounded so a broken test cannot strand the removal's thread.
+                finish.wait(default_timeout())
+            return unlink(path, *a, **k)
+
+        class Noted(threading.Thread):
+            def __init__(self, *args, **kwargs) -> None:
+                daemon.append(kwargs["daemon"])
+                super().__init__(*args, **kwargs)
+
+        class Threading:
+            Lock = threading.Lock
+            Thread = Noted
+
+        async def call():
+            async with deadline:
+                return await _synthesize_polly(_SSML)
+
+        monkeypatch.setattr(os, "unlink", held)
+        monkeypatch.setattr(voice_reply_polly_text, "threading", Threading, raising=False)
+        with patch("asyncio.create_subprocess_exec", AsyncMock()):
+            task = asyncio.ensure_future(call())
+            await await_until(gates["entered"], what="the worker having made the ssml file")
+            if first == "a deadline":
+                deadline.reschedule(loop.time())  # due now: it cancels the call next turn
+                await asyncio.sleep(0)
+                assert deadline.expired()
+            else:
+                task.cancel()
+            gates["release"].set()
+            try:
+                ended, _pending = await asyncio.wait({task}, timeout=default_timeout())
+                there = os.path.exists(gates["made"][0])
+                late = task.cancel()  # a second event: the call has ended, it changes nothing
+            finally:
+                finish.set()
+        assert ended, "the call waited for the removal of its file"
+        assert there, "the removal was not on a thread of its own"
+        assert late is False
+        if first == "a deadline":
+            assert isinstance(task.exception(), TimeoutError)
+        else:
+            assert task.cancelled()
+        # Not a daemon, whatever thread runs the loop: the interpreter waits for it.
+        assert daemon == [False]
+        self._one_unlink_off_the_loop(gates)
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_call_s_removal_does_not_queue_in_a_busy_pool(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        """A removal still queued in the pool is dropped when every task is cancelled."""
+        gates = self._gates(monkeypatch, tmp_path, hold="after")
+        loop = asyncio.get_running_loop()
+        pool = ThreadPoolExecutor(max_workers=1)
+        busy = threading.Event()
+        loop.set_default_executor(pool)
+        try:
+            with patch("asyncio.create_subprocess_exec", AsyncMock()):
+                task = asyncio.ensure_future(_synthesize_polly(_SSML))
+                await await_until(gates["entered"], what="the worker having made the ssml file")
+                # Queued behind the worker: it takes the pool's one thread next.
+                # Bounded so a broken test cannot strand that thread.
+                loop.run_in_executor(None, busy.wait, default_timeout())
+                task.cancel()
+                gates["release"].set()
+                assert gates["returned"].wait(default_timeout())
+                await self._cancel_every_task()
+            assert task.cancelled()
+            self._one_unlink_off_the_loop(gates)
+            assert list(tmp_path.iterdir()) == []
+        finally:
+            busy.set()
+            pool.shutdown(wait=True)
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_while_the_pool_shuts_down_still_raises_the_cancel(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        gates = self._gates(monkeypatch, tmp_path, hold="after")
+        loop = asyncio.get_running_loop()
+        with patch("asyncio.create_subprocess_exec", AsyncMock()):
+            task = asyncio.ensure_future(_synthesize_polly(_SSML))
+            await await_until(gates["entered"], what="the worker having made the ssml file")
+            closing = asyncio.ensure_future(loop.shutdown_default_executor())
+            await asyncio.sleep(0)  # one turn: the shut-down has begun
+            with pytest.raises(RuntimeError):
+                loop.run_in_executor(None, int)  # the pool takes no new job
+            task.cancel()
+            gates["release"].set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, default_timeout())
+            await asyncio.wait_for(closing, default_timeout())
+        assert task.cancelled()
+        self._one_unlink_off_the_loop(gates)
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize("turns", range(8))
+    @pytest.mark.asyncio
+    async def test_every_task_cancelled_some_turns_after_a_cancel_leaves_nothing(
+        self, monkeypatch, tmp_path, turns
+    ) -> None:
+        gates = self._gates(monkeypatch, tmp_path, hold="after")
+        with patch("asyncio.create_subprocess_exec", AsyncMock()):
+            task = asyncio.ensure_future(_synthesize_polly(_SSML))
+            await await_until(gates["entered"], what="the worker having made the ssml file")
+            task.cancel()
+            gates["release"].set()
+            assert gates["returned"].wait(default_timeout())
+            for _turn in range(turns):  # turns of the loop, not time
+                await asyncio.sleep(0)
+            await self._cancel_every_task()
+        assert task.cancelled()
+        self._one_unlink_off_the_loop(gates)
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_call_with_no_thread_to_be_had_removes_the_file_itself(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        gates = self._gates(monkeypatch, tmp_path, hold="after")
+
+        class NoThread:
+            def __init__(self, *args, **kwargs) -> None:
+                pass
+
+            def start(self) -> None:
+                raise RuntimeError("can't start new thread")
+
+        class Threading:
+            Lock = threading.Lock
+            Thread = NoThread
+
+        monkeypatch.setattr(voice_reply_polly_text, "threading", Threading, raising=False)
+        with patch("asyncio.create_subprocess_exec", AsyncMock()):
+            task = asyncio.ensure_future(_synthesize_polly(_SSML))
+            await await_until(gates["entered"], what="the worker having made the ssml file")
+            task.cancel()
+            gates["release"].set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, default_timeout())
+        assert gates["unlinked_on"] == [gates["loop_thread"]]
         assert list(tmp_path.iterdir()) == []
 
     @pytest.mark.parametrize("fault", [PermissionError(13, "injected"), ValueError("injected")])
@@ -746,6 +1100,7 @@ class TestPreparedOffTheLoop:
                 gates["release"].set()
                 with pytest.raises(asyncio.CancelledError):
                     await asyncio.wait_for(task, default_timeout())
+            _removal_threads_ended()  # before the fault is taken away again
         assert [p.name for p in tmp_path.iterdir()] == [os.path.basename(gates["made"][0])]
 
 
