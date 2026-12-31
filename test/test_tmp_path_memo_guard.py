@@ -27,7 +27,11 @@ either way.
 from __future__ import annotations
 
 import ast
+import gc
+import json
 import re
+import subprocess
+import sys
 import textwrap
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -817,14 +821,16 @@ def test_a_fixture_from_either_of_two_modules_of_one_name_is_read(holder: str) -
 
 
 @pytest.fixture(scope="module")
-def tree_scan() -> Scan:
-    with source_corpus.untraced():
-        return scan(tree_texts())
+def tree_scan() -> dict[str, list[str]]:
+    """What the scan of this checkout found, from a child process. The scan holds the text of every
+    test module and the trees of 1,300, about 1.5 GiB, and Python keeps most of that after they are
+    gone: in this process it would stay until the worker ends."""
+    argv = [sys.executable, "-B", __file__]
+    return json.loads(subprocess.run(argv, stdout=subprocess.PIPE, check=True).stdout)
 
 
-def test_no_memo_in_a_test_module_is_keyed_on_a_tmp_path(tree_scan: Scan) -> None:
-    with source_corpus.untraced():
-        offenders = tree_scan.offenders()
+def test_no_memo_in_a_test_module_is_keyed_on_a_tmp_path(tree_scan: dict[str, list[str]]) -> None:
+    offenders = tree_scan["offenders"]
     assert not offenders, (
         "a memo in a test module is keyed on a path under a test's tmp_path, which pytest "
         "hands to a later test once a passing one is removed. Plant the tree under a "
@@ -832,10 +838,16 @@ def test_no_memo_in_a_test_module_is_keyed_on_a_tmp_path(tree_scan: Scan) -> Non
     )
 
 
-def test_the_scan_reads_the_memos_of_the_tree(tree_scan: Scan) -> None:
+def test_the_scan_reads_the_memos_of_the_tree(tree_scan: dict[str, list[str]]) -> None:
     """An empty scan and a broken one pass the guard alike, so known memos must show."""
-    memos = {f"{m.stem}.{name}" for m in tree_scan.modules.values() for name in m.memos}
     assert {
         "git_repo_templates.copy_repo",
         "test_lazy_data_home_paths._path_factories_for",
-    } <= memos
+    } <= set(tree_scan["memos"])
+
+
+if __name__ == "__main__":
+    gc.disable()  # it would walk the growing trees again and again: half of the time
+    found = scan(tree_texts())
+    memos = sorted(f"{m.stem}.{name}" for m in found.modules.values() for name in m.memos)
+    print(json.dumps({"offenders": found.offenders(), "memos": memos}))

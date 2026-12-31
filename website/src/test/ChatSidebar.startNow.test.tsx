@@ -75,6 +75,7 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 })
 
+import { api } from '../api/client'
 import ChatSidebar from '../pages/ChatSidebar'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
@@ -115,6 +116,7 @@ beforeEach(() => {
   held.actions.clear()
   setGatewayConnected(true)
   startNow.mockReset().mockResolvedValue({ ok: true })
+  vi.mocked(api.sharedCrewCapacity).mockResolvedValue([] as never)
 })
 afterEach(() => {
   __resetGatewayConnectedForTests()
@@ -134,6 +136,42 @@ describe('chat sidebar, Start now on a queued row', () => {
     const { getByTestId } = renderSidebar([queuedRow])
     const button = getByTestId('start-now')
     expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')).toHaveTextContent('Runs this turn over the limit it waits on, using one early start. Other queued turns keep their place. Up to two can start early at once.')
+  })
+
+  it('says Start now may be refused, with a quiet hint on the row, when a capacity refresh fails', async () => {
+    startNow.mockResolvedValue({ ok: false, code: 'not_queued' })
+    const second: ChatSlot = { ...queuedRow, key: 'k-wait-2', title: 'also waiting', admission_work_id: 'w-row-2' }
+    const { getAllByTestId, findAllByTestId, queryByTestId, queryByRole } = renderSidebar([queuedRow, second])
+    const button = getAllByTestId('start-now')[0]
+    const description = () => document.getElementById(button.getAttribute('aria-describedby') ?? '')
+    expect(description()).toHaveTextContent('Up to two can start early at once.')
+    // Let the first capacity read settle, so the failure below is the refresh a press starts.
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(queryByTestId('row-capacity-hint')).toBeNull()
+    vi.mocked(api.sharedCrewCapacity).mockRejectedValue(new Error('capacity read failed'))
+    fireEvent.click(button)
+    // The press awaits the start request, then invalidates capacity, then the rejected refetch renders.
+    const hints = await findAllByTestId('row-capacity-hint', undefined, { timeout: 5000 })
+    expect(hints).toHaveLength(2)
+    expect(hints[0]).toHaveAttribute('title', 'Could not check how many turns can start early.')
+    expect(hints[0]).toHaveTextContent('Could not check how many turns can start early.')
+    expect(hints[0]).not.toHaveTextContent('capacity read failed')
+    // Nothing above the list: no error box and no Try again.
+    expect(queryByTestId('sidebar-capacity-error')).toBeNull()
+    expect(queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(description()).toHaveTextContent('May be refused: the number of early starts is not known. If refused, this turn stays in the queue. Otherwise it runs over the limit it waits on, using one early start. Other queued turns keep their place.')
+  })
+
+  it('leaves the row hint out while the Crew host is offline, like the other read notices in the list', async () => {
+    startNow.mockResolvedValue({ ok: false, code: 'not_queued' })
+    const { getByTestId, queryByTestId } = renderSidebar([queuedRow])
+    const button = getByTestId('start-now')
+    const description = () => document.getElementById(button.getAttribute('aria-describedby') ?? '')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    vi.mocked(api.sharedCrewCapacity).mockRejectedValue(Object.assign(new Error('offline'), { status: 503, body: JSON.stringify({ reason: 'crew_not_connected' }) }))
+    fireEvent.click(button)
+    await waitFor(() => expect(description()).toHaveTextContent('May be refused: the number of early starts is not known.'), { timeout: 5000 })
+    expect(queryByTestId('row-capacity-hint')).toBeNull()
   })
 
   it('offers a teammate nothing on the row the owner gets it on', () => {

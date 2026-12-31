@@ -16,6 +16,7 @@ import { offlineProps } from '../../utils/offline'
 import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
 import { ssoStartUrlRefusalText } from '../../components/ssoStartUrlRefusal'
+import { ContainerHostProfile } from '../../components/agentHarness/ContainerHostProfile'
 import { CopyCommand } from '../../components/agentHarness/CopyCommand'
 import { parseErrorCode, parseErrorField, reportForError, type ErrorReport } from '../../utils/errorReport'
 import { i18nT } from '../../i18n/t'
@@ -71,6 +72,8 @@ export function PrereqCard({
   const preflightFixCommand = preflightSandboxRemedy === 'apparmor_userns' && preflightQuery.error instanceof ApiError
     ? parseErrorField(preflightQuery.error.body, 'fix_command')
     : undefined
+  // In a container the fix is on its host, so the alert carries the setup screen's steps.
+  const preflightHostProfile = preflightSandboxRemedy === 'container_apparmor_userns'
   // Found but refused is not "not installed": the install command would put the
   // same refused file back, so the plugin row says why it was refused instead.
   const pluginRefusal = preflight ? pluginRefusalCopy(preflight) : null
@@ -197,9 +200,13 @@ export function PrereqCard({
                   ? i18nT('pages.settings.remoteCrewPanel.aws_check_outer_sandbox')
                   : preflightFixCommand
                     ? i18nT('pages.settings.remoteCrewPanel.aws_check_apparmor_userns')
-                    : i18nT('pages.settings.remoteCrewPanel.aws_check_no_sandbox')
+                    : preflightHostProfile
+                      ? i18nT('pages.settings.remoteCrewPanel.aws_check_container_apparmor_userns')
+                      : i18nT('pages.settings.remoteCrewPanel.aws_check_no_sandbox')
             : errMsg(preflightQuery.error, i18nT('pages.settings.remoteCrewPanel.credentials_bad'))}
-          footer={preflightFixCommand ? <CopyCommand><code>{preflightFixCommand}</code></CopyCommand> : undefined}
+          footer={preflightFixCommand
+            ? <CopyCommand><code>{preflightFixCommand}</code></CopyCommand>
+            : preflightHostProfile ? <ContainerHostProfile /> : undefined}
           report={preflightNoSandbox ? reportForError(preflightQuery.error) : undefined}
           askAgent
         />
