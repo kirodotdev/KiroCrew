@@ -4689,13 +4689,14 @@ later. The host sends it when its governance read failed and it fail-closed
 MCP: it then lists no servers for the session. If by the checkpoint the host
 has named none of the required servers for this session in any status entry or
 MCP tag, startup terminates with `KasGovernanceOffError` instead of waiting out
-the budget. The chat shows its text (`_governance_off_message`) as is, so it is
-in plain words with no internal names, and it names the Kiro sign-in and the
-organization's MCP settings as what to check when sending again fails the same
-way; the gateway log names the session at info. A dashboard chat shows it only after a
-second start met the same: the read is the engine's own `GetProfile` call, made once per
-process, and in one session on a Mac 3 new chats got no answer to it while the next start
-did. The turn's session claim (`turn_admission._claim_session`) runs once more before
+the budget. Its text (`_governance_off_message`) is in plain words with no internal
+names, and it names the Kiro sign-in and the organization's MCP settings as what to
+check when sending again fails the same way; the gateway log names the session at info.
+The row carries the notice `mcp_settings_unread`, so the dashboard words it in the
+reader's language and, where it has a Resume button, ends on that button's word.
+A dashboard chat shows it only after a second start met the same: the read is the
+engine's own `GetProfile` call, made once per process, and in one session on a Mac 3 new
+chats got no answer to it while the next start did. The turn's session claim (`turn_admission._claim_session`) runs once more before
 anything was sent, unless a Stop was pressed or the process serves another session
 (`new_start_reads_again`): that process stays, and would not read again.
 
@@ -4710,8 +4711,10 @@ has a limit: a second try without one waited 22s in one new chat and over two mi
 another. A provider makes two tries; the chat's claim makes the third with
 `agent_sdk/start_tries.one_try`, so a turn itself gives up at most three engines, about a minute (two
 where a failed load went on as a new session, since the claim's start would load again), and
-then its error row says that Kiro gave no answer. The last try of a question, a cron run and a
-sub-agent waits `LAST_HUNG_AFTER_SECS` (40s). It is the provider's second one, unless the claim
+then its error row says that Kiro gave no answer. That row carries the notice `kiro_no_answer`
+with the seconds it waited (`KasStartHung.no_answer_secs`), so the dashboard words it in the
+reader's language and, where the row has a Resume button, ends on that button's word. The last
+try of a question, a cron run and a sub-agent waits `LAST_HUNG_AFTER_SECS` (40s). It is the provider's second one, unless the claim
 starts once more (`one_try(False)`), and the claim's own. A start ahead of the message has the
 40s on its second try too, but only while no claim waits for it (`claim_waits`), looked at once a
 second: a question that comes gets the 7s back, so it does not wait that try out. A claim that

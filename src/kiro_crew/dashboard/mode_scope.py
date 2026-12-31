@@ -451,13 +451,16 @@ def all_chats_targets(
     owner's (cron, channel, Slack-linked, unattended: ``slot_is_owners``).
     *own_picks* False also leaves every chat with its own pick (the old-YOLO move
     at boot, which no press asked for). *pressed* (the chat the pill was pressed
-    in) is one of them like any other.
+    in) is one of them like any other. A chat no list has yet (``ready_worker.unlisted``)
+    is not open: the panel's next chat is dropped by the press, not switched.
     """
     from kiro_crew.dashboard.deny_override import slot_is_owners
+    from kiro_crew.dashboard.ready_worker import unlisted
 
     out = []
-    for slot in list(state._slots.values()):
-        if not slot_is_owners(slot):
+    unlisted_keys = unlisted(state)
+    for key, slot in list(state._slots.items()):
+        if key in unlisted_keys or not slot_is_owners(slot):
             continue
         if (
             getattr(slot, "_posture_inherited", False)

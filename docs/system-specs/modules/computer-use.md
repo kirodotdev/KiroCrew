@@ -10022,8 +10022,7 @@ the person speaks: the saved session is resumed, else (after a reset, or when no
 the last start before it expired) a fresh one is started. That is the case of a person who
 stays in one chat and comes back after `session.timeout_secs`. It is the chat's own session under its own key, never a pooled one,
 so its first tool list holds the desktop agent's tools. It sends no prompt, seats no
-context, starts no run and opens no chat: a first ask and New open theirs at the ask, and it starts there. A summon with
-`{"new": true}`, which the panel sends while New is chosen, starts nothing. The start runs
+context and starts no run. The start runs
 in the background, so the summon's answer never waits for it. Nothing starts
 while Computer Use or the preview is off, once a newer summon arrived, or while the chat's
 session is live or starting or its turn runs, and the eager start's own limits hold (the
@@ -10031,6 +10030,50 @@ host's memory, the memory-pressure hold, the back-off, and the 10-minute end of 
 session nobody used). On kiro-cli with Tool Search on a saved session is not resumed ahead
 (`resume_takes_tool_search_replay`). A request that a fast run finishes ("Fast runs" below)
 claims no session: one started ahead stays idle for the next request, or ends as above.
+
+**The next chat is made and started as New is chosen** (`dashboard/desktop_next_chat.py`). The
+panel summons with `{"new": true}` when the person presses New, and at every summon while New
+is chosen. Such a summon, and one with no desktop chat yet, makes the chat that the next ask
+opens and starts its session in the background, as above, so that the five seconds of a start
+pass while the words are typed or said. `ask` takes that chat, with nothing left to read or to
+save, and the person's words are the first thing sent in it. So does an `ask` for a new chat that
+waits its turn: the panel then stays with the run that goes on. There is one at a time: a second
+New finds it and keeps it.
+
+Until it is taken it is in no list. It stands among the conductors' ready workers
+([session control](session-control.md)), so the session list, the pushed rows, the session
+tools and the open-tab snapshot leave it out, a model or a mode picked for all chats passes it
+over, its title names nothing, a restart does not bring it back, and the panel's current chat is
+still the one before. Its start writes its transcript's first line, and an agent's `list_sessions`
+and Recents in the command palette leave out every chat that was never used (no title and no
+message). That line is deleted as the chat is closed unused and as the gateway stops
+(`ready_worker.forget`), so there is nothing for an agent to revive. Only a gateway that is killed
+leaves it, and with `dashboard.restore_sessions` on, which opens every recent transcript, the
+next one brings it back as an empty chat. It is made with the panel's defaults and its
+mode is on record first (`desktop_chat_defaults.opening`), because Approve for me belongs to
+the engine's process and cannot be added to a running one. The model can: where only this
+chat's own start brought the account's model list, the session is put on the model the panel
+prefers as the start ends (`desktop_chat_defaults.model_now`), and nobody takes the chat
+meanwhile. A question that comes before that start ends runs on the default model, as the
+first one after a start of the gateway does without this.
+
+It is closed, with its engine, when
+- what it was made with has changed: the config or the policy in force (the folder, the
+  agent, the memory mode, the harness and the panel's defaults come from there), a mode set
+  for every chat, the signed-in account or an MCP server (`usable`; the last two by
+  `SessionManager.prestart_stamp`). The ask judges this, so a changed one is never taken, and
+  so does a look every 30 s;
+- New was chosen last 10 minutes ago (`KEPT_SECS`), or Computer Use was turned off;
+- its start gave no session: the host was short of memory by the eager start's own limits, or
+  the engine did not come up;
+- its session could not be put on the panel's model, or the account's list lacks the one the
+  person set.
+The ask then opens a chat as it does without one. A row that the gateway writes into it unasked,
+a notice or an error, is no use of it: it is then closed and not taken (`ready_worker.is_unused`).
+A close that fails, or that somebody else has begun, is tried again, and the chat stays in no
+list until it is gone. Only a message that reached it makes it an ordinary chat. None is made while `session.eager_spawn` is off, with
+`MAX_LIVE_SLOTS` chats open, or once a question came first (`DesktopAgent.asks`), one that waits
+included.
 
 **The chat that New leaves is given up soon.** A new chat has an engine and servers of its
 own, and the old ones would wait for `session.timeout_secs`. So the ask that opens it marks
