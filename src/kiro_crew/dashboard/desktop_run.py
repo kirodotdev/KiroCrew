@@ -156,6 +156,11 @@ async def begin(turn: Any) -> bool:
     by a newer one or lost with a restart. Raises only on cancellation."""
     ask = _asked(turn)
     if ask is None and not _is_new_request(turn):
+        if getattr(turn.slot, "_origin", "") == DESKTOP_AGENT_ORIGIN:
+            from kiro_crew.dashboard.handlers.computer_use_desktop_agent import bound_agent
+
+            if (agent := bound_agent(turn.state)) is not None:
+                await agent.goes_on(turn.slot)
         return False
     try:
         if ask is not None:

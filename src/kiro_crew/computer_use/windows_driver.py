@@ -702,7 +702,7 @@ class WindowsBackend(ComputerUseBackend):
 
         return _guarded("snapshot", run)
 
-    def app_windows(self, app: AppRef) -> DriverResult:
+    def app_windows(self, app: AppRef, *, max_secs: "float | None" = None) -> DriverResult:
         """The windows of *app*'s program (:func:`apps_windows.windows_of`), never its pid's."""
 
         def run() -> DriverResult:

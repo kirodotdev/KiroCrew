@@ -4,8 +4,11 @@ import type { ChatSlot } from '../types'
 import { isChatPath } from '../hooks/notificationBanner'
 import { errMessage } from '../utils/thunkError'
 import { i18nT } from '../i18n/t'
+import { appPopoutRouteOf } from '../utils/appPopoutRoute'
+import { keepInComposer } from '../utils/composerRestore'
+import { forwardToMain } from '../utils/filePopout'
 import { appPathname } from './basePath'
-import { isFramedOrEmbeddedPath } from './framedWindow'
+import { isFramedOrEmbeddedPath, isFramedWindowPath } from './framedWindow'
 
 type CreateSlotArg = Parameters<typeof createSlot>[0]
 
@@ -116,6 +119,22 @@ export function reportCreateFailure(dispatch: AppDispatch, err: unknown): void {
  */
 export function handOffUnstagedPrefill(dispatch: AppDispatch, slot: string, prompt: string, staged: boolean): void {
   if (!staged) dispatch(stageToMainComposer({ slot, text: prompt }))
+}
+
+/**
+ * In a window of its own that shows no chat (an artifact, a file, the terminal, a Remote Crew),
+ * keep `text` as `slot`'s stored draft and ask the main window, or a new tab when there is none,
+ * to open `slot`, whose composer restores it. The message carries no text, because the new tab
+ * could put it in its address. Returns `'lost'`, with nothing asked, when the browser stores no
+ * draft: the caller still holds the text. Returns `null` in every other window, an app's own
+ * included, which hands its exits over itself (`AppPopoutFrame`).
+ */
+export function handTextToMain(slot: string, text: string): 'handed' | 'lost' | null {
+  const here = appPathname()
+  if (!isFramedWindowPath(here) || isChatPath(here) || appPopoutRouteOf(here)) return null
+  if (keepInComposer(slot, text) === 'lost') return 'lost'
+  forwardToMain({ path: '/chat', slotKey: slot, leaveSplit: true })
+  return 'handed'
 }
 
 /**

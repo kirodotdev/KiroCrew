@@ -364,7 +364,7 @@ def test_each_change_leaves_the_memory_line_the_dashboards_save_leaves(monkeypat
     ]
 
 
-def test_a_restart_setting_is_saved_and_said_to_wait(monkeypatch) -> None:
+def test_a_cron_pool_size_is_saved_and_said_to_wait_for_the_pool(monkeypatch) -> None:
     from kiro_crew import executors
 
     monkeypatch.setattr(executors, "_MAX_CRON_WORKERS", 4)
@@ -377,7 +377,7 @@ def test_a_restart_setting_is_saved_and_said_to_wait(monkeypatch) -> None:
     (status, changed), (back_status, back) = _serve(go)
     assert (status, back_status) == (200, 200), (changed, back)
     row = changed["settings"]["cron.max_workers"]
-    assert (row["value"], row["takes_effect"], row["restart_pending"]) == (9, "restart", True)
+    assert (row["value"], row["takes_effect"], row["restart_pending"]) == (9, "now", True)
     # Set back to what the process started with: nothing waits any more.
     assert back["settings"]["cron.max_workers"]["restart_pending"] is False
     assert executors.cron_pool_size() == 4

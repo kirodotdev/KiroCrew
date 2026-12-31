@@ -28,9 +28,9 @@ Every layer reads its schedule from one :class:`RecoveryPolicy`, so a change to
 the base or the cap moves every layer together and the layers stay
 de-correlated by jitter rather than by luck. :data:`LADDER` is that schedule's
 static form and the literals below are its defaults; the process ladder carries
-the CONFIGURED policy from the moment :func:`configure_default_ladder` snapshots
-``agent.recovery_backoff_*`` at boot, so a configured install does not run the
-numbers in this table.
+the CONFIGURED policy from the moment :func:`configure_default_ladder` adopts
+``agent.recovery_backoff_*`` at boot, and again on each saved change of them, so a
+configured install does not run the numbers in this table.
 
 :func:`classify_infra_error` is the L1 detector: it recognises the MCP stub's
 ``-32001 capacity`` refusal (with its ``retry_after_secs``) and the small closed
@@ -500,10 +500,10 @@ class RecoveryLadder:
     def _adopt_schedule(self, policy: RecoveryPolicy) -> None:
         """Swap in ``policy``, keeping the failure counts already recorded.
 
-        Only :func:`configure_default_ladder` calls this, and only to put the
-        configured schedule on a ladder a consumer built first: a failure
-        counted a moment earlier is still a failure of the same unit, so its
-        count must survive the swap. A tracker whose layer's decay window moved
+        Only :func:`configure_default_ladder` calls this, to put the configured
+        schedule on a ladder that already exists: a failure counted a moment
+        earlier is still a failure of the same unit, so its count must survive
+        the swap. A tracker whose layer's decay window moved
         is rebuilt instead -- ``cooldown_secs`` is baked into the tracker at
         construction, so keeping it would decay counts on the old window.
         """
@@ -558,7 +558,6 @@ class RecoveryLadder:
 
 
 _default: RecoveryLadder | None = None
-_default_configured = False
 _default_lock = threading.Lock()
 
 
@@ -576,7 +575,7 @@ def default_ladder() -> RecoveryLadder:
 
 
 def configure_default_ladder(cfg: Any) -> RecoveryLadder:
-    """Snapshot ``agent.recovery_backoff_*`` onto the process ladder, at boot.
+    """Put ``agent.recovery_backoff_*`` on the process ladder, at boot and on each change.
 
     ``cfg`` is a config the caller already holds and is read through
     :meth:`RecoveryPolicy.from_config`'s ``getattr``, so this module still
@@ -584,29 +583,28 @@ def configure_default_ladder(cfg: Any) -> RecoveryLadder:
     put disk I/O and the loader's publish side effects on the event loop, since
     the first consumer to want a delay is a failure branch inside a running turn.
 
-    Both keys are ``restart=True``, so ONE snapshot per process is the whole
-    contract: a later call keeps the first schedule and the counts accumulated
-    under it, and a knob change takes effect on the next start. A ladder an
-    earlier :func:`default_ladder` already built adopts the configured schedule,
-    so the snapshot does not depend on boot order. L4 is ``pinned`` and keeps
-    its own 1s/60s -- the stub's reconnect budget is sized from that cap.
+    Every call puts *cfg*'s schedule on the one process ladder, keeping the
+    failure counts already recorded: the gateway calls it at boot and again from
+    its applier when either key changes, so the next retry of every layer waits
+    on the new schedule. A ladder an earlier :func:`default_ladder` already built
+    adopts it the same way, so the result does not depend on boot order. L4 is
+    ``pinned`` and keeps its own 1s/60s -- the stub's reconnect budget is sized
+    from that cap.
     """
-    global _default, _default_configured
+    global _default
     policy = RecoveryPolicy.from_config(cfg)
     with _default_lock:
         if _default is None:
             _default = RecoveryLadder(policy)
-        elif not _default_configured:
+        else:
             _default._adopt_schedule(policy)
-        _default_configured = True
         return _default
 
 
 def _reset_default_ladder_for_tests() -> None:
-    global _default, _default_configured
+    global _default
     with _default_lock:
         _default = None
-        _default_configured = False
 
 
 def record_restart(layer: str) -> None:

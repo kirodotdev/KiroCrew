@@ -1749,7 +1749,7 @@
       "yolo_approves_everything": "YOLO はカードを表示せずに承認します。あなたがオンにしたブロックルールのほとんども含みます。",
       "normal_line": "変更する前に確認します。",
       "reads_line": "メモリと過去のチャットも検索します。",
-      "approve_for_me_line": "定型の操作を承認します。迷ったら確認するか拒否します。",
+      "approve_for_me_line": "定型の操作を承認します。迷ったら確認します。",
       "trust_line": "危険な操作だけ確認します。",
       "yolo_line": "固定の制限と YOLO 停止ルール以外はすべて承認します。",
       "how_approvals_work_link": "モードの詳細を見る",
@@ -2508,6 +2508,10 @@
       "agent_default_source": "エージェントごとに config.json で設定します (agents.{{agent}}.autocompact_pct)。スライダーを動かすと、このセッションではこの値より優先されます。",
       "harness_managed_note": "このチャットは {{backend}} で動作し、圧縮も自身で行います。より早く圧縮するには、ここでしきい値を設定してください。",
       "harness_managed_value": "{{backend}} が決定",
+      "compact_now": "今すぐ圧縮",
+      "compact_after_response": "現在の応答の完了後に利用できます",
+      "compact_nothing_yet": "圧縮できる内容はまだありません",
+      "compact_explainer": "メッセージは画面に残り、エージェントは要約のみを保持します（元に戻せません）",
       "sketch": "スケッチ",
       "sketch_desc": "ホワイトボードに描いて画像として送信",
       "optimize_failed": "プロンプトを最適化できませんでした。元のテキストを復元しました。",
@@ -6538,7 +6542,30 @@
     "restartRequiredBadge": {
       "label": "再起動後に反映されます",
       "tooltip": "この設定は {{productName}} の実行中には変更できません。保存した値は保持され、次に {{productName}} を再起動したときに適用されます（設定 → バージョン情報、または起動したターミナルから）。",
-      "schema_unavailable": "この設定に再起動が必要かどうかを確認できませんでした。"
+      "schema_unavailable": "この設定に再起動が必要かどうかを確認できませんでした。",
+      "parts": {
+        "cron_pool": {
+          "interrupts": "cron は止まりません。すでに実行中や待機中のスクリプト cron とコマンド cron は今のプールで最後まで実行され、次の cron は新しいサイズのプールで実行されます。",
+          "label": "変更すると cron ワーカープールが再起動します",
+          "consequence": "cron は停止しません。次の cron は新しいプールで実行されます。"
+        },
+        "kas_engines": {
+          "interrupts": "実行中の返信は先に完了します。各チャットの次の返信は新しい設定で再起動したエージェントで始まり、会話はそのまま続きます。新しいチャット、サブエージェント、バックグラウンド実行も再起動したエージェントで始まります。",
+          "label": "変更すると各チャットのエージェントが再起動します",
+          "consequence": "実行中の返信は先に完了し、各チャットは元の位置から続きます。"
+        },
+        "mcp_broker": {
+          "interrupts": "共有 MCP サーバーで開いているツール呼び出しは失敗し、再試行できます。各チャットのエージェントは返信の終了後に再起動し、会話を保ちます。リソースのサブスクリプションは再開します。メモリにだけ保持していたサインインは、もう一度求められます。",
+          "label": "変更すると共有 MCP サーバーが再起動します",
+          "consequence": "共有 MCP サーバーで実行中のツール呼び出しは失敗し、サインインをメモリだけに保持していたサーバーは再度サインインを求めます。"
+        },
+        "mcp_subscriptions": {
+          "interrupts": "チャットは中断しません。各リソースのサブスクリプションは再接続し、保存された位置から再開します。チャットを起動するのを待っている更新は破棄され、次の更新がチャットを起動します。",
+          "label": "変更するとリソースのサブスクリプションが再起動します",
+          "consequence": "チャットは中断されません。各サブスクリプションが再接続します。"
+        }
+      },
+      "gateway_wide": "この Bot だけでなく、このゲートウェイ上のすべてのチャットに影響します。"
     },
     "lockedByPolicyBadge": {
       "label": "ポリシーによりロック",
@@ -8077,6 +8104,10 @@
       "restore": "復元",
       "restoring": "復元中…",
       "restore_failed": "このスキルを復元できませんでした。もう一度お試しください。"
+    },
+    "safetyFlag": {
+      "flagged": "Kiro の安全チェックが、この操作には注意が必要だと判断しました。",
+      "reason": "要注意: {{reason}}"
     },
     "softConfirm": {
       "high_risk": "高リスク：このクラウドコマンドは元に戻せません。「1 回だけ許可」はこの呼び出しのみ実行します。",
@@ -12658,6 +12689,7 @@
       "jump_to_new_other": "新着 {{count}} 件 · 最新へ",
       "could_not_repair_images": "画像を修復できませんでした",
       "could_not_edit_and_resend": "編集して再送信できませんでした",
+      "could_not_compact": "圧縮できませんでした",
       "session_closed_elsewhere": "このチャットはこのウィンドウの外で閉じられました。",
       "conductor_link_not_started": "通常のチャットを開きました。Conductor mode を開始できませんでした。最初のメッセージを送る前に、入力欄でオンにしてください。",
       "fork_point_forked_into": "フォーク先",
@@ -14171,7 +14203,7 @@
         "signed_in_body_no_refresh": "エージェントはこの Kiro アカウントとして実行されます。このサインインは自動で更新されません。期限が切れる前にもう一度サインインしてください。",
         "search_label": "サインアウト・Kiro アカウント切り替え",
         "search_description": "エージェントが使う Kiro サインインからサインアウトするか、別のアカウントでサインインします。",
-        "api_key_ignored": "KIRO_API_KEY は設定されていますが、Kiro Agent は使っていません。このキーでサインインするには、<settingRef/> を true に設定して {{productName}} を再起動してください。",
+        "api_key_ignored": "KIRO_API_KEY は設定されていますが、Kiro Agent は使っていません。このキーでサインインするには、<settingRef/> を true に設定してください。",
         "api_key_sign_in_wins": "KIRO_API_KEY の代わりに、Kiro のサインインが使われています。",
         "api_key_in_use_title": "KIRO_API_KEY で動作中",
         "api_key_in_use_body": "Kiro Agent は、このマシンに設定された KIRO_API_KEY でサインインします。ここでサインインする必要はありません。下でサインインすると、Kiro Agent は代わりにそのアカウントを使います。",
@@ -15476,7 +15508,7 @@
         "embedding": "埋め込み",
         "embedding_provider": "埋め込みプロバイダー",
         "enable_dynamic_mcp_tool_discovery_via_kiro_cli_t": "動的 MCP ツール検出を有効にします。次の Kiro Agent セッションで有効になります。",
-        "immediate_auto_approves_all_tools_interactive_as": "ゲートウェイの再起動後に適用。「auto」がすべてのツールを承認、「interactive」は各ツール前に確認。",
+        "immediate_auto_approves_all_tools_interactive_as": "「auto」がすべてのツールを承認、「interactive」は各ツール前に確認。",
         "inherited_provider": "継承（{{provider}}）",
         "kirocrew_agents": "Bot",
         "max_age_for_pooled_processes_0_disables_expiry": "待機中のエージェントをこの秒数で再起動します。0 ならチャットが使うまで保持します。",
@@ -18145,16 +18177,15 @@
         "turns_off_at_restart": "再起動でオフ",
         "event_subscriptions": "このコンピューターのツールが自分からチャットにメッセージを送れるようにする",
         "event_subscriptions_hint": "このメッセージは、チャットのエージェントが報告を頼んだ、このコンピューター上のツールから届きます。オフにすると、チャットが依頼した内容は、再びオンにしたときのために保持されます。",
-        "event_subscriptions_effect": "オンにすると、ツールから報告が届いた時点で、確認しなくてもチャットがすぐに知ります。その後、チャットは誰も見ていない状態でそれに対応します。オフにすると、次の再起動後はどのツールもチャットにメッセージを送れなくなります。",
+        "event_subscriptions_effect": "オンにすると、ツールから報告が届いた時点で、確認しなくてもチャットがすぐに知ります。その後、チャットは誰も見ていない状態でそれに対応します。オフにすると、どのツールもチャットにメッセージを送れなくなります。",
         "resource_subscriptions": "チャットがフォローしているファイルやページが変わったら知らせる",
         "resource_subscriptions_hint": "チャットのエージェントはファイルやページをフォローして、変更があったときに知ることができます。チャットがフォローしている内容は保持され、これを再びオンにすると再開されます。",
-        "resource_subscriptions_effect": "オンにすると、フォローしているファイルやページが変わった時点で、確認しなくてもチャットがすぐに知ります。その後、チャットは誰も見ていない状態でそれに対応します。オフにすると、新しくフォローされなくなり、現在のフォローは次の再起動で停止します。",
+        "resource_subscriptions_effect": "オンにすると、フォローしているファイルやページが変わった時点で、確認しなくてもチャットがすぐに知ります。その後、チャットは誰も見ていない状態でそれに対応します。オフにすると、新しくフォローされなくなり、現在のフォローは停止します。",
         "event_service": "ファイルとページの更新が、忙しいチャットを安全に待つ",
         "event_service_effect": "オンにすると、忙しいチャットを待っているファイルやページの更新は、再起動しても失われません。その後、チャットは誰も見ていない状態でそれに対応します。オフにすると、忙しいチャットを待っているファイルやページの更新は、再起動で失われます。",
         "event_service_hint": "忙しいチャットへのファイルやページの更新は、これがオンでもオフでも、チャットが受け取れるまで待機します。",
         "needs_resource_subscriptions": "上のスイッチが必要：そのスイッチがオンのときだけ機能します。",
         "needs_resource_subscriptions_saved_on": "現在はオフ：オンとして保存されていますが、上のスイッチがオンのときだけ機能します。",
-        "needs_resource_subscriptions_saved_on_running": "オンとして保存済み：上のスイッチがオンのときだけ機能します。",
         "needs_setup": "設定が必要：一度だけの設定を済ませるまで機能しません。<docs>やり方を見る</docs>",
         "webhook_inbox": "他のプログラムからのメッセージが、忙しいチャットを安全に待つ",
         "webhook_inbox_effect": "オンの場合、忙しいチャットを待っているビルドサーバーなどの他のプログラムからのメッセージは、再起動しても保持されます。その後、チャットは誰も見ていない状態でそれに対応します。オフの場合、忙しいチャットを待っているメッセージは再起動で失われます。",
@@ -19187,7 +19218,6 @@
         "tailnet_origin_label": "ダッシュボードのオリジン",
         "tailnet_pin_caveat_tracking_link": "tailscale serve の背後ではデバイスごとのセッション固定を結び付けられず、ダッシュボードのリンクは tailnet 上のどのデバイスからでも開けます。リンクはパスワードとして扱ってください。<link/>",
         "tailnet_pin_caveat_link": "追跡課題 #1762",
-        "tailnet_restart_note": "{{productName}} の再起動後に有効になります。",
         "tailnet_section": "Tailnet オリジン",
         "tailnet_state_active": "有効",
         "tailnet_state_off": "オフ",
@@ -19288,7 +19318,6 @@
           "protect_terminal_note": "{{productName}} のサンドボックスの外で実行されるコマンド（サンドボックスがオフの場合、kiro-cli 自身のサンドボックスに委ねられた macOS セッション、Windows）や、これをオンにする前にエージェントが起動したチャットのコマンドは、引き続きこれらのルールを変更できます。",
           "ask_label": "ツールサーバーの設定で自動承認になっているツールを実行する前に確認する",
           "ask_desc": "承認カードまたは「MCP サーバー」で「常に許可」に設定したツールは、引き続き確認なしで実行されます。",
-          "restart_note": "{{productName}} の再起動後に有効になります。",
           "saved_on": "保存済み：オン",
           "saved_off": "保存済み：オフ",
           "in_force_on": "{{productName}} が設定を完全に読み取れなかったため、当面はオンです。読み取れるようになるまで、クリックしてもオフになりません。",
@@ -19348,7 +19377,7 @@
           "trace_ready": "準備完了 · {{tool}}、{{mode}}、{{edition}}。「再生」か「ステップ」を押してください。",
           "parts_title": "部品",
           "footnote": "スコープごとに 1 つの仮のルールです。実際のルールは読み取りません。ボールは 1 回のツール呼び出しです。ピンの高さはそのルール（なし、評価、許可、確認、拒否）を表し、梁は最も厳しいピンの上に乗ります。",
-          "footnote_not_shown": "図にないもの：「代わりに承認」でのプリセットの allow と明示的な ask、自分の deny ルールに対する上書きカード、「代わりに承認」のストライク上限、Kiro の保護パス、信頼されていないワークスペースでのシェル、サブエージェント。",
+          "footnote_not_shown": "図にないもの：「代わりに承認」でのプリセットの allow と明示的な ask、自分の deny ルールに対する上書きカード、Kiro の保護パス、信頼されていないワークスペースでのシェル、サブエージェント。",
           "rule_item": "{{scope}} {{effect}}",
           "controls": {
             "back_label": "1 ステップ戻る",
@@ -19460,7 +19489,6 @@
           },
           "decided": {
             "scope": "{{scope}}のルール",
-            "classifier": "Kiro Agent の信頼分類器",
             "crew_deny_rows": "{{productName}} の deny 行",
             "hook": "PreToolUse フック",
             "latch": "{{productName}} の人のみのチェック",
@@ -19486,6 +19514,7 @@
             "handoff_auto": "request_permission が autoApproval のタグ付きで {{productName}} に送られます。",
             "handoff_consent": "request_permission が、{{scope}}からの ask という印付きで {{productName}} に送られます。",
             "handoff_both": "request_permission が、autoApproval のタグと{{scope}}からの ask という印付きで {{productName}} に送られます。",
+            "latch_flagged": "危険と判定されました。承認できるのはあなただけです。",
             "latch_locked": "LTS 版：{{scope}}からの ask は人が判断するものです。自動承認はすべてロックされます。",
             "latch_ignored": "OSS 版：{{scope}}からの印は無視されます。ラッチは開いたままです。",
             "latch_open": "人のみの印はありません。ラッチは開いたままです。",
@@ -19503,7 +19532,6 @@
             "mode_afm_untagged": "「代わりに承認」には autoApproval のタグが必要です。この呼び出しにはありません。",
             "mode_card": "{{mode}}はこの種類の呼び出しを承認しません。",
             "end_ka_refused": "Kiro Agent 内で拒否されました。{{productName}} には届きません。",
-            "end_ka_blocked": "Kiro Agent がブロック：Kiro Agent 自身がこの呼び出しを拒否しました。{{productName}} には確認されていません。",
             "end_ka_runs": "Kiro Agent 内で実行されます。{{productName}} には確認されません。",
             "end_crew_deny": "{{productName}} の deny 行が拒否しました。",
             "end_crew_hook": "PreToolUse フックが拒否しました。",
@@ -19517,7 +19545,6 @@
           "mode_approve_for_me": "このチャットでは、Kiro Agent が日常的なコマンドとファイル編集をあなたの代わりに承認します。判断が必要な操作のときはあなたに確認します。",
           "mode_approve_for_me_checks": "{{productName}} はまず、各承認について危険なコマンド、機密ファイル、あなたの承認ルールとフックを確認します。",
           "mode_approve_for_me_fails": "チェックで問題があれば、{{productName}} は操作をブロックするか、あなたに確認します。",
-          "mode_approve_for_me_blocks": "Kiro Agent が操作をブロックすることもあります。その行には「Blocked by Kiro Agent」と表示されます。",
           "mode_approve_for_me_allows": "あなたの「常に許可」ルールとプリセットの許可は、これまでどおり確認なしで実行されます。",
           "mode_approve_for_me_off": "チャネルやスケジュール、あなた以外からのメッセージ、また管理者プロファイルが適用されている間はオフのままです。",
           "mode_approve_for_me_logged": "Kiro Agent が承認またはブロックした操作は、すべてセキュリティログに記録されます。",
@@ -24063,6 +24090,7 @@
     "start_now_cost": "上限より先に、メッセージを今すぐ実行します。待機中のほかのメッセージの順番は変わりません。",
     "start_now_detail": "待っている上限を超えて、早期開始を 1 つ使いこのターンを実行します。待機中のほかのターンの順番は変わりません。先に開始できるのは同時に 2 つまでです。",
     "start_now_limit": "2 つのメッセージがすでに先に開始されています。どちらかが終わってから、もう一度お試しください。それまでは「今すぐ開始」は拒否されます。",
+    "start_now_unknown": "先に開始した数を読み取れませんでした。そのため「今すぐ開始」が拒否される場合があります。",
     "start_now_memory": "ホストで十分なメモリを使用できるか確認できません。しばらくしてから、もう一度お試しください。",
     "start_now_failed": "今すぐ開始できませんでした。",
     "started_ahead": "Crew のオーナーが、キューより先に 1 つのターンを開始しました。",

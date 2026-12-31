@@ -22,7 +22,8 @@
  *   its button, on a line of its own.
  * - A cloud command that cannot be undone says so over the answers, with the
  *   reason, and its Allow is outlined, not filled, in every mode, as in the chat.
- *   A shell call shows its command, and a call titled in the agent's own words
+ *   A shell call and a call that the safety check flagged show what they do it with, the
+ *   flagged one with the check's reason, and a call titled in the agent's own words
  *   what the tool says it does.
  *
  * The head row (Stop, then Stopping once a Stop is on its way) stays where it
@@ -49,6 +50,7 @@ import { CompactCommandBox, DenyOverrideWarning, denyOverrideFamilyLine, denyOve
 import { approvalBtnClass, callPayload, type useToolApproval } from '../../components/chat-input/approval'
 import { isIrreversible, sessionAllowLabel } from '../../components/chat-input/sessionAllow'
 import { HighRiskLine } from '../../components/HighRiskLine'
+import { SafetyFlagReason, safetyFlagText } from '../../components/SafetyFlagLine'
 import { cn } from '../../lib/utils'
 import { showInvisible } from '../../utils/invisibleText'
 import { spawnApprovalParts } from '../../utils/spawnApprovalText'
@@ -100,16 +102,21 @@ function helperTask(approval: Approval): { short: string; whole: string } | null
 /** The call the card names under its title. On a security rule's card the
  *  request, when no command came with the rule, so no box shows it. On any
  *  other, what the tool itself says it does, when the title is the agent's own
- *  words for it and no box shows the command. '' when the title says it. */
+ *  words for it and no box shows the command: a box of arguments alone does not
+ *  name what is done. '' when the title says it. */
 function approvalCall(approval: Approval): string {
   if (approval.approvalDenyRule) return approval.approvalDenyCommand ? '' : approval.approvalLabel
   const { approvalLabel: label, approvalLabelRaw: raw, approvalPurpose: purpose } = approval
-  return !approvalBoxes(approval).length && purpose && label === purpose.trim() && raw !== label ? raw : ''
+  const boxed = (approval.approvalIsShell || namesAccount(approval)) && approvalBoxes(approval).length > 0
+  return !boxed && purpose && label === purpose.trim() && raw !== label ? raw : ''
 }
 
 /** A first-use AWS card, whose text is the gateway's own: the account and role
  *  the call resolved to, which every form of the card shows (`aws_card_mark`). */
 const namesAccount = (approval: Approval): boolean => approval.pendingApproval?.meta?.aws_first_use === '1'
+
+/** Why the engine's own safety check left this call to the person, or undefined. */
+const flagReason = (approval: Approval): unknown => approval.pendingApproval?.meta?.safety_flag_reason
 
 /** *payload* with no word on why the agent makes the call (`isToolPurposeKey`): it
  *  is no argument of the tool, and the title says it. '' with nothing left. */
@@ -134,7 +141,8 @@ function approvalBoxes(approval: Approval): { name: string; text: string }[] {
   // A rule's command is in the warning's own box.
   if (approval.approvalDenyRule) return approval.approvalIsShell && approval.approvalDenyCommand ? [args(approval.approvalDenyCommand)].filter(box => box.text) : []
   if (namesAccount(approval)) return [{ name: label, text: input }]
-  if (!approval.approvalIsShell) return []
+  // A flagged call shows what it does with, as the chat's card shows of any call.
+  if (!approval.approvalIsShell) return flagReason(approval) ? [args('')].filter(box => box.text) : []
   const titled = label === command && showInvisible(command) === command
   return [
     { name: i18nT('components.chatInput.approval_command_key'), text: titled ? '' : command },
@@ -142,10 +150,9 @@ function approvalBoxes(approval: Approval): { name: string; text: string }[] {
   ].filter(box => box.text)
 }
 
-/** What the page says as the card comes: its title, then the call it names. */
+/** What the page says as the card comes: its title, the call it names, then why it was flagged. */
 export function approvalSaid(approval: Approval): string {
-  const call = approvalCall(approval)
-  return call ? `${approvalTitle(approval)} ${call}` : approvalTitle(approval)
+  return [approvalTitle(approval), approvalCall(approval), safetyFlagText(flagReason(approval))].filter(Boolean).join(' ')
 }
 
 /** A scope's look: a full-width row whose words wrap, so a long scope reads
@@ -335,6 +342,7 @@ export function ApprovalCard({ approval, panel, lead }: ApprovalCardProps) {
             </details>
           )}
           {risky && <div role="alert" className="pt-1 pr-2.5 pl-(--da-words) text-[12px] leading-4 text-text" data-testid="desktop-agent-approval-risk"><HighRiskLine why={approval.approvalSoftConfirmWhy} session={!!covers} /></div>}
+          <SafetyFlagReason reason={flagReason(approval)} className="pt-1 pr-2.5 pl-(--da-words)" />
           {approval.approvalSpawnReason && <p className="m-0 pt-1 pr-2.5 pl-(--da-words) text-[12px] leading-4 break-words text-warn-text" data-testid="desktop-agent-approval-spawn">{approval.approvalSpawnReason}</p>}
           {denyRule && only ? (
             <OverrideAnswer arm={arm} only={only} words={only === 'once' ? i18nT('components.chatInput.allow_once') : denyOverrideSessionScope(family, approval.approvalDenySession)} locked={locked} onPick={decide} deny={tall ? null : denyButton} />

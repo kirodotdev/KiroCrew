@@ -19,6 +19,7 @@ import { parseToolArgs } from '../../utils/toolCallTitle'
 import { showInvisible } from '../../utils/invisibleText'
 import { approvalBtnClass } from '../chat-input/approval'
 import { SoftConfirmWarning } from '../chat-input/SoftConfirmCard'
+import { SafetyFlagLine } from '../SafetyFlagLine'
 import { approveLabel, isIrreversible, sessionAllowLabel } from '../chat-input/sessionAllow'
 import DenyOverrideDropdown, { DenyOverrideWarning, type DenyOverrideAction, type DenyOverrideOnly } from '../DenyOverrideDropdown'
 import { mateRootOf } from '../../lib/crewMode'
@@ -237,6 +238,7 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
         </div>
         <ModeSetAsideNote reason={approval.mode_set_aside} className="pl-[22px]" />
         {irreversible && !gone && <SoftConfirmWarning why={approval.soft_confirm_why} sessionAllow={approval.session_allow} className="pl-[22px] text-[11px]" />}
+        {!gone && <SafetyFlagLine flagged={approval.safety_flagged} className="pl-[22px]" />}
         {approval.reading_id && <div className="pl-[22px]"><ReadingView id={approval.reading_id} foldSteps fallback={null} /></div>}
         <div className="flex items-start gap-3 pl-[22px] text-[11px] text-muted">
           <details className="group min-w-0 flex-1" data-testid="crew-approval-details">
@@ -318,6 +320,7 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
         testId="crew-approval-failure"
       />
       {irreversible && !gone && <SoftConfirmWarning why={approval.soft_confirm_why} sessionAllow={approval.session_allow} className="text-[12px]" />}
+      {!gone && <SafetyFlagLine flagged={approval.safety_flagged} />}
       {/* The two answers to THIS request in one row (primary + secondary). */}
       <div className="flex flex-wrap gap-2">
         {override ? (

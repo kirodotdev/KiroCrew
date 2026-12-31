@@ -1896,7 +1896,7 @@
       "yolo_approves_everything": "O YOLO aprova sem cartão, incluindo a maioria das regras de bloqueio que você ativou.",
       "normal_line": "Pergunta antes de fazer mudanças.",
       "reads_line": "Também pesquisa na memória e em chats anteriores.",
-      "approve_for_me_line": "Aprova ações de rotina. Na dúvida, pergunta ou recusa.",
+      "approve_for_me_line": "Aprova ações de rotina. Na dúvida, pergunta.",
       "trust_line": "Só pergunta em ações arriscadas.",
       "yolo_line": "Aprova tudo, exceto os limites fixos e as regras com parada YOLO.",
       "how_approvals_work_link": "Ver detalhes dos modos",
@@ -2612,6 +2612,10 @@
       "agent_default_source": "Definido por agente no config.json (agents.{{agent}}.autocompact_pct). Mover o controle deslizante o substitui nesta sessão.",
       "harness_managed_note": "Este chat roda no {{backend}}, que compacta por conta própria. Defina um limite aqui para compactar antes.",
       "harness_managed_value": "Definido pelo {{backend}}",
+      "compact_now": "Compactar agora",
+      "compact_after_response": "Disponível após a resposta atual",
+      "compact_nothing_yet": "Ainda não há nada para compactar",
+      "compact_explainer": "As mensagens permanecem na tela; o agente mantém apenas um resumo (não pode ser desfeito)",
       "sketch": "Esboço",
       "sketch_desc": "Desenhe num quadro branco e envie como imagem",
       "optimize_failed": "Não foi possível otimizar o prompt. Seu texto original foi restaurado.",
@@ -6766,7 +6770,30 @@
     "restartRequiredBadge": {
       "label": "entra em vigor após uma reinicialização",
       "tooltip": "Esta configuração não pode mudar enquanto o {{productName}} está em execução. O valor salvo é mantido e aplicado na próxima vez que o {{productName}} reiniciar (Configurações → Sobre, ou o terminal de onde você o iniciou).",
-      "schema_unavailable": "Não foi possível verificar se esta configuração exige reinicialização."
+      "schema_unavailable": "Não foi possível verificar se esta configuração exige reinicialização.",
+      "parts": {
+        "cron_pool": {
+          "interrupts": "Nenhum cron é parado. Os crons de script e de comando já em execução ou na fila terminam no pool atual; o próximo roda em um pool do novo tamanho.",
+          "label": "Mudar isto reinicia o pool de workers de cron",
+          "consequence": "Nenhum cron é interrompido; o próximo roda no novo pool."
+        },
+        "kas_engines": {
+          "interrupts": "As respostas em andamento terminam primeiro. A próxima resposta de cada chat começa em um agente reiniciado com as novas configurações e continua a conversa de onde estava. Novos chats, subagentes e execuções em segundo plano também começam em agentes reiniciados.",
+          "label": "Mudar isto reinicia o agente de cada chat",
+          "consequence": "As respostas em andamento terminam primeiro, e cada chat continua de onde estava."
+        },
+        "mcp_broker": {
+          "interrupts": "Uma chamada de ferramenta aberta em um servidor MCP compartilhado falha e pode ser repetida. O agente de cada chat reinicia quando a resposta termina e mantém a conversa. As assinaturas de recursos continuam. Um login guardado só na memória é pedido de novo.",
+          "label": "Mudar isto reinicia os servidores MCP compartilhados",
+          "consequence": "Chamadas de ferramenta abertas em servidores MCP compartilhados falham, e um servidor que guardava o login só na memória pede o login de novo."
+        },
+        "mcp_subscriptions": {
+          "interrupts": "Nenhum chat é interrompido. Cada assinatura de recursos se reconecta e continua de onde foi salva. Uma atualização que ainda espera para despertar o chat é descartada; a próxima desperta o chat.",
+          "label": "Mudar isto reinicia as assinaturas de recursos",
+          "consequence": "Nenhum chat é interrompido; cada assinatura se reconecta."
+        }
+      },
+      "gateway_wide": "Isso afeta todos os chats deste gateway, não só este Bot."
     },
     "lockedByPolicyBadge": {
       "label": "Bloqueado por política",
@@ -8393,6 +8420,10 @@
       "restore": "Restaurar",
       "restoring": "Restaurando…",
       "restore_failed": "Não foi possível restaurar esta habilidade. Tente novamente."
+    },
+    "safetyFlag": {
+      "flagged": "A verificação de segurança do Kiro sinalizou esta etapa.",
+      "reason": "Sinalizado: {{reason}}"
     },
     "softConfirm": {
       "high_risk": "Risco alto: este comando de nuvem não pode ser desfeito. Permitir uma vez libera só esta chamada.",
@@ -13246,6 +13277,7 @@
       "jump_to_new_many": "{{count}} novas · Ir para o final",
       "could_not_repair_images": "Não foi possível reparar as imagens",
       "could_not_edit_and_resend": "Não foi possível editar e reenviar",
+      "could_not_compact": "Não foi possível compactar",
       "session_closed_elsewhere": "Este chat foi fechado fora desta janela.",
       "conductor_link_not_started": "Um chat comum foi aberto: o Conductor mode não pôde iniciar. Ative-o na caixa de mensagem antes da sua primeira mensagem.",
       "fork_point_forked_into": "Bifurcado em",
@@ -14897,7 +14929,7 @@
         "signed_in_body_no_refresh": "Os agentes rodam como esta conta Kiro. Este login não consegue se renovar sozinho. Entre novamente antes que ele expire.",
         "search_label": "Sair ou trocar de conta do Kiro",
         "search_description": "Saia do login do Kiro que seus agentes usam ou entre com outra conta.",
-        "api_key_ignored": "KIRO_API_KEY está definida, mas o Kiro Agent não a usa. Para entrar com a chave, defina <settingRef/> como true e reinicie o {{productName}}.",
+        "api_key_ignored": "KIRO_API_KEY está definida, mas o Kiro Agent não a usa. Para entrar com a chave, defina <settingRef/> como true.",
         "api_key_sign_in_wins": "Seu login do Kiro é usado no lugar da KIRO_API_KEY.",
         "api_key_in_use_title": "Rodando com KIRO_API_KEY",
         "api_key_in_use_body": "O Kiro Agent entra com a KIRO_API_KEY definida nesta máquina. Você não precisa entrar aqui. Se você entrar abaixo, o Kiro Agent passará a usar essa conta.",
@@ -16266,7 +16298,7 @@
         "embedding": "Embedding",
         "embedding_provider": "Provedor de embedding",
         "enable_dynamic_mcp_tool_discovery_via_kiro_cli_t": "Ativa a descoberta dinâmica de ferramentas MCP. Aplica-se na próxima sessão do Kiro Agent.",
-        "immediate_auto_approves_all_tools_interactive_as": "Aplica-se após reiniciar o gateway. 'auto' aprova todas as ferramentas; 'interactive' pergunta antes de cada uma.",
+        "immediate_auto_approves_all_tools_interactive_as": "'auto' aprova todas as ferramentas; 'interactive' pergunta antes de cada uma.",
         "inherited_provider": "herdado ({{provider}})",
         "kirocrew_agents": "Bots",
         "max_age_for_pooled_processes_0_disables_expiry": "Reinicia um agente em espera após estes segundos. 0 o mantém até um chat usá-lo.",
@@ -19083,16 +19115,15 @@
         "turns_off_at_restart": "desliga ao reiniciar",
         "event_subscriptions": "Deixar ferramentas deste computador mandarem mensagens a um chat por conta própria",
         "event_subscriptions_hint": "A mensagem vem de uma ferramenta deste computador à qual o agente do chat pediu que desse um retorno. Desligado, o que os chats pediram fica guardado para quando você ligar de novo.",
-        "event_subscriptions_effect": "Ligado, um chat fica sabendo assim que uma ferramenta dá retorno, sem você precisar verificar. Depois ele age sem ninguém acompanhando. Desligado, após o próximo reinício nenhuma ferramenta pode enviar mensagens a um chat.",
+        "event_subscriptions_effect": "Ligado, um chat fica sabendo assim que uma ferramenta dá retorno, sem você precisar verificar. Depois ele age sem ninguém acompanhando. Desligado, nenhuma ferramenta pode enviar mensagens a um chat.",
         "resource_subscriptions": "Avisar um chat quando um arquivo ou página que ele segue muda",
         "resource_subscriptions_hint": "O agente de um chat pode seguir um arquivo ou uma página e saber quando ele muda. O que os chats seguem fica guardado e volta a funcionar quando você liga isto de novo.",
-        "resource_subscriptions_effect": "Ligado, um chat fica sabendo assim que muda um arquivo ou página que ele segue, sem você precisar verificar. Depois ele age sem ninguém acompanhando. Desligado, nada novo é seguido, e o que já é seguido para no próximo reinício.",
+        "resource_subscriptions_effect": "Ligado, um chat fica sabendo assim que muda um arquivo ou página que ele segue, sem você precisar verificar. Depois ele age sem ninguém acompanhando. Desligado, nada novo é seguido, e o que já é seguido para.",
         "event_service": "Atualizações de arquivos e páginas aguardam com segurança um chat ocupado",
         "event_service_effect": "Ligado, um reinício não perde uma atualização de arquivo ou página que espera um chat ocupado. Depois o chat age sem ninguém acompanhando. Desligado, um reinício perde as atualizações de arquivos e páginas que esperam um chat ocupado.",
         "event_service_hint": "Uma atualização de arquivo ou página para um chat ocupado espera até o chat poder recebê-la, esteja isto ligado ou desligado.",
         "needs_resource_subscriptions": "Precisa da chave acima: só funciona enquanto essa chave estiver ligada.",
         "needs_resource_subscriptions_saved_on": "Desligado por enquanto: salvo como ligado, mas só funciona enquanto a chave acima estiver ligada.",
-        "needs_resource_subscriptions_saved_on_running": "Salvo como ligado: só funciona enquanto a chave acima estiver ligada.",
         "needs_setup": "Configuração necessária: não funciona até que uma configuração única seja feita. <docs>Mostre como</docs>",
         "webhook_inbox": "Mensagens de outros programas aguardam com segurança um chat ocupado",
         "webhook_inbox_effect": "Ligado, uma mensagem de um servidor de build ou de outro programa que espera um chat ocupado é mantida após um reinício. Depois o chat age sem ninguém acompanhando. Desligado, um reinício perde as mensagens que esperam um chat ocupado.",
@@ -20141,7 +20172,6 @@
         "tailnet_origin_label": "Origem do dashboard",
         "tailnet_pin_caveat_tracking_link": "O pino de sessão por dispositivo não pode se vincular atrás do tailscale serve, e um link do painel abre de qualquer dispositivo da sua tailnet. Trate o link como uma senha. <link/>",
         "tailnet_pin_caveat_link": "Issue de acompanhamento #1762",
-        "tailnet_restart_note": "Entra em vigor após o {{productName}} reiniciar.",
         "tailnet_section": "Origem do tailnet",
         "tailnet_state_active": "Ativo",
         "tailnet_state_off": "Desativado",
@@ -20262,7 +20292,6 @@
           "protect_terminal_note": "Comandos que rodam fora do sandbox do {{productName}} (sandbox desativado, sessões do macOS delegadas ao sandbox do próprio kiro-cli, Windows), ou em um chat cujo agente começou antes de isto ser ativado, ainda podem alterar essas regras.",
           "ask_label": "Perguntar antes de rodar ferramentas com aprovação automática nas configurações de um servidor de ferramentas",
           "ask_desc": "Ferramentas que você definiu como Sempre permitir, em um cartão de aprovação ou em Servidores MCP, continuam rodando sem perguntar.",
-          "restart_note": "Vale após reiniciar o {{productName}}.",
           "saved_on": "Salvo: ativado",
           "saved_off": "Salvo: desativado",
           "in_force_on": "Ativado por enquanto, porque o {{productName}} não conseguiu ler as configurações por completo. Clicar não vai desativar antes disso.",
@@ -20328,7 +20357,7 @@
           "trace_ready": "Pronto · {{tool}}, {{mode}}, {{edition}}. Pressione Reproduzir ou Passo.",
           "parts_title": "Peças",
           "footnote": "Regras hipotéticas, uma por escopo. Suas regras reais não são lidas. A bola é uma chamada de ferramenta. A altura de um pino é a sua regra (nenhuma, avaliar, permitir, perguntar, negar), e a barra se apoia na mais restritiva.",
-          "footnote_not_shown": "Não aparecem: os allow predefinidos e os ask explícitos do Aprovar por mim, o cartão de substituição para suas próprias regras deny, o limite de falhas do Aprovar por mim, os caminhos protegidos do Kiro, o shell em um espaço de trabalho não confiável e os subagentes.",
+          "footnote_not_shown": "Não aparecem: os allow predefinidos e os ask explícitos do Aprovar por mim, o cartão de substituição para suas próprias regras deny, os caminhos protegidos do Kiro, o shell em um espaço de trabalho não confiável e os subagentes.",
           "rule_item": "{{scope}} {{effect}}",
           "controls": {
             "back_label": "Voltar um passo",
@@ -20440,7 +20469,6 @@
           },
           "decided": {
             "scope": "a regra de {{scope}}",
-            "classifier": "o classificador de confiança do Kiro Agent",
             "crew_deny_rows": "as fileiras de deny do {{productName}}",
             "hook": "um hook PreToolUse",
             "latch": "a verificação só para pessoas do {{productName}}",
@@ -20466,6 +20494,7 @@
             "handoff_auto": "request_permission vai para o {{productName}}, com a etiqueta autoApproval.",
             "handoff_consent": "request_permission vai para o {{productName}}, marcada como um ask de {{scope}}.",
             "handoff_both": "request_permission vai para o {{productName}}, com a etiqueta autoApproval e marcada como um ask de {{scope}}.",
+            "latch_flagged": "Marcada como insegura. Só você pode aprová-la.",
             "latch_locked": "Edição LTS: um ask de {{scope}} é para uma pessoa. Toda aprovação automática fica travada.",
             "latch_ignored": "Edição OSS: a marca de {{scope}} é ignorada. A trava continua aberta.",
             "latch_open": "Nenhuma marca só para pessoas. A trava continua aberta.",
@@ -20483,7 +20512,6 @@
             "mode_afm_untagged": "O Aprovar por mim precisa de uma etiqueta autoApproval. Esta chamada não tem.",
             "mode_card": "{{mode}} não aprova esse tipo de chamada.",
             "end_ka_refused": "Recusada dentro do Kiro Agent. O {{productName}} nunca a vê.",
-            "end_ka_blocked": "Bloqueada pelo Kiro Agent: ele mesmo recusou esta chamada. O {{productName}} não foi consultado.",
             "end_ka_runs": "Executa dentro do Kiro Agent. O {{productName}} nunca é consultado.",
             "end_crew_deny": "Recusada pelas fileiras de deny do {{productName}}.",
             "end_crew_hook": "Recusada por um hook PreToolUse.",
@@ -20497,7 +20525,6 @@
           "mode_approve_for_me": "O Kiro Agent aprova por você comandos e edições de arquivos de rotina neste chat. Ele pergunta a você quando uma ação precisa do seu julgamento.",
           "mode_approve_for_me_checks": "O {{productName}} verifica antes cada aprovação em busca de comandos arriscados, arquivos sensíveis, suas regras de aprovação e hooks.",
           "mode_approve_for_me_fails": "Se uma verificação falhar, o {{productName}} bloqueia a ação ou pergunta a você.",
-          "mode_approve_for_me_blocks": "O Kiro Agent também pode bloquear uma ação. A linha dela então mostra “Blocked by Kiro Agent”.",
           "mode_approve_for_me_allows": "Suas regras de sempre permitir e as permissões predefinidas continuam rodando sem perguntar.",
           "mode_approve_for_me_off": "Fica desligado para mensagens de um canal, de um agendamento ou de qualquer pessoa que não seja você, e enquanto um perfil de administrador se aplica.",
           "mode_approve_for_me_logged": "O registro de segurança guarda cada ação que o Kiro Agent aprova ou bloqueia.",
@@ -25173,6 +25200,7 @@
     "start_now_cost": "Executa sua mensagem agora, antes do limite. As outras mensagens na espera mantêm o lugar.",
     "start_now_detail": "Executa este turno acima do limite que o segura, usando um início antecipado. Os outros turnos na fila mantêm o lugar. Até dois podem começar antes ao mesmo tempo.",
     "start_now_limit": "Duas mensagens já foram iniciadas antes. Tente novamente quando uma terminar. Até lá, Iniciar agora é recusado.",
+    "start_now_unknown": "Não foi possível ler o número de inícios antecipados, então Iniciar agora ainda pode ser recusado.",
     "start_now_memory": "O host não consegue confirmar se há memória suficiente disponível. Tente novamente daqui a pouco.",
     "start_now_failed": "Falha ao iniciar agora.",
     "started_ahead": "O dono da Crew iniciou um turno à frente da fila.",

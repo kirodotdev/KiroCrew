@@ -128,6 +128,7 @@ def _deny_trust_pattern(name: str, request_id: str, action: str, code: str) -> w
         "approval_not_slot_owned": "command-scoped trust requires a live slot approval",
         "ttl_unsupported": "only a command or command-family grant can be timed",
         "ttl_invalid": "ttl_seconds must be a whole number of seconds from 1 to 86400",
+        "reads_not_offered": "a call the safety check flagged is answered on its own",
     }
     return web.json_response({"error": errors[code], "code": code}, status=400)
 
@@ -313,6 +314,11 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
         return denied
     if isinstance(request_id, str) and request_id in _pending_elicitation_ids(slot):
         return _elicitation_not_an_approval()
+    if action == "approved_trust_reads":
+        # What this route makes of a Reads press once that was checked: no caller sends it.
+        return web.json_response(
+            {"error": "invalid approval target", "code": "invalid_approval_target"}, status=400
+        )
     strict_native = "origin" in body
     # The one owner a strict native decide resolves on (``_strict_native_owner``).
     strict_owner: _ChatSlot | None = None
@@ -542,6 +548,9 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     grantable = (
         _get_pattern_from_pending(owner, request_id, "trust_grantable") if action == "trust" else ""
     )
+    if action == "trust_reads" and _get_pattern_from_pending(owner, request_id, "safety_flagged"):
+        # Its card offers no Reads, which would take the chat off the check that flagged it.
+        return _deny_trust_pattern(name, request_id, action, "reads_not_offered")
     # A standing grant for a command is not saved from a card whose script has
     # changed since it was read: the yes goes on alone, and the card asks again.
     script_moved = False

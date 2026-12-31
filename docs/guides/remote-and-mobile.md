@@ -363,9 +363,10 @@ the same and the difference is the whole security story:
   asking you to sign in again.
 
   Once those prerequisites hold, click **Set up & show QR** once. The dashboard
-  enables its daemon-derived origin, restarts through the gateway's formal
-  single-flight restart path, waits for the replacement listener to prove the
-  new startup boundary is active, publishes through Tailscale Serve, verifies
+  enables its daemon-derived origin, which the running gateway trusts as soon as
+  the setting is saved (it restarts through the gateway's formal single-flight
+  restart path, and waits for the replacement listener, only when the running
+  gateway still cannot hold the phone session), publishes through Tailscale Serve, verifies
   the mapping on `dashboard.tailscale.https_port` (443 unless set), and only then
   displays a short-lived sign-in QR. Tailscale creates and renews the private
   certificate after HTTPS is enabled; there is no certificate file to create or
@@ -374,10 +375,10 @@ the same and the difference is the whole security story:
 
   **Port 443 already taken.** When another service owns port 443 on this tailnet
   name, set `dashboard.tailscale.https_port` (for example `kirocrew config set
-  dashboard.tailscale.https_port 8443`) and restart. Kiro Crew then publishes,
-  checks and withdraws only that port, and trusts `https://<name>:<port>` in place
-  of `https://<name>`; until the restart the card asks for one instead of showing a
-  QR. Run `kirocrew tailnet down` before changing the port: Kiro Crew manages only
+  dashboard.tailscale.https_port 8443`). The running gateway moves its trusted
+  origin to `https://<name>:<port>` in place of `https://<name>` as soon as the
+  setting is saved, and Kiro Crew then publishes, checks and withdraws only that
+  port. Run `kirocrew tailnet down` before changing the port: Kiro Crew manages only
   the port it is set to, so a handler left on the old port stays until you remove
   it. Cookies are scoped by host name, not port, so every service on the same
   tailnet name receives the dashboard's cookies, as it already does on 443.
@@ -396,7 +397,6 @@ the same and the difference is the whole security story:
   The basic CLI equivalent is:
   ```bash
   kirocrew config set dashboard.tailscale.enabled true   # once per machine
-  kirocrew restart
   kirocrew tailnet up
   kirocrew token                                         # the link to open on the phone
   ```
@@ -411,8 +411,8 @@ the same and the difference is the whole security story:
   The URL `tailnet up` prints carries **no session**, so opening it alone lands on a
   login you cannot complete from the phone. `kirocrew token` is the step that hands you
   one: with the setting on it prints a `https://<your-tailnet-name>/?token=…` line
-  alongside the loopback one. Run it after the restart, since the gateway resolves the
-  trusted origin at startup.
+  alongside the loopback one. Run it once the setting is on: the running gateway trusts
+  the origin as soon as the local daemon names this machine.
 
   It prints that line only when **this** dashboard is the verified service behind that
   name — `tailscale serve` must be proxying `dashboard.tailscale.https_port`, the port the
@@ -476,13 +476,13 @@ the same and the difference is the whole security story:
   alone. Only a serve entry naming the configured port, or a status this build
   cannot read or attribute, triggers the refusal.
 
-  At startup the setting reads your own MagicDNS name from the local Tailscale
-  daemon and trusts `https://<that name>` as an origin (`https://<that name>:<port>`
-  when `dashboard.tailscale.https_port` is not 443), so you do **not** have to
-  look the name up and hand-write `dashboard.url`. The Overview one-click flow
-  performs and waits for the restart required when it turns the setting on. If
-  Tailscale is absent, stopped, or MagicDNS is off during a later gateway start,
-  the dashboard starts exactly as before and retries in the background, with a
+  At startup, and when it is turned on while the gateway runs, the setting reads
+  your own MagicDNS name from the local Tailscale daemon and trusts
+  `https://<that name>` as an origin (`https://<that name>:<port>` when
+  `dashboard.tailscale.https_port` is not 443), so you do **not** have to look the
+  name up and hand-write `dashboard.url`. Turning it off withdraws that origin at
+  once. If Tailscale is absent, stopped, or MagicDNS is off at that moment, the
+  dashboard carries on exactly as before and retries in the background, with a
   delay that grows to one minute. Once the daemon returns a validated name, the
   running gateway accepts it without another restart. This does not widen the
   network bind or change authentication — every request still needs a dashboard
@@ -492,7 +492,6 @@ the same and the difference is the whole security story:
   ```bash
   tailscale serve --bg --https 443 http://127.0.0.1:5476   # 443: dashboard.tailscale.https_port
   kirocrew config set dashboard.tailscale.enabled true
-  kirocrew restart
   ```
   `dashboard.tailscale.enabled` reads your own MagicDNS name from the local
   Tailscale daemon and trusts `https://<that name>` as an origin, so you do **not**
@@ -1076,7 +1075,7 @@ The easiest way to add a teammate is to invite them from Crew:
 4. When the teammate accepts, Crew lets in the Tailscale login they accepted
    with. That may be a different account than the email you typed. They open the
    direct link without a token right away. (For `tailscale serve`, the first
-   accepted invite also turns on identity trust and asks for one restart.)
+   accepted invite also turns on identity trust, which applies at once.)
 5. **Revoke** removes the share in Tailscale. Tailscale determines whether the
    person still has another way to reach the machine; Crew itself does not close
    their tabs or stop their work.

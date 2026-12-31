@@ -8,6 +8,7 @@ import { Plug, Terminal } from 'lucide-react'
 import DenyOverrideDropdown, { DenyOverrideWarning } from '../DenyOverrideDropdown'
 import ModeSetAsideNote from '../ModeSetAsideNote'
 import RejectDropdown from '../RejectDropdown'
+import { SafetyFlagLine, SafetyFlagReason } from '../SafetyFlagLine'
 import TrustDropdown, { TrustUnavailable } from '../TrustDropdown'
 import { APPROVAL_MODE_ADJUSTED_LS_KEY } from '../ApprovalModePicker'
 import { FormattedPayloadCard } from '../../pages/chat/ToolDetails'
@@ -277,7 +278,7 @@ const BROWSER_SITE_KEYS = {
   act: 'components.trustDropdown.trust_site_act_session',
 } as const
 
-export function ToolApprovalCard({ approval, activeSlot, approvalMode, memoryWritable = true, onFileOpen, onFolderOpen }: {
+export function ToolApprovalCard({ approval, activeSlot, approvalMode, memoryWritable = true, safetyFlag = false, onFileOpen, onFolderOpen }: {
   /** How this chat opens a file or folder; with none, a path is plain text. */
   onFileOpen?: (path: string) => void
   onFolderOpen?: (path: string) => void
@@ -287,6 +288,9 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode, memoryWri
   /** False for a chat that keeps no memory (incognito, temporary): its card
    *  offers no Remember this, since the lessons route refuses that chat. */
   memoryWritable?: boolean
+  /** Whether the card says why the safety check flagged the call, or only that it did
+   *  (`safetyReasonAbove`). */
+  safetyFlag?: boolean
 }) {
   const {
     approvalKey, approvalSubmitting, setApprovalPickerSignal, approvalModeAdjusted, approvalNudgeActive,
@@ -426,6 +430,9 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode, memoryWri
         <AskedBySubagent name={approvalAskedBySubagent} />
       </div>
       <ApprovalSubagentTask task={approvalSubagentTask} />
+      {safetyFlag
+        ? <SafetyFlagReason reason={approval.pendingApproval?.meta?.safety_flag_reason} className="px-3.5 pt-1.5 shrink-0" />
+        : <SafetyFlagLine flagged={approval.pendingApproval?.meta?.safety_flagged} className="px-3.5 pt-1.5 shrink-0" />}
       <div
         // Per request, so the next one opens at its top with its edges measured afresh.
         key={approvalKey}

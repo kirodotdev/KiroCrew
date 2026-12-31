@@ -27,7 +27,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from teammate_caller import enable_teammates, publish_teammate
 
-from kiro_crew import crew_pause
+from kiro_crew import crew_pause, platform_compat
 from kiro_crew.computer_use import desktop_agent, policy
 from kiro_crew.computer_use.desktop_agent import hold as hold_mod
 from kiro_crew.computer_use.desktop_agent import identity
@@ -581,7 +581,8 @@ async def test_a_stop_that_lands_while_the_ask_is_answered_wins(panel: _Panel) -
 def test_only_an_ask_starts_a_run() -> None:
     """Its words' own turn does (``desktop_run``), or an older panel's ask. A turn the chat page, a channel or an injected
     event (a sub-agent's completion, a cron notification, an auto-nudge) runs on the
-    desktop chat finds the hold idle, which refuses every mutating verb."""
+    desktop chat finds the hold idle, which refuses every mutating verb. The second place puts
+    back a run that was set aside at its card (``goes_on``), and starts none of its own."""
     root = Path(mod.__file__).resolve().parents[2]
     # ``agent.hold.start_run(`` and ``get_hold().start_run(`` both read as the first.
     starters = sorted(
@@ -591,7 +592,7 @@ def test_only_an_ask_starts_a_run() -> None:
     )
     assert starters == ["dashboard/handlers/computer_use_desktop_agent.py"]
     source = Path(mod.__file__).read_text(encoding="utf-8")
-    assert source.count("hold.start_run(") == 1
+    assert source.count("hold.start_run(") == 2
 
 
 @pytest.mark.asyncio
@@ -1142,6 +1143,13 @@ async def test_a_stop_with_no_run_open_ends_no_work_of_an_earlier_one(
     assert (state["run"]["state"], "helpers" in state["run"]) == ("stopped", False)
     slot = panel.state._slots[second["slot"]]
     assert await _begins(panel, slot, slot._desktop_ask) is None
+
+
+@pytest.mark.asyncio
+async def test_a_stop_with_no_run_is_one_of_a_routine_that_waits(panel: _Panel) -> None:
+    before = platform_compat.awake_now()
+    status, _state = await panel.call("POST", f"{BASE}/stop")
+    assert status == 200 and panel.agent.stopped_at >= before
 
 
 @pytest.mark.asyncio

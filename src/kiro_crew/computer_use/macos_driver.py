@@ -42,6 +42,7 @@ import logging
 import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
+from functools import partial
 from typing import Callable, Final, Iterator, NamedTuple, Sequence
 
 from kiro_crew.computer_use import (
@@ -74,6 +75,7 @@ from kiro_crew.computer_use import (
     structured,
     type_text_macos,
     web_text_macos,
+    what_changed,
     window_name_macos,
     window_state_macos,
 )
@@ -301,6 +303,8 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
     serializes_real_pointer = True
     #: Every element verb's lookup compares the record it finds first (``_addressed``).
     lookup_checks_drift = True
+    #: No read of a walk is sent after its end (``macos_ffi.ax_read_scope``).
+    ends_walk_in_time = True
     #: Rows keep their index across walks of an unchanged window (``refresh_diff``).
     diffs_refresh = True
 
@@ -450,7 +454,7 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
 
         return _guarded("snapshot", run)
 
-    def app_windows(self, app: AppRef) -> DriverResult:
+    def app_windows(self, app: AppRef, *, max_secs: "float | None" = None) -> DriverResult:
         """The pid's windows from its own ``AXWindows`` (:func:`snapshot_macos.app_windows`).
 
         Panels another process draws for the app (the system open and save panels) are
@@ -458,7 +462,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         """
 
         def run() -> DriverResult:
-            windows = snapshot_macos.app_windows(app)
+            ends = None if max_secs is None else time.monotonic() + max_secs
+            with macos_ffi.ax_read_scope(ends):
+                windows = snapshot_macos.app_windows(app)
             return DriverResult(ok=windows is not None, apps=windows or ())
 
         return _guarded("app_windows", run)
@@ -697,8 +703,11 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         *,
         count: int = 1,
         budget: "SnapshotRequest | None",
+        press_only: bool = False,
     ) -> DriverResult:
         """Activate the addressed element through accessibility — no pointer at all.
+
+        *press_only*: one ``AXPress`` of this very element and nothing in its place.
 
         Tries a LADDER of actions rather than ``AXPress`` alone. A single press was
         the biggest avoidable refusal in the driver: ``AXPress`` returns
@@ -745,7 +754,7 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             return DriverResult(ok=False, text=REFUSAL_ACCESSIBILITY_NEEDS_INDEX)
         ladder = AX_MENU_LADDER if button == MOUSE_BUTTON_RIGHT else AX_PRESS_LADDER
         # What was judged for a fast run is one press of this very element.
-        press_only = structured.guarded()
+        press_only = press_only or structured.guarded()
         if press_only:
             ladder = (AX_PRESS_ACTION,)
         with _for_a_press(app, rec, budget, button != MOUSE_BUTTON_RIGHT) as (
@@ -979,6 +988,17 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                     probed = not focused
                     type_text_macos.press(app, keycode, flags, key, borrowed=True)
             return DriverResult(ok=True, text=_shortcut_text(app, key, item.label), app=app)
+
+        if rec is not None and what_changed.picks(key, rec):
+            # What the key is for, and a press reaches the item whichever app is in front.
+            press = partial(self._click_accessibility, app, rec, budget=budget, press_only=True)
+            act = partial(_in_place, "press_key", app, press)
+            picked = _guarded("press_key", lambda: type_text_macos.in_turn(act))
+            if picked.ok:
+                return replace(picked, text=f"{picked.text}, as {key} does in an open menu")
+            if not picked.unsupported:
+                return picked
+            # It takes no press, so nothing was done, and it gets the key.
 
         def run() -> DriverResult:
             nonlocal focused, command, probed, front

@@ -197,6 +197,13 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     const shown = selectSlotPendingApproval(s, slotId)
     return shown ? (slotId ? selectSlotMessages(s, slotId) : s.chat.messages).indexOf(shown) : -1
   })
+  // Whether the chat's own row above the card says why the safety check flagged the call: a
+  // page can start at the card, or below it.
+  const safetyReasonInChat = useAppSelector(s => {
+    const reason = pendingApproval?.meta?.safety_flag_reason
+    return typeof reason === 'string' && !!reason && (slotId ? selectSlotMessages(s, slotId) : s.chat.messages)
+      .some((m, at) => at < pendingApprovalIndex && m.role === 'system' && m.content.endsWith(reason))
+  })
   const hasApproval = !!pendingApproval
   const openApprovalCount = useAppSelector(s => selectSlotOpenApprovalCount(s, slotId))
   const [approvalSubmitting, setApprovalSubmitting] = useState(false)
@@ -699,7 +706,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   }, [approvalActionsRow, handleApprovalAction])
 
   return {
-    pendingApproval, hasApproval, approvalId, approvalSubmitting, approvalPickerSignal, setApprovalPickerSignal,
+    pendingApproval, safetyReasonInChat, hasApproval, approvalId, approvalSubmitting, approvalPickerSignal, setApprovalPickerSignal,
     approvalModeAdjusted, approvalNudgeActive, dismissApprovalNudge, hideApprovalNudge,
     approvalNotice, setApprovalNotice, approvalNoticeKind, approvalReceiptKey, approvalReceiptSlot, showApprovalError, showApprovalStatus,
     approvalToolInput, approvalIsReadOnly, approvalFullCommand, approvalBaseCommand, approvalIsShell, approvalTakesReason, approvalMid, approvalKey,

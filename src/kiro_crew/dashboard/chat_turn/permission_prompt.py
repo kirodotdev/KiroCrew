@@ -105,6 +105,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.grant_override import _judge_past_rules
     from kiro_crew.dashboard.chat_turn.override_card import (
         _deny_override_card_meta,
+        _flagged_card_meta,
         _keep_session_answer,
         _note_deny_kind,
         _note_override_used,
@@ -253,6 +254,7 @@ async def _on_permission_prompt(
         slot.append("permission", _title, json.dumps(perm_meta))
         logger.warning("AUTO-REJECTED tool=%r (batch rejection)", _log_title)
         return _Flow.CONTINUE
+    from kiro_crew import person_ask
     from kiro_crew.dashboard import approval_opener, deferred_approvals
 
     await approval_opener.ready_opener(turn)
@@ -263,11 +265,14 @@ async def _on_permission_prompt(
     )
     # The model speaks in this turn, so it read what the turn opened with.
     deferred_approvals.note_heard(slot, turn.message)
-    if deferred_approvals.is_waiting(slot, _defer_key):
+    _flagged = bool(person_ask.flagged(event))
+    if deferred_approvals.is_waiting(
+        slot, _defer_key, flagged=_flagged
+    ) or deferred_approvals.flagged_card_open(slot, _defer_key):
         # The same call again while its card is open: that card answers both.
         await _decline_for_now(turn, event)
         return _Flow.CONTINUE
-    if _warning := deferred_approvals.take_warning(slot, _defer_key):
+    if _warning := deferred_approvals.take_warning(slot, _defer_key, flagged=_flagged):
         await _decline_for_now(turn, event, _warning)
         return _Flow.CONTINUE
     # Interactive approval — send to frontend, wait for decision
@@ -485,7 +490,6 @@ async def _on_permission_prompt(
     if _command_grantable and _base and not _base_never_holds and not refuses(_base, _shown):
         perm_meta["base_command"] = _safe_base
         perm_meta["trust_base_grantable"] = "1"
-    from kiro_crew import person_ask
     from kiro_crew.dashboard import session_approvals
     from kiro_crew.dashboard.session_approvals import deny_kind
 
@@ -503,6 +507,10 @@ async def _on_permission_prompt(
         # A person's yes to a first-use AWS card is theirs, whatever mode the turn read.
         # On a card drawn for anything else, the mode's answer to that ask stands.
         person_ask.answered_by_mode(event, "")
+    if _flag_mark := person_ask.flag_card_mark(event):
+        _flagged_card_meta(perm_meta)
+        perm_meta.update(_flag_mark)
+        _slack_lead = f"{_slack_lead}{person_ask.FLAG_NOTICE} "
     if turn._web_ask or turn._bot_limit_held:
         # A call no rule may approve: a later grant's sweep of pending cards answers it
         # only where the mode would have drawn no card (the marks below), and a
@@ -516,7 +524,12 @@ async def _on_permission_prompt(
             perm_meta.update(_soft_mark)
         from kiro_crew.dashboard.deny_override import slot_is_owners, turn_is_owners
 
-        if "soft_confirm" in perm_meta and slot_is_owners(slot) and turn_is_owners(slot):
+        if (
+            "soft_confirm" in perm_meta
+            and not _flag_mark
+            and slot_is_owners(slot)
+            and turn_is_owners(slot)
+        ):
             # Always allow writes the owner's keystone: only the owner's own chat offers it.
             perm_meta["soft_confirm_always"] = "1"
             from kiro_crew.security import soft_confirm as _soft_confirm
@@ -584,7 +597,7 @@ async def _on_permission_prompt(
     _late_answer = (
         None
         if _desktop_declined or _wake_unasked or _session_stopped(turn)
-        else deferred_approvals.take_late_answer(slot, _defer_key)
+        else deferred_approvals.take_late_answer(slot, _defer_key, flagged=_flagged)
     )
     if _late_answer is not None:
         # The person answered this call after its first turn went on: no new card.
@@ -594,6 +607,8 @@ async def _on_permission_prompt(
     ):
         perm_meta["resolved"] = "rejected"
     else:
+        if _flagged:
+            deferred_approvals.close_replaced_card(slot, _defer_key)
         # Only a card someone can still answer gets the held notices.
         for _notice in _declined_grant_notices.values():
             slot.append("system", _notice, "msg msg-info")
@@ -970,6 +985,7 @@ async def _on_permission_prompt(
     # does not reach this chat, or skipped this call); not when policy does not
     # permit YOLO, which then cannot be turned on; not when YOLO draws this card too (a
     # card's turn, an organisation's web ``ask``, a rule held for a person).
+    from kiro_crew.cron_service import run_mode
     from kiro_crew.dashboard import chat_yolo
     from kiro_crew.security.deny_scope import STOP_YOLO, applies_in
 
@@ -1037,6 +1053,7 @@ async def _on_permission_prompt(
                 # The host's high-risk line once more, as a field of its own: a sink
                 # that hides the input still shows it, and tool input cannot spell it.
                 approval_risk=person_ask.soft_card_text(_soft_mark),
+                notice=person_ask.FLAG_NOTICE if person_ask.flagged(event) else "",
                 # The proven MCP server and tool, as the linked Slack card names them.
                 mcp_identity=trusted_mcp_identity(event),
                 # An override card is answered on the dashboard alone, and an
@@ -1081,7 +1098,11 @@ async def _on_permission_prompt(
             with session_approvals.answered_with(slot, _shared, _answer_by_session):
                 if _defer_key:
                     _creates = deferred_approvals.look_for_new_files(event, client)
-                    if not turn._approval_deferred:
+                    if run_mode.routine_runs(slot.key):
+                        # A routine's turn waits the window out, so that a yes finds it still at
+                        # its work, on the mode its run was lent.
+                        _foreground = 0.0 if turn._approval_deferred else _approval_window
+                    elif not turn._approval_deferred:
                         # It reads the config file; a cancel meanwhile still closes the card.
                         _foreground = await asyncio.to_thread(
                             deferred_approvals.foreground_secs, _approval_window
@@ -1204,6 +1225,9 @@ async def _on_permission_prompt(
             # Only the owner's own override click approves this card; every
             # other answer, a trust sweep's "approved" included, refuses.
             outcome, _override_offer.scope = override_decision(outcome)
+            if _flagged or (_late_answer is not None and _late_answer.flagged):
+                # A flagged card offers no session answer, so none is taken from it.
+                _override_offer.scope = _override_offer.scope and "once"
         if _approval_card is not None:
             try:
                 # Stays English: ``_approval_card`` is the approval formatter's
