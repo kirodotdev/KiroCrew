@@ -1316,7 +1316,9 @@ class ChannelTurns:
                         _require_admitted()
                         sessions.begin_turn(session_key)
 
-                    closing_gate = turn_ceiling.gate(session_key, _begin_turn)
+                    closing_gate = turn_ceiling.gate(
+                        session_key, _begin_turn, admitted=asker.admitted
+                    )
                     resend_due = turn_still_due(
                         sessions, session_key, stop_gen_at_entry, conv_gen_at_entry, _begin_turn
                     )

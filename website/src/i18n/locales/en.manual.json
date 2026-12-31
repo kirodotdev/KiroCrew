@@ -5286,6 +5286,10 @@
     "account_and_settings": "Account & Settings"
   },
   "pages": {
+    "cardSecret": {
+      "not_found": "This proposal was answered or has expired. Ask {{name}} to propose it again.",
+      "title": "Save a secret"
+    },
     "mcpPage": {
       "bot_workers_note": "A server added here does not reach Bots' workers. A Bot's workers get a server only when it is added to that Bot.",
       "title": "MCP Servers",

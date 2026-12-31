@@ -8439,6 +8439,10 @@
     "account_and_settings": "アカウントと設定"
   },
   "pages": {
+    "cardSecret": {
+      "not_found": "この提案は回答済みか、期限切れです。{{name}}にもう一度提案してもらってください。",
+      "title": "シークレットの保存"
+    },
     "crewPopoutFrame": {
       "this_crew_is_not_connected": "このクルーは接続されていません。メインウィンドウで接続してから、もう一度ポップアウトしてください。",
       "this_pop_out_cannot_be_opened": "このポップアウトはここでは開けません。"

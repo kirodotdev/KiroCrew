@@ -795,6 +795,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _enterprise_bypass,
     _no_board_host_name_lookup,
     _reset_board_short_home_memo,
+    _reset_change_card_channel,
     _reset_channel_handler_locks,
     _reset_channel_handler_threads,
     _reset_code_channel_audience,

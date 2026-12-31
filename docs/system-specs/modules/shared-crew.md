@@ -810,6 +810,14 @@ Of the Crew API's chat routes (`/v1/crew/chats…`) a teammate is served two rea
   have been cut (`crew_api_chat_rows.maybe_cut`) is null. The fields the dashboard does not send a teammate (`crew_tool_data.FIELDS`) are null.
 - **How long.** Each request is judged anew.
 
+A change card asked for in a messaging channel is the owner's alone to raise and press
+there ([messaging § Change cards in a channel](messaging.md#change-cards-in-a-channel)).
+A person's channel identity is not linked to a Shared Crew principal, so a turn a Slack
+`member` opened is refused the card operations with `channel_teammate_use_dashboard`,
+and the person asks from the dashboard, where a teammate raises and presses a card as
+the owner does. This is not an `OWNER_RULES` row: it names who a channel proves, not
+what a teammate may do.
+
 **The rules.** `shared_crew/teammate_rules.py::OWNER_RULES` is the one table of what only
 the owner may do. A row is an action, its routes and methods, its config keys and one of
 two reasons:

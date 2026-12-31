@@ -201,10 +201,48 @@ def test_the_window_is_kept_until_a_slow_app_has_the_last_character(app: FakeApp
     assert app.text == "Watering times"
 
 
-def test_an_app_that_shows_the_text_otherwise_still_gets_all_of_it(app: FakeApp):
-    app.per_read, app.shows = 1, lambda text: text.replace("'", "\u2019")
-    assert _type("the bed's plan") == _typing().NOTE_NOT_VERIFIED
-    assert app.text == "the bed's plan"
+@pytest.mark.parametrize(
+    "text, shows",
+    [
+        ("the bed's plan", lambda text: text.replace("'", "\u2019")),
+        ('say "hello"', lambda text: text.replace(' "', " \u201c").replace('o"', "o\u201d")),
+        ('"Hallo"', lambda text: text.replace('"H', "\u201eH").replace('o"', "o\u201c")),
+        ("good morning", str.capitalize),
+    ],
+)
+def test_capitals_and_quotes_the_app_changes_are_no_missing_text(app: FakeApp, text, shows):
+    """TextEdit does both by itself. A text said to be in doubt is typed a second time."""
+    app.per_read, app.shows = 1, shows
+    note = _type(text)
+    assert note == _typing().NOTE_OTHER_LETTERS
+    assert "do not type them again" in note
+    assert app.text == text
+
+
+@pytest.mark.parametrize(
+    "text, shows",
+    [
+        ("good morning", lambda text: text.capitalize()[:-1]),
+        ("Ma\u00dfe", lambda text: text.replace("\u00df", "ss")),
+    ],
+)
+def test_a_lost_letter_and_another_spelling_stay_in_doubt(app: FakeApp, text, shows):
+    app.shows = shows
+    assert _type(text) == _typing().NOTE_NOT_VERIFIED
+
+
+def test_the_same_text_there_before_in_other_capitals_proves_nothing(app: FakeApp):
+    app.text, app.takes, app.shows = "GOOD MORNING ", False, lambda text: f"{text}{next(ticks)}"
+    ticks = iter(range(10**6))
+    assert _type("good morning") == _typing().NOTE_NOT_VERIFIED
+
+
+def test_a_long_text_says_once_that_the_app_changed_capitals(app: FakeApp):
+    text = "good morning, all. " * 25
+    assert len(text) > 2 * _typing().PART_CHARS
+    app.shows = str.capitalize
+    assert _type(text) == _typing().NOTE_OTHER_LETTERS
+    assert app.text == text
 
 
 def test_an_app_in_front_gets_the_text_as_before(app: FakeApp):
@@ -407,8 +445,8 @@ def test_what_was_sent_before_a_failure_still_arrives(app: FakeApp, monkeypatch)
 
 
 def test_a_text_the_editor_changed_is_not_taken_for_the_typed_one(app: FakeApp):
-    app.shows = str.capitalize
-    assert _type("hello") == _typing().NOTE_NOT_VERIFIED
+    app.shows = lambda text: text.replace("...", "\u2026")
+    assert _type("wait...") == _typing().NOTE_NOT_VERIFIED
 
 
 def test_a_reading_keeps_no_text(app: FakeApp):

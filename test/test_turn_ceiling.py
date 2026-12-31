@@ -396,6 +396,53 @@ def test_the_gate_is_yield_free() -> None:
     assert composed() is None  # a coroutine would be returned, not None
 
 
+def test_the_gate_admits_a_turn_last() -> None:
+    """``admitted`` runs once the channel's gate and the ceiling let the turn through,
+    and never for a turn the ceiling refuses."""
+    calls: list[str] = []
+    composed = gate(
+        "discord:DM-1",
+        lambda: calls.append("inner"),
+        ceiling=_ceiling(max_turns=1),
+        admitted=lambda: calls.append("admitted"),
+    )
+    composed()
+    assert calls == ["inner", "admitted"]
+    with pytest.raises(TurnCeilingExceeded):
+        composed()
+    assert calls == ["inner", "admitted", "inner"]
+
+
+def test_a_turn_the_channel_refuses_is_never_admitted() -> None:
+    class Closing(Exception):
+        pass
+
+    def _inner() -> None:
+        raise Closing
+
+    admitted: list[str] = []
+    composed = gate(
+        "discord:DM-1", _inner, ceiling=_ceiling(), admitted=lambda: admitted.append("x")
+    )
+    with pytest.raises(Closing):
+        composed()
+    assert admitted == []
+
+
+def test_a_prompt_sent_again_is_not_admitted_again() -> None:
+    """The re-send gate (``again``) asks the channel's gate alone."""
+    calls: list[str] = []
+    composed = gate(
+        "discord:DM-1",
+        lambda: calls.append("inner"),
+        ceiling=_ceiling(max_turns=1),
+        admitted=lambda: calls.append("admitted"),
+    )
+    composed()
+    getattr(composed, "again")()
+    assert calls == ["inner", "admitted", "inner"]
+
+
 # ──────────────── a turn this gateway generated ────────────────
 
 

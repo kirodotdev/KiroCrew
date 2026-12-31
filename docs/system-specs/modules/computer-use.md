@@ -3840,14 +3840,17 @@ the text was typed. `type_text_macos` has one rule for every app and no list of 
 - The window is borrowed before anything is sent, not after a look at what went wrong:
   a formula without its first character is already in the sheet by then.
 - The window is kept until the app has the text. Seen means one thing: the text stands
-  in the reading once more than before, as it was typed, the reading grew by its length,
+  in the reading once more than before, the reading grew by its length,
   since a part of a repeated text looks like the whole, and it then stood still for
   `QUIET_SECS` (1 s), since an editor that closes a bracket or indents a line by itself
   shows a text before it has the last key. Standing still alone is no proof: a slide may
   not show an edit at all, and a quick accessibility answer does not mean that the keys
   are done (PowerPoint lost the end of a title that way). So the wait then lasts 1 s and
   0.05 s for each character, at most 5 s more while something changes, and the result
-  says to check (`NOTE_NOT_VERIFIED`). An element that is gone ends the wait at once;
+  says to check (`NOTE_NOT_VERIFIED`). Capitals and the kind of a quote do not count,
+  since TextEdit makes "Good morning" of "good morning" by itself: such a text is there,
+  and the result says that the app changed it and not to type it again
+  (`NOTE_OTHER_LETTERS`). An element that is gone ends the wait at once;
   only a read that timed out is tried again. The window is given back only while the
   window server says clearly that the app is not in front: if the user brought it
   forward meanwhile, the focus is theirs.
@@ -4141,10 +4144,11 @@ read as frontmost it asks `menu_bar_macos.background_item`:
   which no language and no changed shortcut alters: AppKit's (`performClose:`, `terminate:`)
   and those Word and Excel give (`QuitApplication_MenuItem`). Any other named item is sent.
   Finder and TextEdit number theirs (`_NS:428`), which says nothing, so in such an app only the
-  usual editing chords are sent (Save, Undo, Redo, Select All, Copy, Cut, Paste, Find, Bold,
+  usual editing chords are sent (New, Save, Undo, Redo, Select All, Copy, Cut, Paste, Find, Bold,
   Italic, Underline). The rest refuses with that reason (`WHY_UNNAMED`): it could be a Close
   that a person put there. Known limit: a Close that a person put on one of these very chords
-  is sent. Titles are translated, and nothing else in the menu tells it apart.
+  is sent, on Cmd+N as on Cmd+S. The app still asks about unsaved changes. Titles are translated,
+  and nothing else in the menu tells it apart.
 - **A walk names nothing past its bounds**: `MAX_MENU_ITEMS` items, `MAX_MENU_DEPTH`
   menu levels below a bar item, or `MENU_READ_BUDGET_SECS` of reading. An item whose
   character no key of the current layout types (an arrow, a function key, Delete) is
@@ -4179,6 +4183,10 @@ closed (`Snapshot.menu_was`), through reads and until the next action, and a key
 them gets the same kind of answer (`what_changed.was_item`). That is said once: the same call after
 it means the element that has the number now. A read that was to go less deep, or to fewer rows, than
 the one before does not tell that a menu closed.
+
+A list of a page that is closed keeps its chosen item in the tree, right under its button. A key that
+confirms is not sent to that one either (`what_changed.of_closed_list`), each time: the item takes no
+key, and the list that has the focus sends the form off with it (measured in Chrome).
 
 Chrome has an open list twice in its tree, in the page and as the menu that macOS draws. A press on
 the page's item sets the choice and leaves the menu open, and a second press takes the choice back

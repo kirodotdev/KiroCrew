@@ -8775,6 +8775,10 @@
     "account_and_settings": "Conta e configurações"
   },
   "pages": {
+    "cardSecret": {
+      "not_found": "Esta proposta já foi respondida ou expirou. Peça a {{name}} para propor de novo.",
+      "title": "Salvar um segredo"
+    },
     "crewPopoutFrame": {
       "this_crew_is_not_connected": "Esta crew não está conectada. Conecte-a na janela principal e destaque novamente.",
       "this_pop_out_cannot_be_opened": "Esta janela destacada não pode ser aberta aqui."

@@ -8775,6 +8775,10 @@
     "account_and_settings": "Account e impostazioni"
   },
   "pages": {
+    "cardSecret": {
+      "not_found": "Questa proposta ha già avuto risposta oppure è scaduta. Chiedi a {{name}} di riproporla.",
+      "title": "Salva un segreto"
+    },
     "crewPopoutFrame": {
       "this_crew_is_not_connected": "Questa crew non è connessa. Connettila nella finestra principale, poi riapri il pop-out.",
       "this_pop_out_cannot_be_opened": "Questo pop-out non può essere aperto qui."

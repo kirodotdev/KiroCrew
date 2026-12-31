@@ -16,6 +16,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -37,6 +38,7 @@ from kiro_crew.computer_use.types import (
     TOOL_PRESS_KEY,
     TOOL_TYPE_TEXT,
     TRAIT_EDITABLE,
+    TRAIT_EXPANDED,
     TRAIT_SELECTED,
     DriverResult,
     ElementRec,
@@ -1024,6 +1026,69 @@ class TestABrowserWindow:
         assert '= "Woodwork"' in _row(out, "Workshop")
         assert "press_key" not in [name for name, _ in page.calls]
         press()  # what has the number now is meant
+        assert "press_key" in [name for name, _ in page.calls]
+
+    @pytest.mark.parametrize("key", ["return", "Enter", "keypadenter", "+return", "space"])
+    def test_the_choice_of_a_closed_list_gets_no_key_that_confirms(self, page, key):
+        """It is on no screen. The list has the focus after a pick, and sent the form off."""
+        shown = self._shown(page, self._select("Woodwork", False))
+        assert shown.elements[6].value == "Woodwork"
+
+        def press(name: str) -> str:
+            return _dispatch(TOOL_PRESS_KEY, app=FAKE_FILES_APP.name, element_index=6, key=name)
+
+        for _ in range(2):  # not only once: the number is still that item's
+            out = press(key)
+            assert out.startswith(f"{key} was not sent, because that item was the choice of a list")
+            assert '= "Woodwork"' in _row(out, "Workshop")
+        assert "press_key" not in [name for name, _ in page.calls]
+        assert press("down").startswith("sent down")
+
+    @pytest.mark.parametrize("swept", [False, True], ids=["expired", "swept"])
+    def test_a_state_that_expires_during_the_checks_still_tells_it(self, page, monkeypatch, swept):
+        self._shown(page, self._select("Pottery"), drawn="Pottery")
+        self._shown(page, self._select("Woodwork", False))
+        index, check = cu_index.get_shared_index(), cu_tools.policy.check_app
+        held = partial(index.held, FAKE_FILES_APP.window_key, session_key=_SESSION)
+        was = held().menu_was
+
+        def slow(*args, **kwargs):
+            monkeypatch.setattr(index, "_ttl", -1.0)
+            if swept:  # by its own thread: the rows are gone
+                index.sweep()
+            return check(*args, **kwargs)
+
+        monkeypatch.setattr(cu_tools.policy, "check_app", slow)
+        out = _dispatch(TOOL_PRESS_KEY, app=FAKE_FILES_APP.name, element_index=6, key="return")
+        assert out.startswith("return was not sent, because that item was the choice of a list")
+        assert was and held().menu_was == was  # and what the other numbers were
+
+    def test_that_answer_does_not_end_what_other_numbers_were(self, page):
+        """The items of the list that closed had numbers that a button of the form can have now."""
+        self._shown(page, self._select("Pottery"), drawn="Pottery")
+        page.stage_tree(FAKE_FILES_APP.key, _window(self._tree(self._select("Woodwork", False))))
+        _get_state()
+        held = partial(
+            cu_index.get_shared_index().get, FAKE_FILES_APP.window_key, session_key=_SESSION
+        )
+        was = held().menu_was
+        assert was and 6 not in was
+        for more in (frozenset(), frozenset({6})):  # its own number too, with a second list
+            cu_index.get_shared_index().put(
+                replace(held(), menu_was=was | more), session_key=_SESSION
+            )
+            _dispatch(TOOL_PRESS_KEY, app=FAKE_FILES_APP.name, element_index=6, key="return")
+            assert held().menu_was == was | more
+        assert "press_key" not in [name for name, _ in page.calls]
+
+    def test_an_item_right_under_a_list_that_is_open_gets_the_key(self, page):
+        select = self._select("Woodwork", False)
+        shown = self._shown(page, replace(select, traits=(TRAIT_EXPANDED, *select.traits)))
+        # Its number was an item of another menu before, which does not matter now.
+        cu_index.get_shared_index().put(
+            replace(shown, menu_was=frozenset({6})), session_key=_SESSION
+        )
+        _dispatch(TOOL_PRESS_KEY, app=FAKE_FILES_APP.name, element_index=6, key="return")
         assert "press_key" in [name for name, _ in page.calls]
 
     def test_the_choice_under_a_closed_list_does_not_keep_it_waiting(self, page, monkeypatch):

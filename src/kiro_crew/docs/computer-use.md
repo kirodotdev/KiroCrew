@@ -251,7 +251,7 @@ while the app is in the background: it goes to the window the agent works in, an
 you have in front stays in front. Shortcuts that quit the app or close, hide or minimize its
 window are refused there. Browsers, Electron apps and the app you have in front still get
 the shortcut. Some apps, Finder and TextEdit for example, do not name what their menu items
-do: there only the usual editing shortcuts are sent, such as Save, Undo, Copy and Paste. If
+do: there only the usual editing shortcuts are sent, such as New, Save, Undo, Copy and Paste. If
 you gave Close one of exactly those shortcuts in such an app, the agent cannot tell, and
 sending it closes the window; the app still asks about unsaved changes as it does when you
 press it. A shortcut the agent does send to an app in the background goes as a key press
