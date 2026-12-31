@@ -1397,7 +1397,10 @@ binds to its own turn's tool rows (the bind window compares the row's timestamp
 with them), however long ago the turn ran. A running card whose record already finished takes it only when its anchor row sits inside that window; otherwise
 it stays unbound until its own turn's record arrives. With the gateway's start the window
 opens only 10 s before it (`BIND_LEAD_MS`): the row is the call that opened the
-turn, so an earlier turn's row, mounted first after a reload, cannot claim it. Frames are BINARY messages in the
+turn, so an earlier turn's row, mounted first after a reload, cannot claim it. It closes
+at the gateway's end: a call after that belongs to a later turn. On a side where the
+gateway sent no time there is a slack of two minutes (`BIND_SLACK_MS`): both sides for an
+older gateway, the end for a turn that ended while the person holds the browser. Frames are BINARY messages in the
 shared live-frame shape (`live_frames.py`, read by `website/src/live/liveFrame.ts`): a
 4-byte big-endian header length, a UTF-8 JSON header
 (`{"type":"browser_frame","session_key","stream","seq","w","h","mask":[[x,y,w,h],...]}`),
@@ -1737,7 +1740,12 @@ holds no turn can start, so the press is refused and the button stays.
 
 One card per turn, attached to the turn's first `browser` call (anchor =
 `tool_call_id`, else `ts`), rendered after the turn's last browser row and never
-folded. A browser row is recognised by the stamped `tool_name` when there is one
+folded. A turn that was cut and goes on (a `recovery` or `user_replay` row,
+`startsNewTurnPart`) has a record for each part, since the cut ends the record. Its card
+is attached to the first `browser` call of the newest part that has one; what the agent
+browsed before the cut stays in the big view's turn list. In a Bot's chat such a row ends
+the card, as an answer does, and the next `browser` call gets a new one; the ended card
+then claims no record any more and keeps the one it has. A browser row is recognised by the stamped `tool_name` when there is one
 (`browser` or a server-qualified `…/browser`, `…::browser`, `…___browser`) and
 otherwise by its pill text, which for the managed-MCP tool reads
 `Tool: @kirocrew-core/browser` (or the older wrench lead) -- the `@server/tool` form every MCP call arrives in; a new `turn_id` closes the previous record as done. Takeover grows the
