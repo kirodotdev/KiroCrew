@@ -110,8 +110,8 @@ def hook_entry_key(entry: Any) -> str:
     """
     command = entry.get("command") if isinstance(entry, dict) else None
     if isinstance(command, str):
-        # Here, not at the top: the materializer imports this module's callers.
-        from kiro_crew.agent_materialization.kiro_hooks import _spec_hook_line
+        # Here, not at the top: the agent facade imports this module's callers.
+        from kiro_crew.agent import _spec_hook_line
 
         entry = {**entry, "command": _spec_hook_line(command)}
     return _canon(entry)
