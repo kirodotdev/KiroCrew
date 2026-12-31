@@ -143,18 +143,17 @@ def joint_write_layer(
     the Seatbelt plan, whose home-wide write deny would otherwise cover them. *held* is
     the plan host's containment test.
     """
-    if layer.write_dirs is None:
+    write_dirs = layer.write_dirs
+    if write_dirs is None:
         return JointWrites(exceptions, app_exceptions, (), ())
     roots = layer.readonly_roots()
 
     def listed(entries: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(
-            e
-            for e in entries
-            if not os.path.isabs(e) or not held(e, roots) or held(e, layer.write_dirs)
+            e for e in entries if not os.path.isabs(e) or not held(e, roots) or held(e, write_dirs)
         )
 
-    writes = tuple(w for w in layer.write_dirs if not held(w, app_roots) and operator_allows(w))
+    writes = tuple(w for w in write_dirs if not held(w, app_roots) and operator_allows(w))
     opened = (
         spelling
         for w in windows
