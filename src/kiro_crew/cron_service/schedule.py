@@ -1198,32 +1198,65 @@ def _cron_occurrence_ts(expr: str, ts: float, tz: tzinfo) -> float | None:
 
 #: The longest gap between two timer ticks whose skipped cron minutes still run. A
 #: tick lands late when the loop or the worker thread its store scan waits on is
-#: busy; a longer gap is a host that slept, which nothing catches up.
+#: busy; a longer gap is a host that slept, which nothing catches up but a routine.
 _LATE_TICK_GRACE_SECS = 10 * 60
+
+#: How late a routine that works in apps (``CronJob.works_in_apps``) still runs, once: it needs
+#: the person's screen, which was asleep, locked or in use at its time.
+LATE_ROUTINE_SECS = 4 * 3600.0
+
+
+def _minute_counts(job: CronJob, at: datetime) -> bool:
+    """Whether *job*'s expression matches the minute of *at*, a time in the job's zone. A routine
+    looks back for hours, over a midnight too, so a day it skips hides none of the day before."""
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    if job.works_in_apps is True and at.strftime("%Y-%m-%d") in job.skip_dates:
+        return False
+    return bool(seams.cron_expr_matches(job.schedule.cron_expr or "", at))
 
 
 def _skipped_cron_minute(job: CronJob, now: float, since: float | None, tz: tzinfo) -> float | None:
     """The start of the cron minute a late timer tick skipped, which is due now, or ``None``.
 
-    ``since`` is the previous tick, at most the grace before ``now``. The minute is the
+    ``since`` is the previous tick, at most the grace before ``now``. For a routine it may be
+    any time ago, and the last :data:`LATE_ROUTINE_SECS` count. The minute is the
     latest one after its minute and before ``now``'s that the expression matches, after
     the job's creation and its last run's end, and not before a failure backoff ends. A
     process's first tick has no ``since``.
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
-    if since is None or not job.schedule.cron_expr or now - since > _LATE_TICK_GRACE_SECS:
+    if since is None or not job.schedule.cron_expr:
+        return None
+    if job.works_in_apps is True:
+        since = max(since, now - LATE_ROUTINE_SECS)
+    elif now - since > _LATE_TICK_GRACE_SECS:
         return None
     floor = max(since, job.created_ts, job.last_run_ts or 0.0)
     backoff_end = job.failure_backoff_until() or 0.0  # often a slot itself, which is due
     minute = (int(now) // 60 - 1) * 60
     while minute > floor and minute >= backoff_end:
-        if seams.cron_expr_matches(
-            job.schedule.cron_expr, seams.datetime.fromtimestamp(minute, tz=tz)
-        ):
+        if _minute_counts(job, seams.datetime.fromtimestamp(minute, tz=tz)):
             return float(minute)
         minute -= 60
     return None
+
+
+def routine_time(job: CronJob, now: float, since: float | None) -> float | None:
+    """When the time of the routine *job* came, which is due at *now* (:func:`is_due`): how long
+    it may still wait counts from there. ``None``, from now, for one with an interval, which is
+    for no part of the day and runs however late it is found, and for any other job."""
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    if job.works_in_apps is not True or job.schedule.kind == "every":
+        return None
+    if job.schedule.kind == "at":
+        return job.schedule.at_ts
+    tz = _job_tz(job)
+    if _minute_counts(job, seams.datetime.fromtimestamp(now, tz=tz)):
+        return float(int(now) // 60 * 60)
+    return _skipped_cron_minute(job, now, since, tz)
 
 
 def is_due(job: CronJob, now: float, since: float | None = None) -> bool:
@@ -1249,7 +1282,7 @@ def is_due(job: CronJob, now: float, since: float | None = None) -> bool:
     elif job.schedule.kind == "cron" and job.schedule.cron_expr:
         tz = _job_tz(job)
         dt = seams.datetime.fromtimestamp(now, tz=tz)
-        if not seams.cron_expr_matches(job.schedule.cron_expr, dt):
+        if not _minute_counts(job, dt):
             skipped = _skipped_cron_minute(job, now, since, tz)
             if skipped is None:
                 return False

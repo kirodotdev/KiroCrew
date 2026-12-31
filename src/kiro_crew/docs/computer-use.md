@@ -242,6 +242,10 @@ When the agent opens an app, macOS starts it behind the app you are using, so
 your typing keeps going where it was. Some apps still bring themselves to the
 front as they finish starting.
 
+The agent sees whether a switch, a check box or a radio button is on, in apps and on web
+pages. After each action it is told what is different in the window, or that nothing is. What
+you typed in a field is not repeated there.
+
 A Cmd shortcut that belongs to one of an app's menus, such as Cmd+S for File > Save, works
 while the app is in the background: it goes to the window the agent works in, and the app
 you have in front stays in front. Shortcuts that quit the app or close, hide or minimize its
@@ -955,8 +959,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   click or a keystroke does.
   A new chat starts with Claude Sonnet 5.6, low effort and the approval mode
   **Approve for me**: the engine judges each step, such as a click, a command or a file change.
-  What it finds safe runs without a card, what it is unsure of asks you, and what it finds
-  unsafe is refused. That also holds for what you say in hands-free voice, and for what
+  What it finds safe runs without a card. What it is unsure of or finds unsafe, such as a
+  message to somebody else, asks you first, and the card of a flagged step says why.
+  That also holds for what you say in hands-free voice, and for what
   somebody else says near the microphone. To be asked before the agent clicks, types or changes
   a file, and before a command that does more than look something up, open the chat in the
   dashboard and pick **Normal** under the message box; the model and the effort are there too.
@@ -1229,17 +1234,22 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
 - **Routines.** Ask for work at a time, such as "Every weekday at 9, open the dashboards and
   write my summary in Notes." The agent makes it as it makes any scheduled job, with no extra
   card, and tells you its name, its time and the app it works in. Only your own request in the
-  panel can make one, for once a day at most. When it is due it runs in a new chat of the panel,
+  panel can make one, as often as you like, such as every hour. When it is due it runs in a chat of its own in the panel, the same one each time,
   with the same Stop and pause as a request of yours, and says which routine it is. It works in the app itself. Every
-  click and keystroke asks you first, so somebody must be there; a step that nobody
-  allows within two minutes ends that run, and you are told so. To let it work alone, open it on the Schedule page and set its **Approval** to
+  click and keystroke asks you first, and waits ten minutes for you. With no answer that run ends, and the Schedule page
+  says so. A question about a command or a file edit stays open instead, and the routine goes on when you press **Allow**.
+  With Claude Code as the harness, one about a command waits ten minutes too. An open question holds back only the same routine:
+  others run when they are due, and the panel then shows the question again. A routine that is paused at its question holds the others back until you press **Resume** or **Stop**. After you stop such a routine, answer the question on the chat page.
+  If you press **Allow** while another routine works, the command runs, but clicks and typing have to wait until that one is over.
+  To let it work alone, open it on the Schedule page and set its **Approval** to
   **Trust**. That covers everything it does while it runs, commands and connectors too, not only the
-  one app, and ends when you change its words or its time. For the run that is going it also ends as soon as
-  you write in its chat, also from a chat app, or to one of its helpers. On a shared Crew only you can set Trust on it, start it or resume it. It is skipped while a request of yours is
-  going, while the Mac is locked and while Kiro Crew is closed. The panel comes up by itself
-  when the routine starts, also when it was hidden, and stays there. Before you start one yourself, open the panel once after you
-  start Kiro Crew. The Schedule page lists it, says why it did not run, and is where you pause or
-  remove it; Stop ends one run and not the schedule. If you change its words or its time there,
+  one app. For the run that is going it also ends as soon as
+  you write in its chat, also from a chat app, or to one of its helpers. On a shared Crew only you can set Trust on it, start it or resume it. While a request of yours or another routine is going, or the Mac is
+  locked or asleep, it waits, and runs once when that is over. It waits up to four hours; after that, and while Kiro Crew is
+  closed, that run is left out. One with an interval, such as every two days, runs as soon as the Mac is awake, however late. The panel comes up by itself
+  when the routine starts, also when it was hidden or you started it yourself, and stays there. The Schedule page lists it, says why it did not run, and is where you pause or
+  remove it; Stop, in the panel or on the chat page, ends one run and not the schedule, and a routine that waits starts a minute later at the earliest. You can change its words and its times there; new times leave out a run that waits. If an
+  agent, an import or somebody else changes them,
   it is paused: ask for it again in the panel. Resumed, it is an ordinary job, which works in apps
   with nothing on screen to stop it.
 - **The menu bar icon.** It shows what you should not miss: a small bell when the panel

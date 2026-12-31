@@ -485,7 +485,8 @@ class CronJob:
     owner_member_id: str = ""
     owner_approval_mode: str = ""
     # The person asked for it in the desktop agent's panel, so it works in their apps as a run of
-    # that agent (``dashboard.desktop_routine``). A change of its words or time clears it and pauses the job.
+    # that agent (``dashboard.desktop_routine``). A change of its words or time that the owner did not
+    # make on the Schedule page clears it and pauses the job.
     works_in_apps: bool = False
     # Such a change did that (:meth:`end_routine`), and nobody resumed the job since: it is paused
     # for it. Kept apart from ``last_error``, which says how its last run went.

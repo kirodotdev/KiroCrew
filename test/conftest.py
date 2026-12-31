@@ -701,6 +701,7 @@ from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest
     _forget_shared_crew_access_set,
     _forget_unadmitted_turns,
     _reset_ssm_invite_store,
+    _restore_tailnet_access_answer,
 )
 from conftest_resets_skill_catalog import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_shared_skill_walks,
@@ -1178,7 +1179,10 @@ def _reset_overlay_refresher():
     """Clear the MCP broker's overlay-refresh hook after each test.
 
     A test that starts a broker registers its orchestrator's refresh in a module
-    global; left set, a later test's app registration would call into it. The module
+    global (``_refresher``, with the broker restart beside it in ``_restarter`` and
+    its target map in ``_targets``, which the same call clears); left set, a later
+    test's app registration would
+    call into it. The module
     is read through ``sys.modules``: one never imported holds no hook, and an import
     here would run while the test's own ``sys.modules`` patches still hold.
     """

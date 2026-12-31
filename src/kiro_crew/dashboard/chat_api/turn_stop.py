@@ -1232,8 +1232,11 @@ async def api_chat_slot_stop(request: web.Request) -> web.Response:
     force = request.query.get("force", "").lower() == "true"
     if not request_app and request.get("internal_auth") is not True:
         from kiro_crew.computer_use import desktop_agent
+        from kiro_crew.dashboard.handlers.computer_use_desktop_agent import bound_agent
 
         desktop_agent.end_drawings("the person pressed Stop", f"dashboard:{slot.key}")
+        if (agent := bound_agent(state)) is not None:
+            agent.person_stopped(slot)  # no routine that waits starts right behind it
     from kiro_crew.dashboard.stop_retry import ONCE_KEY
 
     # The audit has to name who asked: ``stop_slot_turn`` defaults its

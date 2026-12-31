@@ -1895,7 +1895,7 @@
       "yolo_approves_everything": "YOLO approva senza scheda, compresa la maggior parte delle regole di blocco che hai attivato.",
       "normal_line": "Chiede prima di fare modifiche.",
       "reads_line": "Cerca anche nella memoria e nelle chat passate.",
-      "approve_for_me_line": "Approva le azioni di routine. In caso di dubbio chiede o rifiuta.",
+      "approve_for_me_line": "Approva le azioni di routine. In caso di dubbio chiede.",
       "trust_line": "Chiede solo per le azioni rischiose.",
       "yolo_line": "Approva tutto tranne i limiti fissi e le regole con stop YOLO.",
       "how_approvals_work_link": "Vedi i dettagli delle modalità",
@@ -6772,7 +6772,30 @@
     "restartRequiredBadge": {
       "label": "ha effetto dopo un riavvio",
       "tooltip": "Questa impostazione non può cambiare mentre {{productName}} è in esecuzione. Il valore salvato viene conservato e applicato al prossimo riavvio di {{productName}} (Impostazioni → Informazioni, oppure il terminale da cui lo hai avviato).",
-      "schema_unavailable": "Impossibile verificare se questa impostazione richiede un riavvio."
+      "schema_unavailable": "Impossibile verificare se questa impostazione richiede un riavvio.",
+      "parts": {
+        "cron_pool": {
+          "interrupts": "Nessun cron viene fermato. I cron di script e di comando già in esecuzione o in attesa finiscono nel pool attuale; il successivo gira in un pool della nuova dimensione.",
+          "label": "Modificarlo riavvia il pool di worker cron",
+          "consequence": "Nessun cron viene fermato; il prossimo gira nel nuovo pool."
+        },
+        "kas_engines": {
+          "interrupts": "Le risposte già in corso finiscono prima. La risposta successiva di ogni chat parte su un agente riavviato con le nuove impostazioni e riprende la conversazione da dove era. Anche le nuove chat, i sotto-agenti e le esecuzioni in background partono su agenti riavviati.",
+          "label": "Modificarlo riavvia l'agente di ogni chat",
+          "consequence": "Le risposte in corso finiscono prima e ogni chat riprende da dove era."
+        },
+        "mcp_broker": {
+          "interrupts": "Una chiamata a uno strumento aperta su un server MCP condiviso fallisce e si può ripetere. L’agente di ogni chat si riavvia alla fine della sua risposta e mantiene la conversazione. Le iscrizioni alle risorse riprendono. Un accesso tenuto solo in memoria viene chiesto di nuovo.",
+          "label": "Modificarlo riavvia i server MCP condivisi",
+          "consequence": "Le chiamate agli strumenti aperte sui server MCP condivisi falliscono, e un server che teneva l'accesso solo in memoria lo richiede di nuovo."
+        },
+        "mcp_subscriptions": {
+          "interrupts": "Nessuna chat viene interrotta. Ogni iscrizione alle risorse si ricollega e riprende da dove era stata salvata. Un aggiornamento che aspetta ancora di risvegliare la sua chat viene scartato; il successivo risveglia la chat.",
+          "label": "Modificarlo riavvia le iscrizioni alle risorse",
+          "consequence": "Nessuna chat viene interrotta; ogni sottoscrizione si riconnette."
+        }
+      },
+      "gateway_wide": "Questo riguarda ogni chat di questo gateway, non solo questo Bot."
     },
     "lockedByPolicyBadge": {
       "label": "Bloccato dai criteri",
@@ -8399,6 +8422,10 @@
       "restore": "Ripristina",
       "restoring": "Ripristino…",
       "restore_failed": "Impossibile ripristinare questa skill. Riprova."
+    },
+    "safetyFlag": {
+      "flagged": "Il controllo di sicurezza di Kiro ha segnalato questo passaggio.",
+      "reason": "Segnalato: {{reason}}"
     },
     "softConfirm": {
       "high_risk": "Rischio alto: questo comando cloud non si può annullare. Consenti una volta lascia passare solo questa chiamata.",
@@ -13780,7 +13807,7 @@
         "signed_in_body_no_refresh": "Gli agenti vengono eseguiti con questo account Kiro. Questo accesso non può rinnovarsi da solo. Accedi di nuovo prima che scada.",
         "search_label": "Esci o cambia account Kiro",
         "search_description": "Esci dall’accesso a Kiro usato dai tuoi agenti, oppure accedi con un altro account.",
-        "api_key_ignored": "KIRO_API_KEY è impostata, ma Kiro Agent non la usa. Per accedere con la chiave, imposta <settingRef/> su true e riavvia {{productName}}.",
+        "api_key_ignored": "KIRO_API_KEY è impostata, ma Kiro Agent non la usa. Per accedere con la chiave, imposta <settingRef/> su true.",
         "api_key_sign_in_wins": "Viene usato il tuo accesso a Kiro al posto di KIRO_API_KEY.",
         "api_key_in_use_title": "In esecuzione con KIRO_API_KEY",
         "api_key_in_use_body": "Kiro Agent accede con la KIRO_API_KEY impostata su questo computer. Non devi accedere qui. Se accedi qui sotto, Kiro Agent userà quell’account.",
@@ -15149,7 +15176,7 @@
         "embedding": "Embedding",
         "embedding_provider": "Provider di embedding",
         "enable_dynamic_mcp_tool_discovery_via_kiro_cli_t": "Attiva il rilevamento dinamico degli strumenti MCP. Ha effetto dalla prossima sessione di Kiro Agent.",
-        "immediate_auto_approves_all_tools_interactive_as": "Si applica dopo un riavvio del gateway. 'auto' approva tutti gli strumenti; 'interactive' chiede prima di ciascuno.",
+        "immediate_auto_approves_all_tools_interactive_as": "'auto' approva tutti gli strumenti; 'interactive' chiede prima di ciascuno.",
         "inherited_provider": "ereditato ({{provider}})",
         "kirocrew_agents": "Bot",
         "max_age_for_pooled_processes_0_disables_expiry": "Riavvia un agente in attesa dopo questi secondi. 0 lo tiene finché una chat non lo usa.",
@@ -17966,16 +17993,15 @@
         "turns_off_at_restart": "si disattiva al riavvio",
         "event_subscriptions": "Lascia che gli strumenti di questo computer scrivano da soli a una chat",
         "event_subscriptions_hint": "Il messaggio arriva da uno strumento di questo computer a cui l’agente della chat ha chiesto di fargli sapere com’è andata. Se è disattivato, ciò che le chat hanno chiesto viene conservato per quando lo riattivi.",
-        "event_subscriptions_effect": "Se è attivo, una chat lo sa appena uno strumento risponde, senza che tu debba controllare. Poi agisce senza che nessuno guardi. Se è disattivato, dopo il prossimo riavvio nessuno strumento può inviare messaggi a una chat.",
+        "event_subscriptions_effect": "Se è attivo, una chat lo sa appena uno strumento risponde, senza che tu debba controllare. Poi agisce senza che nessuno guardi. Se è disattivato, nessuno strumento può inviare messaggi a una chat.",
         "resource_subscriptions": "Avvisa una chat quando cambia un file o una pagina che segue",
         "resource_subscriptions_hint": "L’agente di una chat può seguire un file o una pagina e sapere quando cambia. Ciò che le chat seguono viene conservato e riparte quando riattivi questa opzione.",
-        "resource_subscriptions_effect": "Se è attivo, una chat lo sa appena cambia un file o una pagina che segue, senza che tu debba controllare. Poi agisce senza che nessuno guardi. Se è disattivato, non si segue nulla di nuovo, e ciò che si segue ora si ferma al prossimo riavvio.",
+        "resource_subscriptions_effect": "Se è attivo, una chat lo sa appena cambia un file o una pagina che segue, senza che tu debba controllare. Poi agisce senza che nessuno guardi. Se è disattivato, non si segue nulla di nuovo, e ciò che si segue ora si ferma.",
         "event_service": "Aggiornamenti di file e pagine in attesa sicura per una chat occupata",
         "event_service_effect": "Se è attivo, un riavvio non perde un aggiornamento di file o pagina che attende una chat occupata. Poi la chat agisce senza che nessuno guardi. Se è disattivato, un riavvio perde gli aggiornamenti di file e pagine che attendono una chat occupata.",
         "event_service_hint": "Un aggiornamento di file o pagina per una chat occupata aspetta finché la chat non può riceverlo, che questa opzione sia attiva o no.",
         "needs_resource_subscriptions": "Richiede l’interruttore qui sopra: funziona solo mentre quell’interruttore è attivo.",
         "needs_resource_subscriptions_saved_on": "Disattivato per ora: salvato come attivo, ma funziona solo mentre l’interruttore qui sopra è attivo.",
-        "needs_resource_subscriptions_saved_on_running": "Salvato come attivo: funziona solo mentre l’interruttore qui sopra è attivo.",
         "needs_setup": "Serve una configurazione: non può funzionare prima di una configurazione da fare una sola volta. <docs>Mostrami come</docs>",
         "webhook_inbox": "Messaggi di altri programmi in attesa sicura per una chat occupata",
         "webhook_inbox_effect": "Se è attivo, un messaggio di un server di build o di un altro programma che attende una chat occupata viene conservato durante un riavvio. Poi la chat agisce senza che nessuno guardi. Se è disattivato, un riavvio perde i messaggi che attendono una chat occupata.",
@@ -19024,7 +19050,6 @@
         "tailnet_origin_label": "Origine della dashboard",
         "tailnet_pin_caveat_tracking_link": "Il blocco della sessione per dispositivo non può funzionare dietro tailscale serve, e un link della dashboard si apre da qualsiasi dispositivo della tua tailnet. Tratta il link come una password. <link/>",
         "tailnet_pin_caveat_link": "Issue di tracciamento #1762",
-        "tailnet_restart_note": "Ha effetto dopo il riavvio di {{productName}}.",
         "tailnet_section": "Origine tailnet",
         "tailnet_state_active": "Attivo",
         "tailnet_state_off": "Disattivato",
@@ -19145,7 +19170,6 @@
           "protect_terminal_note": "I comandi eseguiti fuori dalla sandbox di {{productName}} (sandbox disattivata, sessioni macOS affidate alla sandbox di kiro-cli, Windows), o in una chat il cui agente è stato avviato prima di attivare questa opzione, possono comunque cambiare queste regole.",
           "ask_label": "Chiedimi prima di eseguire strumenti impostati sull'approvazione automatica nelle impostazioni di un server di strumenti",
           "ask_desc": "Gli strumenti che hai impostato su Consenti sempre, da una scheda di approvazione o in Server MCP, continuano a essere eseguiti senza chiedertelo.",
-          "restart_note": "Ha effetto dopo il riavvio di {{productName}}.",
           "saved_on": "Salvato: attivo",
           "saved_off": "Salvato: disattivo",
           "in_force_on": "Attivo per ora, perché {{productName}} non è riuscito a leggere per intero le sue impostazioni. Un clic non lo disattiva prima di allora.",
@@ -19211,7 +19235,7 @@
           "trace_ready": "Pronto · {{tool}}, {{mode}}, {{edition}}. Premi Riproduci o Passo.",
           "parts_title": "Componenti",
           "footnote": "Regole ipotetiche, una per ambito. Le tue regole reali non vengono lette. La pallina è una chiamata a uno strumento. L’altezza di un perno è la sua regola (nessuna, valuta, consenti, chiedi, nega), e la trave poggia sulla più rigida.",
-          "footnote_not_shown": "Non mostrati: gli allow predefiniti e gli ask espliciti di Approva per me, la scheda di deroga per le tue regole deny, il limite di errori di Approva per me, i percorsi protetti di Kiro, la shell in un’area di lavoro non attendibile e i sottoagenti.",
+          "footnote_not_shown": "Non mostrati: gli allow predefiniti e gli ask espliciti di Approva per me, la scheda di deroga per le tue regole deny, i percorsi protetti di Kiro, la shell in un’area di lavoro non attendibile e i sottoagenti.",
           "rule_item": "{{scope}} {{effect}}",
           "controls": {
             "back_label": "Indietro di un passo",
@@ -19323,7 +19347,6 @@
           },
           "decided": {
             "scope": "la regola {{scope}}",
-            "classifier": "il classificatore di fiducia di Kiro Agent",
             "crew_deny_rows": "le righe deny di {{productName}}",
             "hook": "un hook PreToolUse",
             "latch": "il controllo solo per persone di {{productName}}",
@@ -19349,6 +19372,7 @@
             "handoff_auto": "request_permission va a {{productName}}, con l’etichetta autoApproval.",
             "handoff_consent": "request_permission va a {{productName}}, segnata come un ask di {{scope}}.",
             "handoff_both": "request_permission va a {{productName}}, con l’etichetta autoApproval e segnata come un ask di {{scope}}.",
+            "latch_flagged": "Segnalata come non sicura. Solo tu puoi approvarla.",
             "latch_locked": "Edizione LTS: un ask di {{scope}} spetta a una persona. Ogni approvazione automatica è bloccata.",
             "latch_ignored": "Edizione OSS: il segno di {{scope}} viene ignorato. Il fermo resta aperto.",
             "latch_open": "Nessun segno solo per persone. Il fermo resta aperto.",
@@ -19366,7 +19390,6 @@
             "mode_afm_untagged": "Approva per me richiede un’etichetta autoApproval. Questa chiamata non ce l’ha.",
             "mode_card": "{{mode}} non approva questo tipo di chiamata.",
             "end_ka_refused": "Rifiutata dentro Kiro Agent. {{productName}} non la vede mai.",
-            "end_ka_blocked": "Bloccata da Kiro Agent: ha rifiutato questa chiamata da sé. {{productName}} non è stato interpellato.",
             "end_ka_runs": "Eseguita dentro Kiro Agent. {{productName}} non viene mai interpellato.",
             "end_crew_deny": "Rifiutata dalle righe deny di {{productName}}.",
             "end_crew_hook": "Rifiutata da un hook PreToolUse.",
@@ -19380,7 +19403,6 @@
           "mode_approve_for_me": "Kiro Agent approva per te i comandi e le modifiche ai file di routine in questa chat. Ti chiede quando un’azione richiede il tuo giudizio.",
           "mode_approve_for_me_checks": "{{productName}} controlla prima ogni approvazione per comandi rischiosi, file sensibili, le tue regole di approvazione e gli hook.",
           "mode_approve_for_me_fails": "Se un controllo non passa, {{productName}} blocca l’azione o ti chiede.",
-          "mode_approve_for_me_blocks": "Anche Kiro Agent può bloccare un’azione. La sua riga mostra allora «Blocked by Kiro Agent».",
           "mode_approve_for_me_allows": "Le tue regole «consenti sempre» e i permessi predefiniti continuano a funzionare senza chiedere.",
           "mode_approve_for_me_off": "Resta spento per i messaggi da un canale, da una pianificazione o da chiunque non sia tu, e mentre si applica un profilo amministratore.",
           "mode_approve_for_me_logged": "Il registro di sicurezza annota ogni azione che Kiro Agent approva o blocca.",

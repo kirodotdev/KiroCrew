@@ -122,8 +122,8 @@ When Kiro Crew needs to run a tool (file write, bash command, etc.):
    set to interactive to it, and `!yolo off` switches back. While YOLO is off
    in the dashboard, as it is by default, `!yolo on` is refused; turn YOLO on in
    Settings > Security first. A `--slack-only` gateway has no Settings page and takes `!yolo on`.
-2. **Interactive mode** (opt in with `agent.approval_mode: "interactive"` or
-   `kirocrew gateway --approval interactive`, then restart the gateway): posts
+2. **Interactive mode** (opt in with `agent.approval_mode: "interactive"`, which
+   applies with no restart, or start with `kirocrew gateway --approval interactive`): posts
    Approve / Trust session / Deny buttons. For a request that takes a reason,
    socket mode adds **Deny with reason**, which opens a box for one; relay mode
    cannot open it, so it shows Deny alone. A channel in `review` mode, or a

@@ -189,6 +189,7 @@ class FakeNode:
     traits: tuple[str, ...] = ()
     focused: bool = False
     on: "bool | None" = None
+    mixed: bool = False
     described: bool = False
 
     @property
@@ -323,6 +324,8 @@ class FakeComputerUseBackend(ComputerUseBackend):
     #: The fake stands in for a native driver that confines points itself; the
     #: shared bounds floor is tested against backends that do not.
     confines_points_natively = True
+    #: Its walks take no time.
+    ends_walk_in_time = True
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -833,6 +836,7 @@ def _walk(
                 traits=node.visible_traits,
                 focused=node.focused,
                 on=node.on,
+                mixed=node.mixed,
                 described=node.described,
             )
         )

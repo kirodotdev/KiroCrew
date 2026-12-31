@@ -574,6 +574,11 @@ class TestDashboardPortSelection:
                 await orch._init_dashboard()
         assert start.await_args.kwargs["port"] == 0
         assert orch._dashboard_port == 54321
+        # The scheduler was there first: what needs the dashboard is wired now.
+        gate, waits = orch.cron_svc.set_routine_gate.call_args.args[0], AsyncMock()
+        with patch("kiro_crew.dashboard.desktop_routine.wait_to_start", waits):
+            await gate("job", "claim")
+        waits.assert_awaited_once_with(ds, "job", "claim")
         assert ds.no_crons is True
 
     @pytest.mark.asyncio

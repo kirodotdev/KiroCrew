@@ -1234,6 +1234,8 @@ class AcpEvent:
     child_calls_marked: bool = False
     #: KAS ``_meta.kiro.autoApproval.by`` (``classifier``/``preset``) on a request, else ``""``.
     kas_auto_approval: str = ""
+    #: KAS's line on a call it found unsafe and left to a person (``flagged_reason``), else ``""``.
+    kas_flagged: str = ""
     #: True when the shell this request's command would run in on Windows is KNOWN
     #: to start without loading a profile (``kas_engine_features.engine_shell_loads_no_profile``).
     #: False keeps the name-grant profile refusal.

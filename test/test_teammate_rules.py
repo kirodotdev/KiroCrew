@@ -773,7 +773,7 @@ def test_of_a_cards_steps_only_those_on_a_job_are_left_to_their_handler() -> Non
     ("routine", "extra", "applies"),
     [
         (False, {}, True),
-        # Other words end a routine, on the card as on the Schedule page.
+        # Other words on a card end a routine, also as the owner presses it: an agent wrote them.
         (True, {}, True),
         (True, {"approval_mode": "trust"}, False),
         (False, {"approval_mode": "trust"}, True),

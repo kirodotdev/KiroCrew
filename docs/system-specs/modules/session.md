@@ -8868,20 +8868,24 @@ from, so the `agent.recovery_*` knobs move every layer but that one.
 **Where the configured schedule is installed.** `RecoveryPolicy` imports no
 config (the MCP stub depends on it), so the two keys are pushed in from outside:
 `GatewayOrchestrator._init_subagents` calls `recovery.ladder.configure_default_ladder(cfg)`
-once, on the config the process already holds, and every `default_ladder()`
+on the config the process already holds, and every `default_ladder()`
 consumer — the chat runner's L1 branch, the runner adapter's `decide_recovery`,
 `task_executor`'s L3 backoff, `kirocrew doctor`'s ladder rows — then reads that
-one snapshot. That step, not the module table, is what a configured install runs;
+one ladder. That step, not the module table, is what a configured install runs;
 the table is the default. It sits in `_init_subagents` because that boot step is
 unconditional and precedes the task runner, the dashboard and any chat slot, i.e.
-every consumer above. The snapshot is one-shot, matching the keys' `restart=True`:
-a later call keeps the first schedule and the attempt counts recorded under it, so
-a knob change takes effect on the next start, and a ladder an earlier
-`default_ladder()` already built adopts the configured schedule rather than
-depending on boot order. L4 is skipped, being `pinned`. Two waits outside the
-ladder reach the same two keys the same way, from a config already in hand: a
-dependency wait through `taskq.dependency.coordinator_from_config` and a failed
-store re-open through `taskq_bridge.taskq_arm_reopen(cfg)`. That is why
+every consumer above. The same step subscribes the `recovery.ladder` applier
+(`kiro_crew/recovery_schedule.py::follow_recovery_schedule`), so a saved change of either key calls
+`configure_default_ladder` again with the new config: each call swaps in the new
+schedule and keeps the attempt counts already recorded, so the next retry of every
+layer waits on it, and a ladder an earlier `default_ladder()` already built adopts
+the configured schedule rather than depending on boot order. L4 is skipped, being
+`pinned`. Two waits outside the ladder reach the same two keys from a config in
+hand: a dependency wait through `taskq.dependency.coordinator_from_config`, which
+`SubagentManager.apply_limits` moves on a change with
+`DependencyCoordinator.set_backoff` (a wait already armed keeps its time), and a
+failed store re-open through `taskq_bridge.taskq_arm_reopen(cfg)`, which reads the
+config loaded for that attempt. That is why
 `kirocrew doctor` prints one number for the knob and not two.
 
 The layers read the schedule instead of holding literals:
@@ -9130,8 +9134,13 @@ Tests: `test/test_session_health.py`, `test/test_sessions_health_cache.py`,
 | Warm spare | _(in pool queue)_ | Until assigned | Pre-started kiro-cli |
 
 **Cold-start admission**: `SessionManager._start_sem` bounds provider starts local
-to one manager, at `agent.cold_start_concurrency` background permits
-(`restart=True`). The manager is built on the gateway boot path, so it sizes them
+to one manager, at `agent.cold_start_concurrency` background permits. A saved change
+of it, of `agent.runtime_spawn_concurrency` or of `agent.session_start_concurrency`
+resizes both cold-start queues from the new settings (`_on_config_change`,
+`PrioritySemaphore.resize`), after taking the host reading off the loop when none was
+taken yet, so a change to `auto` is not sized to the floor: a narrower queue admits no
+new start until fewer than its width hold a permit, and no start already in is
+cancelled. The manager is built on the gateway boot path, so it sizes them
 from the cached host reading without probing (the `auto` floor until the reading
 exists); the gateway's post-bind sizing task then grows them with
 `SessionManager.widen_cold_start_queues` (`PrioritySemaphore.widen_to`, which only
@@ -9141,8 +9150,8 @@ re-reads the host's available memory every 60 s while memory, not the cores, set
 rises, logging the widths then in force (`Cold-start concurrency widened: …`) whenever
 they moved, so a gateway that boots while memory is short does not keep that moment's
 widths. The cached reading's memory figure only rises
-(`session_start_sizing.refresh_host_capacity`), so nothing narrows and no width passes
-what the cores give. `agent.spawn_min_memory_gb` gates sub-agent starts only: for any
+(`session_start_sizing.refresh_host_capacity`), so no host reading narrows a width and
+no width passes what the cores give. `agent.spawn_min_memory_gb` gates sub-agent starts only: for any
 other start (a chat, a channel turn, a cron job, the warm pool) these widths' memory
 term is the only memory bound at the start gates, and a widened width is the one a
 gateway that booted with the memory free already keeps for its whole life, never a

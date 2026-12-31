@@ -2750,7 +2750,58 @@ Chrome's own (DNS rebinding) is not seen for a name that resolved here; the
 remote-address check runs only for an unresolved name, because behind a proxy a
 connection's remote address is the proxy's. Through a proxy, Chrome's or `http_get`'s, the
 proxy looks the name up again, so this rule holds there only as far as the proxy's own
-destination rules (the `http_get` row under [Security](#security)). The one exception is `dashboard.browser_local_origins`, an
+destination rules (the `http_get` row under [Security](#security)).
+
+**A local address the owner names** opens in the chat they name it in. The repository owner
+decided this on 2026-12-30; until then every such address had to be put on the list below first.
+What counts (`url_gate.named_origins`): `localhost`, `127.0.0.1`, `[::1]` or an RFC 1918 IPv4
+address in canonical dotted-quad, in one of three forms on one line: with its port, as
+`localhost:5173` (also with the full-width colon), a whole URL, or a port after the host, which is
+how speech is written down: `localhost 5173` with 4 or 5 digits, `localhost port 80` with 2 to 5. A
+number said so has to end there, at a space, a sentence's mark or a letter of a script without
+spaces, so `localhost 80%` is a load and no port. A host without a port names nothing, and the agent
+asks for it. Host and port are read whole, from one space to the next, by the parser the listed
+origins go through, so a part of either is none: not `localhost:5173` in `dev。localhost:5173`, nor
+port 8 in `localhost:8,080`. Only a quote or a bracket before an address, and such a mark or a
+sentence's after it, is not its own, and a Chinese, Japanese or Korean letter ends one as a space
+does, unless a `.`, `-` or `_` before it says that a host goes on (`dev.例localhost:5173`). What follows the `/` of an address is that address's, whatever it holds, so one inside another
+URL names nothing. Never a host name: one that answers an ordinary private address opens anyway, and one that
+answers loopback or a metadata address needs the list below. So no naming opens the metadata service,
+and the gateway's own port and origins stay refused as for a listed origin (one predicate,
+`url_gate.url_allowed`).
+
+Who names it (`dashboard/named_addresses.py`): the owner of this computer, with what they typed,
+pasted or dictated in a composer or the desktop panel, wherever it stands in their text, also in a
+quote or a block of code. The page sends the composer's text beside the message, as `typed`
+(`sendTurn.ts`), only while the field shows what the person put in and nothing else. Each mounted field
+keeps that for itself (`chat-core/composer/ownDraft.ts`), and what made an edit decides: typing, a
+paste, a drop, a correction and a deletion are the person's (the `insert…` and `delete…` input types),
+a set by the page, an undo and a redo are not. Once the field shows text that is not theirs, the draft
+stays so, whatever they add or take away, until the field is empty and they write anew.
+So a follow-up option, a widget's or a link's text, a picked mention, a rewritten prompt and any draft
+the page or an undo brings back bring none. The click on an option, a
+card's answer and a launch never carry the field, and neither does a text of more than 10,000
+characters. What the page adds to a message (collapsed pastes, quotes, references,
+files) is not in it. The chat's send route is the one reader. It takes the field from the owner's own
+dashboard request alone, not from a pane relayed from another machine, and keeps what it names once
+the send is accepted for a turn of its own (`send_race.commit_request`): a refused send, the repeat of
+an old one and words into a running turn name nothing. Nor does a message sent to steer (Steer, or
+Auto) that ends in a turn of its own: the page cannot tell before. So that the agent does not ask in a circle, the
+refusal has it end its turn with the question: the answer is a new turn then. So a channel, an app, a teammate, a scheduled job, another agent and a model have no way in.
+The field is no new authority: the same session may write the list below. A chat keeps the 32 named
+last, in memory (`_ChatSlot._named_origins`), each with the session key that the chat had then
+(`effective_session_key`), and only a turn in that session has them: another chat, a sub-agent, a
+session the chat is bound to later and a restarted gateway do not. Each change is audited
+(`browser_address_named`) with the origins and without the words.
+
+They travel with the gateway's own origins as `url_gate.Named` (`named_addresses.chat_origins`), so
+every check of an op has them: the address asked for, each landing, the look at the tab after the op,
+popups, frames and a quick ask. A redirect or a link is judged anew where it lands, so an address
+nobody named is refused also when a named one leads there. The shim, which hears no person, leaves
+such an address to the gateway (`url_gate.may_be_named`) and refuses the rest itself. The refusal asks
+for the address to be written in the chat only where that would open it (`how_to_open`).
+
+The other exception is `dashboard.browser_local_origins`, an
 operator-written list of exact local origins: `localhost`, `127.0.0.1` or
 `[::1]`, or a host name the operator typed (a dev name that answers loopback, such
 as `myapp.test`, `app.lvh.me` or `kubernetes.docker.internal`), plus a required
@@ -3096,7 +3147,7 @@ modifies it, and the row is silent when the directory is absent.
 | A provider sends the tab somewhere the agent did not ask for | only after an agent `navigate` landed on a page of the provider's own (both domain lists, `https`, Kiro's Chromium, the opt-in on); the URL it returns must be `https`, in both domain lists and pass the committed-URL gate, and its landing is gated again; one try per op; the agent, the live card and the SEL see hosts and outcome codes, never the URL's path or query. A sign-in provider's `landing` is the other case: it is opened only on the origin's host, a host the op asked for, or the page the tab showed before it moved, with no domain-list condition, through the caller's URL gate, and the agent sees it as the tab's committed URL, its one-time value included (owner decisions `docs/decisions/2026-12-03-a-page-built-sign-in-url-may-start-its-own-origins-sign-in.md`, kept by `docs/decisions/2026-12-04-the-agent-browser-sign-in-guard-assists-and-never-refuses.md`); the `sign_in` block and the SEL row name only its host. **Accepted residual:** the single-use URL is visible in the tab's own address and history (Credentials, residual iv) |
 | A provider reads a file the agent planted | `credential_files.read_source_file`: `O_NOFOLLOW`, `fstat` on the open descriptor, owner uid, no group/other bits, size cap |
 | A page in Kiro's Chromium reaches private-network addresses | **Accepted trade-off (a maintainer's decision, 2026-12-08).** With `browser.local_network_access` on (the default), every page, any origin, may send requests to private-network addresses this host reaches, with the browser's cookies for those hosts, as a desktop Chrome does once its prompt is allowed. That includes a public name that re-resolves to a private address (DNS rebinding), whose page is then same-origin with the private service and reads its responses, and a service on this host that listens beyond loopback (on 0.0.0.0, or a LAN, container-bridge or tailnet address), reached as a private address. `loopback-network` is never granted, so 127.0.0.1 and localhost (the gateway) stay blocked, and every IPv4 link-local address plus `host_vet`'s other metadata addresses (`local_network.METADATA_RANGES`, any port) are classed as loopback at launch, so they stay blocked too (a maintainer's decision, 2026-12-08); the person's own Chrome or Edge is unchanged; the setting off sends no grant (Settings > Security > Browser) |
-| Local addresses | `navigate` keeps the public-only gate plus `dashboard.browser_local_origins`, applied by one shared predicate (`browser_harness/url_gate.py`): in the shim to the URL asked for, and in the gateway to the URL asked for and the URL the navigation (or `back`) committed on, so a public page that redirects to loopback, private or link-local is refused (`redirect_refused`) and the tab moved to `about:blank`. The gateway adds the origins it trusts as itself (`allowed_origins`), so the dashboard is refused under a tunnel, tailnet or `dashboard.url` name too (`url_blocked` before the request). **Accepted residuals:** a public page that redirects to a loopback, private or link-local address has already sent that request when the landing is refused, because no hop is judged before it is sent (the request-stage navigation guard was removed under the owner's decision `docs/decisions/2026-12-04-the-agent-browser-sign-in-guard-assists-and-never-refuses.md`, so sites that work on 0.13 are not refused mid-redirect); DNS rebinding (a public name resolving to a private address) is not seen by either check; names are not resolved. An address that reaches the gateway but is not one of its trusted origins passes |
+| Local addresses | `navigate` keeps the public-only gate plus `dashboard.browser_local_origins` and the exact `host:port` the owner's own words named in that chat, applied by one shared predicate (`browser_harness/url_gate.py`): in the shim to the URL asked for, and in the gateway to the URL asked for and the URL the navigation (or `back`) committed on, so a public page that redirects to loopback, private or link-local is refused (`redirect_refused`) and the tab moved to `about:blank`. The gateway adds the origins it trusts as itself (`allowed_origins`), so the dashboard is refused under a tunnel, tailnet or `dashboard.url` name too (`url_blocked` before the request). **Accepted residuals:** a public page that redirects to a loopback, private or link-local address has already sent that request when the landing is refused, because no hop is judged before it is sent (the request-stage navigation guard was removed under the owner's decision `docs/decisions/2026-12-04-the-agent-browser-sign-in-guard-assists-and-never-refuses.md`, so sites that work on 0.13 are not refused mid-redirect); DNS rebinding (a public name resolving to a private address) is not seen by either check; names are not resolved. An address that reaches the gateway but is not one of its trusted origins passes |
 | Governance | `capabilities.browse` is checked on every call and a denial never falls back; the gateway asks it again, fail-closed, at every browser route, the engine start and every helper, so a direct POST or a policy pushed mid-session cannot keep a browser running |
 | Page content | treated as untrusted input; a URL, instruction or form target read off a page never decides the next navigation |
 | Agent obtains a vault login through a quick ask | the agent's `ask` and its outcome words are unchanged; the owner's card shows each login's entry name and username, never a password; a vault fill needs the person's click on the owner-only answer route (which refuses the internal secret) and goes through the same bound, re-verified fill; the item is re-read and re-matched against the bound origin at answer time; values never reach a log, the SEL, the replay, the live event, the poll or the tool result |

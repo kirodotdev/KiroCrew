@@ -1482,7 +1482,7 @@
       "yolo_approves_everything": "YOLO, açtığınız engelleme kurallarının çoğu dahil, kart göstermeden onaylar.",
       "normal_line": "Değişiklik yapmadan önce sorar.",
       "reads_line": "Bellekte ve geçmiş sohbetlerde de arar.",
-      "approve_for_me_line": "Rutin işlemleri onaylar. Emin değilse sorar veya reddeder.",
+      "approve_for_me_line": "Rutin işlemleri onaylar. Emin değilse sorar.",
       "trust_line": "Yalnızca riskli eylemlerde sorar.",
       "yolo_line": "Sabit sınırlar ve YOLO durdurma kuralları dışında her şeyi onaylar.",
       "how_approvals_work_link": "Mod ayrıntılarını gör",
@@ -6770,7 +6770,30 @@
     "restartRequiredBadge": {
       "label": "yeniden başlatmadan sonra geçerli olur",
       "schema_unavailable": "Bu ayarın yeniden başlatma gerektirip gerektirmediği kontrol edilemedi.",
-      "tooltip": "Bu ayar {{productName}} çalışırken değiştirilemez. Kaydedilen değer saklanır ve {{productName}} bir sonraki yeniden başlatıldığında uygulanır (Ayarlar → Hakkında veya uygulamayı başlattığınız terminal)."
+      "parts": {
+        "cron_pool": {
+          "interrupts": "Hiçbir cron durdurulmaz. Zaten çalışan veya bekleyen betik ve komut cron'ları mevcut havuzda biter; sıradaki yeni boyuttaki bir havuzda çalışır.",
+          "label": "Bunu değiştirmek cron çalışan havuzunu yeniden başlatır",
+          "consequence": "Hiçbir cron durdurulmaz; sonraki cron yeni havuzda çalışır."
+        },
+        "kas_engines": {
+          "interrupts": "Çalışmakta olan yanıtlar önce biter. Her sohbetin sonraki yanıtı yeni ayarlarla yeniden başlatılan bir ajanda başlar ve konuşma kaldığı yerden sürer. Yeni sohbetler, alt ajanlar ve arka plan çalıştırmaları da yeniden başlatılan ajanlarda başlar.",
+          "label": "Bunu değiştirmek her sohbetin ajanını yeniden başlatır",
+          "consequence": "Çalışan yanıtlar önce biter ve her sohbet kaldığı yerden devam eder."
+        },
+        "mcp_broker": {
+          "interrupts": "Paylaşılan bir MCP sunucusunda açık olan bir araç çağrısı başarısız olur ve yeniden denenebilir. Her sohbetin ajanı yanıtı bitince yeniden başlar ve konuşmasını korur. Kaynak abonelikleri devam eder. Yalnızca bellekte tutulan bir oturum açma yeniden istenir.",
+          "label": "Bunu değiştirmek paylaşılan MCP sunucularını yeniden başlatır",
+          "consequence": "Paylaşılan MCP sunucularındaki açık araç çağrıları başarısız olur ve oturum açma bilgisini yalnızca bellekte tutan bir sunucu bunu yeniden ister."
+        },
+        "mcp_subscriptions": {
+          "interrupts": "Hiçbir sohbet kesilmez. Her kaynak aboneliği yeniden bağlanır ve kaydedildiği yerden devam eder. Sohbetini uyandırmayı hâlâ bekleyen bir güncelleme atılır; sonraki güncelleme sohbeti uyandırır.",
+          "label": "Bunu değiştirmek kaynak aboneliklerini yeniden başlatır",
+          "consequence": "Hiçbir sohbet kesilmez; her abonelik yeniden bağlanır."
+        }
+      },
+      "tooltip": "Bu ayar {{productName}} çalışırken değiştirilemez. Kaydedilen değer saklanır ve {{productName}} bir sonraki yeniden başlatıldığında uygulanır (Ayarlar → Hakkında veya uygulamayı başlattığınız terminal).",
+      "gateway_wide": "Bu, yalnızca bu Bot'u değil, bu ağ geçidindeki her sohbeti etkiler."
     },
     "runInTerminalBtn": {
       "cancel": "İptal",
@@ -7351,6 +7374,10 @@
       "drag_to_capture_an_area_release_to_attach_esc_to": "Alan yakalamak için sürükleyin · eklemek için bırakın · iptal için Esc",
       "drag_to_select_the_screen_region_to_capture": "Yakalanacak ekran bölgesini seçmek için sürükleyin",
       "screen_capture_drag_the_area_you_want_it_attache": "Ekran yakalama — istediğiniz alanı sürükleyin; bıraktığınızda otomatik olarak eklenir"
+    },
+    "safetyFlag": {
+      "flagged": "Kiro'nun güvenlik denetimi bu adımı işaretledi.",
+      "reason": "İşaretlendi: {{reason}}"
     },
     "softConfirm": {
       "always_allow": "Her zaman izin ver",
@@ -14303,7 +14330,7 @@
         "access_token_expires": "Erişim belirtecinin süresi {{when}} ({{at}}) doluyor.",
         "account_name_checking": "adı hâlâ okunmakta olan bir hesap",
         "account_name_unreadable_detail": "{{productName}}, hesap adını Kiro CLI üzerinden alamadı. Kiro CLI girişi hâlâ açık; yalnızca ad bilinmiyor.",
-        "api_key_ignored": "KIRO_API_KEY ayarlanmış, ancak Kiro Agent bunu kullanmıyor. Anahtarla giriş yapmak için <settingRef/> ayarını true yapın ve {{productName}} uygulamasını yeniden başlatın.",
+        "api_key_ignored": "KIRO_API_KEY ayarlanmış, ancak Kiro Agent bunu kullanmıyor. Anahtarla giriş yapmak için <settingRef/> ayarını true yapın.",
         "api_key_in_use_body": "Kiro Agent, bu makinede ayarlanmış KIRO_API_KEY ile giriş yapar. Burada giriş yapmanız gerekmez. Aşağıda giriş yaparsanız Kiro Agent onun yerine o hesabı kullanır.",
         "api_key_in_use_body_teammate": "Kiro Agent, bu makinede ayarlanmış KIRO_API_KEY ile giriş yapar.",
         "api_key_in_use_title": "KIRO_API_KEY ile çalışıyor",
@@ -16619,7 +16646,7 @@
         "embedding": "Gömme",
         "embedding_provider": "Gömme Sağlayıcısı",
         "enable_dynamic_mcp_tool_discovery_via_kiro_cli_t": "Dinamik MCP araç keşfini etkinleştirir. Bir sonraki Kiro Agent oturumunda geçerli olur.",
-        "immediate_auto_approves_all_tools_interactive_as": "Ağ geçidi yeniden başlatıldıktan sonra uygulanır. “auto” tüm araçları onaylar; “interactive” her birinden önce sorar.",
+        "immediate_auto_approves_all_tools_interactive_as": "“auto” tüm araçları onaylar; “interactive” her birinden önce sorar.",
         "inherited_provider": "devralındı ({{provider}})",
         "kirocrew_agents": "Botlar",
         "max_age_for_pooled_processes_0_disables_expiry": "Bekleyen bir ajanı bu kadar saniye sonra yeniden başlatır. 0 değeri, bir sohbet kullanana kadar ajanı tutar.",
@@ -20430,7 +20457,6 @@
           },
           "decided": {
             "afm": "Kiro Agent'ın sınıflandırıcı etiketi ve {{productName}} denetimleri",
-            "classifier": "Kiro Agent'ın güven sınıflandırıcısı",
             "crew_deny_rows": "{{productName}} reddetme satırları",
             "hook": "bir PreToolUse kancası",
             "hook_ask": "kancanın ask'ından sonra {{mode}} sohbet modu",
@@ -20452,7 +20478,7 @@
           },
           "fig": "Şekil 1",
           "footnote": "Kapsam başına bir tane olmak üzere varsayımsal kurallar. Gerçek kurallarınız okunmaz. Top bir araç çağrısıdır. Bir pimin yüksekliği onun kuralıdır (yok, değerlendir, izin ver, sor, reddet) ve kiriş en katı olana dayanır.",
-          "footnote_not_shown": "Gösterilmeyenler: Benim için onayla altındaki hazır allow'lar ve açık ask'lar, kendi reddetme kurallarınız için geçersiz kılma kartı, Benim için onayla modunun ihlal sınırı, Kiro'nun korumalı yolları, güvenilmeyen bir çalışma alanında kabuk ve alt ajanlar.",
+          "footnote_not_shown": "Gösterilmeyenler: Benim için onayla altındaki hazır allow'lar ve açık ask'lar, kendi reddetme kurallarınız için geçersiz kılma kartı, Kiro'nun korumalı yolları, güvenilmeyen bir çalışma alanında kabuk ve alt ajanlar.",
           "group": {
             "crew": "{{productName}}",
             "handoff": "Devir",
@@ -20544,7 +20570,6 @@
             "end_crew_deny": "{{productName}} reddetme satırları tarafından reddedildi.",
             "end_crew_hook": "Bir PreToolUse kancası tarafından reddedildi.",
             "end_crew_runs": "{{productName}} denetimlerinden sonra çalışır.",
-            "end_ka_blocked": "Kiro Agent tarafından engellendi: bu çağrıyı kendisi reddetti. {{productName}} ürününe sorulmadı.",
             "end_ka_refused": "Kiro Agent içinde reddedildi. {{productName}} bunu hiç görmez.",
             "end_ka_runs": "Kiro Agent içinde çalışır. {{productName}} ürününe hiç sorulmaz.",
             "handoff": "request_permission, {{productName}} ürününe gider.",
@@ -20555,6 +20580,7 @@
             "hook_none": "Bu aracı hiçbir kanca kapsamıyor.",
             "hook_pass": "Bir PreToolUse kancası çalışır ve geçer.",
             "latch_ignored": "OSS sürümü: {{scope}} kapsamından gelen işaret yok sayılır. Mandal açık kalır.",
+            "latch_flagged": "Güvensiz olarak işaretlendi. Bunu yalnızca siz onaylayabilirsiniz.",
             "latch_locked": "LTS sürümü: {{scope}} kapsamından gelen bir ask bir kişiye bırakılır. Tüm otomatik onaylar kilitlenir.",
             "latch_open": "Yalnızca insan onayı işareti yok. Mandal açık kalır.",
             "merge_none": "Hiçbir kural eşleşmiyor. Yanıt sor olur.",
@@ -20586,7 +20612,6 @@
           "mode_approve_for_me": "Kiro Agent bu sohbette rutin komutları ve dosya düzenlemelerini senin yerine onaylar. Bir eylem senin kararını gerektirdiğinde sana sorar.",
           "mode_approve_for_me_checks": "{{productName}} her onayı önce riskli komutlar, hassas dosyalar, onay kuralların ve hook'lar için denetler.",
           "mode_approve_for_me_fails": "Bir denetim geçmezse {{productName}} eylemi engeller ya da sana sorar.",
-          "mode_approve_for_me_blocks": "Kiro Agent da bir eylemi engelleyebilir. Bu durumda satırında “Blocked by Kiro Agent” yazar.",
           "mode_approve_for_me_allows": "Her zaman izin ver kuralların ve hazır izinler sormadan çalışmaya devam eder.",
           "mode_approve_for_me_off": "Bir kanaldan, bir zamanlamadan ya da senden başkasından gelen mesajlarda ve bir yönetici profili geçerliyken kapalı kalır.",
           "mode_approve_for_me_logged": "Güvenlik günlüğü, Kiro Agent'ın onayladığı ya da engellediği her eylemi kaydeder.",
@@ -20859,7 +20884,6 @@
           "protect_label": "Ajanın kendi izin kurallarını düzenlemesini engelle",
           "protect_terminal_note": "{{productName}} korumalı alanının dışında çalışan komutlar (korumalı alan kapalıyken, kiro-cli'nin kendi korumalı alanına devredilen macOS oturumları, Windows) veya ajanı bu ayar açılmadan önce başlamış bir sohbetteki komutlar bu kuralları yine de değiştirebilir.",
           "read_failed": "Güvenlik anahtarları okunamadı.",
-          "restart_note": "{{productName}} yeniden başlatıldıktan sonra geçerli olur.",
           "saved_off": "Kaydedildi: kapalı",
           "saved_on": "Kaydedildi: açık",
           "section_title": "Güvenlik anahtarları",
@@ -20960,7 +20984,6 @@
         "tailnet_origin_label": "Pano kaynağı",
         "tailnet_pin_caveat_link": "İzleme kaydı #1762",
         "tailnet_pin_caveat_tracking_link": "Cihaz başına oturum sabitlemesi tailscale serve arkasında bağlanamaz ve bir pano bağlantısı tailnet'inizdeki herhangi bir cihazdan açılır. Bağlantıya bir parola gibi davranın. <link/>",
-        "tailnet_restart_note": "{{productName}} yeniden başlatıldıktan sonra geçerli olur.",
         "tailnet_section": "Tailnet kaynağı",
         "tailnet_state_active": "Etkin",
         "tailnet_state_off": "Kapalı",
@@ -21086,16 +21109,15 @@
         "turns_off_at_restart": "yeniden başlatınca kapanır",
         "event_subscriptions": "Bu bilgisayardaki araçlar bir sohbete kendiliğinden mesaj gönderebilsin",
         "event_subscriptions_hint": "Mesaj, sohbetin ajanının kendisine geri bildirmesini istediği, bu bilgisayardaki bir araçtan gelir. Kapalıyken sohbetlerin istedikleri, yeniden açtığında kullanılmak üzere saklanır.",
-        "event_subscriptions_effect": "Açıkken bir araç sonuç bildirdiği anda sohbet bunu öğrenir, senin kontrol etmen gerekmez. Sonra kimse izlemeden buna göre davranır. Kapalıyken bir sonraki yeniden başlatmadan sonra hiçbir araç sohbete mesaj gönderemez.",
+        "event_subscriptions_effect": "Açıkken bir araç sonuç bildirdiği anda sohbet bunu öğrenir, senin kontrol etmen gerekmez. Sonra kimse izlemeden buna göre davranır. Kapalıyken hiçbir araç sohbete mesaj gönderemez.",
         "resource_subscriptions": "Sohbetin takip ettiği dosya veya sayfa değiştiğinde ona haber ver",
         "resource_subscriptions_hint": "Sohbetin ajanı bir dosyayı veya sayfayı takip edip değiştiğinde haberdar olabilir. Sohbetlerin takip ettikleri saklanır ve bunu yeniden açtığında tekrar başlar.",
-        "resource_subscriptions_effect": "Açıkken takip ettiği bir dosya veya sayfa değiştiği anda sohbet bunu öğrenir, senin kontrol etmen gerekmez. Sonra kimse izlemeden buna göre davranır. Kapalıyken yeni bir şey takip edilmez ve mevcut takipler bir sonraki yeniden başlatmada durur.",
+        "resource_subscriptions_effect": "Açıkken takip ettiği bir dosya veya sayfa değiştiği anda sohbet bunu öğrenir, senin kontrol etmen gerekmez. Sonra kimse izlemeden buna göre davranır. Kapalıyken yeni bir şey takip edilmez ve mevcut takipler durur.",
         "event_service": "Dosya ve sayfa güncellemeleri meşgul bir sohbeti güvenle bekler",
         "event_service_effect": "Açıkken yeniden başlatma, meşgul bir sohbeti bekleyen dosya veya sayfa güncellemesini kaybettirmez. Sonra sohbet kimse izlemeden buna göre davranır. Kapalıyken yeniden başlatma, meşgul bir sohbeti bekleyen dosya ve sayfa güncellemelerini kaybettirir.",
         "event_service_hint": "Meşgul bir sohbete gelen dosya veya sayfa güncellemesi, bu açık da olsa kapalı da olsa sohbet onu alabilene kadar bekler.",
         "needs_resource_subscriptions": "Yukarıdaki anahtar gerekir: yalnızca o anahtar açıkken çalışır.",
         "needs_resource_subscriptions_saved_on": "Şimdilik kapalı: açık olarak kaydedildi, ancak yalnızca yukarıdaki anahtar açıkken çalışır.",
-        "needs_resource_subscriptions_saved_on_running": "Açık olarak kaydedildi: yalnızca yukarıdaki anahtar açıkken çalışır.",
         "needs_setup": "Kurulum gerekir: bir kerelik kurulum yapılana kadar çalışamaz. <docs>Nasıl yapılacağını göster</docs>",
         "webhook_inbox": "Diğer programlardan gelen mesajlar meşgul bir sohbeti güvenle bekler",
         "webhook_inbox_effect": "Açıkken bir derleme sunucusundan ya da başka bir programdan gelen ve meşgul bir sohbeti bekleyen mesaj, yeniden başlatmada korunur. Sonra sohbet kimse izlemeden buna göre davranır. Kapalıyken yeniden başlatma, meşgul bir sohbeti bekleyen mesajları kaybettirir.",

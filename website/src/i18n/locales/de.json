@@ -1854,7 +1854,7 @@
       "yolo_approves_everything": "YOLO genehmigt ohne Karte, auch die meisten Sperrregeln, die du eingeschaltet hast.",
       "normal_line": "Fragt vor Änderungen.",
       "reads_line": "Durchsucht auch Erinnerungen und frühere Chats.",
-      "approve_for_me_line": "Genehmigt Routineaktionen. Fragt oder lehnt ab, wenn unsicher.",
+      "approve_for_me_line": "Genehmigt Routineaktionen. Fragt, wenn unsicher.",
       "trust_line": "Fragt nur bei riskanten Aktionen.",
       "yolo_line": "Genehmigt alles außer festen Grenzen und YOLO-Stopp-Regeln.",
       "how_approvals_work_link": "Modusdetails ansehen",
@@ -6658,7 +6658,30 @@
     "restartRequiredBadge": {
       "label": "wird nach einem Neustart wirksam",
       "tooltip": "Diese Einstellung kann sich nicht ändern, während {{productName}} läuft. Der gespeicherte Wert bleibt erhalten und gilt beim nächsten Neustart von {{productName}} (Einstellungen → Über, oder das Terminal, aus dem du es gestartet hast).",
-      "schema_unavailable": "Es konnte nicht geprüft werden, ob diese Einstellung einen Neustart braucht."
+      "schema_unavailable": "Es konnte nicht geprüft werden, ob diese Einstellung einen Neustart braucht.",
+      "parts": {
+        "cron_pool": {
+          "interrupts": "Kein Cron wird gestoppt. Skript- und Befehls-Crons, die schon laufen oder warten, laufen im aktuellen Pool zu Ende; der nächste läuft in einem Pool der neuen Größe.",
+          "label": "Eine Änderung startet den Cron-Worker-Pool neu",
+          "consequence": "Kein Cron wird angehalten; der nächste läuft im neuen Pool."
+        },
+        "kas_engines": {
+          "interrupts": "Laufende Antworten werden zuerst beendet. Die nächste Antwort jedes Chats beginnt auf einem neu gestarteten Agenten mit den neuen Einstellungen und setzt das Gespräch fort. Neue Chats, Sub-Agenten und Hintergrundläufe starten ebenfalls auf neu gestarteten Agenten.",
+          "label": "Eine Änderung startet den Agenten jedes Chats neu",
+          "consequence": "Laufende Antworten werden zuerst beendet, und jeder Chat macht dort weiter, wo er war."
+        },
+        "mcp_broker": {
+          "interrupts": "Ein offener Tool-Aufruf an einen geteilten MCP-Server scheitert und lässt sich wiederholen. Der Agent jedes Chats startet neu, sobald seine Antwort fertig ist, und behält seine Unterhaltung. Ressourcen-Abonnements machen weiter. Eine nur im Speicher gehaltene Anmeldung wird erneut abgefragt.",
+          "label": "Eine Änderung startet die geteilten MCP-Server neu",
+          "consequence": "Offene Tool-Aufrufe auf gemeinsamen MCP-Servern schlagen fehl, und ein Server, der seine Anmeldung nur im Speicher hielt, fragt erneut danach."
+        },
+        "mcp_subscriptions": {
+          "interrupts": "Kein Chat wird unterbrochen. Jedes Ressourcen-Abonnement verbindet sich neu und macht dort weiter, wo es gespeichert wurde. Ein Update, das noch darauf wartet, seinen Chat zu wecken, wird verworfen; das nächste Update weckt den Chat.",
+          "label": "Eine Änderung startet die Ressourcen-Abonnements neu",
+          "consequence": "Kein Chat wird unterbrochen; jedes Abonnement verbindet sich neu."
+        }
+      },
+      "gateway_wide": "Das betrifft jeden Chat auf diesem Gateway, nicht nur diesen Bot."
     },
     "lockedByPolicyBadge": {
       "label": "Per Richtlinie gesperrt",
@@ -8241,6 +8264,10 @@
       "restore": "Wiederherstellen",
       "restoring": "Wird wiederhergestellt…",
       "restore_failed": "Dieser Skill konnte nicht wiederhergestellt werden. Versuche es erneut."
+    },
+    "safetyFlag": {
+      "flagged": "Die Sicherheitsprüfung von Kiro hat diesen Schritt markiert.",
+      "reason": "Markiert: {{reason}}"
     },
     "softConfirm": {
       "high_risk": "Hohes Risiko: Dieser Cloud-Befehl kann nicht rückgängig gemacht werden. Einmal erlauben lässt nur diesen Aufruf zu.",
@@ -13440,7 +13467,7 @@
         "signed_in_body_no_refresh": "Agenten laufen mit diesem Kiro-Konto. Diese Anmeldung kann sich nicht selbst erneuern. Melde dich erneut an, bevor sie abläuft.",
         "search_label": "Abmelden oder Kiro-Konto wechseln",
         "search_description": "Melde dich von der Kiro-Anmeldung ab, die deine Agenten nutzen, oder melde dich mit einem anderen Konto an.",
-        "api_key_ignored": "KIRO_API_KEY ist gesetzt, aber Kiro Agent verwendet ihn nicht. Um dich mit dem Schlüssel anzumelden, setze <settingRef/> auf true und starte {{productName}} neu.",
+        "api_key_ignored": "KIRO_API_KEY ist gesetzt, aber Kiro Agent verwendet ihn nicht. Um dich mit dem Schlüssel anzumelden, setze <settingRef/> auf true.",
         "api_key_sign_in_wins": "Statt KIRO_API_KEY wird deine Kiro-Anmeldung verwendet.",
         "api_key_in_use_title": "Läuft mit KIRO_API_KEY",
         "api_key_in_use_body": "Kiro Agent meldet sich mit dem auf diesem Rechner gesetzten KIRO_API_KEY an. Du musst dich hier nicht anmelden. Wenn du dich unten anmeldest, verwendet Kiro Agent stattdessen dieses Konto.",
@@ -14777,7 +14804,7 @@
         "embedding": "Embedding",
         "embedding_provider": "Embedding-Anbieter",
         "enable_dynamic_mcp_tool_discovery_via_kiro_cli_t": "Dynamische MCP-Werkzeugerkennung aktivieren. Wird in der nächsten Kiro Agent-Sitzung wirksam.",
-        "immediate_auto_approves_all_tools_interactive_as": "Gilt nach einem Neustart des Gateways. „auto“ genehmigt alle Werkzeuge; „interactive“ fragt vor jedem nach.",
+        "immediate_auto_approves_all_tools_interactive_as": "„auto“ genehmigt alle Werkzeuge; „interactive“ fragt vor jedem nach.",
         "inherited_provider": "übernommen ({{provider}})",
         "kirocrew_agents": "Bots",
         "max_age_for_pooled_processes_0_disables_expiry": "Startet einen wartenden Agenten nach so vielen Sekunden neu. 0 behält ihn, bis ein Chat ihn nutzt.",
@@ -17520,16 +17547,15 @@
         "turns_off_at_restart": "wird beim Neustart aus",
         "event_subscriptions": "Tools auf diesem Computer von sich aus einem Chat schreiben lassen",
         "event_subscriptions_hint": "Die Nachricht kommt von einem Tool auf diesem Computer, das der Agent des Chats gebeten hat, sich bei ihm zurückzumelden. Ausgeschaltet bleibt, was Chats angefragt haben, erhalten, bis du es wieder einschaltest.",
-        "event_subscriptions_effect": "Ist es an, erfährt ein Chat sofort, wenn sich ein Tool zurückmeldet, ohne dass du nachsehen musst. Dann handelt er darauf, ohne dass jemand zusieht. Ist es aus, kann nach dem nächsten Neustart kein Tool mehr einem Chat schreiben.",
+        "event_subscriptions_effect": "Ist es an, erfährt ein Chat sofort, wenn sich ein Tool zurückmeldet, ohne dass du nachsehen musst. Dann handelt er darauf, ohne dass jemand zusieht. Ist es aus, kann kein Tool mehr einem Chat schreiben.",
         "resource_subscriptions": "Einem Chat Bescheid geben, wenn sich eine Datei oder Seite ändert, die er verfolgt",
         "resource_subscriptions_hint": "Der Agent eines Chats kann eine Datei oder Seite verfolgen und erfahren, wenn sie sich ändert. Was Chats verfolgen, bleibt erhalten und startet wieder, wenn du dies wieder einschaltest.",
-        "resource_subscriptions_effect": "Ist es an, erfährt ein Chat sofort, wenn sich eine Datei oder Seite ändert, die er verfolgt, ohne dass du nachsehen musst. Dann handelt er darauf, ohne dass jemand zusieht. Ist es aus, wird nichts Neues verfolgt, und aktuelle Verfolgungen enden beim nächsten Neustart.",
+        "resource_subscriptions_effect": "Ist es an, erfährt ein Chat sofort, wenn sich eine Datei oder Seite ändert, die er verfolgt, ohne dass du nachsehen musst. Dann handelt er darauf, ohne dass jemand zusieht. Ist es aus, wird nichts Neues verfolgt, und aktuelle Verfolgungen enden.",
         "event_service": "Datei- und Seitenupdates warten sicher auf einen beschäftigten Chat",
         "event_service_effect": "Ist es an, verliert ein Neustart kein Datei- oder Seitenupdate, das auf einen beschäftigten Chat wartet. Dann handelt der Chat darauf, ohne dass jemand zusieht. Ist es aus, verliert ein Neustart die Datei- und Seitenupdates, die auf einen beschäftigten Chat warten.",
         "event_service_hint": "Ein Datei- oder Seitenupdate für einen beschäftigten Chat wartet, bis der Chat es annehmen kann, egal ob dies an oder aus ist.",
         "needs_resource_subscriptions": "Braucht den Schalter oben: Es funktioniert nur, solange dieser an ist.",
         "needs_resource_subscriptions_saved_on": "Vorerst aus: als an gespeichert, funktioniert aber nur, solange der Schalter oben an ist.",
-        "needs_resource_subscriptions_saved_on_running": "Als an gespeichert: funktioniert nur, solange der Schalter oben an ist.",
         "needs_setup": "Einrichtung nötig: Es funktioniert erst nach einer einmaligen Einrichtung. <docs>Zeig mir, wie</docs>",
         "webhook_inbox": "Nachrichten von anderen Programmen warten sicher auf einen beschäftigten Chat",
         "webhook_inbox_effect": "Ist es an, bleibt eine Nachricht von einem Build-Server oder einem anderen Programm, die auf einen beschäftigten Chat wartet, bei einem Neustart erhalten. Dann handelt der Chat darauf, ohne dass jemand zusieht. Ist es aus, verliert ein Neustart die Nachrichten, die auf einen beschäftigten Chat warten.",
@@ -18560,7 +18586,6 @@
         "tailnet_origin_label": "Dashboard-Origin",
         "tailnet_pin_caveat_tracking_link": "Die Sitzungsbindung pro Gerät funktioniert hinter tailscale serve nicht, und ein Dashboard-Link öffnet sich von jedem Gerät in deinem Tailnet. Behandle den Link wie ein Passwort. <link/>",
         "tailnet_pin_caveat_link": "Tracking-Issue #1762",
-        "tailnet_restart_note": "Wird nach einem Neustart von {{productName}} wirksam.",
         "tailnet_section": "Tailnet-Origin",
         "tailnet_state_active": "Aktiv",
         "tailnet_state_off": "Aus",
@@ -18681,7 +18706,6 @@
           "protect_terminal_note": "Befehle, die außerhalb der Sandbox von {{productName}} laufen (Sandbox aus, macOS-Sitzungen, die an die eigene Sandbox von kiro-cli übergeben werden, Windows), oder in einem Chat, dessen Agent vor dem Einschalten gestartet wurde, können diese Regeln weiterhin ändern.",
           "ask_label": "Vor Tools nachfragen, die in den Einstellungen eines Tool-Servers auf automatische Freigabe gestellt sind",
           "ask_desc": "Tools, die du auf einer Freigabekarte oder unter MCP-Server auf Immer erlauben gesetzt hast, laufen weiter ohne Rückfrage.",
-          "restart_note": "Gilt nach einem Neustart von {{productName}}.",
           "saved_on": "Gespeichert: an",
           "saved_off": "Gespeichert: aus",
           "in_force_on": "Vorerst an, weil {{productName}} seine Einstellungen nicht vollständig lesen konnte. Ein Klick schaltet es vorher nicht aus.",
@@ -18744,7 +18768,7 @@
           "trace_ready": "Bereit · {{tool}}, {{mode}}, {{edition}}. Drück Abspielen oder Schritt.",
           "parts_title": "Teile",
           "footnote": "Hypothetische Regeln, eine pro Geltungsbereich. Deine echten Regeln werden nicht gelesen. Die Kugel ist ein Tool-Aufruf. Die Höhe eines Stifts ist seine Regel (keine, auswerten, erlauben, fragen, ablehnen), und der Balken ruht auf der strengsten.",
-          "footnote_not_shown": "Nicht gezeigt: voreingestellte allows und ausdrückliche asks unter Für mich genehmigen, die Übersteuerungskarte für deine eigenen deny-Regeln, das Fehlerlimit von Für mich genehmigen, die geschützten Pfade von Kiro, Shell in einem nicht vertrauenswürdigen Workspace und Sub-Agents.",
+          "footnote_not_shown": "Nicht gezeigt: voreingestellte allows und ausdrückliche asks unter Für mich genehmigen, die Übersteuerungskarte für deine eigenen deny-Regeln, die geschützten Pfade von Kiro, Shell in einem nicht vertrauenswürdigen Workspace und Sub-Agents.",
           "rule_item": "{{scope}} {{effect}}",
           "controls": {
             "back_label": "Einen Schritt zurück",
@@ -18856,7 +18880,6 @@
           },
           "decided": {
             "scope": "die Regel aus {{scope}}",
-            "classifier": "den Vertrauensklassifikator von Kiro Agent",
             "crew_deny_rows": "die Deny-Zeilen von {{productName}}",
             "hook": "einen PreToolUse-Hook",
             "latch": "die Nur-Mensch-Prüfung von {{productName}}",
@@ -18882,6 +18905,7 @@
             "handoff_auto": "request_permission geht an {{productName}}, markiert mit autoApproval.",
             "handoff_consent": "request_permission geht an {{productName}}, gekennzeichnet als ask aus {{scope}}.",
             "handoff_both": "request_permission geht an {{productName}}, markiert mit autoApproval und gekennzeichnet als ask aus {{scope}}.",
+            "latch_flagged": "Als unsicher markiert. Nur du kannst das genehmigen.",
             "latch_locked": "LTS-Edition: Ein ask aus {{scope}} ist für einen Menschen. Jede automatische Genehmigung ist gesperrt.",
             "latch_ignored": "OSS-Edition: Die Kennzeichnung aus {{scope}} wird ignoriert. Der Riegel bleibt offen.",
             "latch_open": "Keine Nur-Mensch-Kennzeichnung. Der Riegel bleibt offen.",
@@ -18899,7 +18923,6 @@
             "mode_afm_untagged": "Für mich genehmigen braucht eine autoApproval-Markierung. Dieser Aufruf hat keine.",
             "mode_card": "{{mode}} genehmigt diese Art von Aufruf nicht.",
             "end_ka_refused": "Abgelehnt in Kiro Agent. {{productName}} sieht ihn nie.",
-            "end_ka_blocked": "Von Kiro Agent blockiert: Er hat diesen Aufruf selbst abgelehnt. {{productName}} wurde nicht gefragt.",
             "end_ka_runs": "Läuft in Kiro Agent. {{productName}} wird nie gefragt.",
             "end_crew_deny": "Abgelehnt von den Deny-Zeilen von {{productName}}.",
             "end_crew_hook": "Abgelehnt von einem PreToolUse-Hook.",
@@ -18913,7 +18936,6 @@
           "mode_approve_for_me": "Kiro Agent genehmigt in diesem Chat routinemäßige Befehle und Dateiänderungen für dich. Es fragt dich, wenn eine Aktion dein Urteil braucht.",
           "mode_approve_for_me_checks": "{{productName}} prüft jede Genehmigung zuerst auf riskante Befehle, sensible Dateien, deine Genehmigungsregeln und Hooks.",
           "mode_approve_for_me_fails": "Schlägt eine Prüfung fehl, blockiert {{productName}} die Aktion oder fragt dich.",
-          "mode_approve_for_me_blocks": "Kiro Agent kann eine Aktion auch blockieren. Die Zeile der Aktion zeigt dann „Blocked by Kiro Agent“.",
           "mode_approve_for_me_allows": "Deine Immer-erlauben-Regeln und voreingestellten Freigaben laufen weiter ohne Nachfrage.",
           "mode_approve_for_me_off": "Er bleibt aus für Nachrichten aus einem Kanal, aus einem Zeitplan oder von anderen als dir, und solange ein Admin-Profil gilt.",
           "mode_approve_for_me_logged": "Das Sicherheitsprotokoll hält jede Aktion fest, die Kiro Agent genehmigt oder blockiert.",

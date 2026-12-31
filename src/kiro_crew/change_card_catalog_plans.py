@@ -480,6 +480,8 @@ def build_preview(
         if before == p["value"]:
             raise _fail("no_change", f"'{label}' already has that value")
         out["title"] = f"Change {label}"
+        # The part a press restarts is added where the card is read
+        # (``CardStore.public``), not stored: a record keeps the rows it was built with.
         out["changes"] = [{"label": label, "before": before, "after": p["value"]}]
         out["risk"] = _setting_risk(_setting_risk_key(p, snapshot), before, p["value"])
         out["apply"] = [setting_write_step(p, snapshot, p["value"])]
@@ -869,6 +871,11 @@ def build_preview(
                 row if _widening_row(row, impact) else {**row, "detail": True}
                 for row in out["changes"]
             ]
+        if context.get("broker_restart"):
+            # Shown in the main view: the press restarts the MCP servers every chat shares.
+            from kiro_crew.config.component_restart import part_rows
+
+            out["changes"] += part_rows("mcp_broker", gateway_wide=True)
         out["scope"] = {"members": [label], "count": 1, "only_this_member": True}
         # An auto-approval this draft grants widens what the member runs without
         # asking, and a launch line runs third-party code. Both can be true at

@@ -1321,13 +1321,7 @@ ALL of them from the new config, whichever writer produced it (dashboard,
 | `agent.subagent_result_ttl_secs` | `_result_ttl_secs` | `int` |
 | `agent.subagent_queue_max_wait_secs` | `_subagent_queue_max_wait_secs` | `max(0, int)` |
 | `agent.completion_keep`, `agent.completion_keep_chars` | `_completion_keep`, `_completion_keep_chars` | via `update_completion_keep` |
-
-`agent.approval_mode` is NOT in this table on purpose: it is boot-only (schema
-`restart=True`), because every channel dispatcher resolves it once at start
-together with the CLI `--approval` override, and one consumer taking it live
-while the others keep the boot value would make the UI's "restart required"
-true for some tool calls and false for others. `_global_approval_mode` stays the
-value cached at construction.
+| `agent.approval_mode` | `_global_approval_mode` | the parentless spawn's fallback policy; every channel dispatcher reads the same setting at its next turn |
 
 The applier (`reconfigure`) resolves the cap with `asyncio.to_thread` because the
 readability check reads `/proc/meminfo` / cgroup files, then calls
@@ -1476,7 +1470,8 @@ invariants:
   no config key: `2G` is both floor and ceiling of the useful range (below
   idles the gate, above adds only idle admitted starts), so an override could
   only make it worse, and `agent.session_start_concurrency`
-  is already the operator's lever -- the bound tracks it. No second queue and
+  is already the operator's lever -- the bound tracks it, a saved change
+  included (`apply_limits` adopts it, and a wider bound pumps the queue). No second queue and
   no timer: a held
   drain arms nothing, because every edge that frees a startup slot already pumps --
   `_note_startup_progress` at the runtime PID record (`_run_inner` on the

@@ -618,6 +618,12 @@ export interface ChatInputProps {
    */
   inlineToolbarWhileFits?: boolean
   /**
+   * This chat's transcript draws the row that says why Kiro's safety check left a
+   * call to the person, so while that row is loaded the approval card says only that
+   * the check flagged it. Only the main chat draws it: in any other the card says why.
+   */
+  safetyReasonAbove?: boolean
+  /**
    * Persisted prompt stash. Defaults on for ordinary on-record composers.
    * Off-record composers whose drafts intentionally live only in memory must
    * opt out so their text cannot cross that persistence boundary.

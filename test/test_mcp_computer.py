@@ -1086,8 +1086,9 @@ def test_action_result_includes_the_refreshed_tree(
     assert not result.startswith(ERROR_PREFIX)
     assert "Refreshed state:" in result
     assert f"App={FAKE_FILES_APP.label}" in result
-    # The click read nothing back, and says so on the line right before the tree.
-    assert f"{effect.line(None)}\n\nRefreshed state:\n" in result
+    # The fake's window stays as it is, and the line right before the tree says so.
+    same = effect.seen(effect.line(None), False, "", whole=True)
+    assert f"{same}\n\nRefreshed state:\n" in result
 
 
 def test_mutator_result_carries_no_screenshot(keystone: Path, fake_backend: FakeComputerUseBackend):

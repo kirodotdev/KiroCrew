@@ -98,7 +98,7 @@ function StableChatInput(props: React.ComponentProps<typeof ChatInput>) {
   // Recovery changes the draft store without a user edit. Carry its text across
   // the memo boundary as a prop, so the editor cannot retain the cleared value.
   const value = useComposerDraftText() ?? props.value
-  return <ChatInput {...useStableCallbackProps(props)} value={value} />
+  return <ChatInput {...useStableCallbackProps(props)} value={value} safetyReasonAbove />
 }
 
 /** The composer's Crew Mode chips, one element each: `memo(ChatInput)` compares
