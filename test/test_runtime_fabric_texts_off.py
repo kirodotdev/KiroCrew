@@ -329,16 +329,16 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 # Each value is sha256 of `git show MAIN_BASE:src/kiro_crew/<path>`. In CI's merge into
 # main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
-    "config/prompt.md": "878d113b583141a9785260abac0f9b4246282ae54987e3539ac3eb5f94c1614a",
+    "config/prompt.md": "a85d1040431ec4617a24d013440af7c925ddbb96269bee0f33b0637691699a13",
     "builtin_skills/goal-conductor/SKILL.md": "6bab25ea10c2a13c14eec94f2497cd7d9ce10b90a1c1c0b098af02de2e2f0af1",
     "builtin_skills/goal-conductor/references/dispatch.md": "f74017d68c6456603e43a5d212a07452bef0c073086504c475c30c0288923907",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "078f44e2ce1f4c013e40ca42bf6f667ba6798002c0eb5462a74736dbb8a5bd01",
     "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "f715c6948a5a7a3511a04174feb025cc130b0519b5826fdd439fabffe6442a99",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
-    "docs/agent-spec-fields.md": "a38e8f7063450cd2aeeee292fc76d40bc13f82022ad33cc3047c7de75ab55b46",
-    "docs/configuration.md": "7cf30d0310626ac32ae61017411423b72d26417d8edb54f4b15f985fa5288054",
-    "docs/dynamic-subagent-sizing.md": "9b0e976936f814e1cc33f3d3b4ee67a504bb42bbfb1c7e6b46fda259a27c2106",
+    "docs/agent-spec-fields.md": "3aebd8d02797c7bca52d1f62286c2e1461ac10c31a8b8afb95c6a2cc05634ae2",
+    "docs/configuration.md": "ec2a3c1406c827fec0c662c03cedd5f0c79cf43b205e5278182faabda52d39bf",
+    "docs/dynamic-subagent-sizing.md": "d2ae18957d5ac54ea8c79fe897f95d2d398d1146da80f888fa86207564235984",
     "docs/memory-and-learning.md": "37bd603dc5042e9e3661f46ec33cacd4e8e98b2847cd5affa35ec81cd28b8637",
     "docs/session-control.md": "0815566a191292224217fd34ee7f3a6843fcae60f6970acbee203fe82a22ecde",
     "docs/subagents.md": "348ac0a3d0555e2e3d76498998c0e28481fa2066633d5d275b6cf94b7cb234b8",
