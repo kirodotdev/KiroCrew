@@ -21,13 +21,16 @@ interface ChatPageFrameProps {
   closedSessionActions: ClosedSessionActions
   sidebarFolderActions: SidebarFolderActions
   children: ReactNode
+  /** Preview-only "Board as" variant and view (./previewBoardAs); null/undefined in the shipped app. */
+  pvBoardAs?: string | null
+  pvBoardView?: string
 }
 
 /**
  * The page's frame: the contexts every surface inside it reads (run-in-terminal scope, row disclosure, the side panel's dock host, tag popovers, the session menus' New folder dialog, Jira hosts, the sidebar folder and closed-session actions) and the root element both drawer swipes bind to, which carries the message font size the side panel inherits.
  */
 export default function ChatPageFrame({
-  embedded, activeSlot, chatConfig, jiraSourceHosts, runInTerminalScope, activitySlot, chatContainerRef, closedSessionActions, sidebarFolderActions, children,
+  embedded, activeSlot, chatConfig, jiraSourceHosts, runInTerminalScope, activitySlot, chatContainerRef, closedSessionActions, sidebarFolderActions, children, pvBoardAs, pvBoardView,
 }: ChatPageFrameProps) {
   usePinnedScrollOrigin(chatContainerRef)
   return (
@@ -72,6 +75,8 @@ export default function ChatPageFrame({
          attribute carries a guarantee about a case it cannot affect. */
       data-owns-swipe={embedded ? undefined : 'left right'}
       data-container-frame={embedded ? undefined : ''}
+      data-pv-board-as={embedded ? undefined : pvBoardAs ?? undefined}
+      data-pv-board-view={embedded ? undefined : pvBoardView}
       className={`flex flex-1 min-h-0 h-full overflow-hidden relative${embedded ? '' : ' md:p-2 md:gap-2'}`}
       /* Published here, not on the chat pane, because the side panel (Activity,
          Browser, SideChat's composer and follow-up chips) is this element's

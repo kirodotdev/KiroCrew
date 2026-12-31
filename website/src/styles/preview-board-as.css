@@ -1,0 +1,50 @@
+/* Preview-only: the "Board as" variants (pages/chat/page/previewBoardAs.tsx).
+   Every rule needs data-pv-board-as on the chat frame, which only the preview panel
+   sets, AND the board's column strip on screen. The shipped app matches none of them. */
+
+/* ---- board on screen, full width (work, page, board) ---- */
+[data-pv-board-view="board"]:has([data-testid="column-strip"]) .kc-vt-sessions { flex: 1 1 auto !important; width: auto !important; min-width: 0; padding-bottom: 0 !important; }
+[data-pv-board-view="board"]:has([data-testid="column-strip"]) .kc-vt-sessions div:has(.sidebar-inner),
+[data-pv-board-view="board"]:has([data-testid="column-strip"]) .sidebar-inner { width: 100% !important; max-width: none !important; }
+[data-pv-board-view="board"]:has([data-testid="column-strip"]) [data-container="chat"] { display: none !important; }
+[data-pv-board-view]:has([data-testid="column-strip"]) .sidebar-resize-handle { display: none !important; }
+
+/* ---- an opened card replaces the board (work, page) ---- */
+[data-pv-board-view="chat"] .kc-vt-sessions { display: none !important; }
+[data-pv-board-view="chat"] > button.pi-morph { display: none !important; }
+
+/* ---- an opened card docks beside the board (board type) ---- */
+[data-pv-board-view="split"]:has([data-testid="column-strip"]) .kc-vt-sessions { flex: 1 1 auto !important; width: auto !important; min-width: 296px; padding-bottom: 0 !important; }
+[data-pv-board-view="split"]:has([data-testid="column-strip"]) .kc-vt-sessions div:has(.sidebar-inner),
+[data-pv-board-view="split"]:has([data-testid="column-strip"]) .sidebar-inner { width: 100% !important; max-width: none !important; }
+[data-pv-board-view="split"]:has([data-testid="column-strip"]) [data-container="chat"] { flex: 0 0 clamp(480px, 45%, 760px) !important; }
+
+/* ---- 2 Work container: one white box, columns split by lines, no boxes inside ---- */
+[data-pv-board-as="work"]:has([data-testid="column-strip"]) [data-testid="column-strip"] { gap: 0; padding: 0; }
+[data-pv-board-as="work"]:has([data-testid="column-strip"]) [data-board-column] { background: transparent; border-width: 0 1px 0 0; border-radius: 0; }
+[data-pv-board-as="work"]:has([data-testid="column-strip"]) [data-board-column]:last-child { border-right-width: 0; }
+[data-pv-board-as="work"]:has([data-testid="column-strip"]) [data-board-column] > div:first-child { background: transparent; }
+[data-pv-board-as="work"]:has([data-testid="column-strip"]) .sidebar-inner { border-radius: 10px !important; box-shadow: none !important; }
+
+/* ---- 3 Page: flat, each column a white card, 16px apart ---- */
+[data-pv-board-as="page"]:has([data-testid="column-strip"]) .sidebar-inner,
+[data-pv-board-as="board"]:has([data-testid="column-strip"]) .sidebar-inner { background: transparent !important; border-color: transparent !important; box-shadow: none !important; border-radius: 0 !important; --folder-row-sticky-bg: var(--card); }
+[data-pv-board-as="page"]:has([data-testid="column-strip"]) [data-testid="column-strip"] { gap: 16px; padding: 4px 0; }
+[data-pv-board-as="page"]:has([data-testid="column-strip"]) [data-board-column] { background: var(--card); border-radius: 10px; }
+[data-pv-board-as="page"]:has([data-testid="column-strip"]) [data-board-column] > div:first-child { background: transparent; }
+
+/* ---- 4 Board (new type): flat canvas, columns are list containers of a fixed width ---- */
+[data-pv-board-as="board"]:has([data-testid="column-strip"]) [data-testid="column-strip"] { gap: 4px; padding: 4px 0; }
+[data-pv-board-as="board"]:has([data-testid="column-strip"]) [data-board-column] { flex: 0 0 280px !important; min-width: 280px !important; background: var(--card); border-radius: 10px; }
+[data-pv-board-as="board"]:has([data-testid="column-strip"]) [data-board-column] > div:first-child { background: transparent; min-height: 40px; }
+
+/* the drawer's own morph backdrop keeps the list's 260px box; the board is wider than it */
+[data-pv-board-view]:has([data-testid="column-strip"]) .kc-vt-sessions .pointer-events-none.absolute.rounded-xl { display: none !important; }
+
+/* Board type, narrow: one column (296) + the chat's 480 no longer fit, so the opened
+   card replaces the board, as in Work. Window 860 = rail 58 + gaps + 296 + 4 + 480. */
+@media (max-width: 860px) {
+  [data-pv-board-view="split"]:has([data-testid="column-strip"]) .kc-vt-sessions { display: none !important; }
+  [data-pv-board-view="split"]:has([data-testid="column-strip"]) [data-container="chat"] { flex: 1 1 auto !important; }
+  [data-pv-board-view="split"] > button.pi-morph { display: none !important; }
+}

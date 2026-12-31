@@ -52,6 +52,7 @@ import { useTranscriptPins } from './chat/page/transcriptPins'
 import { useTranscriptRendering } from './chat/page/transcriptRendering'
 import { useReplyUnreadMark } from './chat/page/replyUnreadMark'
 import { useSessionsDrawer } from './chat/page/sessionsDrawer'
+import { usePreviewBoardAs, BoardBackBar } from './chat/page/previewBoardAs'
 import { useTranscriptAway, useWelcomeState } from './chat/page/welcomeState'
 import { useSessionRosters } from './chat/page/sessionRosters'
 import { useAppLaunchIntake, useAutoSendIntake, useErrorHandoffIntake, usePendingInputIntake } from './chat/page/launchIntake'
@@ -1201,11 +1202,14 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // effect. That effect cannot see a pick of the session already active,
   // which is what a close leaves behind the list: its neighbour, or the
   // blank session made for an empty list.
+  const pvBoard = usePreviewBoardAs()
+  const pvBoardOpen = pvBoard.open
   const selectFromSidebar = useCallback((key: string) => {
+    pvBoardOpen()
     clearSplitOnSelect()
     if (sidebarClickOpensTab) ensureSlotTab(key)
     if (isMobile) closeSidebar()
-  }, [clearSplitOnSelect, sidebarClickOpensTab, ensureSlotTab, isMobile, closeSidebar])
+  }, [pvBoardOpen, clearSplitOnSelect, sidebarClickOpensTab, ensureSlotTab, isMobile, closeSidebar])
   // A toggle still waiting belongs to the chat it was clicked on: any switch away
   // (keyboard, tab, palette) drops it.
   useEffect(() => () => cancelReclickPanelToggle(), [activeSlot])
@@ -1310,6 +1314,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     <ChatPageFrame
       embedded={embedded} activeSlot={activeSlot} chatConfig={chatConfig} jiraSourceHosts={jiraSourceHosts} runInTerminalScope={runInTerminalScope} activitySlot={activitySlot}
       chatContainerRef={chatContainerRef} closedSessionActions={closedSessionActions} sidebarFolderActions={sidebarFolderActions}
+      pvBoardAs={pvBoard.mode} pvBoardView={pvBoard.view}
     >
       <SessionsSidebarChrome
         embedMode={embedMode} mode={mode} activeSlot={activeSlot} titleSlot={titleSlot} transcriptShown={renderedTranscript.loaded} connected={connected} creatingSlot={creatingSlot} dispatch={dispatch} filteredSlots={filteredSlots} personSlots={personSlots} isMobile={isMobile}
@@ -1335,6 +1340,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
       {/* Chat pane */}
       {embedMode !== 'sessions' && (
       <div ref={setChatPaneEl} data-chat-scope="" data-container={embedded || popout ? undefined : 'chat'} onPointerDownCapture={launchedDraftInteracted} onKeyDownCapture={launchedDraftInteracted} onInputCapture={launchedDraftInteracted} onChangeCapture={launchedDraftInteracted} className={`relative flex flex-col ${embedded || popout ? 'bg-bg ' : 'chat-box md:bg-card md:border md:border-border md:rounded-xl md:shadow-sm '}min-w-0 min-h-0 h-full overflow-hidden ${(activityOpen && !activitySlot) || search.isOpen ? 'flex-[1_1_60%]' : 'flex-1'}`} style={{ transition: 'flex 0.2s', ...(!sidebarOpen && !isMobile && !(splitMode && splitFeatureEnabled) && (embedded || popout) ? { marginLeft: -COLLAPSED_PANE_RECLAIM_PX } : {}), '--mc-content-width': chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, isMobile).messages, '--mc-input-width': chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, isMobile).input } as React.CSSProperties}>
+        <BoardBackBar view={pvBoard.view} onBack={pvBoard.back} />
         <ChatPaneChrome
           embedded={embedded} activeSlot={activeSlot} connected={connected} dispatch={dispatch} isMobile={isMobile} navigate={navigate} provider={provider} setVoiceRecoverySlot={setVoiceRecoverySlot}
           switchSlotGone={switchSlotGone} retryOpen={retryOpen} titleInTopbar={titleInTopbar} undeletableHistory={undeletableHistory} unresumableResume={unresumableResume} crewWindow={crewWindow} messages={messages}
