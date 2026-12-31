@@ -111,25 +111,28 @@ def _suspended_creation_flag() -> int:
     return platform_compat.CREATE_SUSPENDED if platform_compat.IS_WINDOWS else 0
 
 
-def _contain_suspended_child(proc: subprocess.Popen, *, resume: bool = True) -> None:
+def _contain_suspended_child(proc: subprocess.Popen, *, resume: bool = True) -> bool:
     """Put a suspended Windows cron child in the agent job, then resume it, or kill it.
 
-    With *resume* false it stays suspended for ``platform_compat.start_in_tree_job``."""
+    With *resume* false it stays suspended for ``platform_compat.start_in_tree_job``.
+    ``False`` when it did not join: the caller must not resume it, even when the kill
+    failed, so it stays suspended until the run's timeout ends it."""
     from kiro_crew import windows_agent_job
 
     if not windows_agent_job.may_be_running(proc.pid):
         # Already gone: nothing can run outside the job, and the run reports
         # the child's exit as it would without this step.
-        return
+        return True
     if windows_agent_job.join(proc.pid) and (
         not resume or platform_compat.resume_process_main_thread(proc.pid)
     ):
-        return
+        return True
     logger.warning("cron child pid %d could not join the agent job or resume; killing it", proc.pid)
     try:
         proc.kill()
     except OSError:
         logger.debug("kill of cron child pid %d failed", proc.pid, exc_info=True)
+    return False
 
 
 def _finish_spawn(job_id: str | None, proc: subprocess.Popen, *, contain: bool = True) -> bool:

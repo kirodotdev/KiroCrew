@@ -939,3 +939,19 @@ def test_the_script_cron_and_hook_join_the_agent_job_before_the_tree_job():
     ):
         source = Path(module.__file__).read_text(encoding="utf-8")
         assert source.index(join) < source.index("start_in_tree_job"), module.__name__
+
+
+def test_a_script_cron_child_that_cannot_join_is_never_resumed(monkeypatch):
+    """A failed join whose kill also fails must not reach the tree Job's resume."""
+    from kiro_crew import cron_script_procs, windows_agent_job
+
+    monkeypatch.setattr(windows_agent_job, "may_be_running", lambda pid: True)
+    monkeypatch.setattr(windows_agent_job, "join", lambda pid: False)
+
+    def kill():
+        raise OSError("access denied")
+
+    child = SimpleNamespace(pid=_AGENT, kill=kill)
+    assert cron_script_procs._contain_suspended_child(child, resume=False) is False
+    source = Path(cron_script_procs.__file__).with_name("cron_script.py").read_text("utf-8")
+    assert "or _contain_suspended_child(proc, resume=False):" in source

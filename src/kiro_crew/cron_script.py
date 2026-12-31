@@ -777,10 +777,10 @@ def run_script_sandboxed(
         finally:
             for fd in refused_fds:
                 os.close(fd)
-        if platform_compat.IS_WINDOWS:
-            # Into the agent job while still suspended; the tree Job then resumes it.
-            _contain_suspended_child(proc, resume=False)
-        platform_compat.start_in_tree_job(proc)
+        # Into the agent job while still suspended; the tree Job then resumes it. A child
+        # that did not join is never resumed, even when its kill failed.
+        if not platform_compat.IS_WINDOWS or _contain_suspended_child(proc, resume=False):
+            platform_compat.start_in_tree_job(proc)
         cron_scratch_used = True
         if _finish_spawn(job_id, proc, contain=False):
             # The cancel raced the successful spawn, so the child is live and was
