@@ -23485,6 +23485,8 @@
       "screenshots": "'{{productName}}에게 질문' 요청의 스크린샷",
       "screenshots_tip": "끄면 '스크린샷 첨부'가 켜져 있어도 '{{productName}}에게 질문'은 스크린샷을 보내지 않습니다",
       "speak_replies": "답변 읽어 주기",
+      "start_mode": "새 채팅의 승인 모드",
+      "start_mode_capped": "'{{setting}}'가 더 엄격하면 사용할 수 없습니다.",
       "save_failed": "저장하지 못했습니다. 다시 시도하세요.",
       "live_voice": "실시간 대화",
       "live_voice_hears": "'{{productName}}에게 질문'과 음성 대화를 시작한 순간부터 '{{stop}}' 버튼을 누를 때까지 듣습니다. 마이크 근처에 있는 다른 사람의 말도 포함됩니다. '{{speak}}'이(가) 켜져 있으면 답변도 말합니다.",

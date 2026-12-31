@@ -994,6 +994,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         effective_pin_scope,
         normalize_agent_model,
     )
+    from kiro_crew.config.sections_computer_use import DESKTOP_AGENT_START_MODES  # noqa: F401
     from kiro_crew.terminal_safe import _is_invisible, escape_hidden_characters  # noqa: F401
 
 # This module is the facade of the change-card catalog: every name is reached through it

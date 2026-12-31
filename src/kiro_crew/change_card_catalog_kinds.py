@@ -40,6 +40,7 @@ from kiro_crew.config.sections import (
     MEMBER_APPROVAL_MODES,
     TASK_KINDS,
 )
+from kiro_crew.config.sections_computer_use import DESKTOP_AGENT_START_MODES
 from kiro_crew.terminal_safe import _is_invisible, escape_hidden_characters  # noqa: F401
 
 KIND_SETTING_CHANGE = "setting.change"
@@ -286,6 +287,8 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     # How many live sessions one creator may hold: a higher number lets an agent
     # that opens sessions hold more of them without asking.
     "session.max_per_creator": tuple(range(MAX_PER_CREATOR_MIN, MAX_PER_CREATOR_MAX + 1)),
+    # What a new Ask Kiro Crew chat runs without asking.
+    "computer_use.desktop_agent.start_mode": DESKTOP_AGENT_START_MODES,
     # On, a new KAS session reuses a stored remote MCP sign-in without asking.
     "agent.kas_persist_mcp_sign_in": (False, True),
 }

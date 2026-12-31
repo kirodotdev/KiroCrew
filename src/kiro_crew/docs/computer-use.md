@@ -945,6 +945,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   which show no permission card in any mode: they are off until you turn them on, and turning
   off their switch ends them.
   Your pick stays with that chat, and a chat you already have keeps what it had.
+  To start every new panel chat on Normal or Reads, choose it under **Approval mode for new
+  chats** in Settings > Computer Use > **Ask Kiro Crew**.
   To start every new panel chat on another model, run
   `kirocrew config set agent.role_models.ask_panel <model>`, or with `auto` for your default
   one, and `kirocrew config set agent.role_efforts.ask_panel <level>` for the effort. With a
@@ -953,7 +955,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   a moment ago, the engine picks one, or the first request says so. Where Approve for me
   is not available, such as with another engine or when a policy forbids it, the chat starts on
   Normal. It also does when **Apply to open chats** put all chats on Normal, and it starts on
-  Reads when that is your Default Approval Mode.
+  Reads, unless you chose Normal here, when that is your Default Approval Mode.
   Opening the panel wakes the agent of the chat in use when it was idle, so its first step
   comes sooner. Nothing is sent until you send it. When a request opens a new chat, the
   chat you leave frees its memory sooner: its idle timeout is the shorter of

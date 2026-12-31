@@ -23485,6 +23485,8 @@
       "screenshots": "来自“问问 {{productName}}”请求的截图",
       "screenshots_tip": "关闭时，即使开启了“附带截图”，“问问 {{productName}}”也不会发送截图",
       "speak_replies": "朗读回复",
+      "start_mode": "新聊天的审批模式",
+      "start_mode_capped": "“{{setting}}”更严格时不可用。",
       "save_failed": "无法保存，请重试。",
       "live_voice": "实时对话",
       "live_voice_hears": "从你开始与“问问 {{productName}}”语音对话起，到你按下“{{stop}}”为止，它会听到你的声音，也会听到麦克风附近其他人说话。开启“{{speak}}”时，它还会朗读回复。",

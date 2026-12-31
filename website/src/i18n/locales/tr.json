@@ -24073,6 +24073,8 @@
       "screenshots": "“{{productName}} uygulamasına sorun” isteklerinden ekran görüntüleri",
       "screenshots_tip": "Bu kapalıyken “{{productName}} uygulamasına sorun”, “Ekran görüntüleri ekle” açık olsa bile ekran görüntüsü göndermez",
       "speak_replies": "Yanıtları sesli oku",
+      "start_mode": "Yeni sohbetlerin onay modu",
+      "start_mode_capped": "“{{setting}}” daha katıyken kullanılamaz.",
       "save_failed": "Kaydedilemedi. Yeniden deneyin.",
       "live_voice": "Canlı konuşma",
       "live_voice_hears": "“{{productName}} uygulamasına sorun” ile sesli konuşma başlattığınız andan “{{stop}}” düğmesine basana kadar sizi duyar. Mikrofonun yakınındaki diğer kişiler de buna dahildir. “{{speak}}” açıkken yanıtları da seslendirir.",

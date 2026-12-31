@@ -203,6 +203,9 @@ def _setting_risk(path: str, before: Any, after: Any) -> str:
         # The route takes any short string and the loader applies its
         # normalised form, so rank the values the gateway will apply.
         before, after = effective_pin_scope(before), effective_pin_scope(after)
+    if path == "computer_use.desktop_agent.start_mode" and after == "trust_reads" != before:
+        # Reads runs where Approve for me cannot and the chat starts on Normal: wider there.
+        return RISK_WIDEN
     if order is not None and before in order and after in order:
         return _order_risk(order, before, after)
     segments = set(guide_catalog._SEGMENT_SPLIT.split(path.lower()))

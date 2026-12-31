@@ -24561,6 +24561,8 @@
       "screenshots": "Capturas de pantalla de las solicitudes de «Pregúntale a {{productName}}»",
       "screenshots_tip": "Si está desactivado, «Pregúntale a {{productName}}» no envía capturas de pantalla, aunque «Adjuntar capturas de pantalla» esté activado",
       "speak_replies": "Leer las respuestas en voz alta",
+      "start_mode": "Modo de aprobación para chats nuevos",
+      "start_mode_capped": "No disponible mientras «{{setting}}» sea más estricto.",
       "save_failed": "No se pudo guardar. Inténtalo de nuevo.",
       "live_voice": "Conversación en directo",
       "live_voice_hears": "Te oye desde que empiezas una conversación de voz con «Pregúntale a {{productName}}» hasta que pulsas «{{stop}}». Eso incluye a otras personas cerca del micrófono. Con «{{speak}}» activado, también dice las respuestas.",

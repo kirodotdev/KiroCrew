@@ -10469,6 +10469,8 @@
       "screenshots": "Screenshots from Ask {{productName}} requests",
       "screenshots_tip": "Ask {{productName}} sends no screenshots while this is off, even with Attach screenshots on",
       "speak_replies": "Speak replies",
+      "start_mode": "Approval mode for new chats",
+      "start_mode_capped": "Off while {{setting}} is stricter.",
       "save_failed": "Could not save. Try again.",
       "live_voice": "Live conversation",
       "live_voice_hears": "Hears you from the moment you start a voice conversation with Ask {{productName}} until you press “{{stop}}”. That includes other people near the microphone. With “{{speak}}” on, it also speaks the replies.",

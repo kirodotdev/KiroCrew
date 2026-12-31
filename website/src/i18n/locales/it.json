@@ -24561,6 +24561,8 @@
       "screenshots": "Screenshot dalle richieste “Chiedi a {{productName}}”",
       "screenshots_tip": "Se è disattivato, “Chiedi a {{productName}}” non invia screenshot, anche con “Allega screenshot” attivo",
       "speak_replies": "Leggi ad alta voce le risposte",
+      "start_mode": "Modalità di approvazione per le nuove chat",
+      "start_mode_capped": "Non disponibile finché “{{setting}}” è più restrittiva.",
       "save_failed": "Impossibile salvare. Riprova.",
       "live_voice": "Conversazione dal vivo",
       "live_voice_hears": "Ti sente dal momento in cui inizi una conversazione vocale con “Chiedi a {{productName}}” finché non premi “{{stop}}”. Questo include le altre persone vicine al microfono. Con “{{speak}}” attivo dice anche le risposte.",

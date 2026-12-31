@@ -1559,7 +1559,7 @@ def test_the_desktop_agent_section_parses(raw: Any, speak: bool) -> None:
 def test_the_desktop_agent_section_holds_no_mode() -> None:
     """A mode ships with the code that reads it, so no key promises one before then."""
     fields = set(ComputerUseDesktopAgentConfig.__dataclass_fields__)
-    assert fields == {"speak_replies"}
+    assert fields == {"speak_replies", "start_mode"}
     section = _build_computer_use_config({"desktop_agent": {"mode": "realtime"}}).desktop_agent
     assert not hasattr(section, "mode")
 
