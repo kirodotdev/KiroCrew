@@ -23,7 +23,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from kiro_crew import macos_acl, platform_compat, sandbox, sandbox_argv, sandbox_plan
+from kiro_crew import (
+    macos_acl,
+    platform_compat,
+    sandbox,
+    sandbox_argv,
+    sandbox_env_scrub,
+    sandbox_plan,
+)
 from kiro_crew.sandbox_plan import BACKEND_NAMESPACE, BACKEND_SEATBELT, SandboxRequest
 
 try:
@@ -364,7 +371,7 @@ def test_the_env_u_scrub_shared_with_delegation_names_no_tmux_key(monkeypatch, t
     first-party carve-out, is unchanged: it never names a tmux variable."""
     for key in _TMUX_KEYS:
         monkeypatch.setenv(key, "x")
-    keys = sandbox_argv._sandbox_env_scrub_keys(tier, strip_python_env=True)
+    keys = sandbox_env_scrub._sandbox_env_scrub_keys(tier, strip_python_env=True)
     assert not set(keys) & set(_TMUX_KEYS)
 
 

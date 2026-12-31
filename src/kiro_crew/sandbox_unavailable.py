@@ -18,8 +18,9 @@ import sys
 
 from kiro_crew import platform_compat
 from kiro_crew.config.write_provenance import launcher_record as _published_file_record
-from kiro_crew.sandbox_argv import _sandbox_env_scrub_keys, _unset_env_argv
+from kiro_crew.sandbox_argv import _unset_env_argv
 from kiro_crew.sandbox_delegation import _command_log_label
+from kiro_crew.sandbox_env_scrub import _sandbox_env_scrub_keys
 from kiro_crew.sandbox_probe import (
     _PROBE_STEP_MOUNT_PRIVATE,
     _PROBE_STEP_NEWNS,

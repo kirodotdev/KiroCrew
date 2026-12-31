@@ -67,6 +67,7 @@ from kiro_crew import (
     sandbox_artifact_sweep,
     sandbox_cgroup,
     sandbox_delegation,
+    sandbox_env_scrub,
     sandbox_launcher,
     sandbox_leaves,
     sandbox_mount_sweep,
@@ -112,6 +113,7 @@ _CARVED: dict[str, ModuleType] = {
         sandbox_workspace,
         sandbox_run_dir,
         sandbox_session_services,
+        sandbox_env_scrub,
         sandbox_argv,
         sandbox_artifact_sweep,
         sandbox_delegation,
@@ -275,13 +277,13 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _session_service_endpoints _precreate_service_dir _SESSION_SERVICES_KEPT
         session_services_kept
         """.split()),
+    "kiro_crew.sandbox_env_scrub": ("_sandbox_env_scrub_keys", "_sandbox_env_unset_args"),
     "kiro_crew.sandbox_argv": tuple("""
         _resolve_agent_executable _ssh_supports_accept_new
         _LAUNCHER_INTERPRETER_FLAGS _launcher_script_of _log_refusals
         _carveout_candidates _carveout_probes _plan_cwd _live_plan_host _spawn_plan
         _build_launcher_script
         _build_seatbelt_profile namespace_argv _pinned_env_bin sandbox_exec_argv
-        _sandbox_env_scrub_keys _sandbox_env_unset_args
         _ENV_BINARY_CANDIDATES _unset_env_argv _operator_layer_probes
         """.split()),
     "kiro_crew.sandbox_artifact_sweep": ("cleanup_stale_sandbox_profiles",),
@@ -455,9 +457,11 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
         }
     ),
     "kiro_crew.sandbox_workspace": frozenset({"kiro_crew.sandbox_leaves"}),
+    "kiro_crew.sandbox_env_scrub": frozenset({"kiro_crew.sandbox_tiers"}),
     "kiro_crew.sandbox_argv": frozenset(
         {
             "kiro_crew.sandbox_aliases",
+            "kiro_crew.sandbox_env_scrub",
             "kiro_crew.sandbox_launcher",
             "kiro_crew.sandbox_leaves",
             "kiro_crew.sandbox_precreate",
@@ -476,6 +480,7 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
     "kiro_crew.sandbox_delegation": frozenset(
         {
             "kiro_crew.sandbox_argv",
+            "kiro_crew.sandbox_env_scrub",
             "kiro_crew.sandbox_precreate",
             "kiro_crew.sandbox_run_dir",
             "kiro_crew.sandbox_tiers",
@@ -486,6 +491,7 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
         {
             "kiro_crew.sandbox_argv",
             "kiro_crew.sandbox_delegation",
+            "kiro_crew.sandbox_env_scrub",
             "kiro_crew.sandbox_probe",
             "kiro_crew.sandbox_tiers",
         }
@@ -494,6 +500,7 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
         {
             "kiro_crew.sandbox_argv",
             "kiro_crew.sandbox_delegation",
+            "kiro_crew.sandbox_env_scrub",
             "kiro_crew.sandbox_probe",
             "kiro_crew.sandbox_seals",
             "kiro_crew.sandbox_tiers",

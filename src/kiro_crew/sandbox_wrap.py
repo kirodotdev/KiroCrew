@@ -28,7 +28,6 @@ from kiro_crew.sandbox_argv import (
     _ENV_BINARY_CANDIDATES,
     _launcher_script_of,
     _pinned_env_bin,
-    _sandbox_env_unset_args,
     _unset_env_argv,
     namespace_argv,
     sandbox_exec_argv,
@@ -39,6 +38,7 @@ from kiro_crew.sandbox_delegation import (
     _spawns_kiro_cli,
     kiro_internal_sandbox_enabled,
 )
+from kiro_crew.sandbox_env_scrub import _sandbox_env_unset_args
 from kiro_crew.sandbox_probe import (
     _PROBE_TRANSIENT_RETRY_DELAY_SECS,
     _WARM_JOIN_TIMEOUT_SECS,

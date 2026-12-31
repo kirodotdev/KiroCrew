@@ -16,7 +16,7 @@ from collections.abc import Iterator
 import pytest
 
 from kiro_crew import sandbox_spawn
-from kiro_crew.sandbox_argv import _sandbox_env_scrub_keys
+from kiro_crew.sandbox_env_scrub import _sandbox_env_scrub_keys
 from kiro_crew.sandbox_spawn import scrub_agent_subprocess_env
 
 _KEYS = {
