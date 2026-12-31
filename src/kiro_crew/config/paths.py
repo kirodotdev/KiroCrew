@@ -1014,7 +1014,6 @@ def ensure_data_home() -> Path:
     from kiro_crew.platform_compat import (
         IS_POSIX,
         process_can_read_under_sandbox,
-        process_owner_sid_and_integrity,
         restrict_dir_to_owner,
     )
 
@@ -1046,22 +1045,14 @@ def ensure_data_home() -> Path:
     # directory at the process umask. The helper reports its own failure, so a
     # filesystem that refuses both still boots.
     #
-    # A confined process (below Medium integrity on Windows; on macOS, one whose
-    # Seatbelt profile denies reading this very root) cannot be handed the root
-    # by the mask that confines it, so it leaves a root it cannot reach to the
-    # gateway. Both answers come from the OS, never from an environment marker a
-    # caller could set. On macOS only an explicit Seatbelt denial counts: a
-    # sandbox that permits the read, or an unknown answer, keeps the repair and
-    # its warning, so a root that ordinary permissions refuse is still reported.
-    confined = False
-    token = process_owner_sid_and_integrity(None)
-    if token is not None:
-        from kiro_crew.sandbox_windows_launcher import MEDIUM_RID
-
-        _sid, rid = token
-        confined = rid < MEDIUM_RID
-    else:
-        confined = process_can_read_under_sandbox(os.getpid(), home.resolve() / "crew-log") is False
+    # A confined process (on macOS, one whose Seatbelt profile denies reading
+    # this very root) cannot be handed the root by the mask that confines it, so
+    # it leaves a root it cannot reach to the gateway. The answer comes from the
+    # OS, never from an environment marker a caller could set. Only an explicit
+    # Seatbelt denial counts: a sandbox that permits the read, or an unknown
+    # answer (every other platform), keeps the repair and its warning, so a root
+    # that ordinary permissions refuse is still reported.
+    confined = process_can_read_under_sandbox(os.getpid(), home.resolve() / "crew-log") is False
     _ensure_crew_log_root(home, restrict_dir_to_owner, confined=confined)
     return home
 
@@ -1118,11 +1109,10 @@ def _ensure_crew_log_root(
     exotic filesystem must not make the gateway unbootable, and the sandbox mask
     plus the file-tool fence still stand if this one assertion cannot be made.
 
-    *confined* is set for a process the OS confines: below Medium integrity, such
-    as a server behind the Windows harness mask, or one whose macOS Seatbelt
-    profile denies reading the root, such as an agent shell running ``kirocrew``. Such a process leaves an
-    existing root it cannot list to the gateway, whose own call tightens it. The
-    Seatbelt mask hides the root outright, so there even the link check's
+    *confined* is set for a process whose macOS Seatbelt profile denies reading
+    the root, such as an agent shell running ``kirocrew``. Such a process leaves
+    an existing root it cannot list to the gateway, whose own call tightens it.
+    The Seatbelt mask hides the root outright, so there even the link check's
     ``lstat`` is refused; a confined process leaves that root to the gateway too,
     which still runs the link check itself.
     """

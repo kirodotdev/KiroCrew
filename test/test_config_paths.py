@@ -709,49 +709,6 @@ class TestCrewLogRootConfined:
         root = home / "crew-log"
         assert restricted == [root, root / "crews", root / "sessions"]
 
-    @pytest.mark.parametrize(
-        ("rid", "left_alone"),
-        [(0x0, True), (0x1000, True), (0x2000, False), (0x3000, False), (None, False)],
-    )
-    def test_ensure_data_home_leaves_an_unlistable_crew_log_alone_only_when_confined(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-        rid: int | None,
-        left_alone: bool,
-    ) -> None:
-        from kiro_crew import data_home_owner, platform_compat
-
-        home = tmp_path / "home"
-        root = home / "crew-log"
-        root.mkdir(parents=True)
-        home.chmod(0o700)
-        self._unlistable(monkeypatch, root)
-        restricted: list[Path] = []
-        monkeypatch.setattr(paths, "config_dir", lambda: home)
-        monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", restricted.append)
-        monkeypatch.setattr(data_home_owner, "repair_trust_root_acls", lambda _home: None)
-        monkeypatch.setattr(
-            platform_compat,
-            "process_owner_sid_and_integrity",
-            lambda _pid: None if rid is None else ("S-1-5-21-1", rid),
-        )
-        monkeypatch.setattr(
-            platform_compat, "process_can_read_under_sandbox", lambda _pid, _path: None
-        )
-
-        with caplog.at_level(logging.DEBUG, logger=paths.__name__):
-            paths.ensure_data_home()
-
-        if left_alone:
-            assert restricted == [home]
-            assert "Leaving" in caplog.text
-        else:
-            assert restricted == [home, root, root / "crews", root / "sessions"]
-            assert "Leaving" not in caplog.text
-        assert "Cannot restrict" not in caplog.text
-
     @staticmethod
     def _unreadable(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
         """Refuse ``lstat`` of *root* as a macOS Seatbelt deny does (EPERM)."""
@@ -788,6 +745,30 @@ class TestCrewLogRootConfined:
         else:
             assert "Cannot restrict" in caplog.text
 
+    def test_another_link_check_error_still_warns_when_confined(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Only a denial is left to the gateway; any other ``lstat`` error still warns."""
+        home = tmp_path / "home"
+        root = home / "crew-log"
+        root.mkdir(parents=True)
+        real = Path.is_symlink
+
+        def is_symlink(self: Path) -> bool:
+            if self == root:
+                raise OSError(errno.EIO, "I/O error", str(root))
+            return real(self)
+
+        monkeypatch.setattr(Path, "is_symlink", is_symlink)
+        restricted: list[Path] = []
+
+        with caplog.at_level(logging.DEBUG, logger=paths.__name__):
+            paths._ensure_crew_log_root(home, restricted.append, confined=True)
+
+        assert restricted == []
+        assert "Leaving" not in caplog.text
+        assert "Cannot restrict" in caplog.text
+
     @pytest.mark.parametrize(
         ("readable", "left_alone"), [(False, True), (True, False), (None, False)]
     )
@@ -816,7 +797,6 @@ class TestCrewLogRootConfined:
         monkeypatch.setattr(paths, "config_dir", lambda: home)
         monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", restricted.append)
         monkeypatch.setattr(data_home_owner, "repair_trust_root_acls", lambda _home: None)
-        monkeypatch.setattr(platform_compat, "process_owner_sid_and_integrity", lambda _pid: None)
         asked: list[tuple[int, Path]] = []
 
         def can_read(pid: int, path: Path) -> bool | None:
