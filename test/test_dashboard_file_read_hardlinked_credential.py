@@ -16,7 +16,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
 
-from kiro_crew import sandbox
+from kiro_crew import sandbox, sandbox_aliases
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.handlers import api_file_read
 
@@ -45,6 +45,10 @@ def only_the_test_home(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    # The host's own WSL mounts stay out; a WSL case supplies its own listing.
+    from kiro_crew.security import paths as gate_paths
+
+    monkeypatch.setattr(gate_paths, "_wsl_windows_profiles", lambda **_: ((), (), ()))
     return home
 
 
@@ -455,53 +459,158 @@ def test_a_symlink_cycle_in_a_refused_directory_ends_the_walk(tmp_path, only_the
     assert _refused(tmp_path / "notes-link.md") is False
 
 
-def _stall_the_scan(monkeypatch, release):
-    # A target on a mount that does not answer: the scan blocks until the test lets it go.
-    def stalled():
-        release.wait(30)
+class _StalledScan:
+    """The target list on a mount that does not answer: the scan blocks until released."""
+
+    def __init__(self, monkeypatch):
+        import threading
+
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.workers: list = []
+        monkeypatch.setattr(sandbox, "_name_check_targets", self._targets)
+
+    def _targets(self):
+        import threading
+
+        self.workers.append(threading.current_thread())
+        self.entered.set()
+        self.release.wait()  # released in finish(), which every test calls
         return [], []
 
-    monkeypatch.setattr(sandbox, "_name_check_targets", stalled)
+    def finish(self) -> None:
+        # Let every scan return and give its slot back before the patches are undone.
+        self.release.set()
+        for worker in self.workers:
+            worker.join()
 
 
-def test_a_scan_that_does_not_finish_in_time_refuses_and_frees_the_caller(tmp_path, monkeypatch):
-    import threading
-    import time
-
-    release = threading.Event()
-    _stall_the_scan(monkeypatch, release)
-    monkeypatch.setattr(sandbox, "_ALIAS_SCAN_DEADLINE_SECS", 0.2)
+def _hard_linked_notes(tmp_path):
     original = tmp_path / "notes.md"
     original.write_text("hello")
     os.link(original, tmp_path / "notes-link.md")
+    return tmp_path / "notes-link.md"
+
+
+def test_a_scan_that_does_not_finish_in_time_is_unavailable(tmp_path, monkeypatch):
+    # The caller does not wait on the mount: past the deadline the file is not served.
+    stalled = _StalledScan(monkeypatch)
+    monkeypatch.setattr(sandbox_aliases, "_ALIAS_SCAN_DEADLINE_SECS", 0)
+    alias = _hard_linked_notes(tmp_path)
     try:
-        started = time.monotonic()
-        refused = _refused(tmp_path / "notes-link.md")
-        waited = time.monotonic() - started
+        with pytest.raises(sandbox_aliases.AliasCheckUnavailable):
+            _refused(alias)
     finally:
-        release.set()
-
-    assert refused is True
-    assert waited < 5
+        stalled.finish()
 
 
-def test_scans_stalled_in_every_slot_refuse_the_next_file_at_once(tmp_path, monkeypatch):
+def test_scans_stalled_in_every_slot_make_the_next_file_unavailable(tmp_path, monkeypatch):
     import threading
 
-    release = threading.Event()
-    _stall_the_scan(monkeypatch, release)
-    monkeypatch.setattr(sandbox, "_ALIAS_SCAN_SLOTS", threading.BoundedSemaphore(1))
-    monkeypatch.setattr(sandbox, "_ALIAS_SCAN_DEADLINE_SECS", 0.1)
-    original = tmp_path / "notes.md"
-    original.write_text("hello")
-    os.link(original, tmp_path / "notes-link.md")
-    scan_started = []
-    real_scan = sandbox._alias_scan
-    monkeypatch.setattr(sandbox, "_alias_scan", lambda *a: scan_started.append(a) or real_scan(*a))
+    stalled = _StalledScan(monkeypatch)
+    monkeypatch.setattr(sandbox_aliases, "_ALIAS_SCAN_SLOTS", threading.BoundedSemaphore(1))
+    monkeypatch.setattr(sandbox_aliases, "_ALIAS_SCAN_DEADLINE_SECS", 0)
+    alias = _hard_linked_notes(tmp_path)
     try:
-        assert _refused(tmp_path / "notes-link.md") is True  # times out, holds the slot
-        assert _refused(tmp_path / "notes-link.md") is True  # no slot left
+        with pytest.raises(sandbox_aliases.AliasCheckUnavailable):
+            _refused(alias)  # past its deadline, still holding the one slot
+        assert stalled.entered.wait(30), "the first scan never started"
+        with pytest.raises(sandbox_aliases.AliasCheckUnavailable):
+            _refused(alias)  # no slot left: answered without a scan
     finally:
-        release.set()
+        stalled.finish()
 
-    assert len(scan_started) == 1
+    assert len(stalled.workers) == 1
+
+
+def test_a_scan_thread_that_cannot_start_gives_its_slot_back(tmp_path, monkeypatch):
+    import threading
+
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(sandbox_aliases, "_ALIAS_SCAN_SLOTS", slots)
+
+    def no_thread(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", no_thread)
+    alias = _hard_linked_notes(tmp_path)
+
+    with pytest.raises(sandbox_aliases.AliasCheckUnavailable):
+        _refused(alias)
+    assert slots.acquire(blocking=False), "the failed start kept the slot"
+
+
+def test_a_scan_told_to_stop_ends_its_walk(tmp_path, only_the_test_home):
+    import threading
+
+    ssh = only_the_test_home / ".ssh"
+    ssh.mkdir()
+    (ssh / "known_hosts").write_text("x")
+    stop = threading.Event()
+    stop.set()
+    alias = _hard_linked_notes(tmp_path)
+    info = os.stat(alias)
+    found = os.stat(ssh)
+
+    assert sandbox_aliases._tree_holds(str(ssh), found, (info.st_dev, info.st_ino), set(), stop)
+
+
+@pytest.mark.asyncio
+async def test_a_busy_alias_check_answers_retry_rather_than_sensitive(
+    tmp_path, monkeypatch, mock_sel
+):
+    def unavailable(wanted, path):
+        raise sandbox_aliases.AliasCheckUnavailable("busy")
+
+    monkeypatch.setattr(sandbox_aliases, "_bounded_alias_scan", unavailable)
+
+    status, body = await _read(_hard_linked_notes(tmp_path))
+
+    assert status == 503, body
+    assert "hello" not in body
+
+
+def test_a_hard_link_to_a_relocated_scratch_index_is_refused(
+    tmp_path, monkeypatch, only_the_test_home
+):
+    from kiro_crew.agent_scratch_trees import TREE_INDEX_FILENAME
+    from kiro_crew.config import paths as config_paths
+
+    scratch = tmp_path / "elsewhere" / "scratch"
+    monkeypatch.setattr(config_paths, "scratch_root_override_path_hint", lambda: scratch)
+    alias = _link_out(scratch / TREE_INDEX_FILENAME, tmp_path)
+
+    assert _refused(alias) is True
+
+
+def test_a_local_app_row_is_not_anchored_under_a_windows_profile(
+    tmp_path, monkeypatch, only_the_test_home
+):
+    # The gate projects only its static rows onto WSL profiles.
+    from kiro_crew.security import paths as gate_paths
+    from kiro_crew.security import read_gate_disk_targets
+
+    profile = tmp_path / "mnt" / "c" / "Users" / "someone"
+    _one_wsl_profile(monkeypatch, gate_paths, profile)
+    rows = gate_paths._AppMaskRows((".kiro/crew/apps/demo/secrets",), ())
+    monkeypatch.setattr(gate_paths, "_app_credential_mask_rows", lambda **_: rows)
+
+    targets = read_gate_disk_targets().targets
+
+    assert not [t for t in targets if t.startswith(str(profile)) and "demo" in t]
+    assert any(t.startswith(str(profile)) for t in targets)
+
+
+def test_the_machine_token_is_judged_at_its_configured_spelling(tmp_path, monkeypatch):
+    # ``..`` after a linked folder walks up from the link's referent, as the token reader's
+    # own open does; collapsing it lexically would name another file.
+    from kiro_crew.agent_sdk import kas_machine
+    from kiro_crew.security import paths as gate_paths
+
+    real = tmp_path / "real" / "inner"
+    real.mkdir(parents=True)
+    (tmp_path / "link").symlink_to(real)
+    configured = str(tmp_path / "link" / ".." / "token")
+    monkeypatch.setattr(kas_machine, "fenced_token_path", lambda: configured)
+
+    assert gate_paths._machine_token_targets_on_disk() == (configured,)

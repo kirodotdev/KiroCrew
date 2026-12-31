@@ -21,6 +21,7 @@ if TYPE_CHECKING:
         _UNC_PATH_REFUSED_ERROR,
         MEMORY_DB_FILE,
         SQLITE_SIDECAR_SUFFIXES,
+        AliasCheckUnavailable,
         _path_probe_stall_key,
         _PathProbeBusy,
         _probe_busy_response,
@@ -388,7 +389,13 @@ def _open_checked_file(
     size = info.st_size
     # A hard link gives a credential leaf an ordinary name the path check cannot see,
     # so the opened file's identity is compared with every file the name check refuses.
-    if credential_alias_refused(info, path):
+    try:
+        aliased = credential_alias_refused(info, path)
+    except AliasCheckUnavailable:
+        # Retryable, as a file another program holds is: the check had no time to answer.
+        fobj.close()
+        return _OpenDenied("file_busy", path)
+    if aliased:
         fobj.close()
         return _OpenDenied("sensitive_path", path)
     if fstat_cap is not None and size > fstat_cap:

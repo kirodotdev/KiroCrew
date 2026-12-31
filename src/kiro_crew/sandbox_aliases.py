@@ -1165,11 +1165,17 @@ def credential_alias_refused(info: os.stat_result, path: str) -> bool:
     is skipped. The walk holds one entry at a time and has no file cap.
 
     The comparison runs on a thread of its own (:func:`_bounded_alias_scan`), so a target on
-    a mount that does not answer holds that thread and not the caller's file worker.
+    a mount that does not answer holds that thread and not the caller's file worker. When it
+    cannot run or finish in time, :class:`AliasCheckUnavailable` is raised: the file is not
+    served, and the caller answers busy rather than sensitive.
     """
     if not stat.S_ISREG(info.st_mode) or not _may_have_another_name(info, path):
         return False
     return _bounded_alias_scan((info.st_dev, info.st_ino), path)
+
+
+class AliasCheckUnavailable(OSError):
+    """The hard-link alias check could not run or finish in time; the file is not served."""
 
 
 #: Alias comparisons that may run at once, one stalled on a mount included. One more refuses.
@@ -1179,37 +1185,52 @@ _ALIAS_SCAN_DEADLINE_SECS = 10.0
 
 
 def _bounded_alias_scan(wanted: tuple[int, int], path: str) -> bool:
-    """:func:`_alias_scan` on a thread of its own, refused when it cannot finish in time.
+    """:func:`_alias_scan` on a thread of its own, with a slot and a deadline.
 
-    A slot is held until the scan returns, so scans stalled on a dead mount use up the slots
-    and every later multi-linked file is refused at once; single-link files never get here.
-    The caller's context travels with the scan, so a resolution deadline armed there holds.
+    Raises :class:`AliasCheckUnavailable` when no slot is free, the thread cannot start, or
+    the scan does not finish in time. A late scan is told to stop and does so at its next
+    filesystem call; it keeps its slot until it returns, so scans stalled on a dead mount use
+    up the slots and later multi-linked files are answered busy at once. Single-link files
+    never get here. The caller's context travels with the scan, so a resolution deadline
+    armed there holds.
     """
-    if not _ALIAS_SCAN_SLOTS.acquire(blocking=False):
-        logger.warning("every credential alias check is still running; refusing %s", path)
-        return True
+    slots = _ALIAS_SCAN_SLOTS
+    if not slots.acquire(blocking=False):
+        logger.warning("every hard-link alias check is still running; not serving %s", path)
+        raise AliasCheckUnavailable(f"no free alias check for {path}")
     answer = [True]
     finished = threading.Event()
+    stop = threading.Event()
     context = contextvars.copy_context()
 
     def scan() -> None:
         try:
-            answer[0] = context.run(_alias_scan, wanted, path)
+            answer[0] = context.run(_alias_scan, wanted, path, stop)
         except Exception:
-            logger.warning("credential alias check failed; refusing %s", path, exc_info=True)
+            logger.warning("hard-link alias check failed; refusing %s", path, exc_info=True)
         finally:
-            _ALIAS_SCAN_SLOTS.release()
+            slots.release()
             finished.set()
 
-    threading.Thread(target=scan, name="credential-alias-check", daemon=True).start()
+    try:
+        threading.Thread(target=scan, name="credential-alias-check", daemon=True).start()
+    except RuntimeError:
+        slots.release()
+        logger.warning("could not start a hard-link alias check; not serving %s", path)
+        raise AliasCheckUnavailable(f"alias check could not start for {path}") from None
     if not finished.wait(_ALIAS_SCAN_DEADLINE_SECS):
-        logger.warning("credential alias check did not finish in time; refusing %s", path)
-        return True
+        stop.set()
+        logger.warning("hard-link alias check did not finish in time; not serving %s", path)
+        raise AliasCheckUnavailable(f"alias check timed out for {path}")
     return answer[0]
 
 
-def _alias_scan(wanted: tuple[int, int], path: str) -> bool:
-    """The comparison :func:`credential_alias_refused` describes, for the file *wanted*."""
+def _alias_scan(wanted: tuple[int, int], path: str, stop: threading.Event | None = None) -> bool:
+    """The comparison :func:`credential_alias_refused` describes, for the file *wanted*.
+
+    Once *stop* is set the caller has stopped waiting: the scan returns at its next step.
+    """
+    stop = stop or threading.Event()
     try:
         targets, parents = _name_check_targets()
     except Exception:
@@ -1217,6 +1238,8 @@ def _alias_scan(wanted: tuple[int, int], path: str) -> bool:
         return True
     walked: set[tuple[int, int]] = set()
     for target in targets:
+        if stop.is_set():
+            return True
         try:
             found = os.stat(target)
         except (FileNotFoundError, NotADirectoryError, ValueError):
@@ -1227,7 +1250,7 @@ def _alias_scan(wanted: tuple[int, int], path: str) -> bool:
             if (found.st_dev, found.st_ino) == wanted:
                 return True
             continue
-        if stat.S_ISDIR(found.st_mode) and _tree_holds(target, found, wanted, walked):
+        if stat.S_ISDIR(found.st_mode) and _tree_holds(target, found, wanted, walked, stop):
             return True
     from kiro_crew.security.paths_lists import _KEYSTONE_ARTIFACT_SUFFIXES as suffixes
 
@@ -1239,6 +1262,8 @@ def _alias_scan(wanted: tuple[int, int], path: str) -> bool:
         except OSError:
             return True
         for name in names:
+            if stop.is_set():
+                return True
             if name.casefold().endswith(suffixes) and _same_entry(
                 os.path.join(parent, name), wanted
             ):
@@ -1247,7 +1272,11 @@ def _alias_scan(wanted: tuple[int, int], path: str) -> bool:
 
 
 def _tree_holds(
-    top: str, top_info: os.stat_result, wanted: tuple[int, int], walked: set[tuple[int, int]]
+    top: str,
+    top_info: os.stat_result,
+    wanted: tuple[int, int],
+    walked: set[tuple[int, int]],
+    stop: threading.Event | None = None,
 ) -> bool:
     """Whether the directory *top* holds *wanted*, or might: an unlistable directory answers yes.
 
@@ -1255,10 +1284,13 @@ def _tree_holds(
     (:func:`_same_entry`), and a symlinked subdirectory is followed, so a dotfile-managed
     ``~/.ssh/id_ed25519`` or ``~/.ssh/keys -> ~/dotfiles/keys`` is judged by the file it
     names. *walked* holds each directory's ``(st_dev, st_ino)``, which ends a symlink cycle
-    and visits a directory reached twice once. One directory is listed at a time.
+    and visits a directory reached twice once. One directory is listed at a time. Once
+    *stop* is set the walk answers yes at its next step: nobody waits for it any more.
     """
     pending = [(top, top_info)]
     while pending:
+        if stop is not None and stop.is_set():
+            return True
         folder, folder_info = pending.pop()
         identity = (folder_info.st_dev, folder_info.st_ino)
         if identity in walked:
@@ -1271,6 +1303,8 @@ def _tree_holds(
         except (OSError, ValueError):
             return True
         for name in names:
+            if stop is not None and stop.is_set():
+                return True
             entry = os.path.join(folder, name)
             if _same_entry(entry, wanted):
                 return True

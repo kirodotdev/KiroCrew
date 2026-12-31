@@ -1861,8 +1861,10 @@ children are compared. Every doubt refuses: an unreadable source list, a target 
 exists but cannot be stat'ed, a directory that cannot be listed, a WSL users folder whose
 profiles could not be listed. The comparison runs on a thread of its own with a deadline
 and at most four at once, so a target on a mount that does not answer holds that thread,
-not a dashboard file worker: a comparison past its deadline, or one with no free slot,
-refuses the file. An ordinary hard-linked project file shares no inode with a target and
+not a dashboard file worker: a comparison past its deadline, one with no free slot, or
+one whose thread cannot start leaves the file unserved with a retryable busy answer
+(`file_busy`, 503) rather than a sensitive-path refusal, and a late comparison stops at its
+next filesystem call. An ordinary hard-linked project file shares no inode with a target and
 is still served. Content search (`/api/file-grep`) does not open through this prefix and
 is not covered by this check; its hits pass the name fence and the redactor. Pinned by
 `test/test_dashboard_file_read_hardlinked_credential.py`.
