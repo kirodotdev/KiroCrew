@@ -6538,11 +6538,14 @@ card in every other view of a chat, which draws no such row, and in the main cha
 loaded page does not hold the row (`safetyReasonInChat`); at the buttons of the tool row in
 a crew's window and an app's embedded chat; and in the desktop agent's panel
 (`safety_flag_reason`, which the inbox route does not relay). On the card and in the panel a
-long one opens in place. Every other place that offers or leads to an answer says one
+long one opens in place, and the next request's starts closed. A sub-agent's call comes to
+its parent's chat with the flag alone, so the card there and the panel's say the one sentence
+the other places say (`safetyFlagText`). Every other place that offers or leads to an answer says one
 sentence of Crew's own (`person_ask.FLAG_NOTICE`, `safety_flagged`): the Command Center and
 the bell, also for a connected crew, a worker and a request that only its chat answers, a
-crew's card, the sidebar's hover card, the Mochi panel, the linked Slack card, and the
-notification, as a line of its body, so that hiding the input keeps it. No batch approve
+crew's card, a Bot's wake request, the sidebar's hover card, the Mochi panel, the linked
+Slack card, and the notification of a chat's or a sub-agent's call, as a line of its body, so
+that hiding the input keeps it. No batch approve
 takes such a call, and the App SDK marks it `rejectOnly`. A line saying the engine reached
 no verdict ("Kiro couldn't approve") is an ordinary ask; any other wording counts as
 flagged.
