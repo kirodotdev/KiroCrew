@@ -84,7 +84,14 @@ class TestCliStopFamilyIsRefused:
 
     @pytest.mark.parametrize(
         "command",
-        [f"{_NAME} service disable --help", f"{_NAME} service disable -h"],
+        [
+            f"{_NAME} service disable --help",
+            f"{_NAME} service disable -h",
+            # argparse stops at the first help flag, wherever it sits.
+            f"{_NAME} service --help disable",
+            f"{_NAME} --help service disable",
+            f"{_NAME} -h service disable",
+        ],
     )
     def test_the_service_disable_help_form_alone_stays_allowed(self, command):
         # argparse prints the help and exits before any action runs.

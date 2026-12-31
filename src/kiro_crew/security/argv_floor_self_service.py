@@ -213,17 +213,23 @@ def _is_self_service_disable(text_lower: str) -> bool:
     """``kirocrew service disable`` behind interposed shell dressing.
 
     It stops the gateway's service and keeps it from starting at boot or login,
-    so it belongs with the stop family, beside ``service uninstall``. Its help form
-    alone (``kirocrew service disable --help`` or ``-h``, nothing else) stops
-    nothing and is allowed, per invocation: a refused invocation beside it in the
+    so it belongs with the stop family, beside ``service uninstall``. Its help forms
+    alone (``service``, ``disable`` and ``--help`` or ``-h`` in any order, nothing
+    else) stop nothing and are allowed, per invocation: a refused invocation beside it in the
     same command is still refused. Kept here because ``argv_floor_self`` is at its
     line cap.
     """
-    # The exact help words: argparse prints the help and exits before any action.
-    help_forms = (["service", "disable", "--help"], ["service", "disable", "-h"])
+    # The help words in any order (`service disable --help`, `service --help disable`,
+    # `--help service disable`): argparse prints a help and exits before any action.
+    # Nothing else may ride along, so a help flag beside another word is still refused.
+    help_flags = ("--help", "-h")
+
+    def is_help_form(words: "list[str]") -> bool:
+        rest = [w for w in words if w not in help_flags]
+        return rest == ["service", "disable"] and len(rest) < len(words)
 
     def stops_service(words: "list[str]") -> bool:
         operands = [w for w in words if w and not w.startswith("-")]
-        return operands[:2] == ["service", "disable"] and words not in help_forms
+        return operands[:2] == ["service", "disable"] and not is_help_form(words)
 
     return _matches_self_subcommand(text_lower, ("service", "disable"), stops_service)
