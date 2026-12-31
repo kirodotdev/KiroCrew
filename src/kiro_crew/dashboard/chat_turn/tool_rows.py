@@ -186,7 +186,7 @@ def _note_sel_tool_label(turn: _ChatTurn, tool_call_id: str | None, title: str, 
     return True
 
 
-def _tool_meta(event: "LLMEvent") -> dict[str, str] | None:
+def _tool_meta(event: "LLMEvent", *, refusal: bool = False) -> dict[str, str] | None:
     """Build the meta dict persisted on a tool message — `tool_call_id`,
     `purpose`, and the full redacted `input`. Output is appended later by the
     EVENT_TOOL_RESULT handler. The inline detail panel is the only source of
@@ -222,9 +222,11 @@ def _tool_meta(event: "LLMEvent") -> dict[str, str] | None:
         # the input under that name, so a live row and a replayed one preview alike.
         **_read_path_fields(event),
     }
-    if getattr(event, "folder_round", False) is True:
+    if getattr(event, "folder_round", False) is True and not refusal:
         # KAS's folder round of a shell call gets a row of its own, done once drawn: a
-        # result or patch keyed on the call id stays on the command's row.
+        # result or patch keyed on the call id stays on the command's row. A refusal
+        # row (``refusal=True``) keeps the command's id: the folder round draws no row
+        # of its own, and the command's row is the one the refusal stopped.
         meta["tool_call_id"] = folder_round_row_id(meta["tool_call_id"])
         meta["done"] = True
     return meta
