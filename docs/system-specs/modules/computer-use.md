@@ -4141,10 +4141,11 @@ read as frontmost it asks `menu_bar_macos.background_item`:
   which no language and no changed shortcut alters: AppKit's (`performClose:`, `terminate:`)
   and those Word and Excel give (`QuitApplication_MenuItem`). Any other named item is sent.
   Finder and TextEdit number theirs (`_NS:428`), which says nothing, so in such an app only the
-  usual editing chords are sent (Save, Undo, Redo, Select All, Copy, Cut, Paste, Find, Bold,
+  usual editing chords are sent (New, Save, Undo, Redo, Select All, Copy, Cut, Paste, Find, Bold,
   Italic, Underline). The rest refuses with that reason (`WHY_UNNAMED`): it could be a Close
   that a person put there. Known limit: a Close that a person put on one of these very chords
-  is sent. Titles are translated, and nothing else in the menu tells it apart.
+  is sent, on Cmd+N as on Cmd+S. The app still asks about unsaved changes. Titles are translated,
+  and nothing else in the menu tells it apart.
 - **A walk names nothing past its bounds**: `MAX_MENU_ITEMS` items, `MAX_MENU_DEPTH`
   menu levels below a bar item, or `MENU_READ_BUDGET_SECS` of reading. An item whose
   character no key of the current layout types (an arrow, a function key, Delete) is
