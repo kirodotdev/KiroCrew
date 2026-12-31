@@ -1,0 +1,116 @@
+name: Windows Spawn Probe (throwaway, do not merge)
+
+# Measures process-start cost on the CodeBuild Windows runner. Push-only on the
+# probe branch; never merged.
+on:
+  push:
+    branches: ["crew/mate/ci-spawn-probe"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Spawn probe (Windows CodeBuild)
+    runs-on: ${{ format('codebuild-kirocrew-gha-windows-{0}-{1} instance-size:large', github.run_id, github.run_attempt) }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Environment facts
+        shell: powershell
+        continue-on-error: true
+        run: |
+          Write-Host "== whoami / OS"
+          whoami; [Environment]::OSVersion.Version
+          Write-Host "== container?"
+          Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name ContainerType -ErrorAction SilentlyContinue | Format-List
+          Get-Service cexecsvc -ErrorAction SilentlyContinue | Format-List Name,Status
+          (Get-CimInstance Win32_ComputerSystem) | Format-List Manufacturer,Model,HypervisorPresent,NumberOfLogicalProcessors
+          (Get-CimInstance Win32_Processor) | Format-List Name,NumberOfCores,MaxClockSpeed
+          (Get-CimInstance Win32_BIOS) | Format-List Manufacturer,SMBIOSBIOSVersion
+          Write-Host "== disks"
+          Get-CimInstance Win32_LogicalDisk | Format-Table DeviceID,FileSystem,Size,FreeSpace -AutoSize
+          Write-Host "== Defender"
+          Get-Service WinDefend,Sense,WdFilter,WdNisSvc -ErrorAction SilentlyContinue | Format-Table Name,Status,StartType -AutoSize
+          try { Get-MpComputerStatus | Format-List AMServiceEnabled,AntivirusEnabled,RealTimeProtectionEnabled,OnAccessProtectionEnabled,BehaviorMonitorEnabled,IsTamperProtected,AMRunningMode } catch { Write-Host "Get-MpComputerStatus: $_" }
+          try { Get-MpPreference | Format-List DisableRealtimeMonitoring,ExclusionPath,ExclusionProcess,ExclusionExtension } catch { Write-Host "Get-MpPreference: $_" }
+          Write-Host "== filter drivers"
+          fltmc filters
+          fltmc instances 2>$null | Select-Object -First 40
+          Write-Host "== AppLocker / WDAC"
+          try { Get-AppLockerPolicy -Effective -Xml | Out-String | Select-Object -First 1 } catch { Write-Host "AppLocker: $_" }
+          Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction SilentlyContinue | Format-List CodeIntegrityPolicyEnforcementStatus,UsermodeCodeIntegrityPolicyEnforcementStatus,SecurityServicesRunning
+          Write-Host "== services running (count)"; (Get-Service | Where-Object Status -eq Running).Count
+          Get-Service | Where-Object Status -eq Running | Select-Object -ExpandProperty Name
+          Write-Host "== processes"; Get-Process | Sort-Object CPU -Descending | Select-Object -First 25 Name,Id,CPU,WS | Format-Table -AutoSize
+          Write-Host "== git"
+          where.exe git
+          Get-Command git -All | Format-Table Source -AutoSize
+          git config --list --show-origin --show-scope
+          Write-Host "== PATH"
+          $env:PATH -split ';'
+          Write-Host "HOME=$env:HOME USERPROFILE=$env:USERPROFILE TEMP=$env:TEMP"
+
+      - uses: ./.github/actions/setup-windows-tests
+      - uses: ./.github/actions/seed-python-tool-cache
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Probe (bare, before deps)
+        shell: bash
+        env:
+          PROBE_OUT: ${{ runner.temp }}/probe.csv
+        run: |
+          echo "which git: $(which git)"; echo "PATH head:"; echo "$PATH" | tr ':' '\n' | head -8
+          python scripts/ci_spawn_probe.py
+
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            setup.cfg
+
+      - name: Install dependencies
+        run: uv pip install --system -e ".[voice,desktop,otlp]" --group dev
+
+      - name: Tests baseline (git via PATH, as CI does)
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          for i in 1 2; do
+            start=$(date +%s.%N)
+            python -m pytest -q -n 7 --timeout=180 --no-cov -p no:cacheprovider test/test_file_diff_engine.py test/test_taskrunner_git_steps_one_at_a_time.py test/test_prepare_pr_local_review.py | tail -2
+            echo "WALL baseline run $i: $(python -c "print(round($(date +%s.%N)-$start,1))") s"
+          done
+
+      - name: Tests with mingw64\bin first on PATH (no git.exe wrapper)
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          export PATH="/c/Program Files/Git/mingw64/bin:$PATH"
+          python -c "import shutil; print('which git:', shutil.which('git'))"
+          for i in 1 2; do
+            start=$(date +%s.%N)
+            python -m pytest -q -n 7 --timeout=180 --no-cov -p no:cacheprovider test/test_file_diff_engine.py test/test_taskrunner_git_steps_one_at_a_time.py test/test_prepare_pr_local_review.py | tail -2
+            echo "WALL mingw64-first run $i: $(python -c "print(round($(date +%s.%N)-$start,1))") s"
+          done
+
+      - name: Try Defender exclusion / realtime off, then re-probe
+        shell: powershell
+        continue-on-error: true
+        run: |
+          try { Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE,$env:RUNNER_TEMP,'C:\Program Files\Git',$env:RUNNER_TOOL_CACHE -ErrorAction Stop; Write-Host "exclusions added" } catch { Write-Host "Add-MpPreference failed: $_" }
+          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop; Write-Host "realtime off" } catch { Write-Host "Set-MpPreference failed: $_" }
+          try { Get-MpComputerStatus | Format-List RealTimeProtectionEnabled } catch { Write-Host "no MpComputerStatus" }
+
+      - name: Probe (after Defender attempt)
+        shell: bash
+        run: python scripts/ci_spawn_probe.py
