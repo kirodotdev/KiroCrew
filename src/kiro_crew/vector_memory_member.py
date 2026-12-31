@@ -200,17 +200,21 @@ def _only_the_wal_grew(old: tuple, new: tuple) -> bool:
     """Whether *new* differs from *old* only by frames appended to the same WAL.
 
     ``memory.db`` itself must stamp the same (a checkpoint writes it, a copy or a
-    restore replaces it), and the WAL must be the same file (dev, inode) and
-    larger, with the same header salts. No WAL before and one now, or a WAL gone,
-    shrunk, rewritten at the same size, replaced, started over or with unreadable
-    salts, is a different file state.
+    restore replaces it), and the WAL must be the same file (dev, inode) and not
+    smaller, with the same header salts. No WAL before and one now, or a WAL gone,
+    shrunk, replaced, started over or with unreadable salts, is a different file
+    state. The same size counts: SQLite never shrinks the WAL while a connection
+    stays open, so after a checkpoint the next generation writes from the start of
+    a file already at its high-water size, with new salts once and then the same
+    ones. Bytes rewritten in place at the same size or larger pass here; the full
+    check at least every ``_FULL_CHECK_MAX_AGE_SECS`` finds them.
     """
     if new == old or new[0] is None or new[0] != old[0]:
         return False
     old_wal, new_wal = old[1], new[1]
     if old_wal is None or new_wal is None or new_wal[5] is None:
         return False
-    return new_wal[:2] == old_wal[:2] and new_wal[2] > old_wal[2] and new_wal[5] == old_wal[5]
+    return new_wal[:2] == old_wal[:2] and new_wal[2] >= old_wal[2] and new_wal[5] == old_wal[5]
 
 
 def read_member_database_identity(path: Path, *, full: bool = False) -> tuple[str, str]:

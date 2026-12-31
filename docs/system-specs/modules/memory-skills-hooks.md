@@ -114,7 +114,7 @@ non-empty `-wal` keep the same device, inode, size, mtime and ctime, so a
 replaced, rewritten or damaged file is checked again; a failure, and an identity
 string over `_IDENTITY_CACHE_MAX_CHARS` (256), is never kept.
 A commit only appends to the `-wal`, so when `memory.db` stamps the same and the
-`-wal` is the same file, larger, with the same header salts, the lookup runs the
+`-wal` is the same file, not smaller, with the same header salts, the lookup runs the
 identity row and table probes but not `quick_check`. A kept pass still gets the
 full check at least every 60 s per store (`_FULL_CHECK_MAX_AGE_SECS`): one lookup
 claims it, and the others take the short path until it ends. So damage made while

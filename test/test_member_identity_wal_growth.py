@@ -149,18 +149,37 @@ def test_a_replaced_wal_runs_the_full_check(store, checks, monkeypatch):
     assert checks["checks"] == 2
 
 
-def test_a_wal_rewritten_at_the_same_size_runs_the_full_check(store, checks):
+def test_saves_after_a_checkpoint_into_a_wal_at_its_high_water_size_take_the_shortcut(
+    store, checks, monkeypatch
+):
     path, writer = store
-    _commit(writer, "a")
-    read_member_database_identity(path)
-    data = _wal(path).read_bytes()
-    with open(_wal(path), "r+b") as handle:
-        handle.write(data)
-    _bump(_wal(path))
+    real = member_db._file_stamp
+    tick = iter(range(1, 1_000_000))
 
-    read_member_database_identity(path)
+    def moving(p):
+        # Writes in one clock tick may leave the WAL's times alone; give every
+        # look at the WAL its own mtime, so no lookup is an exact-stamp hit.
+        db, wal = real(p)
+        return db, None if wal is None else wal[:3] + (next(tick),) + wal[4:]
 
-    assert checks["checks"] == 2, "a WAL that did not grow took the append shortcut"
+    monkeypatch.setattr(member_db, "_file_stamp", moving)
+    for n in range(20):
+        _commit(writer, f"a{n}")
+    read_member_database_identity(path)
+    size = _wal(path).stat().st_size
+
+    writer.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+    _bump(path)
+    read_member_database_identity(path)  # the checkpoint wrote memory.db: full check
+    _commit(writer, "b0")  # the next generation: new salts, written from the start
+    read_member_database_identity(path)  # new salts: full check
+    assert checks["checks"] == 3
+
+    for n in range(1, 4):
+        _commit(writer, f"b{n}")
+        assert _wal(path).stat().st_size == size, "the WAL did not keep its high-water size"
+        assert read_member_database_identity(path) == _IDENTITY
+    assert checks["checks"] == 3, "each save after a checkpoint ran the full check"
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFOs only")
