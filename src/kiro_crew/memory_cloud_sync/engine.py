@@ -255,6 +255,9 @@ class _Pass:
                 len(live),
             )
             gone = []
+        # An item this pass read before its tombstone was written is not deleted
+        # by this pass. The next pass does not read it and deletes it.
+        gone = [row for row in gone if row.local_id not in self.entries]
         intents = [row for row in self.state.rows.values() if row.reason == _OUTBOUND_DELETE]
         for row in intents + gone:
             if not await self._spend_write():
@@ -379,12 +382,11 @@ async def sync_instance(
     for entry in await local.items():
         run.hold(entry)
     run.result.items = len(run.entries)
-    missing = {
-        row.local_id
-        for row in state.rows.values()
-        if row.status == LIVE and row.local_id not in run.entries
-    }
-    run.tombstones = await local.confirmed_deletions(missing)
+    # Every sent item is asked for, the ones this pass read too: the inventory is
+    # read a page at a time, so an item read early can be gone by now, and the
+    # brake counts what is gone against everything sent.
+    sent = {row.local_id for row in state.rows.values() if row.status == LIVE}
+    run.tombstones = await local.confirmed_deletions(sent)
     try:
         await run.pull()
         await run.push()

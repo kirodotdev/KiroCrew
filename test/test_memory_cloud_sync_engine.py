@@ -673,6 +673,54 @@ def test_a_store_replaced_between_rounds_keeps_every_record_in_the_account(
     assert a.sync().deletions_held == uploaded
 
 
+def test_a_store_emptied_while_a_pass_reads_it_keeps_every_record_in_the_account(
+    a, bff, monkeypatch
+) -> None:
+    uploaded = 1000
+    saved = _facts(a, uploaded)
+    while len(bff.live(NAMESPACE)) < uploaded:
+        a.sync()
+    read_before = saved[:800]
+    whole = a.memory.items
+
+    async def emptied_after_the_first_pages() -> list[LocalItem]:
+        # The pass reads 800 items as live, and the store is emptied before its last pages.
+        await whole()
+        for entry in saved:
+            a.memory.forget(entry)
+        return read_before
+
+    monkeypatch.setattr(a.memory, "items", emptied_after_the_first_pages)
+
+    result = a.sync()
+
+    # All 1,000 are gone when the deletions are checked, the 800 read as live included.
+    assert result.deletions_held == uploaded and result.pushed_removed == 0
+    assert not [call for call in bff.calls if call[0] == "DeleteMemory"]
+    assert len(bff.live(NAMESPACE)) == uploaded
+
+
+def test_an_item_deleted_after_a_pass_read_it_is_deleted_by_the_next_pass(
+    a, bff, monkeypatch
+) -> None:
+    saved = _facts(a, 30)
+    while len(bff.live(NAMESPACE)) < 30:
+        a.sync()
+    whole = a.memory.items
+
+    async def one_deleted_after_the_read() -> list[LocalItem]:
+        read = await whole()
+        a.memory.forget(saved[0])
+        return read
+
+    monkeypatch.setattr(a.memory, "items", one_deleted_after_the_read)
+    assert a.sync().pushed_removed == 0
+    monkeypatch.setattr(a.memory, "items", whole)
+
+    assert a.sync().pushed_removed == 1
+    assert len(bff.live(NAMESPACE)) == 29
+
+
 def test_tombstone_lookups_are_batched_and_answer_as_one_lookup_per_id(
     env, monkeypatch  # noqa: F811
 ) -> None:

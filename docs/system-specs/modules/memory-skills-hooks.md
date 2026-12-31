@@ -8790,11 +8790,14 @@ offset. Once the store reaches the end and its writes drain, its next round star
 the beginning and picks up skipped rows if the listing stays stable. Absence from a page never
 deletes a record without a tombstone in its own store.
 
-The deletion check of a round covers every uploaded item the round did not read as live.
-It asks each included store for their tombstones in batched lookups: one statement reads
-up to 500 ids of one tombstone table (`local._TOMBSTONE_BATCH`), so n ids cost
-ceil(n / 500) statements. The mass-delete hold compares the deletions that one check
-confirmed with the live record count of the same round.
+The deletion check of a round covers every item the instance has sent, the ones the round
+read as live included: the inventory is read a page at a time, so an item read early can
+be gone by the time the check runs. It asks each included store for their tombstones in
+batched lookups: one statement reads up to 500 ids of one tombstone table
+(`local._TOMBSTONE_BATCH`), so n ids cost ceil(n / 500) statements. The mass-delete hold
+compares every deletion that one check confirmed with the live record count of the same
+round. A delete is sent only for an item the round did not read as live; an item that was
+read and then deleted is deleted in the account by the next round.
 
 **When a round runs** (`service.gateway_visit`, called from the gateway's memory repair
 loop after Dreaming). A round runs every 300 s, 900 s after `throttled` or

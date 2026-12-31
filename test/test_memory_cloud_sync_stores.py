@@ -226,7 +226,7 @@ def test_one_round_confirms_deletions_outside_its_inventory_slice_in_both_stores
     for store in ("default", "member-alice"):
         assert BUILTIN.blocking_delete(_scope(store), ids[store, 9]).outcome == "deleted"
 
-    # The round reads one row of each store and asks about the other eleven in batches.
+    # The round reads one row of each store and asks about all twelve of each in batches.
     monkeypatch.setattr(builtin, "CAPABILITIES", replace(builtin.CAPABILITIES, max_page=1))
     monkeypatch.setattr(local, "_PAGES_PER_STORE", 1)
     monkeypatch.setattr(local, "_TOMBSTONE_BATCH", 4)
@@ -240,7 +240,7 @@ def test_one_round_confirms_deletions_outside_its_inventory_slice_in_both_stores
     monkeypatch.setattr(local.InstanceLocal, "confirmed_deletions", counted)
 
     assert home.run()["pushed_removed"] == 2
-    assert asked == [22]
+    assert asked == [24]
     kept = sorted(f"v{n}" for n in range(12) if n != 9)
     assert _by_store(home) == {"global": kept, "member:alice": kept}
 
