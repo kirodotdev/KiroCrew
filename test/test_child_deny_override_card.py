@@ -376,7 +376,7 @@ class _State:
 
     async def request_approval(self, approval_id, source, tool, **kwargs):
         card = kwargs["deny_override"]
-        self.cards.append(dict(card, slot=kwargs["slot"]))
+        self.cards.append(dict(card, slot=kwargs["slot"], flagged=kwargs.get("safety_flagged")))
         approved, scope = self.answer
         card["scope"] = scope if approved else ""
         card["by"] = "person" if approved else ""
@@ -441,6 +441,7 @@ class _Watch:
 @pytest.mark.parametrize("scope", ["once", "session"])
 async def test_an_allowed_card_waives_the_rule_as_a_persons_answer(monkeypatch, scope):
     fake, slot, ask = _setup(monkeypatch, (True, scope))
+    ask.event.kas_flagged = "Kiro flagged this: it opens a file."
     watch = _Watch()
     assert await child_deny_override.spawned_child_override(
         "dashboard:chat-1", ask, "deny-rules", "denied: rule-1", watch=watch
@@ -450,6 +451,8 @@ async def test_an_allowed_card_waives_the_rule_as_a_persons_answer(monkeypatch, 
     assert fake.cards[0]["slot"] == "chat-1"
     assert fake.cards[0]["deny_override_rule"] == "rule-1"
     assert fake.cards[0]["deny_override_command"] == "chmod 777 ./b"
+    # The card says that the engine flagged the call, as a background one does.
+    assert fake.cards[0]["flagged"] == "1"
     # The wait is the run's approval prompt: flagged, and closed as a person's answer.
     assert watch.events == ["opened", ("closed", "token", "approved", "", "")]
     # Nothing is kept until the second judgement allowed the call.

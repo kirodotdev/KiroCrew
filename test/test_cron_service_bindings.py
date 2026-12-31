@@ -142,7 +142,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     # The save's rising-edge auto-pause announcer, split out so the seam
     # import opens its reader.
     "_announce_saved_pause_edges": ("function", False, "a45ea0daa81c", "store_sync"),
-    "_save_ended_routine": ("function", False, "5d77a7b172fb", "cron"),
+    "_save_changed_routine": ("function", False, "5d77a7b172fb", "cron"),
     "_save_held_run_records_locked": ("function", False, "b60c5fea256e", "run_merge"),
     "_saved_job_state": ("function", False, "7d3f7de35812", "run_merge"),
     "_session_process_handles": ("function", False, "21bf19694843", "run_kill"),
@@ -186,6 +186,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "discard_finished_run": ("function", False, "3da177de389d", "run_registry"),
     "enable_job": ("function", False, "871892528f47", "job_writes"),
     "enable_job_async": ("function", True, "9264bb7a4606", "job_writes"),
+    "file_later_end": ("function", True, "2ca91a73d814", "job_writes"),
     "finish_session_key": ("function", False, "6525c2a94d9c", "run_registry"),
     "get_history": ("function", False, "ad97cb884e09", "run_registry"),
     "get_job": ("function", False, "04e3cc96a38d", "store_sync"),
@@ -224,6 +225,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "set_changed_script_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_interrupt_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_refresh_callback": ("function", False, "7a2c52d9ea93", "run_registry"),
+    "set_routine_gate": ("function", False, "fc208df7664a", "run_registry"),
     "set_run_ending_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_app_hook_runner": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_app_starter": ("function", False, "7a2c52d9ea93", "run_registry"),

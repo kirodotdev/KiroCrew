@@ -30,6 +30,8 @@ export class VoicePcmPlayer {
     private onError: (code: string) => void,
     private isPaused: () => boolean,
     private onAudible: (tag: string | null) => void = () => {},
+    /** Where the sound goes, the loudspeaker by default: a caller can meter it on the way. */
+    private output: (context: AudioContext) => AudioNode = context => context.destination,
   ) {}
 
   private hear(): void {
@@ -72,7 +74,7 @@ export class VoicePcmPlayer {
       if (generation !== this.generation) return
       const source = context.createBufferSource()
       source.buffer = buffer
-      source.connect(context.destination)
+      source.connect(this.output(context))
       this.sources.add(source)
       source.onended = () => {
         source.disconnect()

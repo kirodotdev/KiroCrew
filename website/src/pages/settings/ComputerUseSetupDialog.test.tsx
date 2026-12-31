@@ -157,7 +157,7 @@ describe('ComputerUseSetupDialog', () => {
   it.each(['macos', 'windows', 'linux'] as const)('never labels the %s driver a preview', async platform => {
     getSetup.mockResolvedValue(setupDoc('ready', PLATFORM_DOC[platform]))
     renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} />)
-    const row = await screen.findByTestId('cu-status-driver')
+    const row = await screen.findByTestId('cu-status-diagnostics')
     expect(row.textContent).not.toMatch(/preview/i)
   })
 
@@ -1543,7 +1543,7 @@ describe('ComputerUseSetupDialog', () => {
       expect(screen.getByRole('alert')).toHaveTextContent(doc.problem?.message ?? i18nT('desktopAgent.permissions.restart_app'))
     })
 
-    it("never posts a check to an older gateway whose own check failed, and says nothing of its install", async () => {
+    it("never posts a check to an older gateway whose own check failed", async () => {
       const failed = { ...stale('error'), problem: { code: 'verify_failed', message: 'no window', recoverable: true } } as ComputerUseSetupDoc
       const { unmount } = renderDialog(failed)
       expect(await view()).toBe('error')
@@ -1555,10 +1555,9 @@ describe('ComputerUseSetupDialog', () => {
       cleanup()
       renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} />)
       expect(await screen.findByTestId('cu-setup-status')).toBeInTheDocument()
-      expect(screen.queryByTestId('cu-status-driver')).toBeNull()
     })
 
-    it.each(['installing', 'install_failed'])("reads an older gateway's %s as an error, and the card says nothing of its install", async state => {
+    it.each(['installing', 'install_failed'])("reads an older gateway's %s as an error, and the card still shows", async state => {
       renderDialog(stale(state))
       expect(await view()).toBe('error')
       expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent(i18nT('pages.settings.computerUseSetup.error_title'))
@@ -1567,7 +1566,6 @@ describe('ComputerUseSetupDialog', () => {
       getSetup.mockResolvedValue(stale(state))
       renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} />)
       expect(await screen.findByTestId('cu-setup-status')).toBeInTheDocument()
-      expect(screen.queryByTestId('cu-status-driver')).toBeNull()
     })
   })
 })

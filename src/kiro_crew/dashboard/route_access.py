@@ -245,6 +245,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/desktop-agent-screen/clear"): RouteAccess(
         "desktop_agent.screen.clear", UNSTABLE
     ),
+    ("POST", "/api/desktop-agent-screen/clear-items"): RouteAccess(
+        "desktop_agent.screen.clear_items", UNSTABLE
+    ),
     # Strict internal path: asked by the tool servers with the internal secret
     # (handlers/crew_api_remote_record.py). It answers one boolean and writes nothing.
     ("GET", "/api/crew-api/remote-credential-record"): RouteAccess(
@@ -1017,9 +1020,6 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/computer-use/desktop-agent/panel-input"): RouteAccess(
         "desktop_agent.panel_input", UNSTABLE
     ),
-    ("POST", "/api/computer-use/desktop-agent/addressed"): RouteAccess(
-        "desktop_agent.addressed", UNSTABLE
-    ),
     # The duplex voice socket, and the provider the owner picks for it.
     ("GET", "/api/computer-use/desktop-agent/voice"): RouteAccess("desktop_agent.voice", UNSTABLE),
     ("GET", "/api/computer-use/desktop-agent/voice-provider"): RouteAccess(
@@ -1276,4 +1276,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and only the credential family that lent the link (mobile_link_status.py).
     # Reads whether that link has been opened; mints and writes nothing.
     ("POST", "/api/auth/mobile-link/status"): RouteAccess("mobile_link.status", UNSTABLE),
+    # The owner or a teammate, like the install routes (the theme write gate, no
+    # internal-path entry); the same governance admission, audited as `api_themes_refresh`.
+    ("POST", "/api/themes/{slug}/refresh"): RouteAccess("themes.refresh", UNSTABLE),
 }

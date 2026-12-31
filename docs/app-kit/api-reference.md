@@ -1507,7 +1507,7 @@ and the install prompt says so.
   longer pending) or `failed`, each with the sentence the dashboard's approval card shows.
   An approval object you built yourself decides nothing.
 - A `pendingApproval` with `rejectOnly: true` is a first-use AWS card, whose account and
-  role only the chat's own card shows. Offer Reject only, and send the person to the
+  role only the chat's own card shows, or a call that Kiro's safety check flagged. Offer Reject only, and send the person to the
   session to approve it: an approve sends nothing and resolves to `reject-only`, with a
   sentence that says so, while a reject is sent as usual. An older host's approval has no
   `rejectOnly`, so test `rejectOnly === true`.
@@ -1901,6 +1901,10 @@ are final by then, a hook that fails or hangs changes neither, and an app that i
 off, uninstalled or untrusted is not called. A host that predates the hook ignores the
 key, so a manifest that declares it still installs there.
 
+### Read-only browsing
+
+From seam level 131, an app that declares `permissions.browserReadOnly: true` (see [manifest-reference.md](manifest-reference.md#permissions)) gets a browser its agent can only read with. Opening a page on your sites, scrolling, reading, `snapshot`, `screenshot`, the waits and listing tabs run; every op that presses, types, picks, uploads, goes back, switches or closes a tab, or runs a script answers `{ok: false, code: "read_only_app"}`, for your agent's `browser` tool and your backend's `ctx.browser` alike, and no approval card is shown for it. This holds for every session of your app: its chat slots, a subagent it spawned, and a `ctx.turns` or cron session spelled under its prefix (`<app>-...`), which also get its `browserSites` confinement and the bare context. A page's own script still runs after a page opens (a form that submits itself on load does), in a tab with no sign-ins. Each new card turn opens a fresh browser context without edition sign-ins or the previous turn's tabs, cookies or storage. Subagents cannot browse, and no page is allowed until a site is approved; send the person to the page in their own browser for anything that needs one. Take over, the card's open-in-browser and Open live answer 403 `read_only_app`, and so does every `useBrowserMedia` action but its state read. The live card and your `BrowserView` offer none of those controls for such a chat (the live event carries `read_only: true`), whatever `interactive` or `stayLive` you pass. Sites the owner approves or adds while your app is read-only stay read-only approvals: a version that drops the flag needs fresh approval for those sites. An undeclared owner-added site from the other mode appears as disabled. Turn on approves it in the current mode; Remove deletes it without granting access. If the mode cannot be read or changes while a call waits for the window, the call returns `read_only_app`; retry to use the current grants and context. Gate on `ctx.sdk_level >= 131` (`APP_SDK_LEVEL` on the page) before you turn the browser on; an older host does not know the flag and would let your agent click on approved sites.
+
 ## Browser Media
 
 `useBrowserMedia(sessionKey, { pollMs })` gives your page play, pause, seek and volume
@@ -2224,7 +2228,7 @@ marker — the exact failure the module exists to prevent. Apps get functions; t
 |---|---|---|
 | `parseOptions(content)` | function | split prose from choices; returns `ParsedOptions` |
 | `deriveFollowUpOptions(messages, isStreaming)` | function | the choices that still apply to the conversation |
-| `extractSteeringAcks(content)` | function | pull `[STEERING …]` out, returning `{ cleaned, acks }` |
+| `extractSteeringAcks(content, { hidePartial }?)` | function | pull `[STEERING …]` out, returning `{ cleaned, acks }`. Pass `hidePartial: true` while the reply streams, so the part of one still arriving is left out too. A credential that a note stood inside is covered |
 | `stripPartialOptionMarker(text)` | function | hide a half-streamed marker |
 | `isStatusRow(message)` | function | true for a row the gateway wrote (a notice or a completion envelope), not the agent; seam level 15 |
 | `ParsedOptions` | type | `{ text, options, multi }` |

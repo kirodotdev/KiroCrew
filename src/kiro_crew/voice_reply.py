@@ -42,6 +42,7 @@ from kiro_crew.constants import md_link_destination, strip_control_comments
 from kiro_crew.deploy.engine import resolve_aws_bin
 from kiro_crew.emoji_list import STANDARD_EMOJIS
 from kiro_crew.kiro_cli_bundle import powershell_single_quoted
+from kiro_crew.messaging.steer_ack import strip_steering_acks
 from kiro_crew.platform.context import redact_log_via_context, redact_via_context
 from kiro_crew.platform_compat import IS_MACOS, IS_WINDOWS, trusted_system_bin
 from kiro_crew.sandbox import (
@@ -401,7 +402,9 @@ def _speak_links(text: str) -> str:
 
 def strip_markdown(text: str) -> str:
     """Strip Slack mrkdwn / markdown to plain speakable text."""
-    t = text
+    # The backend's note on a mid-turn message, which the chat draws as a chip. First: a
+    # link or code in its summary goes with it.
+    t = strip_steering_acks(text)
     # Replace fenced code blocks with spoken placeholder
 
     def _code_block(m):

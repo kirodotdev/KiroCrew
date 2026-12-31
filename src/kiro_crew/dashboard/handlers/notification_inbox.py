@@ -342,10 +342,11 @@ def _native_item(key: str, root: str, ts: float, info: Mapping[str, Any]) -> dic
         "ts": ts,
         "title": _short(info.get("tool")),
         "summary": _short(info.get("tool_purpose") or info.get("tool_input")),
-        # Its own request only: each of the others has an item of its own.
+        # Its own request only: each of the others has an item of its own. ``card`` is for the
+        # chat's own page: it can hold what only the chat shows (``person_ask.flag_card_mark``).
         "payload": {
             "origin": "native",
-            "approval": {name: value for name, value in info.items() if name != "more"},
+            "approval": {k: v for k, v in info.items() if k not in ("more", "card")},
         },
         "answer": answer,
         "open": root or key,

@@ -184,6 +184,7 @@ ExpandCollapseState_LeafNode = 3
 #: neither on nor off, so it renders no value.
 ToggleState_Off = 0
 ToggleState_On = 1
+ToggleState_Indeterminate = 2
 
 #: ``ScrollAmount``. ``NoAmount`` is the "do not move this axis" value — required,
 #: because ``Scroll`` takes both axes in one call and a scroll of one axis must pass

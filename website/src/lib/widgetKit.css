@@ -1,0 +1,249 @@
+/* Widget kit stylesheet: the host's typography, spacing, components and chart
+ * palette for an <mcwidget> fragment that opts in with a `kc` root class
+ * (lib/widgetKit.ts). Every rule is scoped under `.kc`, so a fragment without it
+ * renders exactly as before. Every colour derives from the dashboard theme vars
+ * the frame already carries, so custom themes, dark and light keep working.
+ * Structure informed by openai/codex visualize.css (Apache-2.0); the type scale
+ * and tokens are Kiro Crew's own.
+ *
+ * Cascade: the rules sit in the `components` layer, declared in Tailwind v4's own
+ * order first. Tailwind's preflight (`base`) then cannot reset the kit's
+ * headings, a Tailwind utility (`utilities`) on a kit element still wins, and the
+ * fragment's own unlayered <style> wins over both.
+ * phantom-class-ok: the class names below are the kit's, not Tailwind utilities. */
+@layer theme, base, components, utilities;
+
+@layer components {
+  .kc {
+    --fs: 15px; --fs-sm: 13px; --fs-xs: 12px;
+    --fs-h1: 26px; --fs-h2: 19px; --fs-h3: 16px; --fs-stat: 30px;
+    --lh: 1.6;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    --r-sm: 6px; --r: 10px; --r-lg: 16px; --r-full: 9999px;
+    --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
+    --line: color-mix(in oklab, var(--text) 10%, transparent);
+    --line-strong: color-mix(in oklab, var(--text) 18%, transparent);
+    --hair: 1px solid var(--line);
+    --ring: 0 0 0 1px var(--line-strong);
+    --surface-1: color-mix(in oklab, var(--text) 4.5%, var(--bg));
+    --surface-2: color-mix(in oklab, var(--text) 9%, var(--bg));
+    --dim: color-mix(in oklab, var(--text) 62%, var(--bg));
+    /* The unfilled part of a slider track: dark enough to read against a card. */
+    --track: color-mix(in oklab, var(--text) 26%, var(--bg));
+    /* Chart series: the accent, then hues rotated from it (follows any theme). */
+    --c1: var(--accent);
+    --c2: oklch(from var(--accent) max(l, 0.68) max(c, 0.13) calc(h + 120));
+    --c3: oklch(from var(--accent) max(l, 0.68) max(c, 0.13) calc(h + 230));
+    --c4: oklch(from var(--accent) max(l, 0.68) max(c, 0.13) calc(h + 60));
+    --c5: oklch(from var(--accent) max(l, 0.68) max(c, 0.13) calc(h + 180));
+    --c6: oklch(from var(--accent) max(l, 0.68) max(c, 0.13) calc(h + 290));
+
+    /* The root is a column of blocks. */
+    display: flex; flex-direction: column; gap: 20px; min-width: 0;
+    font-family: var(--font-sans); font-size: var(--fs); line-height: var(--lh);
+    color: var(--text); -webkit-font-smoothing: antialiased;
+  }
+  .kc *, .kc *::before, .kc *::after { box-sizing: border-box; }
+  .kc > h2 { margin-top: var(--s5); margin-bottom: -6px; }
+  .kc > .header + * { margin-top: var(--s2); }
+  .kc > :is(.btn, .seg, .badge, button) { align-self: flex-start; }
+
+  /* ---------- element defaults ---------- */
+  .kc :is(h1, h2, h3, h4) { color: var(--text-strong); margin: 0; line-height: 1.3; }
+  .kc h1 { font-size: var(--fs-h1); font-weight: 700; }
+  .kc h2 { font-size: var(--fs-h2); font-weight: 650; }
+  .kc h3 { font-size: var(--fs-h3); font-weight: 600; }
+  .kc p { margin: 0; }
+  .kc .lead { font-size: 16px; color: var(--dim); }
+  .kc .header { display: flex; flex-direction: column; gap: 6px; }
+  .kc .eyebrow { font-size: var(--fs-xs); font-weight: 650; text-transform: uppercase; color: var(--accent); }
+  .kc :is(small, .small) { font-size: var(--fs-sm); }
+  .kc .muted { color: var(--dim); }
+  .kc :is(.mono, code, kbd, pre) { font-family: var(--font-mono); }
+  .kc code { font-size: .88em; background: var(--surface-2); padding: 1px 6px; border-radius: var(--r-sm); }
+  .kc pre { font-size: 12.5px; line-height: 1.6; background: var(--surface-1); border: var(--hair); border-radius: var(--r); padding: var(--s3) var(--s4); overflow-x: auto; margin: 0; }
+  .kc :is(pre, .table-wrap, .seg) { scrollbar-width: none; }
+  .kc :is(pre, .table-wrap, .seg)::-webkit-scrollbar { display: none; }
+  .kc pre code { background: none; padding: 0; font-size: inherit; }
+  .kc a { color: var(--accent); text-decoration: none; }
+  .kc a:hover { text-decoration: underline; text-underline-offset: 2px; }
+  .kc :is(ul, ol) { margin: 0; padding-left: 1.3em; }
+  .kc li + li { margin-top: 2px; }
+  .kc hr { border: 0; border-top: var(--hair); margin: var(--s2) 0; width: 100%; }
+  .kc :is(strong, b) { color: var(--text-strong); font-weight: 650; }
+  .kc :is(.num, .tabular) { font-variant-numeric: tabular-nums; }
+
+  /* ---------- layout ---------- */
+  .kc .stack { display: flex; flex-direction: column; gap: var(--s3); min-width: 0; }
+  .kc .row { display: flex; gap: var(--s3); align-items: center; flex-wrap: wrap; min-width: 0; }
+  .kc .row.between { justify-content: space-between; }
+  .kc .grid { display: grid; gap: var(--s3); grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+  .kc .grid.wide { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+  .kc .split { display: grid; gap: var(--s4); grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); align-items: start; }
+  .kc .grow { flex: 1; min-width: 0; }
+
+  /* ---------- surfaces ---------- */
+  .kc .card { background: var(--surface-1); color: var(--text); border-radius: var(--r-lg); padding: 18px 20px; min-width: 0; }
+  .kc .card.framed { background: var(--card); color: var(--card-fg); box-shadow: var(--ring); }
+  .kc .card.ok { background: var(--ok-subtle); }
+  .kc .card.warn { background: var(--warn-subtle); }
+  .kc .card.danger { background: var(--danger-subtle); }
+  .kc .card.accent { background: var(--accent-subtle); }
+  .kc .card:not(.stack, .row, .grid, .controls, .stat) > :where(:not(:first-child)) { margin-top: var(--s3); }
+  .kc .canvas { border-radius: var(--r-lg); background: var(--surface-1); padding: var(--s4);
+    background-image: radial-gradient(color-mix(in oklab, var(--text) 14%, transparent) 1px, transparent 1px); background-size: 16px 16px; }
+
+  /* ---------- stat ---------- */
+  .kc .stat { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .kc .stat-label { font-size: var(--fs-sm); color: var(--dim); }
+  .kc .stat-value { font-size: var(--fs-stat); font-weight: 700; line-height: 1.15; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+  .kc .stat-delta { font-size: var(--fs-sm); font-weight: 600; }
+  .kc .up { color: var(--ok); }
+  .kc .down { color: var(--danger); }
+
+  /* ---------- badge / icons ---------- */
+  .kc .badge { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); font-weight: 600; line-height: 1;
+    padding: 5px 10px; border-radius: var(--r-full); background: var(--surface-2); color: var(--text); white-space: nowrap; }
+  .kc .badge.ok { background: var(--ok-subtle); color: var(--ok); }
+  .kc .badge.warn { background: var(--warn-subtle); color: var(--warn); }
+  .kc .badge.danger { background: var(--danger-subtle); color: var(--danger); }
+  .kc .badge:is(.accent, .info) { background: var(--accent-subtle); color: var(--accent); }
+  .kc .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; display: inline-block; flex: none; }
+  .kc .status-icon { width: 30px; height: 30px; border-radius: 50%; display: inline-grid; place-items: center; flex: none; background: var(--surface-2); color: var(--text); }
+  .kc .status-icon.ok { background: var(--ok-subtle); color: var(--ok); }
+  .kc .status-icon.warn { background: var(--warn-subtle); color: var(--warn); }
+  .kc .status-icon.danger { background: var(--danger-subtle); color: var(--danger); }
+  .kc .status-icon:is(.accent, .info) { background: var(--accent-subtle); color: var(--accent); }
+  .kc .icon-tile { width: 42px; height: 42px; border-radius: var(--r); display: grid; place-items: center; flex: none; background: var(--accent-subtle); color: var(--accent); }
+  .kc svg.lucide { width: 16px; height: 16px; stroke-width: 2; flex: none; }
+  .kc .icon-tile svg.lucide { width: 22px; height: 22px; }
+
+  /* ---------- list ---------- */
+  .kc .list { border-radius: var(--r-lg); overflow: hidden; background: var(--surface-1); }
+  .kc .list-row { display: flex; gap: var(--s3); align-items: center; padding: var(--s3) 20px; min-width: 0; }
+  .kc .list-row + .list-row { border-top: var(--hair); }
+  .kc .list-row.danger { background: var(--danger-subtle); }
+  .kc .list-row.warn { background: var(--warn-subtle); }
+  .kc .list-row.active { background: var(--accent-subtle); }
+  .kc .title { font-weight: 600; color: var(--text-strong); }
+  .kc .sub { font-size: var(--fs-sm); color: var(--dim); margin-top: 2px; }
+  .kc .meta { font-size: var(--fs-sm); color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  /* ---------- table ---------- */
+  .kc .table-wrap { width: 100%; overflow-x: auto; }
+  .kc .table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .kc .table th { text-align: left; font-weight: 600; color: var(--dim); font-size: var(--fs-xs); padding: var(--s2) var(--s4) var(--s2) 0; border-bottom: 1px solid var(--line-strong); white-space: nowrap; }
+  .kc .table td { padding: 10px var(--s4) 10px 0; border-bottom: var(--hair); vertical-align: top; }
+  .kc .table tr:last-child td { border-bottom: 0; }
+  .kc .table :is(th, td):last-child { padding-right: 0; }
+  .kc .table :is(.num, .end) { text-align: right; font-variant-numeric: tabular-nums; }
+  .kc .table tr.hl td { background: var(--accent-subtle); }
+
+  /* ---------- progress / bars ---------- */
+  .kc .progress { height: 8px; border-radius: var(--r-full); background: var(--surface-2); overflow: hidden; display: flex; gap: 2px; }
+  .kc .progress > span { display: block; height: 100%; background: var(--c1); }
+  .kc .progress > .ok { background: var(--ok); }
+  .kc .progress > .warn { background: var(--warn); }
+  .kc .progress > .danger { background: var(--danger); }
+  .kc .bars { display: grid; gap: 10px; }
+  .kc .bar { display: grid; grid-template-columns: minmax(5em, max-content) 1fr auto; gap: var(--s3); align-items: center; font-size: var(--fs-sm); }
+  .kc .bar .track { height: 10px; border-radius: var(--r-full); background: var(--surface-2); overflow: hidden; }
+  .kc .bar .fill { height: 100%; border-radius: var(--r-full); background: var(--c1); transition: width .3s; }
+
+  /* ---------- steps / flow ---------- */
+  .kc .steps { list-style: none; padding: 0; margin: 0; counter-reset: kc-step; }
+  .kc .steps > li { position: relative; padding: 0 0 var(--s4) 44px; margin: 0; counter-increment: kc-step; }
+  .kc .steps > li::before { content: counter(kc-step); position: absolute; left: 0; top: 0; width: 28px; height: 28px; border-radius: 50%;
+    display: grid; place-items: center; font-size: 13px; font-weight: 700; background: var(--surface-2); color: var(--text); }
+  .kc .steps > li::after { content: ""; position: absolute; left: 13.5px; top: 32px; bottom: 4px; width: 1px; background: var(--line); }
+  .kc .steps > li:last-child { padding-bottom: 0; }
+  .kc .steps > li:last-child::after { display: none; }
+  .kc .steps > li.active::before { background: var(--accent); color: var(--accent-fg); }
+  .kc .steps > li.done::before { content: "\2713"; background: var(--ok-subtle); color: var(--ok); }
+  .kc .steps .title { display: block; padding-top: 3px; }
+  .kc .flow { display: flex; align-items: stretch; gap: var(--s2); flex-wrap: wrap; }
+  .kc .flow > .node { flex: 1 1 110px; background: var(--surface-1); border-radius: var(--r); padding: var(--s3); text-align: center; font-size: var(--fs-sm); }
+  .kc .flow > .node strong { display: block; font-size: var(--fs); }
+  .kc .flow > .node.active { background: var(--accent-subtle); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 45%, transparent); }
+  .kc .flow > .arrow { align-self: center; color: var(--dim); flex: none; }
+
+  /* ---------- callout / kv ---------- */
+  .kc .callout { display: flex; gap: var(--s3); align-items: flex-start; padding: var(--s3) var(--s4); border-radius: var(--r); background: var(--accent-subtle); font-size: 14px; }
+  .kc .callout.ok { background: var(--ok-subtle); }
+  .kc .callout.warn { background: var(--warn-subtle); }
+  .kc .callout.danger { background: var(--danger-subtle); }
+  .kc .callout > svg.lucide { margin-top: 3px; color: var(--accent); }
+  .kc .callout.warn > svg.lucide { color: var(--warn); }
+  .kc .callout.danger > svg.lucide { color: var(--danger); }
+  .kc .callout.ok > svg.lucide { color: var(--ok); }
+  .kc .kv { display: grid; grid-template-columns: max-content 1fr; gap: var(--s2) var(--s4); font-size: 14px; margin: 0; }
+  .kc .kv dt { color: var(--dim); }
+  .kc .kv dd { margin: 0; color: var(--text-strong); }
+
+  /* ---------- controls ---------- */
+  .kc .btn { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: var(--fs-sm); font-weight: 600; line-height: 1.2;
+    padding: 8px 14px; border-radius: var(--r); border: 0; background: var(--surface-2); color: var(--text); cursor: pointer; }
+  .kc .btn:hover { background: color-mix(in oklab, var(--text) 14%, var(--bg)); }
+  .kc .btn.primary { background: var(--accent); color: var(--accent-fg); }
+  .kc .btn.primary:hover { background: color-mix(in oklab, var(--accent) 88%, var(--text)); }
+  .kc .btn.ghost { background: transparent; }
+  .kc .btn.ghost:hover { background: var(--surface-2); }
+  .kc .btn:disabled { opacity: .45; cursor: default; }
+  .kc :is(.btn, .seg > button, input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .kc .seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: var(--r); background: var(--surface-2); max-width: 100%; overflow-x: auto; }
+  .kc .seg > button { font: inherit; font-size: var(--fs-sm); font-weight: 600; padding: 6px 12px; border: 0; border-radius: 7px; background: transparent; color: var(--dim); cursor: pointer; white-space: nowrap; }
+  .kc .seg > button:is([aria-selected="true"], .active) { background: var(--card); color: var(--text-strong); box-shadow: var(--ring); }
+  .kc .controls { display: flex; flex-wrap: wrap; gap: var(--s3) var(--s5); align-items: flex-end; }
+  .kc .field { display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-sm); color: var(--dim); min-width: 160px; flex: 1 1 160px; }
+  .kc .field .row { gap: var(--s2); }
+  .kc .field :is(output, .value) { color: var(--text-strong); font-weight: 650; font-variant-numeric: tabular-nums; }
+  /* The filled part of the track is the accent up to --fill, which the runtime
+   * keeps in step with the value; the rest is --track. */
+  .kc input[type="range"] { -webkit-appearance: none; appearance: none; width: 100%; height: 8px; border-radius: var(--r-full); accent-color: var(--accent); margin: 10px 0; cursor: pointer;
+    background: linear-gradient(var(--range-direction, to right), var(--accent) 0 var(--fill, 50%), var(--track) var(--fill, 50%) 100%); }
+  .kc input[type="range"]:dir(rtl) { --range-direction: to left; }
+  .kc input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; border-radius: 50%; background: var(--text-strong); border: 0;
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 35%, transparent); cursor: pointer; }
+  .kc input[type="range"]::-moz-range-track { height: 8px; border-radius: var(--r-full); background: var(--track); }
+  .kc input[type="range"]::-moz-range-progress { height: 8px; border-radius: var(--r-full); background: var(--accent); }
+  .kc input[type="range"]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 50%; background: var(--text-strong); border: 0;
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 35%, transparent); }
+  .kc :is(select, input[type="text"], input[type="number"]) { font: inherit; font-size: 14px; color: var(--text); background: var(--surface-1); border: var(--hair); border-radius: var(--r-sm); padding: 7px 10px; }
+  .kc input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; }
+
+  /* ---------- tabs / stepper ---------- */
+  .kc :is([data-panel], [data-step])[hidden] { display: none !important; }
+  .kc[data-tabs], .kc [data-tabs] { display: flex; flex-direction: column; gap: var(--s3); }
+  .kc[data-tabs] > .seg, .kc [data-tabs] > .seg { align-self: flex-start; }
+  .kc .dots { display: inline-flex; gap: 6px; }
+  .kc .dots > i { width: 6px; height: 6px; border-radius: 50%; background: var(--surface-2); }
+  .kc .dots > i.on { background: var(--accent); width: 18px; border-radius: 3px; }
+
+  /* ---------- tooltip (the runtime adds it inside the root) ---------- */
+  .kc .kc-tip { position: fixed; z-index: 50; pointer-events: none; max-width: 260px; padding: 6px 10px; border-radius: 8px; font-size: 12.5px; font-weight: 600; line-height: 1.4;
+    background: var(--text-strong); color: var(--bg); opacity: 0; transition: opacity .12s; }
+  .kc .kc-tip.on { opacity: 1; }
+
+  /* ---------- charts (Observable Plot output) ---------- */
+  .kc .chart { width: 100%; min-height: 40px; }
+  .kc :is(.chart, figure) svg { overflow: visible; font-family: var(--font-sans); }
+  .kc .legend { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); font-size: var(--fs-sm); color: var(--dim); }
+  .kc .legend > span { display: inline-flex; align-items: center; gap: 6px; }
+  .kc .legend > span > i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+
+  /* ---------- colour utilities last, so they win ---------- */
+  .kc .ok-text { color: var(--ok); }
+  .kc .warn-text { color: var(--warn); }
+  .kc .danger-text { color: var(--danger); }
+  .kc .accent-text { color: var(--accent); }
+
+  @media (max-width: 480px) {
+    .kc { --fs-h1: 22px; --fs-stat: 26px; }
+    .kc .card { padding: 14px var(--s4); }
+    .kc .list-row { padding: var(--s3) var(--s4); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .kc .bar .fill, .kc .kc-tip { transition: none; }
+  }
+}

@@ -36,8 +36,10 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { fileURLToPath } from 'url'
 import { KEPT_SETTING_IDS, SETTINGS_MANUAL } from '../src/components/commandPalette/settingsManual'
+import { SETTINGS_KEYWORDS } from '../src/components/commandPalette/settingsKeywords'
 import { settingsRoute } from '../src/components/commandPalette/settingsRoute'
 import { isLinkGuidableSetting } from '../src/guide/guideLinkRule'
+import { LEGACY_ID_EXACT } from '../src/hooks/settingHighlightIds'
 import type { ManualSettingEntry, SettingEntry, SettingPrimitiveType } from '../src/components/commandPalette/settingsTypes'
 
 export type { SettingEntry, SettingPrimitiveType }
@@ -841,6 +843,9 @@ export interface AgentSettingEntry {
   hint?: string
   /** Schema key this control writes, when it maps to exactly one. */
   configKey?: string
+  /** What people call the setting: the dashboard search's own words, since the row's
+   *  help is short. For finding the row, never copy to quote. */
+  searchWords?: string
   /** Whether a guide link may open this setting (`src/guide/guideLinkRule.ts`). */
   guidable: boolean
 }
@@ -875,6 +880,7 @@ export function buildAgentRegistry(entries: SettingEntry[]): AgentSettingEntry[]
     ...(entry.description ? { description: entry.description } : {}),
     ...(entry.hint ? { hint: entry.hint } : {}),
     ...(entry.configKey ? { configKey: entry.configKey } : {}),
+    ...(SETTINGS_KEYWORDS[entry.id]?.length ? { searchWords: SETTINGS_KEYWORDS[entry.id].join(', ') } : {}),
     // Whether a guide link may open it (`guideLinkRule.ts`, which the tab
     // runs on its own entries); the gateway pins this against its own rule.
     guidable: isLinkGuidableSetting(entry),
@@ -891,7 +897,16 @@ export function buildAgentRegistry(entries: SettingEntry[]): AgentSettingEntry[]
  * committed file.
  */
 export function generateAgentRegistryJson(entries: SettingEntry[]): string {
-  const payload = { $comment: AGENT_REGISTRY_COMMENT, settings: buildAgentRegistry(entries) }
+  const ids = new Set(entries.map(entry => entry.id))
+  // An old id -> the id its row has now, for a link saved before a rename. The Slack
+  // rows lost a tab of their own, then gained a suffix (`resolveLegacyHighlightId`).
+  const slack = [...ids].flatMap(id => {
+    const row = /^channels\.(.+)-slack$/.exec(id)?.[1]
+    return row ? [[`slack.${row}`, id], [`channels.${row}`, id]] : []
+  })
+  const formerIds = Object.fromEntries([...slack, ...Object.entries(LEGACY_ID_EXACT)]
+    .filter(([old, id]) => ids.has(id) && !ids.has(old)).sort())
+  const payload = { $comment: AGENT_REGISTRY_COMMENT, settings: buildAgentRegistry(entries), formerIds }
   return `${JSON.stringify(payload, null, 2)}\n`
 }
 

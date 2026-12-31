@@ -2043,20 +2043,49 @@ always-on body.
 
 ### Managed-source root checks
 
-The root table is read once per `documents_for_member` call: that call loads
-configuration and resolves each unique declared admin/workspace root once
-through `_comparable_root`, and every `_refuse_managed_source` check inside it
-(the `_read` pre- and post-validation checks and the walk checks) reuses that
-table. The admin overlap (a workspace that is an admin root, holds one, or sits
+The root table is read once per member build: `member_gates._build_v2_essentials`
+opens one scope for the whole build (`_managed_roots_scope(lazy=True)`), and the
+first check inside it loads configuration and resolves each unique declared
+admin/workspace root once through `_comparable_root`. Every later
+`_refuse_managed_source` check of that build (the project root check before the
+documents, the `_read` pre- and post-validation checks and the walk checks of
+both template reads) reuses that table, and a build that returns before any
+check reads none. The build keeps a table only when the path screen admitted
+every root of it: a table that kept a root's lexical spelling serves one document
+read, and the next document read, or a check outside one, reads the roots again.
+A `documents_for_member` call outside a build reads one table
+for the call. The admin overlap (a workspace that is an admin root, holds one, or sits
 under one at a managed entry) reads only the table, so it is judged once per
 table (`_admitted_workspaces`), and each check compares its candidate only with
 the workspaces left, in configuration order. A `_refuse_managed_source` call
-outside such a read builds its own. The
-next `documents_for_member` call, and so the next turn, revalidates
+outside both builds its own, and the template fence
+(`_managed_template_target_refused`) reads its own strict table for each lookup.
+The next build, and so the next turn, revalidates
 configuration and link targets; no authorization is cached across requests or
 turns. Candidate paths remain lexical until the existing path gate
 admits them, and rejected UNC roots are never resolved. Every admin-overlap and
 managed-memory exclusion remains in force.
+
+The build also reads the agent spec and the Bot's Soul once, in one
+`build_reuse.one_build(opt_in=True)` block opened beside the scope. It is the one
+block that opts in to those two questions (`build_reuse.AGENT_SPEC`,
+`build_reuse.MEMBER_SOUL`): every other block, such as a session start's, reads
+them each time. Each kept answer is keyed on the file's identity (device, inode,
+size, modification and change times, link count and mode) taken before the read,
+so a file replaced during the build, or one whose size, link count or times
+moved, is read again, and a link is never kept. The agent spec reader keeps the
+bytes of a read of a file with exactly one link that passes no fence, hardlink
+admission or collector, per path, whatever audit labels a step passes, and parses
+them again for each caller; any other link count takes the pinned read. It never keeps a
+refusal, so a fenced lookup always reads
+under its own fence and every refused read writes its own SEL denial row. The
+Soul reader keeps the record's bytes and checks its member on every ask. Nothing
+is kept outside a block, and the next build reads every file again. Every other
+reader that keeps its answers in a `one_build` block, such as the agent lookup
+scan's declared names, keeps them for the build too. The chat's metadata line is
+read once too, with no memo: the pinned-memory check takes the
+chat's execution record from the line it read
+(`execution_context.read_session_execution_from`).
 
 ### Reproduce essential-context wire measurements
 

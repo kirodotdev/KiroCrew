@@ -97,6 +97,7 @@ BEHIND_READY = (
 #: look the config watch takes at its files.
 END_OF_START = (
     "kiro_crew.config.config_history_writes",
+    "kiro_crew.config.live_last_good",
     "kiro_crew.config.unstatable",
     "kiro_crew.mcp_gateway.evaluate",
     "kiro_crew.slack.owner_claim",
@@ -129,6 +130,7 @@ REST_OF_A_TURN = (
     "kiro_crew.dashboard.mcp_watch_turns",
     "kiro_crew.dashboard.relay_spans",
     "kiro_crew.dashboard.resource_wake_held",
+    "kiro_crew.dashboard.mcp_wake_held",
     "kiro_crew.dashboard.session_send_receipts",
     "kiro_crew.dashboard.steer_retract",
     "kiro_crew.dashboard.workflow_step_mode",
@@ -184,6 +186,8 @@ THE_END = (
     "kiro_crew.connected_computers.disable",
     "kiro_crew.connections.warm",
     "kiro_crew.dashboard.goal_reminder",
+    "kiro_crew.dashboard.mcp_subscription_switches",
+    "kiro_crew.dashboard.pending_restart",
     "kiro_crew.dashboard.stale_wake",
     "kiro_crew.dashboard.stop_report_hold",
     "kiro_crew.diag.recorder",

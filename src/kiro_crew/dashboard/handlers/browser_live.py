@@ -179,10 +179,33 @@ async def end_app_browser_views(state: Any, app: str) -> None:
 AUDITED, QUIET, UNGATED = "audited", "quiet", "ungated"
 
 
+def _read_only_app(app: str) -> bool:
+    """Whether *app*'s browser is read-only (``permissions.browserReadOnly``). Blocking."""
+    from kiro_crew.apps.browser_sites import app_browser_read_only  # noqa: PLC0415
+
+    return app_browser_read_only(app)
+
+
+#: Why a read-only app's chat refuses a person's hands on its tab.
+READ_ONLY_TAKEOVER_TEXT = (
+    "this app's browser is read-only: nobody takes over its tab or opens its window; "
+    "open the page in your own browser instead"
+)
+
+
 async def _run(
-    request: web.Request, operation: str, action: Action, *, policy: str = AUDITED
+    request: web.Request,
+    operation: str,
+    action: Action,
+    *,
+    policy: str = AUDITED,
+    takeover: bool = False,
 ) -> web.Response:
-    """The shared shape: gate, policy, body, session, one hub call."""
+    """The shared shape: gate, policy, body, session, one hub call.
+
+    A *takeover* route (claim, input, open-in-browser, reopen) is refused for a
+    read-only app's chat: its tab must never become a signed-in one by hand.
+    """
     refusal = await _owner_gate(request, operation)
     if refusal is not None:
         return refusal
@@ -207,6 +230,11 @@ async def _run(
         # takeover alive, and say why.
         await end_live_view(hub, key)
         return _error("app_disabled", "the app that owns this chat is turned off", 403)
+    read_only: bool = bool(takeover and app) and await asyncio.to_thread(_read_only_app, app)
+    if read_only:
+        if policy == AUDITED:
+            _audit(request, operation=operation, outcome="denied", error="read_only_app")
+        return _error("read_only_app", READ_ONLY_TAKEOVER_TEXT, 403)
     try:
         result = await action(hub, key, body)
     except InputEventError as exc:
@@ -257,7 +285,7 @@ async def api_browser_input_claim(request: web.Request) -> web.Response:
             return _error("input_held", "input is held by another controller", 409)
         return {"in_control": True}
 
-    return await _run(request, "browser_input_claim", act)
+    return await _run(request, "browser_input_claim", act, takeover=True)
 
 
 async def api_browser_input_release(request: web.Request) -> web.Response:
@@ -313,7 +341,7 @@ async def api_browser_input_event(request: web.Request) -> web.Response:
             out["focus"] = await hub.focused_field(key)
         return out
 
-    return await _run(request, "browser_input_event", act, policy=QUIET)
+    return await _run(request, "browser_input_event", act, policy=QUIET, takeover=True)
 
 
 async def api_browser_live_open_in_browser(request: web.Request) -> web.Response:
@@ -325,7 +353,7 @@ async def api_browser_live_open_in_browser(request: web.Request) -> web.Response
             return _error("browser_not_open", "the browser window for this chat is not open", 409)
         return {"focused": True}
 
-    return await _run(request, "browser_live_open_in_browser", act)
+    return await _run(request, "browser_live_open_in_browser", act, takeover=True)
 
 
 #: A hub ``turn_id`` is a uuid4 hex; bounded the same way as the session key.
@@ -378,7 +406,7 @@ async def api_browser_live_reopen(request: web.Request) -> web.Response:
             return _error("live_off", "the live view is turned off", 409)
         return {"live": True}
 
-    return await _run(request, "browser_live_reopen", act)
+    return await _run(request, "browser_live_reopen", act, takeover=True)
 
 
 async def api_browser_live_close(request: web.Request) -> web.Response:

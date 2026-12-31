@@ -461,7 +461,6 @@ describe('Decisions preview card', () => {
       expect.stringContaining('Which recalled memories reach the prompt'),
       expect.stringContaining('Quiet check-ins: wake or skip'),
       expect.stringContaining('Browser steps: pick and check'),
-      expect.stringContaining('Voice: speech meant for Kiro Crew'),
       expect.stringContaining('Desktop: short tasks done fast'),
     ])
     expect(screen.getByText(/what the decision model decides while this is on/i)).toBeInTheDocument()
@@ -530,11 +529,11 @@ describe('Decisions preview card', () => {
 
   it('says the selected model is too slow on a point it cannot answer in time, in the needs-attention colour', async () => {
     const points = pointsOf(true, false, false, 'auto', false, true, true).map(row =>
-      row.id === 'voice.addressed' ? { ...row, status: 'too_slow' } : row,
+      row.id === 'computer.task' ? { ...row, status: 'too_slow' } : row,
     )
-    stubGateway({ enabled: true, desktop_text: true, points })
+    stubGateway({ enabled: true, desktop_app_text: true, points })
     renderSection()
-    const row = await waitFor(() => pointRow('Voice: speech meant for Kiro Crew'))
+    const row = await waitFor(() => pointRow('Desktop: short tasks done fast'))
     expect(row.textContent).toContain('Model too slow')
     expect(row.textContent).not.toContain('Switched on')
     // Not running, so not marked as one of the running rows.
@@ -548,13 +547,13 @@ describe('Decisions preview card', () => {
     ['no_key', 'No key', 'no key or sign-in'],
   ])('says why the model gave a point no answer, and what to do: %s', async (status, word, hint) => {
     const points = pointsOf(true, false, false, 'auto', false, true).map(row =>
-      row.id === 'voice.addressed' ? { ...row, status } : row,
+      row.id === 'computer.task' ? { ...row, status } : row,
     )
-    stubGateway({ enabled: true, desktop_text: true, points })
+    stubGateway({ enabled: true, desktop_app_text: true, points })
     renderSection()
-    const row = await waitFor(() => pointRow('Voice: speech meant for Kiro Crew'))
+    const row = await waitFor(() => pointRow('Desktop: short tasks done fast'))
     expect(within(row).getByText(word).className).toContain('text-warn')
-    openPoint('Voice: speech meant for Kiro Crew')
+    openPoint('Desktop: short tasks done fast')
     // flake-ok: the panel is behind a lazy boundary whose chunk may still load
     const notice = await screen.findByTestId('decisions-point-failure', {}, { timeout: 5000 })
     expect(notice.textContent).toContain(hint)
@@ -563,14 +562,14 @@ describe('Decisions preview card', () => {
 
   it('says that the proxy adds the key when an address on this machine refuses it', async () => {
     const points = pointsOf(true, false, false, 'auto', false, true).map(row =>
-      row.id === 'voice.addressed' ? { ...row, status: 'key_refused' } : row,
+      row.id === 'computer.task' ? { ...row, status: 'key_refused' } : row,
     )
-    stubGateway({ enabled: true, desktop_text: true, points, loopback: true })
+    stubGateway({ enabled: true, desktop_app_text: true, points, loopback: true })
     // The points came with their address; the picker's own read is not needed for this.
     vi.spyOn(api, 'getDecisionsProvider').mockRejectedValue(new Error('unreachable'))
     renderSection()
-    await waitFor(() => pointRow('Voice: speech meant for Kiro Crew'))
-    openPoint('Voice: speech meant for Kiro Crew')
+    await waitFor(() => pointRow('Desktop: short tasks done fast'))
+    openPoint('Desktop: short tasks done fast')
     // flake-ok: the panel is behind a lazy boundary whose chunk may still load
     const notice = await screen.findByTestId('decisions-point-failure', {}, { timeout: 5000 })
     expect(notice.textContent).toContain('A local proxy to hosted Jev must add the key itself')

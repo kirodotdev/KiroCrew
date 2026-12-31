@@ -60,6 +60,8 @@ def _gated_defaults(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setattr(pr_watch_gated, "_REREADS", {})
     _floor_monkeypatch.setattr(pr_watch_gated, "_HOLD_STARTS", {})
     _floor_monkeypatch.setattr(pr_watch_gated, "read_admission", admitted)
+    _floor_monkeypatch.setattr(mcp_watch_turns, "_FACTS", {})
+    _events_started_on(_floor_monkeypatch)
     _floor_monkeypatch.setattr(
         chat_wakes, "conversation_of", lambda slot: SimpleNamespace(inbox=ADDRESS)
     )
@@ -67,6 +69,11 @@ def _gated_defaults(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setattr(
         mcp_watch_turns, "RETRY_SECS", (0.0, 0.0)
     )  # flake-ok: zero retry delays
+
+
+def _events_started_on(monkeypatch: pytest.MonkeyPatch, on: bool = True) -> None:
+    """MCP event subscriptions are *on* in the config the gateway runs with."""
+    monkeypatch.setattr(mcp_watch_turns, "_events_on", lambda: on)
 
 
 def _restart(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
@@ -84,6 +91,7 @@ def _restart(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
         mcp_watch_turns._ENDS,
         mcp_watch_turns._ENDS_READ,
         mcp_watch_turns._ENDS_WRITER,
+        mcp_watch_turns._FACTS,
         pr_watch_gated._ANCHORS,
         pr_watch_gated._HOLD_STARTS,
     ):
@@ -252,7 +260,7 @@ async def test_a_turn_end_a_restart_cut_off_is_replayed_and_counted_once(
     # The source closes (a restart is under way) before the turn's end reaches the rows.
     mcp_watch_turns.unbind(world.source)
     await world.source.close()
-    slot._last_stop_reason = "error"
+    slot._last_stop_reason, slot._last_turn_cause = "error", "failed"
     mcp_watch_turns.retired(slot)
     await async_wait_until(lambda: world.ends.exists() and len(world.kept()) == 1)
     saved = world.ends.read_text(encoding="utf-8")
@@ -313,7 +321,9 @@ async def test_every_kept_end_is_kept_and_a_bad_line_costs_only_itself(
     lines = [json.dumps(record) for record in (*many[:300], overlong, *many[300:])]
     world.ends.write_text("\n".join(lines) + "\n", encoding="utf-8")
     assert len(mcp_watch_turns._read_ends(world.ends)) == 600
-    mcp_watch_turns._KEPT.extend(mcp_watch_turns._read_ends(world.ends))
+    turns = mcp_watch_turns._read_ends(world.ends)
+    mcp_watch_turns._KEPT.extend(turns)
+    mcp_watch_turns._FACTS.update(mcp_watch_turns._ordered(turns, []))
     mcp_watch_turns._ENDS[:] = [world.ends]
     await mcp_watch_turns._save_ends()
     assert len(world.kept()) == 600, "all 600 written back"
@@ -368,7 +378,7 @@ async def test_a_second_turn_of_a_wake_this_process_runs_takes_nothing(tmp_path:
     mcp_watch_turns.retired(second)
     await _settled()
     assert FLIGHT in world.row(gated)["state"], "the second turn's end is not the first's"
-    first._last_stop_reason = "error"
+    first._last_stop_reason, first._last_turn_cause = "error", "failed"
     mcp_watch_turns.retired(first)
     await _settled()
     assert FLIGHT not in world.row(gated)["state"]

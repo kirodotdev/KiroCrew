@@ -1450,11 +1450,11 @@ async def test_a_uri_longer_than_the_bound_is_refused_before_anything_keeps_it(
     assert service.records()[0].uris == [URI, at_bound]
 
 
-def test_turning_the_switch_on_needs_a_restart() -> None:
-    """The broker decides at boot whether the service runs at all."""
+def test_turning_the_switch_on_takes_effect_with_no_restart() -> None:
+    """The running broker starts and stops the service as the switch moves."""
     from kiro_crew.config.schema import requires_restart
 
-    assert requires_restart("mcp_gateway.resource_subscriptions.enabled")
+    assert not requires_restart("mcp_gateway.resource_subscriptions.enabled")
     assert not requires_restart("mcp_gateway.resource_subscriptions.max_pinned_backends")
 
 

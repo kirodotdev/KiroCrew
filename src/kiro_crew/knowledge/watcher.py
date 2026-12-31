@@ -680,7 +680,8 @@ class KnowledgeWatcher:
                     "deleted) found %d duplicate document(s); the next scheduled pass "
                     "will collapse them: %s",
                     len(results),
-                    ", ".join(f"{r['loser']} -> {r['winner']} [{r['reason']}]"
+                    # Repr: a stored file name can carry terminal control codes.
+                    ", ".join(f"{r['loser']!r} -> {r['winner']!r} [{r['reason']}]"
                               for r in results[:20]))
             return
         if results:

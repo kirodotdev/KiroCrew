@@ -163,6 +163,9 @@ ROLE_COMPACT: dict[int, str] = {
     ROLE_PARAGRAPH: "paragraph",
 }
 
+#: ``ATSPI_STATE_INDETERMINATE``, which only this walk reads.
+STATE_INDETERMINATE = 32
+
 #: Roles whose value is their on or off state.
 TOGGLE_ROLES: frozenset[int] = frozenset(
     {
@@ -201,7 +204,14 @@ def _elidable(node: Node) -> bool:
     )
 
 
+def _mixed(node: Node) -> bool:
+    """A box that is ticked in part is neither on nor off, whatever else it says."""
+    return node.role in TOGGLE_ROLES and STATE_INDETERMINATE in node.states
+
+
 def _value(node: Node) -> str:
+    if _mixed(node):
+        return ""
     if node.role in TOGGLE_ROLES:
         return "1" if node.states & {STATE_CHECKED, STATE_PRESSED} else "0"
     if node.text:
@@ -318,6 +328,7 @@ def _record(
         subrole=node.role_name,
         title=node.name,
         value=value,
+        mixed=_mixed(node),
         actions=vocabulary(node),
         depth=depth,
         enabled=enabled,
