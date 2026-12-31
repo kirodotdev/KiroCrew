@@ -377,7 +377,8 @@ with file names and no content.
 
 ## Decided
 
-Maintainer iamwhatever answered these on 2026-12-31.
+Maintainer iamwhatever answered these on 2026-12-31
+([comment](https://github.com/kirodotdev/KiroCrew/pull/63077#issuecomment-8239721538)).
 
 | Question | Answer |
 |---|---|
