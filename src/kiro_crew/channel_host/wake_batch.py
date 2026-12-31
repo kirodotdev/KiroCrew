@@ -5,7 +5,8 @@ over, and applies, in this order:
 
 1. **Already ran.** An event whose id a row of the chat holds (alone, or as one of a turn's
    ids, ``deliver._holds_delivery``) is acknowledged with no turn. So is a resource wake
-   whose subscription its session holds no more, or holds paused (:func:`resource_held`).
+   whose subscription its session holds no more, or holds paused, and a pull request
+   watch's wake that is not its row's wake in flight now (:func:`resource_held`).
 2. **``coalesce``.** Of the waiting events with one key, only the newest is kept. An event
    whose text is not its setter's own (a server's words) is never replaced: it goes into the
    turn with the rest, so no text a sender wrote is lost.
@@ -206,12 +207,36 @@ def resource_subscription(row: Row) -> str | None:
     return stem[len("evt_") :]
 
 
+def watch_wake(row: Row) -> tuple[str, str] | None:
+    """The ``(watch row, occurrence)`` a verified pull request watch's wake is for, or None
+    for any other row (a watch row's notice included). Read from what is signed: the type,
+    the id ``evt_<row>_<occurrence>`` of an Event service row (``evs_...``), and the payload
+    naming the watch row."""
+    from kiro_crew.events.api import TYPE_MATCH
+
+    if row.signed is None or row.event.get("type") != TYPE_MATCH:
+        return None
+    data = row.event.get("data")
+    payload = data.get("payload") if isinstance(data, dict) else None
+    watch = payload.get("watch") if isinstance(payload, dict) else None
+    prefix = f"evt_{watch}_" if isinstance(watch, str) and watch.startswith("evs_") else ""
+    event_id = str(row.event["id"])
+    if not prefix or not event_id.startswith(prefix) or len(event_id) == len(prefix):
+        return None
+    return str(watch), event_id[len(prefix) :]
+
+
 def resource_held(row: Row, session_key: str) -> bool | None:
     """Whether *row* may still run in *session_key*: True for any row but a resource wake,
-    whose subscription must be held and unpaused (``dashboard.resource_wake_held``). None
-    while that cannot be told."""
+    whose subscription must be held and unpaused (``dashboard.resource_wake_held``), and a
+    pull request watch's wake, which must still be its row's wake in flight
+    (``dashboard.mcp_wake_held``). None while that cannot be told."""
+    from kiro_crew.dashboard.mcp_wake_held import watch_wake_held
     from kiro_crew.dashboard.resource_wake_held import subscription_held
 
+    watch = watch_wake(row)
+    if watch is not None:
+        return watch_wake_held(*watch)
     subscription = resource_subscription(row)
     return True if subscription is None else subscription_held(session_key, subscription)
 
@@ -480,14 +505,19 @@ class Batcher:
         return found
 
     async def _stale(self, rows: list[Row]) -> tuple[set[str], set[str]]:
-        """Of the resource wakes among *rows*: the ids whose subscription the chat's session
-        does not hold, or holds paused, and the ids for which that cannot be told yet
+        """Of the resource and watch wakes among *rows*: the ids whose subscription the
+        chat's session does not hold, or holds paused, or whose watch row does not have
+        that wake in flight now, and the ids for which that cannot be told yet
         (:func:`resource_held`). Asked on the tab that takes the turn, only while it still
         shows this conversation: otherwise the closed-chat rules decide."""
         from kiro_crew.channel_host.deliver import _resolve_tab
         from kiro_crew.dashboard.chat_utils import effective_session_key
 
-        wanted = [row for row in rows if resource_subscription(row) is not None]
+        wanted = [
+            row
+            for row in rows
+            if resource_subscription(row) is not None or watch_wake(row) is not None
+        ]
         state = self._wakes._orch.dashboard_state
         stale: set[str] = set()
         unknown: set[str] = set()

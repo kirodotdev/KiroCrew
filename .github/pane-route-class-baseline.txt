@@ -429,7 +429,6 @@ POST /api/chat/slots/{slot}/start-now
 POST /api/chat/slots/{slot}/terminal-run
 POST /api/chat/work-items/pull
 POST /api/cloud/launch/{id}/forget
-POST /api/computer-use/desktop-agent/addressed
 POST /api/computer-use/desktop-agent/ask
 POST /api/computer-use/desktop-agent/opened
 POST /api/computer-use/desktop-agent/panel-input
@@ -453,6 +452,7 @@ POST /api/deploy/profiles
 POST /api/deploy/recall
 POST /api/deploy/verify
 POST /api/desktop-agent-screen/clear
+POST /api/desktop-agent-screen/clear-items
 POST /api/desktop-agent-screen/draw
 POST /api/desktop-agent-sessions/open
 POST /api/gateway/live-target/cutover

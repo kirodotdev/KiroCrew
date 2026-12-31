@@ -984,7 +984,14 @@ def _emit_mcp_oauth_request(
             # and the file stays operator-written, out-of-band.
             if sanitized_oauth_endpoint_display(oauth_url) is not None:
                 entry = json.dumps({"host": rejected_host, "path": rejected_path})
-                rejected_meta["error"] += (
+                # One wording for both cases that get the advice: a provider Kiro Crew does
+                # not know, and a built-in endpoint whose client_id only an operator entry
+                # exempts. So it says what this sign-in needs, not who the provider is. The
+                # helper above alone decides who gets the advice.
+                rejected_meta["error"] = (
+                    "Kiro Crew did not open this sign-in page. For this sign-in, its address "
+                    "must first be on your own list of sign-in pages "
+                    f"(endpoint: {rejected_host}{rejected_path})"
                     ". If you trust this identity provider, add "
                     f'{entry} to "additional_authorization_endpoints" in '
                     f"{oauth_endpoints_path()} and retry"

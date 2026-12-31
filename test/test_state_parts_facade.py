@@ -586,6 +586,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_last_turn_awaiting_permission": ("value", "False"),
     "_last_turn_children_announced": ("value", "False"),
     "_last_turn_model_refused_loop_gen": ("value", "0"),
+    "_last_turn_cause": ("value", "''"),
     "_last_turn_model_refused_loop_id": ("value", "''"),
     "_last_turn_structural_terminal": ("value", "False"),
     "_last_turn_structural_terminal_loop_gen": ("value", "0"),

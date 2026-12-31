@@ -892,6 +892,10 @@ async def _handle_restart(
 
         await restart_resume.record_running_slots(orch.dashboard_state)
         await background_stop_notices.threads_told(orch.dashboard_state)
+        # Copied while the sessions are still open; written as one of the last steps.
+        from kiro_crew.dashboard import kept_session_yeses  # loaded with the dashboard
+
+        yeses = kept_session_yeses.capture(orch.dashboard_state)
         if orch.sessions:
             # Bound the cleanup: a session close can hang waiting on a remote peer
             # or on a task that outlives its cancel, and os._exit() below would
@@ -985,9 +989,8 @@ async def _handle_restart(
         from kiro_crew import platform_compat
 
         if orch.dashboard_state:
-            from kiro_crew.dashboard import kept_wake_marks  # loaded with the dashboard
-
-            await kept_wake_marks.save_at_exit(orch.dashboard_state)
+            # The loop's last turn.
+            await kept_session_yeses.save_with_wake_marks(orch.dashboard_state, yeses)
         platform_compat.hard_exit(1)
     finally:
         # Reached when the restart raised or was refused, or once the in-place restart

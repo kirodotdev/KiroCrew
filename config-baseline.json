@@ -6327,7 +6327,7 @@
       "deprecated": false,
       "sensitive": false,
       "tags": [],
-      "label": "Streaming",
+      "label": "Show words while I speak",
       "help": "Show words in the message box while you are still speaking rather than only once you stop. Every provider supports it; turning it off spends less CPU on the local provider and fewer API calls on `transcribe`.",
       "hasChildren": false,
       "enumValues": null,
@@ -6425,7 +6425,7 @@
       "deprecated": false,
       "sensitive": false,
       "tags": [],
-      "label": "Slide up and right to send",
+      "label": "Slide to send on the phone",
       "help": "On the phone's hold-to-talk bar, slide up and to the right before you let go to send what you said, or to steer the agent while it works. Sliding straight up or to the left still cancels. Only while 'Send when I stop recording' is off; with it on, letting go already sends. Off by default.",
       "hasChildren": false,
       "enumValues": null,
@@ -6439,7 +6439,7 @@
       "deprecated": false,
       "sensitive": false,
       "tags": [],
-      "label": "Dictation Panel",
+      "label": "Animation while recording",
       "help": "Show the animated dictation panel while recording instead of the thin status bar. Ignored when the OS requests reduced motion, which falls back to the status bar.",
       "hasChildren": false,
       "enumValues": null,
@@ -6569,7 +6569,8 @@
           "max_fps": 5
         },
         "desktop_agent": {
-          "speak_replies": false
+          "speak_replies": false,
+          "start_mode": "approve_for_me"
         }
       }
     },
@@ -6581,7 +6582,7 @@
       "deprecated": false,
       "sensitive": false,
       "tags": [],
-      "label": "Max Tree Nodes",
+      "label": "Controls read per window",
       "help": "Accessibility nodes one window walk may return before truncating.",
       "hasChildren": false,
       "enumValues": null,
@@ -6623,7 +6624,7 @@
       "deprecated": false,
       "sensitive": false,
       "tags": [],
-      "label": "Attach Screenshots",
+      "label": "Automatic screenshots in chats",
       "help": "Capture the target window and relay the image path alongside the tree. The accessibility tree is always the primary channel.",
       "hasChildren": false,
       "enumValues": null,
@@ -6747,7 +6748,8 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "speak_replies": false
+        "speak_replies": false,
+        "start_mode": "approve_for_me"
       }
     },
     {
@@ -6763,6 +6765,24 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "computer_use.desktop_agent.start_mode",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Ask Kiro Crew start mode",
+      "help": "The approval mode a new Ask Kiro Crew chat starts on. 'approve_for_me' lets the engine run the steps it judges safe, where the chat can hold it, and is 'normal' elsewhere; 'trust_reads' runs read-only tools without asking; 'normal' asks before the agent's tools make changes. Short desktop tasks have their own switch and show no card in any mode. Chats that exist keep their mode. Normal turned on for all chats, and Reads as the new-chat default, win where they are stricter.",
+      "hasChildren": false,
+      "enumValues": [
+        "normal",
+        "trust_reads",
+        "approve_for_me"
+      ],
+      "defaultValue": "approve_for_me"
     },
     {
       "path": "aws",

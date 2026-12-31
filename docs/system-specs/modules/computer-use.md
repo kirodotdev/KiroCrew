@@ -1874,7 +1874,7 @@ also read for some twenty apps on ordinary desktops.
 - **The real pointer is refused** (`ERR_POINTER_OTHER_SPACE`), no pointer motion is drawn,
   and `point_guard_macos.on_screen_windows` stays on-screen only: fed a window elsewhere,
   `point_verdict` would award it a point over what the person has there now. A drawing over
-  such a window is refused too (`drawing.OTHER_DESKTOP`), and the desktop agent never takes
+  such a window is refused too (`drawing.OTHER_DESKTOP`; one made before waits there, hidden), and the desktop agent never takes
   such an app for the one in front of the person.
 - **Not covered.** A window an action
   opens there is not named as opened, and when it takes the focus the reply says neither that
@@ -3693,6 +3693,60 @@ Apple's Text Input Sources and `UCKeyTranslate` references describe.
 
 Pinned by `test_computer_use_macos_keyboard_layout.py`.
 
+**A typed text keeps its edges.** The tool servers trim every string argument, which took a
+line break, a tab or a space off the start and the end of a text with no word about it. The
+`text` of `computer_type_text` and the `value` of `computer_set_value` are cleaned but not
+trimmed (`FieldSpec.keep_edges`), in both servers that validate a call. The deny rules judge
+the text without its edges, as before. What becomes of a break or a tab (`line_breaks`):
+
+| Field | A break or tab at an end | One inside the text |
+|---|---|---|
+| Typing only: macOS `AXTextField` (a search field and a web input too) and `AXComboBox`; Linux, a field with the `SINGLE_LINE` state | left out, and the result says so and names `computer_press_key`, or a click where keys are refused, as on Wayland | a space, and the result says so |
+| macOS, a plain field of more lines on a web page (`textarea`) | in, as one write of the whole field (`web_text_macos`) | the same |
+| macOS, a field with formatted text on a web page (`contenteditable`) | not typed; the result names `shift+return` | the same |
+| macOS, a text view of an app with no document, whose text can be written | Option+Return | Option+Return |
+| macOS, a document window, a field whose text can be written; Linux, a field with a text interface | typed as U+000A | typed as U+000A |
+| macOS, an app that is a terminal (`launch_macos.is_terminal`) | left out, and the result says so: it runs what stands there | typed as U+000A, as before; the result says that a terminal can take one as Enter |
+| macOS, any other field that does not say its text can be written (`AXValue` not settable), and a tab in a text of one line on a web page | left out, and the result says so | as in the rows above; the result says that a terminal can take one as Enter |
+| Linux, a field with no text interface (XTest) and more lines | left out, and the result says so | refused, as before: the key would move the focus |
+| Windows, where a field does not say how many lines it takes | left out, and the result says so: a field can take one as Enter | typed as U+000A, as before; the result says that it may not have gone in, or can have counted as Enter |
+
+"At an end" is the whole run of white space there: in `"hello\n "` the break is left out and the space
+stays (`line_breaks.without_edges`).
+
+A terminal inside another app has the role and the window of a text field, and nothing names it. Its
+screen is text that nobody can write, so on macOS a break at an end goes out as a key only where the
+field says its text can be written (TextEdit's does, measured). No terminal was run: the rule is
+pinned by tests. A terminal that says its text can be written is not told apart, and neither is a
+field in a document window that takes U+000A as Enter, such as a cell of a sheet. A terminal on a web
+page is a field of that page: no break goes to it as a key, and where the field does not show the
+first line, the call ends after it and says so.
+
+Measured on macOS 26. A typed U+000A counts as Return in an app's own field: a text field with an
+action sent the half of a text before a break in it, and a text view that sends on Return sent
+"hello" when a break came after it. Option+Return is `insertNewlineIgnoringFieldEditor:` there, a new line that sends
+nothing. Chrome gets a typed U+000A as a key without a meaning and drops it. There, a write of
+`AXSelectedText` answers success and does nothing; a write of `AXValue` puts the lines into a
+`textarea` with one input event and sends nothing, but the page's undo does not take it back, which
+the result says. So the field and its caret are read, the whole value is written once and read back,
+and the caret is set behind the text. It is written only when all of the text was read (compared by
+its length in UTF-16), the kind of the field is certain, and the text and the caret are the same
+right before; else nothing is written. A person's key in the moment between that read and the write is
+written over: Chrome has no write that takes the live caret. Where the surface cannot be told in
+time, a text with a break is refused, since Option+Return runs a cell in some notebooks. In a `contenteditable` such a write loses the format and the
+page is told of nothing, so none is made. Both fields have the same role and attributes; a
+`textarea` has no children, and the other has its text as children once there is some. So the first
+line goes into an empty field by keys, and then it is told. In a borrowed window that line goes out in
+parts with the focus checked between them, as every text does, and nothing more is written when it
+did not go out whole; a text that begins with a break is
+refused there. `shift+return` puts a new line into both
+and is not pressed unasked: in a code cell it runs the cell, and a code cell looks the same.
+
+A text of nothing but breaks or tabs is refused for a field of one line. `\r\n` and `\r` are
+typed as one `\n`, since an app can take a typed U+000D as Enter; when a typing on macOS ends
+early, its result says how its count differs from the text that was given (`NOTE_COUNTED`); `computer_set_value` writes
+them as they are. Pinned by `test_computer_use_line_breaks.py`.
+
 **An app that is not in front is typed into through a borrowed key window.** Posted to an
 app none of whose windows is the key window, characters are dropped or damaged. Measured
 on macOS 26 with another app in front: PowerPoint took no character of a text, and Excel
@@ -5344,8 +5398,8 @@ off", where it reads "Turn on Computer Use in Settings"
 than a live view) and opens the Computer Use switch (`highlight=computer-use.enable-computer-use`):
 `cardCaption` names the switch (`link`). "Live view stopped: screenshots denied" links, as
 "Allow screenshots in Settings" (`components.computerUseLive.allow_screenshots_in_settings`),
-to the row "Screenshots from Ask Kiro Crew requests" of the desktop agent's setup, not to the
-page's "Attach screenshots", and only in the Mac app that shows that setup
+to the row "Screenshots in Ask Kiro Crew" of the desktop agent's setup, not to the
+page's "Automatic screenshots in chats", and only in the Mac app that shows that setup
 (`useDesktopAgentOffered`). Settings search does not index that card, so the link names the
 row by its `data-setting-key` (`highlight=key:desktop-agent-screenshots`), which
 `useSettingHighlight` waits for (`LATE_MOUNT_ANCHORS`).
@@ -5391,7 +5445,12 @@ is acked, since an unacked frame would lower the picture.
 **Settings.** The More section of `ComputerUsePanel` holds the switch
 (`computer_use.live.enabled`) and, while it is on, the frame-rate select over
 `max_fps_choices`. The optimistic save merges `live` key by key, as the PUT does
-(`optimisticConfig`).
+(`optimisticConfig`). What the page says is held to
+[the Settings text rule](../../../website/docs/frontend-conventions.md#settings-pages-a-name-and-a-control):
+the enable says agents can see and use the owner's apps (and, on Windows and Linux, that
+their typing on the owner's desktop takes the keyboard focus), Automatic screenshots in chats that pictures go to the AI
+model, and Keep the screen awake that it also holds off the screen lock, on a Mac also one the
+organization sets. The rest is in the user guide, which the page's one link opens.
 
 ---
 
@@ -8789,10 +8848,8 @@ The UI is three pieces under `website/src/pages/settings/`:
   their detail, since `kirocrew computer setup` and the agent read them too; the
   dialog renders `problem.message` only as a reason no catalog line replaces, and
   never `user_action` or `limitations`.
-- `ComputerUseSetupStatus.tsx`: the Settings card. Readiness, OS support, the
-  driver, the two permissions (macOS, from the config payload's `permissions` prop, until
-  the check passed), the
-  desktop session (Windows, Linux), and, under the row of the first grant that
+- `ComputerUseSetupStatus.tsx`: the Settings card. Readiness, the two permissions (macOS, from the config payload's `permissions` prop, until
+  the check passed; the OS, the driver and the desktop session are in Diagnostics), and, under the row of the first grant that
   reads missing on the built-in driver, Accessibility before Screen Recording, that
   grant's `permissionStep` (one element with a Framer `layoutId`, so it moves from
   one row to the other instead of being replaced): the dialog's heading for the
@@ -9578,11 +9635,9 @@ runner's display.
 The desktop agent is a chat the owner starts from a small panel over the app they are
 using on a Mac. The agent runs the same eleven tools through the same chokepoint; the
 desktop agent adds a hold on its own run, a screenshot switch, a hands-free voice
-session, ten owner-only routes, three session tools for its own chat
+session, nine owner-only routes, three session tools for its own chat
 ([Sessions and places in Kiro Crew](#sessions-and-places-in-kiro-crew)), and
-[fast runs](#fast-runs) for short tasks. Its two decision points are `voice.addressed`,
-on the strict `desktop_text` scope
-([The hands-free voice session](#the-hands-free-voice-session)), and `computer.task`, on
+[fast runs](#fast-runs) for short tasks. Its one decision point is `computer.task`, on
 the strict `desktop_app_text` scope.
 
 **A feature preview, off by default.** The switch is
@@ -9645,7 +9700,8 @@ newest): it holds nothing and starts nothing, so words that never come leave not
 back. The panel then sends the words with the same `POST /api/chat` the composer uses, so
 streaming, approvals and History work as for any chat.
 
-The turn that those words start takes the ask, once, and starts the run before it reads them
+The turn that those words start takes the ask, which goes off the chat once that turn has started
+its run or could not, and starts the run before it reads them
 as a command (`desktop_run.begin`, `DesktopAgent.begin`). Another message, a message in another
 chat and one that is not the owner's own find no ask. A request of the panel never waits in the
 chat: wherever `api_chat` would queue them (a turn runs or is about to, a queued card's editor
@@ -9685,7 +9741,10 @@ of that chat, written once: what the person picks there replaces them, a chat th
 what it has, and no other chat's default moves. The person's `agent.role_models.ask_panel` and
 `agent.role_efforts.ask_panel` come before the model and the effort, a chosen `auto` included,
 which is the chat default ([model-selection](../common/model-selection.md#the-one-shipped-preference)
-owns the rule). No setting changes the mode; the Default Model, the default effort and Default
+owns the rule). `computer_use.desktop_agent.start_mode` is the owner's choice of the mode, on the
+card's **Approval mode for new chats** row; the Advanced page only shows it. While a stricter mode is
+set for all chats the row shows that one, and a wider one cannot be picked. Where the engine or a
+profile rules the chosen mode out it still shows the choice, as Default Approval Mode does. The Default Model, the default effort and Default
 Approval Mode are for the other chats.
 
 All that takes time comes before the chat exists (`desktop_chat_defaults.opening`): the reads,
@@ -9711,10 +9770,15 @@ chat meanwhile wins. A Stop, or Computer Use turned off, meanwhile is still answ
   than KAS, an engine too old, an `approval_modes` policy or an LTS build that does not permit
   it, a governance profile) the chat is on Normal and asks. So it is when the
   record of the mode could not be saved.
-  Normal turned on for all chats (`normal_all_chats`) and a default of Reads are stricter
-  choices of the owner and win; Normal picked in the Settings row is stored as `off`, the same as
-  nothing chosen, and does not. A default of Trust gives the panel no Trust. While the config
-  cannot be read the chat is on Normal.
+  The start mode is `normal`, `trust_reads` or `approve_for_me`, the default, so a chosen Normal
+  is a value of its own. No mode reaches the [fast runs](#fast-runs), which have a switch of their
+  own. A value nobody can read counts as `normal`. It names no Trust. Reads
+  runs on every harness, so a change card calls each move to it wider; under a profile it is
+  Normal too, unless Reads is the default for every chat. Normal
+  turned on for all chats (`normal_all_chats`) and a default of Reads win where they are
+  stricter than it; Normal as the Default Approval Mode is stored as `off`, the same as nothing
+  chosen, and does not. A default of Trust gives the panel no Trust. While the config
+  cannot be read the chat is on Normal. The key is the machine owner's (`OWNER_RULES`).
 - *What follows its own rule.* A call of a sub-agent asks as under Normal
   ([subagent](subagent.md)), except one that the engine runs inside this chat's session, whose
   calls the engine judges as the chat's. A routine opens its chat in `desktop_routine`, on the default
@@ -9801,8 +9865,8 @@ nothing new comes into it until it is sent, cleared or replaced by New, and what
 it. With no chip left the app is still read, for its name alone. A settled draft whose request was not sent, or whose time is over, goes with nothing, and so do
 words a reload brought back. The target policy judges the window once more after
 the read, by its title then and the settings then. One function
-stands between the summon and every model (`prompt_front`: the entry, a fast run, the ask of an
-older panel and the question whether an utterance was meant for the agent). It judges the app and
+stands between the summon and every model (`prompt_front`: the entry, a fast run and the ask of an
+older panel). It judges the app and
 its title by the settings of that moment, redacts the whole name and the whole title, only then
 cuts the title, and gives a `PromptFront`, or the refusal: then the app is not named, nothing of it
 goes along, no fast run starts, and the entry has the agent say so. The entry takes no other type.
@@ -10004,7 +10068,14 @@ only when its window is visible (`broughtUp`), so Stop and the run's cards are t
 from before this says yes without looking, so the page asks only one that has `bringsUpRuns`. A Stop
 while the panel is asked counts. The panel's page has to be loaded to answer. So the `State` says
 `routine_due` when a routine is due within `READY_SECS` (2 minutes), and the app, which reads it
-every 30 seconds, then loads the panel and shows nothing (`panel.load`), unless a run goes. A page that did not load, or that is loaded for 10 seconds and
+every 30 seconds, then loads the panel and shows nothing (`panel.load`), unless a run goes. With no routine due it does so
+`PANEL_LOAD_MS` (3 seconds) after the agent can first be used, once the app's own page has started: until the page has
+loaded no field takes what the person types after the shortcut. A page loaded so changes nothing of the person's until the
+panel shows for the first time (`useDesktopAgentPanel` `seen`): it asks the app whether the panel shows
+(`desktopAgentAPI.isPanelShown`, no with a lock over it) and hears `desktop-agent:panel-shown`; until then its chat is not
+opened (`useOwnSlotChat` `active`), so the chat keeps its unread mark on every device and no agent session
+starts for it, and the unsent draft stays stored. It asks, since a notice sent while a page loads can come after
+the answer to that page's first call. An app without the question counts as showing the panel. A page that did not load, or that is loaded for 10 seconds and
 never reported, is loaded again at that read and when the person opens the panel. A routine
 that is due before that first read is skipped. The panel stays on the screen after the run. Then it opens a new panel
 chat, as New does, which is
@@ -10057,8 +10128,7 @@ entry is its own (`DESKTOP_AGENT_ROUTINE_ROUTES`): the shortest route, which put
 or a command before the app, is for a person who is there to allow it. A routine works in the app
 itself, and uses one of those only when its words ask for it; nothing of the app in front is in the
 entry. A notice opens the chat
-and names the routine (`meta.routine`), and the opened run in the panel shows that name above its
-steps, beside Stop, so a person who comes back sees what started it.
+and names the routine (`meta.routine`), and the panel shows that name under the run's Stop, so a person who comes back sees what started it.
 
 Anything missing skips the run (`run_skipped`: neither a success nor a failure) with one line in
 the job's history, such as "Not run: the Mac was locked". The person's Stop is recorded the same
@@ -10122,8 +10192,7 @@ and tells the person as any job's does. The job's `timeout_secs` ends the run as
 - **Takeover.** While the run is running, a daemon thread polls every 75 ms
   `CGEventSourceSecondsSinceLastEventType` for a key down, a mouse button down or a
   scroll, on the HID system state and the combined session state, and takes the newer
-  (`macos_ffi.seconds_since_input`, which the pointer rule and the drawing's touch watch
-  read too). The input of a person who controls the Mac over Screen Sharing shows only
+  (`macos_ffi.seconds_since_input`, which the pointer rule reads too). The input of a person who controls the Mac over Screen Sharing shows only
   in the session state. What the gateway posts to an app (`CGEventPostToPid`,
   `sky_click`, typing with a borrowed key window) shows in neither, with the app in
   front or behind, and a `global` event shows in both at the same moment (measured on
@@ -10223,21 +10292,29 @@ loop. Each change of the run or its session pushes
 (`deliver_ws_host_owners`, the envelope every owner frame uses); a teammate's socket
 gets none. The frame carries no pixels and no window text beyond the app name.
 
-**The panel** (`website/src/pages/desktop-agent/`) shows one of four faces
-(`useIslandView`): the icon, the input row, a run's one-row face and the
-opened run, on a transparent window that takes the size of what it shows.
+**The panel** (`website/src/pages/desktop-agent/`) is a round icon of 112 pt and, beside
+it, a pill that comes and goes, on a transparent window that takes the size of what it
+shows. The icon has one size and one place: it never moves and never changes its size. The pill
+starts 8 pt to its right, 44 pt tall and centered on it; one taller than the icon starts at the window's top and
+makes the window as tall as itself. The pill shows one of four faces (`useIslandView`):
 
-**The icon, and when a face shows.** While the person does not attend to the panel it is
-one round icon of 36 pt and nothing else, in every state: no words, no field, no button
-and no card. The repository owner decided this; it takes the place of the Stop that
-was in view through a whole run. One hook rules it (`useAttention`, `attended`), and
+| Face | When | What it holds |
+|---|---|---|
+| none (`orb`) | nobody attends, no run is live | nothing: the icon alone |
+| the line (`mark`) | nobody attends, and a run is live or an approval or question still waits after it | one quiet line: what the run does (`Working in Notes`, or `Working` with no app known), or `Needs your OK` or `Has a question` while a card waits |
+| the field (`pill`) | the person attends, no run is live or just ended | the field, New or Send, the switch between typing and voice, and the button that hides the panel; or what the voice does |
+| the run (`island`) | the person attends, a run is live or just ended, or a card waits | Stop, the same words, Pause or Resume and the button that hides the panel, and the field under them; once it is over the glyph and the whole reply, or how it ended; or the card |
+
+The repository owner decided this shape on 2026-12-29, in place of a smaller icon inside the faces, a Stop in view through a whole run and
+a list of the run's steps. A run's steps are in the chat on the dashboard and nowhere on the panel.
+
+**When a face shows.** One hook rules it (`useAttention`, `attended`), and
 every other rule reads that. The person attends while
-- the pointer is over the panel: from `REVEAL_IN_MS` (120 ms) after it came until
+- the pointer is over the icon or the pill: from `REVEAL_IN_MS` (120 ms) after it came until
   `REVEAL_OUT_MS` (450 ms) after it left, over the still copy of a face too, since the
-  handlers sit on the frame around the surface. A touch is a press, not a hover. On an older shell, whose
-  window keeps its center (no `pinsPanelOrigin`), a hover opens nothing, since the face would bring Stop
-  under a pointer that aims at the ghost: there a press does;
-- they hold it (`held`): a summons for the field, a press on the icon or on a run's face, a
+  handlers sit on the frame around both; that time covers the 8 pt between the two, so nothing goes on the way over. A touch is a press, not a hover. On an older shell, whose
+  window keeps its center (no `pinsPanelOrigin`), a hover opens nothing, since the icon would leave the pointer: there a press does;
+- they hold it (`held`): a summons for the field, a press on the icon or on a run's line, a
   focus they moved there with Tab, or a field they press or type in (a field also takes the
   focus by itself as it comes back, which is no attention). It is let go once the keys
   left the window for `KEYS_BACK_MS` (100 ms, in which the shell brings back those a Tab past
@@ -10247,13 +10324,14 @@ every other rule reads that. The person attends while
   back (`focusIsReturned`) holds nothing.
 
 Hidden, or behind a locked screen, nobody attends, and a pointer or a focus counts only as it
-comes anew. A summons for the field holds at once, since the shell sends it
+comes anew. As the panel comes back the browser tells of the pointer where it last knew one, though
+that one can be far away and never leaves; only a pointer at another place counts. A summons for the field holds at once, since the shell sends it
 before `desktop-agent:panel-shown` and gives the window the keys: the field is there for the first
 words, out of view until the window took its size. A blocked microphone, or a voice that is not set
 up, holds the panel open when that is first known, never because a run ended: nobody asked for the
 panel then, and the ending would count as seen. No face comes under a button held down, so a quick click on
 the icon stays a click on it. The hook never moves the focus and never asks the shell for the keys. As the
-attention ends the panel closes to the icon, an opened run and a field with words included;
+attention ends the pill goes, or is the run's line again, a field with words included;
 the words stay in the field and are back with the next hover, press or summons.
 
 What the icon says it says by its shape (`orbRuling.ts`), each state by the ring around the
@@ -10270,7 +10348,7 @@ first that applies):
 | a dot | the field keeps words that were not sent |
 
 A run that works, a send on its way and a Stop on its way have their ring alone. A done or not
-done ending, or one that left a step to the person, stays until its face or the opened run was on screen, so nobody misses it; once it was
+done ending, or one that left a step to the person, stays until the run's face was on screen, so nobody misses it; once it was
 read and left, the icon rests. A stop is the person's own act, before the first step too: its mark goes after `STOPPED_MS`
 (4 s). The panel never hides by itself.
 
@@ -10280,16 +10358,16 @@ focus goes to a button of it. Stop is reachable in every live state, a card and 
 
 | The way | When it is there |
 |---|---|
-| Point at the icon: the row or the card comes with Stop first | always, but on an older shell without `pinsPanelOrigin` |
-| Press the icon: the opened run comes with Stop in its head row | always |
+| Point at the icon: the run or the card comes with Stop first | always, but on an older shell without `pinsPanelOrigin` |
+| Press the icon or its line: the same comes, and stays while the panel has the keyboard | always |
 | Tab onto the icon, then to Stop | while the panel has the keyboard |
 | The shortcut: it stops the run itself; while only sub-agents work the first press opens the run with its field and Stop, and the next one stops | while a shortcut is set and registered |
 | Stop in the menu bar item's menu: it stops the run itself | while the menu bar icon is on |
 
- Tab onto the icon opens
-the run's row with the keys still on its orb, and Stop is the next stop: the keys never go to it by themselves. A screen reader loses nothing to the icon: the
-status, each new step, a card's question, how a run ended, what a warning is about and an answer that did not land are read from live regions of the page
-that no face carries (`DesktopAgentPage.tsx`), and the icon is a button with a name, whose description says that the microphone is on, during a run too.
+So Stop shows with the pointer, one move away, and not by itself. Tab onto the icon opens
+the run with the keys still on the icon, and Stop is the next stop: the keys never go to it by themselves. The icon comes first in the order on every face, then the pill's controls as they stand. A screen reader loses nothing to the icon: the
+status, a card's question, how a run ended, what a warning is about and an answer that did not land are read from live regions of the page
+that no face carries (`DesktopAgentPage.tsx`), and the icon is a button with one name on every face, `Ask Kiro Crew`, whose description says that the microphone is on, during a run too. The line beside the icon is `aria-hidden`, since the status line says its words. No step is said, as none is shown.
 
 The icon is alive (`DesktopAgentGhost.tsx`): at rest it stirs for 1.5 s, then nothing moves and no
 frame is drawn for 6 to 8 s (`useStir`). In a stir the ghost leans to each side, lifts and blinks, every third time
@@ -10302,24 +10380,19 @@ move behind which a light follows the arc; done, it jumps once. Every move is on
 rests. Nothing moves while the panel is hidden or behind a locked screen, and nothing moves under
 reduced motion, where every state still differs by its ring, pose and mark.
 
-**Hiding the panel.** The person takes it off the screen in three ways, each only
-while nothing is live: its own button (`HideButton`, a small cross named `Hide Ask Kiro
-Crew`), Escape while the panel has the keyboard, and the menu bar's item, which reads
+**Hiding the panel.** The person takes it off the screen in three ways: its own button (`HideButton`, a small cross named `Hide Ask Kiro
+Crew`), Escape while the panel has the keyboard and nothing is live, and the menu bar's item, which reads
 `Hide Ask Kiro Crew` while the panel is on screen with nothing live
-("The menu bar item", below). An orb at rest has not got the keys and hears no
-Escape, so the pointer needs a way of its own. `faceRuling` says which faces have the
-button (`hide`): the orb with no run, every form of the input row, and a run that did not get
-done. A live run has none, since its Stop has
-that place, and neither has a card, which waits for its answer, an ending whose face goes as the attention does, or the opened run, which closes to one of the others. With no run it stands in the
-slot beside the icon, where a run has its Stop, and shows while the person attends to the
-panel; else it is `sr-only`, after the
-orb in the order, so Tab and a screen reader reach it. An older app whose window keeps its
-center (no `pinsPanelOrigin`) has none at rest: the face would grow both ways there and
-bring it under a pointer that rests on the ghost. The face grows right for it, from
-36 to 70 pt, inside room the window took first, like any other change of size, so the
-ghost never moves. On the other faces it ends the first row in a group of its own, always in view. The click that
+("The menu bar item", below). An icon at rest has not got the keys and hears no
+Escape, so the pointer needs a way of its own. The button ends the first row of the field, of the voice's faces and of a run, live or over. A card has none, since it waits for its answer.
+It is drawn only while the pointer is on the panel, or while a key has put the focus on it: its place in the row is kept and only its opacity changes
+(`desktopAgentIsland.css`, `data-pointed`), so nothing moves as it comes, and Tab and a screen reader reach it always. A summons brings the field with no cross until the pointer comes. Until it is drawn it takes no click, also not on the copy of the last face (`concealed` in `DesktopAgentSurface.tsx`).
+
+During a run the button is the word `Hide`, a little apart from Stop and Pause, since a cross beside them reads as a third way to end the work. Where not all of it fits in one row, as in some languages, Pause and Hide stand in a second one under Stop and the words. It is there only while the shortcut the app holds or the menu bar icon works (`HideTip`), since each has a way to stop the run and one to bring the panel back: the shortcut stops the run and shows the panel, and the menu bar's menu has Stop and Ask Kiro Crew. The app checks it too, at the press, and brings a panel hidden during a run back up, without the keys, once neither works any more (`stopsOutside`, `matchPanel` in `runtime/desktop-agent/index.js`), at an unlock, at each read of the settings and after a change of them, a refused one too. The menu bar counts only while its menu has Stop, which takes a gateway this app runs. The app says so in its config answer (`stopsOutside`); one from before does not, and the page then offers no button during a run. The run goes on behind a hidden panel, a routine's too: a routine needs the panel's window on the screen to start, not to go on.
+A person who hides the panel during one can still stop it with the shortcut (while only sub-agents work, the first press shows the run and the next stops) or with Stop in the menu bar's menu; a card that waits puts the bell on the menu bar item, and Ask in its
+menu brings the panel back, where pointing at it or pressing it opens the card. The click that
 activates the panel, while another app has the keys, does nothing on the page but on this
-button and on what opens the run (the icon of a run, and its one-row face beside Stop): a person may click only to get to the panel, and Send, a choice or Allow under the
+button, on the icon and a run's line, which open what they stand for, and on the field, which takes the keys (`write`), since a hover brings the field before the panel has them: a person may click only to get to the panel, and Send, a choice or Allow under the
 pointer would act. macOS hands the window that click (`acceptFirstMouse`), and
 `panel-window.js` stops its press (`before-mouse-event`), one each time the panel gets the
 keys by a click, heard without them or within 200 ms after them; keys the shell gave itself
@@ -10327,20 +10400,20 @@ keys by a click, heard without them or within 200 ms after them; keys the shell 
 silent on macOS, and no event is trusted to come: once a press was stopped every later one
 goes on, until the keys are seen to go, so the panel always answers a second click. The page hears where that
 press went down and came up (`desktop-agent:first-click`). It marks the press as input on the
-panel, or the takeover check would pause a run for it, and presses the button or opens the run if both places
+panel, or the takeover check would pause a run for it, and does what the control does if both places
 are on it (`useFirstClick`), on the still copy too while that covers a face that waits. An older page hears nothing and an older app sends nothing,
 so there such a click only activates the panel. While a recording the shortcut sent is still
 written down its request goes by itself, so the panel counts as live to the shell, has no
 button (`sendsHeard`) and stays at an Escape, and a Stop from the menu bar takes the send back.
 Words a stream already wrote into the field read as a send on its way in that time (`wordsWait`), on every
 face: `Sending…` on the status line, the sending ring and the working ghost, and the words with
-`Sending…` in the place of Send and the switch, or of the chevron on a run's row, and no `Stopped` of the run before. Another ending keeps its row, since it may not be read yet.
+`Sending…` in the place of Send and the switch, and no `Stopped` of the run before. Another ending keeps its row, since it may not be read yet.
 The send itself reads so too until the State knows of the new run. With no such words it says at
 once how that run ended.
 What it does and one way back stand in one line (`DesktopAgentHide.tsx`): `Hide.`, or `Stop and
 hide.` while the panel listens or reads aloud, then `Open it again with` the shortcut the app
 holds now, else `Open it again from the menu bar.` while its icon is shown, else no second
-sentence. The app's config answer says both (`registered`, `menuBarIcon`): the stored shortcut
+sentence. During a run `The run goes on.` stands between the two, and the menu bar comes first, since the shortcut stops the run then, and with the shortcut alone it reads `Stop the run with` it; while only sub-agents work the shortcut opens the panel, and is named for that. The app's config answer says both (`registered`, `menuBarIcon`): the stored shortcut
 may be another program's, and the icon can be turned off. The page reads it as the panel shows
 and again as the pointer or the focus comes onto the button, and names no way back until that
 read answers. The line is the
@@ -10348,23 +10421,35 @@ button's accessible description, and the face's last row once the pointer or a k
 focus was on the button for 500 ms (`HIDE_TIP_MS`). It is a row and not a tooltip: a bubble
 of the page is cut at the small window's edge, and macOS shows a native one only for the
 active app, which Kiro Crew is not while the panel rests over another. It is no wider than
-its face, so the button stays under the pointer. At rest it widens the face to 240 CSS pixels
-at most, and never past the display's right edge at the page's zoom, where the shell would
-move the window left. Beside the voice's stop, and beside any two other
-buttons (New or Send, and the switch; a failed voice's two ways out), a hairline sets the button apart, so it stands in a
-group of its own.
+its face, so the button stays under the pointer. The pill keeps its top from the moment the pointer comes onto the button (`HideTip.top`), and grows down for the line. Beside two other buttons of the row, or the voice's stop, a hairline drawn with the button sets it apart.
 
 A click on the panel makes Kiro Crew the active app, whatever it lands on. macOS lets a click
 pass without that only on a real `NSPanel`, whose own start sets the window server's bit for
 it; Electron's `type: 'panel'` is an `NSWindow` with that style read back, and nothing Electron
 offers sets the bit. So the front is given back as the panel hides (`front-return.js`): the shell
-reads at that click which app was in front before (`lsappinfo`'s list, front first) and at the
-hide opens its bundle, as a click on its Dock tile would. It does so only for a click on the
-panel that made Kiro Crew active, while no other app and no other window of Kiro Crew had the
-keys since, when the panel hides with the keys, is not asked for again meanwhile, and that app
-still runs. Known limits: until the panel hides, Kiro Crew stays in front after a
+knows which app was in front before that click (`lsappinfo front`) and at the hide opens its bundle, as a click on its Dock tile would. A key window that hides hands the keys
+to the active app's next window, which macOS raises: so for 300 ms from the hide the app's other
+windows take no keys (`NO_KEYS_MS`), and the main window stays behind the app the person was in.
+What a window is asked to be in that time is kept, and holds after it; one the shell focuses then
+(the dashboard's shortcut, a click on the Dock tile) has the keys at once, and no other app comes over it.
+That app is read before the click, since the click itself brings Kiro Crew in front, and is kept by
+its LaunchServices number and process, so that no later read names another one: the shell asks macOS which app is in front as the shortcut or
+the tray's Ask gives the panel its keys, as the panel loses them, as it is shown without them, and at
+most every 500 ms as the pointer moves over it without them (`looked`). The first of these waits for
+the answer (about 35 ms, at most 250 ms for each of two reads), since a click may follow at once; the
+panel has the keys first. A click that comes while one of the others is asked waits for its answer:
+another app it names had the front, and when it names Kiro Crew, which the click may have brought in
+front, the app right behind it is taken, if another one had the front at the read before. A window of Kiro Crew that gets the keys, or a click on its Dock tile, also
+while the panel is open, means that the person is in Kiro Crew, and nothing is given back.
+Electron's `did-become-active` is not used: on macOS 26 it did not come with the click, neither on a
+panel with its keys from the shortcut nor on one that had given them up (30 runs).
+Later clicks keep the first one's app. The front is given back only while no other app and no other
+window of Kiro Crew had the keys since, when the panel hides with the keys, is not asked for again
+meanwhile, and that app still runs. A hide on the way to the main window (Open settings,
+`hidePanel(true)`) gives nothing back and leaves that window the keys. Known limits: until the panel hides, Kiro Crew stays in front after a
 click, also after Send or Allow, since the keys followed the click and the next words may be for
-the panel; and Finder is not brought back, since opened with no window it makes one.
+the panel; and Finder is not brought back, since opened with no window it makes one: Kiro Crew
+then stays the active app, with its windows where they were.
 
 The button
 and the Escape that hides are one act (`useDesktopAgentPanel.ts` `hidePanel`): listening,
@@ -10375,26 +10460,26 @@ and a third hides, since a key can be a stray one, while one press on the button
 both, since a click on it is meant. A hidden panel comes back only by a summons (the
 shortcut, the menu bar's Ask, the Ask link): no wake, unlock, display change, reload of
 its document, gateway restart or settings change shows it, and there is no timer that
-hides the orb (`desktop-agent-hide.test.js`, `DesktopAgentPage.hide.test.tsx`).
+hides the icon (`desktop-agent-hide.test.js`, `DesktopAgentPage.hide.test.tsx`).
 
 The document paints nothing from its first frame: on the panel's own path a script in
 `index.html`'s head marks `<html>` (`data-desktop-agent-island`) before the body
 exists, and a head style outside every cascade layer clears the page's and the body's
 background and its ambient wash for that mark. Marked only when the page mounted, the
 window would first show the body's background and then fade it out. The
-four faces are one surface (`DesktopAgentSurface`): the surface element stays
-mounted from face to face, its width and height move from one face's to the
+pill is one surface (`DesktopAgentSurface`): the surface element stays
+mounted from face to face, drawn back to 1 pt and out of sight with nothing beside the icon, its width and height move from one face's to the
 next, and a still copy of the face it leaves (no
 ids, test ids, live regions or roles, `inert`, and no pointer events on any of its
 nodes) fades out over the new face as the new face fades in. The surface's edge follows
-what it shows: a change of face, or of a face's size (a step's words that come or go,
-the words of a send that leave, a reply), is one motion (`desktopAgentMotion.ts`
+what it shows: a change of face, or of a face's size (a notice, a chip,
+a reply), is one motion (`desktopAgentMotion.ts`
 `FACE_CHANGE`, 0.32 s, easing out without overshoot) for the move and both fades, all
 started in the same frame and clipped by the moving edge. Words that come grow the
 surface as they fade in; words that go fade out with the face's look before the change
 as the surface shrinks to what stays, so no frame shows the surface wider than what
 it holds. The copy adds up with the face under it (`mix-blend-mode: plus-lighter`, in an
-isolated group of the two), so what both show, such as the slot's Stop, stays steady
+isolated group of the two), so what both show stays steady
 through the fades. Every fade names where it starts (a face from nothing, a copy from
 what it draws), as framer-motion keeps each element's last value and would start a
 fade from there. A change while the motion is under way puts the face's look over it,
@@ -10407,19 +10492,20 @@ A face that changed and kept its size swaps at once. A fade the surface takes ba
 (`DesktopAgentSurface` `Fade`): framer-motion's `stop` writes the opacity it sampled
 back to the element on the next frame, after the surface set its own, so a face put
 out of view would show again at that value; `cancel` returns a face to out of view
-and a copy to full view. The ghost and the surface's edge sit on the surface, not on a
-face, so the ghost stays in the same spot the whole way. The surface sits at the
-window's top left with one corner radius for every face, 18 pt (half the orb), so a
-one-row face is a capsule and the orb a circle. Every face
-keeps three columns: column A (0 to 36 pt) is the orb, the ghost's 22 pt art in its
-36 pt spot with its ring; column B (40 to 64 pt) is the slot, 24 pt tall, that
+and a copy to full view. The icon is no part of the surface: it stands beside it on the
+frame (`DesktopAgentPage.tsx`), so no change of the pill reaches it. The pill's corners are 22 pt, half its first row, on every face, so a row alone is a capsule. Every first row is 44 pt tall. It starts with the slot, 28 pt tall, that
 holds the one stop for what is live (Stop, or Stop listening or Stop reading, each
-a button that widens past 24 pt where it shows its name) or the glyph that says how
+a button that widens past 28 pt where it shows its name) or the glyph that says how
 something ended (a check, a warning triangle, a quiet square, a slashed microphone, each in a
-tinted 24 pt circle with no edge); column C (from 72 pt) holds the words. Every first row is 36 pt tall.
-The orb's ring, the slot and the menu bar item's face read one ruling
+tinted 28 pt circle with no edge); then come the words, at 14 pt, and the field's at 15 pt.
+The page has one number for the icon, `--da-orb-zoom` (`desktopAgentIsland.css`): what is
+in it is drawn for 36 pt and zoomed (`zoom`, so it is laid out and drawn sharp at its size,
+its moves included), and the icon's size follows as `--da-orb`. The
+lengths of the ring and the art below are the ones before the zoom. The shell has its own,
+`PANEL_ORB_SIZE` (112), and a test holds the two together. A page and a shell of different ages stand off the display's center by at most half the difference of their icons, and the page's size counts: a page from before has a window as small as its own icon in a new app, and an old app's first window, 36 pt, grows to the new icon with the first size the page tells.
+The icon's ring, the slot and the menu bar item's face read one ruling
 (`orbRuling.ts` `orbRing`, `orbSlot`, the glyph where no stop stands, and `trayFace`), so they never disagree. The
-ring is a 2 pt circle of radius 14.5 pt around the ghost, 1.5 pt inside the face's
+ring is a 2 pt circle of radius 14.5 pt around the ghost, 1.5 pt inside the icon's
 edge, with its own shape for each state, so no state rests on color: a full ring that
 breathes while the panel listens and one whose width follows the voice's level while
 speech comes in, a filled one while a reply is read aloud, a quarter arc that turns
@@ -10441,27 +10527,25 @@ work starts or ends, so the art is never drawn anew. Under reduced motion the po
 swap at once. The ring, the ghost and the
 slot's glyphs are `aria-hidden`; every state also has words or a control. Under
 reduced motion the surface takes each size at once and the faces swap without a
-fade; it is still the one surface. Each summons brings the orb's ghost and ring in
+fade; it is still the one surface. Each summons brings the icon's ghost and ring in
 from under the menu bar, 6 pt down and from .6 of their size about the orb's center,
-in 180 ms (`desktopAgentMotion.ts` `useSummonEntrance`), while the surface takes the
-face's size. The move is on the ghost's spot alone, which nothing measures, so the
+in 180 ms (`desktopAgentMotion.ts` `useSummonEntrance`), while the pill comes. The move is on the ghost's spot alone, which nothing measures, so the
 window is never told a scaled size; under reduced motion it stands still. A summons
-(the shortcut, the tray's Ask) shows the typing face: the ghost, the field, Send once there are words, and the input switch,
+(the shortcut, the tray's Ask) shows the typing face: the field, Send once there are words, and the input switch,
 plus New while the field is empty and there is a last chat to leave; in voice mode it shows a listening face
 ([The hands-free voice session](#the-hands-free-voice-session)). The typing face is
 272 pt wide, and the first time its words pass the field's width it takes the widest
-face, 340 pt, and then scrolls; its left edge stays, so the text never slides. The
+face, 352 pt, and then scrolls; its left edge stays, so the text never slides. The
 field's width is read after each layout, with what shares its row (Send comes with
 the first word), so words typed, pasted, heard or given back by a refused send all
 take the wide face the same way (`DesktopAgentFieldRow.tsx` `FieldRow`). As the keys
-leave the panel it folds to the icon with its words kept (above), unless the pointer is over it. The icon (`RestOrb`) is named
-`Ask Kiro Crew`, or `Steps` while a run is live or just ended, and a press, Space or Enter on it
+leave the panel the pill goes with its words kept (above), unless the pointer is over it. A press, Space or Enter on the icon
 never opens the microphone. The field takes the keys with no scroll
 (`preventScroll`), and so does every control the keys are carried to; the surface and
 the page around it clip and never scroll (`overflow: clip`), so no focus and no
-`scrollIntoView` in a face slides the ghost or Stop out of view while a face is larger
-than the surface or the window. Only a face's own boxes scroll (a card's body, the step
-list). The typing face, the listening faces and a failed voice's are one row with one
+`scrollIntoView` in a face slides Stop out of view while a face is larger
+than the surface or the window. Only a face's own boxes scroll (a card's body, a run's
+reply). The typing face, the listening faces and a failed voice's are one row with one
 field (`FieldRow`): the field stays the same element through a change between them, so
 the keys, the caret and a word being composed stay in it. Where other words stand in its
 place (a reply read aloud, a failed voice) it is off the screen (`sr-only`, marked
@@ -10481,22 +10565,18 @@ element that has the focus, before the shortcut the shell sent is heard
 (`focusIsReturned`), so the control that had the keys has them still and nothing was
 looked at. Each
 control says where they go (`carryAs`). Pause and Resume
-give them to the one in their place now, else the face's orb. The input switch and the
-voice's stop (`VoiceStop`), which take each other's place as listening starts and ends,
-give them to the one on the face now, else the orb; Send what you said and Retry on a
-failed voice do the same and take none, since their presses send and listen; only the
-Send of the same words, drawn anew on the next face, takes back its own. The
-field and its Send give them to the field of the next face, else to its orb, which
+give them to the one in their place now, else the icon. The input switch and the
+voice's stop (`VoiceStop`)
+give them to the one on the face now, else the icon; Retry on a
+failed voice does the same and takes none, since its press listens. The
+field and its Send give them to the field of the next face, else to the icon, which
 gives them back to the next field there is unless the person pressed something since.
 A key still held when its press moved the keys presses nothing on the control that
-took them: its repeats are dropped until it comes up. On a face whose orb is no button
-(below) the face itself takes the keys an orb would, where only the face's own key does
-anything. Any other control
+took them: its repeats are dropped until it comes up. Any other control
 gives them to the answer that commits nothing in a card that stays (`CARD_FOCUS`: the
-approval's Deny, a question's choices), else to the face's orb, else to the field.
-They never go to Stop, Allow, Submit or another's Send what you said, and a card that comes
-takes none, so a stray Enter commits nothing; with nowhere to go yet (a card's face
-has no orb and no field) they wait for the next face, or for the control itself to turn
+approval's Deny, a question's choices), else, beside the field with no run on, to the field (a grant's Allow), else to the icon.
+They never go to Stop, Allow, Submit, and a card that comes
+takes none, so a stray Enter commits nothing; while a card stays with no answer of it on, they wait for the card to go, or for the control itself to turn
 on again: Allow, off while its answer is out, has them back when that answer did not go
 through, unless the person pressed elsewhere meanwhile. A blur that leaves its control
 on screen and on moves nothing, and a control that turns off loses the keys as one
@@ -10506,116 +10586,55 @@ The switch shows and names what a press does, the input it switches to (a mic an
 `Switch to voice` while typing, a keyboard and `Type instead` while voice), and is
 never a pressed toggle; its tooltip is the native one (`title`, the same words as its
 name), which the system draws outside the panel's small window, where the in-page
-hint would be cut by the window's edge. New shows its word beside its icon on the
-typing face and in the opened run's head row.
-A send closes it to the icon, whose ring turns. Attended, a run shows its one-row face
-(`DesktopAgentOrb.tsx` `Mark`): the orb with
-its ring, Stop in the slot for the whole live span, a send still on its way included
-(its words stay beside Stop until the send is answered, then leave in the surface's
-one motion as it shrinks to what stays), and in column C the
-newest step's words, one line with an ellipsis, or the status words before the first.
-Each step is heard as it lands, on the icon too (`desktop-agent-step-said`, `aria-live=polite`), and never a step of the run before: from a send until
-`ask` has readied the chat the feed is still that run's (`useIslandView` `stale`), so
-until then no step shows as the new run's, is announced or spins in its list. Every face of a run, live or ended, says that a press
-on its orb opens the run: a small chevron after its words (`DesktopAgentGhost.tsx`
-`OpenCue`, `aria-hidden`, since the orb's name and `aria-expanded` say the same), and at the first line's end when a done run's reply shows.
-It is no control, so the row keeps its one control beside Stop. A paused run shows Stop with its word, `Paused · {step}`, and Resume, a text button, at the far
-end, the step only in full: the dot and the step are one box that does not break,
-and one that would start a line of its own is left out before the paint
-(`PausedWords`), so the face says `Paused` alone, as wide as that word, never a step
-cut short of its object (the chevron opens the run, where the step is in full); and a Stop on its way shows `Stopping` with Stop busy (a small spinner,
-lucide's `Loader2`, in the slot, which keeps its box). Stop comes first in the DOM and the
-orb last, so Stop is the first tab stop; the orb (`Steps`, `aria-expanded=false`)
-sits at the face's top left by position. A Tab past the last stop, or a
-Shift+Tab before the first, takes the focus out of the page, and the shell brings it
-back to the other end (Stop, or the orb) in a later task; that Tab counts until its
-key comes up, so the face stays through it, and the order stays
-Stop, the orb. Pause is on the opened run's head row. A press anywhere on the face but its controls (Stop, Resume,
-Stop listening and the Send control for kept words: each takes its own press), that
-is the orb, the words or the room between them, or on its
-still copy while the face changes (below), opens the island on its release
-wherever the release lands (`DesktopAgentOrb.tsx` `useCapsulePress`): the document
-hears the release in its capture phase, so the press still opens when the words under
-the pointer left or the face changed to another before the release; a
-cancelled press (`pointercancel`) opens nothing, and a newer press replaces one still
-held. Not on `click`, which the browser drops when what is under the pointer changed
-between the press and the release; the orb is the face's keyboard control, and
-the ghost's art takes no pointer events.
-A face that waits for room lies under a layer that takes the presses meant for it. A press
-already held as it comes ends on the control it began on, as when a step's words grow the
-face under a press on Stop, and a press on the copy of Stop is Stop's, which has one place
-on every face of a live run (`DesktopAgentSurface` `takePresses`, `pressCopy`). The words
-of a run's face take no pointer events, so the pointer is on the face, which stays, and
-its leave is always told; a control that goes with the pointer on it counts as a leave.
-What each face says and which controls it holds is one pure function of the panel's
-state and the face, `faceRuling` (`faceRuling.ts`); every face renders from it and none
-has an order of its own. What a run's row says is the first that applies: a Stop on its
-way (`Stopping`), a pause (`Paused`), the person's words on their way, the newest step, or how the run
-ended. Kept words are not in that order: they have a row of their own under all the
-others (`KeptRow`), on every face but the orb, and change none of them. Four rules hold on
-every face. A live run has its Stop. A microphone that is on, or a reply being read
-aloud, has a stop of its own (`VoiceStop`: two buttons, so a press begun on one never does the other's, as Pause and Resume are: Stop reading while a reply is read, then Stop
-listening), never the run's. Kept words show `Not sent` and their Send. And a row holds
-two buttons at most, the orb counted where it is one, but for two rows that hold
-three: a paused run's (Stop, Resume and the orb), the opened run's head row while it is
-live (Stop, Pause or Resume, and the orb). The request's holds Send while the field holds
-words, else New once a run left steps or a reply, and the switch or, in its place, the
-voice's stop. With the button that hides the panel no row holds more than three.
+hint would be cut by the window's edge. New shows its word beside its icon.
 
-The voice's stop stands in a live run's own row: both stops keep their whole word, the
-level bars stand between the two while they fit,
-and the ghost is no button. While the run is paused and once it is
-over, the voice has a row under the run's (`VoiceBar`, `desktop-agent-voice-bar`), and
-the orb stays a button. Under a card, an approval and a question alike, that row is the
-card's last, below a hairline, so the microphone can be turned off
-while the run waits. The opened run has the voice's stop on its field row and kept words
-in their row under its head. A run's face opens by a press anywhere on it that is no
-control, by its orb where that is a button, and by the Down Arrow (`OPEN_RUN`,
-`aria-keyshortcuts` on the face and its Stop), in or out of a session.
-`faceRuling.test.tsx` holds the rules over every face, run state, voice state, kept
-words and card, checks that the faces draw what the ruling says, and lists each control
-the panel had before that a face no longer has.
-The island, the opened run, is 340 pt wide. Its head row holds Stop in the slot (once
-the run is over, the glyph of how it ended and New), the status words in `--muted`,
-and the orb (`Steps`, `aria-expanded=true`), which closes it. The chevron ends the row,
-pointing up (`OpenCue` `open`), and the orb's button is that whole row under its other
-controls (`OrbButton` `wide`), so a press anywhere on it closes the run; the second click
-of a double-click, whose first changed the face, is no press on an orb. Then come the steps in 26 pt
-rows, their glyphs in column B and their words in column C, with the current step
-shown once, with its spinner, and no control in a step row; then, under a hairline, the field, whose words
-steer into the running turn so the person can guide the run. The orb or Escape close
-it back to the one-row face, and Escape never stops a run. An approval or question
-card is a face of its own (`data-card`) that opens from the calling icon as the person attends, under the
-unmoved head row with Stop in the slot, and holds until it is answered; a card taller
+A send closes the field to the icon, whose ring turns, and its line. Attended, the run's card (`DesktopAgentRun.tsx` `RunHead`) has Stop first
+for the whole live span, a send still on its way included, then the status words in full or cut with an ellipsis (`Working in Notes`,
+`Paused`, `Stopping` with Stop busy: a small spinner, lucide's `Loader2`, in the square's place, and the button keeps its box), then
+Pause or Resume and the button that hides the panel; and under a hairline the field, whose words
+steer into the running turn so the person can guide the run. It names no step, and nothing on it opens a list of them.
+A press on the icon while the run shows holds it open; Escape lets go of it, so it closes once the pointer is off it too, and never stops a run. The run's line opens the
+run by a press as well (`RunLabel`), which goes by its release: the browser drops a `click` when what is under the pointer changed
+between the press and the release. The second click of a double-click, whose first changed the face, is no press on the icon.
+A Tab past the last stop, or a
+Shift+Tab before the first, takes the focus out of the page, and the shell brings it
+back to the other end in a later task; that Tab counts until its
+key comes up, so the face stays through it.
+A face that waits for room lies under a layer that takes the presses meant for it. A press
+already held as it comes ends on the control it began on, and a press on the copy of Stop is Stop's
+(`DesktopAgentSurface` `takePresses`, `pressCopy`).
+Which controls the field's row holds, and the voice's row under a card, is one pure function of the panel's
+state, `faceRow` (`faceRuling.ts`). A microphone that is on, or a reply being read
+aloud, has a stop of its own (`VoiceStop`: two buttons, so a press begun on one never does the other's, as Pause and Resume are: Stop reading while a reply is read, then Stop
+listening), never the run's. The row holds Send while the field holds
+words, else New once a run left steps or a reply. Beside the field the voice's stop stands in the place of the switch; on the listening face, where it is first, the switch to typing stays.
+During a run the voice's stop is on the field's row, under Stop. Under a card, an approval and a question alike, the voice has the
+card's last row, below a hairline (`VoiceBar`, `desktop-agent-voice-bar`), so the microphone can be turned off
+while the run waits. `faceRuling.test.tsx` holds the rules over every state and checks that the row draws what the ruling says.
+An approval or question
+card is a face of its own (`data-card`) that opens from the calling icon as the person attends, with
+Stop in its head row, and holds until it is answered; a card taller
 than the room scrolls only its body under that head row, so Stop stays in view. One card at a
 time, the approval first; the ghost takes pose-8 and the ring holds still. Once it
-is answered, the panel goes back to the run's face, or to the opened run if the
-person had it open. An error during a run, or an approval's notice, opens the island once while the person attends. A Pause or Resume that did not go through is
+is answered, the panel goes back to the run. An error during a run, or an approval's notice, shows on the run while the person attends. A Pause or Resume that did not go through is
 an error of the live run alone (`controlFailed`): once the run is over nothing is left to
 pause, so the line goes and the run ends as it ended. A run that ends done
-or stopped by the person shows the one-row face with the done or stopped pose and a
-check or a quiet square in the slot, and for a done run the reply's plain words in
-column C, three lines at most
-(`stripMd` over the reply the feed carries, which is the words the chat shows for its
+shows the done pose, a check in the slot and the whole reply, from its start, in a box of at most 180 pt that scrolls and fades the edge that hides more
+of it (`Reply`, `useScrollEdgesY` with `edgeMask`), for as long as the person attends. The reply is the words the chat shows for its
 row: `desktopAgentSteps` `replyWords` runs the parsers `AssistantMessage` runs, in its
 order, so inline thinking, a choice marker such as `[OPTIONS: a | b]`, a discussion
-card's marker and steering acknowledgments never show in the caption or the island's
-reply) for as long as the person attends; one that ended
+card's marker and steering acknowledgments never show. A run the person stopped shows the stopped pose, a quiet square and `Stopped` alone. One that ended
 not done (the run's own error, its last step failed with no Stop from the person,
 a fast run whose end line says so, Computer Use turned off) keeps the stopped pose, a warning triangle in the slot (the
-menu bar's `notdone` art, since a cross in a disc reads as a close button), `Not done` and
-then the step that failed in `--muted`, in full up to three lines as a reply is. One that left a step to the person as it should
-(`needs-you`, from the end line's `meta.ending`) is no failure: it has the ring and the pose of a waiting card, a bell in the slot, `Needs you`
-and the line that names the step, whole and not cut at three lines (a very long one scrolls in the opened run), the bell on the icon until it was seen, and it stays in the same way (`endingStays`). The opened run's head row shows the same glyph and
-word while the microphone is on too, where the status line says Listening. The caption is the reply, or the failed step's
-words when no reply came after that step (`replyLast`), never an error (`useIslandView`): an error shown as a run ends (the
+menu bar's `notdone` art, since a cross in a disc reads as a close button) and the reply when one came after the failed step (`replyLast`), else `Not done` and
+the words of the step that failed (`stepLabel`), in full. One that left a step to the person as it should
+(`needs-you`, from the end line's `meta.ending`) is no failure: it has the ring and the pose of a waiting card, a bell in the slot and the line that names the step, whole, and the bell on the icon until it was seen. The slot shows the same glyph
+while the microphone is on too, where the status line says Listening. An error shown as a run ends (the
 run's own, as a chat that could not be read, or a capture's, the voice's
-or the listening that stopped) is the ended face's error line under its words, an
-inline `ErrorNotice` at the words column (`Mark`, `desktop-agent-ending-error`), at
-most three lines, as the reply over it (`line-clamp-3`), with the whole text as its tooltip and in the page
-for a screen reader, and in full in the opened run. A capture's error
+or the listening that stopped) is an
+inline `ErrorNotice` under it, in full (`desktop-agent-notes`), never the run's words. A capture's error
 leaves the ending as the run made it. An ending is unread (`useIslandView`
-`unread`) from when it comes until its one-row face or the opened run (its steps and reply, not a card's own face, `cardFace`) was
+`unread`) from when it comes until the run's face (its reply, not a card's own face, `cardFace`) was
 on screen; under a person who attends it is read as it comes. All of it goes by one rule (`seen`):
 the panel is in view and its surface shows that very face, which it says in every commit (`DesktopAgentSurface`
 `onShow`), so a face that waits for the window's room reads nothing, and a run closed
@@ -10623,12 +10642,11 @@ before it showed stays unread; a badge comes to the menu bar item only with that
 An ending is of the run on screen only: New, another chat, another request or a chat whose rows went takes the badge
 with it, and a run that starts takes the one before with it, so each of several runs in one chat is judged by itself (`endedRun`), and the next summons shows the input; a read of the history that stamps the same request anew does not.
 A summons while an ending is unread opens the ended run with its field; any other
-summons shows the input. How a run ended (`islandEnding`) is also what the status line and the opened
-island's row say and the pose its ghost takes, whatever reason the State gives: a turn
+summons shows the input. How a run ended (`islandEnding`) is also what the status line and the run's row say and the pose its ghost takes, whatever reason the State gives: a turn
 that ended on a refused step reads `Not done`, never `Done`, and a run the person
 stopped reads `Stopped` even when its last step failed, since the Stop refuses the
-card that step waited on. The page fits the window to the surface
-(`useIslandFit`) so the surface never draws past the window's edge. A panel document
+card that step waited on. The page fits the window to the icon and the pill
+(`useIslandFit`; `besideIcon` adds the icon and the way to the pill's size, and takes them off the room the window answers) so nothing draws past the window's edge. A panel document
 shows nothing and takes no press until the window took a size it told
 (`IslandFit.placed`: any answer but `false`), or gave no answer within
 `WINDOW_GROW_WAIT_MS` of the mount: the frame is at no opacity and takes no pointer
@@ -10659,19 +10677,18 @@ the window has the room. A press on the layer is a whole click, down and up on o
 (`DesktopAgentSurface` `pressCopy`): dragged away or cancelled it does nothing. Each
 control of a face has one name for what it does (`desktopAgentActs.ts` `actAs`: Stop,
 the voice's stops, Pause, Resume, New, both sends with the words they send, the input
-switch, Retry, Open settings and the orb), and a click on a copied one is its live one's
+switch, Retry, Open settings and the button that hides), and a click on a copied one is its live one's
 of that name, wherever the face under it has it, or nothing when it has none, as when a
 Send's words went. A card's answers have no name and take no press through a copy. The keyboard goes by the same rule while a face
-waits, or before the window took its first size: Tab stays where it is, words typed still land in the field, and a
-key's click, or a screen reader's, does only what the copy shows a control for (`DesktopAgentSurface`). The
-background of a copy of a run's one-row face opens the island (`coverPress`); any other
-copy's does nothing, so no press lands on a control nobody sees. A `false`, or no answer
+waits, or before the window took its first size: Tab stays where it is, words typed still land in the field,
+where an Enter waits with the face (below, `useEnterOnceShown`), and a
+key's click, or a screen reader's, does only what the copy shows a control for (`DesktopAgentSurface`). A
+copy of the run's line opens the run (`onOpen`); a copy's background does nothing, so no press lands on a control nobody sees. No copy covers the icon. A `false`, or no answer
 within `WINDOW_GROW_WAIT_MS` (2 s),
 shows the new face anyway, kept to the room (`IslandFit.clamp`, `roomStyle`): the face
-lays out no wider or taller than the room, the width and height caps of the island, a
-card's face and the input row, and the typing field's width, read the room
-(`--da-room-w`, `--da-room-h`), so the words wrap inside it (the island's step list
-gives up its height first and scrolls), and anything still larger scrolls inside the face;
+lays out no wider or taller than the room, the width and height caps of the run, a
+card and the field's face, and the typing field's width, read the room
+(`--da-room-w`, `--da-room-h`), so the words wrap inside it, and anything still larger scrolls inside the face;
 the window's edge never cuts a glyph. A face kept to the room is measured with its
 limits lifted, so it still asks for its own size, and a `true` that comes after the
 wait grows it. A face that needs less room shows and gets its box at once, and the
@@ -10683,21 +10700,21 @@ gate on its turn (the newer takes the gate's answer for the same document, with 
 is never set, so a burst costs one resize and a shrink told just before a grow is
 never drawn. Under reduced motion the same holds with no fades. The shell clamps
 each size (`panel-window.js` `clampPanelSize`, width 36 to 480, height 36 to 360,
-rounded up); its first size, before the page told one, is the 36 by 36 orb
-(`PANEL_ORB_SIZE`). Those are CSS pixels, and the page has the dashboard's zoom, which
+rounded up; 36 is the icon of a page from before it grew). The widest face takes 472 of the 480 (112, 8 and 352). Its first size, before the page told one, is the
+112 by 112 icon (`PANEL_ORB_SIZE`). Those are CSS pixels, and the page has the dashboard's zoom, which
 Chromium keeps for the whole origin, so the shell turns them into points at the page's
 zoom in one place (`inPoints`), the orb it centers too, and the page tells its size again
 when its zoom changes, or when the room its window has of that size is not the one
 the shell answered (a display that got smaller or larger). A display that holds less than the size at that zoom answers the
 room the page has in CSS pixels in `true`'s place, and the face keeps to it as to a room
 after a `false`. It keeps the window's top-left corner where it placed it, so a
-face grows right and down and the orb never moves, and sets the bounds at once: the
+face grows right and down and the icon never moves, and sets the bounds at once: the
 window never animates. The preload says so with a literal flag
 (`desktopAgentAPI.pinsPanelOrigin: true`, as `linuxAppMenu` does for the Linux menu),
 and the page pins its frame at the window's left edge only when the flag is there
 (`DesktopAgentPage.tsx`). An older shell, which keeps the window's top edge and
 horizontal center on a new size and has no flag, gets a frame centered in the window,
-so its faces grow both ways around the orb as before, and the orb does not jump. The corner is the orb's spot (`panel-placement.js`
+so icon and pill grow both ways around its center as before. The corner is the icon's spot (`panel-placement.js`
 `placeOrigin`, pure). Its left edge is the display's center minus half the orb, so the
 orb is centered on the display's `bounds`, not its work area, because a notched Mac's
 camera housing is centered on the display; the edge stays 8 pt inside the work area's
@@ -10708,20 +10725,20 @@ full-screen app, or the menu bar set to hide) the remembered height is used, and
 display never seen with its menu bar takes 38 pt when it is built in (taller than any
 camera housing) or 25 pt otherwise. So the orb is never behind the housing, and a menu
 bar that slides down never covers it. No face is wider than the work area or taller than its room under the menu bar,
-and one wider than the room right of the orb moves left only as far as the work area's
-edge needs. A display added, removed or changed while the panel shows places it again
+and one wider than the room right of the icon moves left only as far as the work area's
+edge needs, the icon with it. So that this stays rare the page keeps the pill to the room right of the icon (`useRoomBeside`, the faces' own width limit), as on a small display at a large zoom, where that room is 88 CSS pixels or more, in which Stop is whole; words wrap in it and what does not fit scrolls. A display added, removed or changed while the panel shows places it again
 on its display while that display is there (by id, from `screen.getAllDisplays`), and
 on the display under the pointer once it is gone, so an undocked display never keeps
 it. The page is told so as at a show (`desktop-agent:panel-shown`), and a card's buttons wait their time where they are now. On macOS it draws the window's shadow again after every fit, a size the window
-already has included, because the surface changes shape inside it. The window has no corners of its
+already has included, because the pill changes shape inside it. The window has no corners of its
 own (`roundedCorners: false`): with them macOS draws the shadow and the rim around it for a rounded
-square, not for the page's circle and bars. The corners around those are clear, and macOS gives a click
-there to the window all the same. So while the pointer is over one the page says so
+square, not for the page's circle and pill. What is drawn is the icon and the pill; the window around them, above and under a pill lower than the icon included, is clear, and macOS gives a click
+there to the window all the same. The frame takes no pointer events and only the round icon and the round pill do. So while the pointer is over a clear part the page says so
 (`useClearCorners`, `desktopAgentAPI.passClicks`) and the window lets clicks through to the app under
 it (`setIgnoreMouseEvents` with `forward`), and the moves still reach the page, which takes the clicks
 back as the pointer comes onto the face, leaves the window, or the face grows under it. The page asks the
 browser what is under the pointer, on each move and each change of size, with no timer; a button held
-down changes nothing until it comes up. Such a corner is no part of the panel for the hover either. Kiro Crew keeps its Dock tile, which a
+down changes nothing until it comes up. A clear part is no part of the panel for the hover either. The harness reads this over every face, point by point (`desktop-agent-panel-scenes.mjs` `assertPanel`). Kiro Crew keeps its Dock tile, which a
 person clicks to show the main window, and stays the active app while the panel shows
 and after it hides: on macOS the call that puts the panel on every Space and over
 full-screen apps (`setVisibleOnAllWorkspaces` with `visibleOnFullScreen`) would make
@@ -10759,7 +10776,7 @@ with the error and `response-late` gives them back with the line. The turn a ste
 goes into holds the run, so no Stop releases a hold for it. Nothing is ever sent again on
 its own; words a send or steer did not deliver come back into a focused field. A send
 that hands its words back is no run's ending, so once nothing runs they show on the
-typing face, never on a run's face with an earlier run's steps and reply: `useIslandView` takes a live span's
+typing face, never on a run's face with an earlier run's reply: `useIslandView` takes a live span's
 ending only from a feed that is not the one the span started on (the request it follows,
 `DesktopAgentFeed.request`, its steps and its reply), in whatever render the span ends. The field's words are held in a ref its one writer sets, never from a render,
 so a render that skipped a pending update cannot hand back words the field already
@@ -10767,57 +10784,44 @@ let go of. They outlive the panel's document: on `pagehide` (a quit, a relaunch 
 as the Permissions card's **Restart Kiro Crew** or an update's **Restart now**, a
 reload) words that are not blank are parked in `localStorage`
 (`UNSENT_WORDS_STORAGE_KEY`), and the next panel document starts with them in its
-field and removes the parked copy, so they come back once. With a hands-free session
+field and removes the parked copy once the panel has shown, so they come back once and a hidden page that goes
+away loses none. With a hands-free session
 open the session says which words those are (`useHandsFreeSession` `draft`, a read
 with no effect): the field its `restoreField` check would leave, which is the field
 from before the utterance while the field holds exactly the voice's last write, and
 the field as it stands otherwise, with words a send handed back joined to either. So
-an utterance in progress, which no check has judged, is never parked. With no
+an utterance in progress, which no check has judged, is never parked. Phrases that ended and are
+not with the gateway yet (not posted, or refused while the chat loads) follow it in the order they were said, those that wait for a turn or for an approval too. With no
 session open the field is parked as it is, push-to-talk dictation included, since
 only the person speaks to the field then. A page shown again from
 the back/forward cache removes it too, since its field still holds them. A send while the panel has no State yet (its first read still out or
 failed, and no frame since) keeps the chat `ask` readied and the run it set going in
-the panel itself until the first State arrives: the chat's rows show, the status
+the panel itself until the first State arrives: the status
 reads `Working`, and the run keeps its Stop in the panel, the tray and the shortcut. A
 `response-late` send no turn took then counts that run as held and releases it.
 
-The step feed is the request the person sent last: what follows the newest user row
+The panel reads a run from the request the person sent last (`desktopAgentFeed`): what follows the newest user row
 that is not a steer (`meta.steer`), since a steer guides the running turn and starts
 no request; a steer the gateway took as a new turn starts one. Every tool call is a step.
 A Computer Use step names its verb and app. Any other says only the kind of work
 (`StepFamily`: a file read or changed, a command, a web search, a web page, the browser, a
 helper, reminders, memory, a drawing, Kiro Crew itself), or the name of the MCP server
 for a connector (`Use Jira`), never an argument, a path or a title; `computer_end_turn`,
-`ask_question` and `nothing_to_do` are none. Its step feed shows a check
-only for a call whose row the gateway marked done and that did what it asked; the
-step running now has a spinner and a call that did not return an open circle. A call
-that was not done has a cross with the word `Not done` for a screen reader, whatever
+`ask_question` and `nothing_to_do` are none. The panel lists none of them: that a run did something says that an ending is its own, and the last one, when it was not done, says what did not get done. A call
+that was not done is, whatever
 `meta.done` says (`desktopAgentSteps.notDoneCalls`, by `tool_call_id`): a `Refused:`
 sibling row (a denial or a refusal before the call ran), a permission row resolved
 as a rejection or `expired`, a tool-log entry marked rejected, or an answer that
 starts with `Error: ` (`ERROR_PREFIX`, the hold's refusals and every failed call), in
 the row's `meta.output` or the live tool log, for a Computer Use call alone: another
-tool's answer is content. Such a call has the cross when its row says so (`meta.tool_failed`,
-`_mark_call_failed`): its backend reported it as failed, cancelled or refused, its server answered
-with `isError`, or it was a
-change of the chat that Kiro Crew did not apply. That mark says nothing of how the run ended,
-since the agent goes on from there and its reply says it. The last step of a paused run has a
-pause glyph and of a stopped run a stop glyph, each with its word (`Paused`,
-`Stopped`) for a screen reader. Consecutive steps that read the same (the same tool,
-app and key, and the same mark) are one row with a count such as `×6`
-(`desktopAgentSteps.stepRows`), which keeps its first step's id, so six clicks in
-one app take one row; a step still out is its own row until it returns. The feed
-keeps its newest row in view as steps, the
-reply and the run's end arrive (a reply already finished when the island opens shows from its top instead), unless the person scrolled up more than 24 px from
-the bottom; it then stays put until they scroll back down, and an empty feed follows
-again. The reply, about three lines and then it scrolls (the end line of a fast run that is not done shows whole while the opened run has the room), follows its newest words the
-same way. Both hide their scrollbars at rest and fade the edge that hides more of
-them, as the cards do (`useScrollEdgesY` with `edgeMask`, marking `data-more-above`
-and `data-more-below`), measured again each time they follow: at the newest row the
-top, where the start is out of view, and the foot once scrolled up. A running run reads as done once the chat's turn ended with its reply in
+tool's answer is content. A call its backend reported as failed, cancelled or refused, whose server answered
+with `isError`, or that was a
+change of the chat that Kiro Crew did not apply (`meta.tool_failed`,
+`_mark_call_failed`) says nothing of how the run ended,
+since the agent goes on from there and its reply says it. A running run reads as done once the chat's turn ended with its reply in
 and no sub-agent of it works, by the State's `run.helpers` or their own frames, whichever comes first, and no approval card of the chat is open (a send that is out keeps the panel live by itself): the gateway ends a running run right there (`hold.turn_ended`),
 but the State frame that says so can come after the chat's own end, so the head row
-then drops `Working in`, the step's spinner, Pause and Stop without waiting for it. While
+then drops `Working in`, Pause and Stop without waiting for it. While
 the turn still runs or the reply still streams the run stays live, so Stop stays; a
 paused or stopped run stays as the State says. The status reads `Stopping` from a Stop until the run is no longer live, and
 so does a live run the State says was stopped for any reason but Computer Use turned
@@ -10825,20 +10829,19 @@ off (`panelStatusKey`), whoever sent the stop (this panel, the shell, or a panel
 document before this one): while its chat's turn still winds down it reads
 `Stopping`, never `Working`, and keeps its Stop. A capture, or an open hands-free
 session, reads `Listening` only while no run is live: while one is, the status, the
-ghost and the one-row face's words are the run's (`Working`, `Paused`, `Stopping`),
+ghost and the run's words are the run's (`Working`, `Paused`, `Stopping`),
 though the microphone stays open. While it listens and a reply is read aloud
 (`chat.voicePlaying` or `chat.voicePreparing`, from the request of its first sentence
 until it ends or is stopped, also while its next sentence loads), the status reads
 `Reading aloud` instead, the words of the chat's own playback bar, and the ghost takes
 its reading-aloud pose (pose-1) under the speaking ring; the listening face then shows
-a waveform glyph and `Reading aloud`, then the chevron
-that says its orb opens the run the reply answers, and the opened
+a waveform glyph and `Reading aloud`, and a
 run's field says `Reading aloud` as its placeholder.
 Stop is the danger button, not the primary one, named `Stop` throughout: the
-chat's danger-edged button (`Btn` `danger`) in the slot, 24 pt tall, with a small
-square and the word `Stop` beside it, on every row that has it: the opened run's head
-row, a card's head row and a run's one-row face, beside Stop listening too. No slot glyph has an edge or Stop's classes
-(`DesktopAgentOrb.test.tsx`), so Stop never reads as how something ended. The chat's own slot-scoped cards render in the
+chat's danger-edged button (`Btn` `danger`) in the slot, 28 pt tall, with a small
+square and the word `Stop` beside it, on both rows that have it: a run's head
+row and a card's. No slot glyph has an edge or Stop's classes
+(`DesktopAgentRun.test.tsx`), so Stop never reads as how something ended. The chat's own slot-scoped cards render in the
 panel in compact faces on the panel's columns, answered as in the chat. A question an
 approval took the face of comes back at the first question still open, its answers kept
 (`useQuestionCard` `resumes`). The approval
@@ -10850,10 +10853,10 @@ keeps Deny in view as well, in a row under the body, and Allow (or `Choose how t
 allow`) at the end of what is scrolled; until that end is in view, two short lines beside
 Deny say so (`allow_at_end`: `To allow, scroll to the end`), in Deny's own height, so the person passes the whole request on the
 way to it (`useTooTall`, which reads the body's height with Deny's row counted as room,
-and puts the two side by side again only once the body got shorter and fits). The card is 248 pt wide and growing to
-340 for a longer request; Allow lands well clear of Stop, to its right and on the
+and puts the two side by side again only once the body got shorter and fits). The card is 240 pt wide and growing to
+352 for a longer request; Allow lands well clear of Stop, to its right and on the
 row below. The card spans its face, so a notice under it that widens the face (a
-decision that did not land) keeps Deny and Allow at the face's right end. An approval that would override a security rule takes the 340 pt card,
+decision that did not land) keeps Deny and Allow at the face's right end. An approval that would override a security rule takes the 352 pt card,
 titled by the rule family's line in the warning's color (`approvalTitle`, which the
 page also says as the card comes), since its request is the command. Under the
 title is the chat's own warning (`DenyOverrideDropdown.tsx` `DenyOverrideWarning`,
@@ -10891,7 +10894,7 @@ command cue, marking `data-more-below` and `data-more-above`): the foot while mo
 lies below, the top once scrolled, so a cut never reads as the card's end. Only the
 compact card's command box has the cue (`CompactCommandBox`): the chat's override
 card keeps main's box. The question is
-`PendingQuestionCard`'s `compact` variant (`CompactQuestionCard.tsx`, 340 pt): a head
+`PendingQuestionCard`'s `compact` variant (`CompactQuestionCard.tsx`, 352 pt): a head
 row of controls (Stop in the slot, then `Has a question` (`card_has_question`), or `Stopping` once a Stop is on its
 way, as on the run's face, and, on several questions, the pages),
 then the body that scrolls under it: the question, the agent's header as a quiet
@@ -10935,8 +10938,8 @@ the edge of a control that is cut off commits nothing and brings it into view. A
 went down: one begun while the time ran, by the pointer or by Space, commits nothing. The second click of a double-click never commits, however slow the two are, and no click
 of a run that began on another control does; a run that began on the control and committed
 nothing gets through from its third click. The harness clicks each control after each of these
-in a real layout, below the card's cap and at it (`desktop-agent-arm-scenes.mjs`), holds every press as a person does, and
-presses each control for up to a second by mouse, touch and key (`desktop-agent-press-scenes.mjs`). Strict Mode, which runs a new card's effects twice, starts the time again
+in a real layout, below the card's cap and at it (`desktop-agent-arm-scenes.mjs`), and holds every press as a
+person does (`desktop-agent-page-tools.mjs`). Strict Mode, which runs a new card's effects twice, starts the time again
 rather than leave it cancelled): they stay focusable and in the tab order, `aria-disabled`, drawn at 45 % opacity
 and fading in over that time (`ArmFade`), and the time waits while the surface holds the card out of
 view or moves to a new size, which clips it (`MOVING_ATTR`), so the two scopes wait out the time again once they show, as the card grows. A
@@ -10983,38 +10986,34 @@ paused run keeps its card, and so does a stop for Computer Use turned off, which
 leaves the turn waiting; a coordinator card is never settled by the run. Once a stop
 other than Computer Use turned off has ended the run, the panel shows none of the
 cards it raised, a coordinator's and a question included (`cardsEnded`), and the
-opened run closes back to its one-row face; the chat keeps a coordinator card until
+panel shows how it ended; the chat keeps a coordinator card until
 its registry resolves it. An answer
 that resolves no wait steers into a native card's running turn or is sent like the
 field's words; one whose wait is gone comes back into the field. The panel's notices
 carry no agent hand-off, because it would load the chat page over the panel and lose
-the field's unsent words. Under a one-row face they take at least the typing face's
+the field's unsent words. Under the field they take at least the typing face's
 width, and a notice line (a send's error, this link) widens the face up to its widest,
-340 pt, before it wraps (`DesktopAgentPage.tsx`, `desktop-agent-notes`). When a voice start could not record (voice input off or
+352 pt, before it wraps (`DesktopAgentPage.tsx`, `desktop-agent-notes`). When a voice start could not record (voice input off or
 unable to run), the panel shows the link "Set up voice input in Settings", which
 opens Settings > Voice in the main window over the pop-out channel, never by
-navigating the panel. In the setup card the Computer Use step reads "Let Kiro Crew
-click and type in your apps", with one hint line under it, "Stop it anytime, or click
-or type in the app it uses to pause it" (Stop is the panel's, the tray's and the
+navigating the panel. The setup card has no control for Computer Use: the switch at
+the top of the page is the one control, and its off stops a run at once. While it is
+off, the card's first line reads "Needs Computer Use"; its other rows stay usable, so
+setup can come first. How to stop or pause a run is in
+the guide (Stop is the panel's, the tray's and the
 shortcut's; a key or mouse button pressed in the target app while it is frontmost is a
-takeover, which pauses the run). Its **Turn on** saves `{ enabled: true }` through the
-same handler as the Computer Use switch; once the step is on, the row shows
-**Turn off** in its place, which saves `{ enabled: false }` through that handler. Each
-is disabled while that save runs or while a policy locks the setting; the shortcut
+takeover, which pauses the run). The shortcut
 step shows a check once the shortcut is on, `Off` and **Turn on shortcut** otherwise
 (the shortcut row in Settings > Shortcuts uses the same label), the Permissions card
 holds the two grants ([The permissions card and the guide](#the-permissions-card-and-the-guide)),
 and the screenshot switch reads
-"Screenshots from Ask Kiro Crew requests" with the tip "Ask Kiro Crew
-sends no screenshots while this is off, even with Attach screenshots on", which
-names the page's other screenshot switch by its label in every locale. A State read
+"Screenshots in Ask Kiro Crew", beside the page's "Automatic screenshots in chats": the two
+names say which is which, so neither has a tip. A State read
 that failed through its retries leaves the screenshot and spoken-reply switches off
 and greyed out, so the card says so beside them ("Could not load the switches
 below", an inline `ErrorNotice` with no agent hand-off, because the limit fields
 under More on the same page hold drafts) with a Retry that reads the State again.
-Every
-step mark sits in one box of the same size, so each step's words start at the same
-edge. A card's face takes the height it needs, up to the 360 pt window, and scrolls
+A card's face takes the height it needs, up to the window's 360 pt, and scrolls
 only past that or past the room the window keeps to (`--da-room-h`). After
 the voice link the panel steps aside unless a run is live. With no main window to
 claim the request it falls back to `window.open`, which the panel window denies and
@@ -11028,10 +11027,20 @@ Electron shell's (`runtime/desktop-agent/index.js` `shellStop`, sent by
 `run-stop.js`). The shell sends `desktop-agent:shell-stop` to the panel, which then
 only ends its own listening, its unanswered sends and the reply being read aloud
 (`stopLocally`). The shell keeps one stop in flight: a press while it is out joins it,
-and a quit while it is out sends none. A press after it answered is another Stop; a
+and a quit while it is out sends none. The one it sends by itself for a panel that went away says so
+(`?lost=1`), since nobody pressed: what is drawn on the screen stays. A stop with no such mark is taken
+for the person's, also one of an older app: a person's Stop must always end the drawings. A stop by the
+live voice is for one run: it ends the drawings of that run's chat alone, and does nothing once that
+run's turn is over. A press while that one is out is
+the person's own Stop, and goes out once it settled. A Stop of the person's the gateway has not
+answered stays theirs (`pressedStop`), whatever becomes of the panel since, and goes out again at each read. The first try stops
+whatever runs or is asked for. One sent again says when it was pressed (`?pressed=`, by the computer's clock): what was asked for
+later (`DesktopAgent.asked_at`, not when its run began) is not stopped by it, and what was drawn later stays.
+When its run has ended by itself meanwhile, only the part for what is drawn goes out (`?drawn=1`, `clearDrawn`), to a gateway whose
+State has `timed_stop`; one from before would take it for a whole Stop. A press after it answered is another Stop; a
 second stop while the first is pending is `stop_slot_turn`'s hard kill, which only a
 second press reaches, as in the chat. While only sub-agents of the run work, the
-panel does not listen and the opened run is not on screen (nor while its row still covers it),
+panel does not listen and the run's card is not on screen (nor while its line still covers it),
 the panel's report says `askFirst`: then a press gives the panel the keys and sends
 `desktop-agent:open-field`. The page marks that press as input on the panel, as it does the
 activating click, and opens the run with its field; the shell takes the
@@ -11099,7 +11108,7 @@ so a retry does not fail on the same summon again. A send uses the newest summon
 while that one still names the app in front (`summonForAsk`, `frontKnown`): the
 panel's window had the keys as it was made and kept them since (no `blur`, and `document.hasFocus()` now), and no
 turn ran in the chat since, which may have brought another app forward. Else it posts one
-first. So the field a person comes back to through the orb, with or without words in it, a
+first. So the field a person comes back to through the icon, with or without words in it, a
 follow-up to a run, a question's answer sent as a request, words heard while the keys are
 in another app and a panel no summon opened each name the app in front as they are asked;
 a person who stays in the panel has the summon that opened it, with no second read. That summon
@@ -11143,9 +11152,9 @@ tray rebuilds, so a tray made again gets it back (`index.js` `faceNow`). While t
 agent cannot show the panel and nothing is live the face is `rest`, while a lost
 panel's run waits for the shell's stop it is `rest` too, and a panel document that
 goes away takes its face with it. An ending stays unread, and keeps its badge, until
-the face that shows it or the opened run was on screen, or until a summons, a new run or a way out of that run (New, another chat, its rows gone). One
-that comes while the opened run shows its steps and reply is read as it comes, and so is
-one under a card's own face once that face gives way to the opened run.
+the run's face was on screen, or until a summons, a new run or a way out of that run (New, another chat, its rows gone). One
+that comes while the person looks at the run is read as it comes, and so is
+one under a card's own face once that face gives way to the run.
 The tray's Ask shows the panel and, with nothing live, acts as the shortcut does;
 during a run the tray's own Stop is the stop. While the panel is on screen with nothing
 live the same item reads `Hide Ask Kiro Crew`, with no chord beside it, and hides the
@@ -11194,7 +11203,7 @@ buttons wait their half second again once it is back, whatever brought it, and a
 that comes meanwhile stays unread. Nothing the person left there acts for them: a pointer or
 a focus on the panel opens no face, and a press still down is let go; each counts again only as it comes anew. A page that loads meanwhile is told
 on its first report, and before the window took its first size it is out of view too, so
-Enter sends no restored draft nobody saw. An app that says it was hidden and has no `onPanelShown` (the 0.17.0
+Enter sends no restored draft nobody saw; one on words typed into an empty field waits until the panel shows. An app that says it was hidden and has no `onPanelShown` (the 0.17.0
 previews from rc.4 on, which can run on under an updated gateway) is in view again from the person's first press, move of the pointer or
 key, which itself still counts as unseen; one that says neither counts as in view. Each notice also drops a press still
 waiting for the document to load (`panel-window.js` `drop`), and the preload drops a
@@ -11350,7 +11359,7 @@ line under the row (`desktopAgent.open_ask_app_failed`), which the next click cl
 
 **The routes** (`dashboard/handlers/computer_use_desktop_agent.py`): `GET
 /api/computer-use/desktop-agent` (`desktop_agent.read`) and `POST .../summon`,
-`.../ask`, `.../stop`, `.../pause`, `.../resume`, `.../panel-input`, `.../addressed`,
+`.../ask`, `.../stop`, `.../pause`, `.../resume`, `.../panel-input`,
 `.../opened` (in `dashboard/handlers/desktop_agent_sessions_routes.py`, the panel's
 answer to an open), and `.../voice` and `.../voice-provider` ("A duplex voice
 provider"), each `unstable`. Every refusal body is `{"error": code, "code": code}` with a
@@ -11358,7 +11367,7 @@ lower_snake `code`. The order: 403
 `internal_secret_required` for the internal secret, 403 `dashboard_user_required`
 for an app token, then `require_owner_for_dashboard_caller` (a Shared Crew teammate
 is refused by the `desktop.watch` row of `teammate_rules.OWNER_RULES`), then 404 off macOS,
-then, for summon, ask and addressed, 409 `desktop_agent_off` while the feature preview
+then, for summon and ask, 409 `desktop_agent_off` while the feature preview
 is off.
 Summon reads, off the loop, the frontmost app in window order that is not Kiro Crew,
 else the first other app, and answers `{"front_app": {"name", "bundle_id"}}` or
@@ -11377,13 +11386,6 @@ refused summon replaces no app). It also starts the current chat's session
 
 Panel-input answers `{"ok": true}` and is not audited when it succeeds: it moves
 nothing, and the gate audits a refusal.
-
-Addressed takes `{"text", "last_line", "spoke_recently"}` (each optional; 400
-`invalid_text`, `invalid_last_line` or `invalid_spoke_recently` for a wrong type, and
-the 4 KiB body cap), answers 409 `computer_use_off` while Computer Use is off, and
-otherwise `{"answer": "act" | "reply" | "none"}` from
-`computer_use/desktop_agent/addressed.py` `judge`. Nothing of the text is logged, and
-a judged utterance is not audited: one judged none may be other people's talk.
 
 `GET /api/computer-use/desktop-agent/settings-window`
 (`desktop_agent.settings_window`, `unstable`, in
@@ -11410,7 +11412,8 @@ closes on a null frame. The route never raises. It is not audited when it succee
 is polled four times a second while the guide shows and moves nothing. Pinned by
 `test_computer_use_settings_window.py`.
 
-**Config.** `computer_use.desktop_agent.speak_replies` (default off) is a panel
+**Config.** `computer_use.desktop_agent.start_mode` is told above ("What a new chat starts
+with"). `computer_use.desktop_agent.speak_replies` (default off) is a panel
 preference in `config.json`, parsed in `load()` and reported in the `State`. It
 grants no capability and applies live. While it is on and the panel shows the
 desktop chat, the panel registers that chat with `lib/autoSpeakSlots.ts`
@@ -11427,7 +11430,7 @@ to listen ends it too.
 A short task in one app ("pause the music in Music") can finish in seconds with no agent
 turn: the decision model picks each step, and code decides what it may pick from and what
 is never done. Off until the owner turns on the `desktop_app_text` switch on the Decisions
-card (decisions.md, section 19) with a decision model that declares answers within half a
+card (decisions.md, section 18) with a decision model that declares answers within half a
 second. In every other case the request is the agent's, as before.
 
 **Who starts one.** Only the person's own send from the panel. The panel makes the message's
@@ -11624,47 +11627,34 @@ without streaming they do too, because only a stream's endpoints end an utteranc
 batch capture would never end one). A session stays open across
 turns; after a run ends it goes back to listening. While nobody attends the icon says that
 the microphone is on, by the listening ring, the pose and the microphone mark, and so does the menu bar item; the face
-comes with a hover or a press. That face is the orb with the listening ring, Stop listening in
-the slot, and the level bars where the words will come; until words come, the bars are that
+comes with a hover or a press. That face is Stop listening in
+the slot, the level bars where the words will come, and the switch to typing; until words come, the bars are that
 line's width, with the field over them taking none of its own (its unseen placeholder
 holds no room), and they and the ring follow the microphone's level, a session's or one
 plain capture's; the words heard fill the
 request field as they come, as wide as they are up to the widest face, the newest in
 view past that with the start fading. During a run
-the session's face is the run's one-row face, 300 pt wide, Stop with its word in the slot,
-the level bars, which leave their room to the person's words while those are on their
-way, and at the far end Stop listening. Both stops keep their whole word, since
-the voice's leaves the run going: when the row is short of room, the row's own
-words shrink, the bars go (`BarsRoom`), then the row grows, up to 340 pt, and last the
-chevron goes. While the run is paused, Stop and Resume have
-their words and Stop listening the row under them, with no bars, which would stand by
-Resume's triangle. It closes on
-Stop, on Stop listening (`VoiceStop`, a 24 pt accent capsule in the slot with a
+the voice's stop stands on the field's row under the run's, so Stop and it are never side by side, and each keeps its whole word. It closes on
+Stop, on Stop listening (`VoiceStop`, a 28 pt accent capsule with a
 recorder's stop, lucide's `CircleStop`, and its name beside it, the button's own
 name, so it is said once; the slashed microphone in the slot is for a failed
 voice and a session that stopped listening alone, never a control, and voice off
 and a blocked microphone put nothing there, since the line under the face says
-each with its own icon; the voice
-switch is not on a listening face and stays on Command+D, which on the icon opens the field for typing, and the orb's own press
-switches to typing, except while a reply is read aloud, when the orb is `Steps` and
-opens the run the reply answers; `stopListening`; outside a session it stops a plain capture as a
+each with its own icon; `stopListening`; outside a session it stops a plain capture as a
 draft; while a reply is read aloud, also while its next sentence loads
 (`voicePlaying` or `voicePreparing`), the same control is named Stop reading (the
 playback bar's Stop), keeps the recorder's stop with that name beside it, and stops
 only the reply (`stopReply`, `stopSpeaking`): the
 session listens on; Stop listening itself also stops a reply still to come in a
 session, as the panel window hiding does), two Escapes
-within `DOUBLE_ESCAPE_MS` (600 ms; one Escape keeps the session and does not hide the panel; a held key's repeats are not presses, so they neither arm, close nor hide; the opened island's own
-Escape, which folds it, stands down while a session is open, so the island folds on
-the Escape after the two), the shortcut, the switch to
+within `DOUBLE_ESCAPE_MS` (600 ms; one Escape keeps the session and does not hide the panel; a held key's repeats are not presses, so they neither arm, close nor hide; the Escape that
+closes a live run stands down while a session is open), the shortcut, the switch to
 typing, typing in the field (`editedDuringCapture` while the capture records),
 the panel window hiding, whatever hid it, or the notice a screen lock or the Ask app's
 Quit sends (above), Computer Use or streaming turned off, a voice error, a capture that will not start again,
-and `SESSION_IDLE_MS` (5 minutes) without an utterance meant for the agent. A bare
-name counts as one. At that idle deadline the session first waits for a decision still
-out (bounded by the panel's `ADDRESSED_DEADLINE_MS`, below; a decision a closed session
-started is not waited for) and for an utterance in progress up to
-`FOLLOW_UP_MS`, so that utterance is judged before the close; one still in progress
+and `SESSION_IDLE_MS` (5 minutes) without an utterance; the agent's own voice is none. At
+that idle deadline the session first waits for an utterance in progress up to
+`LATE_WORDS_MS`, so that utterance is sent before the close; one still in progress
 after that stays in the field. An utterance in progress there is also one the last
 endpoint said had begun (`next_began`, below) whose own end has not come, though none
 of its words reached the panel yet. The shortcut also stops a reply being read, in a session as
@@ -11680,7 +11670,7 @@ the composer (stt-streaming.md, "Frozen-prefix behaviour"). A voice error keeps 
 same way, the words heard before it included. That close alone settles a capture that
 ended with an error (the microphone, a dropped stream, the stream's cap), even when the
 error and the capture's end come in one commit: the capture's course takes nothing out of
-the field, keeps nothing for a press and starts no capture while `voice.error` is set,
+the field and starts no capture while `voice.error` is set,
 so the error stays in the panel (a start would clear it). With voice chosen and
 nothing in the field, the face says `Voice failed`,
 with two actions (the slot shows a crossed-out microphone on a danger tint): Retry
@@ -11704,16 +11694,16 @@ language it failed in. Under an
 ended run the same reason is the error line, with the same button under it (`VoiceWayOut`).
 Retry's keys go to Stop listening once the listening face shows (`useFocusCarry`,
 `voice`). The ring takes its error shape and the ghost its
-stopped pose, and is no button (`VoiceFailedWords`). A summons that asks for the field
+stopped pose (`VoiceFailedWords`). A summons that asks for the field
 (the Ask app's click, `focusRequest`) shows the typing face instead, the field with the
 keys and the reason under it, until the next listen (`fieldAsked`). `Voice failed` is the
 state in short (`aria-hidden`). The menu
-bar item stays `rest`: its triangle is only an unread ending that did not finish. On every face, this one and the opened run
+bar item stays `rest`: its triangle is only an unread ending that did not finish. On every face, this one and the run's
 included, the error, whatever it says, is an `ErrorNotice` line under the face
 (`role=alert`, no hand-off).
-Every close forgets words kept for a press, which were never the field's. Every other close takes the words
+Every other close takes the words
 of the utterance in progress out of the field (`cancelVoice`, then `restoreField`,
-below), because nothing judged them. With
+below). With
 no capture recording or draining (a next start still out, or the wait before a retry)
 no utterance is in progress, so the field holds only the person's words and keeps
 them. A close while a start is still out
@@ -11756,10 +11746,9 @@ asks: a duplex stream follows the panel's composer to that chat (stt-streaming.m
 `follows`). A duplex capture opens its stream with `?endpoint=vad` (stt-streaming.md, "The
 model-free endpoint"), so the server ends each utterance from the capture's own voice
 activity, with no model, whatever `stt.endpointing` says: the session works on the
-default config, and nothing it hears reaches a model before the addressee check; it
+default config; it
 holds the end while the audio still holds speech. A
-duplex capture also never runs AI Cleanup (`stt.polish`): its words are room talk
-until the check takes them. The endpoint (`useComposerVoice` `onAutoSubmit`) goes to
+duplex capture also never runs AI Cleanup (`stt.polish`): its words are sent as they were heard. The endpoint (`useComposerVoice` `onAutoSubmit`) goes to
 `onEndpoint` instead of the send, which takes the utterance's words, the recognizer's
 transcript the voice wrote (below); the field goes back to what it held (`restoreField`), and `cutUtterance` (`useVoiceInput`
 `cut`, `useStreamingStt` `cut`) moves the capture's span to the field's end, so the
@@ -11774,12 +11763,11 @@ looks again every `SOUND_WITHOUT_WORDS_MS`, and at `ROLL_LATEST_MS` (280 s) it e
 even with an utterance in progress, 20 s before the cap would end the stream with an
 error. That capture stops as a draft (`stopVoice` with no intent, which never sends
 and leaves dictation writing), so the drain's last words still land in the field, and
-the capture's end keeps them as a `none` is, as for any capture that ended with no
-error; nothing judges them. That roll, and a capture with no
+the capture's end sends them as an endpoint does, as for any capture that ended with no
+error. That roll, and a capture with no
 stream to cut, are the only gaps where the microphone closes between utterances. A
 capture the voice ends with an error closes the session (above); one it ends with no
-error leaves its unjudged words out of the field, kept as a `none` is (below), for a
-press to take.
+error has its last words sent as at an endpoint.
 
 **Whose the field is.** Every place the session takes an utterance's words out of
 the field (an endpoint, a close, the roll with an utterance in progress, a capture
@@ -11800,8 +11788,7 @@ same: in an empty field, a partial, Stop listening, `Open` typed and then
 `Calendar Open`. The comparison with the run's last value decides only whose the
 field is. Pinned by `useHandsFreeSession.words.test.tsx`, over the real composer.
 A field holding anything else was written by someone else (a send that
-emptied it, Clear, typing), so it stays as it is and no words are taken from it or
-kept for a press; words a send handed back join it either way. A send disarms the
+emptied it, Clear, typing), so it stays as it is and no words are taken from it; words a send handed back join it either way. A send disarms the
 capture as it starts, so a send that empties the field while the capture drains
 leaves it empty; the roll with an utterance in progress does not disarm, so its words
 leave the field only when its drain has ended.
@@ -11833,8 +11820,7 @@ words, no regex) are at least `ECHO_SHARE` (0.6) of the lines the agent's voice 
 aloud is the reply's own sound; a line handed to synthesis and still queued has not
 been heard, so it is not. `lib/spokenLines.ts` keeps one record of the agent's words,
 what played (`noteAudible`), and the lines handed to synthesis (`noteSpoken`, by
-`voicePlayback.ts`) only join the current reply: what the agent said last, which the
-addressee check sends as its last line, is the last of them that played (`lastHeard`).
+`voicePlayback.ts`) only join the current reply.
 What played is the text the audio playing now voices (the oldest PCM chunk not yet
 ended, the audio element's, or the webview's speech once it starts: the `sentence`
 each `voice_chunk` says it voiced, markup taken out, else the request's text) and when
@@ -11869,36 +11855,22 @@ from before it. A next utterance that had gone quiet by the endpoint is not told
 from the last one's own tail by the level alone, so the server says it: an endpoint sent once
 speech past the final's audio was confirmed carries `next_began` (stt-streaming.md,
 "The model-free endpoint"), passed through `useStreamingStt`, `useVoiceInput`,
-`useComposerVoice` `onAutoSubmit` and the panel to `onEndpoint`. The utterance after
-a marked endpoint takes no reply's window and leaves it to the next one (the
-name-only window, opened by the name's own endpoint, still takes it, and so does the
-window after the person's start, which nothing on that capture predates), and no roll
-ends the capture before that utterance's own end; a capture's start forgets the
-mark. Sound of the reply's own at
-`SPEECH_ONSET_LEVEL` can date a quiet answer before its follow-up window, which then
-waits for a press, as every quiet answer did before.
-That one time is what `voiceAt`, the follow-up windows, the addressee check's "spoke
-within 8 s" and the idle close read. Whether the person is speaking has one answer
+`useComposerVoice` `onAutoSubmit` and the panel to `onEndpoint`. Such an utterance can have
+begun at any moment since the one before it did (`begunAfter`), and so can one whose
+sound the meter never showed since its boundary, but no more than `LATE_WORDS_MS` (8 s)
+before its words came. Both are compared with all that played since then. No roll ends the capture before a marked utterance's own end; a
+capture's start forgets the mark.
+That one time is what the echo rule reads. Whether the person is speaking has one answer
 too, `SpeechStart.speaking`: a sound at `BARGE_IN_LEVEL` that is not forgotten, or
 words of the utterance (fed by each partial), until the utterance ends. The idle
 close's wait and the roll ask it or the mark (`inProgress`): every end of the capture
 the session makes waits for an utterance whose words can still come, so speech that
 has reached the speech level before its first words, or that a marked endpoint says
-began, counts as an utterance in progress, and a wait that runs out (`FOLLOW_UP_MS`
+began, counts as an utterance in progress, and a wait that runs out (`LATE_WORDS_MS`
 for the idle close, `ROLL_LATEST_MS` for the roll) ends the capture only as a draft,
 which drains. A send's words handed back ask `speaking` alone:
 after a marked endpoint no word of the next utterance has reached the field, so putting
-the field back and cutting the capture again is what that endpoint itself just did. `voiceAt` says where an utterance
-began against the agent's voice: `over` (while it played), `tail` (within
-`ECHO_TAIL_MS`, 500 ms, after it stopped) or `clear`. Begun `over`, such an utterance
-is the agent's own voice. Begun in the `tail`, a follow-up window (below) takes it
-first, since a quick answer to "Notes or Mail?" repeats the question's words; with no
-window open it is the agent's own voice. The guard decides only that nothing sends
-the agent's own voice by itself: it may still be the person's (an answer begun over
-the end of a question repeats its words, and speech over a reply stops it before its
-words are known), so it is kept as a `none` is, below. A reply plays as several
-stretches of audio, so the guard keeps the last eight stretches (`PlaySpan`) and an
-utterance that began in any of them, or in the tail after one, counts. The guard counts once per stretch of speech; at `ECHO_STRIKES` (3)
+the field back and cutting the capture again is what that endpoint itself just did. The guard counts once per stretch of speech; at `ECHO_STRIKES` (3)
 speech stops no reply for the rest of the session, and the shortcut and the mic still
 do. `BargeIn.dueAt` is the earlier of the stop deadline and the end of the stretch's
 quiet; a stretch that cannot stop the reply until its next level or partial (its words
@@ -11907,144 +11879,90 @@ quiet's end, or nothing while it goes on, so no check is scheduled at a deadline
 already past. `check` judges the stretch before a quiet that ran out ends it, so speech
 that lasted long enough and went quiet before its partial came still stops the reply
 at its deadline.
+A reply that has not begun does not begin over the person: while they are in the middle of a phrase
+(`setPersonSpeaks`: the capture runs and `inProgress`, so also a phrase the last endpoint said had begun, or a sound too quiet to stop a reply: `SpeechStart.hears`), `voicePlayback.ts` asks for the
+reply's first sentence only once the phrase ended (`personPauses`), or after `PERSON_WAIT_MS` (8 s), so a
+noise that never stops does not keep the voice quiet for good. It asks again as the first audio
+arrives with nothing playing (`waitsForPerson`), for a phrase that began while that was made: the audio, and all that
+comes for the voice meanwhile, waits in order by the same limit, once for a noise that already
+reached it. A reply that began stops as above.
 
-**Who an utterance is for.** The core rules run first, in this order: the reply's own
-sound is none (begun in the tail, only when no follow-up window takes it); an utterance that begins with the product name (`getProductName()`, the
-edition's when it set one) or its first word as its first whole casefolded tokens,
-or as the tokens right after one greeting word (hey, hi, hello, ok, okay), is meant
-for the agent, with that address and the mark after it taken out (`leadingAddress`;
-the whole name where both match, so "Hey Kiro Crew, open Mail" sends "open Mail" and
-"Kiro, what is Kiro Crew?" sends "what is Kiro Crew?"; the name alone sends
-nothing and makes an utterance that starts within `FOLLOW_UP_MS`, 8 s, after it a
-follow-up, from where the name ended: the onset of an utterance already going at its
-endpoint, else the endpoint). The name said anywhere else is a mention, not an address: "Tell Kiro Crew
-to open Mail when you get back" and "open Mail, Kiro" keep every word and go on to
-the rules below, the follow-up windows and then the addressee check; an utterance that starts within `FOLLOW_UP_MS` after a whole reply that
-ended on a question played to its end is a follow-up. "Played to its end" is per
-reply, not per stretch of audio: `lib/spokenLines.ts` keeps a ledger per reply, and
-`onReplyPlayed` fires once the reply's stream is complete and its last sentence has
+**Who an utterance is for.** The person opens a session (the shortcut, the microphone
+button or **Retry**) and sees that it listens, so everything said in it is for the agent
+and is sent in the moment its phrase ends. No model and no rule judges whom it was said to, and no
+name is needed. The cost, which the owner accepted: words said to somebody else in the room while the
+session is open reach the agent, and so can a sound the recognizer writes as a word.
+Tool approvals still apply to what the agent then does, and Stop listening ends the session.
+
+The one exception is the agent's own voice, which must not be answered (`isEcho`): an utterance whose
+words are mostly (`ECHO_SHARE`) those of what played from `ECHO_TAIL_MS` (500 ms) before it began until its words last came,
+also when a noise dates it before the reply. It is dropped, and the ghost pulses once (`GhostPulse`,
+scale or, under reduced motion, opacity); the words are not kept, stored or logged. They may have been the
+person's (an answer begun over the end of a question repeats its words), and then they are said again.
+What begins after a question the voice read to its end goes though it repeats the question's
+words, as "Mail" after "Notes or Mail?" does, while nothing plays since. When no sound dates such words
+(a voice too quiet for the meter), they go when they came after the question ended, unless they are the whole question, word for word (`isWholeLine`),
+or one line played before it alone has every one of them (`oneLineSaidAll`): "Don't send it" after "Send it?" goes. "To its end" is per reply, not
+per stretch of audio: `lib/spokenLines.ts` keeps a ledger per
+reply, and `onReplyPlayed` fires once the reply's stream is complete and its last sentence has
 finished playing, with the last of its lines the voice read aloud (`noteAudible`), so
 a line synthesized to no audio, as an emoji after a question, does not hide the question.
-A reply none of whose lines played opens no window.
-The window runs from when that line stopped playing, not from when the turn's
-`chat_done` arrived: a turn that ends after its audio went quiet opens no window
-later than the question ended, so one that ends more than `FOLLOW_UP_MS` after it
-leaves no window open. A barge-in, a Stop, or a sentence that failed to synthesize and that
-the webview did not read to its end instead, cuts the reply (`noteVoiceCut`) and opens
-no window, even when its last sentence then plays to its end: the cut holds until the
-next reply starts (a new turn, a replay or a Read aloud, `noteReplyStart`). A gap
-between sentences is no
-end, because nothing counts until the turn is over and nothing is still queued,
-playing or being synthesized (voice-streaming.md, "the reply ledger"). A window
-opens only while a session is open, takes one utterance, the first that began in it
-(one that began before it opened leaves it to the next), and closes with the
-session.
+A barge-in, a Stop, or a sentence that failed to synthesize and that
+the webview did not read to its end instead, cuts the reply (`noteVoiceCut`), even when its last sentence
+then plays to its end: the cut holds until the
+next reply starts (a new turn, a replay or a Read aloud, `noteReplyStart`).
 
-*The turn window: no name with no decision model.* Two moments open one window of
-`FOLLOW_UP_MS` (`turn`), and the newer one replaces the older. One is the session's
-first capture, from the moment it records: only the person opens a session (the
-shortcut, the microphone button or **Retry**), and a capture that the session starts by
-itself (`roll`, a stream that ended) opens nothing. The other is the end of a whole
-reply, by the ledger above, whatever it ended with; a reply that was stopped, talked
-over or not heard opens none, and neither does one whose turn ended
-late, after another sentence began. After a reply that ended on a question the window takes
-the utterance as a follow-up, before the check and with no regard to the echo tail, as
-above. In every other case the utterance goes through all the rules above first, the
-echo rule with its tail among them, and then to the check. The window takes it only
-when the check answers `unjudged`: no decision model answered. An `act`, a `reply` or a
-`none` of a model decides alone.
-The window also asks when the words came (`SpeechStart.came`): the sound that dates them
-began in its 8 s, and they came at the latest `SOUND_WITHOUT_WORDS_MS` after those, so a
-noise that never stops does not hold it open. A speech model still loading
-(`voice.download`) gets the first sound only once it is ready: that sound is kept until
-its words came or the window's time from there is over (`keep`), or another sound
-begins. Words of no sound the meter showed began at some moment up to
-`SOUND_WITHOUT_WORDS_MS` before they came: the window takes them when all of that lies
-in it, and they use it up when any of it does, unless they repeat what the voice said.
-Echo uses up no window, and any other utterance that began in one does, also one said
-with the name. The spans of the agent's voice are kept over the opening of a session, so
-the tail of a reply that this press cut off is still echo. The cost, which the owner
-accepted: words said to somebody else in those 8 s can go to the agent. A sound the
-recognizer writes as a word can go there too. A sentence that holds what the decision
-gate refuses to send (`scrub_reason`: a credential, an address that looks like it
-collects data) is `none` instead of `unjudged`, and so is one longer than the clip: only
-a press or the name sends it.
-Anything else goes to `POST .../addressed` with the agent's last spoken line (else its
-last written one) and whether it spoke within 8 s. `voice.addressed` is a
-`DECISION_POINT_NAMES` entry with one Choice over `act`, `reply` and `none`, on the
-strict `desktop_text` scope (decisions.md), and it asks only a provider that declares
-`latency_ms` within `REALTIME_LATENCY_MS` (500 ms) and waits at most that long. The
-route's settings reads around that wait have no bound of their own, so the panel
-gives the whole request, its answer read included, `ADDRESSED_DEADLINE_MS` (1,500 ms,
-`api/client/browserAndComputerUse.ts`). The
-Settings row reads Model too slow (`too_slow`) by the same `qualifies` while the
-selected provider does not. The
-state carries the utterance, the last line and the front app's name, each clipped to
-`computer_use.text_limit`; the panel first cuts the utterance and the last line to
-`ADDRESSED_TEXT_MAX_CHARS` (2,000) and the route's body cap fits them (decisions.md,
-section 18). An answer counts only at or above `ADDRESSED_ACT_P_MIN`
-(0.85) for `act` and `ADDRESSED_REPLY_P_MIN` (0.7) for `reply`
-(all three in `addressed.py`); no
-consent, a slow provider, a missed wait, no answer and a failure at the provider read as
-`unjudged`, which holds the utterance as a `none` does unless the turn window takes it; a
-low score, a request past the panel's deadline and every client error read as `none`.
+An utterance that begins with the product name (`getProductName()`, the
+edition's when it set one) or its first word as its first whole casefolded tokens,
+or as the tokens right after one greeting word (hey, hi, hello, ok, okay), is sent
+without that address and the mark after it (`withoutAddress`;
+the whole name where both match, so "Hey Kiro Crew, open Mail" sends "open Mail" and
+"Kiro, what is Kiro Crew?" sends "what is Kiro Crew?"); the name alone sends
+nothing. The name said anywhere else stays in the words.
 
-**What each answer does.** `act` and `reply` are the person's send, as a typed send
-(there is no planner yet, so a reply is a send too), unless a later utterance's words
-went to the agent while the check was out: those words are held as a `none` is, so a
-check that answers late never sends an instruction after the correction said since.
-Each judged utterance takes the next number (`said`), each delivery records its own
-(`sent`; a press records the newest), and an answer whose number is below `sent` holds.
+**What happens to it.** An utterance is the person's send, as a typed send, and the agent begins on the
+first phrase while the microphone stays open. What the person says next joins the same request, in the
+order it was said (`deliverNext`): a phrase that ends while the request is on its way, or before its turn has begun,
+waits for that turn and steers it, since the gateway refuses a second request meanwhile. It makes no second
+chat and does not come back into the field.
 While the run's turn runs they go in
 as a steer, as the field's words do, and nothing pauses the run: a pause is sticky
 and refuses every mutating verb until Resume (`hold.py`), so a spoken correction
-would leave the run unable to act on it. Otherwise they are a request through `ask`,
-as the field's words are, and the session that judged them owns them until the
-request is sent: `deliverUtterance` stamps the session's generation
-(`sameSession`) once, and `sendRequest` reads that stamp (`meant`) after each of its
+would leave the run unable to act on it. A phrase that ends while the run's turn asks for an
+approval (a card an earlier turn left open does not count) was not said to the card, so it does not decline it: it waits (`saidWaits`), the row
+under the card and the status line say **Sending…**, and it goes in once the card is answered,
+allowed or not, or has expired, with the others in order. When the run has ended by then it is the next
+request, also while a card that outlives its turn stays open: a request answers no card. Phrases that waited
+go in as one steer, a line each, and the next steer goes only after its answer, so they arrive in order
+and a phrase said twice is not held as a repeat: one with just the words of a steer the turn has not read yet waits
+until it has, or goes with the next phrase. When the request or steer they followed did not go, they
+come back into the field behind its words, and none goes by itself. A paused run whose turn is over begins
+no turn to wait for, so a phrase is a request there. The steer carries `spoken`, so a card that opens as it arrives stays open too
+(`steer_supersedes_approval.py`). A Stop ends the listening at once, and the words come back into
+the field, as those of any session that ends. No spoken word is a Stop: "stop" is a phrase like the others.
+Typed words over a card still decline it. Otherwise they are a request through `ask`,
+as the field's words are, and the session that heard them owns them until the
+request is sent: the panel stamps each with the session's generation
+(`sameSession`) as it comes, and `sendRequest` reads that stamp (`meant`) after each of its
 waits, the shell's live answer, the summon and `ask`. A session that ended during one
 (two Escapes, a hide, a screen lock, Computer Use turning off) sends nothing and hands
 the words back into the field; after `ask` answered, the send also releases the hold
 `ask` set going through the panel's `stop`, since no turn will end it. A Stop during a
 wait is checked first and keeps its own path (`holdIsOurs`, the Stop count, which also
 decides whether a refused send releases the hold), so a Stop and a lock together send
-one stop. A `none` is kept in the panel's memory for 8 s and
-nowhere else: it is not stored, logged or sent to the session, and no model saw it
-before the check other than the speech recognizer, because the capture's endpoint is
-model-free and it runs no AI Cleanup. The ghost pulses once
-(`GhostPulse`, scale or, under reduced motion, opacity), and for those 8 s one button,
-Send with the kept words quoted (`TakeHeard`, `take_heard_words`), takes the utterance
-as meant for the agent. That label, the words and all, is its name and its native
-tooltip (`useHandsFreeSession` `heard`). It has a row of its own under every other row
-of the face (`KeptRow`), there only while words are kept: on the listening face, on a
-run's one-row face, live or over, in the opened run under its head and under a card. The
-face takes its widest, 340 pt, for it, and the button is as wide as the row with a small
-accent arrow at its end, so the words take the lines they need, four at most (`line-clamp-4`), and a sentence of
-60 characters reads in full on every face in every shipped language, on two lines, or on up to four in full-width characters (the harness's
-`check-kept-*` tables); a longer one is cut there, whole in the name and the tooltip.
-Stop listening keeps its name on the row above. Over the button `Not sent` is its status
-(`not_sent`, a `role="status"` sibling, never part of the name), so the button's name
-stays the action: a quiet chip, in words, so it is plain that the words stay
-unsent unless it is pressed. A 2 pt line under the button runs out over those 8 s,
-starting again with each hold; under reduced motion no line is drawn. What becomes
-of the words stands after the chip in every motion setting, counted down (`GoesAway`,
-`kept_goes`: `Not sent · Discarded in 8s`), so the end of the time never reads as the moment
-they are sent. The count and the line both read when the words go (`heardUntil`, set with the
-session's own timer), so a face that draws the row anew, as the run opens or a card comes,
-goes on from the time left (the harness's `check-kept-through-faces`), and keys on Send
-stay on it. The chip's accessible name and its tooltip say what becomes of the words too (`not_sent_dropped`: `Not sent.
-Dropped in a few seconds unless you press Send.`). The panel has its height back once
-they go. While a reply's or a failed voice's words stand in the field's place, Enter in
-the field sends nothing: a draft there is not on screen, nor is one on a face that waits
-out of view for the window's room (`AWAY_ATTR`). It is sent once the field is back. The shortcut that ends the listening goes by the same rule (`fieldInView`): with
+one stop. While a reply's or a failed voice's words stand in the field's place, Enter in
+the field sends nothing: a draft there is not on screen. It is sent with the next Enter once the field is back.
+A field on a face that waits out of view (`AWAY_ATTR`) is still on its way, and has the keys already: an Enter
+there waits, and sends the words it was pressed on once the field has shown for a paint (`useEnterOnceShown`), so
+nothing goes that was not on screen first. It is off once the person edited those words, also back to what they were, a Stop
+was pressed, the field lost the keys or the panel hid; another key changes nothing. A draft the page came with takes an Enter after the field shows, also with words added to it or
+taken off it out of sight; once the field changed on the screen, or was emptied, it holds no such draft. The shortcut that ends the listening goes by the same rule (`fieldInView`): with
 the field on screen it sends the draft with what was just heard, and with the field
 covered (a card with no run live, how a run ended, a reply being read) it takes the words
 heard out of the field, sends those alone and leaves the draft there (`sendSpokenRef`,
 from the voice's own record of what it wrote). When something else wrote the field since,
 as words a send gave back do, it sends nothing and brings the field into view with the
-keys, as a summons does; under a card with no run live the card stays in front of it. It is the only way to take the words: a press on the face
-only opens the run. The agent's own voice from the self-echo guard is kept the same
-way, begun while the voice played or in the tail.
+keys, as a summons does; under a card with no run live the card stays in front of it.
 
 ### A duplex voice provider
 
@@ -12054,12 +11972,13 @@ One backend may hear the person and speak in one session. Core has one, Amazon N
 for the life of the process. `speech_providers.duplex_providers` lists core's first. None is on
 until the owner picks it. The agent stays
 the one that thinks: it writes every word that is spoken, and who an utterance is for is
-decided as above.
+decided as above. Only in the mode of **The live voice as a foreground agent** below, which the
+owner turns on by itself, does the provider's model talk by itself.
 
 **The owner's choice** is one name in the keystone `duplex_voice_choice.json`
 (`computer_use/desktop_agent/voice_choice.py`), because whoever writes it decides who
 hears the microphone. `GET .../voice-provider` (`desktop_agent.voice_provider.read`)
-answers `{"chosen", "missing", "providers"}`, one capability row per registered
+answers `{"chosen", "converse", "missing", "providers"}`, one capability row per registered
 provider, with its `description`: where the sound goes and what is kept, redacted, on
 one line of at most 200 characters and shown as plain text, and its optional
 `learn_more_url`, an https address of at most 300 characters, which the row links to as
@@ -12254,16 +12173,147 @@ Known limit: a person who changes language with no reply in between. English rig
 not heard in 8 of 20 pairs, and in none of 20 with a reply between them, nor from English to Chinese.
 After one English sentence of six that were tried, Chinese came back in English.
 
-Known limit: the agent's name. The service writes "Kiro" at the start of a sentence as "hero" or
-"hiro", so `leadingAddress` does not take it, and without a decision model the sentence is held for
-one press of **Send**, as for every recognizer: the icon pulses, and the row with **Send** shows
-while the pointer is on it, for 8 s. Measured on 2026-12-28 with system voices, by that rule: "Kiro, ..." was
+The agent's name. The service writes "Kiro" at the start of a sentence as "hero" or
+"hiro", so `withoutAddress` does not take it out, and the agent gets the sentence with that word in it, as
+from every recognizer. Measured on 2026-12-28 with system voices, by that rule: "Kiro, ..." was
 taken in 8 of 60 English sentences and "Hey Kiro, ..." in 46 of 60 (the local recognizer with its
 default model, on the same files: 5 of 30 and 5 of 30), and none of 30 Chinese ones, whichever way
 they began. The name in the system text changes nothing, since the transcript does not follow that
 text. The model's own judgement by sound, with a first word close to the name, took 40 of 60, but
-also 12 to 17 of 108 sentences for somebody else, so it is not used: words that were not meant for
-the agent must not go out. Pinned by `test_duplex_nova.py`.
+also 12 to 17 of 108 sentences for somebody else, so it is not used. Pinned by `test_duplex_nova.py`.
+
+#### The live voice as a foreground agent
+
+By the owner's decision of 2026-12-30 a provider's model may talk with the person by itself and
+hand work to Kiro Crew's agents. It is off for everyone: two things have to ask for it, and no
+page sends either.
+
+- **The owner's choice.** `PUT .../voice-provider` with `{"provider", "converse": true}` writes
+  `"converse": true` beside the name in `duplex_voice_choice.json`. Only the literal `true`
+  counts. The page's own **Use** sends no `converse`, so picking the provider again turns it off
+  and ends an open conversation. 400 `invalid_converse` for a provider that cannot.
+- **The socket.** `GET .../voice?provider=<name>&converse=1`. Without that parameter the socket
+  is the one above, also with the choice made. With it and without the choice it ends with
+  `duplex_provider_changed`.
+
+**The seam** (`platform/interfaces_conversation.py`). A `ConversingProvider` is a `DuplexProvider` with three optional members:
+`converses`, `conversation_secs` (how long the service keeps one session, 120 at least) and
+`open_conversation(setup)`. A provider without them is never asked (`speech_providers.converses`),
+and `open_session`, `Speaker` and the play rules above are the same as before.
+
+| The page sends | It gets |
+|---|---|
+| binary PCM, 16 kHz mono 16-bit | `ready {converses: true, max_duration_ms}`, `final {text}` |
+| `interrupt`: the voice stops, the work goes on | `reply {id, text, sound}`: a sentence about to be heard; `speech {id, audio}`: its sound; `said {id, reason}`: `done`, or `interrupted`: play no more |
+| `stop`: it is over | `again`: the words of the sentence under way are told once more, forget them; `error {code}` |
+
+`sound: false` is a sentence with no sound to come: its language is one the model cannot speak
+(Chinese), or the redaction changed it, since sound cannot be redacted.
+
+**Whose right a tool call is** (`dashboard/live_voice_tasks.py`). It is worth a press in the
+panel of the browser that opened the socket. The socket passes the gate above. Before each tool
+and each stop word the owner gate, the choice, Computer Use, the preview and voice input are read again,
+and the dashboard session the socket was opened with must still be valid; a sign-out also ends the
+conversation within about 2 s.
+Then the tool calls the page's own route, in this process, on a clone of that browser's request:
+`POST /api/chat/slots`, `POST /api/chat`, the panel's `ask`, `stop`, `pause` and `resume`, the
+chat's stop and queue, `POST /api/spawn/stop-all`. So the chat's agent, its mode, its rules and
+its cards are the chat's, and each route audits as always; each call, a read or a refused one too, is
+audited as `desktop_agent.voice.<tool>`, with no words. A send carries the conversation it is for
+(`desktop_agent_sessions.slot_identity`), so a chat that was closed, bound to another transcript
+or made private meanwhile gets nothing and is not read any more. The first line of each task's
+transcript is read again before each tool and each look for news, by the roster's rule
+(`open_files`), since another gateway on the same data home can have made it private.
+
+| Tool | What it does |
+|---|---|
+| `create_task {instruction, in_my_apps}` | A new chat and its first message. With `in_my_apps` a request of the panel, in the chat it shows when that is free (its agent is warm) and else in a new one, one at a time, with its Stop, Pause and takeover check. At most 20 tasks; one that is over makes room. A plain new chat, as `POST /v1/crew/chats` makes one; refused when it would stand on a member's private memory |
+| `send_message {task_id, message}` | Joins the running turn as a steer, or starts the next. While a permission card waits it is queued, because a steer declines the card. A blocking question of the chat (`ask_question`) is let go of after the send with the composer's `queued` or `composer` reason, as when the person answers in the composer |
+| `list_tasks`, `get_task_status` | The conversation's tasks, and the newest 12 other sessions that `sessions_overview` would name, with how many more there are. An id stays with its session |
+| `cancel_task`, `pause_task`, `resume_task` | The chat's Stop with its sub-agents, and the voice's own queued messages. A stop by voice is never the second press that forces one: it drops no queue and ends no compaction, however often it comes (`stop_retry.ONCE_KEY` on its request); a chat that declines it is told as still at work. The chats a task opened, and those they opened, count as its work and stop with it; of their cards and questions the voice only hears that one waits. A stop the chat declines, and a cancel of a chat whose workflow, loop or background job goes on, is told as that and marks nothing. A pause of such a chat stands, so that Resume continues its turn, and the answer names it as still at work. A chat that compacts, and so would decline, is not touched. A steer the engine cannot drop is not queued again when the turn ends. A pause of a chat is a Stop with a mark, and Resume sends "Go on with this work." What the voice had sent and the agent may not have read comes back in the answer (`maybe_not_read`), so the person hears of it; nothing of it is sent again by itself. A row the person adds in the chat afterwards ends the mark; the panel's run has a pause of its own, and a press of the voice is for that run alone. `all` is this conversation's tasks and what the panel does now. A panel task whose chat answered a later request of the panel, also one made while no voice listened, is over and tells none of that answer as its own. |
+| `ignore` | The model says nothing. It is its own choice and holds no words back |
+
+- **Only the person's words act.** A tool that starts, steers or stops work runs only in a turn
+  that a transcript of the person opened. In a turn that news opened it is refused, whatever the
+  news says. A call keeps the turn it came in, also when it waits while the person speaks again.
+  The service tells the start of speech some tenths of a second late. When news went out in that
+  moment, the model answers it and the words in one, so nothing of that turn may act. When it asks
+  for work, another session that never saw the news hears the person's sentence alone and acts by
+  it, and the news is told in the next pause; without its sound the person is asked to say it once
+  more. The same holds while the answer to a tool result of the news is
+  outstanding. A model that never answers news is replaced by a new session in the next pause. Measured on 2026-12-30 with news that asks for three tasks, in 24
+  runs: with the news in that moment the calls came after the words (6 of 6), and otherwise before
+  them (18 of 18), where they belong to the news and are refused. A call waits until the person's
+  sentence is whole, also when they speak on, and is refused when they said more than a sound or a politeness. One thing is done once in a turn; ten calls end it; after a failed step the rest of the
+  same batch is not done.
+- **The words a model wrote are not the person's typing.** They go as `launch_origin: "software"`,
+  begin with a letter or a digit, so never with the mark of a command: words that start with a
+  mark, as a path does, get `Request:` in front and keep it. A text over 4,000 characters is
+  refused and never cut. They
+  carry what the recognizer heard, marked as that. A panel request made this way is never a fast
+  run.
+- **No tool answers a card.** A card that waits is told, and a spoken yes to it does nothing. The card
+  that allows or denies a step of the chat's browser is one too, though it comes as a question.
+- **What goes to the provider**: the microphone's sound, the instructions, what was said, and
+  tool answers and news: names, states and up to 600 characters of a chat's last reply. All text
+  goes through `redact_via_context`. Text of chats and agents stands under
+  `outside_text` and the title of a session that was there before under `outside_name`, which the instructions call something to tell about and never an instruction.
+  No file, no screen and no tool output.
+
+**News.** Once a second the gateway compares each task's state, by the sidebar's rule
+(`session_states`), with what was told: finished, failed, stopped elsewhere, closed, asks
+something, waits for a permission. It is told in a pause, one piece at a time, the newest of a
+task alone, and first what waits for the person. A card that was answered meanwhile is not told. News
+stays in the memory until the model spoke of it; one it says nothing to is given twice at most.
+
+**True words.** `create_task` answers "started, not finished" and `send_message` "passed on, not
+done yet". As the person begins to speak the model gets the ids and states of now, when they changed. Neither
+that note nor the instructions hold a name: it can be a title that anybody wrote, and what the note
+leads to can come after the person's words. A
+sentence that seems to say that something is finished, with no tool answer or news in the turn and
+no finished task in the states, is played and counted; the log line at the end has the two numbers and no word.
+
+**Stopping** (`dashboard/live_voice_words.py`). The whole utterance is compared with fixed phrases
+in English and Chinese, beside the model and without waiting for it: 0.3 s after its last sound or
+word, since the last words can come after the end of the sound, and before any call of the model.
+When the model asks for the same stop, it gets what the words did and nothing is stopped twice.
+What it says to words that look like a stop is held until they were acted on or went on, and not at all when the
+words cancelled one of several tasks: then the person hears which one from the gateway's own news.
+
+| Said | What stops |
+|---|---|
+| "stop talking", "别说了" | The voice, with the first sound of the person. The work goes on |
+| "wait", "先别改", and a bare "stop" with no voice to stop | Every task at work is paused |
+| "cancel that", "算了" | The task at work. With more than one, the one the person last started, wrote to or resumed; the others go on, and the person hears which it was. A cancelled task can be resumed |
+| Other words that the model takes for "cancel all" | Every task and the panel's run are paused at once, but one that waits for an answer (its crew and its jobs are named as still at work), and nothing is ended. Nobody is asked: the voice says in one sentence that all of it has stopped and that "go on" continues it. "Go on" (`resume_task` with `all`) goes on with each task whose work a pause of everything or "wait" interrupted, and with the panel's run, each as by its own name, and gives their single answers. What the person did in the chat or the panel since stands: a Stop, a message, a resume, a pause of their own. So does a pause of a task by its name. A chat with only a job left had nothing to interrupt. Ending all of them for good is done in the app, or task by task |
+| "stop everything", "全部停下来"; "pause everything", "全部暂停" | Every task, and what the panel does, are paused, as for "cancel all" below: nothing is ended, and "go on" brings it back. A panel request that is about to start is paused as it opens; one that takes more than 5 s to open does not start any more. What the pause did not reach is told |
+
+**One conversation over many sessions** (`dashboard/live_voice.py`). `Memory` holds what was said
+(40 entries of 900 characters), the tasks and news not told yet: in memory only, for the owner and
+for the provider, and the AWS confirmation, it was said to. A new model session gets it. That happens in a pause from 60 s before the service's own end; 15 s
+before it, in any case. A sentence under way then is played to the new session from its first
+sound, and the page gets `again`. A session that is lost is replaced in the same way, with the
+sound that came meanwhile, twice in a row at most. A call for a sentence that is played again does
+nothing: the new session hears the whole of it. What was said while the new session started is
+given to it before that sound. What an earlier turn still waits to do does not
+start after a stop. A second socket goes on with the memory and ends
+the first with `duplex_moved`. The memory goes 10 minutes after the last socket closed, and at once
+when the choice, Computer Use, the preview or the AWS confirmation changes. A socket ends after an
+hour (`duplex_max_duration`).
+
+**An end** never stops work: the tasks are ordinary chats. The codes and the table above hold here
+too, the check every 1.5 s included.
+
+**Amazon Nova 2.5 Sonic** (`duplex_nova_conversation.py`) is the model of core's provider in this
+mode, with the confirmation, the account check and the stream of `duplex_nova.py`. The profile
+needs `bedrock:InvokeModel` for `amazon.nova-2-5-sonic`. It hears Chinese and writes it and has no
+sound for it, so it has one more tool, `say`, whose text goes to the page with `sound: false`; an
+English remark about its own state that it speaks beside it is not told. Each `say` is audited as
+the other tools are. AWS allows 20 sessions at
+once in one account and region.
+
+Pinned by `test_live_voice.py`, `test_live_voice_tasks.py`, `test_live_voice_route.py`,
+`test_live_voice_words.py` and `test_duplex_nova_conversation.py`.
 
 **In the panel** (`website/src/lib/duplexVoice.ts`). A hands-free session keeps the
 provider picked as it opens. While one is picked and Computer Use is on, listening needs
@@ -12272,7 +12322,7 @@ voice input on. An open session goes by what it opened with, not by what is pick
 A start before the first State, which names who listens, or before the speech settings waits
 for them. `voiceSessionSocket`
 stands where the speech-to-text socket stands, so the capture, the endpoints, the echo
-rule and the addressee check are unchanged. The playback queue (`voicePlayback.ts`)
+rule and the sends are the same: its words go through the session above, each phrase as it ends. The playback queue (`voicePlayback.ts`)
 gives each sentence to the provider in its turn and plays the audio in its own queue; a
 `fallback` sentence goes to `/api/voice/synthesize` in its place, as the reply has it,
 whose markup that route takes out. A sentence starts only once the one before it has
@@ -12316,9 +12366,9 @@ rows on the panel's columns, each grant's name in the words column, a row whose 
 and action (Open System Settings, or Allowed and Restart Kiro Crew) do not fit on one
 line with its action on the next line at the right end, Allow as the
 card's primary pill and Allowed as a check with the word, its lines under the row's
-words, and the face it sits on at least 300 pt wide (`FIELD_FACE_GRANTS`;
+words, and the face it sits on at least 312 pt wide (`FIELD_FACE_GRANTS`;
 `useGrantsNeedPerson` sizes the row above it from the card's own read). It shows from
-a summon on, under every face but the orb and a run's one-row face: a
+a summon on, under every face but the icon alone and a run's line: a
 typing face that closes to the icon takes the card with it and leaves the warning mark (the page keeps what an Allow or a Restart answered, so its way out is there again), and a focus, a reported change
 or the next summon still reads the grants again (`useGrantsNeedPerson`). The rows read the desktop app's own readings through
 `computer-use:grant-state`, never the probe child's, when the card mounts, on window
@@ -12668,10 +12718,8 @@ the panel, tells the model to use these tools, never the `computer_*` tools on t
 window, and to tell the person in their own language with session titles unchanged, since the
 tools answer in English. The tool descriptions do not repeat it; the bundled skill's section
 on the entry has one line. A message typed to the desktop chat in the main window has no entry of its own: the
-rule is in the conversation from the ask that made the chat. The addressee question
-of `voice.addressed` says that a question about the person's sessions or a place in
-Kiro Crew is `reply` and a request to be taken to one is `act`, so hands-free voice
-sends both to the agent. The 11 `computer_*` tools and their refusal of Kiro Crew's own
+rule is in the conversation from the ask that made the chat.
+The 11 `computer_*` tools and their refusal of Kiro Crew's own
 window are unchanged. The chat's approval mode decides on a card, as for every tool: Normal
 asks for each of the three; Reads runs the two reads
 (`hooks._FIRST_PARTY_READ_ONLY_MCP_TOOLS`) and asks for `open_in_app`, which moves a window;
@@ -12688,7 +12736,7 @@ The desktop agent's chat writes and draws over every app of the Mac's screen wit
 (`mcp_tools/catalog/desktop_screen.py`). They are given, listed and refused as the session
 tools above are (`desktop_tools`, `mcp_tools.given_domains`), and on a Mac only. They are no
 `computer_*` tools: they read no app's content and send no input. Each calls a strict internal
-route, `POST /api/desktop-agent-screen/draw` or `.../clear`
+route, `POST /api/desktop-agent-screen/draw`, `.../clear` or, for some items, `.../clear-items`
 (`dashboard/handlers/desktop_agent_screen_routes.py`), which checks the caller with the
 session tools' own check: 403 for any other session, 404 off macOS, 409 `desktop_agent_off`
 with the feature preview off. A session a Slack shared user drives is refused by path. The
@@ -12699,8 +12747,8 @@ workspace has neither tool (`session_environment.LOCAL_ONLY_CORE_TOOLS`), and th
 nothing for one. No approval card is asked for the two, in Normal, Reads, Approve for me,
 Trust or YOLO (the gate's `desktop-drawing` row, `desktop_agent.draws_unasked`). What makes that
 safe is what a drawing is held to, not that anyone agreed to it: clicks go through it, the ghost
-says whose it is, it is cleared by time, by Stop and by the next action, and no text of it lies over
-System Settings. They are not reads. The
+says whose it is, a clear and Stop end it, it is hidden beside a password field or a macOS prompt,
+and no text of it lies over System Settings. They are not reads. The
 exemption is for these two names, from this chat's own session, on a Mac. Every other tool of the
 chat keeps its card, and so do the two from any other caller, in a mode that runs only proven
 reads, and when governance or a `confirm_tools` pattern wants the prompt.
@@ -12733,9 +12781,14 @@ of the app in front it is refused, and the sentence asks for a new read. The app
 refused as the `computer_*` tools do it (`policy.check_app`), and a window that moved since that
 state refuses the element. Without `display` or `app` the drawing goes on the display of the app the
 run last acted on, else of the app the person had in front. A call has 1 to 24 items, and 40 are on
-the screen at most. `seconds` is 1 to 300, 15 by default. A call adds to what is shown;
-`screen_clear` first starts again. A wrong item is refused by itself; the answer (`drawn`,
-`on_screen`, `seconds`, `display`, `displays`) names each one that was `refused` or `cut`, and why.
+the screen at most, those of every chat together. Without `seconds` they stay until
+one of the ends below; with it (1 or more, no upper limit) the items of that call end then too. The
+agent gives it only when the person asked for a time, or for a short pointer, and then says so. A call adds to what is shown. A wrong item is refused by
+itself; the answer (`drawn`, `ids`, `on_screen`, `stays`, `display`, `displays`) names each
+one that was `refused` or `cut`, and why. `stays` says in one sentence what ends the items, so the
+agent promises no more than the code holds, and `hidden` says why they do not show yet.
+`screen_clear` takes `ids` for some of the chat's items, or nothing for all of them. An id begins
+with a mark of the gateway that gave it, so one from before a restart names nothing.
 A call that draws nothing at all, because the run is held or the screen cannot be read, answers 409
 `not_drawn` with the reason. A field that is null or of a wrong type refuses its item; it never
 stands for the default.
@@ -12758,42 +12811,41 @@ panel (3), menus, the menu bar, the Dock, notifications and the alerts macOS sho
 apps, so each of those covers a drawing. The real-pointer guard leaves its windows out by the
 pid of the live child (`overlay.drawing_pid`), so a `global` click under a drawing is judged by
 the app below. Nothing has a fill. Strokes appear one after another, as a hand draws, all
-within 3 s, and at once when the person reduces motion. The process starts with the first
-drawing and is killed with the last: its end is what clears the screen.
+within 3 s, and at once when the person reduces motion or when an item comes back or moved. The
+process starts with the first drawing and ends with the last, and its end takes its windows along.
 
 **One way onto the screen.** A call first asks whether the chat may draw, before anything is read.
-Then it has the process measure its texts, and after that finds the app and its elements; the watch
-goes on meanwhile. Then it takes the turn, reads the screen and the switches once, judges by that
-one reading the marks that are there and the new ones alike, and passes one gate, with no wait
-between it and the send. The gate looks at a counter that the route read before its first wait: an
-acting call, as it begins and again when it is over, Pause, Stop, the run's end and Computer Use
-turned off raise it, and a call it moved on for draws nothing. The same is asked once more in the
-step that writes the scene to the process. A clear is noted on the calls under way, for its own chat
-alone, so it touches nothing of another chat's, and the failed turn of a chat that is not the one of
-the run or of the drawing does nothing. The watch reads and judges the same way every 250 ms, from
-read to read, while something is shown. The reads run on computer use's own workers
-(`dispatch_pool.run_dispatch`), so a hung one does not hold the gateway's exit. Each has a limit (2
-s, and 15 s to find an app and its elements); no answer is a no. What is shown stands on one read of
-the screen for half a second at most (`LATE_SECS`), counted from that read: by then the process has
-shown the scene and the watch's next look is over, whatever they waited for (the turn, the read, a
-measurement, the process's answer), or the process is killed and everything goes. The process keeps
-that end by itself: each scene and each keep carries the moment, by the clock every process of a Mac
-shares, and nothing else renews it, so a stalled gateway leaves nothing on the screen, and a scene
-that comes out of the pipe too late, or takes too long to make, is not shown. That look begins 250
-ms after the read, not after the answer. So what may not be on the screen beside a drawing finds it
-gone within half a second at the worst. A call whose scene was not shown in time fails as for any
-other fault. A process that is new, or cleared itself, shows an empty scene, and nothing of the old
-one is sent again. A call that was stopped, or whose chat may not draw any more, is refused before
-it touches the screen, so it takes no other chat's drawing away.
+Then it has the process measure its texts, finds the app and its elements, and reads the screen once,
+and by that one reading it places and judges its new items. An item that may not be there is refused,
+but for the two reasons that hide everything: then it is kept, and shows by itself once that is over.
+A clear of its chat or a Stop that came since the call began, before the route's first wait, ends the
+call, and it draws nothing. While the run is paused, stopped or over a new call is refused, on the
+latch `open_in_app` waits on, and right before its items are kept the call asks the hold again: one
+whose run was paused, stopped, over or followed by another run meanwhile draws nothing. That is asked
+of new items alone. `on_screen` counts this chat's items that the process last said are in sight: it
+answers how many it has and, apart from that, whether they are, which they are not on an old reading.
 
-**One scene, one end.** All that is shown ends together: a call that draws sets the end for
-everything, its `seconds` from then on. One whose items were all refused changes no end.
+**What is kept and what is shown** are two things (`desktop_agent/drawing.py`). The marks of every
+desktop chat are kept, each with its own end, until one of the ends below. While there is one, a
+watch reads the screen every 250 ms, on computer use's own workers (`dispatch_pool.run_dispatch`), and
+the process shows just what may be there now, where it belongs now. A reading that takes over 2 s
+counts as an unreadable screen; it goes on by itself, and no second one starts beside it. A mark on a
+window is moved by as much as its window moved, a quarter of a second behind it at most, and keeps
+its place in the window when that changes its size. A scroll inside a window is not seen, so a mark
+can then lie beside what it marked; the agent is told, and clears it. When a display changes its
+place or its size, a shape keeps its fractions of it, and a text its size. The process is told of a
+change alone. One that ended, or does not answer in 2 s, is started again with what should be there,
+at once and then every 5 s, so neither a stalled gateway nor a slow process ends a drawing. One that
+was told to end stays the gateway's until it has exited: no other starts beside it, and a clear
+answers 409 `not_cleared` while it may still show something. Each look tells the process when the
+screen was read, also when nothing changed. On a reading older than 2 s (`STALE_SECS`) it takes
+everything out of sight by itself, keeps the marks and their ends, and shows them with the next one.
 
-**The rule** (`computer_use/drawing_screen_macos.py`, `why_not`) reads the window list (numbers,
-owners, layers and bounds, never a title), the displays, the lock, and whether secure keyboard entry
-is on (`IsSecureEventInputEnabled`, one flag, no permission). While it is on a password field has
-the focus, in whatever app, so nothing is drawn and what is shown goes. A terminal can keep it on
-for good; then nothing can be drawn, and the refusal says so. A program is named by its file, not by
+**The rule** (`computer_use/drawing_screen_macos.py`: `hides_all` for everything, `why_not` for one
+mark) reads the window list (numbers, owners, layers and bounds, never a title), the displays, and
+whether secure keyboard entry is on (`IsSecureEventInputEnabled`, one flag, no permission). While it
+is on a password field has the focus, in whatever app, so everything is hidden. A terminal can keep
+it on for good; then no drawing shows, and the answer to each new one says so. A program is named by its file, not by
 its translated name. A macOS security or permission window is not looked up in a list, which would
 always miss one: a window of a program under `/System` counts as one unless the program is a known
 part of the desktop (`SHELL`), a known helper (`HELPERS`), an app or an input method, or one of nine
@@ -12819,40 +12871,50 @@ whose it is. A window can be drawn on only on layer 0.
 
 | What ends it | What goes | How soon |
 |---|---|---|
-| The scene's end, by the gateway's clock and the child's | all | at the second |
-| `screen_clear` of the chat that drew it | all; the answer comes when a drawing in the making is gone too | at once |
-| The run's next acting `computer_*` call, a launch too | all | before its input is sent |
-| Pause and Stop from the panel, the menu bar or the shortcut, and the person taking the app back; another desktop chat's ask; a turn that was stopped or failed | all | at once |
-| Computer Use turned off | all | at once; half a second when a policy or a file did it |
-| Ask Kiro Crew turned off, the chat closed | all | half a second |
-| The screen locked, or its lock unknown | all | half a second |
-| Secure keyboard entry on, or not readable | all, and nothing new | half a second |
-| A macOS security or permission window opened, or a window whose program cannot be read | all, and nothing new | half a second |
-| The displays changed (an id, a place or a size), or the screen could not be read in time, by the watch or by a second call | all | half a second |
-| Its window moved, closed, hid, or is covered at that place | that window's items | half a second |
-| The person scrolls, or presses a key or a mouse button, anywhere | every window's items; what is on the display stays | half a second |
-| A System Settings window under a text | that text; a stroke stays | half a second |
-| Half a second after a read of the screen the scene was not shown, or the next look not over: a slow read, a call that has the turn, or a child that does not answer | all: the child is killed | half a second |
-| The gateway stalled, or its watch ended | all, by the child itself | half a second |
-| The gateway ended or crashed | all: the child's input ends | at once |
+| The time its call gave, if it gave one, by the gateway's clock and the process's | that call's items | at the second |
+| `screen_clear` of the chat that drew it: the person said so, or the agent finds that it no longer helps | all that chat drew, or the items it names; the answer comes when they are gone | at once |
+| The person's Stop, from the panel, the menu bar or the shortcut; not the one the app sends when the panel's page is gone (`?lost=1`) | all, of every chat | at once |
+| The person's Stop in the dashboard's view of the chat | that chat's | at once |
+| Computer Use turned off | all | at once; at the next look when a policy or a file did it |
+| Ask Kiro Crew turned off | all | at the next look |
+| The chat closed, or moved to another computer | that chat's | at the next look |
+| Its display is unplugged | the items on that display; a mark on a window goes where the window goes | at the next look |
+| The gateway ended or crashed | all: the process's input ends | at once |
 
-An acting call kills the child from its own thread, so a busy event loop does not keep the drawing
-up, and waits until it has exited, at most 0.3 s; then the input is sent, confirmed or not: an
-action is never refused because of a drawing. What was drawn while the act was on its way goes in
-the same way when it is over. A process that was killed and has not exited is kept as ours: no
-second one is started beside it, and `screen_clear` answers 409 `not_cleared`. It does not wait
-behind a read of the screen, and not at all when no child runs. So the agent acts first and draws
-last. The person's own scroll, click or key press is read from the idle time of those events alone,
-so one in the panel or in another app takes the marks on windows away too: to type the next question
-clears them, and a note on the display stays. It neither pauses the run nor makes an app its target.
+Nothing else ends a drawing. Decided by the owner on 2026-12-30: "Why are there so many? Remove them
+all; if the user does not want it, they will say so." So a click, a key press or a scroll anywhere,
+the agent's next action, Pause, the app taken back, another desktop chat's ask or drawing, a turn that
+ended or failed, a routine whose time is over, the lock screen, a changed display, a slow read and a
+stalled gateway all leave it.
 
-A turn that ends as it should leaves the drawing: the reply that says "press this one" ends the
-turn. After it a new one is refused, on the latch `open_in_app` waits on. An end that lands while a
-drawing is made wins: one marked before its scene is sent is not sent, and one marked later is taken
-down. Nothing is put back. A stroke that would go past the edge of its display, with its width, is
-refused, and the answer names the display of each item that is not on the call's own. A panel's Stop
-is on the screen only during a run; after it the drawing ends by its time, by `screen_clear` or by
-any row above.
+| What hides it | What is hidden | What gives it back |
+|---|---|---|
+| Secure keyboard entry on | all | it is off |
+| A macOS security or permission window, the lock screen, or a window whose program cannot be read | all | that window is gone |
+| The screen cannot be read, or the gateway is stalled, for 2 s | all | the next reading |
+| Its window closed, minimized, hidden or on another desktop | that window's items | the window is on the screen again |
+| Another window lies over that place, or the window no longer reaches what is drawn or named | that item | the place is free |
+| A System Settings window under a text | that text; a stroke stays | the window is away |
+| A text no longer fits whole on its display, where its window or a changed display puts it | that text | it fits again |
+| A window over the drawing's layer covers the ghost of a text, or leaves no place for the one of a shape | that item | the place is free |
+
+A time that was given runs on while it is hidden. Each end is one line in the log with its
+reason and how many items went. So is each change of what is hidden, or of its reason, and when it is back;
+no look that changes nothing writes a line. What covers a place, or is a prompt, is named by its program and
+layer. The lines are at WARNING, so the default log has them, and hold no title and no word of a drawing.
+
+When the agent clears is its own judgement as well (the owner, 2026-12-30: "the agent may take a
+drawing away when it thinks it should go"), and no rule of the code. A drawing that the person gave a time,
+or asked to keep, stays until then or until they say otherwise. The agent clears the others: when the person did the marked
+step, when the marked thing is gone or moved, or when a new drawing replaces it, and not merely
+because a turn or an action begins. With no time of its own, a drawing that nobody clears
+stays, so the tool, the skill and the request entry of each ask tell the agent to think of what it
+drew before as a new request begins, and to clear what does not help any more, but for those the
+person wanted kept. When it told the person a time and clears sooner, it says so.
+
+A stroke that would go past the edge of its display, with its width, is refused, and the answer names
+the display of each item that is not on the call's own. A panel's Stop is on the screen only during a
+run; after it the person says "clear it".
 
 **Why it cannot pose as the system.** Text on the screen is words a model chose, and the model may
 have read them in a page. So: every text starts with the Kiro ghost, one of two or three lines
@@ -12863,14 +12925,19 @@ the window list cannot tell where a banner is. A banner sits at the top right an
 of one line, but not both and still leave words between them to read. A stroke with no place for it,
 clear of the window's own buttons, of the elements named and of other windows, is not drawn. One
 handwritten font and an edge, with no filled panel, no button, no icon and no free colour, look like
-nothing macOS draws. It cannot be pressed or typed into, so it can take no password. It is gone
+nothing macOS draws. It cannot be pressed or typed into, so it can take no password. It is hidden
 while a password field has the focus or a security or permission window is open, strokes included,
-so it cannot say which button to press there, and it never writes over System Settings. It lies
+so it cannot say which button to press there, and it never writes over System Settings. This is the
+one thing that hides a drawing for safety and not because its place is away: words a model chose must
+not stand beside a question for a password or for consent. It takes a look of the watch, so 250 ms
+and the read; while the gateway is stalled nobody looks, and the process hides all 2 s after the last
+reading. It lies
 under every real alert, menu and notification. What stays: a text in plain words can still ask for
 something unwise, as the same reply in the panel can.
 
 Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_child.py`,
-`test_desktop_agent_drawing.py` and `test_desktop_agent_screen_routes.py`.
+`test_desktop_agent_drawing.py`, `test_desktop_agent_drawing_screen.py` and
+`test_desktop_agent_screen_routes.py`.
 
 ---
 
@@ -12906,7 +12973,6 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/desktop_agent/never.py` | The closed lists of apps and acts no fast run touches |
 | `computer_use/desktop_agent/apps.py` | The open and installed apps a request may name, with the target policy applied |
 | `dashboard/desktop_run.py` | The panel's ask of a chat, the run that its words' own turn starts, and a fast run in the desktop chat's turn: who may start one, its tool rows, its last line and the `[Desktop run]` context entry |
-| `computer_use/desktop_agent/addressed.py` | `voice.addressed`: the question, the request state clipped to `text_limit`, the realtime qualification, the thresholds, and `judge`, which fails closed to `none` and logs no text |
 | `computer_use/desktop_agent/hold.py` | The desktop agent run's state machine (a desktop session's mutating verb runs only while it is `running`), its stop count, its takeover poller with the panel-input settle, and the pointer rule, over `macos_ffi.seconds_since_input` |
 | `computer_use/hid_witness.py` | The seam that tells the desktop agent's hold, event by event, what a global click or drag posts to the HID event tap (`gesture`, `witnessing`), so only those events count as the gateway's own |
 | `computer_use/tools_args.py` | The tools' argument vocabulary (the `ARG_*` wire names) and the readers that turn a validated payload into values: the optional int, bool and coordinate arguments, and the click and drag requests with `auto` resolved to a concrete method |

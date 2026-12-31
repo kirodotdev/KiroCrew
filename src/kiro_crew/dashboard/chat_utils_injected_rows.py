@@ -535,6 +535,24 @@ SUBAGENT_HEALTH_PROMPT_KIND = "subagent_health_prompt"
 #: (``injectKind: terminal_run``), never the person's bubble.
 TERMINAL_RUN_KIND = "terminal_run"
 
+#: The turn the gateway starts in the chat that asked for a change card once the
+#: person answered it (``card_continuation``), and in each chat that asked for a restart
+#: card once its restart ran or did not (``pending_restart``). The gateway's words, so
+#: an ``inject`` row (``injectKind: card_result``), never the person's bubble.
+CARD_RESULT_KIND = "card_result"
+#: Meta key on such a turn's row: the ids of the cards whose outcome it carries, read
+#: by admission to learn whether a person asked for them (``guide_turn_origin``).
+CARD_IDS_META_KEY = "cardIds"
+
+
+def card_ids_of(meta: Any) -> list[str]:
+    """The card ids *meta* names under :data:`CARD_IDS_META_KEY`; ``[]`` for anything else."""
+    ids = meta.get(CARD_IDS_META_KEY) if isinstance(meta, dict) else None
+    if not isinstance(ids, (list, tuple)):
+        return []
+    return [i for i in ids if isinstance(i, str) and i]
+
+
 #: A message on a webhook connection (``webhook_delivery``). A program's words framed
 #: by the gateway, so an ``inject`` row (``injectKind: webhook``) named by its
 #: ``webhookLabel``, never the person's bubble.
@@ -573,6 +591,7 @@ GATEWAY_PROMPT_INJECT_KINDS = {
     HEARTBEAT_PROMPT_KIND: "heartbeat",
     SUBAGENT_HEALTH_PROMPT_KIND: "subagent_health",
     TERMINAL_RUN_KIND: "terminal_run",
+    CARD_RESULT_KIND: "card_result",
     APPROVAL_ANSWERED_PROMPT_KIND: "approval_answered",
     WEBHOOK_MESSAGE_KIND: "webhook",
 }

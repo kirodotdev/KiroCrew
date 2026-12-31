@@ -234,7 +234,7 @@ def element(monkeypatch: pytest.MonkeyPatch, mac: _Mac) -> SimpleNamespace:
         found.borrowed = borrow
         yield type_text_macos.Aim(0, False, False)
 
-    def typed(app, text, seen, borrowed):
+    def typed(app, text, seen, borrowed, **_how):
         mac.did("type")
         return len(text), ""
 

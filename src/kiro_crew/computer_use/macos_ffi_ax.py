@@ -557,10 +557,18 @@ def _ax_value_size(elem: Any, name: str) -> "tuple[float, float] | None":
     return (float(out.width), float(out.height))
 
 
+def ax_range(elem: Any, name: str) -> "tuple[int, int] | None":
+    """Where a ``CFRange``-typed ``AXValue`` attribute starts and its length, or ``None``."""
+    out = CFRange()
+    if not _unbox_ax_value(elem, name, K_AX_VALUE_CF_RANGE, out):
+        return None
+    return int(out.location), int(out.length)
+
+
 def ax_range_length(elem: Any, name: str) -> "int | None":
     """The length of a ``CFRange``-typed ``AXValue`` attribute, or ``None``."""
-    out = CFRange()
-    return int(out.length) if _unbox_ax_value(elem, name, K_AX_VALUE_CF_RANGE, out) else None
+    found = ax_range(elem, name)
+    return None if found is None else found[1]
 
 
 def _unbox_ax_value(elem: Any, name: str, want_type: int, out: Any) -> bool:
@@ -850,6 +858,28 @@ def ax_set_str(elem: Any, name: str, value: str) -> int:
             if not payload:
                 return AX_ERR_CANNOT_COMPLETE
             return int(_frameworks().ax.AXUIElementSetAttributeValue(elem, key, payload))
+
+
+def ax_set_range(elem: Any, name: str, at: int, length: int) -> int:
+    """Set a ``CFRange``-typed AX attribute, such as the caret of a text field.
+
+    ``-25211`` with no AX call for :data:`AX_NOT_GRANTED`.
+    """
+    if elem is AX_NOT_GRANTED:
+        return AX_ERR_API_DISABLED
+    if not elem:
+        return AX_ERR_CANNOT_COMPLETE
+    libs = _frameworks()
+    span = CFRange(at, length)
+    with cf_string(name) as key:
+        box = c_void_p(libs.ax.AXValueCreate(K_AX_VALUE_CF_RANGE, ctypes.byref(span)))
+        if not key or not box:
+            release_all([box] if box else [])
+            return AX_ERR_CANNOT_COMPLETE
+        try:
+            return int(libs.ax.AXUIElementSetAttributeValue(elem, key, box))
+        finally:
+            libs.cf.CFRelease(box)
 
 
 def ax_set_true(elem: Any, name: str) -> int:

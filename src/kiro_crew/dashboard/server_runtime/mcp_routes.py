@@ -311,6 +311,10 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/desktop-agent-screen/clear", _deferred(_screen, "api_desktop_agent_screen_clear")
     )
+    app.router.add_post(
+        "/api/desktop-agent-screen/clear-items",
+        _deferred(_screen, "api_desktop_agent_screen_clear_items"),
+    )
     # Asked by the tool servers before a call that names no session starts work
     # (``remote_turn.unidentified_refusal``): one boolean. Strict internal.
     app.router.add_get(

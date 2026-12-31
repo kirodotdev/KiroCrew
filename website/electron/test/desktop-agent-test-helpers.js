@@ -162,6 +162,7 @@ function fakeBrowserWindowClass() {
     }
     isVisible() { return this.visible; }
     isFocused() { return this.focused; }
+    isFocusable() { return true; }
     isDestroyed() { return this.destroyed; }
     destroy() {
       if (this.destroyed) return;
@@ -396,6 +397,23 @@ function harness({
     allContents.push(wc);
     for (const { name, fn } of appListeners) if (name === "web-contents-created") fn({}, wc);
   };
+  /** The main window, open and without the keys. */
+  class FakeMainWindow extends EventEmitter {
+    constructor() { super(); Object.assign(this, { focused: false, focusable: true, destroyed: false }); }
+    isFocused() { return this.focused; }
+    isVisible() { return true; }
+    isFocusable() { return this.focusable; }
+    isDestroyed() { return this.destroyed; }
+    setFocusable(on) { this.focusable = on; }
+    focus() {
+      this.focused = this.focusable;
+      if (this.focused) this.emit("focus");
+    }
+    show() { this.focus(); }
+  }
+  const main = new FakeMainWindow();
+  const windows = [main];
+  const BaseWindow = { getAllWindows: () => [...windows, ...made] };
   const OriginalWindow = FakeBrowserWindow;
   class TrackedWindow extends OriginalWindow {
     constructor(options) {
@@ -403,6 +421,8 @@ function harness({
       created(this.webContents);
     }
   }
+  /** The app in front, when it is another one: *state.behind*, unless this app is. */
+  const inFront = () => (state.behind && state.inFront !== true ? { bundle: state.behind } : null);
   const agent = init({
     electron: {
       app,
@@ -411,6 +431,7 @@ function harness({
         on: (channel, fn) => listeners.set(channel, fn),
       },
       globalShortcut,
+      BaseWindow,
       BrowserWindow: TrackedWindow,
       screen,
       webContents: { getAllWebContents: () => allContents.filter((wc) => !wc.destroyed) },
@@ -464,7 +485,16 @@ function harness({
     openAskApp,
     hasAskApp,
     openPath: async (target) => { opened.push(target); return ""; },
-    appBehind: async () => (state.behind ? { bundle: state.behind } : null),
+    frontNow: () => {
+      state.keysAtRead = made.at(-1).focused;
+      return inFront();
+    },
+    readFront: async ({ behind = false } = {}) => {
+      state.looks = (state.looks || 0) + 1;
+      const app = behind ? { bundle: state.behind } : inFront();
+      await state.answered;
+      return app;
+    },
     runs: async () => (await state.behindRuns) !== false,
     frontApp: () => {
       frontReads += 1;
@@ -495,6 +525,9 @@ function harness({
     made,
     panel,
     dock,
+    main,
+    /** Another window of this app opens, with the keys. */
+    opens: () => { const one = new FakeMainWindow(); windows.push(one); one.focus(); },
     screen,
     store,
     globalShortcut,
