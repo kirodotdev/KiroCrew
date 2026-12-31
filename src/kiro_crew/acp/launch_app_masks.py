@@ -15,6 +15,7 @@ import sys
 from dataclasses import dataclass
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.platform.interfaces import SpawnIdentity
 
 #: The variables that hand a process an agent's keys: an app's agent starts without them.
@@ -70,9 +71,11 @@ def _agent_socket_folder(home: str) -> str:
         return ""
     folder = os.path.realpath(os.path.dirname(sock))
     real_home = os.path.realpath(home)
-    shared = ("/", "/tmp", "/var/tmp", os.path.realpath("/tmp"), os.path.realpath("/var/tmp"))
+    temp_dirs = platform_compat.SHARED_TEMP_DIRS
+    shared = ("/", *temp_dirs, *(os.path.realpath(d) for d in temp_dirs))
+    uid = platform_compat.effective_uid()
     try:
-        own = os.path.isdir(folder) and os.stat(folder).st_uid == os.getuid()
+        own = uid is not None and os.path.isdir(folder) and os.stat(folder).st_uid == uid
     except OSError:
         own = False
     if not own or folder in shared or _within(real_home, folder):

@@ -623,6 +623,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         CREATE_NEW_PROCESS_GROUP,
         CREATE_SUSPENDED,
         DETACHED_PROCESS,
+        SHARED_TEMP_DIRS,
         SIGHUP,
         SIGKILL,
         SIGTERM,

@@ -111,6 +111,28 @@ class TestTheAgentSocket:
         finally:
             sock.close()
 
+    def test_a_socket_in_a_shared_temp_folder_hides_nothing(self, tmp_path, monkeypatch):
+        from kiro_crew import platform_compat_native
+        from kiro_crew.acp.launch_app_masks import _agent_socket_folder
+
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        monkeypatch.setenv("SSH_AUTH_SOCK", str(shared / "agent.1"))
+        monkeypatch.setattr(platform_compat_native, "SHARED_TEMP_DIRS", (str(shared),))
+        assert _agent_socket_folder(str(tmp_path / "home")) == ""
+
+    def test_a_host_with_no_uid_hides_no_socket_folder(self, tmp_path, monkeypatch):
+        from kiro_crew import platform_compat_identity
+        from kiro_crew.acp.launch_app_masks import _agent_socket_folder
+
+        folder = tmp_path / "ssh-agent-folder"
+        folder.mkdir()
+        monkeypatch.setenv("SSH_AUTH_SOCK", str(folder / "agent.1"))
+        # Windows: no os.getuid, and platform_compat has no uid to compare.
+        monkeypatch.delattr(os, "getuid", raising=False)
+        monkeypatch.setattr(platform_compat_identity, "effective_uid", lambda: None)
+        assert _agent_socket_folder(str(tmp_path / "home")) == ""
+
     def test_the_agent_env_drops_every_agent_socket_variable(self, home, served):
         from kiro_crew.acp.launch_app_masks import AppHomeMasks, app_agent_env
 
@@ -145,7 +167,9 @@ class TestTheWritableDirsKey:
         assert plain.agentWritableDirs is None
         assert b"agentWritableDirs" not in plain.signing_payload()
 
-    @pytest.mark.parametrize("entry", ["/tmp/x", "../x", "", ".", "a/../b", "a\\b"])
+    @pytest.mark.parametrize(
+        "entry", ["/tmp/x", "../x", "", ".", "a/../b", "a\\b", "a//b", "a/", "./a"]
+    )
     def test_an_entry_outside_the_home_refuses_the_manifest(self, entry):
         manifest = _app(agentWritableDirs=[entry, ".cache/tool"])
         assert manifest.agentWritableDirs == [".cache/tool"]
@@ -171,6 +195,20 @@ class TestTheWriteLayer:
         assert (home / ".cache" / "tool").is_dir()
         assert masks.write_dirs == (str(home / "work"), str(home / ".cache" / "tool"))
         assert masks.wrap_options()["app_write_dirs"] == masks.write_dirs
+
+    def test_the_read_only_roots_are_the_home_and_the_shared_temp_folders(
+        self, home, tmp_path, monkeypatch
+    ):
+        from kiro_crew import platform_compat_native
+        from kiro_crew.sandbox_app_layer import AppLayer
+
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        monkeypatch.setattr(platform_compat_native, "SHARED_TEMP_DIRS", (str(shared),))
+        assert AppLayer(write_dirs=()).readonly_roots() == (str(home), str(shared.resolve()))
+        # Windows has no shared temp folder: only the home folder is read-only.
+        monkeypatch.setattr(platform_compat_native, "SHARED_TEMP_DIRS", ())
+        assert AppLayer(write_dirs=()).readonly_roots() == (str(home),)
 
     def test_without_the_key_nothing_is_read_only(self, home, served):
         from kiro_crew.acp.launch_app_masks import resolve_app_home_masks

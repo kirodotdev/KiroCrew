@@ -12,6 +12,8 @@ from __future__ import annotations
 import os
 from typing import NamedTuple
 
+from kiro_crew import platform_compat
+
 
 class AppLayer(NamedTuple):
     """Files to hide, and the only writable folders (``None``: writes are unchanged)."""
@@ -22,14 +24,15 @@ class AppLayer(NamedTuple):
     def readonly_roots(self) -> tuple[str, ...]:
         """The folders made read-only for this spawn: none without ``write_dirs``.
 
-        The home folder, ``/tmp`` and ``/var/tmp``, the places this user can write.
+        The home folder and ``platform_compat.SHARED_TEMP_DIRS`` (``/tmp`` and ``/var/tmp``),
+        the places this user can write.
         shortcut: ``/dev/shm`` and ``/run/user/<uid>`` stay writable, since the Linux
         launcher builds its masks there (the plan refuses them); seal them after the
         masks if an app needs that.
         """
         if self.write_dirs is None:
             return ()
-        roots = (os.path.expanduser("~"), "/tmp", "/var/tmp")
+        roots = (os.path.expanduser("~"), *platform_compat.SHARED_TEMP_DIRS)
         return tuple(dict.fromkeys(os.path.realpath(r) for r in roots if os.path.isdir(r)))
 
 

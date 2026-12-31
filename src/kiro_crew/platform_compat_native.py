@@ -29,6 +29,10 @@ IS_POSIX: bool = not IS_WINDOWS
 IS_LINUX: bool = sys.platform == "linux"
 IS_MACOS: bool = sys.platform == "darwin"
 
+#: The temp folders every local user can write: none on Windows, whose temp folder is
+#: each user's own.
+SHARED_TEMP_DIRS: tuple[str, ...] = () if IS_WINDOWS else ("/tmp", "/var/tmp")
+
 # Win32 process identifiers cross the API boundary as a fixed-width DWORD.
 # ctypes otherwise truncates a larger Python integer before OpenProcess sees it.
 _WINDOWS_PID_MAX = (1 << 32) - 1

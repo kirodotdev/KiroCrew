@@ -133,7 +133,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         "_apply_owner_only_dacl",
     ),
     "kiro_crew.platform_compat_native": tuple("""
-        IS_WINDOWS IS_POSIX IS_LINUX IS_MACOS _WINDOWS_PID_MAX SIGKILL _OWN_PGID SIGTERM SIGHUP
+        IS_WINDOWS IS_POSIX IS_LINUX IS_MACOS SHARED_TEMP_DIRS _WINDOWS_PID_MAX SIGKILL _OWN_PGID
+        SIGTERM SIGHUP
         CREATE_NEW_PROCESS_GROUP DETACHED_PROCESS CREATE_SUSPENDED _SUBPROCESS_NO_WINDOW
         _FileBasicInfo _FileId128 _FileIdInfo _ByHandleFileInformation
         _ProcessEntry32 _ProcessMemoryCounters _MemoryStatusEx _SidAndAttributes _TokenUser

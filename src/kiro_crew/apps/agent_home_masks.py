@@ -30,7 +30,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -77,10 +77,11 @@ def _entry_error(entry: object, *, reserved: bool = True) -> str:
         return "must be a non-empty path of at most 255 characters"
     if entry.startswith("/") or "\\" in entry or ":" in entry or "\0" in entry:
         return "must be relative to the home folder"
-    parts = entry.split("/")
-    if any(part in ("", ".", "..") for part in parts):
+    # The path drops an empty or '.' part, so an entry that holds one reads back changed.
+    path = PurePosixPath(entry)
+    if str(path) != entry or not path.parts or ".." in path.parts:
         return "must not hold an empty, '.' or '..' part"
-    if reserved and parts[0] in _RESERVED_TOPS:
+    if reserved and path.parts[0] in _RESERVED_TOPS:
         return "must not be or sit beneath the Kiro data folders (.kiro, .kirocrew)"
     return ""
 
