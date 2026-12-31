@@ -1709,7 +1709,7 @@ it keeps; the time lives in cron instead of the inbox store.
   than once per N; only a wake whose turn ran counts, and the job ends, with one bell note,
   after 24 wakes or 4 hours (today's `max_cycles` and `max_runtime_secs` defaults; the hours
   count once it woke the chat, so a quiet time over 4 hours still wakes once); at the limit
-  the job ends at once. Its event id begins `schq_` (any other schedule's `sch_`), under the
+  the job ends at once. Its event id begins `schq_` (a kept pause's `schp_`, any other schedule's `sch_`), under the
   signature. The reader drops a signed `schq_` wake whose job is gone, by the limit or by
   `cancel`, also one already waiting, as a stopped nudge loop's is; it asks again in the last
   check before the turn starts, and holds the wake while the job store is not loaded or could
@@ -1741,7 +1741,7 @@ it keeps; the time lives in cron instead of the inbox store.
   looser policy goes through; a one-shot is parked, stays in `list` and fires no more, so the
   chat cancels it and sets it again. An event a fire sent before the policy changed still
   comes once.
-- **Once.** The event id is `sch_<job>_<occurrence>`: the one-shot's time or the cron
+- **Once.** The event id is `sch_<job>_<occurrence>` (`schp_` for a kept pause): the one-shot's time or the cron
   minute. Its body is a pure function of that occurrence, so a send
   again after a crash is the same delivery (a `conflict` is logged and taken as stored). The
   chat's row carries the event id of every signed `kiro.*` event, so a store that hands it over
