@@ -2,9 +2,8 @@
  * One reader's verdict on one Jev answer, as a thumbs pair.
  *
  * Shared by every surface that rates a decision — the skill-selection strip under
- * an assistant reply (`DecisionStrip.tsx`), the risk badge on a tool card
- * (`ToolRiskBadge.tsx`) and the mid-turn handling line on a user row
- * (`SteerDecisionLine.tsx`) — so they cannot drift on what a press sends, what it
+ * an assistant reply (`DecisionStrip.tsx`) and the mid-turn handling line on a
+ * user row (`SteerDecisionLine.tsx`), among others — so they cannot drift on what a press sends, what it
  * remembers, or what a failure looks like. A second copy would be a second
  * chance to post the wrong `side`, and the log's summary is keyed on that field.
  *

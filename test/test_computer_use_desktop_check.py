@@ -418,7 +418,7 @@ def test_the_reasons_are_the_codes_the_linux_and_macos_captures_stamp_and_the_fl
     only the Windows capture stamps."""
     stamped = {
         value
-        for module in (x11_capture, capture_macos)
+        for module in (x11_capture, capture_macos, capture_macos.other_space_macos)
         for name, value in vars(module).items()
         if name.startswith("OMITTED_")
     }

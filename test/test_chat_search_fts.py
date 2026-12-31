@@ -21,6 +21,7 @@ from kiro_crew.dashboard import chat_history_cached as chc
 from kiro_crew.dashboard import chat_history_search as shs
 from kiro_crew.dashboard.handlers.sessions import message_query
 from kiro_crew.history import ConversationLog
+from kiro_crew.history_schema import metadata_now_iso
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
@@ -79,6 +80,20 @@ def _rewrite(log, rows: list[dict], key: str = KEY) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text("\n".join([head, *(json.dumps(r) for r in rows)]) + "\n", encoding="utf-8")
     os.replace(tmp, path)
+    log._invalidate_cache(key)
+
+
+def _seed(log, rows: list[dict], key: str = KEY) -> None:
+    """Create the transcript holding *rows* in one write, with no rename.
+
+    A rename onto a file created a moment earlier is refused on Windows while
+    anything outside this process (an indexer, a scanner) still has it open; a
+    file that did not exist before this write has no such holder.
+    """
+    path = log._path(key)
+    head = {"_type": "metadata", "created_at": metadata_now_iso(), "last_consolidated": 0}
+    with path.open("x", encoding="utf-8") as handle:
+        handle.write("\n".join(json.dumps(r) for r in [head, *rows]) + "\n")
     log._invalidate_cache(key)
 
 
@@ -266,8 +281,9 @@ def test_the_least_recently_searched_caches_go_first_past_the_disk_cap(log):
         _update(log, key)
     # Closed first: the close checkpoints the WAL, which moves the mtime.
     store.close_all()
+    old = 1_600_000_000
     for n, key in enumerate(keys):
-        os.utime(store.path(key), (1_000_000 + n, 1_000_000 + n))
+        os.utime(store.path(key), (old + 2 * n, old + 2 * n))
 
     def size(key):
         base = store.path(key)
@@ -275,7 +291,7 @@ def test_the_least_recently_searched_caches_go_first_past_the_disk_cap(log):
 
     sizes = {key: size(key) for key in keys}
     # "a" was searched again last.
-    os.utime(store.path("dashboard:a"), (2_000_000, 2_000_000))
+    os.utime(store.path("dashboard:a"), (old + 1_000_000, old + 1_000_000))
 
     left = store.evict(cap=sizes["dashboard:a"] + sizes["dashboard:c"])
 
@@ -513,8 +529,7 @@ async def _built(client, log, query: str = "q=plum") -> dict:
 
 @pytest.mark.asyncio
 async def test_a_lone_surrogate_in_a_row_still_builds_and_is_found(log, monkeypatch):
-    log.append(KEY, "user", "placeholder")
-    _rewrite(
+    _seed(
         log,
         [
             {"role": "user", "content": "a plum \ud83d pie", "ts": "2026-11-01T10:00:00+00:00"},
@@ -844,7 +859,7 @@ def test_a_drop_leaves_the_other_caches_unwritten(log, monkeypatch):
     store.close_all()
     old = 1_600_000_000
     for i, key in enumerate(others):
-        os.utime(store.path(key), (old + i, old + i))
+        os.utime(store.path(key), (old + 2 * i, old + 2 * i))
     opened = []
     real_open = csc._Handle.open
 
@@ -857,7 +872,7 @@ def test_a_drop_leaves_the_other_caches_unwritten(log, monkeypatch):
     assert csc.drop(log._dir, ["dashboard:unrelated"])
 
     assert opened == []
-    assert [store.path(key).stat().st_mtime for key in others] == [old, old + 1]
+    assert [store.path(key).stat().st_mtime for key in others] == [old, old + 2]
 
 
 def test_reopening_a_cache_does_not_write_it(log):
@@ -876,7 +891,6 @@ def test_reopening_a_cache_does_not_write_it(log):
 
 
 def test_a_variant_switched_far_back_is_seen_on_the_next_search(log):
-    log.append(KEY, "user", "placeholder")
     rows = [
         {"role": "user", "content": "ask", "ts": "2026-11-01T10:00:00+00:00"},
         {
@@ -891,7 +905,7 @@ def test_a_variant_switched_far_back_is_seen_on_the_next_search(log):
             for i in range(csc.VERIFY_ROWS + 50)
         ),
     ]
-    _rewrite(log, rows)
+    _seed(log, rows)
     snap = _update(log)
     assert _counts(log, snap, "pear")[""] == 1
 

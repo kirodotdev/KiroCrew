@@ -21,8 +21,8 @@ resolved by the `aws` CLI and never stored by Kiro Crew. All verbs accept
 | `kirocrew cloud connect` | Open the dashboard over an SSM tunnel |
 | `kirocrew cloud tunnel` | Open the dashboard SSM tunnel (standalone alias of connect) |
 | `kirocrew cloud connect --local-port N --no-browser` | Forward to a specific local port, no browser |
-| `kirocrew cloud login` | Sign kiro-cli in on the instance (fixes "not logged in" chat errors) |
-| `kirocrew cloud logout` | Sign kiro-cli out on the instance, to switch Kiro account |
+| `kirocrew cloud login` | Sign in to Kiro on the instance (fixes "not logged in" chat errors) |
+| `kirocrew cloud logout` | Sign out of Kiro on the instance, to switch Kiro account |
 | `kirocrew cloud stop` | Stop the instance (pause billing) |
 | `kirocrew cloud start` | Start a stopped instance |
 | `kirocrew cloud destroy` | Remove the instance and ALL its AWS resources |

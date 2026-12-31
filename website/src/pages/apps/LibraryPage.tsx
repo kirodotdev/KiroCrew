@@ -30,7 +30,7 @@ import { appNavTarget } from '../../appNav'
 import { Btn, EmptyState, PageHeader, PanelSectionHeader, SearchInput } from '../../components/ui'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
 import { useRenderedLocationIsCurrent } from '../../hooks/useRenderedLocationIsCurrent'
-import { useConnected } from '../../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import { recordEvent } from '../../rum'
 import TrustAppModal, { isTrustDeniedError } from '../../components/appstore/TrustAppModal'
@@ -38,6 +38,7 @@ import type { InstalledApp } from '../../components/appstore/types'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
+import OwnerOnly from '../../components/OwnerOnly'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { toggleAppNavHidden, useAppNavHidden } from '../../lib/appNavHidden'
 import useAppsData from './useAppsData'
@@ -67,12 +68,13 @@ export default function LibraryPage() {
   // Every management verb below writes to the gateway, so each one is refused
   // while it is offline (offlineProps names why) instead of firing a doomed call.
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   const offlineVerb = i18nT('utils.offline.manage_apps')
   const {
     apps, appsLoading, appsError, registryError,
     browseApps, installedApps, updatables, announceAppsChanged, sources,
     registriesUnknown,
-  } = useAppsData()
+  } = useAppsData({ rereadOnMount: true })
 
   const [query, setQuery] = useState('')
   const [successMsg, setSuccessMsg] = useState('')
@@ -417,7 +419,7 @@ export default function LibraryPage() {
                 <Btn
                   onClick={() => handleAction(app.name, 'disable')}
                   disabled={actionLoading === `${app.name}:disable` || !connected}
-                  {...offlineProps(connected, offlineVerb, i18nT('components.appstore.installedAppCard.disable'))}
+                  {...offlineProps(connected, offlineVerb, i18nT('components.appstore.installedAppCard.disable'), connecting)}
                 >
                   <PowerOff size={14} /> {i18nT('components.appstore.installedAppCard.disable')}
                 </Btn>
@@ -426,7 +428,7 @@ export default function LibraryPage() {
                   danger
                   onClick={() => handleAction(app.name, 'uninstall')}
                   disabled={!connected}
-                  {...offlineProps(connected, offlineVerb, i18nT('components.appstore.installedAppCard.uninstall'))}
+                  {...offlineProps(connected, offlineVerb, i18nT('components.appstore.installedAppCard.uninstall'), connecting)}
                 >
                   <Trash2 size={14} /> {i18nT('components.appstore.installedAppCard.uninstall')}
                 </Btn>
@@ -439,6 +441,7 @@ export default function LibraryPage() {
             pinned={!!target && !navHidden.has(target.id)}
             pinnable={!!target}
             connected={connected}
+            connecting={connecting}
             actionLoading={updatingAll
               ? `${app.name}:update`
               : updatePending ? `${updatePending}:update` : actionLoading}
@@ -687,10 +690,12 @@ export default function LibraryPage() {
                 })()
               )}
 
-              <label htmlFor="uninstall-keep-data" className="flex items-center gap-2 text-[13px] text-muted mb-5 cursor-pointer select-none">
-                <input id="uninstall-keep-data" type="checkbox" aria-label={i18nT('pages.appsPage.keep_app_data')} checked={keepData} onChange={e => setKeepData(e.target.checked)} className="rounded" />
-                {i18nT('pages.appsPage.keep_app_data')}
-              </label>
+              <OwnerOnly action="app_data.delete" message={i18nT('sharedCrew.app_data_owner_only')}>
+                <label htmlFor="uninstall-keep-data" className="flex items-center gap-2 text-[13px] text-muted mb-5 cursor-pointer select-none has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60">
+                  <input id="uninstall-keep-data" type="checkbox" aria-label={i18nT('pages.appsPage.keep_app_data')} checked={keepData} onChange={e => setKeepData(e.target.checked)} className="rounded" />
+                  {i18nT('pages.appsPage.keep_app_data')}
+                </label>
+              </OwnerOnly>
 
               <div className="flex items-center gap-2 justify-end">
                 <Btn onClick={() => { setUninstallTarget(null); setUninstallPreview(null) }}>{i18nT('pages.appsPage.cancel')}</Btn>

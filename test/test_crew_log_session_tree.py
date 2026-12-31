@@ -35,6 +35,7 @@ from kiro_crew.crew_log.session_tree import (
     parent_payload,
 )
 from kiro_crew.session_ledger import _store_name
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
 GATEWAY = "gateway"
@@ -719,7 +720,7 @@ def test_unit_dirs_lists_only_real_directories_under_a_real_root(tmp_path: Path)
     (root / "stray.txt").write_bytes(b"")
     outside = tmp_path / "outside"
     outside.mkdir()
-    (root / "linked").symlink_to(outside, target_is_directory=True)
+    make_dir_link(root / "linked", outside)
     kept, more, faulted = crew_store.unit_dirs(lg.KIND_SESSION, limit=8)
     assert ([p.name for p in kept], more, faulted) == ([_store_name("p-sid")], False, False)
 

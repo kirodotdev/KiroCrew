@@ -100,7 +100,7 @@ import os
 import re
 import string
 import urllib.parse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
@@ -1235,6 +1235,45 @@ def _inspect(
             root = None
         if root is None:
             return Rejection(dest, REASON_SENSITIVE, "outside the approved workspace")
+    data = read_admitted_file(dest, path, root, read_cap, over_reason, over_detail)
+    if isinstance(data, Rejection):
+        return data
+    try:
+        mime = sniff_raster_mime(data[:SNIFF_BYTES])
+        if mime is None:
+            return Rejection(dest, REASON_NOT_RASTER, "not a PNG, JPEG, GIF, WebP or BMP image")
+        if _payload_is_flagged(data):
+            return Rejection(
+                dest, REASON_SENSITIVE, "the file failed outbound content security checks"
+            )
+        return OutboundFile(path=str(path), data=data, alt=alt, mime=mime)
+    except (OSError, ValueError) as exc:
+        # ValueError covers a path the OS refuses outright, e.g. an embedded NUL.
+        logger.warning("outbound file %s could not be inspected: %s", path, exc)
+        return Rejection(dest, REASON_UNREADABLE, "the file could not be read")
+
+
+def read_admitted_file(
+    dest: str,
+    path: Path,
+    root: ApprovedRoot | None,
+    read_cap: int,
+    over_reason: str,
+    over_detail: str,
+    opened_path_allowed: Callable[[str], bool] | None = None,
+) -> bytes | Rejection:
+    """The bytes of *path* if the single-file gate admits it, else a rejection.
+
+    The admission and read half of :func:`_inspect`, for every caller that reads
+    one local file an agent named: the Windows linked-ancestor screen, the leaf
+    link check, ``is_sensitive_path``, the symlink and regular-file checks, then
+    the descriptor-pinned read inside *root* (``None`` pins nothing), bounded by
+    *read_cap*. A file over the cap is refused with *over_reason* and
+    *over_detail*. *path* must already have passed :func:`local_path` and the
+    caller's root lookup; nothing here checks what the bytes are.
+    *opened_path_allowed*, when given, is asked of the opened descriptor's real
+    path before any byte is read (``safe_read_file_bytes_nolink``).
+    """
     try:
         # A linked ANCESTOR defeats local_destination's lexical UNC screen:
         # the destination is not itself UNC-shaped -- only the link's target
@@ -1287,6 +1326,7 @@ def _inspect(
                 within_root=root.read_root if root is not None else None,
                 within_root_is_canonical=root.read_root_is_canonical if root is not None else False,
                 max_bytes=read_cap,
+                opened_path_allowed=opened_path_allowed,
             )
         except FileTooLargeError:
             return Rejection(dest, over_reason, over_detail)
@@ -1294,14 +1334,7 @@ def _inspect(
             # Refused by the read gate: a hardlinked inode, a non-regular file, a
             # final-component swap since the checks above, or simply unreadable.
             return Rejection(dest, REASON_UNREADABLE, "the file could not be read safely")
-        mime = sniff_raster_mime(data[:SNIFF_BYTES])
-        if mime is None:
-            return Rejection(dest, REASON_NOT_RASTER, "not a PNG, JPEG, GIF, WebP or BMP image")
-        if _payload_is_flagged(data):
-            return Rejection(
-                dest, REASON_SENSITIVE, "the file failed outbound content security checks"
-            )
-        return OutboundFile(path=str(path), data=data, alt=alt, mime=mime)
+        return data
     except (OSError, ValueError) as exc:
         # ValueError covers a path the OS refuses outright, e.g. an embedded NUL.
         logger.warning("outbound file %s could not be inspected: %s", path, exc)

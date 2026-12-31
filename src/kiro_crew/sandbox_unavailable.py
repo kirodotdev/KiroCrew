@@ -185,6 +185,28 @@ def _config_not_read() -> str:
         return CONFIG_UNREADABLE
 
 
+def _config_unread_cause() -> str:
+    """Why the config file does not parse and how to fix it, or ``""`` when it does.
+
+    For wording only, beside :func:`_config_not_read`. Names the first of
+    ``config.json`` and its overlay that is not UTF-8 text or not JSON, as the
+    gateway's own start report does. Blocking: reads both files.
+    """
+    try:
+        from kiro_crew.config.paths import data_home_display  # circular import, as above
+        from kiro_crew.config.syntax_report import find_config_syntax_errors
+
+        found = find_config_syntax_errors()
+        if not found:
+            return ""
+        shown = (
+            found[0].summary().replace(str(found[0].path), data_home_display(found[0].path.name))
+        )
+        return f"{shown} To fix it: {found[0].fix}, then save the file. "
+    except Exception:  # noqa: BLE001 - the refusal keeps its general wording
+        return ""
+
+
 #: Tiers whose sandbox leaves ``~/.ssh`` readable to the agent child. On these
 #: the forward is the default: a child that can already open the private key
 #: files gains nothing new from the agent socket except reach to keys that never
@@ -450,9 +472,12 @@ def _no_backend_guidance(include_optout: bool = True) -> str:
     execution, so the opt-out cannot help there, but the profile install (or the
     generic "install a backend" step) still can.
     """
+    from kiro_crew.config.paths import data_home_display
+
+    config_file = data_home_display("config.json")
     optout = (
         "As a last resort, agent.sandbox_allow_unsandboxed_exec=true in "
-        "~/.kiro/crew/config.json allows unsandboxed execution, but that removes "
+        f"{config_file} allows unsandboxed execution, but that removes "
         "the isolation this check exists to protect. "
     )
     if sys.platform == "win32":
@@ -464,7 +489,7 @@ def _no_backend_guidance(include_optout: bool = True) -> str:
         return (
             "Windows has no OS sandbox backend Kiro Crew can use, so "
             "agent.sandbox_allow_unsandboxed_exec is true by default here. Remove a "
-            "false value for it from ~/.kiro/crew/config.json, or set "
+            f"false value for it from {config_file}, or set "
             "agent.sandbox_allow_unsandboxed_exec=true there, then retry. "
         )
     if sys.platform.startswith("linux") and _apparmor_userns_restricted():
@@ -543,7 +568,7 @@ def _no_backend_guidance(include_optout: bool = True) -> str:
     return (
         "If this host genuinely lacks a sandbox backend, set "
         "agent.sandbox_allow_unsandboxed_exec=true in "
-        "~/.kiro/crew/config.json to explicitly allow unsandboxed "
+        f"{config_file} to explicitly allow unsandboxed "
         "execution, or install a supported sandbox backend "
         "(Linux user namespaces, or macOS sandbox-exec). "
     )
@@ -611,8 +636,9 @@ def agent_confinement_evidence(cgroup_path: str = "/proc/self/cgroup") -> str | 
     # The single name for the slice is sandbox_tiers (beside _IN_SANDBOX_MARKER),
     # a lower layer this module already depends on — never a literal.
     try:
-        with open(cgroup_path, encoding="utf-8") as fh:
-            if _CGROUP_AGENTS_SLICE in fh.read():
+        # Bytes: the kernel prints a group's path raw, so it need not be UTF-8.
+        with open(cgroup_path, "rb") as fh:
+            if _CGROUP_AGENTS_SLICE.encode() in fh.read():
                 return f"this process is in the {_CGROUP_AGENTS_SLICE} cgroup scope"
     except OSError:
         pass
@@ -641,8 +667,8 @@ def agent_confinement_is_kirocrew_own(cgroup_path: str = "/proc/self/cgroup") ->
     if os.environ.get(_IN_SANDBOX_MARKER):
         return True
     try:
-        with open(cgroup_path, encoding="utf-8") as fh:
-            return _CGROUP_AGENTS_SLICE in fh.read()
+        with open(cgroup_path, "rb") as fh:
+            return _CGROUP_AGENTS_SLICE.encode() in fh.read()
     except OSError:
         return False
 
@@ -908,8 +934,7 @@ SandboxUnavailableError.__module__ = "kiro_crew.sandbox"
 #: it is the ONE definition every consumer keys on — :func:`launcher_exit_line`
 #: (which :func:`launcher_refusal`, ``kiro_cli``'s probes and the sandboxed hook
 #: scan's runner in ``git_config_hooks.py`` read it through) and the clone
-#: probe's exit classifier in
-#: ``apps/builtins/auto_improvement/backend/clone_setup.py`` — and each prefix
+#: probe's exit classifier in the Auto-Improvement app — and each prefix
 #: is pinned against the generated launcher by a round-trip test so the tuple
 #: cannot drift from the script that emits it. ``sandbox: WARNING`` is
 #: deliberately absent: the launcher warns and then still runs the child.
@@ -951,7 +976,10 @@ def launcher_exit_line(output: str) -> str | None:
 
 #: The pin's refusal of a changed object of the same kind at a sealed name, up to the
 #: name and after it (``sandbox_launcher_parts.pinned_mounts._pin_mount_path``). A changed
-#: kind goes on ``"saw, and it is not even"`` instead, so it never matches.
+#: kind goes on ``"saw, and it is not even"`` instead, so it never matches. The launcher
+#: follows a link to its target, so a file swapped for a link (or a link for a file) is
+#: judged by what the link reaches and can print this line: callers also read what the
+#: name holds (:func:`published_config_files`).
 _CHANGED_OCCUPANT_HEAD = "sandbox: BLOCKED -- cannot pin "
 _CHANGED_OCCUPANT_TAIL = (
     " to mask it: a DIFFERENT object holds that name than the one the pass that "
@@ -963,8 +991,9 @@ def published_config_files() -> dict[str, tuple[int, int]]:
     """The ``(dev, ino)`` of each published config name that holds a regular file now.
 
     The names are ``config.write_provenance.PUBLISHED_LEAVES`` under the data home. A
-    caller takes this just before it builds a launch, for :func:`refused_by_config_save`.
-    A name that is absent, unreadable, a link or anything but a regular file is left out.
+    caller takes this just before it builds a launch, for :func:`refused_by_config_save`;
+    :func:`launcher_refusal` reads it when it classifies a refusal line. A name that is
+    absent, unreadable, a link or anything but a regular file is left out.
     """
     files: dict[str, tuple[int, int]] = {}
     for name in _published_file_record()[2]:
@@ -1080,6 +1109,12 @@ def launcher_refusal(output: str) -> tuple[str, str, str] | None:
     * A broken parent/child handshake (``FATAL ... did not publish``) is
       ``transient``: the pipe protocol failed, which says nothing about the
       host and self-heals on the next spawn.
+    * The pin's refusal of a changed object of the same kind at a published
+      config name that holds a regular file now (:func:`published_config_files`)
+      is ``transient`` too: a save by another process (``kirocrew config set``)
+      landed between the spawn's pass and its pin, and a fresh pass and pin are
+      the same spawn a moment later. The launcher follows a link to its target,
+      so a name a link holds now prints the same line and stays ``no_backend``.
     * A refusal about HOST STATE is NOT a sandbox failure at all — a hardlinked
       credential, an unreadable ``known_hosts``: the sandbox worked and found
       something it must not paper over. A command the kernel will not exec is
@@ -1101,6 +1136,11 @@ def launcher_refusal(output: str) -> tuple[str, str, str] | None:
         return ("transient", line, "") if "did not publish" in line else None
     if "hardlink" in line:
         return None
+    if any(
+        line.startswith(f"{_CHANGED_OCCUPANT_HEAD}{name}{_CHANGED_OCCUPANT_TAIL}")
+        for name in published_config_files()
+    ):
+        return ("transient", line, "")
     match = _LAUNCHER_REFUSAL_RE.match(line)
     if match is None:
         return ("no_backend", line, "")

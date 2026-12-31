@@ -1,0 +1,35 @@
+[package]
+name = "kirocrew-channel-slack"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Slack as a Kiro Crew channel MCP server (Rust build of kirocrew_channel_slack)."
+publish = false
+
+[[bin]]
+name = "kirocrew-channel-slack"
+path = "src/main.rs"
+
+# Exact pins, all MIT or Apache-2.0 (Cargo.lock holds the full tree).
+[dependencies]
+rmcp = { version = "=3.14.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
+tokio = { version = "=1.54.2", features = ["rt", "macros", "net", "time", "sync", "process", "fs", "io-util"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "json", "form"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["preserve_order", "raw_value"] }
+futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
+url = "=2.5.9"
+libc = "=0.2.191"
+# The ASCII-only IDNA back end: Slack's hosts are ASCII, and the default one pulls
+# in ICU4X (Unicode-3.0), which the dependency license gate does not accept.
+idna_adapter = "=1.0.0"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

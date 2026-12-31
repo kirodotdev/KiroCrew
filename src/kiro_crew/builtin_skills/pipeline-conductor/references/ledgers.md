@@ -16,9 +16,10 @@ which is mounted only on a Bot's own chat session (with `agent.crew_panel`
 on). The `kirocrew-pipeline-conductor` agent spec mounts `@kirocrew-core`,
 `@kirocrew-dashboard` and `@kirocrew-work` and not that server, so in an ordinary
 dashboard chat neither tool exists. Check your tool list once at startup: if
-`panel_publish` is absent, skip the rest of this section, say in your first report
-that the board carries counts but no `you` lines, and put each "a person must act
-on this" item in the digest and in `decisions.md` instead.
+`panel_publish` is absent even after you load it as the `[TOOL NAMES]` block says,
+skip the rest of this section, say in your first report that the board carries
+counts but no `you` lines, and put each "a person must act on this" item in the
+digest and in `decisions.md` instead.
 
 `panel_publish` with template `kirocrew-pipeline-conductor` takes exactly four keys,
 and nothing else — an unknown key is refused and the refusal names it:
@@ -53,7 +54,7 @@ Three mechanics decide whether that record is still there next cycle, and all
 three fail silently.
 
 **Read the ledger at the TOP of every cycle, before the probe.** The
-`[work ledger]` block prefixed onto a nudge turn is a teaser, not the record:
+`[session ledger]` block prefixed onto a nudge turn is a teaser, not the record:
 **1600 chars total**, every field truncated to **300 chars**, and only the
 **last 3** `tried` entries. A fleet's item table does not fit in that. "PROBE
 FIRST" ranks the probe above worker transcripts, not above the ledger — a fired

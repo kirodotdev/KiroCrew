@@ -7,7 +7,9 @@
 path keeps the Normal it starts on today, a ceiling that denies Reads leaves the chat
 on Normal and says so in the reply, and a declared YOLO grant is never touched. A
 stored Trust opens the owner's chat on Trust with the owner marker
-(``_trust_owner_set``), and no other creation path gets either.
+(``_trust_owner_set``), and no other creation path gets either, except a Shared Crew
+teammate's own plain create in a session while their access is live (a maintainer's
+decision), recorded under their own name.
 """
 
 from __future__ import annotations
@@ -142,7 +144,13 @@ async def test_a_create_that_is_not_a_plain_new_chat_keeps_normal(state, sel, bo
 
 
 @pytest.mark.asyncio
-async def test_a_teammates_new_chat_keeps_normal(state, sel, _floor_monkeypatch) -> None:
+async def test_a_caller_the_gate_passes_but_no_admitted_teammate_keeps_normal(
+    state, sel, _floor_monkeypatch
+) -> None:
+    """A create the owner gate lets through from someone the gateway names no admitted
+    teammate (no live invite behind them) seeds nothing: only the owner's own browser and
+    an admitted teammate in a session take the default (the teammate's own create is
+    pinned below)."""
     from kiro_crew.shared_crew import teammate_access
 
     _floor_monkeypatch.setattr(teammate_access, "teammate_passes_owner_gate", lambda r: True)
@@ -211,24 +219,44 @@ async def test_opening_a_chat_never_touches_a_yolo_grant(state, sel, _floor_monk
 
 
 @pytest.mark.parametrize(
-    "raw, want",
+    "raw, stored, start",
     [
-        ("trust_reads", "trust_reads"),
-        ("normal", "normal"),
-        ("trust", "trust"),
-        ("yolo", "normal"),
-        (1, "normal"),
-        (None, "normal"),
+        ("trust_reads", "trust_reads", "trust_reads"),
+        # The old default a full save wrote into every config: All chats was never pressed.
+        ("normal", "off", "normal"),
+        ("normal_all_chats", "normal_all_chats", "normal"),
+        ("trust", "trust", "trust"),
+        ("approve_for_me", "approve_for_me", "approve_for_me"),
+        ("off", "off", "normal"),
+        ("yolo", "off", "normal"),
+        (1, "off", "normal"),
+        (None, "off", "normal"),
     ],
 )
-def test_the_stored_value_reads_as_normal_unless_it_is_a_start_mode(raw: object, want: str) -> None:
+def test_a_stored_mode_reads_as_on_and_anything_else_as_off(
+    raw: object, stored: str, start: str
+) -> None:
+    # An existing value reads as that mode's All chats being on; All chats off,
+    # or a value that is no mode, starts new chats on Normal.
     built = _build_dashboard_config(set(), {"default_approval_mode": raw})
-    assert built.default_approval_mode == want
-    assert chat_default_mode.configured_mode(SimpleNamespace(dashboard=built)) == want
+    assert built.default_approval_mode == stored
+    assert chat_default_mode.configured_mode(SimpleNamespace(dashboard=built)) == start
 
 
-def test_an_absent_key_reads_as_normal() -> None:
-    assert _build_dashboard_config(set(), {}).default_approval_mode == "normal"
+def test_the_picker_names_normal_on_all_chats_normal() -> None:
+    from kiro_crew.config.sections_dashboard import all_chats_choice, all_chats_stored
+
+    # A Normal press is stored apart from a bare "normal", and the picker reads it back.
+    assert all_chats_stored("normal") == "normal_all_chats"
+    assert all_chats_choice(all_chats_stored("normal")) == "normal"
+    for choice in ("off", "trust_reads", "approve_for_me", "trust"):
+        assert all_chats_choice(all_chats_stored(choice)) == choice
+
+
+def test_an_absent_key_reads_as_all_chats_off() -> None:
+    built = _build_dashboard_config(set(), {})
+    assert built.default_approval_mode == "off"
+    assert chat_default_mode.configured_mode(SimpleNamespace(dashboard=built)) == "normal"
     assert chat_default_mode.configured_mode(SimpleNamespace()) == "normal"
 
 
@@ -272,9 +300,10 @@ async def test_a_stored_trust_reaches_no_create_but_the_owners_plain_one(
 
 
 @pytest.mark.asyncio
-async def test_a_teammates_new_chat_never_takes_a_stored_trust(
+async def test_a_caller_the_gate_passes_but_no_admitted_teammate_never_takes_a_stored_trust(
     state, cfg, sel, _floor_monkeypatch
 ) -> None:
+    """As above, for a stored Trust: neither Trust nor the owner marker."""
     from kiro_crew.shared_crew import teammate_access
 
     cfg.dashboard.default_approval_mode = "trust"
@@ -346,11 +375,13 @@ async def test_a_seed_by_default_never_writes_the_owner_marker(state, cfg, sel) 
 
 
 @pytest.mark.asyncio
-async def test_a_teammate_cannot_set_the_owners_start_mode(
+async def test_a_caller_the_gate_passes_but_no_admitted_teammate_cannot_set_the_start_mode(
     tmp_path, sel, _floor_monkeypatch
 ) -> None:
-    """A Shared Crew teammate passes the owner gate but may not choose the owner's
-    start mode, so config.json never takes it from them."""
+    """A caller the owner gate passes who is no admitted teammate (no live invite behind
+    them), and a relayed pane, may not choose the start mode, so config.json never takes
+    it from them; the owner's save lands. An admitted teammate's save is pinned in
+    ``test_teammate_crew_wide_writes``."""
     from unittest.mock import patch
 
     from kiro_crew.dashboard.handlers import files as files_mod
@@ -481,4 +512,80 @@ async def test_a_named_start_mode_that_is_not_seedable_seeds_nothing(state, sel,
 
     slot = _born(state, before)
     assert (slot._trust, slot._trust_reads) == (False, False)
+    assert sel.mode_changes() == []
+
+
+# --- A Shared Crew teammate's own new chat in a session ------------------------------
+
+
+def _teammates_create(state: Any, *, headers: dict | None = None, internal: bool = False) -> Any:
+    """A teammate's browser create of a plain chat, as the SSM gate publishes it."""
+    from aiohttp.test_utils import make_mocked_request
+    from teammate_caller import publish_teammate
+
+    app = web.Application()
+    app["state"] = state
+    request = make_mocked_request("POST", "/api/chat/slots", headers=headers or {}, app=app)
+    publish_teammate(request)
+    if internal:
+        request["internal_auth"] = True
+    return request
+
+
+@pytest.fixture
+def admitted(_floor_monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A live invite for the teammate ``publish_teammate`` names."""
+    from teammate_caller import TEAMMATE_INVITE, enable_teammates
+
+    from kiro_crew.shared_crew import ssm_invites
+
+    enable_teammates(_floor_monkeypatch)
+    _floor_monkeypatch.setattr(ssm_invites, "_cache", {TEAMMATE_INVITE: {"secret_sha256": "x"}})
+    return ssm_invites
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["trust_reads", "trust"])
+async def test_a_teammates_new_chat_in_a_session_opens_on_the_saved_default(
+    state, cfg, sel, admitted, mode
+) -> None:
+    """A teammate with live access who opens a plain chat in a session gets the saved
+    new-chat default, as the owner does, recorded under their own name."""
+    cfg.dashboard.default_approval_mode = mode
+    slot = state.get_or_create_slot("teammates-new")
+    request = _teammates_create(state)
+
+    assert await chat_default_mode.seed_new_chat(state, request, slot, cfg, None) == ""
+
+    assert slot._trust_reads is (mode == "trust_reads")
+    assert slot._trust is (mode == "trust")
+    ((caller, operation),) = sel.mode_changes()
+    assert caller == f"{chat_default_mode.SEED_CALLER}:{request['user']}"
+    assert operation == f"mode_change:{mode}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["access-ended", "outside-a-session", "app-secret", "internal-caller"]
+)
+async def test_a_teammates_new_chat_otherwise_stays_on_normal(
+    state, cfg, sel, admitted, case
+) -> None:
+    """No live access, no session (a Bot's chat), or a create an app or an internal
+    caller sent: the chat opens on Normal and nothing is recorded."""
+    cfg.dashboard.default_approval_mode = "trust"
+    slot = state.get_or_create_slot("teammates-new")
+    if case == "access-ended":
+        admitted._cache.pop(next(iter(admitted._cache)))
+    if case == "outside-a-session":
+        slot.mode = "member"
+    request = _teammates_create(
+        state,
+        headers={"X-Internal-Secret": "x"} if case == "app-secret" else None,
+        internal=case == "internal-caller",
+    )
+
+    assert await chat_default_mode.seed_new_chat(state, request, slot, cfg, None) == ""
+
+    assert slot._trust is False and slot._trust_reads is False
     assert sel.mode_changes() == []

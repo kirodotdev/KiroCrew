@@ -291,7 +291,8 @@ class TestRetryWiring:
             "${{ steps.review_retry.outputs.execution_file"
             " || steps.review.outputs.execution_file }}"
         )
-        assert _step("Capture and redact review output")["env"]["EXEC_FILE"] == both
+        capture = _step("Capture and redact review output")["env"]["EXEC_FILE"]
+        assert capture == both.replace("{{ ", "{{ steps.round.outputs.exec_file || ")
         assert _step("Detect turn-budget exhaustion")["env"]["REVIEW_EXEC"] == both
 
     def test_no_permission_was_widened(self) -> None:

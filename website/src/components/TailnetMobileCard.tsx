@@ -38,6 +38,7 @@ import { WorkConfirmDeclined } from '../utils/workInFlight'
 import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { copyToClipboard } from '../utils/clipboard'
 import { useAppSelector } from '../store'
+import { useLinkRedeemed } from '../hooks/useLinkRedeemed'
 
 /** Copy-to-clipboard button with a transient confirmation tick.
  *
@@ -310,6 +311,9 @@ function writeInviteExpanded(expanded: boolean): void {
 export function TailnetMobileCard() {
   const qc = useQueryClient()
   const [qr, setQr] = useState<TailnetMobileQr | null>(null)
+  // Once the phone has opened the code, the code comes off screen and the card
+  // says so, until the next code is made.
+  const { redeemed: phoneSignedIn, error: signInCheckError } = useLinkRedeemed(qr?.url, qr?.link_window_secs ?? 300)
   // One state, so a later error never keeps an earlier one's Fix this.
   const [failure, setFailure] = useState<ActionFailure>(NO_FAILURE)
   const { confirm, confirmDialog } = useConfirm()
@@ -522,6 +526,7 @@ export function TailnetMobileCard() {
           invalidate()
         }}
         aria-label={rowLabel}
+        data-setting-id="instances.phone-access"
         className="flex items-center gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-muted hover:text-text"
       >
         <Smartphone className="lucide-inline shrink-0" />
@@ -543,7 +548,7 @@ export function TailnetMobileCard() {
     clearOverrides.isPending
 
   return (
-    <Card>
+    <Card data-setting-id="instances.phone-access">
       <CardTitle>
         <Smartphone className="lucide-inline" />
         {i18nT('components.tailnetMobile.card_title')}
@@ -771,7 +776,13 @@ export function TailnetMobileCard() {
           ) : null}
 
           {/* ── The QR itself ───────────────────────────────────────────── */}
-          {qr ? (
+          {qr && phoneSignedIn ? (
+            <p role="status" className="mt-4 flex items-center gap-1 border-t border-border pt-3 text-ok">
+              <Check className="lucide-inline" />
+              {i18nT('components.tailnetMobile.phone_signed_in')}
+            </p>
+          ) : null}
+          {qr && !phoneSignedIn ? (
             <div className="mt-4 border-t border-border pt-3">
               {/* Shown at its natural size, never a fixed box: the server draws
                   each module as a whole number of pixels, and squeezing the code
@@ -798,6 +809,15 @@ export function TailnetMobileCard() {
                   {i18nT('components.tailnetMobile.hide_qr')}
                 </Btn>
               </div>
+              {/* The card would otherwise keep the code up with nothing to say
+                  why it never turns into the signed-in line. */}
+              <ErrorNotice
+                className="mt-2"
+                message={signInCheckError ? i18nT('components.tailnetMobile.sign_in_check_failed') : null}
+                report={reportForError(signInCheckError)}
+                askAgent
+                testId="tailnet-mobile-sign-in-check-error"
+              />
             </div>
           ) : null}
 

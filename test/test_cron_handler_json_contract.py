@@ -58,6 +58,7 @@ def _cron_app(handler, route: str, **store) -> web.Application:
         crons=SimpleNamespace(**store),
         push_refresh=MagicMock(),
         ack_notification=AsyncMock(),
+        _notification_log=[],
     )
     app.router.add_route("*", route, handler)
     return as_owner(app)

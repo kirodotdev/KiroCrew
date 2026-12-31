@@ -11,6 +11,7 @@ Every helper is read from ``change_cards`` at call time, so a test's patch of
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -25,12 +26,14 @@ async def propose_in_slot(
     reason: Any,
     app: Any = None,
     claim: Callable[[], Awaitable[Callable[[], Awaitable[None]]]] | None = None,
+    heartbeat_untouched: bool = False,
 ) -> dict[str, Any]:
     """Propose one card of *kind* in *slot_key* and return its public record.
 
     Raises ``CardError`` or ``CardCatalogError`` with the refusal. *app* is passed
     to the readers of the kinds that need one; *claim* is
-    :func:`change_cards.propose_for_caller`'s, with the same contract.
+    :func:`change_cards.propose_for_caller`'s, with the same contract;
+    *heartbeat_untouched* is :func:`change_cards.build`'s.
     """
     from kiro_crew.dashboard.handlers import change_cards as routes
 
@@ -42,11 +45,18 @@ async def propose_in_slot(
     ):
         raise routes.CardError(403, "app_only", "only the owner can propose this change")
     try:
-        params = catalog.validate_params(kind, params)
+        if kind == catalog.KIND_OWNER_ACTION:
+            # An app's own kind is read from its manifest: off the event loop, where the
+            # read waits out a Windows sharing violation (``read_bytes_with_retry``).
+            params = await asyncio.to_thread(catalog.validate_params, kind, params)
+        else:
+            params = catalog.validate_params(kind, params)
         params = await cards.resolve_params(kind, params)
         cards.check_param_text(params)
         reason = cards.clean_reason(reason)
-        preview, before, context = await cards.build(kind, params, state=state, app=app)
+        preview, before, context = await cards.build(
+            kind, params, state=state, app=app, heartbeat_untouched=heartbeat_untouched
+        )
         await routes._settle_state(state)
     except catalog.CardCatalogError as exc:
         if exc.code == "no_change":
@@ -77,10 +87,13 @@ async def propose_in_slot(
         await store.flush(strict=True)
     except routes.CardError as exc:
         # Never shown, never in the transcript: the proposal did not happen.
-        store.discard(rec["id"])
+        for reopened in store.discard(rec["id"]):
+            await routes._broadcast(state, store.public(reopened))
         if undo_claim is not None:
             await undo_claim()
         raise routes.CardError(exc.status, exc.code, "the change card could not be saved")
+    for closed in store.take_replaced(rec["id"]):
+        await routes._broadcast(state, store.public(closed))
     public = store.public(rec)
     # The card is part of the conversation from here on: its row lands at this
     # point of the transcript, before the frame that makes it live.

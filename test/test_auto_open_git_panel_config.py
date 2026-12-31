@@ -42,7 +42,7 @@ def test_auto_open_git_panel_default_false():
 
 
 def test_auto_open_git_panel_save_load(cfg_file):
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     cfg.dashboard.auto_open_git_panel = True
     cfg.save()
 
@@ -125,3 +125,20 @@ async def test_handler_get_returns_auto_open_git_panel(handler_app, cfg_file):
         assert resp.status == 200
         body = await resp.json()
         assert body["auto_open_git_panel"] is True
+
+
+@pytest.mark.asyncio
+async def test_handler_put_refuses_a_field_config_local_json_sets(handler_app, cfg_file):
+    # config.local.json merges over config.json, so a base write would not take
+    # effect: 409 and the value not written, not a 200 that the next GET undoes.
+    from kiro_crew.config.loader import config_dir
+
+    local = json.dumps({"dashboard": {"auto_open_git_panel": False}})
+    (config_dir() / "config.local.json").write_text(local, encoding="utf-8")
+    async with TestClient(TestServer(handler_app)) as client:
+        resp = await client.put("/api/dashboard/config", json={"auto_open_git_panel": True})
+        body = await resp.json()
+    assert resp.status == 409
+    assert body["code"] == "config_overlay_owned"
+    stored = json.loads(cfg_file.read_text(encoding="utf-8")).get("dashboard", {})
+    assert stored.get("auto_open_git_panel") is not True

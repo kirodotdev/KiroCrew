@@ -327,7 +327,9 @@ export function MemoryStoreNotices({ store }: { store: string }) {
     <>
       <MemoryScopeNotice error={stores.error} />
       {queryReadFailed(stores) && selected && <Btn className="min-h-11 w-fit aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={stores.isFetching || undefined} onClick={() => { if (!stores.isFetching) void stores.refetch() }}>{i18nT('memoryV2.retry_identity')}</Btn>}
-      {selected && !selected.exists && (
+      {/* No hand-off: these notices share a page with editable memory documents. */}
+      <ErrorNotice message={selected?.unavailable_reason && i18nT('pages.overview.memoryStoreCard.this_store_is_declared_but_its_database_could_no')} />
+      {selected && !selected.exists && !selected.unavailable_reason && (
         <p className="text-[12px] leading-relaxed text-warn">
           {i18nT('pages.overview.memoryStoreCard.this_store_has_no_database_file_that_can_be_read')}
         </p>

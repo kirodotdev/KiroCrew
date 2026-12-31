@@ -113,6 +113,7 @@ from kiro_crew.subagent_persistence_tombstones import (
     PARENT_END_TOMBSTONE_CAUSE,
     RESTART_TOMBSTONE_CAUSE,
     _finite_time,
+    _forget_inherited_session_record,
     clear_leaked_process,
     clear_tombstone,
     delete_agent_folder,
@@ -1106,7 +1107,7 @@ def prune_stale_tombstones(
                     from kiro_crew.subagent_worktree import remove_recorded_worktree
 
                     remove_recorded_worktree(
-                        d.name, _parse_run_worktree_file(d / _RUN_WORKTREE_FILE)
+                        d.name, _parse_run_worktree_file(d / _RUN_WORKTREE_FILE, unmade=True)
                     )
                     shutil.rmtree(d, ignore_errors=True)
                     if not d.exists():
@@ -1115,6 +1116,7 @@ def prune_stale_tombstones(
                             _delete_panel_dismissal(d.name)
                             _LIVE_CLEANUP_IDENTITIES.pop(d.name, None)
                             _LIVE_CLEANUP_HINTS.discard(d.name)
+                        _forget_inherited_session_record(d.name)
                     pruned += 1
                 finally:
                     _release_retention_locks(retention_holders)

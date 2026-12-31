@@ -43,6 +43,7 @@ import { chromium } from 'playwright'
 import { writeFileSync } from 'node:fs'
 import { serveDist } from './lib/serve-dist.mjs'
 import { json, makeFixedApi, handleBootRoute } from './lib/boot-api.mjs'
+import { sendSlotList } from './lib/short-list.mjs'
 
 // mise's node injects LD_LIBRARY_PATH at its own bundled libstdc++, which is
 // older than the system Mesa needs; children inherit it, so scrub it here.
@@ -83,15 +84,10 @@ const ROUTES = [
   { path: '/capabilities?tab=knowledge', name: 'knowledge' },
   { path: '/apps/library', name: 'apps-library' },
   { path: '/members', name: 'members' },
-  // Built-in app pages: one per entry in src/apps/builtinRegistry.ts. Each one
-  // whose page reads a shape the generic `[]` / `{}` fallback cannot satisfy has
-  // its answers in APP_FIXTURES below, so it renders its real page rather than
-  // an error boundary or a "could not reach the backend" notice.
+  // Built-in app pages: one per entry in src/apps/builtinRegistry.ts, and the core
+  // pages of the pop-out table.
   { path: '/channels', name: 'app-channels', ready: 'No channels yet' },
-  { path: '/auto-improvement', name: 'app-auto-improvement', ready: 'Measures a repository before it changes it' },
-  { path: '/aws-control', name: 'app-aws-control', ready: 'sandbox-dev' },
   { path: '/workflows', name: 'app-workflows', ready: 'Run a workflow to see its phases' },
-  { path: '/dev-fleet', name: 'app-dev-fleet', ready: 'Manage the git worktrees' },
   { path: '/projects', name: 'app-task-runner', ready: 'No runs yet' },
 ]
 
@@ -122,39 +118,6 @@ const detail = {
     { role: 'assistant', ts: t0 + 8, content: 'Two comments are open. Reply in the composer when you want me to address them.' },
   ],
 }
-
-/**
- * Per-app answers, keyed by exact pathname. The generic fallback answers `[]` or
- * `{}`, which some app pages index straight into (`.messages.sent`,
- * `.entries.forEach`, `.provision.state`) and so crash on. Each fixture carries
- * one populated row where the page has a list, so the gate also checks the
- * surface a row is drawn on, not only the empty state.
- */
-const ACC = '111122223333'
-const nullSummary = { storage: null, sites: null, tasks: null, costMonthToDate: null }
-const APP_FIXTURES = new Map([
-  ['/api/apps/aws-control/accounts', {
-    accounts: [{
-      account: ACC, name: 'sandbox-dev', health: 'ok', summary: nullSummary,
-      profiles: [{ name: 'sandbox-dev', region: 'us-west-2', kind: 'sso', identityOk: true, account: ACC, arn: `arn:aws:sts::${ACC}:assumed-role/Dev/dev`, detail: '', default: true }],
-    }],
-    totals: { accounts: 1, profiles: 1, profilesHealthy: 1 },
-    generatedAt: '2026-01-01T00:00:00Z',
-  }],
-  ['/api/apps/aws-control/profiles/available', { profiles: [], registeredCount: 1, max: 10, supported: true }],
-  ['/api/aws/consent', {
-    service: 's3', serviceLabel: 'Amazon S3', profile: 'sandbox-dev', credentialSource: 'profile sandbox-dev',
-    region: 'us-west-2', account: ACC, arn: `arn:aws:sts::${ACC}:assumed-role/Dev/dev`, identityResolved: true,
-    identityDetail: '', granted: true, reason: '', revokedOnAccountChange: false,
-    grant: { account: ACC, region: 'us-west-2', profile: 'sandbox-dev', granted_at: '2026-01-01T00:00:00Z' },
-  }],
-  ['/api/apps/aws-control/costs/' + ACC, { fresh: true, monthToDate: 12.5, projected: 30, currency: 'USD', byService: [], fetchedAt: '2026-01-01T00:00:00Z' }],
-  ['/api/apps/aws-control/drive/' + ACC, {
-    exists: true, bucket: `kirocrew-drive-${ACC}-usw2`, region: 'us-west-2',
-    usage: { bytes: 0, objects: 0, sections: { drive: { objects: 0, bytes: 0 }, library: { objects: 0, bytes: 0 }, backup: { objects: 0, bytes: 0 } } },
-  }],
-  ['/api/apps/aws-control/shares', { checked: true, shares: [] }],
-])
 
 /** Runs in the page: returns every element that is a card in a reference theme and nothing in kiro-light. */
 function probe({ references, minDelta, minSide }) {
@@ -304,13 +267,12 @@ for (const route of ROUTES) {
   const page = await context.newPage()
   const pageErrors = []
   page.on('pageerror', e => pageErrors.push(String(e).slice(0, 300)))
-  await page.routeWebSocket(/\/api\/ws/, () => {})
+  await page.routeWebSocket(/\/api\/ws/, ws => sendSlotList(ws, slots))
   await page.route('**/api/**', r => {
     const path = new URL(r.request().url()).pathname
     if (path === '/api/chat/slots') return json(r, slots)
     if (path.startsWith('/api/chat/slots/')) return json(r, detail)
     if (path === '/api/theme/boot') return json(r, { mode: 'light', color: 'kiro', theme: '' })
-    if (APP_FIXTURES.has(path)) return json(r, APP_FIXTURES.get(path))
     return handleBootRoute(r, path, { project: PROJECT, theme: 'light', fixedApi })
   })
   await page.addInitScript(slot => {

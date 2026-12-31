@@ -59,7 +59,7 @@ function RowIcon({ app }: { app: InstalledApp }) {
 }
 
 export default function UpdatesList({
-  rows, updatingAll, updatePending, connected, onUpdate, onUpdateAll,
+  rows, updatingAll, updatePending, connected, connecting = false, onUpdate, onUpdateAll,
 }: {
   /** The updatable Library rows (`useAppsData.updatables`) — non-empty; the page owns the empty state. */
   rows: LibraryApp[]
@@ -69,6 +69,8 @@ export default function UpdatesList({
   updatePending: string | null
   /** The gateway connection flag: offline, every update control is held and refuses. */
   connected: boolean
+  /** With `connected` false: the page's first socket is still opening (`useGatewayConnecting()`). */
+  connecting?: boolean
   /** Per-row update dispatch (`useAppUpdates.runUpdate`). */
   onUpdate: (name: string) => void
   /** The shared sequential batch (`useAppUpdates.updateAll`). */
@@ -88,7 +90,7 @@ export default function UpdatesList({
         <Btn
           className={`!bg-[var(--info)] !text-info-fg hover:!opacity-80 ${HELD}`}
           onClick={() => { if (connected && !updatingAll && !updatePending) onUpdateAll() }}
-          {...offlineProps(connected, offlineVerb, i18nT('pages.appsPage.update_all'))}
+          {...offlineProps(connected, offlineVerb, i18nT('pages.appsPage.update_all'), connecting)}
           aria-disabled={!!updatingAll || !connected || undefined}
           // A row's own update owns the single pending slot: a batch started
           // now would post that app a second time. Nobody pressed this button
@@ -126,7 +128,7 @@ export default function UpdatesList({
                 className={`!bg-[var(--info)] !text-info-fg hover:!opacity-80 shrink-0 ${HELD}`}
                 onClick={() => { if (connected && !busy) onUpdate(app.name) }}
                 title={i18nT('components.appstore.installedAppCard.update_to', { version: app._newVersion || app.version })}
-                {...offlineProps(connected, offlineVerb, i18nT('components.appstore.installedAppCard.update'))}
+                {...offlineProps(connected, offlineVerb, i18nT('components.appstore.installedAppCard.update'), connecting)}
                 // The pressed row is held rather than disabled, so it keeps
                 // focus while it runs and after a failed update leaves it here.
                 aria-disabled={updatePending === app.name || !connected || undefined}

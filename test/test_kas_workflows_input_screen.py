@@ -136,7 +136,8 @@ def test_the_step_screen_is_the_chat_screen(monkeypatch):
 
     seen: list[str] = []
 
-    def _screen(event, hooks, normalized, judged_title, regexes):
+    def _screen(event, hooks, normalized, judged_title, regexes, waived):
+        assert waived == frozenset(), "no mode of the chat passes a rule here"
         seen.append(event.tool_input)
         return None
 

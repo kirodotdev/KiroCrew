@@ -2,7 +2,7 @@
 
 The guard is the FRESHNESS counterpart to the stale-asset (vanish) watchdog: it
 warns when the served ``dist`` was built from a different ``website/`` tree than
-the running backend, and — unlike the vanish watchdog — never shuts down. These
+the running backend, and only warns: it posts no restart notice. These
 tests pin that warn-only contract, the ``website/``-tree identity (a
 backend-only commit stays silent), and the conservative "cannot verify → skip
 silently" behaviour on every unknown side of the comparison.

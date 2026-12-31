@@ -9,6 +9,7 @@ import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
 import { useWebSocket } from '../hooks/useWebSocket'
+import { useCountOpenHistoryPane } from '../hooks/historyPaneOpen'
 import { api } from '../api/client'
 
 vi.mock('../hooks/useTheme', () => ({ useTheme: () => ({ theme: 'dark', colorTheme: 'default', themeVersion: 0 }) }))
@@ -101,8 +102,9 @@ describe('useWebSocket turn_end refresh', () => {
     expect(keys).toContain(JSON.stringify(['kirocrewConfig']))
   })
 
-  it('history still fetches the Older Sessions listing', () => {
+  it('history still fetches the Older Sessions listing while a pane shows it', () => {
     const { ws } = openSocket()
+    renderHook(() => useCountOpenHistoryPane(true))
     act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['history'] } }) })
 
     expect(api.sessions).toHaveBeenCalledTimes(1)

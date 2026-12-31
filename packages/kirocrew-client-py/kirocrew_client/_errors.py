@@ -18,8 +18,9 @@ class CrewApiError(CrewError):
     ``status`` is the HTTP status. ``body`` is the parsed error model when the
     answer matches the spec (``models.Error`` under /v1, ``models.OAuthError``
     for local authorization), else None; ``raw`` is the decoded JSON, or None.
-    ``code`` is the Crew API error code or the OAuth error name. Handle a code
-    you do not know by its status: the set of codes is open.
+    ``code`` is the Crew API error code, the OAuth error name, or the ``code`` a
+    refusal sends beside its message in ``error``. Handle a code you do not
+    know by its status: the set of codes is open.
     """
 
     def __init__(self, response: httpx.Response, raw: Any, body: BaseModel | None) -> None:
@@ -33,9 +34,13 @@ class CrewApiError(CrewError):
             self.type: str | None = inner.get("type")
             self.message: str | None = inner.get("message")
             self.request_id: str | None = inner.get("request_id")
-        elif isinstance(inner, str):  # the OAuth error body
-            self.code, self.type = inner, "oauth_error"
-            self.message = raw.get("error_description")
+        elif isinstance(inner, str):
+            sibling = raw.get("code")
+            if isinstance(sibling, str) and sibling != inner:  # a message, and its code beside it
+                self.code, self.type, self.message = sibling, None, inner
+            else:  # the OAuth error body, which may repeat its error name as ``code``
+                self.code, self.type = inner, "oauth_error"
+                self.message = raw.get("error_description")
             self.request_id = None
         else:
             self.code = self.type = self.message = None
@@ -49,6 +54,22 @@ class CrewApiError(CrewError):
             + (f": {self.message}" if self.message else "")
             + (f" (request {self.request_id})" if self.request_id else "")
         )
+
+
+class StreamClosedError(CrewError):
+    """A chat stream closed before its turn's terminal event, so the reply it carried is cut off.
+
+    Terminal events are ``response.completed``, ``response.failed`` and
+    ``response.incomplete``. The server closes a chat stream without one when the
+    chat leaves the list or the credential fails its check. Resume with
+    ``response_id`` and ``starting_after=sequence_number``; either is None when unknown.
+    """
+
+    def __init__(self, response_id: str | None, sequence_number: int | None) -> None:
+        self.response_id = response_id
+        self.sequence_number = sequence_number
+        detail = f" (response {response_id}, after event {sequence_number})" if response_id else ""
+        super().__init__(f"the chat stream closed before the turn ended{detail}")
 
 
 class CrewResponseError(CrewError):

@@ -39,7 +39,9 @@ export const MAX_TEXT_PATTERN_LEN = 200
 export const SCAN_BUDGET_MS = 250
 /** A worker that has not started a batch by then never will (it failed to load). */
 export const WORKER_START_TIMEOUT_MS = 5000
-/** Flags an entry may carry, besides the implied `g`. Mirrors `_TEXT_PATTERN_FLAGS_RE`. */
+/** Flags an entry may carry, besides the implied `g`. Mirrors `_TEXT_PATTERN_FLAGS_RE`.
+ *  Three distinct letters at most, so `usable` refuses a longer value before this
+ *  runs: its no-repeat lookahead is quadratic in the value's length. */
 const FLAGS_RE = /^(?!.*(.).*\1)[giu]*$/
 const STORE_PREFIX = 'kirocrew:link-preview-text-off:'
 /** Answers kept. Past this no new text is scanned (it stays plain): clearing the
@@ -154,7 +156,7 @@ function recompute(): void {
  *  it matches the empty string is the worker's to find out (`scanTexts`), since
  *  that test runs the pattern. */
 function usable(source: string, flags: string): boolean {
-  if (!source || source.length > MAX_TEXT_PATTERN_LEN || !FLAGS_RE.test(flags)) return false
+  if (!source || source.length > MAX_TEXT_PATTERN_LEN || flags.length > 3 || !FLAGS_RE.test(flags)) return false
   try {
     void new RegExp(source, flags)
     return true

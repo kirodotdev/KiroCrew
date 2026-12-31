@@ -30,7 +30,10 @@ function modeGroup() {
 }
 
 describe('OnboardingFlow mode switch', () => {
-  beforeEach(() => { localStorage.removeItem('mc-onboarding-step') })
+  beforeEach(() => {
+    localStorage.removeItem('mc-onboarding-step')
+    sessionStorage.removeItem('mc-onboarding-step')
+  })
   afterEach(async () => { await i18next.changeLanguage('en') })
 
   it('marks only the chosen mode as pressed and follows a click', async () => {

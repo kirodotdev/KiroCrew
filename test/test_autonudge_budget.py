@@ -18,6 +18,7 @@ from autonudge_helpers import _structured_monitor, svc_fixture  # noqa: F401
 
 from kiro_crew import autonudge as _an
 from kiro_crew import autonudge_authz as _autonudge_mod
+from kiro_crew import platform_compat
 from kiro_crew.autonudge import (
     APPROVAL_STALL_REASON,
     AUTONUDGE_STOP_REASON,
@@ -158,11 +159,12 @@ def test_runtime_budget_exceeded_predicate():
 
 
 class _BudgetClock:
-    """Stands in for the model's ``time``: seconds pass only when the test says so."""
+    """Stands in for the model's ``time`` and awake clock: seconds pass only when told."""
 
     def __init__(self) -> None:
         self._wall = 1_800_000_000.0
         self._mono = 5_000.0
+        self._awake = 5_000.0
 
     def time(self) -> float:
         return self._wall
@@ -170,9 +172,19 @@ class _BudgetClock:
     def monotonic(self) -> float:
         return self._mono
 
+    def awake_now(self) -> float:
+        return self._awake
+
     def advance(self, passed: float, *, step: float = 0.0) -> None:
         self._mono += passed
+        self._awake += passed
         self._wall += passed + step
+
+    def suspend(self, secs: float, *, monotonic_counts_it: bool) -> None:
+        """The host sleeps: the wall clock moves, ``time.monotonic()`` too on Windows."""
+        self._wall += secs
+        if monotonic_counts_it:
+            self._mono += secs
 
 
 @pytest.mark.parametrize(
@@ -196,6 +208,7 @@ def test_runtime_budget_is_measured_on_the_monotonic_clock(monkeypatch, passed, 
 
     clock = _BudgetClock()
     monkeypatch.setattr(model, "time", clock)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.awake_now)
     loop = NudgeLoop(
         id="x", slot_key="s", message="m", created_ts=clock.time(), max_runtime_secs=3600
     )
@@ -210,6 +223,7 @@ def test_runtime_budget_counts_the_time_spent_before_a_load(monkeypatch):
 
     clock = _BudgetClock()
     monkeypatch.setattr(model, "time", clock)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.awake_now)
     loop = NudgeLoop(
         id="x", slot_key="s", message="m", created_ts=clock.time() - 1800, max_runtime_secs=3600
     )
@@ -218,10 +232,12 @@ def test_runtime_budget_counts_the_time_spent_before_a_load(monkeypatch):
     assert runtime_budget_exceeded(loop) is True
 
 
-def test_a_suspend_spends_no_runtime_budget_until_a_restart(monkeypatch):
+@pytest.mark.parametrize("monotonic_counts_it", [False, True], ids=["linux_macos", "windows"])
+def test_a_suspend_spends_no_runtime_budget_until_a_restart(monkeypatch, monotonic_counts_it):
     """The runtime budget is awake time while the gateway runs, and wall time across a restart.
 
-    On Linux and macOS a host suspend moves the wall clock and not the monotonic one.
+    A host suspend moves the wall clock and not the awake clock; ``time.monotonic()``
+    counts it on Windows and not on Linux and macOS.
     A loop 30 min into a 1 h budget that sleeps 8 h wakes with its 30 min left; a
     restart after the same sleep reads the stored ``created_ts`` on the wall clock
     and finds the budget spent.
@@ -230,10 +246,11 @@ def test_a_suspend_spends_no_runtime_budget_until_a_restart(monkeypatch):
 
     clock = _BudgetClock()
     monkeypatch.setattr(model, "time", clock)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.awake_now)
     created = clock.time() - 1800
     loop = NudgeLoop(id="x", slot_key="s", message="m", created_ts=created, max_runtime_secs=3600)
     assert runtime_budget_exceeded(loop) is False
-    clock.advance(0.0, step=8 * 3600.0)
+    clock.suspend(8 * 3600.0, monotonic_counts_it=monotonic_counts_it)
     assert runtime_budget_exceeded(loop) is False, "the suspend spent the budget"
     restarted = NudgeLoop(
         id="x", slot_key="s", message="m", created_ts=created, max_runtime_secs=3600
@@ -375,6 +392,7 @@ async def test_a_released_hold_hands_back_the_time_it_really_held(
         clock = _HoldClock()
         for module in (model, timers, firing):
             monkeypatch.setattr(module, "time", clock)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         loop.created_ts = clock.time()
         assert runtime_budget_exceeded(loop) is False  # the timer's read in this process
         clock.advance(1200.0, step=before)
@@ -422,6 +440,7 @@ async def test_a_failed_resume_write_leaves_the_budget_clock_as_it_was(
         clock = _HoldClock()
         for module in (model, mutations):
             monkeypatch.setattr(module, "time", clock)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         loop.created_ts = clock.time() - age
         runtime_budget_exceeded(loop)  # the timer's read in this process
         await svc.update(loop.id, active=False, stopped_reason=stopped)
@@ -1124,6 +1143,7 @@ def test_a_prompt_loop_wakes_when_its_runtime_budget_runs_out(
     the timer one second after it does, so ``_timer`` stops the loop then."""
     manual_clock.install(monkeypatch, _timers)
     manual_clock.install(monkeypatch, _model)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     now = manual_clock.time()
     svc = AutoNudgeService(base_dir=tmp_path)
     armed: list[float | None] = []
@@ -1192,6 +1212,7 @@ async def test_a_prompt_loop_at_its_cycle_cap_wakes_soon_after_a_turn(
     otherwise stop it, and notify, every two minutes."""
     manual_clock.install(monkeypatch, _timers)
     manual_clock.install(monkeypatch, _model)
+    monkeypatch.setattr(platform_compat, "awake_now", manual_clock.monotonic)
     now = manual_clock.time()
     svc = AutoNudgeService(base_dir=tmp_path)
     armed: list[float | None] = []

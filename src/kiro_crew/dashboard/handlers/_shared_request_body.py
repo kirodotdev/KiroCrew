@@ -18,6 +18,7 @@ from typing import Any
 
 import aiohttp
 from aiohttp import web
+from aiohttp.http_exceptions import BadHttpMessage
 
 from kiro_crew.dashboard.upstream_read import read_capped_response  # noqa: F401
 
@@ -299,6 +300,26 @@ async def open_multipart(
         return None, web.json_response(
             {"error": _NOT_MULTIPART_ERROR, "code": "not_multipart"}, status=400
         )
+
+
+async def next_part(
+    reader: aiohttp.MultipartReader,
+) -> aiohttp.MultipartReader | aiohttp.BodyPartReader | None:
+    """``reader.next()``, answering a part aiohttp cannot parse with a coded 400.
+
+    aiohttp reads each part's boundary and headers here, after :func:`open_multipart`
+    took the envelope: a bad part header is ``BadHttpMessage`` (``InvalidHeader``,
+    ``LineTooLong``), a missing boundary ``ValueError``, and a ``_charset_`` part it
+    reads inline ``RuntimeError`` (too long) or ``AssertionError`` (under a boundary
+    over 28 characters). Raised, not returned, so a caller's cleanup still runs.
+    """
+    try:
+        return await reader.next()
+    except (AssertionError, BadHttpMessage, RuntimeError, ValueError):
+        raise web.HTTPBadRequest(
+            text=json.dumps({"error": "malformed multipart body", "code": "invalid_multipart"}),
+            content_type="application/json",
+        ) from None
 
 
 def string_field_error(field: str, value: object) -> web.Response | None:

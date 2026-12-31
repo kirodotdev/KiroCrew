@@ -447,7 +447,7 @@ describe('ChatPage — follow-up "start in worktree"', () => {
     await act(async () => {
       await followupProps!.onStartInWorktree({ ...ITEM, title: '!!! ???' }, 0)
     })
-    expect(apiMocks.createWorktree).toHaveBeenCalledWith('/repo/main', 'followup/suggestion')
+    expect(apiMocks.createWorktree).toHaveBeenCalledWith('/repo/main', expect.stringMatching(/^followup\/suggestion-[0-9a-f]{16}$/))
   })
 
   it('refuses before creating a session when the worktree returns no path', async () => {

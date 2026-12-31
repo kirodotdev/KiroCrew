@@ -25,6 +25,7 @@ const renderGeneral = () => renderWithProviders(<GeneralSettings />, { route: '/
 const zoomCtx = {
   zoom: 100,
   zoomSupported: true,
+  pageZoom: false,
   zoomIn: vi.fn(),
   zoomOut: vi.fn(),
   reset: vi.fn(),
@@ -57,6 +58,7 @@ const { mockUseTheme, DEFAULT_THEME } = vi.hoisted(() => {
     deleteCustomTheme: vi.fn(),
     loadCustomThemes: vi.fn(),
     installedThemeLoadFailed: false,
+    installedThemeLoadReason: null as string | null,
     customThemeDataMap: new Map(),
   }
   return { mockUseTheme: vi.fn(() => DEFAULT_THEME), DEFAULT_THEME }
@@ -529,14 +531,16 @@ describe('DisplayPanel – font family setting', () => {
     // code font change reads the option as broken.
     // Since OpenDyslexic shipped, the description also carves out that option:
     // it applies its own OpenDyslexicMono to code surfaces, so the "follows the
-    // active theme" rule doesn't hold for it. The assertion pins both halves so
-    // a future edit can't silently drop either.
+    // active theme" rule doesn't hold for it. Atkinson Hyperlegible is the second
+    // such a11y option and supplies its own mono face the same way, so the
+    // sentence names both. The assertion pins all three halves so a future edit
+    // can't silently drop any of them.
     renderPanel()
 
     expect(screen.getByText('Font Family')).toBeInTheDocument()
     // The sentence is the row's info tip (its `title` while closed).
     expect(
-      screen.getByTitle('UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic which supplies its own.'),
+      screen.getByTitle('UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic and Atkinson Hyperlegible, which supply their own.'),
     ).toBeInTheDocument()
   })
 })
@@ -811,6 +815,8 @@ describe('DisplayPanel – zoom setting', () => {
 
     expect(screen.getByText('Zoom Level')).toBeInTheDocument()
     expect(zoomInput().value).toBe('125')
+    // The keyboard hint the touch-browser test expects to be absent.
+    expect(screen.getByTitle(/Native window zoom/)).toBeInTheDocument()
     // Single zoom control only — the legacy Font Size stepper must be gone.
     expect(screen.queryByText('Font Size')).not.toBeInTheDocument()
 
@@ -821,6 +827,40 @@ describe('DisplayPanel – zoom setting', () => {
     await user.clear(zoomInput())
     await user.type(zoomInput(), '113{Enter}')
     expect(zoomCtx.setZoom).toHaveBeenCalledWith(113)
+  })
+
+  it('touch browser: renders the page-scale stepper (100–200%) with no keyboard hint', async () => {
+    const user = userEvent.setup()
+    zoomCtx.pageZoom = true
+    zoomCtx.zoom = 100
+    try {
+      renderPanel()
+      expect(zoomInput().value).toBe('100')
+      expect(zoomInput().min).toBe('100')
+      expect(zoomInput().max).toBe('200')
+      // A phone has no Cmd/Ctrl +/- to point at, and no browser-zoom hint either.
+      expect(screen.queryByTitle(/Native window zoom/)).not.toBeInTheDocument()
+      expect(screen.queryByTitle(/Use your browser's zoom/)).not.toBeInTheDocument()
+      // At 100% there is nothing smaller to step to.
+      expect(zoomRow().getByLabelText('Decrease')).toBeDisabled()
+      await user.click(zoomRow().getByLabelText('Increase'))
+      expect(zoomCtx.zoomIn).toHaveBeenCalledTimes(1)
+    } finally {
+      zoomCtx.pageZoom = false
+    }
+  })
+
+  it('touch browser: Increase is off at 200%, the top of the page-scale ladder', () => {
+    zoomCtx.pageZoom = true
+    zoomCtx.zoom = 200
+    try {
+      renderPanel()
+      expect(zoomRow().getByLabelText('Increase')).toBeDisabled()
+      expect(zoomRow().getByLabelText('Decrease')).not.toBeDisabled()
+    } finally {
+      zoomCtx.pageZoom = false
+      zoomCtx.zoom = 100
+    }
   })
 
   it('browser: shows the shortcut hint instead of a stepper', () => {
@@ -885,6 +925,22 @@ describe('DisplayPanel – dropped overrides notice', () => {
     }))
     renderPanel()
     expect(screen.queryByText("Some of this theme's styles were ignored")).not.toBeInTheDocument()
+  })
+})
+
+describe('DisplayPanel – themes that ship with Kiro Crew', () => {
+  beforeEach(() => {
+    displaySub = 'theme'
+  })
+
+  it('leaves them out of the list with Edit and Delete', () => {
+    const official = { value: 'custom-kiro-christmas', label: '🎄 Kiro Christmas', custom: true, installed: true, official: true }
+    const own = { value: 'custom-manrope', label: 'Manrope', custom: true, installed: true }
+    mockUseTheme.mockImplementation(() => ({ ...DEFAULT_THEME, allThemes: [...DEFAULT_THEME.allThemes, official, own] }))
+    renderPanel()
+    const [remove, ...others] = screen.getAllByRole('button', { name: 'Delete' })
+    expect(others).toEqual([])
+    expect(remove.parentElement?.parentElement).toHaveTextContent('Manrope')
   })
 })
 
@@ -1065,6 +1121,19 @@ describe('DisplayPanel – theme load-error notice', () => {
     expect(screen.queryByText(EDITOR_COPY)).not.toBeInTheDocument()
   })
 
+  it('shows why the gateway refused the pack under the notice', () => {
+    mockUseTheme.mockImplementation(() => ({
+      ...DEFAULT_THEME,
+      colorTheme: 'custom-manrope',
+      allThemes: THEMES,
+      installedThemeLoadFailed: true,
+      installedThemeLoadReason: 'overrides.css: 1 unclosed block',
+    }))
+    renderPanel()
+    expect(screen.getByText(INSTALLED_COPY)).toBeInTheDocument()
+    expect(screen.getByText('overrides.css: 1 unclosed block')).toBeInTheDocument()
+  })
+
   it('shows the edit-or-swap copy for an unstyled editor-created theme', () => {
     mockUseTheme.mockImplementation(() => ({
       ...DEFAULT_THEME,
@@ -1124,6 +1193,15 @@ describe('DisplayPanel – Font Family picker (OpenDyslexic option)', () => {
     expect(screen.getByRole('radio', { name: 'Mono' })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: 'System' })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: 'OpenDyslexic' })).toBeInTheDocument()
+  })
+
+  it('lists Atkinson Hyperlegible as a fifth font family option alongside the others', () => {
+    // The second built-in a11y option, added after OpenDyslexic. Its label is
+    // the proper noun 'Atkinson Hyperlegible' (the CSS family is the longer
+    // 'Atkinson Hyperlegible Next'), resolved through the same catalog key as
+    // OpenDyslexic.
+    renderPanel()
+    expect(screen.getByRole('radio', { name: 'Atkinson Hyperlegible' })).toBeInTheDocument()
   })
 })
 

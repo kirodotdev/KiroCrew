@@ -160,6 +160,12 @@ class ReasonCode(str, enum.Enum):
     #: Someone else holds the session's typing lease (``typing_lease``): the
     #: send was refused and the sender keeps the draft.
     COMPOSER_LOCKED = "composer_locked"
+    #: Start now found no turn waiting in the fair queue on that tab.
+    NOT_QUEUED = "not_queued"
+    #: Start now refused: the host-wide number of early-started turns is in use.
+    START_NOW_LIMIT = "start_now_limit"
+    #: Start now refused: host memory is below the spawn floor, or unreadable.
+    MEMORY_FLOOR = "memory_floor"
 
 
 #: HTTP status a handler answers for each refusal reason.
@@ -187,6 +193,9 @@ REASON_HTTP_STATUS: Mapping[ReasonCode, int] = {
     ReasonCode.SEND_RACE: 409,
     ReasonCode.SEND_PENDING: 409,
     ReasonCode.COMPOSER_LOCKED: 409,
+    ReasonCode.NOT_QUEUED: 409,
+    ReasonCode.START_NOW_LIMIT: 429,
+    ReasonCode.MEMORY_FLOOR: 503,
 }
 
 

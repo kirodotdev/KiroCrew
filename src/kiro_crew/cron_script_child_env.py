@@ -88,9 +88,10 @@ def _clean_cron_env() -> dict[str, str]:
         # servers ``ctx.call_tool`` starts cannot find ``node`` or a tool in
         # ``~/.local/bin``. An absent PATH stays absent. Imported here,
         # as ``_publish_script_session_token`` does, so the facade serves no new name.
-        from kiro_crew.env import append_mcp_path_dirs, augmented_path
+        from kiro_crew.env import append_mcp_path_dirs, augmented_path, fit_child_path
 
-        env["PATH"] = append_mcp_path_dirs(augmented_path(env["PATH"]))
+        inherited = env["PATH"]
+        env["PATH"] = fit_child_path(append_mcp_path_dirs(augmented_path(inherited)), inherited)
     present = [k for k in CANONICAL_TEMP_KEYS if k in env]
     if present:
         temp_dir = _default_temp_dir()
@@ -160,35 +161,11 @@ _SCRATCH_OWNER_ERROR = (
 
 
 def _default_temp_dir() -> str:
-    """``tempfile``'s default directory, re-resolved if the cached one has vanished.
+    """:func:`kiro_crew.live_temp_dir.live_temp_dir`, checked at every script cron run."""
+    # Here, not at the top: mcp-core loads this module and must not load that one.
+    from kiro_crew.live_temp_dir import live_temp_dir
 
-    ``tempfile`` resolves ``dir=None`` from a process-wide cache seeded ONCE
-    from ``TMPDIR``/``TMP``/``TEMP`` -- an ``execve`` snapshot. The gateway's
-    own value can name a per-process scratch directory (``agent_scratch``)
-    inherited from whichever agent session started it: a directory owned by a
-    pid this process is not, which the hourly sweep reclaims once that owner is
-    dead and the tree has been idle for an hour -- exactly what a daily or
-    weekly job's few-second touch guarantees. ``mkstemp`` then raises ``ENOENT``
-    for a file it is trying to CREATE, and the job silently does not run until
-    the gateway restarts. So the directory is checked at every run, not once:
-    the value that was valid at spawn is the one that goes stale.
-
-    A vanished directory is dropped by re-resolving through ``tempfile``'s own
-    candidate chain (a ``None`` cache re-probes each candidate by creating a
-    file in it, so the dead ``TMPDIR`` is skipped and the platform default
-    wins). It is never recreated: a bare ``makedirs`` under the managed scratch
-    root would put back a directory with no owner record, which the sweep
-    leaves in place for a week and then moves into its quarantine -- a leak in
-    place of a skipped run.
-    Nothing in this process can be using a directory that does not exist, so
-    the re-resolution takes nothing from any other ``tempfile`` caller.
-    """
-    current = tempfile.gettempdir()
-    if os.path.isdir(current):
-        return current
-    logger.warning("cron: temp dir %r has vanished; re-resolving the default temp dir", current)
-    tempfile.tempdir = None
-    return tempfile.gettempdir()
+    return live_temp_dir()
 
 
 # A script child inherits its parent's seccomp filter, and seccomp survives fork /
@@ -240,10 +217,14 @@ def _resolve_internal_secret(port: int) -> str:
     env_secret = os.environ.get("KIROCREW_INTERNAL_SECRET", "")
     if env_secret:
         return env_secret
-    # v4 loopback LITERAL, matching the http://127.0.0.1 dial: a single-family
-    # gateway (v4-only or wildcard/container) still authenticates, where the
-    # ambiguous ``localhost`` would demand both families and refuse it.
-    return read_local_secret(port, dial_host="127.0.0.1")
+    # The loopback LITERAL the child dials (``loopback_dial_host``: ``::1`` on a
+    # gateway that holds only ``::1``, else ``127.0.0.1``): a single-family gateway
+    # still authenticates, where the ambiguous ``localhost`` would demand both
+    # families and refuse it. In-function: a top-level import would bind the name
+    # on the cron-script facade.
+    from kiro_crew.loopback_http import loopback_dial_host
+
+    return read_local_secret(port, dial_host=loopback_dial_host(port))
 
 
 def _child_internal_secret(
@@ -266,6 +247,38 @@ def _child_internal_secret(
         if live:
             return live
     return _resolve_internal_secret(port)
+
+
+def _secret_file_dir() -> str | None:
+    """The folder a script run's secret file is created in; ``None`` (the temp dir) off Windows.
+
+    On Windows the owner-only access list does not stop a Low-integrity process of the
+    same account, such as a masked harness, which keeps the user's SID. So the file goes
+    in a private temp folder carrying the harness mask's hide label, which the file
+    inherits as it is created: a handle opened before a label is written keeps its
+    access. Script crons run at Medium or above and read it as before. A folder that
+    cannot be labelled is used unlabelled, as the file was before, with a warning.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return None
+    # Here, not at the top: the cron_script facade serves this module's globals as its own.
+    from kiro_crew import sandbox_windows_launcher as launcher
+
+    folder = tempfile.mkdtemp(prefix="kirocrew_secret_")
+    try:
+        advapi32, kernel32 = launcher._win()
+        handle, is_dir = launcher.open_entry(kernel32, folder)
+        try:
+            launcher.write_label(advapi32, handle, launcher.HIDE, is_dir)
+        finally:
+            launcher.close_entry(kernel32, handle)
+    except Exception:  # noqa: BLE001 -- an unlabelled folder keeps the run going
+        logger.warning(
+            "could not label the script cron's secret folder; the secret file is "
+            "readable below Medium integrity for this run",
+            exc_info=True,
+        )
+    return folder
 
 
 def _resolve_dial_port() -> int:

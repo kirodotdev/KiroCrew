@@ -258,7 +258,7 @@ interface Conn {
   remoteSlot?: string
   chatSlot?: string
   /** The terminal's OSC 52 copy handling, suspended while a socket replays saved output. */
-  osc52?: Pick<Osc52CopyHandle, 'suspend' | 'resume' | 'closeWindow'>
+  osc52?: Pick<Osc52CopyHandle, 'suspend' | 'resume' | 'closeWindow' | 'closeWindowFor'>
   ws: WebSocket | null
   disposed: boolean
   retries: number
@@ -389,7 +389,7 @@ function flushEarly(sessionId: string, c: Conn): void {
     }
     e.segs.shift()
     if (!seg.paste) c.ws?.send(new TextEncoder().encode(seg.data))
-    else c.term.paste(c.term.modes?.bracketedPasteMode ? seg.data : seg.data.replace(/[\r\n]/g, ''))
+    else pasteKeepingCtrlLatch(c.term, c.term.modes?.bracketedPasteMode ? seg.data : seg.data.replace(/[\r\n]/g, ''))
   }
 }
 
@@ -433,6 +433,41 @@ export function dropTerminalDataForThisKey(sessionId: string): void {
   if (!c) return
   c.dropData = true
   queueMicrotask(() => { c.dropData = false })
+}
+
+/** The touch key bar's sticky Ctrl, per terminal: what to call once the latch is spent. */
+const ctrlLatches = new WeakMap<Terminal, () => void>()
+
+/**
+ * Latch Ctrl for the next character typed into `term`, or cancel it with null.
+ * It is applied on the data path because a touch keyboard types through input
+ * and composition events, which carry no Ctrl.
+ */
+export function latchTerminalCtrl(term: Terminal, onUsed: (() => void) | null): void {
+  if (onUsed) ctrlLatches.set(term, onUsed)
+  else ctrlLatches.delete(term)
+}
+
+/** One character typed while Ctrl is latched goes out as its control code and
+ *  spends the latch. Longer data (a multi-character paste, a predicted word, an
+ *  escape sequence such as xterm's own replies) passes untouched and keeps it. */
+function applyCtrlLatch(term: Terminal, data: string): string {
+  const onUsed = ctrlLatches.get(term)
+  if (!onUsed || [...data].length !== 1) return data
+  ctrlLatches.delete(term)
+  onUsed()
+  const code = data.charCodeAt(0)
+  if (code >= 0x61 && code <= 0x7a) return String.fromCharCode(code - 0x60) // a-z
+  if (code >= 0x40 && code <= 0x5f) return String.fromCharCode(code - 0x40) // @, A-Z, [ \ ] ^ _
+  if (code === 0x20) return '\x00' // space, as xterm's Ctrl+Space
+  return data
+}
+
+/** A paste this registry sends is text, never a chord: the latch sits it out and stays for the next key. */
+function pasteKeepingCtrlLatch(term: Terminal, text: string): void {
+  const onUsed = ctrlLatches.get(term)
+  ctrlLatches.delete(term)
+  try { term.paste(text) } finally { if (onUsed) ctrlLatches.set(term, onUsed) }
 }
 
 /**
@@ -770,6 +805,15 @@ function connect(sessionId: string, c: Conn) {
           }
           registerTerminalWs(sessionId, ws)
         }
+        if (m && m.type === 'size' && typeof m.cols === 'number' && typeof m.rows === 'number'
+          && !c.term.element?.offsetParent) {
+          // The replay that follows was drawn for the PTY's size. A tab that is
+          // still opening or hidden cannot fit, so it would parse the replay at
+          // its current size (80x24 on a fresh page); the later fit then matches
+          // the PTY, no SIGWINCH reaches the shell, and nothing redraws the
+          // reflowed screen.
+          c.term.resize(m.cols, m.rows)
+        }
         if (m && m.type === 'replayed') {
           // The server marks the replay boundary independently of shell readiness.
           // xterm runs this callback once preceding output is parsed, so copies
@@ -873,15 +917,19 @@ export function ensureTerminalConnection(
   /** The chat a LOCAL shell was opened for, so the gateway checks its placement. */
   chatSlot?: string,
   /** The terminal's OSC 52 copy handling, kept off while a reconnect replays saved output. */
-  osc52?: Pick<Osc52CopyHandle, 'suspend' | 'resume' | 'closeWindow'>,
+  osc52?: Pick<Osc52CopyHandle, 'suspend' | 'resume' | 'closeWindow' | 'closeWindowFor'>,
 ): void {
   if (conns.has(sessionId)) return
   const c: Conn = { term, fit, cwd, remoteSlot, chatSlot, osc52, ws: null, disposed: false, retries: 0, status: 'reconnecting', invalidCwd: false, manualRetry: false, displaced: false }
   conns.set(sessionId, c)
   // Wire terminal I/O once (the term is cached for the session's lifetime;
   // its listeners are cleaned up by term.dispose() in destroyTerm).
-  term.onData((data) => {
-    if (c.dropData) return
+  term.onData((typed) => {
+    // A released connection's listener stays on the cached term; the live one handles input.
+    if (c.dropData || c.disposed) return
+    const data = applyCtrlLatch(term, typed)
+    // The OSC 52 copy guard saw the letter, not the control code the shell gets.
+    if (data !== typed) c.osc52?.closeWindowFor(data)
     if (c.ws?.readyState === WebSocket.OPEN || !c.opened) {
       typeIntoTerminal(sessionId, data)
       return

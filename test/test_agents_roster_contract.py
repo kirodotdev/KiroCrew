@@ -113,6 +113,9 @@ WITHHELD_RECORD_FIELDS = frozenset(
         # The Bot's empty-chat prompts: shipped on GET /api/members (the chat's own
         # read), not here, so the crew editor does not round-trip them.
         "starters",
+        # The owner's grant that lets a Bot apply its own goal changes: read only
+        # by the gateway (``handlers.member_self_apply``), never shipped to a page.
+        "self_apply",
     }
 )
 

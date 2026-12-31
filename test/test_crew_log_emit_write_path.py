@@ -107,15 +107,15 @@ def test_every_gateway_mode_drains_the_log_before_a_hard_exit():
     import importlib
     import inspect
 
-    gateway_module = importlib.import_module("kiro_crew.slack.gateway_runtime.exit_path")
-    tree = ast.parse(inspect.getsource(gateway_module))
-    fn = next(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_shutdown_and_exit"
-    )
+    def _function(module_name: str, name: str) -> ast.AsyncFunctionDef:
+        tree = ast.parse(inspect.getsource(importlib.import_module(module_name)))
+        return next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == name
+        )
 
-    def _calls(name: str) -> list[int]:
+    def _calls(fn: ast.AsyncFunctionDef, name: str) -> list[int]:
         found = []
         for node in ast.walk(fn):
             if isinstance(node, ast.Call):
@@ -129,15 +129,20 @@ def test_every_gateway_mode_drains_the_log_before_a_hard_exit():
                 found.append(node.lineno)
         return found
 
-    drains = _calls("drain_for_shutdown")
-    exits = _calls("_exit")
+    # The exit path drains through the helper the in-place restart shares, and the
+    # helper drains the session log.
+    fn = _function("kiro_crew.slack.gateway_runtime.exit_path", "_shutdown_and_exit")
+    helper = _function("kiro_crew.pre_exec_stops", "drain_queued_writes")
+    assert _calls(helper, "drain_for_shutdown"), "the shared drain skips the session log"
+    drains = _calls(fn, "drain_queued_writes")
+    exits = _calls(fn, "_exit")
     assert drains, "the hard-exit path does not drain the session log at all"
     assert exits, "this test no longer finds the hard exit it is anchored to"
     assert min(drains) < min(
         exits
     ), f"the crew log drain at line {min(drains)} runs after the exit at {min(exits)}"
     # And before the log-queue drain, so a crew log warning still reaches the log.
-    log_drains = _calls("drain_log_queue_before_hard_exit")
+    log_drains = _calls(fn, "drain_log_queue_before_hard_exit")
     if log_drains:
         assert min(drains) < min(log_drains), (
             "the crew log drain runs after the log queue is flushed, so its own "
@@ -257,23 +262,26 @@ def test_a_refused_write_does_not_break_the_next_good_write():
     assert [e["type"] for e in _body()][-2:] == ["write/dropped", "turn/completed"]
 
 
-def test_a_storage_layer_that_raises_never_breaks_a_caller(monkeypatch):
+def test_a_storage_layer_that_raises_never_breaks_a_caller():
     _open_session()
 
     class Exploding:
         def append(self, *args, **kwargs):
             raise RuntimeError("disk is on fire")
 
-    monkeypatch.setitem(emit._open, SESSION, Exploding())
-    emit.on_turn_started(SESSION, 1, "user")
-    emit.on_tool_called(SESSION, 1, name="fs_read", call_id="tc-1")
-    emit.on_tool_completed(SESSION, 1, name="fs_read", status="completed", call_id="tc-1")
-    emit.on_approval_requested(SESSION, 1, approval_id="ap-1")
-    emit.on_approval_decided(SESSION, 1, approval_id="ap-1", decision="approved")
-    emit.on_model_selected(SESSION, "m", "config")
-    emit.on_compaction_applied(SESSION, pct_before=0.9, pct_after=0.2)
-    emit.on_turn_completed(SESSION, 1, stop_reason="end_turn")
-    emit.on_session_closed(SESSION, "reset")
+    # Undone inside the test: the real handle holds the session's write lease, and one put
+    # back after the home fixture dropped its handles would hold it for the later tests too.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(emit._open, SESSION, Exploding())
+        emit.on_turn_started(SESSION, 1, "user")
+        emit.on_tool_called(SESSION, 1, name="fs_read", call_id="tc-1")
+        emit.on_tool_completed(SESSION, 1, name="fs_read", status="completed", call_id="tc-1")
+        emit.on_approval_requested(SESSION, 1, approval_id="ap-1")
+        emit.on_approval_decided(SESSION, 1, approval_id="ap-1", decision="approved")
+        emit.on_model_selected(SESSION, "m", "config")
+        emit.on_compaction_applied(SESSION, pct_before=0.9, pct_after=0.2)
+        emit.on_turn_completed(SESSION, 1, stop_reason="end_turn")
+        emit.on_session_closed(SESSION, "reset")
 
 
 def test_a_failed_turn_start_leaves_later_entries_unthreaded(monkeypatch):

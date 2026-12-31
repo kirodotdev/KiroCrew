@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import datetime as _dt
+import importlib.util
 import io
+import time
 import zipfile
 from typing import TYPE_CHECKING, BinaryIO
 
@@ -14,6 +15,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.files import (
         _FILE_BUSY_ERROR,
         _MAX_UPLOAD_BYTES,
+        _OFFICE_PARSE_SECS,
         _SHEET_MAX_CDIR_ENTRY_BYTES,
         _SHEET_MAX_CELL_CHARS,
         _SHEET_MAX_COLS,
@@ -23,6 +25,7 @@ if TYPE_CHECKING:
         _SHEET_MAX_SHEETS,
         _SHEET_MAX_TEXT_CHARS,
         _UNC_PATH_REFUSED_ERROR,
+        OfficeParseStopped,
         ZipInventoryRejected,
         _open_checked_file,
         _OpenDenied,
@@ -35,6 +38,7 @@ if TYPE_CHECKING:
         logger,
         redact,
         require_owner_dashboard_request,
+        sheet_cells,
         vet_zip_inventory_bytes,
     )
 
@@ -51,59 +55,33 @@ class _SheetRefusal(Exception):
 
 def _sheet_cell_json(value: object) -> object:
     """Serialize one workbook cell value into a JSON-safe primitive."""
-    if value is None or isinstance(value, (bool, int)):
-        return value
-    if isinstance(value, str):
-        # Workbook text is file content leaving the host through the dashboard
-        # — same egress class as api_file_read, so the same redaction applies.
-        # Redact BEFORE truncating so the scan always sees the complete text,
-        # then cap the cell so one shared string cannot bloat every row.
-        value = redact(value)
-        if len(value) > _SHEET_MAX_CELL_CHARS:
-            return value[:_SHEET_MAX_CELL_CHARS] + "…"
-        return value
-    if isinstance(value, float):
-        # NaN/Infinity are rejected by JSON.parse in the browser; the stdlib
-        # encoder would happily emit the JS-only tokens.
-        if value != value or value in (float("inf"), float("-inf")):
-            return str(value)
-        return value
-    if isinstance(value, _dt.datetime):
-        return value.isoformat(sep=" ")
-    if isinstance(value, (_dt.date, _dt.time)):
-        return value.isoformat()
-    return redact(str(value))
-
-
-def _sheet_formula_text(value: object) -> str | None:
-    """Return the formula source ("=…") for a formula-pass cell value, else None."""
-    text: object = value
-    if not (isinstance(text, str) and text.startswith("=")):
-        # Array formulas come back as openpyxl ArrayFormula objects carrying .text.
-        text = getattr(value, "text", None)
-    if isinstance(text, str) and text.startswith("="):
-        text = redact(text)
-        if len(text) > _SHEET_MAX_CELL_CHARS:
-            return text[:_SHEET_MAX_CELL_CHARS] + "…"
-        return text
-    return None
+    if not isinstance(value, str):
+        return value  # the parser child sends only null, booleans, finite numbers and text
+    # Workbook text is file content leaving the host through the dashboard
+    # — same egress class as api_file_read, so the same redaction applies.
+    # Redact BEFORE truncating so the scan always sees the complete text,
+    # then cap the cell so one shared string cannot bloat every row.
+    value = redact(value)
+    if len(value) > _SHEET_MAX_CELL_CHARS:
+        return value[:_SHEET_MAX_CELL_CHARS] + "…"
+    return value
 
 
 def _load_sheet_payload(f: BinaryIO, *, max_bytes: int) -> dict:
     """Read, vet, and parse the workbook into the sheet-grid payload.
 
-    Runs ENTIRELY on a worker thread (via asyncio.to_thread) so filesystem
-    latency, the first (heavy) openpyxl import, and parse time never stall the
-    gateway event loop. Receives the checked-open file object from
+    Runs ENTIRELY on a worker thread so filesystem latency and the wait for the
+    parser child never stall the gateway event loop. Receives the checked-open file object from
     :func:`_open_checked_file` (the shared open-and-check prefix, which owns
     path validation, the sensitive-path gate, and the symlink-refusing open)
     and takes ownership: the file is closed on every path. The bounded-read
     cap is this endpoint's size policy, passed in as *max_bytes*. openpyxl is
-    a soft import: absence surfaces as ImportError from this thread and the
+    a soft dependency: absence surfaces as ImportError from this thread and the
     handler maps it to 501.
     """
     with f:
-        import openpyxl  # noqa: F401  (probe here, off-loop; parse imports lazily too)
+        if importlib.util.find_spec("openpyxl") is None:
+            raise ImportError("openpyxl")
 
         # Bounded read is the size guard: a pre-check via fstat would race a
         # concurrent writer (the file can grow between the stat and the read,
@@ -159,108 +137,113 @@ def _vet_zip_eocd(data: bytes) -> None:
         ) from exc
 
 
-def _parse_workbook_grid(data: bytes) -> dict:
+def _text_too_large() -> _SheetRefusal:
+    return _SheetRefusal(413, "workbook text too large to preview", "workbook_text_too_large")
+
+
+def _parse_timeout() -> _SheetRefusal:
+    return _SheetRefusal(422, "workbook took too long to read", "parse_timeout")
+
+
+def _read_sheet_cells(data: bytes, deadline: float) -> dict:
+    """The workbook's raw cells from the parser child, a stop mapped to its refusal."""
+    try:
+        return sheet_cells(
+            data,
+            deadline=deadline,
+            max_sheets=_SHEET_MAX_SHEETS,
+            max_rows=_SHEET_MAX_ROWS,
+            max_cols=_SHEET_MAX_COLS,
+        )
+    except OfficeParseStopped as stopped:
+        if stopped.out_of_time:
+            raise _parse_timeout() from stopped
+        if stopped.kind in ("memory", "killed"):
+            raise _SheetRefusal(
+                413, "workbook expands too large", "workbook_expands_too_large"
+            ) from stopped
+        if stopped.kind == "too_large":
+            raise _text_too_large() from stopped
+        raise
+
+
+def _parse_workbook_grid(data: bytes, deadline: float | None = None) -> dict:
     """Parse xlsx bytes into a JSON-safe sheet grid. Runs on a worker thread.
 
-    The workbook is loaded twice in read-only streaming mode: once with
-    data_only=True (formula cells yield the value cached by the writing
-    application) and once with data_only=False (formula cells yield the
-    formula source). Cells prefer the cached value; when a file carries no
-    cache — typical for openpyxl-generated workbooks — the formula text is
-    shown instead of an empty cell. Both loads stream the same bytes, so the
-    row structures are identical and can be zipped in lockstep.
+    The parse runs in a child process ended at *deadline* (``time.monotonic``,
+    default ``_OFFICE_PARSE_SECS`` from now); redaction runs here, once per
+    distinct string, against the same deadline.
     """
-    import itertools
+    if deadline is None:
+        deadline = time.monotonic() + _OFFICE_PARSE_SECS
+    found = _read_sheet_cells(data, deadline)
+    strings: list[str] = found["strings"]
+    shown: dict[int, object] = {}
 
-    from openpyxl import load_workbook
+    def text(at: int) -> object:
+        if at not in shown:
+            if time.monotonic() >= deadline:
+                raise _parse_timeout()
+            # One redaction cannot be stopped, so the text it is given is bounded. A
+            # longer text is withheld whole: a cut could split a secret and hide it
+            # from the redactor.
+            if len(strings[at]) > _SHEET_MAX_TEXT_CHARS:
+                shown[at] = "[text too large to show]"
+            else:
+                shown[at] = _sheet_cell_json(strings[at])
+        return shown[at]
 
-    wb_vals = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-    wb_form = load_workbook(io.BytesIO(data), read_only=True, data_only=False)
-    try:
-        names = wb_vals.sheetnames
-        sheets: list[dict] = []
-        # Cumulative post-truncation text budget across the whole workbook:
-        # shared strings are stored once but referenced per cell, so archive
-        # size caps alone do not bound the JSON response this grid becomes.
-        text_chars = 0
-        for name in names[:_SHEET_MAX_SHEETS]:
-            ws_v, ws_f = wb_vals[name], wb_form[name]
-            if not hasattr(ws_v, "iter_rows"):  # chartsheets have no cell grid
-                continue
-            # Dimension records can lie (some writers emit a stale ref such as
-            # A1:A1 for a populated sheet); read-only mode trusts them, so
-            # iter_rows would stop early and silently truncate the preview.
-            # Force a real scan of each sheet instead.
-            if hasattr(ws_v, "reset_dimensions"):
-                ws_v.reset_dimensions()
-                ws_f.reset_dimensions()
-            raw: list[list[object]] = []
-            # [row, col] of each cell showing its formula because the file
-            # stores no value for it. A text cell that starts with "=" is not
-            # one, so the client cannot tell them apart without this list.
-            formula_cells: list[list[int]] = []
-            rows_truncated = False
-            cols_truncated = False
-            paired = zip(ws_v.iter_rows(values_only=True), ws_f.iter_rows(values_only=True))
-            for vrow, frow in itertools.islice(paired, _SHEET_MAX_ROWS + 1):
-                if len(raw) >= _SHEET_MAX_ROWS:
-                    rows_truncated = True
-                    # No total is reported: any count derived from workbook
-                    # geometry is attacker-influenced (a single sparse row at
-                    # index 1e9 makes the read-only reader synthesize a
-                    # billion empties), so nothing here iterates past the cap.
-                    break
-                if len(vrow) > _SHEET_MAX_COLS:
-                    cols_truncated = True
-                out: list[object] = []
-                for ci, (vv, fv) in enumerate(list(zip(vrow, frow))[:_SHEET_MAX_COLS]):
-                    ftxt = _sheet_formula_text(fv)
-                    if vv is None and ftxt:
-                        cell: object = ftxt
-                        formula_cells.append([len(raw), ci])
-                    else:
-                        cell = _sheet_cell_json(vv)
-                    if isinstance(cell, str):
-                        text_chars += len(cell)
-                        if text_chars > _SHEET_MAX_TEXT_CHARS:
-                            raise _SheetRefusal(
-                                413,
-                                "workbook text too large to preview",
-                                "workbook_text_too_large",
-                            )
-                    out.append(cell)
-                raw.append(out)
-            # Trim trailing all-empty rows, then normalize every row to the
-            # widest non-empty extent so the client renders a rectangle.
-            while raw and all(c is None or c == "" for c in raw[-1]):
-                raw.pop()
-            width = 0
-            for r in raw:
-                w = len(r)
-                while w and (r[w - 1] is None or r[w - 1] == ""):
-                    w -= 1
-                width = max(width, w)
-            rows = [r[:width] + [None] * (width - len(r[:width])) for r in raw] if width else []
-            sheets.append(
-                {
-                    # Names take the same redact+truncate path as cell text — a
-                    # crafted workbook.xml can carry arbitrarily long sheet names.
-                    "name": _sheet_cell_json(name),
-                    "rows": rows,
-                    "truncated_rows": rows_truncated,
-                    "truncated_cols": cols_truncated,
-                    # The trim above drops only empty cells, so these stay valid.
-                    "formula_cells": formula_cells,
-                }
-            )
-        return {
-            "sheets": sheets,
-            "total_sheets": len(names),
-            "truncated_sheets": len(names) > _SHEET_MAX_SHEETS,
-        }
-    finally:
-        wb_vals.close()
-        wb_form.close()
+    sheets: list[dict] = []
+    # Cumulative post-truncation text budget across the whole workbook:
+    # shared strings are stored once but referenced per cell, so archive
+    # size caps alone do not bound the JSON response this grid becomes.
+    text_chars = 0
+    for sheet in found["sheets"]:
+        raw: list[list[object]] = []
+        # [row, col] of each cell showing its formula because the file
+        # stores no value for it. A text cell that starts with "=" is not
+        # one, so the client cannot tell them apart without this list.
+        formula_cells: list[list[int]] = []
+        for row in sheet["rows"]:
+            out: list[object] = []
+            for ci, sent in enumerate(row):
+                cell = text(sent[0]) if isinstance(sent, list) else sent
+                if isinstance(sent, list) and len(sent) > 1:
+                    formula_cells.append([len(raw), ci])
+                if isinstance(cell, str):
+                    text_chars += len(cell)
+                    if text_chars > _SHEET_MAX_TEXT_CHARS:
+                        raise _text_too_large()
+                out.append(cell)
+            raw.append(out)
+        # Trim trailing all-empty rows, then normalize every row to the
+        # widest non-empty extent so the client renders a rectangle.
+        while raw and all(c is None or c == "" for c in raw[-1]):
+            raw.pop()
+        width = 0
+        for r in raw:
+            w = len(r)
+            while w and (r[w - 1] is None or r[w - 1] == ""):
+                w -= 1
+            width = max(width, w)
+        rows = [r[:width] + [None] * (width - len(r[:width])) for r in raw] if width else []
+        sheets.append(
+            {
+                # Names take the same redact+truncate path as cell text — a
+                # crafted workbook.xml can carry arbitrarily long sheet names.
+                "name": text(sheet["name"]),
+                "rows": rows,
+                "truncated_rows": sheet["more_rows"],
+                "truncated_cols": sheet["more_cols"],
+                # The trim above drops only empty cells, so these stay valid.
+                "formula_cells": formula_cells,
+            }
+        )
+    return {
+        "sheets": sheets,
+        "total_sheets": found["total"],
+        "truncated_sheets": found["total"] > _SHEET_MAX_SHEETS,
+    }
 
 
 async def api_file_sheet(request: web.Request) -> web.Response:
@@ -317,7 +300,7 @@ async def api_file_sheet(request: web.Request) -> web.Response:
         return _load_sheet_payload(checked.file, max_bytes=_MAX_UPLOAD_BYTES)
 
     try:
-        result = await _run_path_probe(_open_and_load, transfer=True, stall_path=raw_path)
+        result = await _run_path_probe(_open_and_load, office=True, stall_path=raw_path)
     except asyncio.CancelledError:
         # Shutdown or client disconnect: the access attempt must not vanish
         # from the audit trail. No resource handling here -- the worker
@@ -327,25 +310,28 @@ async def api_file_sheet(request: web.Request) -> web.Response:
     except _PathProbeBusy:
         return _probe_busy_response(resource=res_path, tool_name="file_sheet")
     except ImportError:
-        # openpyxl absent: the preview is unavailable, not broken. The probe
-        # runs inside the worker thread so even the first heavy import never
-        # touches the event loop.
+        # openpyxl absent: the preview is unavailable, not broken.
         _log("failure", res_path)
         return web.json_response(
             {"error": "spreadsheet preview unavailable", "code": "preview_unavailable"},
             status=501,
         )
     except _SheetRefusal as refusal:
-        # Both refusal kinds map to literal statuses so the response shape
+        # Every refusal kind maps to a literal status so the response shape
         # stays statically checkable; the carried code names the exact cause.
+        if refusal.status == 422:
+            _log("failure", res_path)
+            return web.json_response({"error": str(refusal), "code": refusal.code}, status=422)
         _log("denied", res_path)
         if refusal.status == 415:
             return web.json_response({"error": str(refusal), "code": refusal.code}, status=415)
         return web.json_response({"error": str(refusal), "code": refusal.code}, status=413)
-    except OSError:
-        # Read failure on the already-checked fd. (A symlink never reaches
+    except (OSError, OfficeParseStopped) as exc:
+        # Read failure on the already-checked fd, or a parser child that broke,
+        # which is no fault of the workbook. (A symlink never reaches
         # here: the shared prefix refuses it as _OpenDenied("symlink_refused")
         # before the parser sees a file object.)
+        logger.warning("file-sheet: cannot read %s: %s", res_path, exc)
         _log("failure", res_path)
         return web.json_response({"error": "cannot read file", "code": "read_failed"}, status=500)
     except Exception:

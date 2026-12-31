@@ -660,6 +660,28 @@ def test_used_up_plan_and_unreadable_balance(world, monkeypatch):
     assert f["evidence"]["reason"] == "signed_out"
 
 
+@pytest.mark.parametrize(
+    "percent, resets_in, extra, status",
+    [
+        (100.0, 3600, {}, dp.PROBLEM),
+        (100.0, 3600, {"add_on_credits": {"left": 5.0, "total": 10.0}}, dp.WARN),
+        (100.0, -60, {}, dp.OK),  # its reset passed: a new window
+        (40.0, 3600, {}, dp.OK),
+    ],
+)
+def test_a_spent_usage_window_is_not_reported_as_usage_left(
+    world, monkeypatch, percent, resets_in, extra, status
+):
+    from kiro_crew.dashboard.handlers import sessions
+
+    window = {"name": "5-hour limit", "percent": percent, "resets_at": time.time() + resets_in}
+    monkeypatch.setattr(sessions, "_usage_cache", {"windows": [window], **extra})
+    f = _run(world)["usage_limit"]
+    assert f["status"] == status
+    assert f["evidence"]["windows"] == [window]
+    assert ("5-hour limit" in f["summary"]) is (status != dp.OK)
+
+
 # --------------------------------------------------------------------------- #
 # Safety and bounds
 # --------------------------------------------------------------------------- #

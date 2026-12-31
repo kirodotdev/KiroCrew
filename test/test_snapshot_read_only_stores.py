@@ -377,7 +377,8 @@ class _ChangingSource:
 
     def _move_mtime(self) -> None:
         info = os.stat(self._source)
-        os.utime(self._source, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+        # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+        os.utime(self._source, ns=(info.st_atime_ns, info.st_mtime_ns + 2_000_000_000))
 
 
 class _Connection:
@@ -458,6 +459,8 @@ def test_a_closed_wal_database_in_an_unwritable_directory_is_copied(home, tmp_pa
 @needs_unprivileged
 def test_a_closed_database_changed_during_its_immutable_copy_is_refused(home, tmp_path):
     db = _closed_wal_store(home)
+    # A fixed moment in 2001: the stamp that is moved during the copy does not come from the clock.
+    os.utime(db, (1_000_000_000, 1_000_000_000))
     with _unwritable(db.parent), pytest.MonkeyPatch.context() as mp:
         mp.setattr(snap, "sqlite3", _ChangingSource(db))
         with pytest.raises(snap.DatabaseCopyFailed, match="changed while it was being copied"):

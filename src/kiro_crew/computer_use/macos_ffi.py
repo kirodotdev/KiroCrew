@@ -65,7 +65,10 @@ and nowhere else. Those are the ``click_method: "global"`` path, which
 deliberately takes over the operator's physical mouse and is therefore reachable
 only when the model NAMED that method — ``auto`` never resolves onto it, and the
 resolution happens upstream at the dispatch chokepoint. A test pins the call-site
-count, so a stray global post anywhere else in the family fails CI.
+count, so a stray global post anywhere else in the family fails CI. Each event
+those two post goes out through :class:`.hid_witness.Gesture`, which tells the
+desktop agent's hold just before and just after, so the hold counts as the
+gateway's own only the events it posted (:mod:`.hid_witness`).
 
 Every AX read is also type-checked with ``CFGetTypeID`` *before* the value is
 used: AX attributes are polymorphic and a wrong-type read is another segfault
@@ -83,12 +86,13 @@ from typing import TYPE_CHECKING, Callable, Iterator, Sequence, TypeVar
 
 from kiro_crew import platform_compat  # noqa: F401
 from kiro_crew import _facade_mirror
+from kiro_crew.computer_use import hid_witness
 from kiro_crew.computer_use import keymap as _keymap
 from kiro_crew.computer_use.macos_ffi_bind import (
     CLICK_PAIR_DELAY_SECS,
     DRAG_STEP_DELAY_SECS,
     DRAG_STEPS,
-    K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
+    INPUT_SOURCE_STATES,
     K_CG_HID_EVENT_TAP,
     K_CG_MOUSE_EVENT_CLICK_STATE,
     K_CG_SCROLL_DELTA_AXIS_1,
@@ -126,6 +130,10 @@ _ERR_NOT_BUILT = (
     "macOS could not create the input events for this {gesture}, so nothing was sent. "
     "It is safe to try again."
 )
+#: The caller took its permission back between two characters: whole ones only went out.
+_ERR_TEXT_STOPPED = "typing was stopped after {typed} of {total} character(s)"
+_ERR_TEXT_REFUSED = "{refusal} {typed} of {total} character(s) had been typed"
+_ERR_TEXT_ENDED = "typing ended after {typed} of {total} character(s): {why}"
 #: Each typed character is its own gesture. The ones before it went out whole, and it
 #: was not sent at all, so the model can type exactly the rest.
 _ERR_TEXT_CUT_SHORT = (
@@ -387,7 +395,33 @@ def post_key(pid: int, keycode: int, flags: int = 0, *, name: str = "") -> None:
         )
 
 
-def post_text(pid: int, text: str) -> None:
+class TextCutShort(ComputerUseError):
+    """Typing that failed part way. ``sent`` is how many characters the app may have."""
+
+    def __init__(self, message: str, sent: int) -> None:
+        super().__init__(message)
+        self.sent = sent
+
+
+def typable(text: str) -> list[bytes]:
+    """*text* as the units of each character, or a refusal for one that cannot be typed."""
+    try:
+        return [char.encode("utf-16-le") for char in text]
+    except UnicodeEncodeError as exc:
+        raise ComputerUseUnsupported(
+            f"the text contains a character that cannot be typed ({exc.reason}); "
+            "nothing was sent"
+        ) from exc
+
+
+def post_text(
+    pid: int,
+    text: str,
+    *,
+    done: int = 0,
+    total: int = 0,
+    why_stop: "Callable[[], str] | None" = None,
+) -> None:
     """Type *text* into *pid* as unicode key events.
 
     Uses ``CGEventKeyboardSetUnicodeString`` with a keycode of 0 rather than a
@@ -420,17 +454,23 @@ def post_text(pid: int, text: str) -> None:
     short accept the same way. Building every event of the string first would make the
     NULL case refuse with nothing typed too, but it would hold two events per character
     at once.
+
+    A text sent in parts names the *done* characters before this one and the *total*, so a
+    refusal counts in the whole text. Every refusal after the encoding is a
+    :class:`TextCutShort`.
+
+    A fast run's text passes ``structured.gate`` first, and ``structured.may_type`` is asked
+    right before each character's key-down, once its events are built. A no stops typing there,
+    with no key held, and the refusal says how many characters were typed. *why_stop* is asked
+    at the same place for every text, and any reason it gives ends the typing there.
     """
+    from kiro_crew.computer_use import served_call, structured
+
     libs = _frameworks()
-    try:
-        encoded = [char.encode("utf-16-le") for char in text]
-    except UnicodeEncodeError as exc:
-        raise ComputerUseUnsupported(
-            f"the text contains a character that cannot be typed ({exc.reason}); "
-            "nothing was sent"
-        ) from exc
-    total = len(encoded)
-    for typed, units in enumerate(encoded):
+    encoded = typable(text)
+    total = total or done + len(encoded)
+    structured.gate(acts=False)
+    for typed, units in enumerate(encoded, start=done):
         buf = (c_uint16 * (len(units) // 2)).from_buffer_copy(units)
 
         def build(is_down: bool, buf: "Array[c_uint16]" = buf) -> "c_void_p | None":
@@ -442,6 +482,15 @@ def post_text(pid: int, text: str) -> None:
         )
         try:
             with _built(libs, (True, False), build, refusal) as built:
+                # The window first, since that read can wait. Then whether the call may still
+                # act, with nothing after it: a yes to a fast run counts as sent.
+                if why_stop is not None and (why := why_stop()):
+                    raise ComputerUseError(_ERR_TEXT_ENDED.format(why=why, **where))
+                ended = served_call.current().refusal()
+                if ended:
+                    raise ComputerUseError(_ERR_TEXT_REFUSED.format(refusal=ended, **where))
+                if not structured.may_type():
+                    raise ComputerUseError(_ERR_TEXT_STOPPED.format(**where))
                 _post_built(
                     built,
                     lambda _is_down, event: libs.cg.CGEventPostToPid(int(pid), event),
@@ -451,17 +500,17 @@ def post_text(pid: int, text: str) -> None:
                     gesture="text",
                 )
         except _ReleaseNotPosted as exc:
-            raise ComputerUseError(_ERR_TEXT_KEY_HELD.format(**where, detail=exc.detail)) from exc
-        except ComputerUseError:
-            raise
+            message = _ERR_TEXT_KEY_HELD.format(**where, detail=exc.detail)
+            raise TextCutShort(message, typed - done + 1) from exc
+        except ComputerUseError as exc:
+            raise TextCutShort(str(exc), typed - done) from exc
         except Exception as exc:
             # Raised before this character's key-down was posted. With nothing typed
             # yet there is no count to report, so the error passes through as it is.
             if not typed:
                 raise
-            raise ComputerUseError(
-                _ERR_TEXT_NOT_SENT.format(**where, detail=type(exc).__name__)
-            ) from exc
+            message = _ERR_TEXT_NOT_SENT.format(**where, detail=type(exc).__name__)
+            raise TextCutShort(message, typed - done) from exc
 
 
 def post_scroll(
@@ -769,7 +818,10 @@ def post_mouse_global(
         return _mouse_event(libs, step[0], x, y, button_number, click_state=step[1])
 
     plan = _click_plan(down_type, up_type, count)
-    with _built(libs, plan, build, _ERR_NOT_BUILT.format(gesture="click")) as built:
+    with (
+        hid_witness.gesture() as hid,
+        _built(libs, plan, build, _ERR_NOT_BUILT.format(gesture="click")) as built,
+    ):
         # Warp FIRST: a global click is delivered to whatever sits under the cursor, so
         # posting before the warp would click wherever the operator happened to leave
         # it. The return code is advisory: a refused warp still leaves a coherent
@@ -780,7 +832,9 @@ def post_mouse_global(
             logger.debug("CGWarpMouseCursorPosition returned %s for (%s, %s)", warped, x, y)
         _post_moving(
             built,
-            lambda _step, event: libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event),
+            lambda step, event: hid.post(
+                step[0], lambda: libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event)
+            ),
             presses=lambda step: _mouse_presses(step[0]),
             pause=CLICK_PAIR_DELAY_SECS,
             control=f"{button} mouse button",
@@ -791,12 +845,11 @@ def post_mouse_global(
 def mouse_button_down() -> bool:
     """Is a mouse button the drivers post (left, right or center) held right now?
 
-    ``CGEventSourceButtonState`` on ``kCGEventSourceStateHIDSystemState``, the table
-    Apple documents as the combined state of the hardware event sources posting from
-    the HID system, so it is where a button the operator holds shows. Whether a press
-    posted to the HID event tap shows there too (this gateway's own ``global`` drag in
-    flight, or another session's) has not been measured, so the guard is not relied on
-    to see one. The real-pointer guard refuses while a button reads held: the window
+    ``CGEventSourceButtonState`` on both tables of :data:`INPUT_SOURCE_STATES`: a button
+    held at this Mac shows in both, and one held over Screen Sharing only in the combined
+    session state. A press posted to the HID event tap (a ``global`` drag in flight, this
+    gateway's or another session's) shows too; one posted to a pid shows in neither. The
+    real-pointer guard refuses while a button reads held: the window
     server sends pointer events to the window that took the press until the button is
     released, not to the window under the point, so while a button is held no hit test
     answers where a posted click would go. The check can only ever add a refusal: an
@@ -804,9 +857,29 @@ def mouse_button_down() -> bool:
     """
     libs = _frameworks()
     return any(
-        bool(libs.cg.CGEventSourceButtonState(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, button))
+        bool(libs.cg.CGEventSourceButtonState(state, button))
         for button, _down, _up, _dragged in MOUSE_EVENT_TYPES.values()
+        for state in INPUT_SOURCE_STATES
     )
+
+
+def seconds_since_input(event_type: int) -> float:
+    """Seconds since the last event of *event_type*, at this Mac or over Screen Sharing.
+
+    ``CGEventSourceSecondsSinceLastEventType`` on both tables of
+    :data:`INPUT_SOURCE_STATES`, the newer of the two, for the desktop agent's takeover
+    poll and pointer rule and for a drawing's touch watch. Raises when the frameworks
+    cannot be bound or either answer is not a finite number of seconds, so a caller that
+    cannot read the clock treats the person as active.
+    """
+    libs = _frameworks()
+    ages = [
+        float(libs.cg.CGEventSourceSecondsSinceLastEventType(state, int(event_type)))
+        for state in INPUT_SOURCE_STATES
+    ]
+    if any(age != age or age == float("inf") or age < 0 for age in ages):
+        raise ComputerUseError("the input idle time could not be read")
+    return min(ages)
 
 
 def post_mouse_drag_global(
@@ -837,12 +910,16 @@ def post_mouse_drag_global(
     def build(step: "tuple[int, float, float]") -> "c_void_p | None":
         return _mouse_event(libs, step[0], step[1], step[2], button_number)
 
-    def deliver(step: "tuple[int, float, float]", event: c_void_p) -> None:
-        libs.cg.CGWarpMouseCursorPosition(CGPoint(step[1], step[2]))
-        libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event)
-
     plan = _drag_plan(start, end, down_type, up_type, dragged_type, steps, points)
-    with _built(libs, plan, build, _ERR_NOT_BUILT.format(gesture="drag")) as built:
+    with (
+        hid_witness.gesture() as hid,
+        _built(libs, plan, build, _ERR_NOT_BUILT.format(gesture="drag")) as built,
+    ):
+
+        def deliver(step: "tuple[int, float, float]", event: c_void_p) -> None:
+            libs.cg.CGWarpMouseCursorPosition(CGPoint(step[1], step[2]))
+            hid.post(step[0], lambda: libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event))
+
         _post_moving(
             built,
             deliver,
@@ -887,10 +964,12 @@ __all__ = [
     "ax_is_process_trusted",
     "ax_owned_attr",
     "ax_perform",
+    "ax_range_length",
     "ax_retained_elements",
     "ax_set_str",
     "ax_set_true",
     "ax_str",
+    "ax_url",
     "ax_window_id",
     "capture_window_jpeg",
     "cf_array_items",
@@ -899,6 +978,8 @@ __all__ = [
     "cf_number_int",
     "cf_string",
     "cf_string_value",
+    "TextTooLong",
+    "TextLimit",
     "cf_true",
     "event_source",
     "executable_path",
@@ -916,6 +997,7 @@ __all__ = [
     "release_all",
     "reset_frameworks",
     "retain",
+    "seconds_since_input",
     "shots_dir_default",
     "type_ids",
     "window_list",
@@ -942,20 +1024,33 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.computer_use.macos_ffi_ax import (  # noqa: F401
         _READ_SCOPE,
+        _SETUP_CLICK,
+        _TOKEN_MARK,
+        _TOKEN_NUMBERS,
+        _TOKEN_SECS,
+        AX_NOT_GRANTED,
         AX_TIMED_OUT_AFTER_SECS,
         MAX_ACTION_NAME_LEN,
+        MAX_ARRAY_PART,
+        MAX_ARRAY_SCAN,
         AXHit,
         AxReadScope,
+        AxRun,
+        _ax_from_token,
         _ax_value_point,
         _ax_value_size,
         _bounded,
         _hit_window_id,
+        _may_send,
+        _NotGranted,
         _sanitize_action,
         _timed_call,
         _unbox_ax_value,
+        accessibility_trusted,
         ax_actions,
         ax_app_element,
         ax_application,
+        ax_array_part,
         ax_attr,
         ax_attr_error,
         ax_bool,
@@ -971,17 +1066,25 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_parent,
         ax_perform,
         ax_perform_bounded,
+        ax_pid,
+        ax_range_length,
         ax_read_scope,
         ax_read_timed_out,
         ax_retained_elements,
+        ax_set_bool,
         ax_set_str,
         ax_set_true,
         ax_set_true_bounded,
         ax_settable_opt,
+        ax_setup_click,
         ax_str,
+        ax_switch_opt,
         ax_system_wide,
         ax_timed_out,
+        ax_url,
+        ax_visible_run,
         ax_window_id,
+        ax_windows_by_id,
         release_all,
         retain,
         same_element,
@@ -992,11 +1095,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _FRAMEWORK_NAMES,
         _LIBPROC_FALLBACK_PATH,
         _OPTIONAL_FN_SPECS,
+        _SYM_AX_FROM_TOKEN,
         _SYM_AX_GET_WINDOW,
         _SYM_CG_SESSION_DICTIONARY,
         _SYM_RESPONSIBLE_PID,
         _VOID,
         AX_ERR_ACTION_UNSUPPORTED,
+        AX_ERR_API_DISABLED,
         AX_ERR_ATTRIBUTE_UNSUPPORTED,
         AX_ERR_CANNOT_COMPLETE,
         AX_ERR_NO_VALUE,
@@ -1015,6 +1120,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         CG_WINDOW_LAYER_DOCK,
         CG_WINDOW_LAYER_MODAL_PANEL,
         CG_WINDOW_LAYER_NORMAL,
+        CG_WINDOW_LAYER_NOTIFICATION_CENTER,
         CG_WINDOW_NAME,
         CG_WINDOW_NUMBER,
         CG_WINDOW_OWNER_NAME,
@@ -1023,6 +1129,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ELECTRON_OPT_IN_WAIT_SECS,
         IO_KEY_LOSSY_QUALITY,
         IO_KEY_MAX_PIXEL_SIZE,
+        K_AX_VALUE_CF_RANGE,
         K_AX_VALUE_CG_POINT,
         K_AX_VALUE_CG_SIZE,
         K_CF_NUMBER_DOUBLE,
@@ -1039,12 +1146,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         K_CG_EVENT_RIGHT_MOUSE_DOWN,
         K_CG_EVENT_RIGHT_MOUSE_DRAGGED,
         K_CG_EVENT_RIGHT_MOUSE_UP,
+        K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,
+        K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
         K_CG_EVENT_SOURCE_STATE_PRIVATE,
         K_CG_MOUSE_BUTTON_CENTER,
         K_CG_MOUSE_BUTTON_LEFT,
         K_CG_MOUSE_BUTTON_RIGHT,
         K_CG_NULL_WINDOW_ID,
         K_CG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING,
+        K_CG_WINDOW_LIST_ALL,
         K_CG_WINDOW_LIST_EXCLUDE_DESKTOP,
         K_CG_WINDOW_LIST_INCLUDING_WINDOW,
         K_CG_WINDOW_LIST_ON_SCREEN_ONLY,
@@ -1060,6 +1170,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         PROC_PIDPATH_MAX,
         PROC_PIDT_SHORTBSDINFO,
         UTI_JPEG,
+        CFRange,
         CGRect,
         CGSize,
         TypeIds,
@@ -1071,6 +1182,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _load_library,
         _type_ids,
         available,
+        ax_from_token_function,
         ax_get_window_function,
         cg_session_dictionary_function,
         frameworks,
@@ -1079,9 +1191,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         type_ids,
     )
     from kiro_crew.computer_use.macos_ffi_cf import (  # noqa: F401
+        _TEXT_LIMIT,
+        TextLimit,
+        TextTooLong,
         _cf_type_dict,
         cf_array_items,
         cf_bool_value,
+        cf_false,
         cf_is,
         cf_number_double,
         cf_number_int,
@@ -1109,16 +1225,20 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _JPEG_SOF_MARKERS,
         _JPEG_SOI,
         _SESSION_SCREEN_LOCKED_KEY,
+        MAX_DISPLAYS,
         MAX_LISTED_PIDS,
         _dict_bounds,
         _dict_float,
         _dict_int,
         _dict_str,
         _image_has_content,
+        _listed,
         _pixel_layout,
         _session_dictionary,
         _window_info,
+        active_displays,
         all_pids,
+        all_windows,
         capture_window_jpeg,
         display_bounds_at,
         executable_path,

@@ -112,6 +112,10 @@ import '../surfaces/builtins'
 import { turnOffCrewModeAsLts } from './crewModeOff'
 import { pressMouse } from './mousePress'
 import { isComposerSendHeld, takeComposerArrivals } from '../utils/composerSendHolds'
+import { captureMockDefaults } from './mockDefaults'
+
+const restoreApiDefaults = captureMockDefaults(api)
+beforeEach(restoreApiDefaults)
 
 type Slot = {
   messages: Msg[]; mode?: string; agent?: string; agentKind?: string; origin?: string; memoryMode?: string; slotKeys?: string[]
@@ -330,7 +334,8 @@ describe('Conductor mode on ChatPage', () => {
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('root-1'))
     // Split View on the conductor: the grid replaces the single chat.
     await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
-    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Split right' }).length).toBeGreaterThan(0))
+    // The grid is a lazy chunk, and its first load can pass 1 s on a busy runner.
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Split right' }).length).toBeGreaterThan(0), { timeout: 5000 })
     // The Workers panel's open action.
     await act(async () => { openCrewSession(store.dispatch, 'slot-a', true) })
     await waitFor(() => expect(screen.getByTestId('crew-worker-breadcrumb')).toHaveTextContent('Worker B'))
@@ -364,7 +369,7 @@ describe('Conductor mode on ChatPage', () => {
     deleteChatSlot.mockClear()
     try {
       const store = await renderWith({ messages: [] })
-      // The main chat's own draft, kept apart from the pane's (empty) one while the split is open.
+      // The main chat's own draft, which the pane showing this chat opens with.
       fireEvent.change(within(screen.getByTestId('composer-dock')).getByRole('textbox'), { target: { value: 'plan the release' } })
       await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
       const row = await screen.findByTestId('chat-pane-chip-row')
@@ -470,7 +475,6 @@ describe('Conductor mode on ChatPage', () => {
       expect(takeComposerArrivals('slot-a')).toEqual([])
       expect(isComposerSendHeld('slot-a')).toBe(false)
     } finally {
-      detailRead.mockImplementation(readDetail)
       timerSpy.mockRestore()
       getState?.mockRestore()
       switchTimeout.mockReset().mockReturnValue(15_000)

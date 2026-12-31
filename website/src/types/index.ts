@@ -66,9 +66,11 @@ export type {
   McpHarnessSignInUnused,
   McpKasChatSignIn,
   McpServer,
+  McpSource,
   McpApplyChange,
   McpGlobalScope,
   McpUnreadableFile,
+  McpUnreadableFiles,
 } from './index.capabilities'
 export type {
   TodoTask,
@@ -92,11 +94,15 @@ export type {
   SideSnapshot,
   ChatSlotDetailResponse,
   SubagentActivity,
+  SubagentToolCallRecord,
   ToolPayloadCut,
   ToolActivity,
   BlockType,
   ContentBlock,
   Notification,
+  NoteAnswer,
+  NoteLearnedRule,
+  NotificationBotRule,
   NotificationChannel,
   CoordinatorApprovalTarget,
   NativeApprovalTarget,
@@ -115,6 +121,7 @@ export type {
   CrewTimelineLane,
   CrewTimelineMark,
   CrewTimelineSegment,
+  PersonAsk,
 } from './index.chat'
 export type {
   PullRequestCommit,

@@ -228,7 +228,7 @@ def test_the_connect_baseline_is_sent_to_the_owner_socket_only():
     source = (Path(__file__).resolve().parents[1] / "src/kiro_crew/dashboard/ws.py").read_text(
         encoding="utf-8"
     )
-    call_at = source.index("await state.send_members_subscribed(ws)")
+    call_at = source.index("state.send_members_subscribed(ws)")
     guard_at = source.rindex("\n        if ", 0, call_at)
     block = source[guard_at:call_at].splitlines()
     assert block[1].strip() == "if owner_request:"

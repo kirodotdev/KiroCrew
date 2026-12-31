@@ -37,9 +37,8 @@ import { join } from 'node:path'
  * class names being asserted.
  *
  * The asserted markup lives in `components/library/LibraryTable.tsx`, not in the
- * page: both tables were lifted out of ArtifactsPage so a second library-shaped
- * surface (the AWS Control cloud drive) renders the same table instead of a copy
- * of it. The property this file pins is unchanged — only its address moved.
+ * page: both tables live outside ArtifactsPage so another library-shaped surface
+ * can render the same table instead of a copy of it.
  */
 const PAGE = join(__dirname, '..', 'components', 'library', 'LibraryTable.tsx')
 
@@ -113,10 +112,8 @@ describe('ArtifactsPage library tables sticky Actions column', () => {
     //
     // The header's parameter list is matched loosely on the two facts that
     // matter -- it declares `edgeRight` with a default, and it types it as an
-    // optional boolean -- because the signature gained a `columns` list when a
-    // second surface (the AWS Control cloud drive) started declaring its own
-    // columns against this same header. Pinning the old one-line spelling would
-    // have failed on a change that kept the property intact.
+    // optional boolean -- because the signature also takes a `columns` list for a
+    // surface that declares its own columns against this same header.
     expect(src).toMatch(/edgeRight = false[,\s]/)
     expect(src).toMatch(/edgeRight\?: boolean/)
     expect(src).toMatch(/<LibraryTableHead sort=\{sort\} onSort=\{onSort\} edgeRight=\{edges\.right\}/)

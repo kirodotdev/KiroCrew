@@ -8,6 +8,7 @@ and every AWS, SSM and prompt seam is a stand-in: nothing runs ``aws`` or reads 
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -101,6 +102,24 @@ class TestStreamProgress:
         )
         tail.assert_not_called()
         assert slept == [wizard._PROGRESS_POLL_SECS] * 2
+
+    def test_the_wait_for_the_instance_is_explained_once_with_its_limit(
+        self, monkeypatch, capsys, slept
+    ):
+        # CloudFormation reports the start of a resource twice.
+        events = [
+            _event("e1", "WaitCondition", "CREATE_IN_PROGRESS"),
+            _event("e2", "WaitCondition", "CREATE_IN_PROGRESS", "Resource creation Initiated"),
+        ]
+        monkeypatch.setattr(ec2, "list_stack_events", lambda *_a: events)
+        wizard._stream_progress(
+            _worker(True, True, False), "crew-a", "dev", "us-east-1", set(), set(), ""
+        )
+        out = capsys.readouterr().out
+        assert out.count("AWS waits here until the instance reports") == 1
+        template = ec2._template_path().read_text(encoding="utf-8")
+        [seconds] = re.findall(r'::WaitCondition\n(?:.+\n)+?\s+Timeout: "(\d+)"', template)
+        assert f"gives up about {int(seconds) // 60} minutes" in out
 
     def test_a_quiet_stretch_prints_the_elapsed_time(self, monkeypatch, capsys, slept):
         # A Windows capture gets ASCII; raising=False lets prove.py run this with ui.py reverted.

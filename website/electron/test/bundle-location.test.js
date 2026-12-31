@@ -12,6 +12,7 @@ const assert = require("node:assert");
 const {
   classifyBundleLocation,
   appBundlePath,
+  translocationSource,
   containingDirForBundle,
   canInstallUpdates,
   shouldOfferRelocation,
@@ -34,6 +35,23 @@ test("a mounted volume is 'volume' — the path alone does not condemn it", () =
 test("Gatekeeper App Translocation is 'translocated'", () => {
   const p = "/private/var/folders/ab/cd/d/AppTranslocation/DEAD-BEEF/d/KiroCrew.app/Contents/Resources";
   assert.equal(classifyBundleLocation(p, DARWIN), "translocated");
+});
+
+test("the mount table names the bundle a translocated copy shows, and nothing else does", () => {
+  const view = "/private/var/folders/ab/cd/T/AppTranslocation/DEAD-BEEF";
+  const inside = "/d/KiroCrew Nightly.app/Contents/Resources";
+  const table = [
+    "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)",
+    "/Users/a/Other.app on /private/var/folders/ab/cd/T/AppTranslocation/DEAD-BEEF-2 (nullfs, local, nodev, nosuid)",
+    `/Applications/KiroCrew Nightly.app on ${view} (nullfs, local, nodev, nosuid, read-only)`,
+  ].join("\n");
+  assert.equal(translocationSource(view + inside, table), "/Applications/KiroCrew Nightly.app");
+  assert.equal(translocationSource(view.replace("/private", "") + inside, table), "/Applications/KiroCrew Nightly.app");
+  assert.equal(translocationSource("/private/var/folders/ab/cd/T/AppTranslocation/OTHER" + inside, table), "");
+  assert.equal(translocationSource("/Applications/KiroCrew Nightly.app/Contents/Resources", table), "");
+  assert.equal(translocationSource(view + inside, table.replace(/nullfs/g, "apfs")), "");
+  assert.equal(translocationSource(undefined, table), "");
+  assert.equal(translocationSource(view + inside, undefined), "");
 });
 
 test("a normal install is 'applications'", () => {

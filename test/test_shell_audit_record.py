@@ -14,6 +14,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ import pytest
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.spec_hooks import _OBJECT_EVENT_TO_HOOK_EVENT
 from kiro_crew.hooks import HOOK_EVENT_POST_TOOL_USE, ScriptHook
+from kiro_crew.shell_audit_log import previous_windows_audit_hook_command
 from kiro_crew.shell_audit_record import (
     _bundled_audit_entries,
     append_shell_audit_record,
@@ -132,6 +134,23 @@ def test_only_the_shipped_entry_in_its_own_slot_is_the_bundled_hook() -> None:
     assert bundled_audit_hook_ids("a", [{"command": entry["command"]}], events) == set()
     changed = {**entry, "matcher": "*"}
     assert bundled_audit_hook_ids("a", {"postToolUse": [changed]}, events) == set()
+
+
+@pytest.mark.parametrize("windows", [True, False], ids=["windows", "posix"])
+def test_the_previous_windows_hook_form_is_the_bundled_hook_on_windows_only(
+    monkeypatch: pytest.MonkeyPatch, windows: bool
+) -> None:
+    _bundled_audit_entries()  # import its owners before the platform is overridden
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    _bundled_audit_entries.cache_clear()
+    try:
+        _key, _index, entry = _bundled_entry()
+        previous = {**entry, "command": previous_windows_audit_hook_command(sys.executable)}
+        ids = bundled_audit_hook_ids("a", {"postToolUse": [previous]}, _OBJECT_EVENT_TO_HOOK_EVENT)
+    finally:
+        _bundled_audit_entries.cache_clear()
+    assert previous != entry
+    assert ids == ({f"spec:a:{HOOK_EVENT_POST_TOOL_USE}:0"} if windows else set())
 
 
 def test_the_crew_fired_hooks_mark_only_the_shipped_slot(monkeypatch) -> None:

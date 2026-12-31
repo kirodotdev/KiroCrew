@@ -1051,14 +1051,19 @@ class TeamsDispatcher:
                 # identical whichever way the user asked. This is why the button
                 # needs no grant store of its own. Awaited BEFORE the card is
                 # settled, so the label cannot claim a grant that failed to arm.
+                from kiro_crew.dashboard.chat_yolo import chat_app_refusal
+
                 grant = await run_yolo_command(
                     "on",
                     source="teams_card",
                     caller=identity or "unknown",
                     caller_is_owner=self._is_owner(inbound),
                     phrasing=YOLO_PHRASING_MARKDOWN,
+                    settings_refusal=chat_app_refusal,
                 )
                 await self._reply(inbound, grant)
+                if not safety_override().is_active():
+                    outcome = "approved"  # this call alone: the grant did not arm
             renderer = self._active_renderers.get(session_key)
             if renderer is not None:
                 await renderer.settle_prompt(payload["rid"], outcome)
@@ -1452,12 +1457,15 @@ class TeamsDispatcher:
         all belong to the shared helper.
         """
         identity = self._identity(inbound)
+        from kiro_crew.dashboard.chat_yolo import chat_app_refusal
+
         reply = await run_yolo_command(
             arg,
             source="teams",
             caller=identity or "unknown",
             caller_is_owner=self._is_owner(inbound),
             phrasing=YOLO_PHRASING_MARKDOWN,
+            settings_refusal=chat_app_refusal,
         )
         await self._reply(inbound, reply)
 
@@ -1484,7 +1492,11 @@ class TeamsDispatcher:
             owner_mint_extra,
             parse_duration,
         )
-        from kiro_crew.dashboard.urls import dashboard_origin, parse_dashboard_url
+        from kiro_crew.dashboard.urls import (
+            dashboard_origin,
+            login_link_host,
+            parse_dashboard_url,
+        )
 
         identity = self._identity(inbound)
         ttl_secs = min(
@@ -1518,7 +1530,7 @@ class TeamsDispatcher:
                 # No configured dashboard.url: fall back to the local port, which
                 # parse_dashboard_url resolves with the KIROCREW_PORT override.
                 _, port = parse_dashboard_url(self.cfg.dashboard.url)
-                origin = f"http://localhost:{port}"
+                origin = f"http://{login_link_host('localhost', port)}:{port}"
             sel().log_api_access(
                 caller=identity or "unknown",
                 operation="teams.dashboard_token",

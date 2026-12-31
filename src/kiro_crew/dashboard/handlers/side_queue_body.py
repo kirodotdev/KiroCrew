@@ -7,10 +7,13 @@ from __future__ import annotations
 
 from aiohttp import web
 
+from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
+
 
 async def read_side_queue_body(request: web.Request, max_bytes: int) -> str | web.Response:
     """Parse ``{"content": str}`` from a side-queue edit. Returns the trimmed
-    content, or the error response to send. Content over *max_bytes* is refused."""
+    content, or the error response to send. Content over *max_bytes*, or with no
+    UTF-8 form, is refused."""
     if not request.body_exists:
         return web.json_response({"error": "missing JSON body", "code": "missing_body"}, status=400)
     try:
@@ -34,7 +37,13 @@ async def read_side_queue_body(request: web.Request, max_bytes: int) -> str | we
             {"error": "content must not be empty", "code": "empty_content"},
             status=400,
         )
-    if len(content.encode("utf-8")) > max_bytes:
+    encoded = _utf8_or_none(content)
+    if encoded is None:
+        return web.json_response(
+            {"error": "content is not valid UTF-8 text", "code": "content_not_encodable"},
+            status=400,
+        )
+    if len(encoded) > max_bytes:
         return web.json_response(
             {
                 "error": f"content too long (max {max_bytes} bytes)",

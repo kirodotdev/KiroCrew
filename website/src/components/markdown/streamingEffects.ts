@@ -88,8 +88,8 @@ const REVEAL_CHAR_RE = /[\s\S]/g
 /** How many trailing characters of the streaming tail carry the reveal fade.
  *  Only this growing EDGE is sub-opaque; text that has settled behind it is
  *  left as plain, fully-opaque text nodes. Sized to comfortably cover the
- *  smooth buffer's per-frame reveal wave (MAX_CPS burst) so genuinely-new text
- *  still materializes over several frames. */
+ *  smooth buffer's per-re-render reveal wave (MAX_CPS burst) so genuinely-new
+ *  text still materializes over several re-renders. */
 const REVEAL_FADE_CHARS = 32
 /** Opacity of the newest (tip) character; older chars ramp linearly to 1 across
  *  REVEAL_FADE_CHARS. Kept well above 0 so a mid-stream PAUSE never leaves the

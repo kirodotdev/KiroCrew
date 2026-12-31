@@ -57,9 +57,9 @@ the same reason at a smaller scale: a number the crewmate asserted and a number 
 log recorded are different kinds of claim, and a reader deciding whether to act on
 one is entitled to know which it is looking at.
 
-Out-of-date agentic fields (preview ``dashboard_stale_fields``)
---------------------------------------------------------------
-With the preview on, the read also carries ``stale_after``: when each written agentic
+Out-of-date agentic fields
+--------------------------
+In every build but LTS, the read also carries ``stale_after``: when each written agentic
 cell stops being current, from the log's write time plus the field's
 ``stale_after_s``. The bootstrap marks each bound element past that time with a
 "may be out of date" label (:data:`_STALE_LABELS`) and re-checks once a minute while
@@ -69,7 +69,6 @@ one is still due, and the crewmate's turn block names the same fields
 
 from __future__ import annotations
 
-import decimal
 import json
 import logging
 import math
@@ -606,7 +605,7 @@ _MISSING_LABELS: Final[Mapping[str, str]] = {
 }
 
 #: The words an agentic cell past its ``stale_after`` carries beside its value, one per
-#: shipped UI catalog, as :data:`_MISSING_LABELS` (preview ``dashboard_stale_fields``).
+#: shipped UI catalog, as :data:`_MISSING_LABELS`.
 #:
 #: Each says how old the value is and what happens next, because a bare "out of date"
 #: leaves the reader with nothing to do: ``aged`` takes ``{age}``, the browser's own
@@ -1254,8 +1253,8 @@ def read_payload(
     ``stale_after`` is when each written agentic cell goes out of date
     (``dashboard_agentic.stale_after_map``), the ``custom.latest`` row's spelling. The
     bootstrap marks a bound element whose time has passed "may be out of date"
-    (:data:`_STALE_LABELS`). ``None`` -- the ``dashboard_stale_fields`` preview off --
-    leaves the key out, so the page gets exactly the read it got before the preview.
+    (:data:`_STALE_LABELS`). ``None`` -- an LTS build -- leaves the key out, so the
+    page gets a read with no out-of-date mark.
     """
     payload: dict[str, Any] = {
         "fields": dict(fields),
@@ -1408,6 +1407,8 @@ def _js_number(value: float) -> str:
         return "Infinity" if value > 0 else "-Infinity"
     if value == 0:
         return "0"
+    import decimal  # one call site; most processes that load this frame never reach it
+
     sign, digits, raw_exponent = decimal.Decimal(repr(value)).as_tuple()
     # NaN and the infinities returned above, so the exponent is an int here.
     exponent = cast(int, raw_exponent)
@@ -1526,8 +1527,8 @@ def fill_bindings_as_text(html: str, read: Mapping[str, Any]) -> str:
         + '"'
     )
 
-    # The out-of-date label the bootstrap's `markStale` would draw (preview
-    # `dashboard_stale_fields`, so only when the read carries `stale_after`), decided at
+    # The out-of-date label the bootstrap's `markStale` would draw (only when the read
+    # carries `stale_after`, which an LTS build leaves out), decided at
     # serve time: a page with no script has no timer, so a reload is what re-checks it.
     # The age-free words, because the server has no `Intl` to phrase an age in the
     # reader's language; the attribute value is escaped like any other.

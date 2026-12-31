@@ -233,7 +233,14 @@ export function repriceAboveFoldDelta(input: {
    * A straddling row growing this way moves nothing the reader can see.
    */
   appendsAtBottom?: boolean
+  /**
+   * True when the change is at the row's HEAD: an older page landed earlier
+   * messages into this row (its first message changed, its last did not).
+   * Everything the row already drew moves by the change, wherever its top is.
+   */
+  growsAtHead?: boolean
 }): number {
+  if (input.growsAtHead) return input.newHeight - input.prevHeight
   // A row whose top is at or below the fold is excluded: it grows and shrinks
   // downward, away from everything already on screen, and its own top -- the
   // reader's eye line on it -- does not move.

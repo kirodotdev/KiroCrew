@@ -1,0 +1,910 @@
+/*
+ * Styles for the @aws/kiro-crew-ui components. Every rule is scoped to a kcui- class; the
+ * only thing set outside one is this file's own --_kcui-* defaults on :root. Set any
+ * --kcui-* variable on .kcui-root or an ancestor to match the app's own design: the rules
+ * read --kcui-* first and fall back to the --_kcui-* defaults. The defaults follow the Kiro
+ * Crew dashboard's Kiro theme: Kiro purple, Space Grotesk and JetBrains Mono when the app
+ * loads them (system fonts otherwise), 8/12/16 px radii. Light by default; dark follows
+ * prefers-color-scheme, and data-kcui-theme="dark" or "light" on .kcui-root or an ancestor
+ * picks one for what is inside it. The nearest one wins, so a dark panel inside a light page
+ * stays dark.
+ * Every component draws its own surface, so its text stays readable on any page.
+ */
+:root,
+:host {
+  --_kcui-font: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --_kcui-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --_kcui-font-size: 14px;
+  --_kcui-radius: 12px;
+  --_kcui-radius-sm: 8px;
+  --_kcui-radius-lg: 16px;
+  --_kcui-bg: #ffffff;
+  --_kcui-bg-elevated: #ffffff;
+  --_kcui-bg-hover: #efedf2;
+  --_kcui-text: #4a464f;
+  --_kcui-text-strong: #19161d;
+  --_kcui-muted: #5e5966;
+  --_kcui-border: #e4e2e8;
+  --_kcui-accent: #8e48ff;
+  --_kcui-accent-hover: #7a35e0;
+  --_kcui-accent-fg: #ffffff;
+  --_kcui-accent-text: #723acc;
+  --_kcui-accent-subtle: rgba(142, 72, 255, 0.12);
+  --_kcui-ring: #8e48ff;
+  --_kcui-warn: #7a5d00;
+  --_kcui-warn-subtle: rgba(224, 170, 0, 0.14);
+  --_kcui-danger: #c81e3c;
+  --_kcui-danger-subtle: rgba(217, 37, 68, 0.1);
+  --_kcui-ok: #00793c;
+  --_kcui-ok-subtle: rgba(0, 133, 67, 0.12);
+  --_kcui-shadow: 0 1px 2px rgba(25, 22, 29, 0.04), 0 4px 16px rgba(25, 22, 29, 0.06);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root,
+  :host {
+    --_kcui-bg: #19161d;
+    --_kcui-bg-elevated: #211d25;
+    --_kcui-bg-hover: #2f2a36;
+    --_kcui-text: #dcdadf;
+    --_kcui-text-strong: #f2f1f4;
+    --_kcui-muted: #9b97a3;
+    --_kcui-border: #352f3d;
+    --_kcui-accent: #8e48ff;
+    --_kcui-accent-hover: #7a35e0;
+    --_kcui-accent-fg: #ffffff;
+    --_kcui-accent-text: #b892ff;
+    --_kcui-accent-subtle: rgba(178, 127, 255, 0.16);
+    --_kcui-ring: #b07fff;
+    --_kcui-warn: #e0b94d;
+    --_kcui-warn-subtle: rgba(224, 185, 77, 0.13);
+    --_kcui-danger: #ff6b7d;
+    --_kcui-danger-subtle: rgba(249, 67, 89, 0.14);
+    --_kcui-ok: #4fd18b;
+    --_kcui-ok-subtle: rgba(79, 209, 139, 0.13);
+    --_kcui-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px -8px rgba(0, 0, 0, 0.5);
+  }
+}
+
+[data-kcui-theme='dark'],
+:host([data-kcui-theme='dark']) {
+  --_kcui-bg: #19161d;
+  --_kcui-bg-elevated: #211d25;
+  --_kcui-bg-hover: #2f2a36;
+  --_kcui-text: #dcdadf;
+  --_kcui-text-strong: #f2f1f4;
+  --_kcui-muted: #9b97a3;
+  --_kcui-border: #352f3d;
+  --_kcui-accent: #8e48ff;
+  --_kcui-accent-hover: #7a35e0;
+  --_kcui-accent-fg: #ffffff;
+  --_kcui-accent-text: #b892ff;
+  --_kcui-accent-subtle: rgba(178, 127, 255, 0.16);
+  --_kcui-ring: #b07fff;
+  --_kcui-warn: #e0b94d;
+  --_kcui-warn-subtle: rgba(224, 185, 77, 0.13);
+  --_kcui-danger: #ff6b7d;
+  --_kcui-danger-subtle: rgba(249, 67, 89, 0.14);
+  --_kcui-ok: #4fd18b;
+  --_kcui-ok-subtle: rgba(79, 209, 139, 0.13);
+  --_kcui-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px -8px rgba(0, 0, 0, 0.5);
+}
+
+[data-kcui-theme='light'],
+:host([data-kcui-theme='light']) {
+  --_kcui-bg: #ffffff;
+  --_kcui-bg-elevated: #ffffff;
+  --_kcui-bg-hover: #efedf2;
+  --_kcui-text: #4a464f;
+  --_kcui-text-strong: #19161d;
+  --_kcui-muted: #5e5966;
+  --_kcui-border: #e4e2e8;
+  --_kcui-accent: #8e48ff;
+  --_kcui-accent-hover: #7a35e0;
+  --_kcui-accent-fg: #ffffff;
+  --_kcui-accent-text: #723acc;
+  --_kcui-accent-subtle: rgba(142, 72, 255, 0.12);
+  --_kcui-ring: #8e48ff;
+  --_kcui-warn: #7a5d00;
+  --_kcui-warn-subtle: rgba(224, 170, 0, 0.14);
+  --_kcui-danger: #c81e3c;
+  --_kcui-danger-subtle: rgba(217, 37, 68, 0.1);
+  --_kcui-ok: #00793c;
+  --_kcui-ok-subtle: rgba(0, 133, 67, 0.12);
+  --_kcui-shadow: 0 1px 2px rgba(25, 22, 29, 0.04), 0 4px 16px rgba(25, 22, 29, 0.06);
+}
+
+/*
+ * Resolved values (--_kcui-r-*) the rules read, each an app's --kcui-* first. They are set on
+ * every .kcui-root, so a variable set on the root or an ancestor reaches each rule. A value
+ * main did not have falls back to the app's nearest older variable first (bg-sunken to
+ * bg-hover and then a mix of the app's text into its bg, the radii to radius), so an app themed for main stays readable.
+ */
+.kcui-root {
+  --_kcui-r-radius: var(--kcui-radius, var(--_kcui-radius));
+  --_kcui-r-radius-sm: var(--kcui-radius-sm, var(--kcui-radius, var(--_kcui-radius-sm)));
+  --_kcui-r-radius-lg: var(--kcui-radius-lg, var(--kcui-radius, var(--_kcui-radius-lg)));
+  --_kcui-r-bg: var(--kcui-bg, var(--_kcui-bg));
+  --_kcui-r-elevated: var(--kcui-bg-elevated, var(--_kcui-bg-elevated));
+  --_kcui-r-sunken: var(--kcui-bg-sunken, var(--kcui-bg-hover, color-mix(in srgb, var(--_kcui-r-text) 7%, var(--_kcui-r-bg))));
+  --_kcui-r-hover: var(--kcui-bg-hover, var(--_kcui-bg-hover));
+  --_kcui-r-text: var(--kcui-text, var(--_kcui-text));
+  --_kcui-r-strong: var(--kcui-text-strong, var(--_kcui-text-strong));
+  --_kcui-r-muted: var(--kcui-muted, var(--_kcui-muted));
+  --_kcui-r-border: var(--kcui-border, var(--_kcui-border));
+  --_kcui-r-accent: var(--kcui-accent, var(--_kcui-accent));
+  --_kcui-r-accent-hover: var(--kcui-accent-hover, var(--kcui-accent, var(--_kcui-accent-hover)));
+  --_kcui-r-accent-fg: var(--kcui-accent-fg, var(--_kcui-accent-fg));
+  --_kcui-r-accent-text: var(--kcui-accent-text, var(--kcui-accent, var(--_kcui-accent-text)));
+  --_kcui-r-accent-subtle: var(--kcui-accent-subtle, var(--_kcui-accent-subtle));
+  --_kcui-r-ring: var(--kcui-ring, var(--_kcui-ring));
+  --_kcui-r-warn: var(--kcui-warn, var(--_kcui-warn));
+  --_kcui-r-warn-subtle: var(--kcui-warn-subtle, var(--_kcui-warn-subtle));
+  --_kcui-r-danger: var(--kcui-danger, var(--_kcui-danger));
+  --_kcui-r-danger-subtle: var(--kcui-danger-subtle, var(--_kcui-danger-subtle));
+  --_kcui-r-ok: var(--kcui-ok, var(--_kcui-ok));
+  --_kcui-r-ok-subtle: var(--kcui-ok-subtle, var(--_kcui-ok-subtle));
+  --_kcui-r-shadow: var(--kcui-shadow, var(--_kcui-shadow));
+  --_kcui-r-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  font-family: var(--kcui-font, var(--_kcui-font));
+  font-size: var(--kcui-font-size, var(--_kcui-font-size));
+  line-height: 1.5;
+  color: var(--_kcui-r-text);
+  box-sizing: border-box;
+  -webkit-font-smoothing: antialiased;
+}
+
+.kcui-root *,
+.kcui-root *::before,
+.kcui-root *::after {
+  box-sizing: inherit;
+}
+
+.kcui-root p {
+  margin: 0;
+}
+
+/* Shared pieces */
+
+.kcui-button {
+  font: inherit;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 16px;
+  border: 1px solid var(--_kcui-r-border);
+  border-radius: var(--_kcui-r-radius);
+  background: var(--_kcui-r-elevated);
+  color: var(--_kcui-r-strong);
+  cursor: pointer;
+  transition: background-color 0.16s var(--_kcui-r-ease), border-color 0.16s var(--_kcui-r-ease), transform 0.16s var(--_kcui-r-ease);
+}
+.kcui-button:hover:not(:disabled) {
+  background: var(--_kcui-r-hover);
+}
+.kcui-button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.kcui-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.kcui-button--primary {
+  background: var(--_kcui-r-accent);
+  border-color: transparent;
+  color: var(--_kcui-r-accent-fg);
+}
+.kcui-button--primary:hover:not(:disabled) {
+  background: var(--_kcui-r-accent-hover);
+}
+.kcui-button--icon {
+  min-height: 0;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 50%;
+  flex: none;
+}
+.kcui-button--icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.kcui-button:focus-visible,
+.kcui-input:focus-visible,
+.kcui-link:focus-visible,
+.kcui-picker__list:focus-visible {
+  outline: 2px solid var(--_kcui-r-ring);
+  outline-offset: 2px;
+}
+
+.kcui-link {
+  color: var(--_kcui-r-accent-text);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  border-radius: 4px;
+}
+.kcui-link:hover {
+  text-decoration-thickness: 2px;
+}
+
+.kcui-muted { color: var(--_kcui-r-muted); }
+.kcui-ok { color: var(--_kcui-r-ok); }
+.kcui-warn { color: var(--_kcui-r-warn); }
+.kcui-problem { color: var(--_kcui-r-danger); }
+
+.kcui-line {
+  padding: 4px 0;
+}
+
+.kcui-code {
+  font-family: var(--kcui-mono, var(--_kcui-mono));
+  font-size: 1.9em;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  line-height: 1.2;
+  color: var(--_kcui-r-strong);
+}
+
+.kcui-dot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--_kcui-r-muted);
+}
+.kcui-dot--ok { background: var(--_kcui-r-ok); }
+.kcui-dot--warn { background: var(--_kcui-r-warn); }
+.kcui-dot--problem { background: var(--_kcui-r-danger); }
+.kcui-dot--accent { background: var(--_kcui-r-accent); }
+.kcui-dot--pulse { animation: kcui-pulse 1.4s ease-in-out infinite; }
+
+.kcui-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--_kcui-r-sunken);
+  color: var(--_kcui-r-muted);
+}
+.kcui-badge--busy {
+  /* Tint over the surface, so a tinted row behind it does not add a second layer. */
+  background: linear-gradient(var(--_kcui-r-accent-subtle), var(--_kcui-r-accent-subtle)), var(--_kcui-r-elevated);
+  color: var(--_kcui-r-accent-text);
+}
+.kcui-badge--busy::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: kcui-pulse 1.4s ease-in-out infinite;
+}
+
+/* A letter in a rounded square. It is aria-hidden: the name beside it is the label. */
+.kcui-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--_kcui-r-radius-sm);
+  background: var(--_kcui-r-accent-subtle);
+  color: var(--_kcui-r-accent-text);
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.kcui-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* A surface: a card for words that stand alone. */
+.kcui-connect--waiting,
+.kcui-connect--connected,
+.kcui-connect--denied,
+.kcui-connect--expired,
+.kcui-connect--failed,
+.kcui-picker--note,
+.kcui-approvals--note {
+  padding: 16px;
+  border: 1px solid var(--_kcui-r-border);
+  border-radius: var(--_kcui-r-radius-lg);
+  background: var(--_kcui-r-elevated);
+  box-shadow: var(--_kcui-r-shadow);
+}
+
+/* ConnectButton */
+
+.kcui-connect {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+.kcui-connect--idle {
+  display: inline-flex;
+}
+.kcui-connect--idle .kcui-button {
+  min-height: 44px;
+  padding: 0 24px;
+  font-size: 1.07em;
+  box-shadow: 0 4px 16px var(--_kcui-r-accent-subtle);
+}
+.kcui-connect--waiting {
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 24px 16px;
+}
+.kcui-connect__code {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.kcui-connect__code .kcui-code {
+  text-transform: none;
+  padding: 12px 24px;
+  border: 1px solid var(--_kcui-r-border);
+  border-radius: var(--_kcui-r-radius-lg);
+  background: var(--_kcui-r-bg);
+  font-size: clamp(22px, 7vw, 32px);
+}
+.kcui-connect__wait {
+  max-width: 32em;
+  text-wrap: balance;
+}
+.kcui-connect__wait .kcui-dot {
+  margin-right: 8px;
+  vertical-align: 1px;
+}
+.kcui-connect__answer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.kcui-connect__answer {
+  font-weight: 600;
+}
+
+/* ConnectionStatus */
+
+.kcui-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.kcui-status__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 14px 4px 12px;
+  border-radius: 16px;
+  font-weight: 500;
+  background: linear-gradient(var(--_kcui-r-sunken), var(--_kcui-r-sunken)), var(--_kcui-r-elevated);
+  color: var(--_kcui-r-muted);
+}
+.kcui-status--connected .kcui-status__pill {
+  background: linear-gradient(var(--_kcui-r-ok-subtle), var(--_kcui-r-ok-subtle)), var(--_kcui-r-elevated);
+  color: var(--_kcui-r-ok);
+}
+.kcui-status--paused .kcui-status__pill {
+  background: linear-gradient(var(--_kcui-r-warn-subtle), var(--_kcui-r-warn-subtle)), var(--_kcui-r-elevated);
+  color: var(--_kcui-r-warn);
+}
+.kcui-status--revoked .kcui-status__pill,
+.kcui-status--signed_out .kcui-status__pill,
+.kcui-status--unreachable .kcui-status__pill,
+.kcui-status--failed .kcui-status__pill {
+  background: linear-gradient(var(--_kcui-r-danger-subtle), var(--_kcui-r-danger-subtle)), var(--_kcui-r-elevated);
+  color: var(--_kcui-r-danger);
+}
+.kcui-status--checking .kcui-status__pill {
+  box-shadow: inset 0 0 0 1px var(--_kcui-r-border);
+}
+.kcui-status--checking .kcui-dot {
+  animation: kcui-pulse 1.4s ease-in-out infinite;
+}
+.kcui-status .kcui-button {
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: var(--kcui-radius, 999px);
+}
+
+/* BotPicker */
+
+.kcui-picker__list {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--_kcui-r-border);
+  border-radius: var(--_kcui-r-radius-lg);
+  background: var(--_kcui-r-elevated);
+  box-shadow: var(--_kcui-r-shadow);
+}
+.kcui-picker__option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px 10px;
+  border-radius: var(--_kcui-r-radius);
+  color: var(--_kcui-r-strong);
+  cursor: pointer;
+  transition: background-color 0.16s var(--_kcui-r-ease), box-shadow 0.16s var(--_kcui-r-ease);
+}
+.kcui-picker__option:hover,
+.kcui-picker__option--active {
+  background: var(--_kcui-r-hover);
+}
+.kcui-picker__option[aria-selected='true'] {
+  background: var(--_kcui-r-accent-subtle);
+  box-shadow: inset 0 0 0 1.5px var(--_kcui-r-accent);
+  color: var(--_kcui-r-strong);
+}
+@media (forced-colors: active) {
+  .kcui-picker__option[aria-selected='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+.kcui-picker__option[aria-selected='true'] > .kcui-avatar {
+  background: var(--_kcui-r-accent);
+  color: var(--_kcui-r-accent-fg);
+}
+.kcui-picker__name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.kcui-picker--note {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+.kcui-picker--loading p::before {
+  content: '';
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 8px;
+  vertical-align: -1px;
+  border: 2px solid var(--_kcui-r-border);
+  border-top-color: var(--_kcui-r-accent);
+  border-radius: 50%;
+  animation: kcui-spin 0.8s linear infinite;
+}
+
+/* ChatView */
+
+.kcui-chat {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--_kcui-r-border);
+  border-radius: var(--_kcui-r-radius-lg);
+  background: var(--_kcui-r-bg);
+  overflow: hidden;
+}
+.kcui-chat__log {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1;
+  padding: 20px 20px 8px;
+}
+/* Content scrolled past the top fades out instead of being cut. */
+.kcui-chat__log {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 20px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 20px);
+}
+/* A focused control near the top stays fully visible. */
+.kcui-chat__log:has(:focus-visible) {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.kcui-chat__empty {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 24px 16px;
+  text-align: center;
+}
+.kcui-chat__avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 8px;
+  border-radius: var(--_kcui-r-radius);
+  background: var(--_kcui-r-accent-subtle);
+  color: var(--_kcui-r-accent-text);
+  font-weight: 600;
+  font-size: 20px;
+}
+.kcui-chat__empty-name,
+.kcui-chat__empty > .kcui-muted {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.kcui-chat__empty-name {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--_kcui-r-strong);
+}
+.kcui-chat__turn {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.kcui-chat__turn:empty:not([aria-busy='true']) {
+  display: none;
+}
+.kcui-message {
+  max-width: 85%;
+}
+/* Only new items rise: the running turn and the message just sent. A finished turn's items
+   remount in the log when the next message is sent, so a rule on every message would play again. */
+.kcui-chat__turn > .kcui-message,
+.kcui-chat__log > .kcui-message--user:has(+ .kcui-chat__turn) {
+  animation: kcui-rise 0.24s var(--_kcui-r-ease);
+}
+.kcui-message--user {
+  align-self: flex-end;
+  padding: 10px 16px;
+  border-radius: var(--_kcui-r-radius-lg);
+  background: var(--_kcui-r-sunken);
+  color: var(--_kcui-r-text);
+}
+.kcui-message--bot {
+  align-self: stretch;
+  max-width: none;
+  color: var(--_kcui-r-text);
+}
+.kcui-message__who {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--_kcui-r-muted);
+}
+.kcui-message__who > .kcui-avatar {
+  width: 28px;
+  height: 28px;
+  font-size: 13px;
+}
+.kcui-message--user .kcui-message__who {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.kcui-message--bot .kcui-message__body {
+  padding-left: 38px;
+}
+.kcui-message .kcui-line {
+  font-size: 13px;
+}
+.kcui-message--bot > .kcui-line {
+  padding-left: 38px;
+}
+.kcui-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* The reply that is still streaming ends in a caret. */
+.kcui-chat__turn[aria-busy='true'] > .kcui-message--bot:last-child .kcui-message__body::after {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 1.1em;
+  margin-left: 2px;
+  vertical-align: -0.2em;
+  background: var(--_kcui-r-accent);
+  animation: kcui-blink 1s steps(1) infinite;
+}
+/* While the turn runs and no reply text came yet: three dots. Not while it waits for the owner. */
+.kcui-chat__turn[aria-busy='true']:not(:has(> .kcui-message--bot:last-child, > .kcui-tool--approval:last-child))::after {
+  content: '';
+  display: block;
+  width: 36px;
+  height: 8px;
+  margin-left: 38px;
+  background:
+    radial-gradient(circle closest-side, var(--_kcui-r-muted) 90%, transparent) 0 50% / 8px 8px no-repeat,
+    radial-gradient(circle closest-side, var(--_kcui-r-muted) 90%, transparent) 50% 50% / 8px 8px no-repeat,
+    radial-gradient(circle closest-side, var(--_kcui-r-muted) 90%, transparent) 100% 50% / 8px 8px no-repeat;
+  animation: kcui-pulse 1.2s ease-in-out infinite;
+}
+.kcui-tool {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 4px 12px 4px 10px;
+  border: 1px solid var(--_kcui-r-border);
+  border-radius: 999px;
+  background: transparent;
+  font-size: 13px;
+  color: var(--_kcui-r-muted);
+}
+.kcui-tool::before {
+  content: '';
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+.kcui-tool--running::before {
+  border: 2px solid var(--_kcui-r-border);
+  border-top-color: var(--_kcui-r-accent);
+  animation: kcui-spin 0.8s linear infinite;
+}
+.kcui-tool--done::before {
+  background: var(--_kcui-r-ok);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2 5 8.6l4.5-5' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2 5 8.6l4.5-5' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  border-radius: 0;
+}
+.kcui-tool--failed::before {
+  background: var(--_kcui-r-danger);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m3 3 6 6M9 3 3 9' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m3 3 6 6M9 3 3 9' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  border-radius: 0;
+}
+.kcui-tool__name {
+  font-family: var(--kcui-mono, var(--_kcui-mono));
+  font-size: 12px;
+  color: var(--_kcui-r-text);
+  overflow-wrap: anywhere;
+}
+.kcui-tool--failed .kcui-tool__state { color: var(--_kcui-r-danger); }
+.kcui-tool--approval {
+  align-self: stretch;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  position: relative;
+  gap: 4px 12px;
+  padding: 10px 14px 10px 34px;
+  border-radius: var(--_kcui-r-radius);
+  border-color: transparent;
+  background: linear-gradient(var(--_kcui-r-warn-subtle), var(--_kcui-r-warn-subtle)), var(--_kcui-r-elevated);
+  color: var(--_kcui-r-strong);
+  font-size: 14px;
+}
+.kcui-tool--approval::before {
+  width: 8px;
+  height: 8px;
+  position: absolute;
+  left: 14px;
+  top: 17px;
+  background: var(--_kcui-r-warn);
+  animation: kcui-pulse 1.4s ease-in-out infinite;
+}
+.kcui-chat__log > .kcui-line,
+.kcui-chat__turn > .kcui-line {
+  align-self: flex-start;
+  font-size: 13px;
+}
+.kcui-chat__log > .kcui-problem,
+.kcui-chat__turn > .kcui-problem {
+  align-self: stretch;
+  padding: 10px 14px;
+  border-radius: var(--_kcui-r-radius);
+  background: linear-gradient(var(--_kcui-r-danger-subtle), var(--_kcui-r-danger-subtle)), var(--_kcui-r-elevated);
+}
+.kcui-chat__log > .kcui-problem .kcui-button {
+  min-height: 30px;
+  margin-left: 8px;
+  padding: 0 12px;
+}
+.kcui-chat__composer {
+  display: flex;
+  min-height: 0;
+  align-items: flex-end;
+  gap: 8px;
+  margin: 8px 12px 12px;
+  padding: 6px 6px 6px 16px;
+  border: 1px solid var(--_kcui-r-border);
+  border-radius: 20px;
+  background: var(--_kcui-r-elevated);
+  box-shadow: var(--_kcui-r-shadow);
+  transition: border-color 0.16s var(--_kcui-r-ease), box-shadow 0.16s var(--_kcui-r-ease);
+}
+.kcui-chat__composer:focus-within {
+  border-color: var(--_kcui-r-ring);
+  box-shadow: 0 0 0 3px var(--_kcui-r-accent-subtle);
+}
+.kcui-input {
+  flex: 1;
+  font: inherit;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--_kcui-r-border);
+  border-radius: var(--_kcui-r-radius);
+  background: var(--_kcui-r-elevated);
+  color: var(--_kcui-r-strong);
+}
+.kcui-input::placeholder {
+  color: var(--_kcui-r-muted);
+  opacity: 1;
+}
+.kcui-chat__composer .kcui-input {
+  align-self: stretch;
+  min-width: 0;
+  min-height: 36px;
+  max-height: 200px;
+  overflow-y: auto;
+  padding: 7px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  /* The box grows with the draft up to max-height, where browsers support it. */
+  line-height: 1.5;
+  field-sizing: content;
+  resize: vertical;
+}
+@supports (field-sizing: content) {
+  .kcui-chat__composer .kcui-input {
+    resize: none;
+  }
+}
+/* The composer draws the focus ring around itself. */
+.kcui-chat__composer .kcui-input:focus-visible {
+  outline: none;
+}
+@media (forced-colors: active) {
+  .kcui-chat__composer .kcui-input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+.kcui-chat__stop {
+  border-color: transparent;
+  background: linear-gradient(var(--_kcui-r-danger-subtle), var(--_kcui-r-danger-subtle)), var(--_kcui-r-elevated);
+  color: var(--_kcui-r-danger);
+}
+.kcui-chat__stop:hover:not(:disabled) {
+  background: linear-gradient(var(--_kcui-r-danger-subtle), var(--_kcui-r-danger-subtle)), var(--_kcui-r-hover);
+}
+
+@media (max-width: 480px) {
+  .kcui-chat__log {
+    padding: 16px 12px 8px;
+  }
+  .kcui-message {
+    max-width: 92%;
+  }
+  .kcui-message--bot .kcui-message__body,
+  .kcui-message--bot > .kcui-line {
+    padding-left: 0;
+  }
+  .kcui-chat__turn[aria-busy='true']:not(:has(> .kcui-message--bot:last-child, > .kcui-tool--approval:last-child))::after {
+    margin-left: 0;
+  }
+  .kcui-chat__composer {
+    margin: 4px 8px 8px;
+  }
+}
+
+/* ApprovalNotice */
+
+.kcui-approvals__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.kcui-approvals__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px 12px;
+  padding: 12px 16px;
+  border-radius: var(--_kcui-r-radius);
+  background: linear-gradient(var(--_kcui-r-warn-subtle), var(--_kcui-r-warn-subtle)), var(--_kcui-r-elevated);
+  color: var(--_kcui-r-strong);
+  animation: kcui-rise 0.24s var(--_kcui-r-ease);
+}
+.kcui-approvals__item .kcui-dot {
+  margin-top: 7px;
+  animation: kcui-pulse 1.4s ease-in-out infinite;
+}
+.kcui-approvals__item > span:not(.kcui-dot) {
+  font-weight: 500;
+}
+.kcui-approvals__item > span:not(.kcui-dot),
+.kcui-tool--approval > span {
+  flex: 1 1 12em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* Beside the words when the row has room, else on its own line, at the end. */
+.kcui-approvals__item > .kcui-link,
+.kcui-tool--approval > .kcui-link {
+  margin-left: auto;
+}
+.kcui-approvals--note {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+.kcui-approvals--note .kcui-line {
+  padding: 0;
+}
+
+/* Motion */
+
+@keyframes kcui-pulse {
+  50% { opacity: 0.3; }
+}
+@keyframes kcui-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes kcui-blink {
+  50% { opacity: 0; }
+}
+@keyframes kcui-rise {
+  from { opacity: 0; transform: translateY(4px); }
+}
+
+/* The app's own markup inside a message (renderText) keeps its own motion settings. */
+@media (prefers-reduced-motion: reduce) {
+  .kcui-root :not(.kcui-message__body *),
+  .kcui-root :not(.kcui-message__body *)::before,
+  .kcui-root :not(.kcui-message__body *)::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

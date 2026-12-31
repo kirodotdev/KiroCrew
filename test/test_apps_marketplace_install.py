@@ -19,8 +19,13 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import random
 import stat
+import struct
+import unicodedata
+import warnings
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
@@ -227,6 +232,216 @@ def test_entry_name_windows_would_rename_is_refused_on_every_platform(names, tmp
     assert err.value.code == "market_archive_refused"
     assert "not portable" in err.value.message
     assert _tree(staging) == set()
+
+
+# ``zipfile`` keeps the name as the zip stores it in ``orig_filename`` and a
+# rewritten one in ``filename``: cut at the first NUL on every platform, and
+# with a backslash turned into ``/`` on Windows.
+
+
+def _zip_storing(name: str, body: bytes = b"data") -> bytes:
+    """A one-entry zip whose stored entry name is exactly *name*.
+
+    ``zipfile`` writes the rewritten name, so the entry goes in under a
+    placeholder of the same length and the two stored copies are patched.
+    """
+    placeholder = name.replace("\x00", "~").replace("\\", "~")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(_entry(placeholder), body)
+    data = buf.getvalue()
+    assert data.count(placeholder.encode()) == 2  # local header and central directory
+    return data.replace(placeholder.encode(), name.encode())
+
+
+def _zip_with_unicode_path(header_name: str, unicode_name: str) -> bytes:
+    """A one-entry zip that also names the entry in a Unicode Path extra field (0x7075)."""
+    placeholder = header_name.replace("\\", "~")
+    field = struct.pack("<BL", 1, zlib.crc32(header_name.encode("ascii")))
+    field += unicode_name.encode("utf-8")
+    info = _entry(placeholder)
+    info.extra = struct.pack("<HH", 0x7075, len(field)) + field
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(info, b"data")
+    data = buf.getvalue()
+    assert data.count(placeholder.encode()) == 2
+    return data.replace(placeholder.encode(), header_name.encode())
+
+
+def _unpack(data: bytes, tmp_path: Path) -> Path:
+    from kiro_crew.apps.marketplace_install import unpack_app_zip
+
+    zip_path = tmp_path / "app.zip"
+    zip_path.write_bytes(data)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    return unpack_app_zip(zip_path, staging)
+
+
+def test_backslash_in_the_stored_name_is_refused_where_zipfile_rewrites_it():
+    from kiro_crew.apps.marketplace_install import MarketInstallError, _plan_entries
+
+    with zipfile.ZipFile(io.BytesIO(_zip_storing("p\\q\\r.txt"))) as zf:
+        for info in zf.infolist():
+            assert info.orig_filename == "p\\q\\r.txt"
+            info.filename = "p/q/r.txt"  # what zipfile leaves here on Windows
+        with pytest.raises(MarketInstallError) as err:
+            _plan_entries(zf)
+    assert err.value.code == "market_archive_refused"
+    assert "backslash" in err.value.message
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("p\\q\\r.txt", "backslash"),
+        ("dir\\", "backslash"),
+        ("a.txt\x00", "control character"),
+        ("a\x00b.txt", "control character"),
+        ("ok.txt\x00/../escaped.txt", "control character"),
+        ("\x00a.txt", "control character"),
+        ("dir/\x00", "control character"),
+        ("a\x00\\b.txt", "control character"),
+    ],
+    ids=[
+        "backslash",
+        "backslash-dir",
+        "nul-end",
+        "nul-middle",
+        "nul-before-dotdot",
+        "nul-front",
+        "nul-after-dir",
+        "nul-and-backslash",
+    ],
+)
+def test_backslash_or_nul_in_the_stored_name_is_refused_before_any_write(name, reason, tmp_path):
+    from kiro_crew.apps.marketplace_install import MarketInstallError
+
+    data = _zip_storing(name)
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        assert [info.orig_filename for info in zf.infolist()] == [name]
+
+    with pytest.raises(MarketInstallError) as err:
+        _unpack(data, tmp_path)
+
+    assert err.value.code == "market_archive_refused"
+    assert reason in err.value.message
+    assert _tree(tmp_path / "staging") == set()
+    assert not (tmp_path / "escaped.txt").exists()
+
+
+def test_entry_named_by_a_unicode_path_field_unpacks_under_that_name(tmp_path):
+    # ``filename`` is the Unicode Path here and ``orig_filename`` the header
+    # name, so the path must keep coming from ``filename``.
+    data = _zip_with_unicode_path("a_b.txt", "caf\u00e9/r.txt")
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        (info,) = zf.infolist()
+        assert (info.orig_filename, info.filename) == ("a_b.txt", "caf\u00e9/r.txt")
+
+    dest = _unpack(data, tmp_path)
+
+    # A file system may hand the name back decomposed (HFS+), so compare in NFC.
+    found = {unicodedata.normalize("NFC", name) for name in _tree(dest)}
+    assert found == {"caf\u00e9", str(Path("caf\u00e9") / "r.txt")}
+    assert (dest / "caf\u00e9" / "r.txt").read_bytes() == b"data"
+
+
+@pytest.mark.parametrize(
+    ("header_name", "unicode_name"),
+    [("ok.txt", "../escaped.txt"), ("ok.txt", "x:y.txt"), ("p\\q.txt", "ok.txt")],
+    ids=["unicode-dotdot", "unicode-colon", "header-backslash"],
+)
+def test_unicode_path_entry_is_refused_when_either_name_is_bad(header_name, unicode_name, tmp_path):
+    from kiro_crew.apps.marketplace_install import MarketInstallError
+
+    data = _zip_with_unicode_path(header_name, unicode_name)
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        (info,) = zf.infolist()
+        assert info.orig_filename == header_name
+        assert info.filename.replace("\\", "/") == unicode_name
+
+    with pytest.raises(MarketInstallError) as err:
+        _unpack(data, tmp_path)
+
+    assert err.value.code == "market_archive_refused"
+    assert _tree(tmp_path / "staging") == set()
+    assert not (tmp_path / "escaped.txt").exists()
+
+
+def _generated_names() -> list[list[str]]:
+    """Seeded entry-name lists with no backslash and no NUL: plain and hostile."""
+    rng = random.Random(58609)
+    plain = ["a", "b.txt", "Dir", "skills", "caf\u00e9", "\u9879\u76ee", "e\u0301", "x y", "n" * 40]
+    plain += ["\U0001f600.md", "SKILL.md", "ui", "index.html", ".hidden", "v1.2", "a-b_c"]
+    odd = ["..", ".", "", "a.", "b ", "NUL", "com1.txt", "c:d", "t\x01", "d\x7f", "n" * 200]
+    out: list[list[str]] = [["README.md", "skills/a/SKILL.md", "skills/a/", "ui/index.html"]]
+    for _ in range(400):
+        names = []
+        for _ in range(rng.randint(1, 4)):
+            pick = [
+                rng.choice(plain if rng.random() < 0.9 else odd) for _ in range(rng.randint(1, 5))
+            ]
+            names.append("/".join(pick) + rng.choice(["", "", "", "/"]))
+        if rng.random() < 0.15:
+            names.append(rng.choice(names).upper() if rng.random() < 0.5 else names[0])
+        out.append(names)
+    out += [["d/" * 15 + "f"], ["d/" * 17 + "f"], ["n" * 236 + ".txt"], ["n" * 237 + ".txt"]]
+    return out
+
+
+def test_names_without_backslash_or_nul_plan_as_the_rewritten_name_does():
+    from kiro_crew.apps.marketplace_install import (
+        MarketInstallError,
+        _entry_kind,
+        _entry_segments,
+        _plan_entries,
+    )
+
+    def outcome(run):
+        try:
+            return run()
+        except MarketInstallError as exc:
+            return (exc.code, exc.message)
+
+    def by_filename(zf):
+        # The plan as ``_entry_segments(info.filename)`` alone gives it.
+        seen, plan = set(), []
+        for info in zf.infolist():
+            segments = _entry_segments(info.filename)
+            kind = _entry_kind(info)
+            key = unicodedata.normalize("NFC", "/".join(segments)).casefold()
+            if key in seen:
+                raise MarketInstallError("market_archive_refused", "two entries name the same path")
+            seen.add(key)
+            plan.append((info.filename, segments, kind))
+        return plan
+
+    zips = []
+    for names in _generated_names():
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf, warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)  # a repeated name
+            for name in names:
+                if name.endswith("/"):
+                    zf.writestr(_entry(name, stat.S_IFDIR | 0o755), b"")
+                else:
+                    zf.writestr(_entry(name), b"data")
+        zips.append((names, buf.getvalue()))
+    # A clean header name under a Unicode Path name: planned by that name too.
+    for unicode_name in ("caf\u00e9/r.txt", "../escaped.txt", "x:y.txt", "p\\q.txt"):
+        zips.append((["ok.txt"], _zip_with_unicode_path("ok.txt", unicode_name)))
+
+    planned = refused = 0
+    for names, data in zips:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            assert [info.orig_filename for info in zf.infolist()] == names
+            want = outcome(lambda: by_filename(zf))
+            got = outcome(lambda: [(i.filename, s, k) for i, s, k in _plan_entries(zf)])
+        assert got == want, names
+        planned += isinstance(got, list)
+        refused += isinstance(got, tuple)
+    assert planned > 20 and refused > 20
 
 
 def test_too_many_entries_is_refused(app_home):

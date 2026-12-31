@@ -260,7 +260,7 @@ describe('useRecentsProvider — Current group', () => {
     const { result } = harness([slot({ key: 'zzq-a', title: 'zzq A' })])
     const rows = await result.current.search('')
     rows.find((r) => r.id === 'recents:cur:zzq-a')?.onActivate?.()
-    expect(thunks.switchSlot).toHaveBeenCalledWith({ key: 'zzq-a', announceOnMissing: true, gesture: true })
+    expect(thunks.switchSlot).toHaveBeenCalledWith({ key: 'zzq-a', announceOnMissing: true, gesture: true, opensTab: true })
     expect(navigateSpy).toHaveBeenCalledWith('/chat')
   })
 
@@ -277,7 +277,7 @@ describe('useRecentsProvider — Current group', () => {
       ['recents:cur:zzq-named', 'zzq Named'],
     ])
     current[0].onActivate?.()
-    expect(thunks.switchSlot).toHaveBeenCalledWith({ key: 'zzq-keyonly', announceOnMissing: true, gesture: true })
+    expect(thunks.switchSlot).toHaveBeenCalledWith({ key: 'zzq-keyonly', announceOnMissing: true, gesture: true, opensTab: true })
   })
 
   it('synthesizes a create row when no empty untitled slot exists', async () => {
@@ -389,7 +389,7 @@ describe('useRecentsProvider — Older group', () => {
     const { result } = harness([])
     const older = (await result.current.search('')).filter((r) => r.id.startsWith('recents:old:'))
     older[0].onActivate?.()
-    expect(thunks.resumeFromHistory).toHaveBeenCalledWith({ key: 'zzq-old', title: 'zzq Old' })
+    expect(thunks.resumeFromHistory).toHaveBeenCalledWith({ key: 'zzq-old', title: 'zzq Old', opensTab: true })
     expect(navigateSpy).toHaveBeenCalledWith('/chat')
   })
 
@@ -407,7 +407,7 @@ describe('useRecentsProvider — Older group', () => {
     expect(older[0].subtitle).toBe('zzq body')
     older[0].onActivate?.()
     // The resume payload keeps its old `title || key` value.
-    expect(thunks.resumeFromHistory).toHaveBeenCalledWith({ key: 'zzq-keyonly', title: 'zzq-keyonly' })
+    expect(thunks.resumeFromHistory).toHaveBeenCalledWith({ key: 'zzq-keyonly', title: 'zzq-keyonly', opensTab: true })
   })
 })
 

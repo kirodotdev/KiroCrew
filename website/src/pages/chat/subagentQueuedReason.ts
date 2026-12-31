@@ -35,13 +35,14 @@ const KINDS = [
 
 export type SubagentQueuedReasonKind = (typeof KINDS)[number]
 
-/** The gate's `MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE` and
- *  `MEMORY_CAUSE_READ_UNANSWERED`, the causes the chip words on their own; any
- *  other cause parses to `undefined`. */
-const CAUSES = ['cgroup_usage_unreadable', 'host_read_unanswered'] as const
+/** The gate's `MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE`,
+ *  `MEMORY_CAUSE_READ_UNANSWERED` and `MEMORY_CAUSE_LANE_SHARE`, the causes the
+ *  chip words on their own; any other cause parses to `undefined`. */
+const CAUSES = ['cgroup_usage_unreadable', 'host_read_unanswered', 'lane_share'] as const
 export type SubagentQueuedCause = (typeof CAUSES)[number]
 const CAUSE_USAGE_UNREADABLE: SubagentQueuedCause = 'cgroup_usage_unreadable'
 const CAUSE_READ_UNANSWERED: SubagentQueuedCause = 'host_read_unanswered'
+const CAUSE_LANE_SHARE: SubagentQueuedCause = 'lane_share'
 
 export type SubagentQueuedReason = {
   reason: SubagentQueuedReasonKind
@@ -54,7 +55,10 @@ export type SubagentQueuedReason = {
    *  `cgroup_usage_unreadable`: a memory limit is set but its usage file
    *  cannot be read, so the free figure is unknown rather than zero.
    *  `host_read_unanswered`: the gateway's memory reading did not answer in
-   *  time, so nothing was measured and the gateway reads again. */
+   *  time, so nothing was measured and the gateway reads again.
+   *  `lane_share`: the per-lane memory share holds the start while another
+   *  lane's subagents wait to start; no reading was taken, so the host may
+   *  have plenty free. */
   cause?: SubagentQueuedCause
   /** How long the rows may wait for memory before they give up, in seconds:
    *  the live `agent.subagent_queue_max_wait_secs`. `0` waits forever;
@@ -131,6 +135,13 @@ export function queuedWaitText(reason: SubagentQueuedReason | undefined): string
   const unbounded = bound === 0
   switch (reason?.reason) {
     case 'low_memory': {
+      // The share holds it, not a shortage: nothing the person frees ends it,
+      // so the sentence names the other lane's wait and never memory.
+      if (reason.cause === CAUSE_LANE_SHARE) {
+        if (limit !== undefined) return i18nT('pages.chat.subagentQueued.lane_share_limit', { limit })
+        if (unbounded) return i18nT('pages.chat.subagentQueued.lane_share_no_limit')
+        return i18nT('pages.chat.subagentQueued.lane_share')
+      }
       // Unknown headroom wins over any figure: the 0 an unreadable usage file
       // contributes is not an amount, so it is never shown as "0 free".
       if (reason.cause === CAUSE_USAGE_UNREADABLE) {
@@ -182,20 +193,27 @@ export const NEVER_STARTED_PREFIX = backendPhrases.neverStartedPrefix
  *  `test_the_card_and_the_gate_agree_on_the_never_started_prefix`. */
 const NEVER_STARTED_PRESSURE_PREFIX = backendPhrases.neverStartedPressurePrefix
 
+/** The opening words of `LANE_SHARE_NEVER_STARTED`: a start the per-lane memory
+ *  share, not a reading, held past the bound. Pinned against the Python constant
+ *  by the same test. */
+const NEVER_STARTED_LANE_SHARE_PREFIX = backendPhrases.neverStartedLaneSharePrefix
+
 /** Whether a terminal run's error says it never started. */
 export function isNeverStarted(error: string | undefined): boolean {
-  return typeof error === 'string' && error.startsWith(NEVER_STARTED_PREFIX)
+  return typeof error === 'string'
+    && (error.startsWith(NEVER_STARTED_PREFIX) || error.startsWith(NEVER_STARTED_LANE_SHARE_PREFIX))
 }
 
-/** Why a run that never started ended: the macOS pressure hold, or the
- *  low-memory wait running past its bound. `null` for a run that started. Any
- *  other never-started terminal reads as the low-memory one, the gate's default
- *  memory wait. */
-export type NeverStartedKind = 'memory_pressure' | 'low_memory'
+/** Why a run that never started ended: the macOS pressure hold, the per-lane
+ *  memory share, or the low-memory wait running past its bound. `null` for a
+ *  run that started. Any other never-started terminal reads as the low-memory
+ *  one, the gate's default memory wait. */
+export type NeverStartedKind = 'memory_pressure' | 'lane_share' | 'low_memory'
 
 export function neverStartedKind(error: string | undefined): NeverStartedKind | null {
   if (!isNeverStarted(error)) return null
-  return error!.startsWith(NEVER_STARTED_PRESSURE_PREFIX) ? 'memory_pressure' : 'low_memory'
+  if (error!.startsWith(NEVER_STARTED_PRESSURE_PREFIX)) return 'memory_pressure'
+  return error!.startsWith(NEVER_STARTED_LANE_SHARE_PREFIX) ? 'lane_share' : 'low_memory'
 }
 
 /** Whether the wait is on host memory: the gate deferred the start until enough

@@ -1,12 +1,15 @@
-"""The edition's message gate, asked by five Slack entry points before they start a turn.
+"""The edition's message gate, asked by other Slack entry points before they start a turn.
 
 ``SlackEnterpriseGate.intercept_message`` decides whether inbound Slack input may reach the
 agent. ``events._route_message`` asks it for every message; :func:`turn_admitted` asks it for
 five other entry points that hand new text to an agent turn: ``/kirocrew conductor <goal>``, an
 ``action::`` button (on a card or the Home tab), an OPTIONS answer, a review-mode revision and
-the Forward to Agent shortcut. Each asks after its own sender and channel checks and before
-its first side effect, so a refused action leaves nothing behind and can simply be repeated.
-Control actions (Stop, a tool approval, resume, the other slash subcommands) never ask.
+the Forward to Agent shortcut; and for a code channel's ``/summarize``, ``/wrap-up`` and
+``/create-pr`` commands (the context bar's Create PR button runs ``/create-pr``) and its
+plan-canvas comments. Each asks after its own sender and channel checks and before its first
+side effect, so a refused action leaves nothing behind and can simply be repeated (a refused
+canvas comment is marked read). Control actions (Stop, a tool approval, resume, the other
+slash subcommands) never ask.
 """
 
 from __future__ import annotations

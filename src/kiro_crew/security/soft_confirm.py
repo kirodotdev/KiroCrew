@@ -5,7 +5,10 @@ command whose effect cannot be reversed (a stack delete, a bucket removal, an
 instance termination). A shell call that runs one is not refused: it is held for a
 person, as ``person_ask`` holds its other sources, so no Trust grant, trusted
 pattern or Approve for me answers it on its own. YOLO is not held: the caller
-passes ``soft_confirm=False`` to ``person_ask`` while YOLO reaches the chat.
+passes ``soft_confirm=False`` to ``person_ask`` while YOLO reaches the chat. Under
+Trust one yes covers every row of that CLI and service (:func:`service_label`,
+``aws ec2``) for the rest of the session: the caller passes the services allowed so
+far (``dashboard.session_approvals``) as *allowed*.
 
 The owner turns a row off for good with the card's "Always allow" or in Settings >
 Security; the ids live under :data:`OFF_IDS_KEY` in the keystone
@@ -27,6 +30,10 @@ words)``, and the words after the program follow the catalog's own rule: global
 options (and the value of one that takes a value) are stepped over, a gcloud
 release track is skipped, and aliyun compares case-insensitively.
 
+A function or a variable the line itself sets is read back where the line uses it
+(:mod:`.soft_confirm_names`), so ``run() { "$@"; }; run aws s3 rb ...`` is held like
+the command it runs.
+
 Not covered, on purpose: SDK calls (boto3, Terraform, CDK), script cron bodies,
 wrappers other than the few named in :data:`_WRAPPERS`, and a harness that runs a
 shell call with no permission request. Those run as before.
@@ -44,6 +51,8 @@ from dataclasses import dataclass
 from importlib import resources
 from typing import Any
 
+from .soft_confirm_names import LineNames
+
 logger = logging.getLogger(__name__)
 
 #: What ``person_ask.needs_person`` answers for a held call.
@@ -52,7 +61,6 @@ TERM = "soft_confirm"
 HELD_PHRASE = "this cloud command cannot be undone, so a person confirms it once"
 #: The high-risk line every card for a held call shows.
 HIGH_RISK_LINE = "High risk: this cloud command cannot be undone."
-CARD_NOTICE = f"{HIGH_RISK_LINE} Allow once applies to this one call only."
 #: The keystone ``denied_commands.json`` key holding the rows the owner turned off.
 OFF_IDS_KEY = "soft_confirm_off_ids"
 #: The one flag "Turn all off" sets: every row is off unless :data:`ON_IDS_KEY` names it.
@@ -130,6 +138,8 @@ _WRAPPERS: dict[str, frozenset[str]] = {
     "nice": frozenset({"-n"}),
 }
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+#: Programs that run the command in their arguments.
+_RUNNERS = frozenset({"eval", *_SHELLS, *_WRAPPERS})
 #: Words before the service that may be an unlisted global option's value.
 _MAX_LEAD = 2
 #: Reserved words that open a compound command; the next word is the program.
@@ -302,14 +312,6 @@ def _split_words(text: str) -> list[str]:
         return shlex.split(text)
     except ValueError:
         return text.split()
-
-
-def _dequote(raw: str) -> str:
-    try:
-        parts = shlex.split(raw)
-    except ValueError:
-        return raw
-    return parts[0] if len(parts) == 1 else raw
 
 
 def _program(words: list[str]) -> tuple[str, list[str]]:
@@ -509,11 +511,12 @@ def _pinnable(lone: bool, cmd: Any, cli: str, depth: int) -> bool:
     return all(_PLAIN_WORD.fullmatch(r) and not _names_input(cli, r) for r in raws)
 
 
-def _match(command: str, depth: int) -> list[Hit]:
+def _match(command: str, depth: int, names: LineNames | None = None) -> list[Hit]:
     from . import shell_commands
     from .shell_normalizer_walk import _fold_line_continuations
 
     cat = catalog()
+    names = names or LineNames(lambda cli: cli in _RUNNERS or cli in cat.service_lengths)
     rows: list[Hit] = []
     # A backslash-newline is folded where the shell folds it, and ``heredocs=True``
     # reads on past a here-document, whose body stays data.
@@ -521,20 +524,37 @@ def _match(command: str, depth: int) -> list[Hit]:
     # Counted once: a per-hit scan of the line would make a long chain quadratic.
     lone = sum(1 for c in cmds if c.argv) == 1
     for cmd in cmds:
-        words = [_dequote(word.raw) for word in cmd.argv]
-        cli, args = _program(words)
-        if cli in _SHELLS:
-            payload = _shell_payload(args)
-            if payload is not None and depth < _MAX_NESTING:
-                rows.extend(_match(payload, depth + 1))
-            continue
-        row = _row_for(cat, cli, args) if cli else None
-        if row is not None:
-            if not _pinnable(lone, cmd, cli, depth):
-                # The words read are not what runs, so they pin no exact allow.
-                row = Hit(row.row, row.root, ())
-            rows.append(row)
+        # One command that runs a row on many targets is one hit.
+        hits: dict[tuple[str, tuple[str, ...]], Hit] = {}
+        for words in names.words(cmd):
+            for hit in _hits_of(cat, words, names, depth):
+                hits.setdefault((hit.row.id, hit.root), hit)
+        found = list(hits.values())
+        if not (found and _pinnable(lone, cmd, found[0].row.cli, depth)):
+            # The words read are not what runs, so they pin no exact allow.
+            found = [Hit(hit.row, hit.root, ()) for hit in found]
+        rows.extend(found)
     return rows
+
+
+def _hits_of(cat: _Catalog, words: list[str], names: LineNames, depth: int) -> list[Hit]:
+    """The hits of one command's *words*: its own, a shell payload's, or those of the
+    line's own function it calls (:class:`LineNames`)."""
+    cli, args = _program(words)
+    if not cli:
+        return []
+    nested = depth < _MAX_NESTING
+    if cli in _SHELLS:
+        payload = _shell_payload(args)
+        inner = names.payload()
+        return _match(payload, depth + 1, inner) if payload is not None and nested else []
+    if cli == "eval":
+        return _match(" ".join(args), depth + 1, names) if nested else []
+    row = _row_for(cat, cli, args)
+    if row is not None:
+        return [row]
+    calls = names.runs(cli, args)
+    return [hit for call in calls for hit in _hits_of(cat, call, names, depth)]
 
 
 def matching_hits(command: str) -> tuple[Hit, ...]:
@@ -705,14 +725,31 @@ def event_command(event: Any) -> str:
     return extract_bash_command(tool_input) if isinstance(tool_input, str) else ""
 
 
-def held_hit(event: Any) -> Hit | None:
-    """The first hit *event* runs that the owner has not let run, or None. Reads the keystone."""
+def service_label(row: Row) -> str:
+    """The CLI and service *row* belongs to (``aws ec2``): what one yes under Trust covers."""
+    return " ".join([row.cli, *row.service])
+
+
+def held_hits(event: Any, allowed: frozenset[str] = frozenset()) -> list[Hit]:
+    """Every hit *event* runs that neither the owner nor the session's *allowed* services
+    (:func:`service_label`) let run. Reads the keystone."""
     command = event_command(event)
     hits = matching_hits(command) if command else ()
     if not hits:
-        return None
+        return []
     off = off_state()
-    return next((hit for hit in hits if not off.lets_run(hit)), None)
+    return [h for h in hits if not off.lets_run(h) and service_label(h.row) not in allowed]
+
+
+async def held_services(event: Any, allowed: frozenset[str] = frozenset()) -> tuple[str, ...]:
+    """The services a yes to held *event* covers under Trust, in command order. Off the loop."""
+    hits = await asyncio.to_thread(held_hits, event, allowed)
+    return tuple(dict.fromkeys(service_label(hit.row) for hit in hits))
+
+
+def held_hit(event: Any, allowed: frozenset[str] = frozenset()) -> Hit | None:
+    """The first of :func:`held_hits`, or None."""
+    return next(iter(held_hits(event, allowed)), None)
 
 
 def _may_match(event: Any) -> bool:
@@ -721,26 +758,26 @@ def _may_match(event: Any) -> bool:
     return bool(command and cat.prefilter is not None and cat.prefilter.search(command))
 
 
-async def _held_hit(event: Any) -> Hit | None:
+async def _held_hit(event: Any, allowed: frozenset[str] = frozenset()) -> Hit | None:
     """:func:`held_hit` off the event loop, the catalog's first load included."""
     if not await asyncio.to_thread(_may_match, event):
         return None
-    return await asyncio.to_thread(held_hit, event)
+    return await asyncio.to_thread(held_hit, event, allowed)
 
 
-async def _held_row(event: Any) -> Row | None:
-    hit = await _held_hit(event)
+async def _held_row(event: Any, allowed: frozenset[str] = frozenset()) -> Row | None:
+    hit = await _held_hit(event, allowed)
     return hit.row if hit is not None else None
 
 
-async def held(event: Any) -> str:
+async def held(event: Any, allowed: frozenset[str] = frozenset()) -> str:
     """:data:`TERM` when a person must confirm *event*, else ``""``. Reads off the loop."""
-    return TERM if await _held_row(event) is not None else ""
+    return TERM if await _held_row(event, allowed) is not None else ""
 
 
-async def card_mark(event: Any) -> dict[str, str]:
+async def card_mark(event: Any, allowed: frozenset[str] = frozenset()) -> dict[str, str]:
     """The card fields naming the held row, so the card can offer Always allow."""
-    row = await _held_row(event)
+    row = await _held_row(event, allowed)
     return {"soft_confirm": row.id, "soft_confirm_why": row.why} if row is not None else {}
 
 
@@ -750,13 +787,13 @@ def rule_label(row: Row) -> str:
     return " ".join([row.cli, *row.service, ", ".join(verbs)])
 
 
-async def tier_labels(event: Any) -> dict[str, str]:
+async def tier_labels(event: Any, allowed: frozenset[str] = frozenset()) -> dict[str, str]:
     """How each Always allow tier reads on the owner's card.
 
     The whole-rule and root tiers name catalog words only, so they are always
     offered; the exact tier is left out unless the line pins it (:func:`_pinnable`).
     """
-    hit = await _held_hit(event)
+    hit = await _held_hit(event, allowed)
     if hit is None:
         return {}
     # The row id lets the caller check these labels name the row its card holds.

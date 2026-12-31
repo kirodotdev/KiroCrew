@@ -512,7 +512,7 @@ Each layer records `task_events(kind="recover", layer=...)`.
 
 | Layer | Trigger | Cleanup deadline | Attempts before escalation | Action |
 |---|---|---|---|---|
-| L1 tool call | JSON-RPC error classed `recoverable_infra` (backend gone, queued timeout) | — | 3 | re-issue the MCP call through the stub; task stays `running` |
+| L1 tool call | JSON-RPC error classed `recoverable_infra` (capacity, queued timeout; not backend gone, whose call may have taken effect) | — | 3 | re-issue the MCP call through the stub; task stays `running` |
 | L2 backend | `BackendGone`, init timeout, breaker OPEN | `Backend.shutdown` budget (existing 10+5+2s) | 2 respawns per key | `_respawn_backend_for_stub` under `SpawnGate`; replay captured `initialize`, restore subscriptions; on capability change → L3 |
 | L3 ACP runtime | `AcpRuntimeDead`, stall > `subagent_stall_idle_secs`, `session/new` collector abandoned | shutdown budget + process-tree kill via `platform_compat` | 2 | rebuild runtime, `session/load` the task's session if continuable else restart attempt with `generation+1`; task `recovering` |
 | L4 gatewayd | supervisor: liveness ping fails 3× AND (loop lag from `stats` unavailable or > 5s) AND no backend progress for 60s | daemon drain | 1 per 10 min | respawn daemon; stubs reconnect within 600s; tasks whose stubs cannot reconnect → L3 |

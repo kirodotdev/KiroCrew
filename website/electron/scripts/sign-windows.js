@@ -11,6 +11,8 @@
 // service and never leaves it. Signing is an S3 round-trip -- upload the file,
 // a Signer-owned Lambda picks it up and calls StartSigningJob, we read the
 // signed bytes back. See docs/windows-signing.md in KiroCrewPublishCDK.
+// A file whose job gives no signed bytes within its time goes in once more; when that
+// gives none either, the build stops. No file is ever let through unsigned.
 //
 // Credentials come from the OIDC role the workflow assumes; nothing is stored
 // here. Like scripts/notarize.js, this SKIPS cleanly when the environment is
@@ -50,6 +52,9 @@ const TAG_POLL_INTERVAL_MS = 5000
 // itself completes.
 const OBJECT_POLL_ATTEMPTS = 60
 const OBJECT_POLL_INTERVAL_MS = 5000
+// A build signs more than 200 files, one job each. A job that the service loses would
+// otherwise cost the whole build, so the file goes in once more, as a new job.
+const ROUNDS = 2
 
 const log = (msg) => console.log(`[sign-windows] ${msg}`)
 
@@ -223,35 +228,49 @@ exports.default = async function signWindows(configuration) {
   // ("KiroCrew Nightly") also carries a space, which is legal but awkward in a
   // key, so collapse to a safe set.
   const safeName = fileName.replace(/[^A-Za-z0-9._-]/g, '-')
-  // Unique per invocation: electron-builder signs several files per build and
-  // may sign the same basename more than once (the app exe is signed both in
-  // win-unpacked and again as the installer payload's copy).
-  const key = `${profileId}/${PLATFORM}/${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeName}`
 
   ensureCredentialProfile(artifactRole, externalId)
 
   const before = sha256(filePath)
   log(`signing ${fileName} (sha256 ${before.slice(0, 12)}…)`)
 
-  // bucket-owner-full-control is REQUIRED: without it the Signer-owned Lambda
-  // cannot read the object and the job never starts.
-  aws([
-    's3api',
-    'put-object',
-    '--bucket',
-    unsignedBucket,
-    '--key',
-    key,
-    '--body',
-    filePath,
-    '--acl',
-    'bucket-owner-full-control',
-  ])
-
-  const jobId = await waitForJobId(unsignedBucket, key)
-
   const tmp = path.join(os.tmpdir(), `signed-${crypto.randomBytes(6).toString('hex')}-${safeName}`)
-  await downloadSigned(signedBucket, `${key}-${jobId}`, tmp)
+  const signOnce = async () => {
+    // Unique per round: electron-builder signs several files per build and
+    // may sign the same basename more than once (the app exe is signed both in
+    // win-unpacked and again as the installer payload's copy).
+    const key = `${profileId}/${PLATFORM}/${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeName}`
+
+    // bucket-owner-full-control is REQUIRED: without it the Signer-owned Lambda
+    // cannot read the object and the job never starts.
+    aws([
+      's3api',
+      'put-object',
+      '--bucket',
+      unsignedBucket,
+      '--key',
+      key,
+      '--body',
+      filePath,
+      '--acl',
+      'bucket-owner-full-control',
+    ])
+
+    const id = await waitForJobId(unsignedBucket, key)
+    await downloadSigned(signedBucket, `${key}-${id}`, tmp)
+    return id
+  }
+  let jobId
+  for (let round = 1; !jobId; round++) {
+    try {
+      jobId = await signOnce()
+    } catch (err) {
+      if (round === ROUNDS) {
+        throw err
+      }
+      log(`${fileName} did not come back signed, trying once more: ${err.message.split('\n')[0]}`)
+    }
+  }
 
   const after = sha256(tmp)
   if (after === before) {

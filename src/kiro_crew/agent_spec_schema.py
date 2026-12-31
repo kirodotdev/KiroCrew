@@ -2,7 +2,10 @@
 
 ``kirocrew agent validate`` and ``kirocrew agent validate --print-schema`` both
 answer from :data:`FIELDS`, so a field added to the table is checked and
-published together and the two cannot disagree. The table lists the top-level
+published together. The schema also carries the rules :func:`check_spec` applies
+to each ``mcpServers``, ``tools`` and ``allowedTools`` entry and to a key set
+beside its alias (:data:`_ALIASED_FIELDS`), so an editor applying it to a JSON
+spec gives the checker's verdict on them. The table lists the top-level
 fields kiro-cli documents (``docs/reference/kiro-cli/custom-agents``) plus the
 few Kiro Crew itself writes; it is not a claim that kiro-cli accepts nothing
 else, which is why :func:`check_spec` can be told to let unknown fields pass.
@@ -19,7 +22,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from kiro_crew.mcp_cleanup import mcp_entry_is_registry_governed
+from kiro_crew.mcp_cleanup import MCP_REGISTRY_TYPE, mcp_entry_is_registry_governed
 
 #: Value shapes a field can take. ``any`` states nothing about the value; ``tools``
 #: is a list of strings or the single string ``"*"`` (every tool).
@@ -74,6 +77,11 @@ FIELDS: tuple[SpecField, ...] = (
 
 _BY_NAME = {field.name: field for field in FIELDS}
 
+#: ``(key, alias)`` pairs kiro-cli reads as one field: its strict parser refuses a
+#: JSON spec that sets both as a duplicate field and drops the whole agent, as
+#: ``dashboard/side_readonly_spec.py`` records in ``_ALIASED_SPEC_KEYS``.
+_ALIASED_FIELDS: tuple[tuple[str, str], ...] = (("includeMcpJson", "useLegacyMcpJson"),)
+
 #: The json-schema fragment for each kind that has one.
 _SCHEMA_FRAGMENTS: dict[str, dict[str, Any]] = {
     "string": {"type": "string"},
@@ -87,14 +95,73 @@ _SCHEMA_FRAGMENTS: dict[str, dict[str, Any]] = {
 }
 
 
+def _space_class() -> str:
+    """Every character ``str.isspace`` reads as whitespace, for a regex character class.
+
+    The checker judges whitespace with ``isspace`` and ``strip``, and ECMA-262's
+    ``\\s``, which editors apply, is a different set, so the schema lists these.
+    ``isspace`` holds no character past the BMP.
+    """
+    return "".join(chr(code) for code in range(0x10000) if chr(code).isspace())
+
+
+def _entry_fragments() -> dict[str, dict[str, Any]]:
+    """The fragments of the fields :func:`check_spec` also judges entry by entry.
+
+    A ``tools`` / ``allowedTools`` entry is not empty, holds no whitespace and names
+    a server after ``@`` (:func:`_tool_entry_problem`). An ``mcpServers`` entry is an
+    object whose typed keys have their shapes and that launches (a non-blank
+    ``command`` or ``url``), defers to the registry or only mutes
+    (:func:`_server_problems`).
+    """
+    space = _space_class()
+    entry = {
+        "type": "string",
+        "minLength": 1,
+        "not": {"anyOf": [{"pattern": f"[{space}]"}, {"pattern": "^@/"}, {"const": "@"}]},
+    }
+    non_blank = {"type": "string", "pattern": f"[^{space}]"}
+    server = {
+        "type": "object",
+        "properties": {
+            "command": {"type": "string"},
+            "url": {"type": "string"},
+            "args": {"type": "array", "items": {"type": "string"}},
+            "env": {"type": "object"},
+            "disabled": {"type": "boolean"},
+        },
+        "anyOf": [
+            {"required": ["command"], "properties": {"command": non_blank}},
+            {"required": ["url"], "properties": {"url": non_blank}},
+            {"required": ["type"], "properties": {"type": {"const": MCP_REGISTRY_TYPE}}},
+            {"required": ["disabled"], "properties": {"disabled": {"const": True}}},
+        ],
+    }
+    return {
+        "mcpServers": {"type": "object", "additionalProperties": server},
+        "tools": {"oneOf": [{"const": "*"}, {"type": "array", "items": entry}]},
+        "allowedTools": {"type": "array", "items": entry},
+    }
+
+
 def json_schema() -> dict[str, Any]:
-    """The JSON Schema (draft 2020-12) of an agent spec, built from :data:`FIELDS`."""
+    """The JSON Schema (draft 2020-12) of an agent spec, built from :data:`FIELDS`.
+
+    Its ``mcpServers``, ``tools`` and ``allowedTools`` entries carry the rules
+    :func:`check_spec` applies to them (:func:`_entry_fragments`), and a key set
+    beside its alias is refused.
+    """
+    entries = _entry_fragments()
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "Agent spec",
         "type": "object",
-        "properties": {f.name: {**_SCHEMA_FRAGMENTS[f.kind], "description": f.doc} for f in FIELDS},
+        "properties": {
+            f.name: {**entries.get(f.name, _SCHEMA_FRAGMENTS[f.kind]), "description": f.doc}
+            for f in FIELDS
+        },
         "additionalProperties": False,
+        "allOf": [{"not": {"required": [key, alias]}} for key, alias in _ALIASED_FIELDS],
     }
 
 
@@ -179,11 +246,15 @@ def _server_problems(servers: Mapping[str, Any]) -> list[tuple[str, str]]:
     return problems
 
 
-def check_spec(spec: Any, *, allow_unknown: bool = False) -> list[tuple[str, str]]:
+def check_spec(
+    spec: Any, *, allow_unknown: bool = False, markdown: bool = False
+) -> list[tuple[str, str]]:
     """Every problem in a parsed spec, as ``(field path, message)`` pairs in field order.
 
     *allow_unknown* stops an unlisted top-level field from being reported, for a
-    kiro-cli newer than this table. Never raises.
+    kiro-cli newer than this table. *markdown* says the spec is the markdown form,
+    where a key set beside its alias is not reported: kiro-cli reads only the JSON
+    form, and Crew's KAS projection carries one key. Never raises.
     """
     if not isinstance(spec, dict):
         return [("", "the spec must be an object")]
@@ -197,6 +268,15 @@ def check_spec(spec: Any, *, allow_unknown: bool = False) -> list[tuple[str, str
         reason = _shape_problem(known.kind, spec[key])
         if reason:
             problems.append((key, reason))
+    for key, alias in _ALIASED_FIELDS:
+        if not markdown and key in spec and alias in spec:
+            problems.append(
+                (
+                    alias,
+                    f"is the older spelling of {key}, which is also set; kiro-cli drops an "
+                    f"agent that sets both, so keep only {key}",
+                )
+            )
     servers = spec.get("mcpServers")
     if isinstance(servers, dict):
         problems.extend(_server_problems(servers))

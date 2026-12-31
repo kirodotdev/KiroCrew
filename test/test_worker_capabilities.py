@@ -379,12 +379,12 @@ def test_a_gateway_server_the_operator_switched_off_is_never_offered(monkeypatch
 
 
 def test_the_backend_is_the_runtime_id_a_spawn_uses(monkeypatch):
-    """``kiro`` is the stored spelling of the runtime Kiro id; no backend is the configured one."""
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+    """A stored ``kiro`` (the removed Kiro CLI harness) runs on KAS; no backend is the configured one."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
     cfg = SimpleNamespace(agent=SimpleNamespace(acp_backend="configured"))
     monkeypatch.setattr("kiro_crew.config.loader.KiroCrewConfig.load", lambda: cfg)
-    assert route_mod._backend("kiro") == ACP_BACKEND_KIRO
+    assert route_mod._backend("kiro") == ACP_BACKEND_KAS
     assert route_mod._backend("") == "configured"
 
 
