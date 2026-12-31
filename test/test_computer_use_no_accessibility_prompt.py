@@ -647,6 +647,10 @@ _UNGRANTED_ANSWERS: "dict[str, tuple[Callable[[], Any], Any]]" = {
     "ax_set_true": (lambda: macos_ffi.ax_set_true(_d(), "AXFocused"), _API_DISABLED),
     "ax_set_bool": (lambda: macos_ffi.ax_set_bool(_d(), "AXHidden", False), _API_DISABLED),
     "ax_window_id": (lambda: macos_ffi.ax_window_id(_d()), 0),
+    "ax_app_element_at": (
+        lambda: macos_ffi.ax_app_element_at(_d(), 10.0, 20.0, _APP.window_id),
+        None,
+    ),
     "ax_element_at": (lambda: macos_ffi.ax_element_at(_d(), 10.0, 20.0, _APP.pid), None),
 }
 

@@ -7092,6 +7092,9 @@
         "update_in_remote_crew": "Update {{name}} in Remote Crew"
       },
       "quickAsk": {
+        "ran_out": "{{what}}: no answer in time.",
+        "ask_again": "Ask me again",
+        "limit_reached": "Your usage limit is reached. Try again once it resets.",
         "title_credentials": "Sign in to {{host}}",
         "title_text": "Enter your {{what}}",
         "title_otp": "Enter your {{n}}-digit code",

@@ -299,6 +299,25 @@ class TestWhatIsNotKnownIsNotSaid:
         back = wc.Watch(after, field, waits=False)
         assert back.words(before) == (False, "") and back.unsure(before)
 
+    @pytest.mark.parametrize(
+        "now, said",
+        [((40, 0), "the caret moved"), ((40, 5), "the selection moved"), ((3, 0), ""), (None, "")],
+    )
+    def test_a_caret_at_another_place_is_a_change(self, wc, now, said):
+        """A click in a text changes nothing else in the tree."""
+        field = ElementRec(0, "AXTextArea", title="Body", value="hello", focused=True)
+        before, after = (replace(_snap(field), caret=at) for at in ((3, 0), now))
+        watch = wc.Watch(before, None, waits=True)
+        assert watch.settled(after, took=0.0) is bool(said)
+        assert watch.words(after) == (bool(said), said)
+
+    def test_a_caret_is_not_named_beside_what_moved_it(self, wc):
+        field = ElementRec(0, "AXTextArea", title="Body", value="hello", focused=True)
+        typed = replace(field, value="hello you")
+        before, after = replace(_snap(field), caret=(5, 0)), replace(_snap(typed), caret=(9, 0))
+        said = wc.Watch(before, field, waits=False).words(after)[1]
+        assert said and "caret" not in said
+
 
 class TestTheWordsAreRight:
     def test_a_text_of_the_page_can_not_end_its_quotes(self, page, monkeypatch):

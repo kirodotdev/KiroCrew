@@ -1552,7 +1552,52 @@ the end; a re-posted op held again starts a new hold on both sides): a poll afte
 answers `hold_over: true`, and the shim's own deadline is `HOLD_GRACE_S` later,
 only for a gateway that stopped answering. Either way the agent is told
 `user_in_control` ("held for 10 minutes; tell them you are waiting and end your
-turn"). A hand-back that finds an op parked (`LiveSession.parked`) inside the hold,
+turn"), and **its chat goes on by itself later** (`dashboard/browser_continue.py`): the poll
+that answers `hold_over` owes the chat one turn (`continues: true`, which the tool's text
+repeats). Once the person handed the browser back and the chat is idle
+(`gateway_wake.start_when_idle`, the wait every
+gateway turn of a chat shares), the gateway starts one hidden turn of its own (`dispatch_hidden_turn`, no user authority, the chat's own approval mode)
+that says the step did not run. Only a hand-back does that. A card with no sign for
+`TAKEOVER_IDLE_S` does not, as they may be at work in the real window (**Open in Chrome**), which
+gives the card none: this wait reads `LiveHub.handed_back`, which ends no quiet takeover, so the
+hand-back is still there when they come back. A takeover that ends another way (the idle bound
+that another look runs into, "Close live view") drops the turn. Nothing starts when the person's
+own message comes first, one they steered into the running turn included, and one in the Slack,
+Discord or other conversation the chat runs on or was resumed in, as its turn starts
+(`browser_continue.channel_message`, which the start-up registers with
+`turn_ceiling.set_person_message_sink` and `turn_ceiling.gate` calls: every channel's received
+message passes it last, with fair admission on or off; not a message that was refused, nor text a
+person did not write: a nudge, a monitor's wake, a trusted Slack bot. One steered straight into
+a turn the channel itself runs passes no gate and calls nothing off), after a Stop in the chat or
+its linked channel since the step began (`gateway_wake.stopped_since`; one that comes as the turn
+has just ended drops it in `stop_slot_turn`), while a usage limit holds, in a closed chat, or
+once the agent took another browser step, which waits for them itself. Words they
+gave at the hand-back (`LiveSession.chat_words`, counted from the hold's start) are such a
+message: the page sends it, and it calls the turn off as the chat takes it in. Where it does not
+come within a minute (`_WORDS_SECONDS`, the send failed), the turn starts and tells the agent to
+ask for the words that did not arrive. A hold starts one turn at most
+(`LiveSession.hold_settled`). A person who takes the browser again before the chat is idle is
+waited for again. A reset of the conversation drops it, and the ask it could open again, in every
+tab that shares the conversation. It is in memory (`LiveSession.owed`), so a restart starts
+nothing.
+
+**It never has more rights than the turn it goes on with.** The turn that follows takes the chat's
+approval mode, so one is owed only where the running turn takes that mode too:
+`grant_answers.takes_answers`, the rule the approval cards use. It is read as a step arrives
+(`browser_continue.began`, on `LiveSession.goes_on`), as the hold or the ask runs out, and at the
+turn's end (`browser_continue.turn_ends`), since another's text can come into a turn: one that was
+narrowed by its end leaves no turn owed and no ask to open again. Everyone whose words the turn
+ran must still be admitted right before the turn that follows starts, and that turn rests on them
+(`dispatch_hidden_turn`'s `rests_on`): a revoke while it runs, or while a workflow it started
+runs, reaches the next call. So none for a Dashboard card's turn, an app's, a
+channel's, another person's, one read back from the disk after a restart, or a background job's
+wake that takes no grant, also one whose turn has not marked the chat yet
+(`background_tasks.takes_no_grant_now`). A session with no chat of its own (a sub-agent, a
+scheduled run), and a step whose turn is not known, are owed none. The same answer decides whether
+an ask that ran out is offered again: `LiveSession.offer_again` alone sets `ask_lapsed`, and the
+card, the agent's answer and the press all read that.
+
+A hand-back that finds an op parked (`LiveSession.parked`) inside the hold,
 sending no words to chat, resumes every call parked there, one polling after the
 end too (`LiveSession.hold_handed_back`, kept until the next claim or turn, or a
 hand-back whose words go to chat). An op the claim cut short mid-flight
@@ -1674,6 +1719,19 @@ does not return and the agent looks at the page. Past the ask's deadline it sett
 `timed_out` instead. A `confirm` ask stays open: only
 the person's Confirm presses its button. A takeover started from the ask itself is
 settled by the ask's poll (`browser_ask._tick`).
+
+**An ask waits ten minutes and can be opened again.** Every kind has `ASK_TIMEOUT_S`, and a
+takeover starts that time again, by the ask's own button or the card's bar
+(`browser_ask.taken_over`; not a `confirm`'s, which waits for a press). The bound itself stays: a step that waits holds the
+agent's turn. One that ran out stays on the card, also after its
+turn (`LiveSession.ask_lapsed`, the event's `ask_lapsed` `{id, kind}`, sent only while there is
+one, so an older page sees the event it always had; `kind` is an op for a `js`, `cdp`,
+`http_get` or `upload` card). The card offers one button (`QuickAskLapsedRow.tsx`), which answers
+`/api/browser/ask/answer` with the action `reopen`. The gateway does not put the old ask back: the
+page has moved on and nobody would read its outcome. It owes the chat one turn
+(`browser_continue.ask_again`, as after a hand-back) in which the agent looks at the page and asks
+with fresh refs. The next ask, that turn and the next browser turn drop it; while a usage limit
+holds no turn can start, so the press is refused and the button stays.
 
 ### The live card
 

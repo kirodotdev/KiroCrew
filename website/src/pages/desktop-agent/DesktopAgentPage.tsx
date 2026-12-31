@@ -35,6 +35,7 @@ import { besideIcon, useClearCorners, useIslandDocument, useIslandFit, useRoomBe
 import { islandEnding, useIslandView } from './useIslandView'
 import { useDesktopAgentOpen } from './useDesktopAgentOpen'
 import { useAttention } from './useAttention'
+import { useKeysBack } from './useKeysBack'
 import { useAppRelaunch } from '../../hooks/useAppRelaunch'
 import type { KeptGrantAnswers } from '../settings/ComputerUseSetupStatus'
 import { useFocusCarry } from './useFocusCarry'
@@ -233,6 +234,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // The turn of a request that waited begins by itself, so it closes nothing the person has open.
   const attention = useAttention({ inView, summons: panel.summons, typing: panel.mode === 'typing' || panel.fieldAsked || voiceNeeds, live: stoppable, hovers: pinned })
   const { attended, hold } = attention
+  const keysStillHere = useKeysBack({ works: stoppable && !panel.sending && inView, cardUp, words: Boolean(panel.text), sent: panel.sent, attention, giveKeys: bridge?.giveKeys })
   // What a summon found selected or open waits for words only while the panel is open for
   // them. It has a moment, which a start of listening takes too.
   const { context, forgetContext, refreshContext } = panel
@@ -572,7 +574,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
         {/* The way to the pill takes no click; the time the panel keeps after the pointer left covers it.
             A frame that keeps the window's center has no room for a pill that has drawn back. */}
         <div className={`ml-2 flex min-h-(--da-orb) items-center ${!pinned && face === 'orb' ? 'absolute left-full' : ''}`} style={hideTip.top === null ? undefined : { alignItems: 'flex-start', paddingTop: hideTip.top }} data-desktop-agent-beside="">
-          <DesktopAgentSurface face={face} fit={fit} still={still || !inView} onOpen={openIcon} onWrite={write} onShow={view.show}>
+          <DesktopAgentSurface face={face} fit={fit} still={still || !inView} onOpen={openIcon} onWrite={write} keysStillHere={keysStillHere} onShow={view.show}>
             <HideTipContext.Provider value={hideTip}>{content}</HideTipContext.Provider>
           </DesktopAgentSurface>
         </div>

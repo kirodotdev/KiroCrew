@@ -11752,6 +11752,9 @@
         "what_happened": "¿Qué pasó?"
       },
       "quickAsk": {
+        "ran_out": "{{what}}: sin respuesta a tiempo.",
+        "ask_again": "Preguntarme de nuevo",
+        "limit_reached": "Has alcanzado tu límite de uso. Inténtalo de nuevo cuando se restablezca.",
         "title_credentials": "Inicia sesión en {{host}}",
         "title_text": "Escribe tu {{what}}",
         "title_otp": "Escribe tu código de {{n}} dígitos",
@@ -19419,6 +19422,7 @@
         "off_note": "Desactivado: nadie de abajo puede usar esta Crew desde Slack.",
         "on_note": "Activado: las personas de abajo que Slack verificó pueden usar esta Crew desde Slack.",
         "warning_title": "Cualquiera que añadas actúa como tú",
+        "warning_short": "Pueden usar tus archivos, credenciales de Git y de la nube, herramientas conectadas, otras conversaciones, memoria guardada y lo que esta Crew recuerda.",
         "warning_acts_as_you": "Pueden poner a trabajar esta Crew como tú, con tus archivos, tus credenciales de Git y de la nube y tus herramientas conectadas.",
         "warning_threads": "Pueden ver y actuar en cualquier hilo de Slack en el que participen.",
         "warning_memory": "También pueden leer tus otras conversaciones y la memoria guardada de esta Crew, y cambiar lo que esta Crew recuerda.",
@@ -23927,7 +23931,8 @@
     "start_now_cost": "Ejecuta tu mensaje ahora, antes del límite. Los demás mensajes en espera mantienen su lugar.",
     "start_now_detail": "Ejecuta este turno por encima del límite que lo detiene y usa un inicio anticipado. Los demás turnos en cola conservan su lugar. Se pueden iniciar antes hasta dos a la vez.",
     "start_now_limit": "Ya hay dos mensajes iniciados antes de tiempo. Inténtalo de nuevo cuando termine uno. Hasta entonces, Iniciar ahora se rechaza.",
-    "start_now_unknown": "No se pudo leer el número de inicios anticipados, así que Iniciar ahora aún puede rechazarse.",
+    "start_now_unknown": "Puede rechazarse: no se conoce el número de inicios anticipados. Si se rechaza, este turno sigue en la cola. Ejecuta este turno por encima del límite que lo detiene y usa un inicio anticipado. Los demás turnos en cola conservan su lugar.",
+    "start_now_capacity_failed": "No se pudo comprobar cuántos turnos pueden iniciarse antes.",
     "start_now_memory": "El host no puede confirmar que haya suficiente memoria disponible. Inténtalo de nuevo en un momento.",
     "start_now_failed": "No se pudo iniciar ahora.",
     "started_ahead": "El propietario de la Crew inició un turno por delante de la cola.",

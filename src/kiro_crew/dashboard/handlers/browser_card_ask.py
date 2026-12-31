@@ -99,6 +99,8 @@ _UPLOAD_FIELD = "browser_upload_groups"
 _TRUST_FIELD = "browser_trust_host"
 #: The ask record's field holding the site the tab was on when the card was opened.
 _PAGE_FIELD = "browser_page_host"
+#: Set on a card that a fresh one of the same call takes the place of.
+_REPLACED_FIELD = "browser_card_replaced"
 #: The ``cdp`` methods that answer for the browser and read no tab.
 _WHOLE_BROWSER_METHODS = ("Target.getTargets", "Browser.getVersion")
 #: The ops whose card may offer the "act" site grant: the two that grant lifts
@@ -668,6 +670,7 @@ async def open_card(
             ):
                 answer = _join(state, reused)
             else:
+                old[_REPLACED_FIELD] = True
                 state.resolve_question(reused, None, reason="expired")
         return answer
     finally:
@@ -774,6 +777,15 @@ async def _open_new_card(
     ask[_UPLOAD_FIELD] = groups
     ask[_TRUST_FIELD] = trust_host
     ask[_PAGE_FIELD] = page_host
+    from kiro_crew.browser_harness.live_hub import get_live_hub
+
+    get_live_hub().ask_dropped(slot_key)  # this one is what is asked now
+
+    def _settled(_done: asyncio.Future[Any]) -> None:
+        if ask.get("reason") == "expired" and not ask.get(_REPLACED_FIELD):
+            get_live_hub().ask_ran_out(slot_key, ask_id, op)
+
+    ask["future"].add_done_callback(_settled)
     return {"ok": False, "code": "needs_approval", "ask_id": ask_id}
 
 

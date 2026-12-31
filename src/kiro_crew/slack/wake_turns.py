@@ -1123,7 +1123,7 @@ async def _stream(turn: Any, provider: Any, stop_gen: int) -> tuple[bool, bool]:
     turn.answer = answer
     await h.publish_turn_identity(sessions, key)
     try:
-        h.turn_ceiling.gate(key, lambda: sessions.begin_turn(key))()
+        h.turn_ceiling.gate(key, lambda: sessions.begin_turn(key), person=False)()
     except TurnCeilingExceeded as exc:
         if exc.announce:
             try:
