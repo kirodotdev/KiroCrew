@@ -216,7 +216,7 @@ def test_on_a_failed_fork_birth_logs_no_withdrawal(tmp_path, monkeypatch, caplog
 
     monkeypatch.setattr(chat_fork, "save_slot_off_loop", _save)
     with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.session_control"):
-        with pytest.raises(Exception):
+        with pytest.raises(OSError, match="disk full"):
             asyncio.run(sc.fork_session(state, caller_session_key=_key(caller), source=caller.key))
     assert _withdrawn_logs(caplog) == []
 

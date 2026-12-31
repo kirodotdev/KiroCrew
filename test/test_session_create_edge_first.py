@@ -273,7 +273,7 @@ def test_a_fork_withdrawn_after_its_edge_takes_the_edge_back(tmp_path, monkeypat
         return True
 
     monkeypatch.setattr(chat_fork, "save_slot_off_loop", _save)
-    with pytest.raises(Exception):
+    with pytest.raises(OSError, match="disk full"):
         asyncio.run(sc.fork_session(state, caller_session_key=_key(caller), source=caller.key))
     assert set(state._slots) == before
     assert len(drawn) == 1 and len(drawn[0]) == 1  # the edge was on disk before the save
