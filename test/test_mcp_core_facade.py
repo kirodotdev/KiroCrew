@@ -18,6 +18,7 @@ facade imported before its owners moved out stays bound on it, so a handler that
 from __future__ import annotations
 
 import ast
+import importlib
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -66,10 +67,10 @@ _KNOWN_SEAMS = frozenset(
 #: reads one as ``mcp_core.<name>`` keeps type-checking only while the facade binds it.
 _BASE_PROJECT_IMPORTS = frozenset("""
     CORE_MCP_SERVER CallerContext ConversationLog DIRECTIVE_TOOLS DeferredTool
-    HybridRetriever KiroCrewConfig KnowledgeStore MCP_CORE_SCHEMAS SEARCH_SCAN_WINDOW
+    KiroCrewConfig KnowledgeStore MCP_CORE_SCHEMAS SEARCH_SCAN_WINDOW
     SkillsLoader UnknownMemoryStore binding_key_for build_tool_list build_tool_names
     call_tool_with_logging clear_vouch coerce_mcp_tool_args config_dir
-    create_embedder_from_config current_caller dashboard_socket_path dedup_sweep
+    current_caller dashboard_socket_path dedup_sweep
     dispatch drive_deferred external_client_identity_note host_pid_is_shared
     internal_caller is_incognito_transcript is_legacy_slack_key legacy_key list_agents
     loopback_urlopen map_deferred outbox_dir port_is_gateway_owned rank_triggered
@@ -78,7 +79,7 @@ _BASE_PROJECT_IMPORTS = frozenset("""
     resolve_agent_bindings resolve_client_port_src resolve_own_identity
     run_mcp_stdio_loop sel session_key_from_env_token session_pid_mapping_path
     set_current_caller snippet_needles spawned_without_gateway_identity
-    structured_monitor_binding_key_for summarize_result validate_tool_args vector_leg
+    structured_monitor_binding_key_for summarize_result validate_tool_args
     with_titles
 """.split())
 
@@ -233,15 +234,22 @@ def _home(value: object) -> str:
 
 def test_every_project_name_the_facade_imported_stays_bound_on_it() -> None:
     """A name the facade imported from the rest of ``kiro_crew`` is bound on it still,
-    statically, so a handler reading ``mcp_core.<name>`` type-checks; the one exception,
-    ``_SERVED_ONLY``, is served from the identity owner's binding. No other name the
-    mirror serves comes from a project module outside the family."""
+    statically, so a handler reading ``mcp_core.<name>`` type-checks. Two exceptions:
+    ``_SERVED_ONLY`` is served from the identity owner's binding, and a name of
+    ``_ON_FIRST_USE`` is imported on its first read (the facade's ``__getattr__``) and
+    named for type checkers in its ``TYPE_CHECKING`` block. No other name the mirror
+    serves comes from a project module outside the family."""
     bound = _static_bindings(Path(mcp_core.__file__))
     assert "loopback_urlopen" in bound, "the static reader went blind"
-    assert len(_BASE_PROJECT_IMPORTS) == 60
+    assert len(_BASE_PROJECT_IMPORTS) == 57
+    on_first_use = set(mcp_core._ON_FIRST_USE)
+    assert on_first_use <= _BASE_PROJECT_IMPORTS
     assert sorted(name for name in _BASE_PROJECT_IMPORTS if name not in bound) == sorted(
-        _SERVED_ONLY
+        _SERVED_ONLY | on_first_use
     )
+    for name in on_first_use:
+        home = importlib.import_module(mcp_core._ON_FIRST_USE[name])
+        assert getattr(mcp_core, name) is getattr(home, name), name
     for name in _SERVED_ONLY:
         identity = sys.modules["kiro_crew.mcp_core_parts.identity"]
         assert getattr(mcp_core, name) is vars(identity)[name], name

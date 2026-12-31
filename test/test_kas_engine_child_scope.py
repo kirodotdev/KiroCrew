@@ -590,6 +590,7 @@ def test_a_finished_child_call_leaves_one_audit_row_with_no_argument(monkeypatch
     turn = SimpleNamespace(
         client=SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS)),
         _pending_tool_ids={},
+        _pending_tool_inputs={},
         session_key=_KEY,
         slot=SimpleNamespace(agent="kirocrew"),
     )

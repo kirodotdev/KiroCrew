@@ -32,8 +32,11 @@ Bot's effort queues it for a chat with no level of its own too, since that chat'
 live session runs the Bot's old level. A change of the Bot's model to Auto queues
 it whether or not the chat holds a model of its own, whatever the Default Model is:
 with the Default Model on Auto as well, the turn has no model to compare the live
-session's start with. Neither is queued when the same save's harness reload has
-respawned the chat on the saved values (:func:`follow_reload`).
+session's start with. A change of the Bot's model queues it for a chat with no
+model of its own whose live session started on Auto as well; that chat's next turn
+would queue the same reset. None of these is queued when the same
+save's harness reload has respawned the chat on the saved values
+(:func:`follow_reload`).
 """
 
 from __future__ import annotations
@@ -125,6 +128,10 @@ async def _clear_open(state: DashboardState, slot: _ChatSlot, fields: set[str], 
             slot._model_pick_gen += 1
             slot._deferred_model_switch_key = ""
             cleared = True
+        elif "model" in fields:
+            # A session that started on Auto recorded no start model; the next
+            # turn's stamp check restarts it as well.
+            restart = state.sessions.allocation_requested_model(session_key) == ""
         if "model" in fields and not normalize_agent_model(agent.model):
             # With the Default Model on Auto too, the next turn has no inherited
             # model to compare the live session's start with.
@@ -228,16 +235,14 @@ def follow_config_change(state: DashboardState, change: Any) -> None:
     watcher's cycle, so the applier's timeout never cancels it half done.
     """
     from kiro_crew.config import live
-    from kiro_crew.config.resolution import observed_degraded_sections
+    from kiro_crew.config.resolution import degraded_now
     from kiro_crew.session_parts.config_apply import _CONFIG_SECTIONS
 
     paths = change.under("agents")
-    if change.new.degraded_sections.intersection(_CONFIG_SECTIONS) - observed_degraded_sections():
+    if degraded_now(change.new).intersection(_CONFIG_SECTIONS):
         # The session manager has not adopted this config, so a reset would restart
-        # on the old factory: wait with it while a later load can repair the section.
-        # A section the loader keeps degraded until a restart (``agent``, ``session``)
-        # is not waited on: the restarted watcher never sees this edit, so the chat
-        # would keep its own pick for good.
+        # on the old factory: wait with it. It decides on the same read, so the load
+        # that repairs the section applies both.
         raise live.ConfigDeferred(paths)
     by_bot: dict[str, set[str]] = {}
     for path in paths:

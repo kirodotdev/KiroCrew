@@ -14,6 +14,7 @@ import type {
   NormalizedUsage,
   NormalizedProviderHook,
   NormalizedUnsentHook,
+  RejectedHooksDir,
   NormalizedPlugin,
   ModelInfo,
   PermissionMode,
@@ -369,6 +370,9 @@ interface RawModel {
   /** The account hid this model from its Kiro model picker; the row stays listed
    *  (`models_kas_bundle._picker_row`). */
   hidden_by_account?: boolean
+  /** `false` on an id the wake judge's model pin refuses at save
+   *  (`core_config_schema.judge_pin_takes`); absent on every other row. */
+  judge_pinnable?: boolean
 }
 
 /** The window a /api/models row reports, or 0 when it reports none. */
@@ -551,6 +555,13 @@ export class AcpAdapter implements ProviderAdapter {
     }))
   }
 
+  async fetchRejectedHooksDir(): Promise<RejectedHooksDir | null> {
+    const data = await api.kiroHooks()
+    // Absent when the folder is used, and from an older gateway.
+    const dir = data.rejected_dir as { path?: string; code?: string; reason?: string; read_from?: string } | undefined
+    return dir ? { path: dir.path || '', code: dir.code || '', reason: dir.reason || '', readFrom: dir.read_from || '' } : null
+  }
+
   async rescanProviderHooks(): Promise<boolean> {
     const data = await api.rescanKiroHooks()
     return data.agent_spec_rewritten !== false
@@ -651,6 +662,7 @@ export class AcpAdapter implements ProviderAdapter {
           contextWindow: reported || MODEL_TOKENS[m.model_name] || undefined,
           rateMultiplier: rowMultiplier(m),
           ...(m.hidden_by_account === true ? { hiddenByAccount: true } : {}),
+          ...(m.judge_pinnable === false ? { judgePinnable: false } : {}),
         }
       })
       // The account moved while this was in flight: the list (and its health) may be the

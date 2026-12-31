@@ -46,11 +46,19 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Any, Callable, Mapping
 
 from kiro_crew.shared_crew.admission import CapacityScope, ReasonCode, ScopeUsage
 
 DEFAULT_QUANTUM = 1
+#: Turns Start now may run above the limits at once, host-wide: a constant, never a setting.
+START_NOW_EXTRA_MAX = 2
+#: Of those, the most an app's ``ChatSlotSDK.start_now`` may hold at once, all apps together.
+START_NOW_APP_EXTRA_MAX = 1
+#: The work record's ``extra`` keys a forced admission writes, read back on restart.
+FORCED_KEY = "forced"
+FORCED_BY_KEY = "forced_by"
+FORCED_BY_APP = "app"
 
 
 class WorkClass(str, enum.Enum):
@@ -102,6 +110,19 @@ class Ticket:
     stamped: bool = False
     #: A parked message whose queue entry a session drain took for its turn.
     handed_off: bool = False
+    #: Admitted over its limits by :meth:`FairScheduler.force_admit` (Start now).
+    forced: bool = False
+    #: Forced by an app, so it counts toward :data:`START_NOW_APP_EXTRA_MAX` too.
+    forced_by_app: bool = False
+
+    def restore_forced(self, extra: Mapping[str, Any]) -> None:
+        """Set the forced marks from a work record's *extra*, as a forced admission wrote it."""
+        self.forced = extra.get(FORCED_KEY) is True
+        self.forced_by_app = self.forced and extra.get(FORCED_BY_KEY) == FORCED_BY_APP
+
+    def lapsed(self, now: float) -> bool:
+        """Whether this queued ticket is past its expiry with no sender still waiting."""
+        return now >= self.expires_at and not self.waits()
 
     def waits(self) -> bool:
         """Whether this ticket's sender still waits in its open chat. A failing check is False."""
@@ -128,6 +149,18 @@ class ReleaseResult:
     #: False when the work id held nothing: a second release is a no-op.
     released: bool
     admitted: tuple[Ticket, ...] = ()
+
+
+@dataclass(frozen=True)
+class ForceResult:
+    decision: Decision
+    reason: ReasonCode | None = None
+    #: True only when this call took the ticket out of the queue.
+    forced: bool = False
+    #: The scopes the admission went past: ``principal``, ``crew``, both or none.
+    over: tuple[str, ...] = ()
+    #: Forced tickets holding a slot after this call.
+    in_use: int = 0
 
 
 @dataclass
@@ -231,6 +264,52 @@ class FairScheduler:
                     self._leave_ring(ticket.budget_key)
                 self._forget_if_idle(ticket.budget_key)
             return ticket
+
+    def force_admit(self, work_id: str, *, by_app: bool = False) -> ForceResult:
+        """Take queued root *work_id* out of its FIFO and give it a slot over the limits.
+
+        Refused ``NOT_QUEUED`` for a parked, child or unknown ticket, and
+        ``START_NOW_LIMIT`` while :data:`START_NOW_EXTRA_MAX` forced tickets hold slots, or,
+        *by_app*, while :data:`START_NOW_APP_EXTRA_MAX` app-forced ones do. A ticket
+        already holding a slot answers ``ADMITTED`` with ``forced`` False. The
+        forced ticket counts in every active total, so the scope it pushed over
+        admits nothing new until it is back under its limit.
+        """
+        with self._lock:
+            in_use = self.forced_in_use()
+            if work_id in self._active:
+                return ForceResult(Decision.ADMITTED, in_use=in_use)
+            ticket = self._queued.get(work_id)
+            if ticket is None or ticket.work_class is not WorkClass.ROOT:
+                return ForceResult(Decision.REJECTED, ReasonCode.NOT_QUEUED, in_use=in_use)
+            if in_use >= START_NOW_EXTRA_MAX or (
+                by_app and self.forced_in_use(by_app=True) >= START_NOW_APP_EXTRA_MAX
+            ):
+                return ForceResult(Decision.REJECTED, ReasonCode.START_NOW_LIMIT, in_use=in_use)
+            lim = self._limits
+            p = self._principal(ticket.budget_key)
+            over = tuple(
+                scope
+                for scope, active, limit in (
+                    ("principal", p.root_active, lim.principal_active),
+                    ("crew", self._crew_root_active, lim.crew_active),
+                )
+                if active + ticket.slots > limit
+            )
+            self.cancel_queued(work_id)
+            ticket.forced = True
+            ticket.forced_by_app = by_app
+            self._activate(ticket)
+            return ForceResult(
+                Decision.ADMITTED, forced=True, over=over, in_use=self.forced_in_use()
+            )
+
+    def forced_in_use(self, *, by_app: bool = False) -> int:
+        """Forced tickets holding a slot; *by_app*, only those an app forced."""
+        with self._lock:
+            return sum(
+                1 for t in self._active.values() if t.forced and (t.forced_by_app or not by_app)
+            )
 
     def expire(self, now: float | None = None) -> tuple[Ticket, ...]:
         """Remove and return every queued ticket whose expiry has passed.
@@ -550,6 +629,7 @@ __all__ = [
     "DEFAULT_QUANTUM",
     "Decision",
     "FairScheduler",
+    "ForceResult",
     "ReleaseResult",
     "SchedulerLimits",
     "SubmitResult",

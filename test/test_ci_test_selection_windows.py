@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 from macos_lane_helpers import load_workflow
+from yaml_helpers import load_yaml_text
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from scripts import ci_test_selection as cts
@@ -332,7 +333,7 @@ def test_a_docs_only_diff_is_full_and_a_plain_src_diff_runs_guard_and_targeting_
 def _ci_bucket() -> list[str]:
     steps = load_workflow("ci.yml")["jobs"]["changes"]["steps"]
     filters = next(step["with"]["filters"] for step in steps if step.get("id") == "filter")
-    return __import__("yaml").safe_load(filters)["windows"]
+    return load_yaml_text(filters)["windows"]
 
 
 def test_the_bucket_is_read_from_ci_yml_as_yaml_reads_it(tmp_path: Path) -> None:

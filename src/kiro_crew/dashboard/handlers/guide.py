@@ -55,6 +55,11 @@ from kiro_crew.dashboard.guide_observe import (
 )
 from kiro_crew.dashboard.guide_runs import GuideError, GuideStore, guide_store_for
 from kiro_crew.dashboard.handlers.guide_link import api_guide_open
+from kiro_crew.dashboard.handlers.guide_turn_origin import (
+    CARD_RAISING_OPERATIONS,
+    REQ_PERSON_REQUEST,
+    turn_carries_a_persons_request,
+)
 from kiro_crew.guide_app_show import (
     AppActionRefused,
     check_app_session_actions,
@@ -192,6 +197,13 @@ _USER_TURN_OPERATIONS = frozenset(
 #: user did not send, because it runs in the calling crewmate's own thread.
 REQ_OWN_GOAL_TURN = "own_goal_turn"
 
+#: Request mark :func:`_resolve_agent_caller` sets with :data:`REQ_OWN_GOAL_TURN`:
+#: True only when that turn is one of the crewmate's own check-ins (the Heartbeat,
+#: a daily, weekly or monthly check-in: ``slot._turn_goal_checkin``) and no text
+#: was steered into it, the owner's included: every steer clears that mark
+#: (``chat_delivery.steer_into_running_turn``).
+REQ_CHECKIN_TURN = "goal_checkin_turn"
+
 #: Request mark :func:`_resolve_agent_caller` sets, with *app_session*, to the app
 #: whose own session is calling (its live slot carries that app's name), or ``""``.
 REQ_CALLER_APP = "guide_caller_app"
@@ -236,6 +248,10 @@ async def _resolve_agent_caller(
     injection, a ``session_send`` and a sub-agent completion are refused with
     403 ``not_user_turn``, and so is a user's turn once any text that is not the
     user's was steered into it (``chat_delivery.steer_into_running_turn``).
+    One gateway turn is admitted for the operations that raise a card
+    (``guide_turn_origin.CARD_RAISING_OPERATIONS``): the turn that continues a
+    card a person's request raised in this chat, so it may raise the next one; the
+    request is marked :data:`~guide_turn_origin.REQ_PERSON_REQUEST` either way.
 
     *own_goal* lets one caller (``member.propose_self``) also admit a turn
     the user did not send when it runs in the crewmate's own thread (a check-in,
@@ -304,6 +320,7 @@ async def _resolve_agent_caller(
         raise GuideError(403, "app_scoped_caller", "app-scoped sessions cannot start guides")
     request[REQ_CALLER_APP] = slot_app
     request[REQ_USER_SENT] = getattr(slot, "_turn_user_sent", False) is True
+    request[REQ_PERSON_REQUEST] = request[REQ_USER_SENT]
     if slot_key.startswith(UNATTENDED_SLOT_PREFIXES):
         _audit(sk, operation, "denied", "unattended slot")
         raise GuideError(403, "unattended_caller", "scheduled runs cannot start guides")
@@ -326,8 +343,20 @@ async def _resolve_agent_caller(
             "this message came from a messaging channel, not the dashboard",
         )
     if operation in _USER_TURN_OPERATIONS and getattr(slot, "_turn_user_sent", False) is not True:
+        if operation in CARD_RAISING_OPERATIONS and await turn_carries_a_persons_request(
+            state, slot
+        ):
+            # The gateway's turn after a press, continuing the card a person asked for:
+            # it may raise the next card, and only that (``guide_turn_origin``).
+            request[REQ_PERSON_REQUEST] = True
+            return slot_key, sk
         if own_goal and _is_crewmate_thread(slot):
             request[REQ_OWN_GOAL_TURN] = True
+            request[REQ_CHECKIN_TURN] = (
+                getattr(slot, "_turn_goal_checkin", False) is True
+                and getattr(slot, "_turn_foreign_steered", False) is not True
+                and getattr(slot, "_turn_channel_narrowed", False) is not True
+            )
             return slot_key, sk
         _audit(sk, operation, "denied", "not a user turn")
         raise GuideError(

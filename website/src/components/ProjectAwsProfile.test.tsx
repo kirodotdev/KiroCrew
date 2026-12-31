@@ -44,6 +44,8 @@ describe('ProjectAwsProfileStatus (the pill segment)', () => {
     const seg = container.querySelector('[data-aws-status]')!
     expect(seg.className).toContain('text-warn')
     expect(seg.getAttribute('title')).toContain('aws sso login --profile billing-prod')
+    // The pill is not told which sign-in ran out, so an AWS project's command is named too.
+    expect(seg.getAttribute('title')).toContain('aws login --profile billing-prod')
   })
 
   it('names the ancestor an inherited binding comes from', async () => {
@@ -126,6 +128,29 @@ describe('ProjectAwsProfileStatus read failure', () => {
     })
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('The gateway is busy and did not answer')
+  })
+
+  it('keeps a failed read on the pill and in the picker while it re-reads', async () => {
+    read.mockRejectedValue(new ApiError(500, 'failed to read config file'))
+    const { queryClient } = renderWithProviders(
+      <><ProjectAwsProfileStatus project={PROJECT} /><ProjectAwsProfileSection project={PROJECT} /></>,
+      NO_RETRY_DELAY,
+    )
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2))
+    // The next read hangs, as the 30 s re-read of a failed read does while it runs.
+    let release: (() => void) | undefined
+    read.mockImplementation(() => new Promise(resolve => { release = () => resolve(bound('ok')) }))
+    try {
+      act(() => { void queryClient.refetchQueries({ queryKey: ['project-aws-profile', PROJECT] }) })
+      await waitFor(() => expect(release).toBeDefined())
+      await act(async () => {})
+      expect(queryClient.getQueryState(['project-aws-profile', PROJECT])?.status).toBe('pending')
+      const alerts = screen.getAllByRole('alert')
+      expect(alerts).toHaveLength(2)
+      for (const alert of alerts) expect(alert.textContent).toContain("Could not read this project's AWS profile")
+    } finally {
+      release?.()
+    }
   })
 
   it('keeps showing the last known profile when later re-reads get no answer', async () => {

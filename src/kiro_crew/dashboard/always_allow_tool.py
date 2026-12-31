@@ -57,6 +57,7 @@ CARD_FIELDS = (FIELD_GRANTABLE, FIELD_REF, FIELD_REFUSAL, FIELD_LAUNCHES)
 REFUSAL_ASKS_EVERY_TIME = "asks_every_time"
 REFUSAL_SET_ELSEWHERE = "set_elsewhere"
 REFUSAL_CREW_OWNED = "crew_owned"
+REFUSAL_LAUNCHES_UNREADABLE = "launches_unreadable"
 
 #: Characters ``fnmatch`` reads as a pattern: a name holding one would be a
 #: wildcard grant, never exactly this tool.
@@ -168,11 +169,17 @@ def refusal_for(ref: str) -> str:
     return ""
 
 
-def grant_launches(server: str, *, resolved_agent: str, work_dir: str = "") -> tuple[str, ...]:
+def grant_launches(
+    server: str, *, resolved_agent: str, work_dir: str = "", session_key: str = ""
+) -> tuple[str, ...]:
     """The launch ids a grant for *server* binds: every definition the session sees (blocking I/O).
 
     The definitions are those of ``grant_agent(resolved_agent)``, the agent the
-    gate checks the grant against. No agent to read binds nothing (an unbound grant).
+    gate checks the grant against (for a Crew Bot's worker, its merged spec on
+    *session_key*). No agent to read binds nothing (an unbound grant). A read
+    that fails, or a definition source that exists but cannot be read, raises
+    :class:`GrantRefused` (``launches_unreadable``): an unbound
+    grant would approve any server of that name, so none is written over it.
     """
     from kiro_crew.tool_grant_launch_audit import grant_agent, session_launch_ids
 
@@ -180,19 +187,29 @@ def grant_launches(server: str, *, resolved_agent: str, work_dir: str = "") -> t
         agent = grant_agent(resolved_agent)
         if not agent:
             return ()
-        return tuple(sorted(session_launch_ids(server, agent=agent, work_dir=work_dir)))
-    except Exception:
+        return tuple(
+            sorted(
+                session_launch_ids(
+                    server, agent=agent, work_dir=work_dir, session_key=session_key, strict=True
+                )
+            )
+        )
+    except Exception as exc:
         logger.debug("could not read the launches of %s for a grant", server, exc_info=True)
-        return ()
+        raise GrantRefused(
+            REFUSAL_LAUNCHES_UNREADABLE, "the server's launches could not be read"
+        ) from exc
 
 
-def card_fields(event: Any, *, resolved_agent: str = "") -> dict[str, str]:
+def card_fields(event: Any, *, resolved_agent: str = "", session_key: str = "") -> dict[str, str]:
     """The pending card's grant fields for *event* (blocking I/O: run off the loop).
 
     Empty when the call has no grantable identity, so the option is not shown.
     The launches the grant would bind are read now, for the agent that serves
     the session (*resolved_agent*, ``read_effective_agent``), and stamped on the
-    card, so the grant binds what that session mounted.
+    card, so the grant binds what that session mounted (*session_key* names a
+    Crew Bot worker's merged spec). Launches that cannot be read refuse the
+    option (``launches_unreadable``); Allow once still works.
     """
     ref = event_tool_ref(event)
     if not ref:
@@ -201,11 +218,15 @@ def card_fields(event: Any, *, resolved_agent: str = "") -> dict[str, str]:
     if refusal:
         return {FIELD_REFUSAL: refusal}
     fields = {FIELD_GRANTABLE: "1", FIELD_REF: ref}
-    launches = grant_launches(
-        str(getattr(event, "mcp_server_name", "") or ""),
-        resolved_agent=resolved_agent,
-        work_dir=str(getattr(event, "spec_write_cwd", "") or ""),
-    )
+    try:
+        launches = grant_launches(
+            str(getattr(event, "mcp_server_name", "") or ""),
+            resolved_agent=resolved_agent,
+            work_dir=str(getattr(event, "spec_write_cwd", "") or ""),
+            session_key=session_key,
+        )
+    except GrantRefused as exc:
+        return {FIELD_REFUSAL: exc.code}
     if launches:
         fields[FIELD_LAUNCHES] = ",".join(launches)
     return fields
@@ -250,7 +271,17 @@ def _launch_map(data: dict) -> dict:
     return bindings
 
 
-def write_grant(ref: str, *, add: bool, launches: tuple[str, ...] = ()) -> None:
+class AccessEnded(Exception):
+    """:func:`write_grant`'s *still* said no under the config file's lock: nothing written."""
+
+
+def write_grant(
+    ref: str,
+    *,
+    add: bool,
+    launches: tuple[str, ...] = (),
+    still: Callable[[], bool] | None = None,
+) -> None:
     """Add or remove the exact entry *ref* in ``config.json`` (blocking I/O).
 
     An added grant is bound to *launches* (the launch ids its server had when it
@@ -261,12 +292,20 @@ def write_grant(ref: str, *, add: bool, launches: tuple[str, ...] = ()) -> None:
     Under the config file's lock, through ``update_config_locked``, which endorses
     the bytes it publishes; a file with a pending outside edit is refused by that
     writer (``PendingEditBlocksSave``). Run under the dashboard's config lock.
+    *still*, a teammate's recheck, is asked under the file's lock right before the
+    write: False writes nothing and raises :class:`AccessEnded`.
     """
     if not is_tool_grant(ref):
         raise GrantRefused("invalid_ref", "not a single MCP tool")
     from kiro_crew.config.loader import config_path, update_config_locked
 
+    ended = False
+
     def _mutate(data: dict) -> dict | None:
+        nonlocal ended
+        if still is not None and not still():
+            ended = True
+            return None
         entries = _grant_list(data)
         bindings = _launch_map(data)
         folded = ref.lower()
@@ -308,6 +347,8 @@ def write_grant(ref: str, *, add: bool, launches: tuple[str, ...] = ()) -> None:
         return data
 
     update_config_locked(config_path(), mutate=_mutate)
+    if ended:
+        raise AccessEnded
 
 
 def list_grants() -> list[str]:
@@ -323,7 +364,7 @@ def list_grants() -> list[str]:
     return list(dict.fromkeys(e for e in entries if is_tool_grant(e)))
 
 
-def _audit(
+def audit(
     request: Any, operation: str, outcome: str, *, resources: str = "", error: str = ""
 ) -> None:
     """One SEL record for a grant write or its refusal. Best-effort: never changes the answer."""
@@ -348,7 +389,7 @@ def refuse(
     """Audit a refused grant change (``denied``, ``error=code``), then answer it."""
     from aiohttp import web
 
-    _audit(request, operation, "denied", resources=ref, error=code)
+    audit(request, operation, "denied", resources=ref, error=code)
     return web.json_response({"error": message, "code": code}, status=status)
 
 
@@ -365,25 +406,36 @@ async def save_grant(
     from aiohttp import web
 
     from kiro_crew.config.loader import ConfigReadError, PendingEditBlocksSave
+    from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
     from kiro_crew.dashboard.handlers.core import _hot_apply_after_write
 
+    def _write_then_audit() -> None:
+        # Audited by the worker that commits it: a cancelled HTTP wait after the write
+        # still leaves the record of who saved it.
+        write_grant(ref, add=add, launches=launches, still=lambda: teammate_still_acting(request))
+        audit(request, operation, "success", resources=ref)
+
     async with _get_config_lock():
         try:
-            await asyncio.to_thread(write_grant, ref, add=add, launches=launches)
+            # The caller's gate ran before the waits that led here (the card's refusal
+            # read, both config locks): a teammate whose access ended meanwhile writes
+            # nothing, asked under the file's lock.
+            await asyncio.to_thread(_write_then_audit)
+        except AccessEnded:
+            return teammate_access_ended()
         except PendingEditBlocksSave as exc:
             return refuse(request, operation, exc.code, str(exc), 409, ref=ref)
         except GrantRefused as exc:
             return refuse(request, operation, exc.code, str(exc), 409, ref=ref)
         except (ConfigReadError, OSError):
-            _audit(request, operation, "error", resources=ref, error="write_failed")
+            audit(request, operation, "error", resources=ref, error="write_failed")
             return web.json_response(
                 {"error": "failed to write config file", "code": "write_failed"}, status=500
             )
     # The gate reads its patterns from the watcher's reload; wait for that cycle
     # so the next call is judged under the new list.
     await _hot_apply_after_write()
-    _audit(request, operation, "success", resources=ref)
     return None
 
 

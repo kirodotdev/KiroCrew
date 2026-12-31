@@ -4,10 +4,6 @@
 causes damage before a pointer could be read. Everything else is a link you MUST
 open before touching that area. The backend router is [`../AGENTS.md`](../AGENTS.md).
 
-React + TypeScript + Vite SPA for the Kiro Crew dashboard. Built assets go to
-`dist/` and are staged into `../src/kiro_crew/static/dist/` so the gateway serves
-them.
-
 ## Read before you touch
 
 | If you are touching… | Read first |
@@ -28,9 +24,7 @@ them.
 
 ## Build and test
 
-`npm run test` runs the website vitest suite AND the Electron node:test suite, and
-a `pretest` jscpd duplication check runs first, so `npm test` can fail on
-copy-paste before a single test executes. Commands and layers:
+Commands and layers:
 [testing](docs/testing.md).
 
 ## This is a public OSS fork: don't reintroduce internal couplings
@@ -52,11 +46,19 @@ never add a per-app entry in `src/apps/builtinRegistry.ts`, `overlayRegistry.ts`
 or `builtinIcons.tsx`. `../test/test_no_new_builtin_apps.py` fails a new app
 directory, asset directory or `app.json`. A new app's UI, first-party included,
 is its own ESM bundle (`ui.entry`) shipped from a dedicated GitHub repository listed in the official
-registry (`kirodotdev/KiroCrewApps`). The built-in pages
-that still ship belong to apps being moved out; fixing one in place until it
-leaves is fine. A host surface an app cannot reach is an App Kit seam gap: fix the
+registry (`kirodotdev/KiroCrewApps`). The former
+built-ins have moved out; `src/apps/` still holds the Workflows page and, with
+`electron/`, the desktop windows of Mochi; fixing those in place until they leave is
+fine. A host surface an app cannot reach is an App Kit seam gap: fix the
 seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
 [`../AGENTS.md` § No built-in apps](../AGENTS.md#no-built-in-apps).
+
+## The Bot chat page changes only with an RFC and approval
+
+Do not add anything to the Bot chat page (`src/pages/members/`, the Bot's chat
+column and its header) without an accepted RFC in `../docs/request-for-change/`
+and a maintainer's approval before the code. Fixing a bug in what is already
+there needs no RFC.
 
 ## Rules that must not wait for a pointer
 
@@ -70,25 +72,30 @@ seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
   (`use-lucide-icons`, `no-emoji-as-icons`).
   Scope: [the 2026-11-18 emoji decision](../docs/decisions/2026-11-18-emoji-are-replaced-only-in-the-web-ui.md).
 - **Errors shown to the user render through `ErrorNotice`**, never a hand-written
-  `<div className="text-danger">{err}</div>`. Turn on `askAgent` wherever the
-  hand-off cannot lose anything. Next to an unsaved draft, leave it off and name
-  that draft in a `{/* No hand-off: … */}` comment. Inside a Radix menu, leave it
+  `text-danger` line; `src/test/errorNoticeRatchet.test.ts` fails a new one.
+  Turn on `askAgent` wherever the hand-off cannot lose anything. Next to an
+  unsaved draft, leave it off and name that draft in a `{/* No hand-off: … */}`
+  comment. Inside a Radix menu, leave it
   off and render a sibling `ErrorNoticeMenuItem`; its `describedBy` must point to
   the passive notice's `id`, so the hand-off is a real menu focus stop rather than
   a nested button. When the agent the hand-off would open cannot run (its own
   credential or backend is what failed), pass `noHandoffReason="…"` instead: a
-  reason for the reviewer, never rendered, and a type error next to `askAgent`.
-  Enforced by `AUTOSDE.yaml` (`errors-use-error-notice`).
+  reason for the reviewer, never rendered.
+  `AUTOSDE.yaml` (`errors-use-error-notice`) checks the rest.
 - **Security: every `dangerouslySetInnerHTML` goes through DOMPurify** via
   `md()` / `sanitize()` / `esc()` in `src/api/helpers.ts`. A bypass is an XSS bug,
   so there is no acceptable pointer for this one.
+- **An owner-only control asks the rule table.** Wrap it in `<OwnerOnly action>` or
+  read `useOwnerOnlyAction(action)`, with the action's name from `OWNER_RULES`; a
+  control with no row is a teammate's too. Steps:
+  [shared-crew](../docs/system-specs/modules/shared-crew.md#adding-a-feature-that-needs-a-permission).
 - **Never format a date, number, or sort order without naming a locale.** Route
   through the `src/i18n/format.ts` seam; naming a locale explicitly IS the opt-out.
   CI-gated, and the failure (a Chinese UI rendering `7/30/2026`) ships silently.
-- **Never hardcode a user-facing English string.** The dashboard ships in 12
-  languages; add a catalog key. CI-gated.
+- **Never hardcode a user-facing English string.** Add a catalog key. CI-gated.
 - **Data fetching is React Query**, never `useState` + `useEffect`. Follow the
-  existing query-key convention.
+  existing query-key convention. `src/test/effectFetchRatchet.test.ts` fails a
+  new effect that fetches into a setter.
 - **Animation is Framer Motion.**
 - **A persistent element that changes form or place stays one element.** When
   a user action or a state flip minimizes, collapses, relocates or replaces
@@ -119,17 +126,19 @@ seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
   `../docs/decisions/` pins stay visible.
   Ask the questions in
   [frontend-conventions § UI copy](docs/frontend-conventions.md#ui-copy-show-dont-describe)
-  for every string you add. `src/i18n/uiCopyLength.test.ts` refuses a new
-  English value over 40 words. The blocking `AUTOSDE.yaml` rule
+  for every string you add. A Settings row is a name and a control: what it
+  would explain goes in the guide, not in a tip. `src/i18n/uiCopyLength.test.ts`
+  refuses a new English value over 40 words, or over 20 on a Settings page. The blocking `AUTOSDE.yaml` rule
   `ui-copy-shows-not-describes` and the UX Review lane (lens 2) check the
   rest.
 - **Typography:** no `text-xs`, and no text below 10px.
 - **Accessibility:** use `<Clickable>` rather than `<div onClick>`; give every
   icon-only button an `aria-label`; use `<Btn>` / `<SendBtn>` rather than a raw
-  `<button>`; announce streaming regions with `aria-live`; honor the modal
-  focus-trap contract.
+  `<button>` (`src/test/rawButtonRatchet.test.ts` fails a new one); announce
+  streaming regions with `aria-live`; honor the modal focus-trap contract.
 - **Compose from `src/components/ui.tsx`.** Never hand-roll a panel section
-  header; use `PanelSectionHeader`.
+  header; use `PanelSectionHeader`. `src/test/panelSectionHeaderRatchet.test.ts`
+  fails a new hand-rolled one.
 - **Core registrations belong in the seed maps, not `src/extensions.ts`.**
 - **Edition composition is fail-closed:** it needs `KIROCREW_EDITION_DIR` **and**
   `KIROCREW_ALLOW_EDITION=1`. Never set the latter in a release or publish job. A

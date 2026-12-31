@@ -9,6 +9,7 @@ this user can supervise a pod at all.
 from __future__ import annotations
 
 import html
+import locale
 import logging
 import re
 import subprocess
@@ -19,11 +20,15 @@ from test_pod_windows_liveness import supervisor as supervisor
 from test_pod_windows_run import contained
 from test_pod_windows_run import model as model
 
+from kiro_crew import gateway_lock, platform_compat
 from kiro_crew.platform_compat import IS_WINDOWS
+from kiro_crew.pod import _windows_launch as launch
 from kiro_crew.pod import runtime as rt
+from kiro_crew.pod import runtime_lifecycle
 from kiro_crew.pod import windows as win
 from kiro_crew.pod.config import EXIT_REFUSED_UNRECOVERABLE, PodConfig
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.clock import ManualClock
 
 __all__ = ["model", "supervisor"]
 
@@ -73,6 +78,16 @@ def _no_real_schtasks(monkeypatch):
     ``win._schtasks_raw`` with an explicitly resolved path.
     """
     monkeypatch.setattr(win, "require_backend", lambda: None)
+
+
+#: The SID every test here runs as, so task paths read the same on every platform.
+_SID = "S-1-5-21-1000-2000-3000-1001"
+_FOLDER = rf"{win.TASK_FOLDER_ROOT}\{_SID}"
+
+
+@pytest.fixture(autouse=True)
+def _one_user(_floor_monkeypatch):
+    _floor_monkeypatch.setattr(platform_compat, "current_user_sid", lambda: _SID)
 
 
 # The generated .cmd wrapper
@@ -162,6 +177,23 @@ def test_a_quote_in_the_plane_is_refused_at_up_not_at_boot(cfg, monkeypatch, tmp
         win.render_task_script(c, "smoke")
 
 
+def test_the_wrapper_lands_in_an_owner_only_pods_dir(cfg, monkeypatch):
+    """The pod folder is locked before the wrapper is created in it.
+
+    A new file takes its folder's inherited ACL on Windows, so the folder's
+    owner-only ``(OI)(CI)`` grant is what keeps another account from editing the
+    ``.cmd`` the task runs and the ``.xml`` ``start`` writes beside it.
+    """
+    seen: list[tuple[Path, bool]] = []
+    monkeypatch.setattr(
+        platform_compat,
+        "restrict_dir_to_owner",
+        lambda p: seen.append((Path(p), win.task_script_path(cfg, "smoke").exists())),
+    )
+    win.write_task_script(cfg, "smoke")
+    assert seen == [(cfg.pods_dir, False)]
+
+
 def test_the_wrapper_is_written_per_pod_beside_the_env_file(cfg):
     dst = win.write_task_script(cfg, "smoke")
     assert dst.parent == cfg.pods_dir
@@ -182,8 +214,23 @@ def test_the_task_name_honours_a_hermetic_unit_prefix(cfg, monkeypatch):
     """
     monkeypatch.setenv("KIROCREW_POD_UNIT_PREFIX", "kctest-pod")
     c = PodConfig.load()
-    assert win.task_name(c, "smoke") == r"\KiroCrew\pods\kctest-pod\smoke"
+    assert win.task_name(c, "smoke") == rf"{_FOLDER}\kctest-pod\smoke"
     assert win.task_script_path(c, "smoke").name == "kctest-pod.smoke.cmd"
+
+
+def test_two_users_get_two_tasks_for_one_pod_name(cfg, monkeypatch):
+    """Task Scheduler folders are one tree per machine, so the path carries the SID."""
+    mine = win.task_name(cfg, "demo")
+    assert mine == win.task_name(cfg, "demo")
+    monkeypatch.setattr(platform_compat, "current_user_sid", lambda: "S-1-5-21-1000-2000-3000-1002")
+    assert win.task_name(cfg, "demo") != mine
+
+
+def test_an_unread_sid_on_windows_refuses_rather_than_share_the_root(cfg, monkeypatch):
+    monkeypatch.setattr(win, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_compat, "current_user_sid", lambda: None)
+    with pytest.raises(win.WindowsTaskError, match="SID"):
+        win.task_name(cfg, "demo")
 
 
 # The supervised pid record — this platform's MainPID
@@ -361,6 +408,31 @@ def test_recent_journal_tails_the_pod_log_files(cfg):
     assert "FATAL: nope" in text and "boot line" in text
 
 
+@pytest.mark.parametrize("with_mark", [False, True])
+def test_recent_journal_reads_utf8_with_a_legacy_host_locale(cfg, monkeypatch, with_mark):
+    out, err = win.log_paths(cfg, "smoke")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes("José — stdout\n".encode("utf-8") + b"invalid: \xff\n")
+    err.write_bytes("李 — stderr\n".encode("utf-8"))
+
+    original_read_text = Path.read_text
+
+    def read_text_with_legacy_default(
+        path: Path, encoding: str | None = None, errors: str | None = None
+    ) -> str:
+        return original_read_text(path, encoding=encoding or "cp1252", errors=errors)
+
+    monkeypatch.setattr(Path, "read_text", read_text_with_legacy_default)
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda _setlocale=False: "cp1252")
+    mark = {out.name: 0, err.name: 0} if with_mark else None
+
+    text = win.recent_journal(cfg, "smoke", since=mark)
+
+    assert "José — stdout" in text
+    assert "李 — stderr" in text
+    assert "invalid: �" in text
+
+
 def test_recent_journal_says_why_it_is_empty(cfg):
     assert "no pod log yet" in win.recent_journal(cfg, "smoke")
 
@@ -432,14 +504,20 @@ def test_the_runtime_wrapper_does_not_translate_on_windows(cfg, monkeypatch):
 
 
 # schtasks argv — pinned, because the fakes are the only thing asserting it
-def test_start_creates_a_manual_run_only_task_then_runs_it(cfg, monkeypatch):
+@pytest.mark.parametrize("launcher", ["host", "found"])
+def test_start_creates_a_manual_run_only_task_then_runs_it(cfg, monkeypatch, launcher):
     """The trigger is already in the past, so Task Scheduler never fires it on its
     own — that keeps a pod transient, like `systemctl start` (never `enable`) and
     launchd's refusal to install under LaunchAgents.
 
     Neither `/RU` nor `/RP` is passed and the definition names no user: that is the
     "current logged-on user" form and the only one that never prompts for a password.
+
+    Run with this host's own launcher lookup (none off Windows, ``pythonw.exe`` on a
+    Windows runner) and with a found one, so both action forms are checked everywhere.
     """
+    if launcher == "found":
+        monkeypatch.setattr(launch, "windowless_launcher", lambda: (_FAKE_PYTHONW, _FAKE_CMD))
     calls: list[tuple[str, ...]] = []
     definitions: list[bytes] = []
 
@@ -459,16 +537,16 @@ def test_start_creates_a_manual_run_only_task_then_runs_it(cfg, monkeypatch):
         "/Create",
         "/F",
         "/TN",
-        r"\KiroCrew\pods\kirocrew-pod\smoke",
+        rf"{_FOLDER}\kirocrew-pod\smoke",
         "/XML",
         str(definition),
     )
-    assert calls[1] == ("/Run", "/TN", r"\KiroCrew\pods\kirocrew-pod\smoke")
+    assert calls[1] == ("/Run", "/TN", rf"{_FOLDER}\kirocrew-pod\smoke")
     assert "/RU" not in calls[0] and "/RP" not in calls[0]
     assert script.exists(), "the wrapper must exist before the task points at it"
     assert not definition.exists(), "the definition file is spent once /Create returns"
     xml = definitions[0].decode("utf-16")
-    assert _element(xml, "Command") == str(script)
+    _assert_the_action_runs(xml, script)
     assert "<UserId>" not in xml
     assert _element(xml, "LogonType") == "InteractiveToken"
     assert _element(xml, "StartBoundary") < "2001"
@@ -481,6 +559,26 @@ def _element(xml: str, tag: str) -> str:
     return html.unescape(found[0])
 
 
+def _assert_the_action_runs(xml: str, script: Path) -> None:
+    """The definition's action runs the wrapper at *script*, in the form this host gets.
+
+    Where a windowless launcher is found (a Windows runner with ``pythonw.exe``), the
+    action is that launcher with the wrapper as its last argument; elsewhere it is the
+    wrapper itself. Both forms are asserted exactly, so a Windows runner checks the
+    launcher form ``start`` really registers there.
+    """
+    launcher = launch.windowless_launcher()
+    if launcher is None:
+        assert _element(xml, "Command") == str(script)
+        assert "<Arguments>" not in xml
+        return
+    pythonw, cmd = launcher
+    assert _element(xml, "Command") == pythonw
+    assert _element(xml, "Arguments") == subprocess.list2cmdline(
+        ["-I", "-c", launch.LAUNCHER_PROGRAM, cmd, str(script)]
+    )
+
+
 def test_a_pod_task_runs_at_normal_priority_not_the_task_default(cfg):
     """Task Scheduler's default priority 7 is BELOW_NORMAL, and the whole pod tree
     inherits it. Busy CPUs then starve the boot past the readiness budget."""
@@ -488,11 +586,41 @@ def test_a_pod_task_runs_at_normal_priority_not_the_task_default(cfg):
     assert _element(xml, "Priority") == "5"
 
 
-def test_the_task_definition_escapes_the_wrapper_path(tmp_path):
+def test_a_pod_task_starts_and_keeps_running_on_battery_power(cfg):
+    """Task Scheduler's defaults refuse to start a task on battery power and end
+    it when the laptop is unplugged; a systemd or launchd pod does neither."""
+    xml = win.render_task_xml(win.task_script_path(cfg, "smoke"))
+    assert _element(xml, "DisallowStartIfOnBatteries") == "false"
+    assert _element(xml, "StopIfGoingOnBatteries") == "false"
+
+
+_FAKE_PYTHONW = r"C:\Program Files\Kiro Crew\python\pythonw.exe"
+_FAKE_CMD = r"C:\Windows\System32\cmd.exe"
+
+
+def test_the_task_definition_escapes_the_wrapper_path(tmp_path, monkeypatch):
+    """With no windowless launcher the action is the wrapper itself, as before."""
+    monkeypatch.setattr(launch, "windowless_launcher", lambda: None)
     script = tmp_path / "a&b<c>" / "kirocrew-pod.smoke.cmd"
     xml = win.render_task_xml(script)
     assert "a&amp;b&lt;c&gt;" in xml
     assert _element(xml, "Command") == str(script)
+    assert "<Arguments>" not in xml
+
+
+def test_the_task_action_starts_the_wrapper_through_the_windowless_launcher(tmp_path, monkeypatch):
+    """A task in the user's logon session that runs the ``.cmd`` itself shows its
+    console window for the pod's whole life, and closing that window ends the
+    gateway. The action is ``pythonw.exe``, which has no console."""
+    monkeypatch.setattr(launch, "windowless_launcher", lambda: (_FAKE_PYTHONW, _FAKE_CMD))
+    script = tmp_path / "a&b (c)" / "kirocrew-pod.smoke.cmd"
+    xml = win.render_task_xml(script)
+    assert _element(xml, "Command") == _FAKE_PYTHONW
+    assert _element(xml, "Arguments") == subprocess.list2cmdline(
+        ["-I", "-c", launch.LAUNCHER_PROGRAM, _FAKE_CMD, str(script)]
+    )
+    assert "a&amp;b (c)" in xml
+    assert _element(xml, "LogonType") == "InteractiveToken"
 
 
 def test_start_preserves_a_stale_result_until_its_run_is_retired(cfg, monkeypatch):
@@ -536,7 +664,7 @@ def test_stop_ends_then_deletes_and_drops_the_wrapper(cfg, monkeypatch, drainabl
     win.result_path(cfg, "smoke").write_text("0\n")
     cp = win.stop(cfg, "smoke")
     assert cp.returncode == 0
-    tn = r"\KiroCrew\pods\kirocrew-pod\smoke"
+    tn = rf"{_FOLDER}\kirocrew-pod\smoke"
     assert calls == [("/End", "/TN", tn), ("/Delete", "/TN", tn, "/F")]
     # Per-pod state must not outlive the pod: a leftover wrapper makes
     # orphan_homes read the HOME as "installed, not orphaned" and never collect
@@ -615,7 +743,68 @@ def test_deleting_a_task_that_is_already_gone_is_a_no_op_not_a_failure(
     assert win.stop(cfg, "smoke").returncode == 0
 
 
-_FOLDER_QUERY = ("/Query", "/TN", win.TASK_FOLDER_ROOT + "\\")
+_FOLDER_QUERY = ("/Query", "/TN", _FOLDER + "\\")
+
+
+def test_stop_deletes_the_task_an_older_build_left_at_the_shared_path(
+    cfg, monkeypatch, drainable_stop_root
+):
+    """A pod started before the SID folder is still removed by ``pod down``."""
+    record = win.runs.read(cfg, "smoke")
+    del record["user_folder"]  # an older build's record carries no mark
+    win.runs.publish(cfg, "smoke", record)
+    shared = rf"{win.TASK_FOLDER_ROOT}\kirocrew-pod\smoke"
+    held = {shared}
+    calls: list[tuple[str, ...]] = []
+
+    def fake(*a):
+        calls.append(a)
+        if a == _FOLDER_QUERY:
+            return _cp()
+        if a[0] in {"/Query", "/Delete"}:
+            if a[2] not in held:
+                return _cp(returncode=1)
+            if a[0] == "/Delete":
+                held.discard(a[2])
+        return _cp()
+
+    monkeypatch.setattr(win, "schtasks", fake)
+    win.write_task_script(cfg, "smoke")
+    assert win.stop(cfg, "smoke").returncode == 0
+    deletes = [a[2] for a in calls if a[0] == "/Delete"]
+    assert deletes == [win.task_name(cfg, "smoke"), shared] and not held
+
+
+def test_a_retry_of_a_run_this_build_started_leaves_the_shared_path_alone(cfg, monkeypatch, model):
+    """A first ``pod down`` deleted this run's task; another account holds the shared path."""
+    win.runs.drained(cfg, "smoke", contained(cfg, "smoke"))
+    shared = rf"{win.TASK_FOLDER_ROOT}\kirocrew-pod\smoke"
+    calls: list[tuple[str, ...]] = []
+
+    def fake(*a):
+        calls.append(a)
+        if a[0] == "/End" or a == _FOLDER_QUERY:
+            return _cp()
+        return _cp(returncode=0 if shared in a else 1)
+
+    monkeypatch.setattr(win, "schtasks", fake)
+    win.write_task_script(cfg, "smoke")
+    assert win.stop(cfg, "smoke").returncode == 0
+    assert all(shared not in a for a in calls)
+
+
+def test_stop_with_no_run_of_its_own_leaves_the_shared_path_task_alone(cfg, monkeypatch):
+    """Another account's pod from an older build holds the shared path."""
+    shared = rf"{win.TASK_FOLDER_ROOT}\kirocrew-pod\smoke"
+    calls: list[tuple[str, ...]] = []
+
+    def fake(*a):
+        calls.append(a)
+        return _cp(returncode=0 if a == _FOLDER_QUERY else 1)
+
+    monkeypatch.setattr(win, "schtasks", fake)
+    assert win.stop(cfg, "smoke").returncode == 0
+    assert all(shared not in a for a in calls)
 
 
 def test_absence_is_proven_without_listing_every_task(cfg, monkeypatch, drainable_stop_root):
@@ -842,7 +1031,7 @@ def test_a_refused_probe_delete_passes_the_gate_and_names_the_task(
         if r.name == "kiro_crew.pod.windows" and r.levelno == logging.WARNING
     ]
     assert len(logged) == warnings
-    assert all(r"\KiroCrew\pods\_probe_" in m and "Access is denied." in m for m in logged)
+    assert all(rf"{_FOLDER}\_probe_" in m and "Access is denied." in m for m in logged)
 
 
 def test_install_backend_writes_nothing_on_windows(cfg, monkeypatch):
@@ -879,6 +1068,78 @@ def test_stop_pod_reaps_the_home_on_windows(cfg, monkeypatch):
     (home / "state.json").write_text("{}")
     assert rt.stop_pod(cfg, "smoke").returncode == 0
     assert not home.exists()
+
+
+def test_orphan_homes_skips_a_home_a_gateway_still_serves_on_windows(cfg, monkeypatch):
+    """A gateway started by hand has no wrapper or task, so only its lock shows it."""
+    monkeypatch.setattr(rt, "IS_MACOS", False)
+    monkeypatch.setattr(rt, "IS_WINDOWS", True)
+    monkeypatch.setattr(rt, "active_names", lambda c: set())
+    for name in ("orphan", "served"):
+        cfg.home_dir(name).mkdir(parents=True)
+    with gateway_lock.GatewayLock(cfg.home_dir("served")):
+        assert rt.orphan_homes(cfg) == ["orphan"]
+    assert rt.orphan_homes(cfg) == ["orphan", "served"]
+
+
+def test_stop_pod_keeps_a_home_a_gateway_still_serves_on_windows(cfg, monkeypatch):
+    monkeypatch.setattr(rt, "IS_MACOS", False)
+    monkeypatch.setattr(rt, "IS_WINDOWS", True)
+    monkeypatch.setattr(win, "stop", lambda c, n: _cp())
+    ManualClock().install(monkeypatch, runtime_lifecycle)
+    home = cfg.home_dir("smoke")
+    home.mkdir(parents=True)
+    (home / "state.json").write_text("{}")
+    with gateway_lock.GatewayLock(home):
+        cp = rt.stop_pod(cfg, "smoke")
+        assert cp.returncode == 1
+        assert "gateway.lock" in cp.stderr and "NOT deleted" in cp.stderr
+        assert rt.HOME_IN_USE_MARKER in cp.stdout
+        assert (home / "state.json").exists()
+    assert rt.stop_pod(cfg, "smoke").returncode == 0
+    assert not home.exists()
+
+
+class _ReleasingClock(ManualClock):
+    """A clock whose first wait is when Windows frees the ended gateway's lock."""
+
+    def __init__(self, gateway: gateway_lock.GatewayLock) -> None:
+        super().__init__()
+        self._gateway = gateway
+
+    def sleep(self, seconds: float) -> None:
+        super().sleep(seconds)
+        self._gateway.release()
+
+
+def test_stop_pod_waits_out_the_lock_release_of_the_gateway_it_ended_on_windows(cfg, monkeypatch):
+    """Windows frees an ended process's lock a beat after the stop returns."""
+    monkeypatch.setattr(rt, "IS_MACOS", False)
+    monkeypatch.setattr(rt, "IS_WINDOWS", True)
+    monkeypatch.setattr(win, "stop", lambda c, n: _cp())
+    home = cfg.home_dir("smoke")
+    home.mkdir(parents=True)
+    lock = gateway_lock.GatewayLock(home)
+    lock.acquire()
+    _ReleasingClock(lock).install(monkeypatch, runtime_lifecycle)
+    assert rt.stop_pod(cfg, "smoke").returncode == 0
+    assert not home.exists()
+
+
+def test_stop_pod_hands_over_a_claimed_name_whose_lock_is_held_on_windows(cfg, monkeypatch):
+    """A lock held by the new pod that claimed the name is the hand-over, not a refusal."""
+    monkeypatch.setattr(rt, "IS_MACOS", False)
+    monkeypatch.setattr(rt, "IS_WINDOWS", True)
+    monkeypatch.setattr(win, "stop", lambda c, n: _cp())
+    ManualClock().install(monkeypatch, runtime_lifecycle)
+    home = cfg.home_dir("smoke")
+    home.mkdir(parents=True)
+    with gateway_lock.GatewayLock(home):
+        win.write_task_script(cfg, "smoke")
+        cp = rt.stop_pod(cfg, "smoke")
+    assert cp.returncode == 0
+    assert rt.RECLAIMED_MARKER in cp.stdout
+    assert home.exists()
 
 
 def test_stop_pod_does_not_reap_the_home_when_the_stop_failed(cfg, monkeypatch):

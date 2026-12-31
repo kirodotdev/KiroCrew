@@ -157,7 +157,7 @@ for (const theme of ['dark', 'light']) {
       await page.waitForTimeout(400) // flake-ok: capture script, lets the tab switch settle before the frame
       if (!BEFORE) {
         check(`[${theme}] the Goals tab has no Check-ins card`, (await page.getByTestId('crew-goals-checkins').count()) === 0)
-        check(`[${theme}] no reports: the line links to Schedules`, (await page.getByTestId('crew-goals-reports-none').textContent()).includes('Turn on Weekly report or Monthly review in Schedules'))
+        check(`[${theme}] Weekly and Monthly on, no report yet: the line does not ask to turn them on`, (await page.getByTestId('crew-goals-reports-none').textContent()) === 'No report yet')
       }
       await page.screenshot({ path: resolve(OUT, `proactive-goals-${theme}.png`) })
     }

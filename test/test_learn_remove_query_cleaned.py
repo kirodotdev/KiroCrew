@@ -15,7 +15,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from kiro_crew import cli_commands
+from kiro_crew.constants import MAX_SHORT_STRING
 from kiro_crew.learn import LessonStore
+from kiro_crew.validation import LEARN_REMOVE_SCHEMA, ValidationError, validate_tool_args
+from kiro_crew.validation_parts.input_bounds import MAX_MEDIUM_STRING
 from kiro_crew.vector_memory import VectorMemoryStore
 
 STORED_RULE = "order a caf\u00e9 au lait"  # NFC, as every surface stores it
@@ -60,6 +63,21 @@ def test_a_query_that_is_only_invisible_characters_is_refused(tmp_path, capsys) 
         _run_remove(tmp_path, "\u200b\u200b")
     assert exc.value.code == 2
     assert [le.rule for le in LessonStore(base_dir=tmp_path).load_all()] == [STORED_RULE]
+
+
+def test_a_query_longer_than_the_short_string_cap_removes_a_long_lesson(tmp_path) -> None:
+    """A lesson's rule can be longer than learn_add's cap; its whole text still
+    names it, up to the stored-value bound learn_update uses."""
+    long_rule = "always " + "x" * (MAX_SHORT_STRING + 127)
+    jsonl = _run_remove(tmp_path, long_rule, stored=[long_rule, STORED_RULE])
+    assert [le.rule for le in jsonl.load_all()] == [STORED_RULE]
+
+
+def test_the_mcp_query_is_bounded_by_the_stored_value_not_the_short_cap() -> None:
+    long_query = "y" * MAX_MEDIUM_STRING
+    assert validate_tool_args({"query": long_query}, LEARN_REMOVE_SCHEMA)["query"] == long_query
+    with pytest.raises(ValidationError):
+        validate_tool_args({"query": long_query + "y"}, LEARN_REMOVE_SCHEMA)
 
 
 def test_a_rule_stored_unsanitized_is_still_removed_by_the_raw_query(tmp_path) -> None:

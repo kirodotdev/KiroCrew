@@ -19,7 +19,11 @@ Two moments, two texts, because only one of them can say that nothing was sent:
   It fails open, as on macOS: only a live, supported ``VT_BOOL`` False refuses. A read
   that fails or raises, the not-supported sentinel and any other type say nothing about
   the control, so the call is sent and the provider's answer below still applies. A
-  control that turned enabled after the walk is sent the call, not refused.
+  control that turned enabled after the walk is sent the call, not refused. The one
+  read that is not passed over is one that times out (``windows_ffi.UiaTimedOut``):
+  the window is not answering, so it leaves to the caller's checks
+  (``snapshot_windows._answering``), which refuse the call as not responding with
+  nothing sent.
 
 * **After the call** (:func:`refusal`). ``UIA_E_ELEMENTNOTENABLED`` (0x80040200) is the
   provider answering that the control is disabled. The call was sent, and some providers
@@ -54,14 +58,18 @@ ERR_ANSWERED_DISABLED = (
 
 
 def reports_disabled(element: Any) -> bool:
-    """Whether *element*'s live ``IsEnabled`` is an explicit False. Never raises.
+    """Whether *element*'s live ``IsEnabled`` is an explicit False.
 
     ``prop_value_ex`` decodes a value only from an ``S_OK`` read, and only a ``VT_BOOL``
     decodes to a ``bool``, so ``False`` here is a supported, live False. Everything else,
-    the read raising included, is not evidence that the control is disabled.
+    the read raising included, is not evidence that the control is disabled. The one
+    exception it raises is ``windows_ffi.UiaTimedOut``, for a read that got no answer:
+    the caller's checks refuse the call as not responding.
     """
     try:
         _hr, _vt, value = windows_ffi.prop_value_ex(element, windows_ffi.UIA_IsEnabledPropertyId)
+    except windows_ffi.UiaTimedOut:
+        raise
     except Exception:
         logger.debug("IsEnabled read raised; sending the call", exc_info=True)
         return False

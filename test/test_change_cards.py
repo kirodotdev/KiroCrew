@@ -17,6 +17,7 @@ import pytest
 from change_cards_helpers import (
     REPO,
     SECRET_VALUE,
+    SK,
     SLOT,
     Clock,
     _propose,
@@ -221,9 +222,36 @@ def test_installing_or_adding_an_mcp_server_is_code_exec_and_shows_everything_it
     # never gets this far: check_param_text refuses it at propose).
     assert {"label": "gh env", "add": [f"TOKEN={SECRET_VALUE}"]} in preview["changes"]
     p = catalog.validate_params("mcp.install", {"provider": "official", "id": "io.github/x"})
-    assert catalog.build_preview("mcp.install", p, {"exists": False, "name": "x"}, {})["risk"] == (
-        "code_exec"
+    preview = catalog.build_preview("mcp.install", p, {"exists": False, "name": "x"}, {})
+    assert preview["risk"] == "code_exec"
+    # ``field`` is what the dashboard translates the row's label by (``changeLabel``).
+    assert {"field": "enabled", "label": "Enabled", "after": False} in preview["changes"]
+    # An edition package is installed switched on, so its card has no such row.
+    p = catalog.validate_params("mcp.install", {"provider": "capability", "id": "x"})
+    preview = catalog.build_preview("mcp.install", p, {"exists": False, "name": "x"}, {})
+    assert [r["label"] for r in preview["changes"]] == ["Source"]
+
+
+def test_an_install_card_stored_without_its_enabled_row_is_kept_and_gains_it():
+    p = catalog.validate_params("mcp.install", {"provider": "official", "id": "io.github/x"})
+    before = {"exists": False, "name": "x"}
+    rec = CardStore(None, clock=Clock()).propose(
+        slot_key=SLOT,
+        session_key=SK,
+        kind="mcp.install",
+        params=p,
+        reason="",
+        preview=catalog.build_preview("mcp.install", p, before, {}),
+        before=before,
+        context={},
     )
+    source = {"label": "Source", "after": "official: io.github/x"}
+    enabled = {"field": "enabled", "label": "Enabled", "after": False}
+    for stored in ([source], [source, enabled]):
+        rebuilt = cards.rebuild_record({**rec, "changes": stored})
+        assert rebuilt is not None and rebuilt["changes"] == [source, enabled]
+    for forged in ([enabled], [source, {**enabled, "after": True}]):
+        assert cards.rebuild_record({**rec, "changes": forged}) is None
 
 
 def test_a_custom_mcp_card_shows_the_full_launch_line_headers_and_extra_fields():
@@ -655,6 +683,16 @@ def test_apply_is_ordered_revisioned_and_happens_once():
     assert store.begin_step(rec, revision="1", op="apply", index="0")["replay"] is True
 
 
+@pytest.mark.parametrize("field", ["revision", "index"])
+def test_a_non_ascii_digit_step_header_is_a_card_error_not_a_crash(field):
+    store = CardStore(None, clock=Clock())
+    rec = _propose(store)
+    args = {"revision": 1, "index": 0, field: "\u00b2"}
+    with pytest.raises(CardError) as exc:
+        store.begin_step(rec, op="apply", **args)
+    assert exc.value.code in ("stale_revision", "invalid_step")
+
+
 def test_a_failed_first_step_is_retryable_and_a_failed_later_step_is_partial():
     store = CardStore(None, clock=Clock())
     rec = _propose(store)
@@ -906,15 +944,15 @@ def test_an_unreadable_store_file_is_retried_not_overwritten(tmp_path, monkeypat
     store = CardStore(path, clock=Clock())
     rec = _propose(store)
     asyncio.run(store.flush())
-    real_read = Path.read_text
+    real_open = Path.open
     denied = True
 
-    def read_text(self: Path, *a: Any, **k: Any) -> str:
+    def open_(self: Path, *a: Any, **k: Any) -> Any:
         if denied and self == path:
             raise PermissionError("denied")
-        return real_read(self, *a, **k)
+        return real_open(self, *a, **k)
 
-    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(Path, "open", open_)
     again = CardStore(path, clock=Clock())
     with pytest.raises(CardError, match="cannot be read"):
         asyncio.run(again.warm())
@@ -1020,6 +1058,36 @@ def test_a_connect_card_names_a_server_that_asked_no_sign_in(tmp_path, poll, cod
     assert rec["error"]["message"] == "not completed"
 
 
+def _poll_a_connect_card(tmp_path, poll: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """A ``connection.connect`` card whose mint poll answered *poll*, and the step verdict."""
+    store = CardStore(tmp_path / "c.json", clock=Clock())
+    params = catalog.validate_params("connection.connect", {"slug": "notion"})
+    rec = _propose(store, "connection.connect", params, {"known": True, "granted": False})
+    store.begin_step(rec, revision=1, op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={})
+    store.begin_step(rec, revision=1, op="apply", index=1)
+    body = {"slug": "notion", "token": "t", **poll}
+    evidence = catalog.extract_evidence("connection.connect", "apply", 1, body)
+    return rec, store.record_success(rec, op="apply", index=1, evidence=evidence)
+
+
+def test_a_connect_card_whose_sign_in_was_not_saved_does_not_connect(tmp_path):
+    rec, verdict = _poll_a_connect_card(tmp_path, {"state": "granted", "not_saved": True})
+    assert verdict == "done"
+    assert rec["status"] == "failed"
+    assert rec["error"]["code"] == "mint_sign_in_not_saved"
+    assert rec["error"]["message"] == "signed in, but the sign-in was not saved"
+    assert rec["evidence"] == []
+
+
+@pytest.mark.parametrize("mark", [{}, {"not_saved": False}, {"not_saved": "true"}])
+def test_a_connect_card_whose_sign_in_was_saved_completes(tmp_path, mark):
+    rec, verdict = _poll_a_connect_card(tmp_path, {"state": "granted", **mark})
+    assert verdict == "done"
+    assert rec["status"] == "applying" and rec["error"] is None
+    assert rec["evidence"][1] == {"state": "granted"}
+
+
 def test_a_strict_flush_raises_when_the_write_fails(tmp_path, monkeypatch):
     store = CardStore(tmp_path / "c.json", clock=Clock())
     _propose(store)
@@ -1032,6 +1100,59 @@ def test_a_strict_flush_raises_when_the_write_fails(tmp_path, monkeypatch):
     with pytest.raises(CardError) as exc:
         asyncio.run(store.flush(strict=True))
     assert (exc.value.status, exc.value.code) == (503, cards.CODE_CHECKPOINT_FAILED)
+
+
+def test_a_change_saved_by_a_save_already_running_is_not_saved_again(tmp_path, monkeypatch):
+    """A cancel made while another save reads its key is written by that save.
+
+    Its own strict save must find it saved: writing again could fail, and the route
+    would then put the card back while the file holds the cancel.
+    """
+    import threading
+
+    from kiro_crew.testing.wait import async_wait_until, default_timeout, finished
+
+    path = tmp_path / "c.json"
+    key = b"k" * 32
+    reading, release = threading.Event(), threading.Event()
+
+    def held_key() -> bytes:
+        reading.set()
+        release.wait(default_timeout())
+        return key
+
+    store = CardStore(path, clock=Clock(), key=held_key)
+    rec = _propose(store)
+    real_write = cards._write_locked
+    writes: list[str] = []
+
+    def only_the_first_write_lands(target, payload):
+        if writes:
+            raise OSError("disk full")
+        writes.append(payload)
+        real_write(target, payload)
+
+    monkeypatch.setattr(cards, "_write_locked", only_the_first_write_lands)
+
+    async def go():
+        running = asyncio.ensure_future(store.flush())
+        try:
+            await async_wait_until(reading.is_set)
+            store.cancel(rec, rec["revision"])
+            own = asyncio.ensure_future(store.flush(strict=True))
+        finally:
+            release.set()
+        await finished(running, "the running save")
+        try:
+            await finished(own, "the cancel's own save")
+        except CardError as exc:
+            return exc.code
+        return None
+
+    assert asyncio.run(go()) is None
+    again = CardStore(path, clock=Clock(), key=lambda: key)
+    asyncio.run(again.warm())
+    assert again.get(rec["id"])["status"] == store.get(rec["id"])["status"] == "cancelled"
 
 
 # ── agent free text is refused when an output redactor would change it ──

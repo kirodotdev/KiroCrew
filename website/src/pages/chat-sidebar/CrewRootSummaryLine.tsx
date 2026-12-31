@@ -9,6 +9,7 @@ import { CrewRowAttention } from '../../components/crew/CrewRowCounts'
 import { useCrewRootAttention } from '../../components/crew/useCrewRootAttention'
 import { CrewStateWord, type CrewRowOwnState } from './CrewRowState'
 import ErrorNotice from '../../components/ErrorNotice'
+import { useNoticeHidden } from '../../hooks/useOutageStand'
 import { i18nT } from '../../i18n/t'
 
 /** A conductor mode root's status line: "N needs you", "N stalled" (plus who
@@ -29,20 +30,23 @@ export function CrewRootSummaryLine({ root, fallback, own = null, work, rootOwes
   // what needs attention is drawn (CrewRowAttention); the full counts live in
   // the tooltip. A failed poll says so in the status line.
   const { failed, paused, total, done, running, needsYou, stalled, stalledName, stalledForMs, title } = useCrewRootAttention(root, work, rootOwes)
-  if (failedOnly && !failed) return null
+  const readHidden = useNoticeHidden(failed ? i18nT('commandCenter.workers_error') : null, true)
+  if (failedOnly && (!failed || readHidden)) return null
   // Finished only when the main chat is settled too, and, with a ledger, the gateway's run verdict says done.
   const allDone = (work?.run ? work.run.settled === 'done' : total > 0 && done === total) && !own
   // An interrupted turn or a stalled goal loop of the main chat is said first.
   const ownFirst = !paused && own && (own.kind === 'paused' || own.kind === 'stalled') ? own : null
   // Nothing needs attention and the crew is not finished (or paused): the row's usual line.
   if (!failed && !paused && !ownFirst && !allDone && needsYou === 0 && stalled === 0 && running === 0) return <>{fallback}</>
+  // The failed read is the outage the ConnectionBanner says: the row's usual line.
+  if (failed && readHidden && !own) return <>{fallback}</>
   return (
     <div className={lineCls} data-testid="crew-root-summary">{dot}
       {/* The row's own state outranks a failed crew read: it is said first. */}
       {failed && own && <CrewStateWord kind={own.kind} title={own.title} />}
       {!failed && ownFirst && <CrewStateWord kind={ownFirst.kind} title={ownFirst.title} />}
       {failed ? (
-        <ErrorNotice variant="inline" askAgent className="min-w-0" messageClassName="truncate" messageTooltip={i18nT('commandCenter.workers_error')} message={i18nT('commandCenter.workers_error')} />
+        <ErrorNotice variant="inline" askAgent className="min-w-0" messageClassName="truncate" messageTooltip={i18nT('commandCenter.workers_error')} message={i18nT('commandCenter.workers_error')} read />
       ) : (
         <CrewRowAttention needsYou={needsYou} stalled={stalled} running={running} done={allDone} paused={paused}
           stalledName={stalled > 0 ? stalledName : undefined} stalledForMs={stalled > 0 ? stalledForMs : undefined} title={title} />

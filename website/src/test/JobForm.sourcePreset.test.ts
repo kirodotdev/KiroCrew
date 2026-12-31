@@ -25,7 +25,7 @@ const prefill = (over: Partial<CronPrefill> = {}): CronPrefill => ({
 describe('buildBody template provenance', () => {
   it('emits both provenance fields on create from the prefill', () => {
     let error = ''
-    const body = buildBody(baseF, 'UTC', e => { error = e }, false, prefill())
+    const body = buildBody(baseF, 'UTC', e => { error = e }, undefined, prefill())
     expect(error).toBe('')
     expect(body).not.toBeNull()
     expect(body!.source_preset).toBe('error-digest')
@@ -35,19 +35,19 @@ describe('buildBody template provenance', () => {
   it('captures the TEMPLATE prompt, not the edited message', () => {
     // The user edited the Message field (baseF.message = 'msg'), but the
     // snapshot must be the template's own prompt from pick time.
-    const body = buildBody(baseF, 'UTC', () => {}, false, prefill({ sourceTemplatePrompt: 'The original template prompt.' }))
+    const body = buildBody(baseF, 'UTC', () => {}, undefined, prefill({ sourceTemplatePrompt: 'The original template prompt.' }))
     expect(body!.source_template_prompt).toBe('The original template prompt.')
   })
 
   it('omits provenance on create when there is no prefill', () => {
-    const body = buildBody(baseF, 'UTC', () => {}, false, undefined)
+    const body = buildBody(baseF, 'UTC', () => {}, undefined, undefined)
     expect(body).not.toBeNull()
     expect('source_preset' in body!).toBe(false)
     expect('source_template_prompt' in body!).toBe(false)
   })
 
   it('never emits provenance on edit, even with a prefill', () => {
-    const body = buildBody(baseF, 'UTC', () => {}, true, prefill())
+    const body = buildBody(baseF, 'UTC', () => {}, { ...baseF, tz: null }, prefill())
     expect(body).not.toBeNull()
     expect('source_preset' in body!).toBe(false)
     expect('source_template_prompt' in body!).toBe(false)

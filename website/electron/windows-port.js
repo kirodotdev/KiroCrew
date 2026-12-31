@@ -10,10 +10,21 @@ const { execFile } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 
+const { windowsSystemRoot } = require("./find-bin");
+
 const FALLBACK_WINDOWS_ROOT = "C:\\Windows";
-const CONFIGURED_WINDOWS_ROOT = process.platform === "win32"
-  ? process.env.SystemRoot || process.env.WINDIR || FALLBACK_WINDOWS_ROOT
-  : FALLBACK_WINDOWS_ROOT;
+
+// The Windows directory the tools are named under: the one the kernel names, not
+// `%SystemRoot%`, which `HKCU\Environment` can rewrite (find-bin.js says why). Only
+// when the kernel's answer is not a plain `X:\Windows` does it fall back to the
+// variables, as before, so a Windows off `C:` keeps working; off Windows it is
+// `C:\Windows`.
+function defaultWindowsRoot(platform = process.platform, fsModule = fs, env = process.env) {
+  if (platform !== "win32") return FALLBACK_WINDOWS_ROOT;
+  return windowsSystemRoot(fsModule) || env.SystemRoot || env.WINDIR || FALLBACK_WINDOWS_ROOT;
+}
+
+const CONFIGURED_WINDOWS_ROOT = defaultWindowsRoot();
 
 function windowsSystemToolPaths(
   systemRoot = CONFIGURED_WINDOWS_ROOT
@@ -234,7 +245,8 @@ function endpointPort(endpoint) {
 
 /**
  * Parse `netstat -ano` without depending on the localized state text.
- * A TCP listener is identified by its local port and wildcard foreign endpoint.
+ * A TCP listener is identified by its local port and a foreign port of 0. The host
+ * before that 0 is a wildcard on most builds and the listener's own on others.
  */
 function parseNetstatListenPids(stdout, port) {
   const wantedPort = positiveInteger(port, "port");
@@ -243,7 +255,7 @@ function parseNetstatListenPids(stdout, port) {
     const columns = line.trim().split(/\s+/);
     if (columns.length < 5 || columns[0].toUpperCase() !== "TCP") continue;
     if (endpointPort(columns[1]) !== wantedPort) continue;
-    if (columns[2] !== "0.0.0.0:0" && columns[2] !== "[::]:0") continue;
+    if (endpointPort(columns[2]) !== 0) continue;
     const pid = Number(columns[columns.length - 1]);
     if (Number.isInteger(pid) && pid > 0) pids.add(pid);
   }
@@ -360,10 +372,16 @@ async function windowsProcessCommand(
   // A redirected console writes in the OEM code page, which turns a non-ASCII
   // install path into replacement characters once it is read back as UTF-8.
   // Write UTF-8 without a BOM so the path arrives byte-for-byte.
-  const script = `[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; `
-    + `$p = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = ${safePid}"; `
-    + `if ($null -ne $p -and $p.ExecutablePath) { `
-    + `[Console]::Out.Write(('"' + $p.ExecutablePath + '" ' + $p.CommandLine).Trim()) }`;
+  //
+  // The script runs no cmdlet: the first cmdlet makes Windows PowerShell load
+  // and analyse modules from PSModulePath, which an inherited PowerShell 7
+  // path or a large module folder can stretch to 13-16 s, past the budget.
+  // The [wmisearcher] accelerator asks WMI directly and costs ~0.2 s.
+  const script = `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); `
+    + `foreach ($p in ([wmisearcher]'SELECT ExecutablePath, CommandLine FROM Win32_Process `
+    + `WHERE ProcessId = ${safePid}').Get()) { `
+    + `if ($p.ExecutablePath) { `
+    + `[Console]::Out.Write(('"' + $p.ExecutablePath + '" ' + $p.CommandLine).Trim()) } }`;
   try {
     const command = (await execFileText(
       execFileFn,
@@ -448,6 +466,7 @@ async function windowsTaskkillTree(
 
 module.exports = {
   canonicalWindowsPath,
+  defaultWindowsRoot,
   parseNetstatListenPids,
   windowsSystemToolPaths,
   windowsGatewayExecutablePaths,

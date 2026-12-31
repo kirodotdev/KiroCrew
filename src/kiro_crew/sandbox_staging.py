@@ -130,11 +130,14 @@ def _materialize_declared_mask_dirs(established: list[str] | None = None) -> lis
     Seatbelt needs nothing here: its denies hold for a name that does not exist yet.
 
     An app whose tree is on disk with its data directory at neither spelling refuses the
-    spawn: it is mid-install, in the instant between publishing the tree and creating
-    ``data/`` (``install_app`` does both before any record write that can fail), or an
-    install was killed there, and the ``data/`` it gets next would hold the directory
-    unmasked for the rest of this agent's session. With no tree either, nothing of the app is on disk and the
-    entry is skipped (``app-kit-platform.md`` §37 records what a session started then sees).
+    spawn: its ``data/`` was deleted or moved, or it is mid-install, in the instant between
+    publishing the tree and creating ``data/`` (``install_app`` does both before any record
+    write that can fail), or an install was killed there, and the ``data/`` it gets next
+    would hold the directory unmasked for the rest of this agent's session. The app's own
+    backend start and hook load create ``data/``, so the refusal names turning the app off
+    and on, or installing it again when no record lists it. With no tree either, nothing of
+    the app is on disk and the entry is skipped (``app-kit-platform.md`` §37 records what a
+    session started then sees).
 
     Fail-closed like :func:`_materialize_maskable_dirs`: a link above the name or at it, a
     non-directory at the name, or a creation failure other than the benign race refuses
@@ -189,10 +192,10 @@ def _materialize_declared_mask_dirs(established: list[str] | None = None) -> lis
             raise SandboxCeilingUnsealable(
                 f"app {app!r} declares the credential-mask directory "
                 f"{safe_terminal_line(os.path.join(root, leaves[0]))}, but its data directory "
-                "is missing: the app is being installed, or an install of it stopped part-way. "
-                "Launching now would leave that directory unmasked once the data directory is "
-                "created. Retry when the install finishes; if this persists, install "
-                f"{app!r} again (uninstall it first if it is listed as installed)."
+                "is missing: it was deleted or moved, or an install of the app has not "
+                "finished. Launching now would leave that directory unmasked once the data "
+                f"directory is created. Disable and re-enable {app!r} in Apps \u203a Library "
+                "to create it again, then retry; if it is not listed there, install it again."
             )
         for target in targets:
             try:
@@ -299,16 +302,15 @@ def _materialize_live_target_mask_target(
             "mask target through it"
         )
     if _publish_empty_ceiling(target, staging, content=_LIVE_TARGET_PRECREATE_CONTENT):
-        # ``os.link`` publishes by adding a second name to the temp's inode, and the
-        # temp is unlinked right after — so a link count above one here means someone
-        # else linked the inode in the window, and a mask over THIS name would not
-        # cover THEIR path to the bytes the gateway executes.
+        # The publish leaves the file one name, so a link count above one here means
+        # someone else linked the inode in the window, and a mask over THIS name would
+        # not cover THEIR path to the bytes the gateway executes.
         _refuse_unless_sole_regular_link(target)
         _note_established(established, target)
         return target
-    # A lost publish race is benign only if the winner cleared the same bar. Publishing is
-    # ``os.link``, which fails EEXIST rather than clobbering, so the ordinary loser finds a
-    # regular, singly-linked file here; anything else means the name is not maskable.
+    # A lost publish race is benign only if the winner cleared the same bar. A publish
+    # fails with EEXIST rather than clobbering, so the ordinary loser finds a regular,
+    # singly-linked file here; anything else means the name is not maskable.
     try:
         _refuse_unless_sole_regular_link(target)
         # Validated on the winner's own terms, so established -- see the ceiling loop's
@@ -1189,9 +1191,9 @@ def _sweep_one_md_notebook_state_dir(root: str) -> list[str]:
             if not name.endswith(".tmp") or name in protected:
                 continue
             # ``_publish_empty_ceiling`` stages ITS temp in the target's parent — this
-            # very directory — under this prefix, and publishes with ``os.link``. Two
+            # very directory — under this prefix, before it publishes it. Two
             # concurrent spawns would otherwise let one's sweep unlink the other's
-            # in-flight temp between its ``mkstemp`` and its ``link``, failing that spawn
+            # in-flight temp between its ``mkstemp`` and its publish, failing that spawn
             # for no reason. These are gateway-owned and short-lived, never the legacy
             # orphans this sweep is for.
             if name.startswith(_CEILING_TEMP_PREFIX):

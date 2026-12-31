@@ -35,7 +35,7 @@ the debate note.
 approaches AND a wrong choice is costly), or when the owner asks. Before you
 offer one, read "When to offer a debate" in `<this skill's dir>/references/worker-debate.md`.
 
-When your turn's context carries the "Worker grill preview is on" paragraph,
+When your turn's context carries the "Worker grill" paragraph,
 it replaces the unasked offer above: offer a fast worker grill as that
 paragraph says, not a debate, and its moderator follows
 `<this skill's dir>/references/worker-grill.md`. A debate then runs only when

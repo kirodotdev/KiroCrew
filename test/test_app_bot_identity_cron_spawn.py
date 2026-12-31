@@ -1045,8 +1045,13 @@ async def test_cron_update_refuses_a_padded_bot_selection(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool", ["cron_add", "cron_update"])
 async def test_cron_tools_store_the_trimmed_app_agent(
-    svc, bot, real_tool_dispatch, sel_calls, tool
+    svc, bot, real_tool_dispatch, sel_calls, tool, monkeypatch
 ) -> None:
+    # The agent name here has no spec in the test home; the missing-agent refusal
+    # has its own tests (test_cron_agent_presence.py).
+    monkeypatch.setattr(
+        "kiro_crew.cron_service.agent_presence.cron_agent_missing", lambda *a, **k: False
+    )
     arguments = {"agent": f" {OWN_AGENT} "}
     if tool == "cron_add":
         arguments.update(name="job", message="task", every=3600)

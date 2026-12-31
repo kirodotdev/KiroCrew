@@ -21,11 +21,12 @@ from typing import Any, Literal
 
 from aiohttp import web
 
-from kiro_crew import conductor_patrol, session_ledger, work_ledger
+from kiro_crew import conductor_patrol, session_ledger, work_bar_path, work_ledger
 from kiro_crew.constants import env_file_display
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log.errors import CrewLogError
 from kiro_crew.dashboard import (
+    ready_worker,
     session_control,
     session_control_replay,
     session_managers,
@@ -37,12 +38,9 @@ from kiro_crew.dashboard.handlers.work_ledger_caller import (
     _own_ledger,
     _readmit_caller,
     _refuse_non_internal,
+    _refuse_unattested,
 )
-from kiro_crew.dashboard.handlers.work_ledger_read import (
-    _MAX_EVENT_TAIL,
-    _published_payload,
-    worker_holds_open_item,
-)
+from kiro_crew.dashboard.handlers.work_ledger_read import _MAX_EVENT_TAIL, _published_payload
 from kiro_crew.dashboard.handlers.work_ledger_recording import (
     _WIDEST_COUNTER,
     _WIDEST_EVENT_TEXT,
@@ -81,7 +79,7 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.metrics import work as work_metrics
 from kiro_crew.tracing import work as trace_work
 from kiro_crew.validation import WORK_LEDGER_RECORD_SCHEMA, ValidationError, validate_tool_args
-from kiro_crew.work_ledger import WorkLedgerError
+from kiro_crew.work_ledger import WorkLedgerError, worker_holds_open_item
 from kiro_crew.work_vocab import (
     WORK_CONDUCTOR_FIELDS,
     WORK_MAX_ARTIFACT_VALUE_CHARS,
@@ -543,6 +541,8 @@ async def api_work_ledger_record(request: web.Request) -> web.Response:
     second write (``session_control_replay``).
     """
     refused = _refuse_non_internal(request, "work_ledger_record")
+    if refused is None:
+        refused = _refuse_unattested(request, "work_ledger_record")
     if refused is not None:
         return refused
     return await session_control_replay.once(
@@ -588,6 +588,10 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
     except crew_log_emit.WorkFieldError as exc:
         return _refuse_400(work_ledger.CODE_INVALID_VALUE, str(exc))
     if dispatch and cleaned.get("action") == "create":
+        scratch = await asyncio.to_thread(work_bar_path.scratch_refusal, cleaned.get("acceptance"))
+        if scratch:
+            _audit(key, "work_dispatch", "denied", error=work_bar_path.CODE_BAR_IN_SCRATCH)
+            return _refuse_400(work_bar_path.CODE_BAR_IN_SCRATCH, scratch)
         grefusal = await _dispatch_guidance(request, key, dispatch_extra, cleaned)
         if grefusal is not None:
             return grefusal
@@ -662,6 +666,9 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
         resp = await _forward_remote_decide(state, key, cleaned, resp)
     elif resp.status == 200 and cleaned.get("item_id"):
         await _close_remote_item(state, key, str(cleaned["item_id"]), request)
+    if action == "goal" and resp.status == 200 and not _code_channel_caller(request):
+        # A dispatch follows a goal: its worker's session starts now, in the background.
+        await ready_worker.open_after_goal(request, state)
     return resp
 
 
@@ -804,8 +811,8 @@ async def _dispatch_guidance(
 
     Adds the server's ``{name, path, hash}`` record to *cleaned* under ``guidance``
     when the item runs with guidance, after keeping the body by its hash. A refusal
-    (``guidance_preview_off``, ``guidance_wrong_agent``, ``guidance_not_allowed``,
-    ``guidance_unresolved``) creates nothing. With the preview off and no
+    (``guidance_off_in_lts``, ``guidance_wrong_agent``, ``guidance_unresolved``)
+    creates nothing. In an LTS build with no
     ``guidance`` in the call, nothing is read.
     """
     from kiro_crew import worker_guidance
@@ -827,7 +834,6 @@ async def _dispatch_guidance(
     try:
         chosen = await asyncio.to_thread(
             worker_guidance.resolve_for_dispatch,
-            key,
             workspace,
             requested=requested or None,
             agent=str(extra.get("worker_agent") or ""),
@@ -1474,9 +1480,10 @@ def _refuse_release(worker: str, why: str) -> web.Response:
     return web.json_response(
         {
             "error": (
-                "This chat is the worker of an open work-board item, and that item could "
-                f"not be released ({why}), so the chat was not deleted. Deleting it now "
-                "would let a later chat with the same key report into that item. Try again."
+                (
+                    "This chat is the worker of an open work-board item, and that item "
+                    f"could not be released ({why}). Try again."
+                )
             ),
             "code": CODE_WORKER_RELEASE_UNRECORDED,
         },

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.skills import SkillsLoader
+from kiro_crew.testing.links import make_dir_link
 
 _BODY = "---\nname: implementation\ndescription: implement code\n---\n# implementation\nBODY\n"
 
@@ -170,7 +171,7 @@ def test_the_disabled_app_filter_keeps_a_confined_row_confined(tmp_path, opened,
 
 
 def test_a_shadowed_mapped_copy_does_not_trigger_the_winning_copy(tmp_path, opened):
-    from kiro_crew.context_assembly.turn_message import _mapped_trigger_keys
+    from kiro_crew.context_assembly.turn_message_skills import _mapped_trigger_keys
 
     winner = tmp_path / "upstream" / "skills"
     loser = tmp_path / "consumer" / "skills"
@@ -296,7 +297,7 @@ def test_a_copy_linked_into_the_skills_dir_yields_one_row(tmp_path, opened, monk
     _write(root)
     link = tmp_path / "builtin-skills" / "code" / "implementation"
     link.parent.mkdir(parents=True)
-    link.symlink_to(root / "code" / "implementation", target_is_directory=True)
+    make_dir_link(link, root / "code" / "implementation")
     monkeypatch.setattr(skills, "_trusted_skill_roots", lambda: (str(root.resolve()),))
     loader = _loader(tmp_path, [root], opened)
 
@@ -326,8 +327,8 @@ def _app_linked(root: Path, bundle: Path, body: str, monkeypatch) -> Path:
     target.mkdir(parents=True)
     (target / "SKILL.md").write_text(body.replace("implementation", "a-first"), encoding="utf-8")
     (root / "app").mkdir(parents=True)
-    (root / "a-first").symlink_to(target, target_is_directory=True)
-    (root / "app" / "a-first").symlink_to(target, target_is_directory=True)
+    make_dir_link(root / "a-first", target)
+    make_dir_link(root / "app" / "a-first", target)
     trusted = str(bundle.resolve())
     for module in (skills, skills_discovery):
         monkeypatch.setattr(module, "_trusted_skill_roots", lambda: (trusted,))

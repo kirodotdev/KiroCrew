@@ -271,7 +271,14 @@ async def kas_app_call(
     if not isinstance(channel, kas_mcp_apps.AppChannel) or channel.session_id != kas_session_id:
         return _refused(409, "agent_not_running", AGENT_NOT_RUNNING_MESSAGE, denied)
 
-    slot_key = dashboard_slot_key(session_key) or session_key.removeprefix("dashboard:")
+    from kiro_crew.dashboard.state import _displaying_slot
+
+    slot = _displaying_slot(state, session_key)
+    slot_key = (
+        slot.key
+        if slot is not None
+        else dashboard_slot_key(session_key) or session_key.removeprefix("dashboard:")
+    )
     # The route is a _CardAsks: only this handler makes one for a card.
     asks = cast(
         _CardAsks,
@@ -303,7 +310,8 @@ async def kas_app_call(
         error = kas_mcp_apps.rpc_error_of(exc)
         if error is None:
             # No JSON-RPC answer: the process died or the write failed.
-            logger.info("mcp-apps: KAS app call for %s/%s failed: %s", server, tool, exc)
+            # %r: the tool name is the app iframe's choice and may carry a newline.
+            logger.info("mcp-apps: KAS app call for %r/%r failed: %r", server, tool, exc)
             return _refused(409, "agent_not_running", AGENT_NOT_RUNNING_MESSAGE, denied)
         gate = error.get("data", {}).get("gate") if isinstance(error.get("data"), dict) else None
         _audit(

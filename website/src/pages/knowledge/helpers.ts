@@ -48,6 +48,72 @@ export function useCopy() {
   return { copied, copy }
 }
 
+/**
+ * An item's tags as a list. The store writes them as a JSON array string
+ * (`item_rows.py`, `json.dumps(tags or [])`), so an item with none arrives as
+ * the text "[]"; a tag edit sends a comma-separated string. Empty entries drop.
+ */
+export function itemTags(tags: string | readonly string[] | undefined): string[] {
+  // A read that already decoded the array hands it over as one.
+  if (Array.isArray(tags)) return tags.map(t => String(t).trim()).filter(Boolean)
+  const text = (typeof tags === 'string' ? tags : '').trim()
+  if (!text) return []
+  if (text.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(text)
+      if (Array.isArray(parsed)) return parsed.map(t => String(t).trim()).filter(Boolean)
+    } catch { /* not JSON: read it as a comma list */ }
+  }
+  return text.split(',').map(t => t.trim()).filter(Boolean)
+}
+
+/**
+ * Tags as the text of the comma-separated tag field, without losing a tag that
+ * holds a comma: such a tag (or one holding a double quote) is written in
+ * double quotes, with an inner quote doubled, as in CSV. `tagsFromField` reads
+ * it back to the same list.
+ */
+export function tagsToField(tags: readonly string[]): string {
+  return tags.map(t => (/[",]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t)).join(', ')
+}
+
+/** The tag field's text as a list: commas split, except inside double quotes. */
+export function tagsFromField(text: string): string[] {
+  const tags: string[] = []
+  let current = ''
+  let quoted = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') { current += '"'; i++ }
+      else if (ch === '"') quoted = false
+      else current += ch
+    } else if (ch === '"' && !current.trim()) {
+      current = ''
+      quoted = true
+    } else if (ch === ',') {
+      tags.push(current)
+      current = ''
+    } else {
+      current += ch
+    }
+  }
+  tags.push(current)
+  return tags.map(t => t.trim()).filter(Boolean)
+}
+
+/**
+ * The part of a source's URI a person can use: a file path or a web address.
+ * Internal handles (`artifact://`, `upload://`, `agent://`, `code://`,
+ * `bedrock-kb://`) give nothing beyond the source's name, so they show nothing.
+ */
+export function sourceLocation(uri: string | undefined): string {
+  const text = (uri ?? '').trim()
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(text)
+  if (!scheme) return text
+  return /^(https?|file)$/i.test(scheme[1]) ? text : ''
+}
+
 // API type vocabulary, mirroring the backend's `item_type` enum. These are
 // DISCRIMINANTS, not copy: they are submitted as the filter/create value and
 // compared server-side, so the literals must stay verbatim in every locale.

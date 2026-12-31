@@ -13,11 +13,12 @@ ruling allows):
 * **Same sandbox.** The ``standard`` or ``strict`` tier, or the install's own tier
   for ``INSTALL_SANDBOX_MODE`` (seam level 69), through
   ``sandbox.sandboxed_spawn_argv``, with ``extra_hidden_dirs``,
-  ``hide_data_home_secrets`` and ``hide_data_home`` (seam level 71) checked as
-  ``run_sandboxed_async`` checks them, and no option that lifts a mask. With
-  ``hide_data_home`` the child starts in its resolved ``cwd``, the one directory of the
-  data home it keeps when that sits strictly inside this app's own ``data_dir``. The
-  environment defaults to ``minimal_env()``, never this process's whole one.
+  ``hide_data_home_secrets``, ``hide_data_home`` (seam level 71) and ``hide_kiro_home``
+  (seam level 94) checked as ``run_sandboxed_async`` checks them, and no option that
+  lifts a mask. With ``hide_data_home`` the child starts in its resolved ``cwd``, the one
+  directory of the data home it keeps when that sits strictly inside this app's own
+  ``data_dir``. The environment defaults to ``minimal_env()``, never this process's whole
+  one.
 * **Fixed resource ceiling.** The rlimit profile the app's own backend gets
   (``builtin_host_grants.build_rlimit_apps``), applied after ``exec``; on Linux the
   chokepoint's cgroup scope, on Windows a Job object with the operator's process and
@@ -55,13 +56,12 @@ import collections
 import contextlib
 import logging
 import os
-import sys
 from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import _process_group_supervisor, platform_compat, sandbox
+from kiro_crew import _process_group_supervisor, platform_compat, sandbox, supervised_tree
 from kiro_crew.apps import sandboxed_child_host as host
 from kiro_crew.apps.backend_sdk import _platform, spawn
 from kiro_crew.apps.backend_sdk.audit import APP_NAME_ENV, spawned_app_name
@@ -107,7 +107,7 @@ REDACTION_FAILED = "redaction_failed"
 TEARDOWN = host.TEARDOWN
 
 try:
-    # Captured once, at import, and run as ``python -I -c``: loading it from the
+    # Captured once, at import, and run as ``python -I -S -c``: loading it from the
     # package path at spawn time would let a same-user process rewrite it in between.
     _SUPERVISOR_CODE = Path(_process_group_supervisor.__file__).read_text(encoding="utf-8")
 except OSError:  # pragma: no cover - only if the install is truncated
@@ -189,6 +189,10 @@ class _LineCutter:
         self._parts: list[str] = []
         self._size = 0
         self._cut = False
+        # A CR at the end of what has been read is held outside the count: a line feed
+        # next makes it half of a CRLF break and it is dropped, anything else counts
+        # it as ordinary text. So the lines never depend on where the reads split.
+        self._held_cr = False
 
     def feed(self, text: str) -> list[ChildLine]:
         lines: list[ChildLine] = []
@@ -200,9 +204,19 @@ class _LineCutter:
         return lines
 
     def flush(self) -> list[ChildLine]:
-        return [self._take()] if self._parts or self._cut else []
+        # No line feed came, so the held CR is text: it counts, and is then dropped.
+        if self._held_cr and self._size >= self._limit:
+            self._cut = True
+        return [self._take()] if self._parts or self._cut or self._held_cr else []
 
     def _keep(self, piece: str) -> None:
+        if not piece:
+            return
+        if self._held_cr:
+            piece = "\r" + piece
+        self._held_cr = piece.endswith("\r")
+        if self._held_cr:
+            piece = piece[:-1]
         room = self._limit - self._size
         if len(piece) > room:
             piece, self._cut = piece[:room], True
@@ -212,10 +226,10 @@ class _LineCutter:
 
     def _take(self) -> ChildLine:
         text = "".join(self._parts)
-        if text.endswith("\r"):
+        if self._cut and text.endswith("\r"):
             text = text[:-1]
         line = ChildLine(self._stream, text, self._cut)
-        self._parts, self._size, self._cut = [], 0, False
+        self._parts, self._size, self._cut, self._held_cr = [], 0, False, False
         return line
 
 
@@ -722,8 +736,9 @@ async def _launch(
         read_end, write_end = os.pipe()
         try:
             proc = await sandbox.create_subprocess_limited(
-                sys.executable,
+                *supervised_tree.supervisor_interpreter_prefix(),
                 "-I",
+                "-S",
                 "-c",
                 _SUPERVISOR_CODE,
                 "--reap-survivors",
@@ -825,6 +840,7 @@ async def start_child(
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
     hide_data_home: bool | AppContext = False,
+    hide_kiro_home: bool = False,
 ) -> SandboxedChild:
     """Start *argv* as a long-lived sandboxed child of *app_name*; the shared body.
 
@@ -865,6 +881,7 @@ async def start_child(
         hide_data_home,
         work_dir,
         app_name=app_name,
+        hide_kiro_home=hide_kiro_home,
     )
 
     # A disable, uninstall or trust revoke holds the app's stop fence from before its
@@ -966,6 +983,7 @@ async def start_sandboxed_child(
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
     hide_data_home: bool = False,
+    hide_kiro_home: bool = False,
 ) -> SandboxedChild:
     """Start *argv* as a long-lived sandboxed child of this spawned backend's app.
 
@@ -983,10 +1001,11 @@ async def start_sandboxed_child(
     handle stops the child (``None``: never); *stop_grace* is the seconds from SIGTERM
     to SIGKILL on Linux, at most 30; *max_line_chars*, *max_buffered_lines* and
     *max_output_bytes* bound the output;
-    *extra_hidden_dirs*, *hide_data_home_secrets* and *hide_data_home* (seam level 71,
-    a bool here: the app is the one the variable names) are checked as for
-    ``run_sandboxed_async``. Raises ``LookupError`` when :func:`spawned_app_name` is
-    empty or not an app name (an in-process backend uses ``ctx.start_sandboxed_child``),
+    *extra_hidden_dirs*, *hide_data_home_secrets*, *hide_data_home* (seam level 71,
+    a bool here: the app is the one the variable names) and *hide_kiro_home* (seam
+    level 94) are checked as for ``run_sandboxed_async``. Raises ``LookupError`` when
+    :func:`spawned_app_name` is empty or not an app name (an in-process backend uses
+    ``ctx.start_sandboxed_child``),
     ``ValueError`` or ``TypeError`` for a refused argument, and
     ``SandboxUnavailableError`` when the host will not sandbox the child.
     """
@@ -1016,4 +1035,5 @@ async def start_sandboxed_child(
         extra_hidden_dirs=extra_hidden_dirs,
         hide_data_home_secrets=hide_data_home_secrets,
         hide_data_home=hide_data_home,
+        hide_kiro_home=hide_kiro_home,
     )

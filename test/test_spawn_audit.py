@@ -25,12 +25,12 @@ through that wrapper" the finding asks for.
 The agent-influenced sites — the MCP server probe
 (``mcp_discovery.probe_server``), the TaskRunner test command
 (``task_executor.run_tests``), TaskRunner git operations
-(``git_coord._git`` / ``_is_git_repo``), and authenticated source-provider
+(``git_coord._git`` / ``_probe_git_repo``), and authenticated source-provider
 fetches (``source_providers._run_json``) — are routed through
 ``sandboxed_spawn_argv`` and MUST stay routed (see
 ``test_agent_influenced_sites_are_routed``).
 
-The remaining unrouted spawns, the rows of the two ``BENIGN_SPAWNS`` tables, are pre-existing and
+The remaining unrouted spawns, the rows of the ``BENIGN_SPAWNS`` tables, are pre-existing and
 fall into these groups, none of which is the finding's agent-influenced-spawn vector:
 
 * Operator-invoked CLI / setup / doctor / self-update (fixed argv against our
@@ -79,6 +79,7 @@ from source_corpus import (
     parsed_candidates,
 )
 from spawn_audit_app_spawns import BENIGN_APP_SPAWNS
+from spawn_audit_desktop_spawns import BENIGN_DESKTOP_SPAWNS
 from spawn_audit_helpers import BENIGN_PACKAGE_SPAWNS
 
 _SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
@@ -96,8 +97,7 @@ def _is_bundled_skill_asset(path: Path) -> bool:
     Two shapes hold the same kind of thing:
 
     * ``builtin_skills/**`` -- the top-level bundled skills.
-    * ``apps/builtins/<app>/skills/**`` -- skills an app ships with itself
-      (dev-fleet's recording and pod-e2e scripts).
+    * ``apps/builtins/<app>/skills/**`` -- skills an app ships with itself.
     * ``dashboard_templates/builtin/<id>/helpers/**`` -- a Dashboard template's upkeep
       helpers, which ``dashboard_upkeep`` copies into the crewmate's upkeep skill.
 
@@ -170,11 +170,16 @@ _SPAWN_NAMES = {
     "popen_limited",
     # kiro_prerequisite's one-shot wrapper; its call sites must stay visible.
     "spawn_supervised_oneshot",
+    # supervised_tree's owned-tree spawn; its call sites must stay visible.
+    "spawn_supervised",
     # platform_compat's timeout-kills-the-tree run; its call sites must stay visible.
     "run_killing_tree_on_timeout",
     "stdlib_run_killing_tree_on_timeout",
+    "run_stopping_own_tree_on_timeout",
     # The backend SDK's own-interpreter start; a call site of it must stay visible.
     "spawn_python",
+    # The off-loop module's whole-command-line start; its call sites must stay visible.
+    "create_subprocess_command_line",
 }
 
 # Tokens whose presence anywhere in the enclosing function marks the spawn as
@@ -183,12 +188,15 @@ _SPAWN_NAMES = {
 # it to ``sandboxed_spawn_argv`` so this indirection cannot weaken the gate.
 # ``redeem_sandboxed_plan`` is the backend SDK's ``spawn_limited``: it starts only
 # a plan ``sandboxed_argv_async`` issued from the chokepoint's own answer, which
-# ``test_the_limited_spawn_only_redeems_a_chokepoint_plan`` pins.
+# ``test_the_limited_spawn_only_redeems_a_chokepoint_plan`` pins. A call of
+# ``sandboxed_argv_async`` itself is routed by the same pin: an app that unpacks the
+# plan and starts it under its own resource limits still spawns the chokepoint's argv.
 _ROUTED_TOKENS = (
     "sandboxed_spawn_argv",
     "wrap_argv",
     "_prepare_sandboxed_spawn",
     "redeem_sandboxed_plan",
+    "sandboxed_argv_async(",
 )
 
 # Token marking a routed function as also applying a kernel resource ceiling
@@ -252,9 +260,13 @@ PREEXEC_EXEMPT: frozenset[str] = frozenset(
 # steered by the LLM/agent before listing it. See the module docstring for the
 # category breakdown and follow-up hardening candidates.
 #
-# The rows live in two tables by the path they key on: a spawn under
-# ``apps/builtins/`` goes in ``spawn_audit_app_spawns.BENIGN_APP_SPAWNS``, any
-# other in ``spawn_audit_helpers.BENIGN_PACKAGE_SPAWNS``.
+# The rows live in tables by the path they key on: a spawn under
+# ``apps/builtins/`` goes in ``spawn_audit_app_spawns.BENIGN_APP_SPAWNS``; a
+# computer-use, speech or voice spawn in
+# ``spawn_audit_desktop_spawns.BENIGN_DESKTOP_SPAWNS``; an ``acp/``, ``agent_sdk/``
+# or kiro-cli probe spawn in ``spawn_audit_agent_spawns.BENIGN_AGENT_SPAWNS``; any
+# other in ``spawn_audit_helpers.BENIGN_OTHER_SPAWNS``.
+# ``spawn_audit_helpers.BENIGN_PACKAGE_SPAWNS`` joins the last three.
 BENIGN_SPAWNS: frozenset[str] = BENIGN_PACKAGE_SPAWNS | BENIGN_APP_SPAWNS
 
 # Caller-confinement spawns, kept apart from ``BENIGN_SPAWNS`` because a row here is
@@ -672,6 +684,7 @@ _CGROUP_TOKENS = (
     "sandboxed_spawn_argv",
     "_prepare_sandboxed_spawn",
     "redeem_sandboxed_plan",
+    "sandboxed_argv_async(",
 )
 
 
@@ -786,7 +799,8 @@ def test_the_limited_spawn_only_redeems_a_chokepoint_plan():
     back, and only ``issue_sandboxed_plan`` fills that registry. So the one function
     that calls ``issue_sandboxed_plan`` must be ``sandboxed_argv_async``, and it must
     call the chokepoint itself: then the token in a spawning function still means the
-    argv came out of ``sandboxed_spawn_argv``.
+    argv came out of ``sandboxed_spawn_argv``, and so does a call of
+    ``sandboxed_argv_async`` whose plan the caller starts itself.
     """
 
     def calls_issuer(node: ast.AST) -> bool:
@@ -822,6 +836,24 @@ def test_benign_allowlist_has_no_stale_entries():
     )
 
 
+#: The computer-use, speech and voice code ``BENIGN_DESKTOP_SPAWNS`` holds the rows of.
+_DESKTOP_SPAWN_PATHS = (
+    "computer_use/",
+    "apple_speech/",
+    "speech_providers.py",
+    "stt/",
+    "transcribe",
+    "voice_reply.py",
+)
+
+
+def test_a_desktop_row_keys_on_desktop_code():
+    """A row lives in the table of the path it keys on (the comment above ``BENIGN_SPAWNS``),
+    so a spawn primitive at the package root sits in ``BENIGN_OTHER_SPAWNS`` whoever calls it."""
+    misplaced = sorted(r for r in BENIGN_DESKTOP_SPAWNS if not r.startswith(_DESKTOP_SPAWN_PATHS))
+    assert not misplaced, misplaced
+
+
 def test_agent_influenced_sites_are_routed():
     """Agent-influenced spawns must stay routed through the sandbox."""
     unrouted = _collect_unrouted_spawns()
@@ -829,7 +861,7 @@ def test_agent_influenced_sites_are_routed():
         "mcp_discovery_probe.py::probe_server",
         "task_executor.py::run_tests",
         "git_coord.py::_git",
-        "git_coord.py::_is_git_repo",
+        "git_coord.py::_probe_git_repo",
         "dashboard/source_providers/runner.py::_run_provider",
     ):
         assert key not in unrouted, (

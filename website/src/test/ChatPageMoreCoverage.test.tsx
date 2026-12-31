@@ -17,10 +17,6 @@
  *     auto-open the panel), and `mc:run-in-terminal` (both the non-string guard and the
  *     PTY-never-connects timeout that reports failure back to the code block).
  *
- *  3. The welcome-state "Continue a previous chat?" suggestion list and
- *     `handleResumeSession`, reached by pre-filling the composer through the
- *     widget bridge and letting the 300 ms history-query debounce fire.
- *
  * happy-dom has no layout, so the virtualizer is stubbed to mount every item
  * (the technique ChatPageCoverage.test.tsx uses). Nothing else about the page is
  * faked: grouping, the render dispatch and the handlers run for real.
@@ -309,7 +305,6 @@ afterAll(() => {
 import ChatPage from '../pages/ChatPage'
 import { readSideChatDraft } from '../chat-core/composer/sideChatDrafts'
 import { ApiError } from '../api/apiError'
-import { pressMouse } from './mousePress'
 
 // --- Fixtures ---------------------------------------------------------------
 
@@ -491,7 +486,7 @@ describe('ChatPage row callbacks — fork', () => {
     await act(async () => { await assistantProps!.onFork!(1) })
     const notice = await waitFor(() => screen.getByTestId('action-error'))
     const said = notice.textContent ?? ''
-    expect(said).toContain('Fork failed')
+    expect(said).toContain("Couldn't fork this chat")
     // `unwrap()` rejects with a SerializedError (a PLAIN OBJECT), so an `e instanceof
     // Error` test reads false and a `String(e)` fallback renders '[object Object]'.
     expect(said).toContain('network down')
@@ -1580,7 +1575,7 @@ describe('ChatPage run-in-terminal dispatch rollback (#10822)', () => {
       // reaches the user through the required error surface -- while the probe's
       // own transport error stays out of copy the user never asked for.
       const said = (await screen.findByTestId('action-error')).textContent ?? ''
-      expect(said).toContain('left open')
+      expect(said).toContain('The tab stays open')
       expect(said).not.toContain('network unavailable')
     } finally {
       stop()
@@ -1730,7 +1725,7 @@ describe('ChatPage run-in-terminal reuse-current (#11641)', () => {
       expect(results[0]).toMatchObject({ reqId: 're-copy-failed', ok: false, copied: false })
       const notice = await screen.findByTestId('action-error')
       expect(notice).toHaveAttribute('role', 'alert')
-      expect(notice.textContent).toContain("The command couldn't be copied")
+      expect(notice.textContent).toContain('The command could not be copied')
     } finally {
       stop()
     }
@@ -1759,7 +1754,7 @@ describe('ChatPage run-in-terminal reuse-current (#11641)', () => {
       // reuse-on cannot be honoured when the read failed, and that is stated.
       const notice = await screen.findByTestId('action-error')
       expect(notice).toHaveAttribute('role', 'alert')
-      expect(notice.textContent).toContain("terminal settings couldn't be read")
+      expect(notice.textContent).toContain('terminal settings did not load')
     } finally {
       stop()
       const id = dock.result.current.tabs[0]?.id
@@ -1864,62 +1859,6 @@ describe('ChatPage run-in-terminal reuse-current (#11641)', () => {
   })
 })
 
-describe('ChatPage welcome-state history suggestions', () => {
-  const HISTORY: HistorySession[] = [
-    { key: 'sess-a', title: 'rate limiter rollout', created: '2026-08-01T10:00:00Z', messages: 4 },
-    { key: 'sess-b', title: 'unrelated design doc', created: '2026-08-02T10:00:00Z', messages: 2 },
-  ]
-
-  /** Pre-fills the composer through the widget bridge, then lets the 300 ms
-   *  history-query debounce fire. */
-  async function typeQuery(text: string) {
-    act(() => {
-      window.dispatchEvent(new CustomEvent('mc-widget-send', { detail: { text } }))
-    })
-    await waitFor(() => expect(inputProps!.value).toContain(text))
-    await act(async () => { await vi.advanceTimersByTimeAsync(400) })
-  }
-
-  it('offers only the matching past sessions and resumes the one clicked', async () => {
-    apiSpy('resumeChatSlot').mockResolvedValue({
-      ok: true, key: 'sess-a', messages: [], has_more: false, total: 0, mode: '',
-    })
-    const { store } = renderChatPage([], { sessions: HISTORY })
-    await waitFor(() => expect(inputProps).not.toBeNull())
-    await typeQuery('rate limiter')
-    // #765: history is seeded lazily by the typed query, not on mount.
-    await waitFor(() => expect(store.getState().chat.history).toHaveLength(2))
-    const list = await screen.findByRole('listbox', { name: 'Previous chats' }, { timeout: 5_000 })
-    const options = within(list).getAllByRole('option')
-    expect(options).toHaveLength(1)
-    await act(async () => { pressMouse(options[0]) })
-    await waitFor(() => expect(apiMocks.resumeChatSlot).toHaveBeenCalledWith('sess-a', 'rate limiter rollout'))
-    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('sess-a'))
-  })
-
-  it('dismisses the suggestions on Escape', async () => {
-    const { store } = renderChatPage([], { sessions: HISTORY })
-    await waitFor(() => expect(inputProps).not.toBeNull())
-    await typeQuery('rate limiter')
-    // #765: history is seeded lazily by the typed query, not on mount.
-    await waitFor(() => expect(store.getState().chat.history).toHaveLength(2))
-    expect(await screen.findByRole('listbox', { name: 'Previous chats' }, { timeout: 5_000 })).toBeInTheDocument()
-    act(() => { fireEvent.keyDown(document, { key: 'Escape' }) })
-    await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Previous chats' })).toBeNull())
-  })
-
-  it('offers nothing when no past session matches', async () => {
-    const { store } = renderChatPage([], { sessions: HISTORY })
-    await waitFor(() => expect(inputProps).not.toBeNull())
-    await typeQuery('kubernetes migration')
-    // #765: history is seeded lazily by the typed query, not on mount — wait
-    // for the seed to land so the "no match" below is a real negative, not a
-    // not-yet-loaded false pass.
-    await waitFor(() => expect(store.getState().chat.history).toHaveLength(2))
-    expect(screen.queryByRole('listbox', { name: 'Previous chats' })).toBeNull()
-  })
-})
-
 describe('ChatPage project picker', () => {
   it('writes the picked directory to the active session', async () => {
     apiSpy('chatSlotProject').mockResolvedValue({ ok: true })
@@ -1986,7 +1925,7 @@ describe('ChatPage screen capture failures', () => {
     // The notice names the action, not just the transport text: a bare
     // "screenshot timed out" above the composer tells the user nothing about
     // which click failed.
-    expect(await screen.findByText('Screenshot failed: screenshot timed out')).toBeInTheDocument()
+    expect(await screen.findByText("Couldn't take the screenshot. screenshot timed out")).toBeInTheDocument()
   })
 
   it('stays silent when the user cancels, which is not a failure', async () => {

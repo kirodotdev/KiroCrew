@@ -10,16 +10,19 @@ No test here runs a real `gh`/`git`; the protocol parsers are fed captured outpu
 import asyncio
 import contextlib
 import os
+import re
 import stat
 import sys
 import threading
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from conftest_resets_sandbox import no_host_tmux_socket_dir
 
 from conftest import host_abs
 from kiro_crew.dashboard import terminal_commands as tc
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, finished
 
 
 @pytest.fixture(autouse=True)
@@ -123,6 +126,39 @@ class TestParseArgv:
         # Refusing a path is what stops a planted `./gh` in the session's cwd from
         # ever being the file that runs.
         assert tc.parse_argv([name]) is None
+
+
+_CLIENT_TS = (
+    Path(__file__).resolve().parents[1] / "website" / "src" / "utils" / "terminalCompletion.ts"
+)
+
+
+class TestClientMirrorsParseArgv:
+    """The dashboard asks the command tier only for an argv `parse_argv` accepts
+    (`isProbeArgv` in terminalCompletion.ts), so a typed `./gradlew bui` earns no
+    400. If the two copies of these rules drift, normal typing earns refusals again
+    or loses completions the server would have answered."""
+
+    @staticmethod
+    def _client_const(name: str) -> str:
+        found = re.search(
+            rf"^const {name} = (.+)$", _CLIENT_TS.read_text(encoding="utf-8"), re.M
+        )
+        assert found, f"terminalCompletion.ts no longer defines `const {name} = ...`"
+        return found.group(1)
+
+    def test_the_command_name_pattern_is_the_servers(self):
+        assert self._client_const("COMMAND_NAME") == f"/{tc._COMMAND_NAME_RE.pattern}/"
+
+    @pytest.mark.parametrize("name", ["ARGV_MAX_WORDS", "ARGV_MAX_WORD_LEN"])
+    def test_the_word_limits_are_the_servers(self, name):
+        assert int(self._client_const(name)) == getattr(tc, name)
+
+    def test_the_unsafe_character_class_is_the_servers(self):
+        # The client spells the class `[\p{Cc}\p{Cs}]`: Cc is exactly U+0000-001F
+        # and U+007F-009F, and Cs under the `u` flag is a lone surrogate.
+        assert tc._UNSAFE_WORD_RE.pattern == r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]"
+        assert self._client_const("UNSAFE_NAME") == r"/[\p{Cc}\p{Cs}]/u"
 
 
 class TestProtocolFor:
@@ -970,7 +1006,8 @@ def _sandbox_backend_available() -> bool:
     so it clears them too.
     """
     try:
-        with patch.dict(os.environ):
+        # At collection, before the per-test guard keeps the tmux directory off the host.
+        with patch.dict(os.environ), no_host_tmux_socket_dir():
             for marker in ("KIROCREW_SANDBOX_ACTIVE", "KIROCREW_SANDBOX_LEVEL"):
                 os.environ.pop(marker, None)
             _, _, cleanup = tc.sandboxed_spawn_argv(["/bin/true"], "strict")
@@ -1094,6 +1131,16 @@ class TestRunProbe:
     """The real subprocess path, driven with stock POSIX utilities rather than a
     CLI that may not be installed on the runner."""
 
+    @pytest.fixture(autouse=True)
+    def _room_for_a_loaded_runner(self, _floor_monkeypatch):
+        # A sandboxed spawn on a busy macOS runner can take longer than the 2 s a
+        # keystroke gets, and a probe past it is ``None``, which these tests would
+        # read as a failure. A test about the timeout sets its own below.
+        # FALLBACK_TIMEOUT_SECS (60 s) is over 10x the slowest passing call measured
+        # on hosted macOS: 4.21 s for test_concurrent_probes_are_capped (one probe
+        # alone: 1.51 s), job 161696819040 of run 52285619327 with --durations=0.
+        _floor_monkeypatch.setattr(tc, "PROBE_TIMEOUT_S", FALLBACK_TIMEOUT_SECS)
+
     @pytest.mark.asyncio
     async def test_captures_stdout(self):
         out = await tc._run_probe(["/bin/echo", "hello"], None)
@@ -1197,6 +1244,9 @@ class TestRunProbe:
         # root-residue guard. Anchoring it under tmp_path keeps the leak
         # assertion at full strength while any stray resolution stays in tmp.
         monkeypatch.setenv("HOME", str(tmp_path / "leaked-HOME"))
+        # The 2s keystroke budget is not what this test checks: a busy macOS runner
+        # can take longer to start the sandboxed child, and a timeout reads as None.
+        monkeypatch.setattr(tc, "PROBE_TIMEOUT_S", FALLBACK_TIMEOUT_SECS)
         out = await tc._run_probe(["/bin/sh", "-c", "env"], None)
         assert out is not None
         assert "leaked-" not in out
@@ -1218,10 +1268,14 @@ class TestRunProbe:
         # written only when this process recorded one (a sandboxed host, or one whose
         # kernel refuses unshare). `_set_inherited_userns_failure` overwrites or drops
         # any parent value, so it never carries an inherited one.
+        # `DBUS_SESSION_BUS_ADDRESS` and `AT_SPI_BUS_ADDRESS` are the Linux launcher's
+        # `disabled:` bus stamps (exec_lockdown.scrub_env): written on every spawn,
+        # never inherited, so the `leaked-` check above still covers them.
         sandbox_injected = {"KIROCREW_HOST_PID", "KIROCREW_SANDBOX_ACTIVE",
                             "KIROCREW_SANDBOX_LEVEL", "KIROCREW_SANDBOX_TOOL",
                             "KIROCREW_SPAWNED", "GIT_SSH_COMMAND", "GRADLE_OPTS",
-                            "_KIROCREW_USERNS_FAILURE"}
+                            "_KIROCREW_USERNS_FAILURE",
+                            "DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS"}
         shell_added = {"PWD", "SHLVL", "_"}
         # macOS injects __CF_USER_TEXT_ENCODING into every spawned process
         # unconditionally (CoreFoundation per-user encoding preference). This is

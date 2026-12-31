@@ -15,6 +15,7 @@ import errno
 import json
 import os
 import sqlite3
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -771,15 +772,75 @@ class TestApiKeyIdentity:
 
     @pytest.mark.asyncio
     async def test_a_key_never_stands_in_for_a_relocated_store(self, tmp_path: Path) -> None:
-        """With the store relocated the gateway cannot see the store a child
-        may authenticate from, so the key must not make that read definitive."""
+        """A child may authenticate from the relocated store, which is never read, or
+        from one at the default place, so the key must not stand in for either. Nor
+        for a data folder that is not there: its share may only be offline."""
 
-        service = self._service(
-            tmp_path,
-            {"KIRO_API_KEY": self._KEY_1, "XDG_DATA_HOME": str(tmp_path / "elsewhere")},
-        )
+        elsewhere = tmp_path / "elsewhere"
+        env = {"KIRO_API_KEY": self._KEY_1, "XDG_DATA_HOME": str(elsewhere)}
+        service = self._service(tmp_path, env)
         assert kp.identity_store_is_relocated("linux", tmp_path, service._environ)
         assert await service.current_identity_fingerprint(allow_cached=False) == ""
+
+        relocated = elsewhere / "kiro-cli" / "data.sqlite3"
+        relocated.parent.mkdir(parents=True)
+        default = kp.kiro_identity_store_path("linux", tmp_path, {})
+        default.parent.mkdir(parents=True, exist_ok=True)
+        for store in (relocated, default):
+            store.write_bytes(b"")
+            assert await service.current_identity_fingerprint(allow_cached=False) == ""
+            store.unlink()
+
+    @pytest.mark.asyncio
+    async def test_a_key_counts_when_a_relocated_host_has_no_store_at_all(
+        self, tmp_path: Path
+    ) -> None:
+        """Only an API key and a redirected profile folder: the host read as signed out
+        on every turn, and each message ended the chat's background work."""
+
+        (tmp_path / "Roaming").mkdir()
+        env = {"APPDATA": str(tmp_path / "Roaming")}
+        keyed = kp.KiroPrerequisiteService(
+            environ={**env, "KIRO_API_KEY": self._KEY_1}, platform_name="win32", home=tmp_path
+        )
+        first = await keyed.current_identity_fingerprint(allow_cached=False)
+        assert "+key:" in first
+        assert await keyed.current_identity_fingerprint(allow_cached=False) == first
+        # With no key, the relocated host still proves no sign-out.
+        keyless = kp.KiroPrerequisiteService(environ=env, platform_name="win32", home=tmp_path)
+        assert await keyless.current_identity_fingerprint(allow_cached=False) == ""
+        assert keyless.identity_absence_is_definitive is False
+
+    @pytest.mark.asyncio
+    async def test_a_share_that_does_not_answer_holds_no_turn(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """One stuck look withholds the key and stands for every later turn; with no key
+        the share is not asked at all."""
+
+        looks: list[int] = []
+        asked, answered = threading.Event(), threading.Event()
+
+        def stuck(*_args: object) -> bool:
+            looks.append(1)
+            asked.set()
+            answered.wait()  # set in the finally below
+            return True
+
+        monkeypatch.setattr(kp, "relocated_store_is_absent", stuck)
+        monkeypatch.setattr(kp, "_PROBE_WAIT_SECS", 0.0)
+        env = {"XDG_DATA_HOME": str(tmp_path)}
+        try:
+            keyless = self._service(tmp_path, env)
+            assert await keyless.current_identity_fingerprint(allow_cached=False) == ""
+            assert looks == []
+            keyed = self._service(tmp_path, {**env, "KIRO_API_KEY": self._KEY_1})
+            assert await keyed.current_identity_fingerprint(allow_cached=False) == ""
+            assert asked.wait(30)
+            assert await keyed.current_identity_fingerprint(allow_cached=False) == ""
+            assert looks == [1]
+        finally:
+            answered.set()
 
     @pytest.mark.asyncio
     async def test_an_empty_store_proves_nobody_is_signed_in(self, tmp_path: Path) -> None:

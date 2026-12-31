@@ -39,6 +39,7 @@ from kiro_crew.computer_use import (
     windows_ffi,
     windows_ffi_com,
     windows_ffi_window,
+    windows_foreground,
     windows_program_identity,
     windows_rights_by_open,
 )
@@ -58,6 +59,7 @@ MODULES: tuple[ModuleType, ...] = (
     windows_ffi,
     windows_ffi_com,
     windows_ffi_window,
+    windows_foreground,
     windows_program_identity,
     windows_rights_by_open,
     fake_computer_use,

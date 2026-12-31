@@ -77,6 +77,7 @@ BASE_NAMES = frozenset(
         "ACTIVATION_OFF",
         "APPROVAL_INTERACTIVE",
         "AgentInfo",
+        "ApprovalModeSource",
         "Any",
         "CHAT_TYPE_DIRECT",
         "CHAT_TYPE_FORUM",
@@ -91,6 +92,7 @@ BASE_NAMES = frozenset(
         "InboundMessage",
         "InboundRoute",
         "IngestLimits",
+        "LiveApprovalMode",
         "LiveDefaultAgent",
         "NamedTuple",
         "ReceiptQueue",
@@ -299,6 +301,8 @@ MOVED_MEMBERS = {
         "_apply_model",
         "_consume_picker",
         "_handle_agent",
+        "_handle_bot",
+        "_apply_pick",
         "_handle_model",
         "_installed_agent_names",
         "_model_choices",
@@ -328,7 +332,8 @@ BASE_MEMBERS = {
         "function",
         "(self, *, sessions: \"'SessionManager'\", ctx_builder: \"'ContextBuilder'\", "
         "cfg: \"'KiroCrewConfig'\", allowed_user_ids: 'set[int]', agent: 'str | None' = None, "
-        "conv_log: \"'ConversationLog | None'\" = None, approval_mode: 'str' = 'interactive', "
+        "conv_log: \"'ConversationLog | None'\" = None, "
+        "approval_mode: 'ApprovalModeSource' = 'interactive', "
         "cron_service: \"'CronService | None'\" = None, "
         "subagent_manager: \"'SubagentManager | None'\" = None, "
         "task_runner: \"'TaskRunner | None'\" = None) -> 'None'",
@@ -392,7 +397,8 @@ BASE_MEMBERS = {
     "_handle_compact": (
         "function",
         "(self, route: 'tuple[str, str]', chat_id: 'int', *, "
-        "session_key: 'str | None' = None, focus: 'str' = '') -> 'None'",
+        "session_key: 'str | None' = None, focus: 'str' = '', "
+        "target: 'CommandTarget | None' = None) -> 'None'",
     ),
     "_handle_cron": (
         "function",
@@ -417,7 +423,8 @@ BASE_MEMBERS = {
     "_handle_spawn": (
         "function",
         "(self, route: 'tuple[str, str]', chat_id: 'int', arg: 'str', *, "
-        "thread: 'int | None' = None, session_key: 'str | None' = None) -> 'None'",
+        "thread: 'int | None' = None, session_key: 'str | None' = None, "
+        "user_id: 'int | None' = None, target: 'CommandTarget | None' = None) -> 'None'",
     ),
     "_handle_stop": (
         "function",
@@ -427,7 +434,8 @@ BASE_MEMBERS = {
     "_handle_task": (
         "function",
         "(self, chat_id: 'int', arg: 'str', *, route: 'tuple[str, str]', "
-        "thread: 'int | None' = None, session_key: 'str | None' = None) -> 'None'",
+        "thread: 'int | None' = None, session_key: 'str | None' = None, "
+        "user_id: 'int | None' = None, target: 'CommandTarget | None' = None) -> 'None'",
     ),
     "_handle_title": (
         "function",
@@ -451,7 +459,7 @@ BASE_MEMBERS = {
     "_maybe_notice": (
         "function",
         "(self, chat_id: 'int', route: 'tuple[str, str]', session_key: 'str', "
-        "provider: 'Any') -> 'None'",
+        "provider: 'Any', *, gen: 'int') -> 'None'",
     ),
     "_model_choices": (
         "function",
@@ -542,7 +550,9 @@ BASE_MEMBERS = {
     "deliver_spawn_approval": (
         "function",
         "(self, request_id: 'str', description: 'str', "
-        "parent_session_key: 'str') -> 'bool | HostSpawnDecision | None'",
+        "parent_session_key: 'str', *, header: 'str' = '', "
+        "one_time_only: 'bool' = False, on_posted: 'Callable[[], None] | None' = None) "
+        "-> 'bool | HostSpawnDecision | None'",
     ),
     "handle_message": (
         "function",
@@ -556,8 +566,23 @@ BASE_MEMBERS = {
 
 #: Members the composition added: the turn engine ``handle_message`` hands an admitted
 #: message to, and the midturn owner's hand-off of a message into a busy RESUMED
-#: dashboard session. Anything else new on the class is unexplained surface.
-ADDED_MEMBERS = frozenset({"_run_turn", "_handle_resumed_busy"})
+#: dashboard session. The three key-composition helpers keep a ``/bots`` Bot's
+#: conversation off the cross-channel ``unified`` key, for ``_session_key``,
+#: ``_seed_gen`` and the generation bucket alike. Anything else new on the class is
+#: unexplained surface.
+ADDED_MEMBERS = frozenset(
+    {
+        "_run_turn",
+        "_handle_resumed_busy",
+        "_handle_bot",
+        "_apply_pick",
+        "_route_runs_bot",
+        "_key_dm_scope",
+        "_conv_bucket",
+        # The live ``agent.approval_mode`` read at each turn (``approval_mode_live``).
+        "approval_mode",
+    }
+)
 
 
 def _owner(stem: str) -> ModuleType:
@@ -1225,7 +1250,7 @@ def test_dashboard_imports_stay_call_time() -> None:
     lazy = re.findall(
         r"^ +from kiro_crew\.dashboard\.[\w.]+ import", _owner_sources()["commands"], re.M
     )
-    assert len(lazy) == 2, "the /kirocrew dashboard handler's two call-time imports"
+    assert len(lazy) == 3, "two in the /kirocrew dashboard handler, one in the /yolo handler"
 
 
 def test_the_seam_import_comment_tells_the_reader_why() -> None:

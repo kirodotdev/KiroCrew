@@ -182,6 +182,29 @@ def test_same_file_edited_on_both_sides_is_stale(mod, monkeypatch, pair, capsys)
     ]
 
 
+@pytest.mark.parametrize("relative", ["true", "false"])
+def test_a_run_from_a_subdirectory_measures_the_whole_repository(
+    mod, monkeypatch, pair, capsys, relative
+) -> None:
+    """Run from ``docs/``, as from ``website/``. A caller's ``diff.relative=true``
+    cuts both diff listings down to that directory, and ``git ls-tree`` lists only
+    that directory whatever the config, which hides the packages a test stem names.
+    Either way the base's new test of a changed package would read as fresh."""
+    _seed(pair, {"src/kiro_crew/__init__.py": "", "src/kiro_crew/ledger/__init__.py": ""})
+    pair.branch_changes({"src/kiro_crew/ledger/store.py": "VALUE = 2\n"})
+    pair.base_gains({"test/test_ledger_retention.py": "def test_x():\n    assert True\n"})
+    _git(pair.work, "config", "diff.relative", relative)
+
+    _git_runs_in(mod, monkeypatch, pair.work / "docs")
+    code = mod.main([])
+    payload = _summary(mod)
+
+    assert code == mod.EXIT_STALE
+    assert [(o["moved"], o["class"]) for o in payload["overlap"]] == [
+        ("test/test_ledger_retention.py", "test-stem")
+    ]
+
+
 def test_a_local_branch_named_like_the_remote_base_does_not_hide_its_move(
     mod, monkeypatch, pair, capsys
 ) -> None:

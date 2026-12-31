@@ -146,6 +146,9 @@ class TestSegmentBoundaryDedupe:
             def __init__(self, d: pathlib.Path) -> None:
                 self._dir = pathlib.Path(d)
 
+            def _path(self, key: str) -> pathlib.Path:
+                return self._dir / f"{history_mod._safe_key(key)}.jsonl"
+
         proj = TranscriptReadProjection.__new__(TranscriptReadProjection)
         proj._log = _Log(tmp_path)  # type: ignore[attr-defined]
         adir = pathlib.Path(history_mod._archive_dir(pathlib.Path(tmp_path)))

@@ -113,7 +113,8 @@ def sup(monkeypatch: pytest.MonkeyPatch) -> Supervisor:
 
 
 async def op(name: str, args: dict[str, Any] | None = None, chat: str = "chat-a") -> dict[str, Any]:
-    req = make_mocked_request("POST", "/api/browser/op")
+    # The browser tool sends its body key as the X-Session-Key header too.
+    req = make_mocked_request("POST", "/api/browser/op", headers={"X-Session-Key": chat})
     req["internal_auth"] = True
     req._read_bytes = json.dumps({"op": name, "args": args or {}, "session_key": chat}).encode()
     answer: dict[str, Any] = json.loads((await mod.api_browser_op(req)).body)

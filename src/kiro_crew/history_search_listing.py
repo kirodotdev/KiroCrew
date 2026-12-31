@@ -18,20 +18,25 @@ transcript's head from its own handle, and the path head scan the facade passes 
 
 from __future__ import annotations
 
+import contextlib
+import itertools
 import json
 import math
 import os
 import threading
 from collections.abc import Callable
-from datetime import datetime
-from typing import IO, TYPE_CHECKING, NamedTuple
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import IO, TYPE_CHECKING, Literal, NamedTuple
 
-from kiro_crew.history_search_query import logger
+from kiro_crew import history_patience, history_state_line
+from kiro_crew.history_search_query import logger, tiered_first_hit
 from kiro_crew.mrkdwn_title import (
     is_slack_session_key,
     slack_title_text,
     stored_title_is_mrkdwn,
 )
+from kiro_crew.search_shown_text import WITHHELD, installed_text, shown_text
 from kiro_crew.shared_crew.attribution import creator_of_public, public_attribution_from_meta
 from kiro_crew.shared_crew.participants import other_participants_from_meta
 
@@ -70,7 +75,33 @@ def _catalog_title(key: str, title: str, *, cut: bool) -> str:
     return title[:_FALLBACK_TITLE_CHARS] if cut else title
 
 
-#: Session files whose stat failed with something other than ENOENT, already
+def same_chat(log: "ConversationLog", row: dict) -> bool:
+    """Whether the chat ranked as *row* is still the one under its key: a chat deleted and
+    made again there has another creation time."""
+    now = log.list_sessions(keys=(row["key"],))
+    return bool(now) and now[0].get("created") == row.get("created")
+
+
+def installed_snippet(log: "ConversationLog", key: str, tiers: list[list[str]]) -> str:
+    """``_content_snippet`` under the rules an installed edition adds: cut from the whole
+    matching message as the transcript holds it now. Withheld when the message there is
+    not the one that matched: the chat may have been made again under the same key."""
+    shown = WITHHELD
+    with contextlib.suppress(OSError):
+        places: list[int] = []
+        found = tiered_first_hit(log._snippet_texts(key), tiers, places)
+        if found is None:
+            return ""
+        raw = itertools.islice(log._iter_message_texts(key, raw=True), places[-1], None)
+        if shown_text(message := next(raw, "")) == found[0]:
+            shown = installed_text(message)
+    # A message that hides the query's words shows its start.
+    more = "\u2026" if len(shown) > _FALLBACK_TITLE_CHARS else ""
+    start = shown[: _FALLBACK_TITLE_CHARS - len(more)] + more
+    return log._catalog_projection._snippet_from([shown], tiers) or start
+
+
+#: Session files whose stat or read failed with an I/O error other than ENOENT, already
 #: warned about. One such file marks every listing incomplete, which keeps the
 #: dashboard's unread drain held for the process lifetime, so the warning must
 #: be visible; the listing runs every few seconds, so it is also logged only
@@ -89,7 +120,8 @@ class ListingRow(NamedTuple):
     """What :func:`listing_row` read from one transcript.
 
     ``status`` is ``"row"`` with a ``row``, or ``"gone"`` (absent), ``"unreadable"``
-    (stat failed) or ``"link"`` (a handoff alias, never listed) with ``row`` None.
+    (stat failed, or the file gives no answer) or ``"link"`` (a handoff alias, never
+    listed) with ``row`` None.
     ``volatile`` is True when a read failed with an I/O error, which the next listing
     retries, so a caller that keeps rows must not keep this one past the next
     listing. ``reusable`` is False when any read raised, a metadata line that does
@@ -98,6 +130,11 @@ class ListingRow(NamedTuple):
     what :meth:`ConversationLog.has_messages` answers for the file this row was read
     from, when the reads that titled the row settled it, else None: a row titled by
     its metadata, a head of 21 lines holding only metadata, or a failed read.
+    ``tab_id`` is the tab the metadata line names, ``""`` for none, and None when that
+    line is empty or was not read: the row's memory mode is then a default, not a fact.
+    ``unsearched`` is True while the row leaves the chat's state out, because its file was
+    not searched for it yet (``history_state_line.Unsearched``). Such a row is not reusable,
+    and whoever keeps it reads it again later and never saves it.
     """
 
     status: str
@@ -106,6 +143,8 @@ class ListingRow(NamedTuple):
     stat: os.stat_result | None
     has_messages: bool | None
     reusable: bool
+    tab_id: str | None = None
+    unsearched: bool = False
 
 
 def _project_crew_fields(meta: dict, line: dict) -> None:
@@ -116,16 +155,22 @@ def _project_crew_fields(meta: dict, line: dict) -> None:
             meta[field] = value
 
 
-def _warn_unreadable_session_file(path: str, error: OSError) -> None:
+def _warn_unreadable_session_file(
+    path: str, error: OSError | None, *, failed: Literal["stat'd", "read"] = "stat'd"
+) -> None:
+    """Warn once per path that *path* cannot be stat'd or, with ``failed="read"``, that a
+    read of it failed with an I/O error. *error* is None when that read reported no
+    exception (a head read by path). Only the path and the error are logged."""
     with _unreadable_session_files_lock:
         if path in _unreadable_session_files_warned:
             return
         _unreadable_session_files_warned.add(path)
     logger.warning(
-        "Session file %s cannot be stat'd (%s); the session list is reported "
+        "Session file %s cannot be %s (%s); the session list is reported "
         "incomplete and unread dots stay held until it is readable or removed",
         path,
-        error,
+        failed,
+        "I/O error" if error is None else error,
     )
 
 
@@ -152,6 +197,17 @@ def _apply_metadata(meta: dict, line: dict, key: str) -> None:
     """
     if line.get("created_at"):
         meta["created"] = line["created_at"]
+        # Writers stamp it in two zones: a dashboard chat's slot clock is UTC,
+        # ``metadata_now_iso`` the host's local time. Readers order rows by the
+        # text, which is chronological only within one offset, so the row lists
+        # the instant in UTC. A stamp with no offset is read as the host's local
+        # time, as ``transcript_sort_key`` reads one; text that does not parse
+        # is listed as stored.
+        try:
+            created = datetime.fromisoformat(meta["created"])
+            meta["created"] = created.astimezone(timezone.utc).isoformat()
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
     if line.get("title"):
         meta["title"] = line["title"]
     if line.get("agent"):
@@ -161,6 +217,8 @@ def _apply_metadata(meta: dict, line: dict, key: str) -> None:
         meta["mode"] = line["mode"]
     if line.get("folder_id"):
         meta["folder_id"] = line["folder_id"]
+    if line.get("pinned"):
+        meta["pinned"] = True
     if line.get("closed"):
         closed_at = _epoch_seconds(line.get("closed_at"))
         if closed_at is not None:
@@ -174,12 +232,18 @@ def _apply_metadata(meta: dict, line: dict, key: str) -> None:
         meta["other_participants"] = others
 
 
-def _parse_metadata_line(meta: dict, first_line: str, key: str) -> dict | None:
-    """Apply metadata line *first_line* to *meta*; the ``_meta_cache`` value, else None; may raise."""
+def _parse_metadata_line(
+    meta: dict, first_line: str, key: str, handle: IO[str], path: str
+) -> dict | None:
+    """Apply metadata line *first_line* to *meta*; the ``_meta_cache`` value, else None; may raise.
+
+    *handle* is the open transcript *path*, for the state that a later line can hold.
+    """
     if not first_line:
         return None
     d = json.loads(first_line)
     if d.get("_type") == "metadata":
+        d = history_state_line.overlay_later(d, handle, Path(path))
         _apply_metadata(meta, d, key)
         return d
     if isinstance(d, dict):
@@ -196,16 +260,29 @@ def _cached_head(
     """``(title, has_messages)`` for an untitled row from a current cache, else None.
 
     ``_msg_cache`` answers first, then ``_title_scan_cache``; a miss means the head
-    must be read.
+    must be read. The parse answers only from its first 20 rows, the count of
+    message rows the head scan reads after a metadata line, so a parse kept from
+    a full read lists the title a cold read lists when no head line was dropped
+    from the parse.
     """
     msg_cached = log._msg_cache.get(key)
     if msg_cached and msg_cached[0] == identity and msg_cached[1] == log._cache_gen(key):
         # Every parsed message is a non-metadata record; an empty parse does not
         # prove an empty file, since an unparseable line is content too.
-        for m in msg_cached[2]:
+        # ``_scan_head_lines`` reads 21 lines: with a metadata line first, 20 message
+        # rows. With none, a 21st row defers to the head scan below.
+        # shortcut: the parse drops blank, torn, non-object and extra metadata
+        # lines. The head scan counts blank, torn and metadata lines and stops at
+        # a non-object one, so with such a line in the head the parse can title a
+        # row a cold listing leaves under its key; exact only with each row's line
+        # number kept in the parse.
+        rows, head_rows = msg_cached[2], 20
+        for m in rows[:head_rows]:
             if m.get("role") == "user" and m.get("content"):
                 return _catalog_title(key, m["content"], cut=True), True
-        return None, (True if msg_cached[2] else None)
+        if len(rows) <= head_rows:
+            return None, (True if rows else None)
+        # Past the head's rows, whether the head holds a title is the head scan's answer.
     scanned = log._title_scan_cache.get(key)
     if (
         scanned is not None
@@ -289,7 +366,7 @@ def listing_row(
         "messages": max(1, int(stat.st_size / 200)),
         "size_bytes": stat.st_size,
         "modified": stat.st_mtime,
-        "created": datetime.fromtimestamp(stat.st_mtime).isoformat(),
+        "created": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
     }
     # The head scan's answer when it was read from the metadata line's open handle.
     head: tuple[object, bool | None] | None = None
@@ -298,7 +375,13 @@ def listing_row(
     cached_meta = log._meta_cache.get(key)
     # The metadata line the title came from, read for its ``title_origin``.
     title_line: dict = {}
-    if cached_meta and cached_meta[0] == identity and cached_meta[1] == log._cache_gen(key):
+    line_read = True
+    if (
+        cached_meta
+        and cached_meta[0] == identity
+        and cached_meta[1] == log._cache_gen(key)
+        and not history_state_line.may_find(cached_meta[2], path)
+    ):
         _apply_metadata(meta, cached_meta[2], key)
         title_line = cached_meta[2]
     else:
@@ -306,14 +389,18 @@ def listing_row(
         # cache answers, the head from the same open handle.
         fill: dict | None = None
         try:
-            with open(path, encoding="utf-8") as f:
+            with history_patience.asked(path) as ask, open(path, encoding="utf-8") as f:
                 try:
-                    fill = _parse_metadata_line(meta, f.readline().strip(), key)
+                    first = f.readline().strip()
+                    ask.heard_from(f)  # the search for a state line may be long
+                    fill = _parse_metadata_line(meta, first, key, f, path)
                     # The metadata line the title came from, read for its ``title_origin``.
                     title_line = fill or {}
                 except Exception as exc:
                     reusable = False
                     volatile = isinstance(exc, OSError)
+                    if isinstance(exc, OSError):
+                        _warn_unreadable_session_file(path, exc, failed="read")
                 if "title" not in meta:
                     cached_head = _cached_head(log, key, identity, stat)
                     if cached_head is None:
@@ -323,6 +410,13 @@ def listing_row(
                 log._publish_if_current(
                     log._meta_cache, key, (identity, gen, fill), key=key, gen=gen
                 )
+        except FileNotFoundError:
+            # Gone since its stat: skipped as the stat above skips a missing file.
+            return ListingRow("gone", None, False, None, None, True)
+        except history_patience.NoAnswer:
+            # Not listed under a made-up title: a pass that met the silence itself
+            # (``read_each``) has no row for it either.
+            return ListingRow("unreadable", None, False, None, None, True)
         except Exception as exc:
             # Any failure keeps the scan's listing out of its memo. Only an I/O error
             # is retried by the next indexed listing: a line that does not parse reads
@@ -330,6 +424,9 @@ def listing_row(
             # this process, its generation.
             reusable = False
             volatile = volatile or isinstance(exc, OSError)
+            if isinstance(exc, OSError):
+                _warn_unreadable_session_file(path, exc, failed="read")
+        line_read = fill is not None
     meta.setdefault("memory_mode", "persistent")
     if (
         "title" in meta
@@ -353,11 +450,22 @@ def listing_row(
             title, has_messages = cached_head
         else:
             title, has_messages = head if head is not None else scan_head(path)
+            if title is _UNREADABLE and head is None:
+                # The read by path raised: a file removed since its stat is gone, as the
+                # stat above skips it; any other failure is a failed read, below.
+                try:
+                    os.stat(path)
+                except FileNotFoundError:
+                    return ListingRow("gone", None, False, None, None, True)
+                except OSError:
+                    pass
             if title is _UNREADABLE or title is _MALFORMED:
                 # As for the metadata read above: kept out of the scan's memo, and
                 # retried by the next indexed listing only after an I/O error.
                 reusable = False
                 volatile = volatile or title is _UNREADABLE
+                if title is _UNREADABLE:
+                    _warn_unreadable_session_file(path, None, failed="read")
                 title = None
             else:
                 # Guarded like the metadata fill above.
@@ -372,4 +480,8 @@ def listing_row(
             meta["title"] = title
     if "title" not in meta:
         meta["title"] = key
-    return ListingRow("row", meta, volatile, stat, has_messages, reusable)
+    tab = title_line.get("tab_id")
+    tab_id = (tab if isinstance(tab, str) else "") if line_read else None
+    unsearched = isinstance(title_line, history_state_line.Unsearched)
+    reusable = reusable and not unsearched
+    return ListingRow("row", meta, volatile, stat, has_messages, reusable, tab_id, unsearched)

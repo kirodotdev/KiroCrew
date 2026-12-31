@@ -24,6 +24,9 @@ Run on the LOCAL machine:
   only then tells each remote gateway, leaving an unreachable one queued.
 * ``reset-protection`` -- start over after the OS keyring lost this computer's
   key: confirmed in an interactive terminal, revokes every grant, deletes nothing.
+* ``preview`` (internal, the desktop app's) -- print the switch. A switch read as
+  off also runs the local Off here, in this data home, so an Off any app saw
+  holds for every app that shares it; an unreadable switch revokes nothing.
 
 There is no CLI verb that SHARES a folder. A terminal check and a typed name
 are answered by any pseudo-terminal wrapper (``script -c``, ``expect``), so a
@@ -83,6 +86,9 @@ def register_parser(sub: Any) -> None:
         "reset-protection",
         help="(this computer) start over after the OS keyring lost this computer's key",
     )
+    # Internal: only the desktop app reads it, so it carries no help and stays
+    # out of `--help` and the commands skill, like the mcp-* servers.
+    cc.add_parser("preview")
     cc.add_parser(
         "desktop-host",
         help="(this computer) the desktop app's local controller, on stdin/stdout only",
@@ -370,6 +376,50 @@ def _local_reset_protection() -> int:
     return 0
 
 
+def _off_seen() -> None:
+    """The local Off for a switch read as off: every active grant is revoked.
+
+    Kept in the data home, not in one app's own storage, so another desktop app
+    on the same data home cannot start a share this Off ended. It runs with no
+    active grant too: the Off generation it moves refuses a consent still open.
+    It is skipped only where nothing was ever written, so no host ever ran and
+    no consent can be open. Persisted with no network and no keyring; the
+    controller tells remote gateways when it next runs.
+    """
+    from kiro_crew.connected_computers.vault_doc import VaultDocError
+
+    store = _store()
+    try:
+        if not store.in_use():
+            return
+        with as_caller("cli"):
+            ended = store.revoke_all()
+    except VaultDocError as exc:
+        print(f"could not record the Off: {exc}", file=sys.stderr)
+        return
+    print(f"switch off: turned off {len(ended)} grant(s)", file=sys.stderr)
+
+
+def _sharing_supported() -> bool:
+    # Sharing is Linux-only for now.
+    return sys.platform == "linux"
+
+
+def _preview() -> int:
+    from kiro_crew.connected_computers.flag import local_enabled, local_switch
+
+    # Elsewhere the switch reads off and nothing is revoked. "switch" is None
+    # when the configuration could not be read, which is never the user's Off.
+    if not _sharing_supported():
+        _print({"enabled": False, "switch": False})
+        return 0
+    switch = local_switch()
+    if switch is False:
+        _off_seen()
+    _print({"enabled": local_enabled(), "switch": switch})
+    return 0
+
+
 def run(args: argparse.Namespace) -> int:
     command = args.cc_command
     if command == "enroll":
@@ -386,6 +436,8 @@ def run(args: argparse.Namespace) -> int:
         return _local_off()
     if command == "reset-protection":
         return _local_reset_protection()
+    if command == "preview":
+        return _preview()
     if command == "desktop-host":
         from kiro_crew.connected_computers.desktop_host import run_desktop_host
 

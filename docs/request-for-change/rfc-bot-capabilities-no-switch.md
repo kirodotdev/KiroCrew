@@ -1,11 +1,11 @@
 ---
 title: Every Bot can ask for its worker's capabilities, with no per-Bot switch
-status: accepted
+status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-12-11
 last-audited: 2026-12-12
-audited-at: e2be22e558
-doc-pr: null
+audited-at: cce2f5f390
+doc-pr: 51442
 implementation-prs: [51344]
 tracking-issues: [51303]
 supersedes: []
@@ -14,15 +14,18 @@ superseded-by: []
 
 # RFC: Every Bot can ask for its worker's capabilities, with no per-Bot switch
 
-**Status:** `accepted` 2026-12-12 by maintainer bolichen97 in
+**Status:** `implemented`. Accepted 2026-12-12 by maintainer bolichen97 in
 [the sign-off on #51442](https://github.com/kirodotdev/KiroCrew/pull/51442#issuecomment-7656732104),
 as written, including the accepted risk in its threat section. The repository
-owner decided this on 2026-12-11 (owner decision 2026-12-11). Nothing is on main. The implementation is
-[#51344](https://github.com/kirodotdev/KiroCrew/pull/51344); this document
-lands on its own because #51344 removes a preview gate and reverses what three
+owner decided this on 2026-12-11 (owner decision 2026-12-11).
+[#51344](https://github.com/kirodotdev/KiroCrew/pull/51344) builds all of it;
+this document landed on its own, in #51442, because #51344 removes a preview
+gate and reverses what three
 RFCs here describe (one `implemented`, one `partial`, one `draft`), and the First Principles lane reads that decision from
-the base. Code on main was read at `e2be22e558`; the head of #51344 was read at
-`128b1d529a`. #51344 sets `implemented`.
+the base. Code read at main `cce2f5f390` with #51344 applied:
+`crewmate_dynamic_capabilities.py`, `enabled_for` and `continue_after_opt_in`
+are gone. The sections below were read
+on main at `e2be22e558` and on the head of #51344 at `128b1d529a`.
 
 ## 1. Problem
 
@@ -72,7 +75,7 @@ None of these reads the removed switch, and #51344 changes none of them.
 |---|---|---|
 | User-turn rule | `_USER_TURN_OPERATIONS` (`cards.propose`, `member.propose_self`) in `src/kiro_crew/dashboard/handlers/guide.py`; `not_user_turn` in `src/kiro_crew/dashboard/handlers/member_self.py` | A turn the person did not send cannot raise the card. The one exception is `request_capabilities` in the Bot's own thread, on a check-in or worker-report wake, with a draft of gateway servers only (`_gateway_servers_only` in `member_self.py`); channel and scheduled turns get none |
 | `origins_not_accepted` | `api_cards_agent_propose` in `src/kiro_crew/dashboard/handlers/change_cards.py` | A caller cannot supply its own gateway `origins` for a server |
-| Install policy | `extension_install_denied` in `src/kiro_crew/extension_governance.py`, read in `official_install_plan` (`src/kiro_crew/dashboard/handlers/mcp_discover.py`, on an LTS edition, refused `blocked_by_policy`) and `resolve_server` in `src/kiro_crew/dashboard/handlers/member_capability_catalog.py` | On an LTS edition, a registry server the operator's policy forbids is refused; a gateway server must be one this gateway runs and has switched on, with no credential in its arguments (`_carries_settings`) |
+| Install policy | `extension_install_denied` in `src/kiro_crew/extension_governance.py`, read in `registry_install_plan` (`src/kiro_crew/dashboard/handlers/mcp_discover.py`, on an LTS edition, refused `blocked_by_policy`) and `resolve_server` in `src/kiro_crew/dashboard/handlers/member_capability_catalog.py` | On an LTS edition, a registry server the operator's policy forbids is refused; a gateway server must be one this gateway runs and has switched on, with no credential in its arguments (`_carries_settings`) |
 | Governance ceiling | `sanitize_agent_config_governance` in `put` (`src/kiro_crew/mate_capabilities.py`); `approval_withheld_by_policy` in `src/kiro_crew/dashboard/change_cards_readers.py` | Governed `allowedTools` entries and a governed server's `autoApprove` are stripped from the written file; a card whose every approval is stripped is refused |
 | The owner's press | the card's one step, `PUT /api/agents/{name}/capabilities`, behind `require_owner_dashboard_request` in `api_member_capabilities` (`src/kiro_crew/dashboard/handlers/agent_capabilities.py`) | Nothing is written until the owner presses the `crewmate.capabilities` card in the browser. Approval modes (YOLO, Trust all tools) approve the tool call that raises the card, never the card |
 

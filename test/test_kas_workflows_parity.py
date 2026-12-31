@@ -365,7 +365,7 @@ async def test_restart_invokes_a_finished_run_on_its_chats_process():
         await router.restart("w1")
     chat_rt = FakeRuntime()
     router.note_chat_session(
-        "chat-1", ChatProvider(chat_rt, "acp-parent"), identity=lambda: ("", "")
+        "chat-1", ChatProvider(chat_rt, "acp-parent"), identity=lambda: ("", "", "dashboard:chat-1")
     )
     assert "restart" in router.run_row("w1")["actions"]
     await router.restart("w1")
@@ -380,7 +380,9 @@ async def test_a_chat_on_another_session_does_not_redrive_the_run():
     # The run started under the chat's earlier session; the chat is on a newer one.
     name_chat_session(router, "chat-1", "acp-parent")
     router.note_chat_session(
-        "chat-1", ChatProvider(FakeRuntime(), "acp-newer"), identity=lambda: ("", "")
+        "chat-1",
+        ChatProvider(FakeRuntime(), "acp-newer"),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
     assert router.slot_of("w1") == "chat-1"
     with pytest.raises(KasWorkflowError, match="not connected"):
@@ -450,7 +452,10 @@ async def _held_question(router: KasWorkflowRouter, mode: str = "trust"):
 
     rt = driven(router, parallel_state())
     router.note_chat_session(
-        "chat-1", ChatProvider(rt), mode=lambda: (mode, mode), identity=lambda: ("", "")
+        "chat-1",
+        ChatProvider(rt),
+        mode=lambda _: (mode, mode),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
     router._step_runtime["sa"] = router._run_runtime["w1"]
     router.sink_for(rt).on_step_request(11, "sa", PERM, question_request())
@@ -462,7 +467,7 @@ async def _held_question(router: KasWorkflowRouter, mode: str = "trust"):
 async def test_a_question_waits_for_a_person_even_under_trust():
     router = make_router(audit=lambda **_k: None)
     rt = await _held_question(router, mode="trust")
-    await router.recheck_pending()
+    await router.recheck_pending({"chat-1"})
     assert rt.responses == [], "Trust never picks an answer"
     assert router.approvals() == []
     (held,) = router.questions()
@@ -630,7 +635,10 @@ async def test_an_open_plan_approval_is_asked_again_after_a_restart(tmp_path):
     # once the chat's turn has registered its mode reader.
     sink = router.sink_for(chat_rt)
     router.note_chat_session(
-        "chat-1", None, mode=lambda: ("normal", "normal"), identity=lambda: ("", "")
+        "chat-1",
+        None,
+        mode=lambda _: ("normal", "normal"),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
     assert sink.claims_step_request("creator-1", PERM)
     assert router.run_row("w1")["pause"]["reason"] == "plan_approval"

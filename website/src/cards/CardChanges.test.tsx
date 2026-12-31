@@ -13,6 +13,8 @@ import type { Card } from '../api/cards'
 import { CardChanges, FIELD_LABELS, changeLabel, formatCardValue } from './CardChanges'
 import { fmtCron } from '../utils/cronUtils'
 import { cardChanges, cardTitle, scopeRepeatsTitle } from './cardRegistry'
+import { i18next } from '../i18n/all'
+import zh from '../i18n/locales/zh-CN.json'
 
 const L = (k: string, v?: Record<string, unknown>) => i18nT(`components.changeCards.${k}`, v)
 const LIST_ROW = { label: 'Selectable Models', before: ['other-2', 'fable-1'], after: ['other-2'], add: [], remove: ['fable-1'] }
@@ -246,17 +248,6 @@ describe('CardChanges', () => {
     expect(screen.getByText('run.py')).toBeTruthy()
   })
 
-  it('shows the "request tools" flag as off → on in plain words, with what it means', () => {
-    render(<CardChanges changes={[{ field: 'dynamic_capabilities', label: 'dynamic_capabilities', before: false, after: true }]} />)
-    const value = screen.getByTestId('change-card-value').textContent ?? ''
-    expect(value).toContain(L('tool_access_not_allowed'))
-    expect(value).toContain(L('tool_access_allowed'))
-    expect(value).not.toMatch(/true|false/)
-    expect(screen.getByText(L('field_dynamic_capabilities'))).toBeTruthy()
-    expect(screen.getByTestId('change-card-hint')).toHaveTextContent(L('dynamic_capabilities_hint'))
-    expect(L('field_dynamic_capabilities')).not.toMatch(/preview|dynamic/i)
-  })
-
   it("shows an import card's sender and what it leaves out in the reader's language", () => {
     render(<CardChanges changes={[
       { field: 'sender', label: 'From', after: 'Ana' },
@@ -409,6 +400,17 @@ describe('CardChanges: a capabilities card in plain words', () => {
     expect(screen.queryByTestId('change-card-details')).toBeNull()
   })
 
+  it('names the MCP source a server was found in', () => {
+    render(
+      <CardChanges
+        changes={[{ label: 'gh', addition: { kind: 'server', name: 'gh', origin: 'registry', registry_id: 'gh', registry_name: 'Docker', auto_approve: [] } }]}
+      />,
+    )
+    const line = screen.getByTestId('change-card-addition').textContent
+    expect(line).toContain('Docker (gh)')
+    expect(line).not.toContain('the MCP registry')
+  })
+
   it('says every tool runs without asking when the card grants the whole server', () => {
     render(
       <CardChanges
@@ -418,5 +420,49 @@ describe('CardChanges: a capabilities card in plain words', () => {
     const line = screen.getByTestId('change-card-addition')
     expect(line.textContent).toContain(L('addition_runs_all_unasked'))
     expect(line.textContent).not.toContain(L('addition_no_new_grants'))
+  })
+
+  // The gateway's English rows for a part restart (`component_restart.part_restart_rows`).
+  const partRows = (part: string) => [
+    { label: 'Persist MCP sign-in', before: false, after: true },
+    { field: 'restarts_part', part, label: 'Restarts', after: "each chat's agent" },
+    { field: 'restart_interrupts', part, label: 'Interrupts', after: 'Replies already running finish first.' },
+  ]
+
+  it('words a part restart from the reader\'s catalog, not the gateway\'s English rows', async () => {
+    await i18next.changeLanguage('zh-CN')
+    try {
+      render(<CardChanges changes={partRows('kas_engines')} />)
+      const line = screen.getByTestId('change-card-part-restart')
+      expect(line.textContent).toContain(zh.components.restartRequiredBadge.parts.kas_engines.label)
+      // One visible sentence; the whole of what it interrupts is behind the tip.
+      expect(line.textContent).toContain(zh.components.restartRequiredBadge.parts.kas_engines.consequence)
+      expect(line.textContent).not.toContain(zh.components.restartRequiredBadge.parts.kas_engines.interrupts)
+      expect(within(line).getByRole('button')).toBeTruthy()
+      expect(screen.queryByTestId('change-card-part-restart-scope')).toBeNull()
+      expect(screen.queryByText('Restarts')).toBeNull()
+      expect(screen.queryByText('Interrupts')).toBeNull()
+      expect(screen.queryByText("each chat's agent")).toBeNull()
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  })
+
+  it('says a Bot save that restarts the shared MCP servers reaches every chat', () => {
+    render(<CardChanges changes={[
+      { field: 'restarts_part', part: 'mcp_broker', label: 'Restarts', after: 'the shared MCP servers' },
+      { field: 'restart_interrupts', part: 'mcp_broker', label: 'Interrupts', after: '...' },
+      { field: 'restart_scope', part: 'mcp_broker', label: 'Affects', after: 'Every chat on this gateway, not only this Bot' },
+    ]} />)
+    expect(screen.getByTestId('change-card-part-restart-scope').textContent).toBe(i18nT('components.restartRequiredBadge.gateway_wide'))
+    expect(screen.queryByText('Affects')).toBeNull()
+  })
+
+  it('keeps the gateway\'s two rows for a part this bundle has no words for', () => {
+    render(<CardChanges changes={partRows('a_part_from_a_newer_gateway')} />)
+    expect(screen.queryByTestId('change-card-part-restart')).toBeNull()
+    expect(screen.getByText('Restarts')).toBeTruthy()
+    expect(screen.getByText("each chat's agent")).toBeTruthy()
+    expect(screen.getByText('Interrupts')).toBeTruthy()
   })
 })

@@ -32,7 +32,6 @@ class TestRestartHintIsSchemaDriven:
 
     #: Every key ``PUT /api/config`` can apply, as ``agent.<key>``.
     PUT_KEYS = (
-        "subagent_max_turns",
         "subagent_auto_max",
         "max_subagents",
     )
@@ -49,7 +48,6 @@ class TestRestartHintIsSchemaDriven:
 
         for path in (
             "agent.jail",
-            "agent.dangerously_skip_permissions",
             "dashboard.url",
             "dashboard.restore_sessions",
             "tunnel.enabled",
@@ -93,14 +91,17 @@ class TestRestartHintIsSchemaDriven:
 
     def test_a_child_of_a_marked_field_inherits_the_mark(self) -> None:
         """``requires_restart`` resolves through ancestors, so a marked container
-        covers keys the schema never enumerates (a stub-server name, a jail
-        sub-key) -- otherwise a nested edit would report itself hot."""
-        from kiro_crew.config.schema import requires_restart
+        covers keys the schema never enumerates (a jail sub-key) -- otherwise a
+        nested edit would report itself hot. A part's container resolves the same
+        way: a stub-server name reaches the broker part's restarter, never the
+        gateway, which applies it in place (no part restart is shown for it)."""
+        from kiro_crew.config.schema import requires_restart, restarts_component
 
-        assert requires_restart("mcp_gateway.stub_servers")
-        assert requires_restart("mcp_gateway.stub_servers.some-server")
+        assert requires_restart("agent.jail")
         assert requires_restart("agent.jail.anything")
-        assert not requires_restart("mcp_gateway")  # the parent itself is hot
+        assert not requires_restart("agent")  # the parent itself is hot
+        assert restarts_component("mcp_gateway.stub_servers.some-server") == "mcp_broker"
+        assert not requires_restart("mcp_gateway.stub_servers.some-server")
 
 
 # ── the hint over a real request ──────────────────────────────────────────
@@ -151,13 +152,13 @@ class TestRestartRequiredOverHttp:
         async with client_ctx() as c:
             resp = await c.put(
                 "/api/config/kirocrew",
-                json={"agent": {"max_subagents": 8, "subagent_max_turns": 50}},
+                json={"agent": {"max_subagents": 8, "subagent_auto_max": 40}},
             )
             assert resp.status == 200
             body = await resp.json()
         assert body["restart_required"] is False
         saved = json.loads(cfg_file.read_text(encoding="utf-8"))["agent"]
-        assert (saved["max_subagents"], saved["subagent_max_turns"]) == (8, 50)
+        assert (saved["max_subagents"], saved["subagent_auto_max"]) == (8, 40)
 
     @pytest.mark.asyncio
     async def test_put_a_field_resent_unchanged_reports_no_restart(self, client_ctx) -> None:

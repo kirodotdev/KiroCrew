@@ -97,6 +97,26 @@ def test_the_bare_name_and_the_full_path_of_one_binary_are_one_command(
     agent.require_unchanged_derived_spec(snap)
 
 
+@pytest.mark.parametrize("first", ["bare", "full"])
+def test_a_launcher_only_the_child_path_finds_is_one_command(tmp_path, monkeypatch, first):
+    """The gateway's own PATH lacks the launcher's dir (a Dock-launched app), but the
+    kiro-cli child gets the well-known user dirs and starts the bare name from there.
+    The bare name is read on that same search path, so the flip is no change."""
+    home = tmp_path / "home"
+    full = _launcher(home / ".local" / "bin")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    _path_is(monkeypatch, tmp_path / "empty")
+    before, after = (_BARE, full) if first == "bare" else (full, _BARE)
+
+    snap = _load_spanning(tmp_path, monkeypatch, _spec(before), _spec(after))
+
+    try:
+        agent.require_unchanged_derived_spec(snap)
+    except agent.DerivedSpecStale as exc:
+        pytest.fail(f"the respelling ended the load: {exc}")
+
+
 def test_a_link_to_the_same_binary_is_the_same_command(tmp_path, monkeypatch):
     """A path through a link names the file the link leads to, so it is no change either."""
     _launcher(tmp_path / "real")

@@ -19,6 +19,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import served_dist
+from kiro_crew.dashboard.persistence_watchdog import not_saving_cause
 from kiro_crew.platform.update_capability import runs_in_container
 from kiro_crew.release_channel import channel as _release_channel_of_build
 from kiro_crew.safety_override import cached_disabled_approval_modes
@@ -40,7 +42,7 @@ _CONTAINER_SIGN_IN_COMMAND = "docker exec kirocrew kirocrew token"
 
 
 #: The entry point the gateway serves (``server.py``'s ``_DIST_DIR``).
-_SERVED_INDEX = Path(__file__).resolve().parent.parent.parent / "static" / "dist" / "index.html"
+_SERVED_INDEX = served_dist.dist_dir() / "index.html"
 
 
 def served_bundle_id(index: Path | None = None) -> str:
@@ -352,6 +354,10 @@ def status_snapshot(
         "background_turns": (
             background_turns if background_turns is not None else self.background_turn_stats()
         ),
+        # Why new messages are not being saved ("disk_full", "quota",
+        # "read_only"), or None while saving works. Set by the persistence
+        # watchdog; the page shows it as a banner. An in-memory read.
+        "data_home_not_saving": not_saving_cause(),
     }
 
 

@@ -319,10 +319,17 @@ def watcher(bot):
     follow = subs.get("bot_chat.follow")
     apply = follow.callback() if follow is not None else (lambda change: None)
 
-    async def observe(old: KiroCrewConfig, degraded: frozenset[str] = frozenset()) -> None:
-        # What one watcher cycle hands the applier for the write on disk now.
+    async def observe(
+        old: KiroCrewConfig,
+        degraded: frozenset[str] = frozenset(),
+        *,
+        this_read: frozenset[str] = frozenset(),
+    ) -> None:
+        # What one watcher cycle hands the applier for the write on disk now: the
+        # sections *this_read* discarded, and the ones the loader remembers since.
         new = KiroCrewConfig.load()
-        new._degraded_sections = new.degraded_sections | degraded
+        new._degraded_sections = new.degraded_sections | degraded | this_read
+        new._read_degraded_sections = (new._read_degraded_sections or frozenset()) | this_read
         changed = diff_config_docs(watch_document(old), watch_document(new))
         apply(ConfigChange(old=old, new=new, changed=changed))
         # The applier hands the clear to a tracked task; wait for exactly those.
@@ -406,7 +413,7 @@ class TestAnEditOutsideTheDashboard:
         from kiro_crew.config.live import ConfigDeferred
 
         with pytest.raises(ConfigDeferred):
-            await watcher(_edit(model=NEW_MODEL), degraded=frozenset({"agents"}))
+            await watcher(_edit(model=NEW_MODEL), this_read=frozenset({"agents"}))
 
         assert bot.chat.model == OLD_MODEL
 
@@ -418,7 +425,9 @@ class TestAnEditOutsideTheDashboard:
         # The session manager defers on it too, so its factory still holds the old
         # values, and the loader drops the flag once the table reads again.
         with pytest.raises(ConfigDeferred):
-            await watcher(_edit(reasoning_effort="high"), degraded=frozenset({DEGRADED_WORKSPACES}))
+            await watcher(
+                _edit(reasoning_effort="high"), this_read=frozenset({DEGRADED_WORKSPACES})
+            )
 
         assert (bot.chat.model, bot.chat.reasoning_effort) == (OLD_MODEL, "max")
         assert bot.chat._pending_reset_history_key != f"dashboard:{KEY}"
@@ -583,6 +592,77 @@ class TestAChatThatInheritsTheBotsModel:
         )
 
         await _put(bot.app, {"model": "auto"})
+
+        assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
+
+
+class TestAChatWhoseSessionStartedOnAuto:
+    """The chat holds no model of its own and its live session started with the Bot on Auto.
+
+    That session recorded no start model, so a save of the Bot's model queues the
+    restart that moves the chat onto it, as the chat's next turn would.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _started_on_auto(self, bot):
+        _edit(model="")
+        bot.chat.model = ""
+        bot.state.sessions.allocation_requested_model = MagicMock(return_value="")
+
+    @pytest.mark.asyncio
+    async def test_an_editor_save_to_a_model_restarts_it_at_its_next_turn(self, bot):
+        await _put(bot.app, {"model": NEW_MODEL})
+
+        assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
+        # The start record read is the chat's live session's.
+        bot.state.sessions.allocation_requested_model.assert_called_once_with(f"dashboard:{KEY}")
+        bot.state.sessions.reset.assert_not_called()
+        assert (bot.chat.model, bot.chat.reasoning_effort) == ("", "max")
+
+    @pytest.mark.asyncio
+    async def test_a_model_edit_outside_the_dashboard_restarts_it(self, bot, watcher):
+        await watcher(_edit(model=NEW_MODEL))
+
+        assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
+
+    @pytest.mark.asyncio
+    async def test_a_session_that_recorded_its_start_model_is_left_to_the_next_turn(self, bot):
+        # A concrete Default Model: the turn compares it with the Bot's new model.
+        bot.state.sessions.allocation_requested_model = MagicMock(return_value=OLD_MODEL)
+
+        await _put(bot.app, {"model": NEW_MODEL})
+
+        assert not bot.chat._pending_reset_history_key
+
+    @pytest.mark.asyncio
+    async def test_a_chat_already_moved_onto_the_saved_model_is_left_to_the_next_turn(self, bot):
+        # A model picked in the chat moved the live session in place, which leaves
+        # its start record empty; the save clears the pick the session already runs
+        # and queues nothing (the chat's next turn restarts it once).
+        bot.chat.model = NEW_MODEL
+
+        await _put(bot.app, {"model": NEW_MODEL})
+
+        assert bot.chat.model == ""
+        assert not bot.chat._pending_reset_history_key
+
+    @pytest.mark.asyncio
+    async def test_no_live_session_queues_no_reset(self, bot):
+        bot.state.sessions.get_provider = MagicMock(return_value=None)
+
+        await _put(bot.app, {"model": NEW_MODEL})
+
+        assert not bot.chat._pending_reset_history_key
+
+    @pytest.mark.asyncio
+    async def test_a_session_still_starting_is_restarted_too(self, bot):
+        # Nothing is registered yet, and the start in flight began with the Bot on Auto.
+        bot.state.sessions.get_provider = MagicMock(return_value=None)
+        starting = asyncio.get_running_loop().create_future()
+        bot.chat._eager_spawn_task = starting
+
+        await _put(bot.app, {"model": NEW_MODEL})
+        starting.cancel()
 
         assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
 

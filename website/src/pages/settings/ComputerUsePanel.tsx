@@ -1,25 +1,33 @@
+import OwnerOnly from '../../components/OwnerOnly'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { Suspense, lazy, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Lock } from 'lucide-react'
-import { SettingsSection, SettingsCard, SettingsToggle, SettingsInput } from '../../components/settings'
-import { Badge, Btn, FormSkeleton } from '../../components/ui'
+import { SettingsSection, SettingsCard, SettingsToggle, SettingsInput, SettingsSelect, SettingsLearnMore, SETTINGS_CONTENT_MAX_W } from '../../components/settings'
+import { Btn, FormSkeleton } from '../../components/ui'
 import { LockedByPolicyBadge, lockedNote } from '../../components/settingRef/LockedByPolicyBadge'
 import { api } from '../../api/client'
-import type { ComputerUseConfigData, ComputerUseConfigSave, ComputerUsePermissions } from '../../api/client'
+import type { ComputerUseConfigData, ComputerUseConfigSave, ComputerUseSetupDoc } from '../../api/client'
 
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
 import AgentSpecNotRewrittenNotice, { agentSpecNotRewritten } from '../../components/AgentSpecNotRewrittenNotice'
 import { ComputerUseSetupStatus } from './ComputerUseSetupStatus'
-import { SETUP_QUERY_PARAM } from './computerUseSetup'
-import { COMPUTER_USE_SETUP_QK, useComputerUseSetupQuery } from '../../hooks/useComputerUseSetup'
+import { SETUP_QUERY_PARAM, namesRetiredDriver } from './computerUseSetup'
+import { COMPUTER_USE_SETUP_QK } from '../../hooks/useComputerUseSetup'
+import { useDesktopAgentOffered } from '../../hooks/useDesktopAgent'
+import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 
 // The setup dialog opens only on a click (or ?setup=1), so it is its own chunk
 // rather than part of the Settings page bundle.
 const ComputerUseSetupDialog = lazy(() =>
   import('./ComputerUseSetupDialog').then(m => ({ default: m.ComputerUseSetupDialog })),
 )
+
+// The desktop agent's setup steps show only in the macOS desktop app that started
+// this gateway, so they are their own chunk, and Settings search leaves them out.
+const DesktopAgentCard = lazy(() => import('../desktop-agent/DesktopAgentCard'))
 
 const QK = ['computer-use-config']
 /** The locked-by-policy note under the enable, which the switch's description points at. */
@@ -30,6 +38,7 @@ const KEEP_AWAKE_LOCKED_NOTE_ID = 'keep-screen-awake-locked-note'
 const GRANTED = 'granted'
 const DARWIN = 'macos'
 const WINDOWS = 'windows'
+const LINUX = 'linux'
 
 /** Grant states a re-probe cannot change: `granted` is done, and `unsupported`
  *  means there is nothing to grant on this host. `missing` flips when the user
@@ -101,6 +110,16 @@ export function commitNumericDraft(
  * so a language switch re-reads the catalog. */
 
 /**
+ * The settings a save is expected to leave, shown until the PUT answers: the patch
+ * over `prev`, with `live` merged key by key as the PUT merges it, so saving the
+ * switch keeps the frame rate and its choices.
+ */
+export function optimisticConfig(prev: ComputerUseConfigData, patch: Partial<ComputerUseConfigSave>): ComputerUseConfigData {
+  const { live, ...flat } = patch
+  return { ...prev, ...flat, ...(live && prev.live ? { live: { ...prev.live, ...live } } : {}) }
+}
+
+/**
  * Settings → Computer Use.
  *
  * Two shapes:
@@ -112,35 +131,6 @@ export function commitNumericDraft(
  * keystone `computer_use.json`, which the agent can neither read nor write. That
  * is why this panel is the only way to turn the feature on.
  */
-/** The Setup summary on an unsupported Mac, only when the cause is the
- *  open-source driver choice (not offered on macOS): it offers Continue setup,
- *  whose dialog switches back to the built-in driver. */
-function MacUpstreamRecovery({
-  onOpenSetup,
-  permissions,
-  locked,
-}: {
-  onOpenSetup: () => void
-  permissions: ComputerUsePermissions
-  locked: boolean
-}) {
-  const setupQ = useComputerUseSetupQuery()
-  const doc = setupQ.data
-  // A failed read is not "nothing to recover": say so, with Check again. Rendered
-  // here rather than through the status card, whose own query observer would
-  // refetch on mount and flip this branch back to pending in a loop.
-  if (setupQ.isError && !doc) {
-    return (
-      <div className="flex flex-wrap items-center gap-3 pt-2" data-testid="cu-mac-recovery-error">
-        <ErrorNotice className="flex-1 min-w-[16rem]" askAgent message={i18nT('pages.settings.computerUseSetup.status_load_error')} />
-        <Btn onClick={() => void setupQ.refetch()}>{i18nT('pages.settings.computerUseSetup.check_again')}</Btn>
-      </div>
-    )
-  }
-  if (!doc || doc.platform !== 'macos' || doc.driver.kind !== 'upstream' || doc.state !== 'unsupported') return null
-  return <ComputerUseSetupStatus part="summary" onOpenSetup={onOpenSetup} permissions={permissions} locked={locked} handoff />
-}
-
 export function ComputerUsePanel() {
   const qc = useQueryClient()
   const [saveError, setSaveError] = useState('')
@@ -192,7 +182,7 @@ export function ComputerUsePanel() {
     onMutate: async patch => {
       await qc.cancelQueries({ queryKey: QK })
       const prev = qc.getQueryData<ComputerUseConfigData>(QK)
-      if (prev) qc.setQueryData<ComputerUseConfigData>(QK, { ...prev, ...patch })
+      if (prev) qc.setQueryData<ComputerUseConfigData>(QK, optimisticConfig(prev, patch))
       setRestarted(false)
       return { prev }
     },
@@ -215,11 +205,16 @@ export function ComputerUsePanel() {
       // The setup card reads its own document, which the enable switch changes
       // (off <-> the setup state), so it must be read again too.
       if (patch && 'enabled' in patch) void qc.invalidateQueries({ queryKey: COMPUTER_USE_SETUP_QK })
+      // The desktop agent's State carries the screenshot leaf (and Computer Use itself).
+      if (patch && ('desktop_agent_screenshots' in patch || 'enabled' in patch)) void qc.invalidateQueries({ queryKey: DESKTOP_AGENT_STATE_QUERY_KEY })
     },
   })
 
   const cfg = cfgQ.data
-  const busy = saveMut.isPending
+  const held = useOwnerOnlyAction('computer_use.write')
+  const saving = saveMut.isPending
+  const busy = saving || held
+  const desktopAgentOffered = useDesktopAgentOffered()
   // An LTS build ignores the local opt-in; the enable is shown greyed out.
   const locked = cfg?.locked_by_policy === true
   // No policy term can lift the lock: the note names the edition, not a policy.
@@ -229,6 +224,13 @@ export function ComputerUsePanel() {
   const save = (patch: Partial<ComputerUseConfigSave>) => {
     setSaveError('')
     saveMut.mutate(patch)
+  }
+  // Turning on an older gateway whose driver this page no longer knows would run that
+  // driver at the next call, so the switch opens the setup dialog, which asks for a restart.
+  const setEnabled = (on: boolean) => {
+    const doc = on ? qc.getQueryData<ComputerUseSetupDoc>(COMPUTER_USE_SETUP_QK) : undefined
+    if (doc && namesRetiredDriver(doc)) setSetupOpen(true)
+    else save({ enabled: on })
   }
   // Commit a numeric draft (see commitNumericDraft): clamped to the
   // server-published bound rather than sending an out-of-range value the PUT would
@@ -241,41 +243,12 @@ export function ComputerUsePanel() {
     if (bounded !== null) save({ [key]: bounded })
   }
 
-  // Platform tag on the section header, shown in EVERY state (loading, error,
-  // supported, unsupported), so it states the platform reality up front rather
-  // than only in the unsupported-host reason text.
-  //
-  // Both supported platforms drive the full tool set, but they differ in a way the
-  // operator has to know BEFORE enabling: on macOS an element-addressed action is
-  // delivered per-process, while Windows has no per-process input at all — so a
-  // keystroke there takes the operator's keyboard focus and a coordinate click moves
-  // their real cursor. The badge names that, because it is the operator's own
-  // machine and nothing else on this panel would tell them.
-  //
-  // Until `cfg` loads the platform is UNKNOWN, and no badge is shown for it. The
-  // macOS-only wording is not a conservative fallback, it is a false statement on two
-  // of the three platforms: a Windows operator who hits the error branch would be told
-  // the feature is macOS-only and stop, and a Linux one would read the same claim
-  // beside a reason that says otherwise. An absent badge withholds a fact; a wrong one
-  // ends the operator's attempt. `cfg` is also read in the pre-`cfg` states below,
-  // hence the optional chain.
-  const platformBadge = (() => {
-    if (!cfg?.supported) return undefined
-    if (cfg.platform === WINDOWS) {
-      return <Badge variant="muted">{i18nT('pages.settings.computerUsePanel.takes_focus_and_cursor')}</Badge>
-    }
-    if (cfg.platform === DARWIN) {
-      return <Badge variant="muted">{i18nT('pages.settings.computerUsePanel.macos_only')}</Badge>
-    }
-    return undefined
-  })()
-
   // A failed re-read while an answer is already held (the read after a save, as
   // the gateway restarts sessions) leaves the form up, as the Mac recovery card's
   // `isError && !doc` does; only a read that never answered is an error page.
   if (cfgQ.isError && !cfg) {
     return (
-      <SettingsSection title={i18nT('pages.settings.computerUsePanel.computer_use')} badge={platformBadge}>
+      <div className={SETTINGS_CONTENT_MAX_W}>
         <SettingsCard>
           <div className="flex flex-wrap items-center gap-3">
             <ErrorNotice
@@ -288,15 +261,15 @@ export function ComputerUsePanel() {
             <Btn onClick={() => cfgQ.refetch()}>{i18nT('pages.settings.computerUsePanel.retry')}</Btn>
           </div>
         </SettingsCard>
-      </SettingsSection>
+      </div>
     )
   }
 
   if (!cfg) {
     return (
-      <SettingsSection title={i18nT('pages.settings.computerUsePanel.computer_use')} badge={platformBadge}>
+      <div className={SETTINGS_CONTENT_MAX_W}>
         <SettingsCard><FormSkeleton rows={['toggle', 'field', 'field']} /></SettingsCard>
-      </SettingsSection>
+      </div>
     )
   }
 
@@ -319,26 +292,15 @@ export function ComputerUsePanel() {
 
   if (!cfg.supported) {
     return (
-      <SettingsSection title={i18nT('pages.settings.computerUsePanel.computer_use')} badge={platformBadge}>
+      <div className={SETTINGS_CONTENT_MAX_W}>
         {/* This view has no field to type in, so the notice offers the hand-off. */}
         {rereadFailed(true)}
         <SettingsCard>
           <div className="text-[13px] text-muted">
             {cfg.reason || i18nT('pages.settings.computerUsePanel.computer_use_not_available', { platform: cfg.platform })}
           </div>
-          {/* The open-source driver chosen on a Mac, where it is not offered: the
-              setup dialog's Use the built-in driver is the way back, so keep it
-              reachable here (and through ?setup=1). */}
-          {cfg.platform === DARWIN && (
-            <MacUpstreamRecovery onOpenSetup={() => setSetupOpen(true)} permissions={cfg.permissions} locked={locked} />
-          )}
         </SettingsCard>
-        {setupOpen && cfg.platform === DARWIN && (
-          <Suspense fallback={null}>
-            <ComputerUseSetupDialog open={setupOpen} onOpenChange={setSetupOpen} config={cfg} />
-          </Suspense>
-        )}
-      </SettingsSection>
+      </div>
     )
   }
 
@@ -364,17 +326,25 @@ export function ComputerUsePanel() {
 
       {/* One card, like Settings > Browser: the switch, the status in a few
           words and ONE primary action for the current state. */}
-      <SettingsSection title={i18nT('pages.settings.computerUsePanel.computer_use')} badge={platformBadge}>
+      <div className={SETTINGS_CONTENT_MAX_W}>
         {/* No hand-off: the `draftNodes` / `draftWidth` fields in this section are
             live numeric drafts; the navigation would unmount a half-typed limit. */}
         {rereadFailed(false)}
-        <SettingsCard>
+        <OwnerOnly action="computer_use.write" askAgent><SettingsCard>
           <div data-testid="cu-main-card">
             <SettingsToggle
               label={i18nT('pages.settings.computerUsePanel.enable_computer_use')}
-              hint={i18nT('pages.settings.computerUsePanel.let_the_agent_read_desktop_app_windows_through_a')}
+              description={
+                <>
+                  <div>{i18nT('pages.settings.computerUsePanel.enable_note')}</div>
+                  {/* A click the agent asks for as `global` moves the real pointer on every platform. Windows and
+                      Linux have no keyboard of the agent's own either, so typing there takes the owner's focus. */}
+                  {(cfg.platform === WINDOWS || cfg.platform === LINUX) && <div>{i18nT('pages.settings.computerUsePanel.focus_note')}</div>}
+                  {cfg.platform === DARWIN && <div>{i18nT('pages.settings.computerUsePanel.pointer_note')}</div>}
+                </>
+              }
               checked={cfg.enabled}
-              onChange={v => save({ enabled: v })}
+              onChange={setEnabled}
               disabled={busy || locked}
               describedBy={locked ? LOCKED_NOTE_ID : undefined}
             />
@@ -396,11 +366,24 @@ export function ComputerUsePanel() {
               </div>
             )}
           </div>
-        </SettingsCard>
-      </SettingsSection>
-      {setupOpen && (
+        </SettingsCard></OwnerOnly>
+      </div>
+      {setupOpen && !held && (
         <Suspense fallback={null}>
           <ComputerUseSetupDialog open={setupOpen} onOpenChange={setSetupOpen} config={cfg} />
+        </Suspense>
+      )}
+
+      {desktopAgentOffered && (
+        <Suspense fallback={null}>
+          <fieldset role="presentation" disabled={held} className="contents"><DesktopAgentCard
+            computerUseOn={cfg.enabled}
+            permissions={cfg.permissions}
+            configReadAt={cfgQ.dataUpdatedAt}
+            saving={saving}
+            onSave={save}
+            onOpenSystemSettings={() => setPollSince(Date.now())}
+          /></fieldset>
         </Suspense>
       )}
 
@@ -409,7 +392,7 @@ export function ComputerUsePanel() {
         <SettingsCard>
           <SettingsToggle
             label={i18nT('pages.settings.computerUsePanel.attach_screenshots')}
-            description={i18nT('pages.settings.computerUsePanel.also_capture_the_target_window_and_pass_its_file_summary')} hint={i18nT('pages.settings.computerUsePanel.also_capture_the_target_window_and_pass_its_file')}
+            description={i18nT('pages.settings.computerUsePanel.attach_screenshots_note')}
             checked={cfg.attach_screenshot}
             onChange={v => save({ attach_screenshot: v })}
             disabled={busy}
@@ -421,16 +404,11 @@ export function ComputerUsePanel() {
       <SettingsSection title={i18nT('pages.settings.computerUsePanel.more_title')} collapsible>
         <SettingsCard>
           <div data-testid="cu-more">
-            <p className="m-0 pb-2 text-[13px] text-muted">{i18nT('pages.settings.computerUsePanel.computer_use_lets_the_agent_read_any_app_window')}</p>
-            {cfg.platform === WINDOWS && (
-              <p className="m-0 pb-2 text-[13px] text-muted">{i18nT('pages.settings.computerUsePanel.on_windows_keystrokes_take_your_keyboard_focus')}</p>
-            )}
             {/* Owner-only, default off: it also holds off the screen saver and its lock. */}
             {/* no-config-key: keystone computer_use.json field, not a config path */}
             <SettingsToggle
               label={i18nT('pages.settings.computerUsePanel.keep_the_screen_awake_while_computer_use_runs')}
-              description={i18nT('pages.settings.computerUsePanel.keeps_the_display_on_while_the_agent_drives_your_summary')}
-              hint={i18nT('pages.settings.computerUsePanel.keeps_the_display_on_while_the_agent_drives_your')}
+              description={cfg.platform === DARWIN ? i18nT('pages.settings.computerUsePanel.keep_awake_note') : i18nT('pages.settings.computerUsePanel.keep_awake_note_other')}
               checked={cfg.keep_screen_awake}
               onChange={v => save({ keep_screen_awake: v })}
               disabled={busy || keepAwakeLocked}
@@ -442,20 +420,42 @@ export function ComputerUsePanel() {
                 <span>{lockedNote()}</span>
               </div>
             )}
-            {/* Purely visual, and only where it can draw (macOS). */}
+            {/* Purely visual, and only where it can draw (macOS and Windows). */}
             {cfg.cursor_motion_supported && (
               <SettingsToggle
                 label={i18nT('pages.settings.computerUsePanel.show_cursor_motion')}
-                hint={i18nT('pages.settings.computerUsePanel.draw_a_cursor_that_glides_to_each_target_and_pul')}
                 checked={cfg.cursor_motion}
                 onChange={v => save({ cursor_motion: v })}
                 disabled={busy}
               />
             )}
+            {/* The owner's live view: a display preference in config.json, never an enable. */}
+            {cfg.live && (
+              <>
+                <SettingsToggle
+                  label={i18nT('pages.settings.computerUsePanel.live_view')}
+                  configKey="computer_use.live.enabled"
+                  checked={cfg.live.enabled}
+                  onChange={v => save({ live: { enabled: v } })}
+                  disabled={busy}
+                />
+                {cfg.live.enabled && (
+                  <SettingsSelect
+                    label={i18nT('pages.settings.browserPanel.max_fps_label')}
+                    configKey="computer_use.live.max_fps"
+                    value={String(cfg.live.max_fps)}
+                    options={cfg.live.max_fps_choices.map(String)}
+                    optionLabels={cfg.live.max_fps_choices.map(n => i18nT('pages.settings.browserPanel.fps_value', { fps: n }))}
+                    onChange={v => save({ live: { max_fps: Number(v) } })}
+                    disabled={busy}
+                  />
+                )}
+              </>
+            )}
             <SettingsInput
-              label={i18nT('pages.settings.computerUsePanel.max_tree_nodes')}
-              aria-label={i18nT('pages.settings.computerUsePanel.max_tree_nodes')}
-              hint={i18nT('pages.settings.computerUsePanel.how_many_controls_one_window_reading_returns_a_w')}
+              label={i18nT('pages.settings.computerUsePanel.controls_per_window')}
+              aria-label={i18nT('pages.settings.computerUsePanel.controls_per_window')}
+              hint={i18nT('pages.settings.computerUsePanel.more_tokens_tip')}
               type="number"
               value={draftNodes ?? String(cfg.max_tree_nodes)}
               onChange={setDraftNodes}
@@ -472,20 +472,21 @@ export function ComputerUsePanel() {
               onBlur={() => commit('screenshot_max_px', draftWidth, () => setDraftWidth(null))}
               disabled={busy}
             />
-            <ComputerUseSetupStatus
+            <fieldset role="presentation" disabled={held} className="contents"><ComputerUseSetupStatus
               part="details"
               onOpenSetup={() => setSetupOpen(true)}
               onOpenSystemSettings={() => setPollSince(Date.now())}
               permissions={cfg.permissions}
-            />
+            /></fieldset>
           </div>
         </SettingsCard>
       </SettingsSection>
 
-      <p className="flex items-center gap-1.5 mt-4 mb-0 text-[12px] text-muted" data-testid="cu-privacy-footer">
+      <p className="flex items-center gap-1.5 mt-4 mb-0 px-4 text-[12px] text-muted" data-testid="cu-privacy-footer">
         <Lock size={12} className="shrink-0" aria-hidden />
-        {i18nT('pages.settings.computerUsePanel.privacy_footer')}
+        {i18nT('pages.settings.computerUsePanel.password_footer')}
       </p>
+      <SettingsLearnMore doc="computer-use.md" />
     </>
   )
 }

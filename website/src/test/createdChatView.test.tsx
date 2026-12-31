@@ -44,6 +44,9 @@ vi.mock('../api/client', () => ({
   }),
 }))
 
+const forwardToMain = vi.hoisted(() => vi.fn())
+vi.mock('../utils/filePopout', async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), forwardToMain }))
+
 // The shell hook's unrelated collaborators: agent lists, instance panes and
 // the palette trigger read the network or the provider context.
 vi.mock('../hooks/useAgents', () => ({ useAgents: () => ({ agents: [], defaultAgent: '' }) }))
@@ -64,6 +67,8 @@ import { useShellKeyboard } from '../shell/shortcuts/shellKeyboard'
 import { setAgentSwitchNotice } from '../store/chatSlice'
 import EmbedTabStrip from '../components/EmbedTabStrip'
 import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
+import { handTextToMain, showCreatedChat, type CreatedChatView } from '../lib/createdChatView'
+import { loadDrafts } from '../utils/chatDrafts'
 
 const ORIGIN = 'chat-a'
 const OTHER = 'chat-b'
@@ -108,6 +113,7 @@ beforeEach(() => {
   sessionStorage.clear()
   navigateSpy.mockClear()
   focusSpy.mockClear()
+  forwardToMain.mockClear()
   held = deferred<unknown>()
   mocks.createChatSlot.mockReset().mockReturnValue(held.promise)
 })
@@ -492,5 +498,37 @@ describe('a page that starts holding a draft during the create', () => {
     await act(async () => { held.resolve({ key: NEW }) })
     await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/chat'))
     expect(guard).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('text for a new chat from a window of its own', () => {
+  it.each([
+    ['/popout/artifact/map', 'handed'],
+    ['/popout/file?path=notes.md', 'handed'],
+    ['/popout/terminal', 'handed'],
+    ['/popout/chat/lake?sid=chat-a', null], // shows the chat itself
+    ['/popout/app/projects', null], // its frame hands `/chat` over
+    ['/schedule', null],
+  ])('%s: kept as the draft, and the main window asked without the text: %s', (address, handed) => {
+    goTo(address)
+    expect(handTextToMain(NEW, 'plan the picnic')).toBe(handed)
+    expect(loadDrafts()[NEW]).toBe(handed ? 'plan the picnic' : undefined)
+    expect(forwardToMain.mock.calls).toEqual(handed ? [[{ path: '/chat', slotKey: NEW, leaveSplit: true }]] : [])
+  })
+})
+
+describe('a create shown in a frame', () => {
+  const view = (from: string): CreatedChatView => ({ slot: { key: NEW } as ChatSlot, shown: true, opened: true, from, prefillStaged: false })
+
+  it.each(['/popout/terminal', '/embed/sessions', '/desktop-agent'])('leaves the %s frame where it is', from => {
+    const navigate = vi.fn()
+    expect(showCreatedChat(view(from), navigate)).toBe(true)
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('brings a dashboard page to the chat', () => {
+    const navigate = vi.fn()
+    expect(showCreatedChat(view('/settings'), navigate)).toBe(true)
+    expect(navigate).toHaveBeenCalledWith('/chat')
   })
 })

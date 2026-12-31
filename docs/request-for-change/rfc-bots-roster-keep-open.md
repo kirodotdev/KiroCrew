@@ -1,6 +1,6 @@
 ---
 title: Keep the Bots roster open on every visit, with an opt-in switch kept per browser
-status: implemented
+status: superseded
 author: jingchaodev, with Kiro Crew
 created: 2026-12-08
 last-audited: 2026-12-09
@@ -11,6 +11,8 @@ tracking-issues: [45710]
 supersedes: []
 superseded-by: []
 ---
+
+> **Superseded 2026-12-21** by [#56353](https://github.com/kirodotdev/KiroCrew/issues/56353), asked for by maintainer zezhexu: the switch and the switcher's "Always keep it open" are removed, and the roster's open state itself is kept per browser (localStorage `mc-members-roster-pinned`). A browser that had the switch on starts with the roster open, once.
 
 # RFC: Keep the Bots roster open on every visit
 

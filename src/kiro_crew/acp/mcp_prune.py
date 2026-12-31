@@ -25,6 +25,7 @@ from kiro_crew.acp.mcp_session_report import McpSessionReport, sanitize_sink_tex
 from kiro_crew.acp.mcp_startable import PrunedServer, prune_unstartable
 from kiro_crew.agent_files import AGENT_FILENAME, WORKER_AGENT_FILENAME
 from kiro_crew.mcp_dropped_servers import load_dropped
+from kiro_crew.mcp_provenance import is_missing_mute
 from kiro_crew.mcp_utils import mcp_server_alias
 
 # The client's logger name: these lines have always been filed under it.
@@ -36,6 +37,7 @@ __all__ = [
     "record_pruned",
     "seed_lag_dropped",
     "spec_dropped_servers",
+    "stub_lost_dropped",
 ]
 
 
@@ -104,8 +106,16 @@ def spec_dropped_servers(agent: str | None, spec: Any) -> tuple[PrunedServer, ..
     snapshot) still defines. Each name and reason is bounded like an array prune's
     entry; :func:`record_pruned` caps the count with the pruned ones.
 
-    Blocking (one small file read) and non-raising: callers run it in the hop that
-    already snapshots the spec, and an unreadable record reads as nothing dropped.
+    A server some MCP scope switches off now is left out, as doctor and the MCP page
+    leave it out: a toggle runs no rebuild, so the record can predate the switch, and
+    a rebuild records no switched-off server. The worker never rebuilds the default
+    agent before it starts, so without this its session names the server as failed
+    until something else does.
+
+    Blocking (one small file read, and the MCP scope files when the record names a
+    server) and non-raising: callers run it in the hop that already snapshots the
+    spec, an unreadable record reads as nothing dropped, and an unreadable scope
+    switches nothing off.
     """
     if agent not in _DEFAULT_SERVER_AGENTS:
         return ()
@@ -114,8 +124,19 @@ def spec_dropped_servers(agent: str | None, spec: Any) -> tuple[PrunedServer, ..
     except Exception:
         logger.debug("dropped-server record unreadable", exc_info=True)
         return ()
+    if not dropped:
+        return ()
+    from kiro_crew.mcp_cleanup import mcp_scope_muted_aliases
+
+    muted = mcp_scope_muted_aliases()
     servers = spec.get("mcpServers") if isinstance(spec, dict) else None
-    defined = servers if isinstance(servers, dict) else {}
+    # An entry the rebuild kept muted only because its program was not found is
+    # still a drop: the spec holds its declaration, not a server that starts.
+    defined = {
+        k: v
+        for k, v in (servers if isinstance(servers, dict) else {}).items()
+        if not is_missing_mute(v)
+    }
     # The record keeps the raw config key (``npm:@playwright/mcp``); the spec, its
     # ``@`` refs and the session report use the slash-free alias. Keyed by alias,
     # so the report and the ref guard name one server once.
@@ -127,12 +148,13 @@ def spec_dropped_servers(agent: str | None, spec: Any) -> tuple[PrunedServer, ..
             sanitize_sink_text(alias, MCP_REPORT_NAME_CAP),
             sanitize_sink_text(
                 "command not found (install it, or fix the command on the MCP Servers "
-                f"page): {command}",
+                f"page): {command}; restart Kiro Crew if you installed it after the "
+                "gateway started",
                 MCP_REPORT_ERROR_CAP,
             ),
         )
         for alias, command in sorted(by_alias.items())
-        if alias not in defined
+        if alias not in defined and alias not in muted
     )
 
 
@@ -147,6 +169,19 @@ def seed_lag_dropped(servers: list[Any]) -> tuple[PrunedServer, ...]:
         PrunedServer(sanitize_sink_text(e["name"], MCP_REPORT_NAME_CAP), SEED_LAG_REASON)
         for e in servers
         if isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"]
+    )
+
+
+#: Why a pi worker's server is not in its session when the gateway stub its spec entry
+#: was withheld for is missing at this start: the next start looks the stub up again.
+STUB_LOST_REASON = "Kiro Crew had no gateway stub for it at this start (start a new session)"
+
+
+def stub_lost_dropped(names: Any) -> tuple[PrunedServer, ...]:
+    """Each of *names*, servers whose reserved gateway stub this start lacks, as pruned."""
+    return tuple(
+        PrunedServer(sanitize_sink_text(name, MCP_REPORT_NAME_CAP), STUB_LOST_REASON)
+        for name in sorted(names)
     )
 
 

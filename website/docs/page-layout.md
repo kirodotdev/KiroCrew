@@ -57,6 +57,8 @@ row. Put page-level buttons there rather than in the first `Card`.
 
 ### Settings groups: a heading over one box
 
+How much text a row may carry: [frontend-conventions § Settings pages](frontend-conventions.md#settings-pages-a-name-and-a-control).
+
 Every Settings group is a heading, an optional one-line description, then ONE
 rounded box whose direct children are rows split by hairlines. The page itself is
 never wrapped in a card. All groups share one content width
@@ -77,7 +79,9 @@ never wrapped in a card. All groups share one content width
 - **One indent.** A group heading, its description and any loose note between the
   heading and the box start at the row text's inset (16px), never at the box
   edge. Draw a heading with `SettingsSection` or `SettingsGroupHeader`, not a bare
-  `h4`: those two are the only owners of the indent. Loose text inside a
+  `h4`: those two are the only owners of the indent. A control that acts on the
+  whole group, such as an Open for what the heading names, goes at the heading's
+  right end (`SettingsSection` `action`), not in a row of its own. Loose text inside a
   `SettingsSection` body gets the indent from the body itself.
 - **No box inside a box.** A `SettingsCard` or a grouped `Card` drawn inside
   another box loses its own frame (`index.css`, `[data-settings-box]`). A row
@@ -386,7 +390,9 @@ Every dock root carries two CSS variables, set by that same measurement, for a
 card in the dock that has to stay inside a short pane. `--chat-pane-h` is the
 pane's height: the smaller of the transcript scroller's box and the box the
 dock floats in. `--chat-dock-rest` is the height of everything in the dock
-other than the card that marks itself with `data-dock-card`. Such a card caps
+other than the card that marks itself with `data-dock-card`. With no such card
+in the dock nothing reads them, so a pane that changes height over some frames
+writes them once, when it has come to rest. Such a card caps
 itself with `DOCK_CARD_MAX_H` (`composerDockMetrics.ts`): the smaller of half
 the window and what the pane has left after the rest of the dock and a strip
 of conversation. Half the window binds in a pane as tall as the window, so the

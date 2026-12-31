@@ -144,6 +144,23 @@ def _launcher_works(path: Path) -> bool:
     return path.is_file() and os.access(path, os.X_OK) and _bin_is_usable(path)
 
 
+def _is_bundle_launcher(path: str) -> bool:
+    """Whether *path* is the Windows bundle's ``bin\\kirocrew.cmd`` or ``.exe``.
+
+    The ``.exe`` is told from a pip console script by sitting in ``bin\\`` beside
+    the bundle's ``kirocrew.cmd``.
+    """
+    # Windows names ignore case, and ``shutil.which`` spells the suffix as PATHEXT does.
+    if path.lower().endswith(".cmd"):
+        return True
+    launcher = Path(path)
+    return (
+        launcher.name.lower() == "kirocrew.exe"
+        and launcher.parent.name.lower() == "bin"
+        and launcher.with_name("kirocrew.cmd").is_file()
+    )
+
+
 def _kirocrew_bin_subpath(root: Path) -> Path:
     """The console-script path under an install ``root`` for this OS.
 
@@ -154,7 +171,11 @@ def _kirocrew_bin_subpath(root: Path) -> Path:
     ``kirocrew-cron`` / ``kirocrew-core`` MCP servers (``command not found:
     .../bin/kirocrew``). Branch on the platform so both layouts resolve.
 
-    On Windows a relocatable ``bin\\kirocrew.cmd`` shim is preferred over the
+    The bundle's ``bin\\kirocrew.exe`` comes first: callers pass free text to
+    what this returns, and cmd.exe cuts a ``.cmd``'s command line at the first
+    line break.
+
+    Next, a relocatable ``bin\\kirocrew.cmd`` shim is preferred over the
     pip-generated ``Scripts\\kirocrew.exe`` when it exists. pip drops a
     console-script ``.exe`` in ``Scripts\\``, but distlib embeds the ABSOLUTE
     interpreter path of the machine that built it, so inside a shipped bundle
@@ -164,11 +185,14 @@ def _kirocrew_bin_subpath(root: Path) -> Path:
     (``packaging/build-desktop.sh``) deletes that ``.exe`` and writes a
     ``Scripts\\kirocrew.cmd`` copy of the shim instead; a bundle built
     without that step still carries it. The Electron resolver
-    (``website/electron/find-bin.js``) ranks them the same way — keep the two
-    in sync. Plain pip installs ship no ``bin\\kirocrew.cmd``, so they keep
+    (``website/electron/find-bin.js``) ranks the ``.cmd`` and ``Scripts\\`` the
+    same way, and unwraps the ``.cmd`` to ``python.exe`` before it runs it. Plain pip installs ship no ``bin\\kirocrew.cmd``, so they keep
     resolving ``Scripts\\kirocrew.exe`` via the fallback.
     """
     if platform_compat.IS_WINDOWS:
+        launcher = root / "bin" / "kirocrew.exe"
+        if launcher.is_file() and _is_bundle_launcher(str(launcher)):
+            return launcher
         cmd_shim = root / "bin" / "kirocrew.cmd"
         if cmd_shim.is_file():
             return cmd_shim
@@ -333,6 +357,23 @@ def _resolve_kirocrew_bin() -> str:
 
 
 def _kirocrew_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
+    """:func:`_resolve_mcp_invocation`, resolved once per *subcommand* in one rebuild.
+
+    A rebuild names the same launch in every spec it writes
+    (``spec_rebuild_memo``). Outside a rebuild it is resolved on
+    every call. Each caller gets its own argument list.
+    """
+    from kiro_crew.build_reuse import reuse  # noqa: PLC0415  package init imports this module
+
+    command, args = reuse(
+        ("agent.mcp_invocation", subcommand),
+        lambda: _resolve_mcp_invocation(subcommand),
+        weight=lambda kept: len(kept[0]) + sum(map(len, kept[1])),
+    )
+    return command, list(args)
+
+
+def _resolve_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
     """Resolve a CWD- and shebang-independent invocation for a built-in
     MCP server (``kirocrew-cron`` / ``kirocrew-core``).
 
@@ -350,8 +391,8 @@ def _kirocrew_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
     kiro_crew`` dispatches the same CLI as the ``kirocrew`` console script
     while keeping the spawn CWD off ``sys.path``.
 
-    A resolved ``bin\\kirocrew.cmd`` (the Windows bundle's relocatable shim,
-    see :func:`_kirocrew_bin_subpath`) is unwrapped to the sibling
+    A resolved bundle launcher (``bin\\kirocrew.exe`` or ``.cmd``, see
+    :func:`_kirocrew_bin_subpath`) is unwrapped to the sibling
     interpreter — ``<root>\\python.exe -s -P -m kiro_crew <sub>`` — instead of
     being emitted verbatim. This mirrors ``website/electron/main.js``, which
     refuses to spawn the shim it resolved (Node's ``spawn()`` rejects
@@ -365,8 +406,8 @@ def _kirocrew_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
 
     For a chat server in :data:`_OO_MCP_SUBCOMMANDS`, a pip console script is
     unwrapped to the interpreter its shebang names -- ``<python> [-s] -OO -X
-    pycache_prefix=<dir> -P -m kiro_crew <sub>`` -- because a console script
-    cannot take ``-OO``. ``<dir>`` is the gateway-filled opt-2 cache inside the
+    no_debug_ranges -X pycache_prefix=<dir> -P -m kiro_crew <sub>`` -- because a
+    console script cannot take ``-OO``. ``<dir>`` is the gateway-filled opt-2 cache inside the
     sandbox-sealed package directory (:mod:`kiro_crew.opt2_pycache`), used only once
     its fill completed; until then, and for an unsealed or unwritable install, the
     console script stays. Every other launcher and server keeps the forms above.
@@ -375,7 +416,7 @@ def _kirocrew_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
     if bin_path == "kirocrew":  # unresolved sentinel from _resolve_kirocrew_bin
         argv = platform_compat.isolated_python_argv("-P", "-m", "kiro_crew", subcommand)
         return argv[0], argv[1:]
-    if bin_path.endswith(".cmd"):
+    if _is_bundle_launcher(bin_path):
         interpreter = Path(bin_path).parent.parent / "python.exe"
         if _interpreter_runnable(interpreter):
             # ``-P`` keeps the spawn CWD off ``sys.path`` on every supported
@@ -397,6 +438,8 @@ def _kirocrew_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
         if cache is not None:
             argv = platform_compat.isolated_python_argv(
                 "-OO",
+                "-X",
+                opt2_pycache.NO_DEBUG_RANGES,
                 "-X",
                 f"pycache_prefix={cache}",
                 "-P",
@@ -479,7 +522,9 @@ def ensure_kirocrew_on_path(
     terminal command. This mirrors that symlink step in Python so it runs from
     ``kirocrew setup``. Best-effort and idempotent:
 
-    * No-op if ``kirocrew`` already resolves on PATH to the same binary.
+    * No-op if ``kirocrew`` already resolves on PATH to the same binary. Unless
+      ``claim_existing`` is set, both PATH checks leave out the crew home's own
+      ``kirocrew-bin`` directory.
     * No-op if no concrete binary can be resolved (nothing to point at).
     * No-op if a launcher for a DIFFERENT install is there and still works,
       unless ``claim_existing`` says the user asked for this one by name.
@@ -554,6 +599,32 @@ def ensure_kirocrew_on_path(
 
     # Already reachable on PATH as the same binary? Then there's nothing to do.
     existing = shutil.which("kirocrew")
+    # A gateway start judges the user's PATH, without the crew home's own
+    # `kirocrew-bin` directory: `env.augmented_path` puts it first on every agent
+    # PATH, so a gateway a Bot restarts inherits it, yet no terminal PATH holds
+    # it. Its one entry is this install's own launcher, so counting it would read
+    # "already on PATH" (or "another install owns it") while ~/.local/bin/kirocrew
+    # is missing or dangling. `kirocrew setup` (`claim_existing`) keeps the plain
+    # lookup, so a setup run from a Bot's shell never takes the name from another
+    # install's working launcher.
+    # shortcut: such a setup does not repair a dangling shim either; a setup run
+    # from a terminal does.
+    if existing and not claim_existing:
+        from kiro_crew.env import _own_kirocrew_dirs  # noqa: PLC0415  import cycle
+
+        # Real paths on both sides: the PATH entry was spelled by the process that
+        # built the agent PATH, which may reach the home through another link.
+        own_dirs = {os.path.normcase(os.path.realpath(d)) for d in _own_kirocrew_dirs()}
+        if (
+            os.path.normcase(os.path.realpath(os.path.dirname(os.path.abspath(existing))))
+            in own_dirs
+        ):
+            user_path = os.pathsep.join(
+                entry
+                for entry in (os.environ.get("PATH") or os.defpath).split(os.pathsep)
+                if not entry or os.path.normcase(os.path.realpath(entry)) not in own_dirs
+            )
+            existing = shutil.which("kirocrew", path=user_path)
     if existing and os.path.realpath(existing) == os.path.realpath(target):
         return None
 
@@ -716,6 +787,10 @@ def _refresh_windows_forwarder(directory: Path, target: str | None) -> str | Non
         remove_set_aside(directory)
     body = None
     payload = None
+    if target is not None and target.lower().endswith(".exe") and _is_bundle_launcher(target):
+        # The batch entry stands in while no new .exe is run, or where one is
+        # blocked, so it never runs the bundle's.
+        target = str(Path(target).with_name("kirocrew.cmd"))
     if target is not None:
         inside = os.path.normcase(os.path.dirname(os.path.abspath(target))) == os.path.normcase(
             os.path.abspath(directory)

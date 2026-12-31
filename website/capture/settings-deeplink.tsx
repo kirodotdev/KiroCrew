@@ -10,12 +10,12 @@
  *
  * The Voice tab is the surface that makes ownership visible, because it holds
  * two collapsible groups and one is NESTED in the other: `PushToTalkConfig`'s
- * "Start dictation with a key" is the last child of "Fine-tuning". A reveal
+ * "Dictation key" is the last child of "Fine-tuning". A reveal
  * that is not scoped to the group holding the target opens both.
  *
  * Scenes: ?scene=plain    -> an ordinary visit (/settings/voice); Fine-tuning
  *                            stays collapsed, Streaming is not on the page.
- *         ?scene=deeplink  -> /settings/voice?highlight=voice.streaming; only
+ *         ?scene=deeplink  -> /settings/voice?highlight=voice.show-words-while-i-speak; only
  *                            the owning group reveals and the row is ringed.
  * Theme:  &theme=dark|light
  */
@@ -26,6 +26,7 @@ import { MemoryRouter } from 'react-router-dom'
 
 import { initI18n } from '../src/i18n'
 import { store } from '../src/store'
+import { api } from '../src/api/client'
 import { useSettingHighlight } from '../src/hooks/useSettingHighlight'
 import SttSettings from '../src/pages/settings/SttSettings'
 import '../src/index.css'
@@ -37,12 +38,12 @@ const scene = params.get('scene') === 'deeplink' ? 'deeplink' : 'plain'
 document.documentElement.setAttribute('data-theme', params.get('theme') || 'dark')
 
 const entry = scene === 'deeplink'
-  ? '/settings/voice?highlight=voice.streaming'
+  ? '/settings/voice?highlight=voice.show-words-while-i-speak'
   : '/settings/voice'
 
 // What the real `api.sttConfig()` / `api.sttStatus()` would answer, seeded
-// straight into the cache (staleTime Infinity) so the queryFns never fire and
-// the panel renders its rows on the first commit. Mirrors the test's fixture.
+// straight into the cache (staleTime Infinity) so the panel renders its rows on
+// the first commit. Mirrors the test's fixture.
 const sttConfig = {
   enabled: true,
   provider: 'local',
@@ -82,6 +83,8 @@ const qc = new QueryClient({
 })
 qc.setQueryData(['sttConfig'], sttConfig)
 qc.setQueryData(['sttStatus'], sttStatus)
+// The panel re-reads the status on every mount, whatever the staleTime.
+api.sttStatus = async () => sttStatus
 
 function Probe() {
   useSettingHighlight()

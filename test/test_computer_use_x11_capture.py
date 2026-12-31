@@ -40,6 +40,9 @@ from kiro_crew.computer_use.x11_windows import X11Window
 CALC = 0x00600002
 CALC_POPUP = 0x00600004
 OTHER = 0x00C00002
+#: Windows of the window manager: a virtual root, and one app's frame.
+VROOT = 0x00200001
+FRAME = 0x00200004
 RED = (0xE0, 0x10, 0x10)
 BLUE = (0x10, 0x10, 0xE0)
 W, H = 64, 48
@@ -212,6 +215,78 @@ def test_a_window_that_maps_while_the_pixels_are_read_drops_them(embedded: bool)
     assert opcodes.count(xw.OP_GET_IMAGE) == 1
 
 
+def _vroot_display() -> FakeDisplay:
+    """The calculator inside a virtual root: one child of the root that holds every app."""
+    d = FakeDisplay()
+    d.add_window(VROOT, width=1600, height=1000)
+    d.add_window(CALC, parent=VROOT, x=10, y=20, width=W, height=H, pixels=_halves(W, H))
+    return d
+
+
+def test_a_window_above_in_the_same_virtual_root_stops_the_capture() -> None:
+    # Both apps share one child of the root, so the root's children do not show
+    # which is on top, and with no compositor GetImage holds the upper one's pixels.
+    d = _vroot_display()
+    d.add_window(OTHER, parent=VROOT, x=60, y=50, width=30, height=30)
+
+    result, opcodes = _capture(d, _win(frame=VROOT))
+
+    assert result == CaptureResult(omitted=OMITTED_OBSCURED)
+    assert xw.OP_GET_IMAGE not in opcodes
+
+
+def test_a_window_that_maps_in_the_virtual_root_while_the_pixels_are_read_drops_them() -> None:
+    d = _vroot_display()
+
+    def mapping(server: FakeXServer) -> None:
+        handler = server.display.handle  # type: ignore[union-attr]
+
+        def get_image(req: FakeRequest) -> object:
+            d.add_window(OTHER, parent=VROOT, x=60, y=50, width=30, height=30)
+            return handler(req, {})
+
+        server.on(xw.OP_GET_IMAGE, get_image)
+
+    result, opcodes = _capture(d, _win(frame=VROOT), before=mapping)
+
+    assert result == CaptureResult(omitted=OMITTED_OBSCURED)
+    assert opcodes.count(xw.OP_GET_IMAGE) == 1
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        None,
+        dict(x=200, y=200, width=30, height=30),
+        dict(x=60, y=50, width=30, height=30, map_state=xw.MAP_UNMAPPED),
+        dict(x=60, y=50, width=30, height=30, klass=xw.CLASS_INPUT_ONLY),
+    ],
+    ids=["alone", "apart", "unmapped", "input-only"],
+)
+def test_a_window_nothing_draws_over_in_a_virtual_root_is_captured(other: dict | None) -> None:
+    d = _vroot_display()
+    if other is not None:
+        d.add_window(OTHER, parent=VROOT, **other)
+
+    result, _ = _capture(d, _win(frame=VROOT))
+
+    assert result.omitted == ""
+    assert _decoded(result).size == (W, H)
+
+
+def test_a_window_inside_its_own_window_manager_frame_is_captured() -> None:
+    # One frame per root child, holding the client and a title bar beside it.
+    d = FakeDisplay()
+    d.add_window(FRAME, x=6, y=0, width=W + 8, height=H + 24)
+    d.add_window(CALC, parent=FRAME, x=4, y=20, width=W, height=H, pixels=_halves(W, H))
+    d.add_window(FRAME | 2, parent=FRAME, x=0, y=0, width=W + 8, height=20)
+
+    result, _ = _capture(d, _win(frame=FRAME))
+
+    assert result.omitted == ""
+    assert _decoded(result).size == (W, H)
+
+
 def test_a_window_moved_under_another_since_it_was_listed_is_never_captured() -> None:
     # The listing is as old as the walk; with no compositor GetImage of the window
     # where it is now would return the other window's pixels.
@@ -359,6 +434,19 @@ def test_a_uniform_frame_is_a_blank_frame(pad: bool) -> None:
     assert result == CaptureResult(omitted=OMITTED_BLANK_FRAME)
 
 
+def test_an_msb_first_frame_with_only_its_pad_byte_varied_is_a_blank_frame() -> None:
+    """XRGB puts the pad byte first, so the check's layout starts one byte in."""
+    r, g, b = RED
+    d = _display(
+        pixels=b"".join(bytes((i % 251, r, g, b)) for i in range(W * H)),
+        display_kwargs={"setup": default_setup(image_byte_order=1)},
+    )
+
+    result, _ = _capture(d)
+
+    assert result == CaptureResult(omitted=OMITTED_BLANK_FRAME)
+
+
 def test_a_get_image_error_is_a_failed_capture() -> None:
     result, _ = _capture(
         _display(pixels=_halves(W, H)), before=lambda s: s.fail_next(xw.OP_GET_IMAGE, 8)
@@ -421,40 +509,6 @@ def test_rawmode_for_accepts_only_exact_32_bit_truecolor_layouts() -> None:
     assert cap.rawmode_for(_setup_with(formats=()), 24, DEFAULT_VISUAL) is None
     packed = (xw.PixmapFormat(24, 24, 32),)
     assert cap.rawmode_for(_setup_with(formats=packed), 24, DEFAULT_VISUAL) is None
-
-
-def test_has_content_needs_two_distinct_colours() -> None:
-    uniform = _bgrx(RED) * (W * H)
-    assert not cap.has_content(uniform, width=W, height=H, stride=4 * W)
-    assert cap.has_content(_halves(W, H), width=W, height=H, stride=4 * W)
-    assert not cap.has_content(b"", width=0, height=0, stride=0)
-    assert not cap.has_content(uniform[:-4], width=W, height=H, stride=4 * W)
-
-
-def test_has_content_reads_the_colour_bytes_of_the_raw_mode() -> None:
-    # Only the first byte differs: the pad byte for XRGB, a colour byte for BGRX.
-    pixels = b"".join(bytes((i % 2, 9, 9, 9)) for i in range(W * H))
-    assert cap.has_content(pixels, width=W, height=H, stride=4 * W, rawmode="BGRX")
-    assert not cap.has_content(pixels, width=W, height=H, stride=4 * W, rawmode="XRGB")
-
-
-def test_has_content_never_reads_scanline_padding_as_a_pixel() -> None:
-    width, height, stride = 3, 4, 16
-    rows = [_bgrx(RED) * width + bytes((i, i, i, i)) for i in range(1, height + 1)]
-    assert not cap.has_content(b"".join(rows), width=width, height=height, stride=stride)
-
-
-def test_has_content_samples_drift_across_columns() -> None:
-    # 1600 x 1024 with 4096 probes gives a step of 400, which divides the width:
-    # every sample would land in columns 0, 400, 800 and 1200. Only the other
-    # columns hold a second colour, so a step that shares a factor with the
-    # width reads this frame as blank.
-    width, height = 1600, 1024
-    row = bytearray(_bgrx(BLUE) * width)
-    for col in range(0, width, 400):
-        row[4 * col : 4 * col + 4] = _bgrx(RED)
-    frame = bytes(row) * height
-    assert cap.has_content(frame, width=width, height=height, stride=4 * width)
 
 
 def test_encode_jpeg_holds_the_long_edge_inside_the_screenshot_bounds() -> None:

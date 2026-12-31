@@ -170,9 +170,14 @@ def set_project(name: str, args: dict[str, Any]) -> str:
         {"project": args.get("path", ""), "clear": bool(args.get("clear"))},
         "Project change requested for this session. It takes effect on the "
         "next message (cold-start with the new CWD and project steering) only "
-        "when a person sent this turn and the path is valid and permitted. "
+        "when a person sent this turn, the path is valid and permitted, and no "
+        "background job runs in this chat (the restart would stop it). "
         f"{_REFUSED_TURNS}. An invalid or sensitive path is rejected when this "
-        "turn's result is processed.",
+        "turn's result is processed. Tell the person the change was requested, not "
+        "done. In a dashboard chat, if the change is refused, your next turn starts "
+        "with that refusal; the person may not have seen it, so tell them then. A "
+        "turn without a dashboard chat (a messaging channel) cannot switch projects "
+        "at all.",
     )
 
 
@@ -263,8 +268,8 @@ def section_marker(name: str, args: dict[str, Any]) -> str:
         },
         "Section end requested. If this turn is user-facing, it is recorded at "
         "the end of this turn, after this turn's closing message — but this tool "
-        "does not apply it, so do not assume it was recorded. The dashboard does "
-        "not show section ends yet, so do not tell the user one appeared. It "
+        "does not apply it, so do not assume it was recorded. The dashboard draws "
+        "section ends only when the user turns on Show section markers. It "
         "changes only the transcript — no model context is dropped.",
     )
 

@@ -343,6 +343,138 @@ def test_a_live_queue_on_an_interrupted_session_is_still_left_to_the_runner(tmp_
     assert out["skipped"] == [{"slot": "live", "code": "slot_queue_pending"}]
 
 
+def _cut_long_turn(state, meta: dict | None = None, role: str = "user"):
+    """One request and 600 tool rows, cut by a restart and restored twice.
+
+    A restore keeps the newest 500 rows, so the window holds tool rows and the
+    restart's error row, and the request is among the rows older than it.
+    """
+    from kiro_crew.dashboard.chat_persistence import (
+        _rehydrate_slot_from_history,
+        _save_slot_to_history,
+    )
+
+    slot = state.get_or_create_slot("long")
+    slot.append(role, "audit every page", "msg msg-u", meta=meta)
+    for i in range(600):
+        slot.append("tool", f"read page {i}", "tool", meta={"done": True})
+    slot._turn_in_flight_generation = 7
+    for _ in range(2):
+        assert _save_slot_to_history(state, slot, force=True)
+        del state._slots["long"]
+        slot = _rehydrate_slot_from_history(state, "long")
+    assert not any(m["role"] == "user" for m in slot.messages)
+    assert slot._disk_older_durable_count > 0
+    return slot
+
+
+@pytest.mark.parametrize("card", [False, True])
+def test_a_turn_longer_than_the_window_is_resumed_as_its_request_ran(tmp_path, dispatched, card):
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+
+    state = _make_state(tmp_path)
+    slot = _cut_long_turn(state, {CARD_ORIGIN_META_KEY: True} if card else None)
+
+    out = _run(state)
+
+    assert out["resumed"] == ["long"]
+    # The row the in-chat Resume button reads gives the guard's answer.
+    assert slot.to_dict().get("has_conversation") is True
+    (entry,) = list(slot._queue)
+    assert entry["content"] == _MANUAL_RESUME_MSG
+    # A card's request continues as a card turn, with no person's authority.
+    assert entry["meta"].get(CARD_ORIGIN_META_KEY) is (True if card else None)
+    assert bool(entry.get("_directive_user_origin")) is not card
+
+
+@pytest.mark.parametrize(
+    ("outside", "card"),
+    [(False, False), (True, False), (None, True)],
+    ids=["ran-in-the-chats-mode", "ran-as-an-outside-text", "does-not-say"],
+)
+def test_a_webhook_chat_cut_in_its_first_turn_goes_on_as_that_turn_ran(
+    tmp_path, dispatched, outside, card
+):
+    """The webhook's message is the only request in the chat. The continuation keeps the
+    mode its turn ran with, and never gets a person's authority."""
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+    from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("hook")
+    said = {} if outside is None else {OUTSIDE_TEXT_META_KEY: outside}
+    slot.append("inject", "report the build", "msg", meta={"injectKind": "webhook", **said})
+    slot.append("tool", "echo a", "tool", meta={"done": True})
+    slot.append("error", "cut", "msg", meta={"kind": "gateway_restart_interruption"})
+    assert slot.to_dict().get("has_conversation") is True
+
+    out = _run(state)
+
+    assert out["resumed"] == ["hook"]
+    (entry,) = list(slot._queue)
+    assert entry["content"] == _MANUAL_RESUME_MSG
+    assert entry["meta"].get(CARD_ORIGIN_META_KEY) is (True if card else None)
+    assert entry["meta"][OUTSIDE_TEXT_META_KEY] is bool(outside)
+    assert not entry.get("_directive_user_origin")
+
+
+def test_a_long_turn_with_no_request_on_disk_continues_with_a_cards_limits(tmp_path, dispatched):
+    """A heartbeat prompt opened the turn, so no request row is among the older rows:
+    the chat resumes as its row says, and the continuation has no person's authority."""
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+
+    state = _make_state(tmp_path)
+    slot = _cut_long_turn(state, {"injectKind": "heartbeat"}, role="inject")
+
+    out = _run(state)
+
+    assert out["resumed"] == ["long"]
+    assert slot.to_dict().get("has_conversation") is True
+    (entry,) = list(slot._queue)
+    assert entry["meta"].get(CARD_ORIGIN_META_KEY) is True
+    assert not entry.get("_directive_user_origin")
+
+
+def test_a_long_turn_whose_request_cannot_be_read_keeps_the_window_answer(
+    tmp_path, dispatched, monkeypatch
+):
+    from kiro_crew.dashboard import card_send
+
+    def unreadable(*_args):
+        raise OSError("transcript unreadable")
+
+    monkeypatch.setattr(card_send, "older_request_is_card", unreadable)
+    state = _make_state(tmp_path)
+    slot = _cut_long_turn(state)
+
+    out = _run(state)
+
+    assert out["skipped"] == [{"slot": "long", "code": "slot_empty"}]
+    assert slot.queue_depth == 0
+    dispatched.started.assert_not_awaited()
+
+
+def test_a_long_turn_whose_older_rows_moved_meanwhile_keeps_the_window_answer(
+    tmp_path, dispatched, monkeypatch
+):
+    from kiro_crew.dashboard import card_send
+
+    state = _make_state(tmp_path)
+    slot = _cut_long_turn(state)
+
+    def moved(*_args):
+        slot._disk_older_count += 1
+        return False
+
+    monkeypatch.setattr(card_send, "older_request_is_card", moved)
+
+    out = _run(state)
+
+    assert out["skipped"] == [{"slot": "long", "code": "slot_empty"}]
+    assert slot.queue_depth == 0
+    dispatched.started.assert_not_awaited()
+
+
 def test_a_refused_slot_is_reported_by_code_and_the_rest_resume(tmp_path, dispatched):
     state = _make_state(tmp_path)
     _interrupted(state.get_or_create_slot("fine"))
@@ -767,8 +899,9 @@ def test_a_failed_slots_push_fails_only_its_own_slot(tmp_path, dispatched, monke
     state = _make_state(tmp_path)
     _interrupted(state.get_or_create_slot("a"))
     _interrupted(state.get_or_create_slot("b"))
+    # The first push fails; every later one, the failed slot's own row push included, lands.
     monkeypatch.setattr(
-        state, "push_slots_update", MagicMock(side_effect=[RuntimeError("ws"), None])
+        state, "push_slots_update", MagicMock(side_effect=[RuntimeError("ws"), None, None])
     )
 
     out = _run(state)
@@ -870,6 +1003,7 @@ def test_a_second_press_during_a_run_is_refused_and_dispatches_nothing(
             "code": mod.RESUME_ALL_RUNNING_CODE,
             "run_id": first[1]["run_id"],
             "total": 3,
+            "wake": False,
         },
     )
     assert sorted(starts_after_first) == ["s0", "s1", "s2"], "one run, one start per slot"

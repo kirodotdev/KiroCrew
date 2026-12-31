@@ -99,9 +99,10 @@ def test_a_steer_the_turn_never_took_still_queues_after_a_denial(tmp_path):
     assert asyncio.run(scenario()) == (False, [])
 
 
-def test_a_refused_turn_with_a_denial_still_reports_nothing(tmp_path):
-    refusal = {"reason": "refused"}
-    assert _steered_denied_turn(tmp_path, "s-44", "end_turn", refusal=refusal) == []
+def test_a_refused_turn_with_a_denial_reports_the_steer_it_ran(tmp_path):
+    """The refusal ends the turn, not the conversation the steer is already in."""
+    released = _steered_denied_turn(tmp_path, "s-44", "end_turn", refusal={"reason": "refused"})
+    assert released == [wrap_user_message(_STEER)]
 
 
 def test_the_claude_deny_on_the_wire_is_unchanged(tmp_path):

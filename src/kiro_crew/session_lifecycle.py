@@ -204,6 +204,10 @@ class _SessionMapPort(Protocol):
     #: resume a session whose engine record it deletes (``kas_record_retirement``).
     def mark_sid_unlanded(self, key: str, sid: str) -> bool: ...
 
+    #: Written only to clear ``CONTEXT_CAP_SEED_FLAG``: a reset that replays nothing
+    #: forgets an idle context-cap trim's owed seed.
+    def set_flag(self, key: str, flag: str, value: bool) -> None: ...
+
     async def aflush(self) -> None: ...
 
 
@@ -220,6 +224,7 @@ class SessionLifecycleOwner(Protocol):
 
     _cfg: Any
     _provider_factory: ProviderFactory | None
+    _factory_cfg: Any
     _sessions: MutableMapping[str, _SessionEntry]
     _lock: asyncio.Lock
     _closing: bool
@@ -237,6 +242,7 @@ class SessionLifecycleOwner(Protocol):
     _pool_health_task: asyncio.Task[Any] | None
 
     _compact_cooldown_until: MutableMapping[str, float]
+    _compact_timeout_backoff: MutableMapping[str, Any]
     _compact_pending_verdict: MutableMapping[str, float]
     _cleanup_task: asyncio.Task[Any] | None
     _background_tasks: set[asyncio.Task[Any]]
@@ -254,6 +260,8 @@ class SessionLifecycleOwner(Protocol):
     def _fold_key(self, key: str) -> str: ...
 
     def _has_pending_injection(self, key: str) -> bool: ...
+
+    def _idle_held_keys(self) -> frozenset[str]: ...
 
     def _has_allocation_reservation(self, key: str) -> bool: ...
 
@@ -314,6 +322,7 @@ class SessionLifecycleOwner(Protocol):
         clear_conversation: bool = False,
         ends_conversation: bool = False,
         stop_shared_children: bool = False,
+        refuse_if: Callable[[], bool] | None = None,
     ) -> bool: ...
 
     async def _send_abort_for_session(self, key: str, session: Any) -> None: ...
@@ -408,6 +417,9 @@ class SessionLifecycleState:
     # stayed up). Empty after a complete sweep. Read by the caller's warning so
     # an incomplete sweep names what it is waiting on.
     identity_sweep_waiting_on: tuple[str, ...] = ()
+    # The account the stamp check of the background runtime compares against once the
+    # runtime's start lets go of its lock. Empty while no such check is in line.
+    bg_stamp_check_live: str = ""
     recycling: dict[str, _SessionEntry] = field(default_factory=dict)
     # Folded key -> the session ``reset`` popped under it, for exactly the life of
     # that teardown. ``reset`` pops the session out of the live map under the
@@ -433,7 +445,7 @@ class SessionLifecycleState:
     origin_links: dict[str, Any] = field(default_factory=dict)
     on_recycled: _RecycleCallback | None = None
     child_teardown: _ChildTeardownHandler | None = None
-    # Per-session-key count of Stop requests, keyed by folded key. Bumped by
+    # Per-session-key count of Stop requests, keyed by canonical key. Bumped by
     # :meth:`SessionLifecycleService.stop_turn` BEFORE the provider cancel is
     # awaited, so a turn runner that snapshots the count at turn start and
     # re-reads it at its end-of-turn gates sees a Stop from ANY surface that
@@ -741,8 +753,8 @@ class SessionLifecycleService:
     _retire_kiro_bg_runtime = _identity_retirement._retire_kiro_bg_runtime
     # ── A key's turn across a Stop or a reset (turn_stop) ──
     stop_generation = _turn_stop.stop_generation
-    _stop_bucket = _turn_stop._stop_bucket
     note_stop = _turn_stop.note_stop
+    keep_stops_recordable = _turn_stop.keep_stops_recordable
     open_replay_gap = _turn_stop.open_replay_gap
     has_open_replay_gap = _turn_stop.has_open_replay_gap
     close_replay_gap = _turn_stop.close_replay_gap
@@ -757,6 +769,7 @@ class SessionLifecycleService:
     cancel_current = _turn_stop.cancel_current
     cancel_owned_turn = _turn_stop.cancel_owned_turn
     stop_turn = _turn_stop.stop_turn
+    start_in_flight = _turn_stop.start_in_flight
     _send_abort_for_session = _turn_stop._send_abort_for_session
     _select_shared_children = _turn_stop._select_shared_children
     _stop_shared_children = _turn_stop._stop_shared_children
@@ -768,6 +781,7 @@ class SessionLifecycleService:
     drain_active_turns = _fleet.drain_active_turns
     close_all = _fleet.close_all
     drain_all_providers = _fleet.drain_all_providers
+    reset_after_turns = _fleet.reset_after_turns
 
 
 __all__ = [

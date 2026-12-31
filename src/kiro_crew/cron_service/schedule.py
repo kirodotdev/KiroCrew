@@ -9,11 +9,12 @@ timer tick and prompt assembly call these on the event loop.
 
 The service owns the state these read (the job list, which jobs are running);
 nothing here holds any, bar bounded warn-once memos for bad cron expressions
-and unresolvable timezones.
+and unresolvable timezones, and a bounded memo of cron expression descriptions.
 """
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import random
@@ -42,6 +43,7 @@ logger = logging.getLogger("kiro_crew.cron")
 
 _TIMER_POLL_SECS = 30  # check for due cron-expr jobs
 _DAY_SECS = 24 * 3600
+_MAX_MEMOIZED_CRON_EXPRESSION_LENGTH = 256
 
 # Bound skip_date advancement by a WALL-CLOCK horizon rather than an iteration
 # count. An iteration cap couples the bound to schedule granularity: sized for a
@@ -50,15 +52,17 @@ _DAY_SECS = 24 * 3600
 # daily-sized cap within days). Bounding by wall-clock time removes the coupling
 # entirely — a daily cron and a */5 cron both simply look ~2 years ahead for the
 # next non-skipped fire. A large absolute iteration ceiling remains ONLY as an
-# anti-infinite-loop safety net for a pathological all-skipped sub-minute
-# schedule; realistic skip_dates lists are short (hand-entered) and exit far
-# sooner, so the horizon is the binding constraint in every practical case.
+# anti-infinite-loop safety net: the cron walk takes one step for each skipped
+# date, so the horizon is the binding constraint whatever the schedule's
+# granularity.
 _MAX_SKIP_DATE_HORIZON_SECS = 2 * 365 * 24 * 3600  # ~2 years of look-ahead
 _MAX_SKIP_DATE_LOOKAHEAD = 500_000  # absolute safety ceiling (anti-infinite-loop)
 
 # Jitter bounds (seconds) to spread job execution and avoid traffic spikes
 _JITTER_HOURLY_MAX = 5 * 60  # 0–5 minutes for hourly jobs
 _JITTER_DAILY_MAX = 59 * 60  # 0–59 minutes for daily jobs
+# A Bot's Daily Goal Reminder (``goal_reminder.managed_key``), at a time a person set.
+_DAILY_REMINDER_KEY = "goal-daily:"
 # Longest single sleep inside the jitter wait. The wait ends on a WALL-CLOCK
 # deadline, but asyncio sleeps on time.monotonic(), which on macOS
 # (mach_absolute_time) does not advance while the host is asleep. Slicing the
@@ -88,7 +92,7 @@ def validate_cron_expr(expr: str) -> bool:
     ``@`` aliases (``@daily``, ``@yearly``) stay — they carry no seconds field.
     """
     # croniter calls ``.lower()`` on its input, so a non-string (a JSON number,
-    # list or object from a PATCH body) raised instead of reading as invalid.
+    # list or object from a PATCH body) is refused here, before it can raise.
     if not isinstance(expr, str) or not croniter.is_valid(expr):
         return False
     parts = expr.split()
@@ -160,6 +164,15 @@ def never_fires_warning(schedule: CronSchedule) -> str:
         f"cron expression {schedule.cron_expr!r} matches no calendar date, "
         "so this job never runs; it is saved as given"
     )
+
+
+def returns_in_later_years(cron_expr: str) -> bool:
+    """Whether *cron_expr* names months (``0 8 1-20 1 *``), so it stops and later comes back.
+
+    Cron has no end date, so a rule written for "until January 20" is one of these.
+    """
+    fields = cron_expr.split()
+    return len(fields) == 5 and not fields[3].startswith("*")
 
 
 def never_fires(schedule: CronSchedule) -> bool:
@@ -238,6 +251,34 @@ def runs_more_than_once_a_day(schedule: CronSchedule) -> bool:
     return (second - first).total_seconds() < _DAY_SECS
 
 
+def _describe_cron(expr: str, locale_code: str | None) -> str | None:
+    opts = Options()
+    opts.locale_code = locale_code
+    opts.use_24hour_time_format = False
+    try:
+        return str(get_description(expr, opts))
+    except Exception:
+        return None
+
+
+@functools.lru_cache(maxsize=1024)
+def _memoized_cron_description(expr: str, locale_code: str | None) -> str | None:
+    return _describe_cron(expr, locale_code)
+
+
+def _cron_description(expr: str, locale_code: str | None) -> str | None:
+    """cron_descriptor's 12-hour text for *expr* in *locale_code*, or None when it cannot parse it.
+
+    cron_descriptor opens and parses its locale file for every description, and
+    the cron board describes every listed job on each poll. The text depends only
+    on the expression and the locale, so bounded expressions are computed once
+    per pair.
+    """
+    if len(expr) > _MAX_MEMOIZED_CRON_EXPRESSION_LENGTH:
+        return _describe_cron(expr, locale_code)
+    return _memoized_cron_description(expr, locale_code)
+
+
 def _humanize_cron(expr: str, tz_name: str = "", *, name_zone: bool = False) -> str:
     """Convert a 5-field cron expression to human-readable string with timezone.
 
@@ -248,11 +289,8 @@ def _humanize_cron(expr: str, tz_name: str = "", *, name_zone: bool = False) -> 
 
     if get_description is None:
         return expr
-    opts = Options()
-    opts.use_24hour_time_format = False
-    try:
-        desc = get_description(expr, opts)
-    except Exception:
+    desc = _cron_description(expr, Options().locale_code)
+    if desc is None:
         return expr
 
     # Timezone-aware display: evaluate the cron expression in the job's
@@ -356,6 +394,21 @@ def is_valid_timezone(tz_name: str) -> bool:
     except Exception:
         return False
     return True
+
+
+def timezone_setting_error(value: str) -> str | None:
+    """Why *value* is refused as the ``timezone`` setting, or ``None`` when it is taken.
+
+    The setting takes a zone :func:`is_valid_timezone` takes, and ``""``, which clears it
+    to the host's zone. A configured name that cannot load falls back to ``UTC``
+    (:func:`default_timezone_name`), so the Settings page
+    (``config_all_settings._TEXT_CHECKS``) and ``kirocrew config set`` with a key and a
+    value refuse one through this function. It lives here so the command line checks a
+    zone without importing ``kiro_crew.dashboard.handlers``.
+    """
+    if value == "" or is_valid_timezone(value):
+        return None
+    return "must be an IANA timezone name such as America/Los_Angeles, or local"
 
 
 def is_valid_skip_date(value: object) -> bool:
@@ -584,7 +637,10 @@ def parse_time_string(s: str, tz_name: str = "") -> float | str:
         tz = ZoneInfo(tz_name)
     elif tz_name:
         resolved_tz_name = host_timezone.published_host_timezone() or "UTC"
-        tz = ZoneInfo(resolved_tz_name)
+        try:
+            tz = ZoneInfo(resolved_tz_name)
+        except Exception:  # no zone data on this host: fixed UTC, as get_local_tz falls back
+            resolved_tz_name, tz = "UTC", timezone.utc
     else:
         resolved_tz_name, tz = seams.get_local_tz()
     now = seams.datetime.now(tz)
@@ -655,7 +711,7 @@ def _job_tz(job: CronJob) -> tzinfo:
     Both callers reach this from the event loop: :meth:`CronService._on_timer`
     scans EVERY cron-expression job through :meth:`_is_due` on every tick, and
     :meth:`CronJob.set_run_result` renders a completed run's stamp, so a config
-    stat/read/validate here was a recurring gateway stall
+    stat/read/validate here would be a recurring gateway stall
     (``no-blocking-call-on-event-loop``). The snapshot is refreshed by every
     successful config load, so a timezone change still reaches a running
     gateway on the following tick; the host zone is refreshed by the tick's
@@ -694,8 +750,39 @@ _BAD_TZ_WARNED_MAX = 1024
 _BAD_TZ_REFUSED = [0]  # resolutions the full memo refused a row
 
 
+def _ahead_of_clock(stamp: float, now: float) -> bool:
+    """Whether the wall-clock *stamp* lies more than one timer poll after *now* and the clock.
+
+    Such a stamp is read as the host clock having stepped back since it was written,
+    because a wait counted from it would add the step to the wait. The clock is read as
+    well as *now* because a caller can judge a time it read earlier: the timer re-checks
+    a tick's due jobs with that tick's ``now`` after an await, and a manual run that
+    starts and ends inside the await is stamped after that ``now`` but not after the
+    clock. The poll of slack keeps a step back shorter than a poll on the interval.
+    """
+    if stamp <= now + _TIMER_POLL_SECS:
+        return False
+    return stamp > time.time() + _TIMER_POLL_SECS
+
+
+def _every_due_ts(last: float, every_secs: float, now: float) -> float:
+    """When an ``every`` job stamped at *last* is due: one interval after it.
+
+    A *last* ahead of the clock (:func:`_ahead_of_clock`) is due at *now*. A sum that
+    is not a finite float is kept, so :func:`compute_next_run_ts` still reads it as
+    no next run.
+    """
+    due = last + every_secs
+    if isinstance(due, float) and not math.isfinite(due):
+        return due
+    return now if _ahead_of_clock(last, now) else due
+
+
 def backoff_delaying_next_run(job: CronJob, now: float | None = None) -> float | None:
     """The failure-backoff end that moved this job's next run later, or ``None``.
+
+    Failures only: a usage-limit hold also moves the next run (``compute_next_run_ts``
+    names the reset), but it is no failure, so it is not reported here.
 
     ``None`` for a disabled job, which has no next run to move, and for a job
     whose next scheduled slot already falls at or after the backoff end (an
@@ -705,10 +792,13 @@ def backoff_delaying_next_run(job: CronJob, now: float | None = None) -> float |
     """
     if not job.enabled:
         return None
-    return _backoff_shift(job, _compute_next_run_ts_raw(job, now))
+    current = now if now is not None else time.time()
+    return _backoff_shift(job, _compute_next_run_ts_raw(job, current), current, hold=False)
 
 
-def _backoff_shift(job: CronJob, unshifted: float | None) -> float | None:
+def _backoff_shift(
+    job: CronJob, unshifted: float | None, now: float, *, hold: bool = True
+) -> float | None:
     """The backoff end when it falls after ``unshifted``, the job's next slot; else ``None``.
 
     The one copy of the backoff-shift test, shared by :func:`compute_next_run_ts`
@@ -716,7 +806,7 @@ def _backoff_shift(job: CronJob, unshifted: float | None) -> float | None:
     """
     if unshifted is None:
         return None
-    backoff_until = job.failure_backoff_until()
+    backoff_until = job.failure_backoff_until(now, hold=hold)
     if backoff_until is None or unshifted >= backoff_until:
         return None
     return backoff_until
@@ -748,12 +838,12 @@ def compute_next_run_ts(job: CronJob, now: float | None = None) -> float | None:
     RESULT, covering every arithmetic route at the serialize site.
     """
     result = _compute_next_run_ts_raw(job, now)
+    current = now if now is not None else time.time()
     # A cron job due at a backoff end still ahead runs then: nothing runs before
     # the end, and next_wake_secs wakes on it. croniter's get_next is strictly
     # after its base, so the raw lookup alone never names that end.
     if result is not None and job.schedule.kind == "cron":
-        backoff_end = job.failure_backoff_until()
-        current = now if now is not None else time.time()
+        backoff_end = job.failure_backoff_until(current)
         if (
             backoff_end is not None
             and backoff_end > current
@@ -761,7 +851,7 @@ def compute_next_run_ts(job: CronJob, now: float | None = None) -> float | None:
         ):
             return backoff_end
     # A failing job past the default limit: its next fire is the first slot after its backoff.
-    backoff_until = _backoff_shift(job, result)
+    backoff_until = _backoff_shift(job, result, current)
     if backoff_until is not None:
         if job.schedule.kind == "cron":
             result = _compute_next_run_ts_raw(job, backoff_until)
@@ -826,7 +916,7 @@ def _next_cron_boundary_ts(job: CronJob, now: float) -> float | None:
     For TIMER ARMING only. It answers "when is the next minute this expression
     matches" with a single ``croniter.get_next`` -- O(1), no ``skip_dates``
     traversal -- so a job with many ``skip_dates`` cannot make the on-loop
-    re-arm walk up to ``_MAX_SKIP_DATE_LOOKAHEAD`` occurrences. ``skip_dates`` is
+    re-arm walk a step for each skipped date. ``skip_dates`` is
     still enforced at fire time by :meth:`CronService._is_due`, so a wake that
     lands on a skipped boundary is a cheap no-op that re-arms to the following
     boundary. Returns ``None`` for a non-cron or invalid expression, or when the
@@ -902,10 +992,16 @@ def _compute_next_run_ts_raw(job: CronJob, now: float | None = None) -> float | 
             last = job.last_run_ts if job.last_run_ts is not None else job.created_ts
             if last is None:
                 return None
-            nxt = last + sched.every_secs
+            nxt = _every_due_ts(last, sched.every_secs, now)
             return _next_unskipped_ts(job, nxt if nxt > now else now)
-        if sched.kind == "at" and sched.at_ts is not None:
-            return _next_unskipped_ts(job, sched.at_ts) if sched.at_ts > now else None
+        if sched.kind == "at" and sched.at_ts:
+            if sched.at_ts > now:
+                return _next_unskipped_ts(job, sched.at_ts)
+            # Enabled past its time, a one-shot is still queued (a fire that never
+            # started keeps it): its next run is the timer's next attempt, at once
+            # when that attempt lies ahead of a clock that stepped back.
+            ahead = job.last_run_ts is not None and _ahead_of_clock(job.last_run_ts, now)
+            return _next_unskipped_ts(job, now if ahead else max(_at_next_attempt_ts(job), now))
         if sched.kind == "cron" and sched.cron_expr is not None:
             tz = _job_tz(job)
             base = seams.datetime.fromtimestamp(now, tz=tz).replace(tzinfo=None)
@@ -913,26 +1009,37 @@ def _compute_next_run_ts_raw(job: CronJob, now: float | None = None) -> float | 
             # Advance past any skip_dates, bounded by a wall-clock horizon so the
             # bound does not depend on schedule granularity (a daily and a */5
             # cron both look ~2 years ahead). The iteration count is only a hard
-            # safety ceiling against a pathological all-skipped sub-minute config.
+            # safety ceiling: a skipped date costs one step, so the horizon ends
+            # the walk first.
             horizon = now + _MAX_SKIP_DATE_HORIZON_SECS
             for _ in range(_MAX_SKIP_DATE_LOOKAHEAD):
                 nxt = _next_wall_clock_ts(cron, tz, now)
                 _BAD_CRON_WARNED.pop(_no_next_run_key(job.id), None)
-                # The slot that repeats the last run's occurrence in a new host zone
-                # is not its next run (see _already_ran_by_wall_clock).
-                if _already_ran_by_wall_clock(job, seams.datetime.fromtimestamp(nxt, tz=tz)):
-                    continue
-                if not job.skip_dates:
-                    return nxt
-                if nxt > horizon:
+                local = seams.datetime.fromtimestamp(nxt, tz=tz)
+                if job.skip_dates and nxt > horizon:
                     logger.warning(
                         "No valid next run within ~2y horizon for job %s (all dates skipped)",
                         job.id,
                     )
                     return None
-                local_date = seams.datetime.fromtimestamp(nxt, tz=tz).strftime("%Y-%m-%d")
-                if local_date not in job.skip_dates:
-                    return nxt
+                if job.skip_dates and local.strftime("%Y-%m-%d") in job.skip_dates:
+                    # No slot of a skipped date is a run, so the walk goes on from
+                    # that date's last second without asking more of the slot: one
+                    # step a skipped date, whatever the schedule's granularity.
+                    # Where the clock jumps forward into midnight, 23:59:59 is a
+                    # wall time it jumps over and the slots there fall on the next
+                    # date; fold=1 reads it as an instant before the jump, and the
+                    # walk goes on from that instant's wall time.
+                    end = local.replace(hour=23, minute=59, second=59, fold=1).timestamp()
+                    cron.set_current(
+                        seams.datetime.fromtimestamp(end, tz=tz).replace(tzinfo=None), force=True
+                    )
+                    continue
+                # The slot that repeats the last run's occurrence in a new host zone
+                # is not its next run (see _already_ran_by_wall_clock).
+                if _already_ran_by_wall_clock(job, local):
+                    continue
+                return nxt
             logger.warning(
                 "No valid next run within %d-iteration safety cap for job %s (all dates skipped)",
                 _MAX_SKIP_DATE_LOOKAHEAD,
@@ -961,6 +1068,9 @@ def jitter_bound(job: CronJob) -> float:
     - strict_schedule=True, a notify_only reminder or one-shot 'at' jobs: no
       jitter. Jitter spreads agent turns; a reminder runs none, so a wait
       would only deliver it late.
+    - A Bot's Daily Goal Reminder: no jitter. Its page shows the set time, and no page
+      shows a wait. The weekly report and the monthly review share that time and keep
+      theirs: a check-in that finds the Bot busy with an ordinary turn is skipped.
     - Sub-hourly (every < 3600s or cron whose parsed minute field fires
       more than once per hour): no jitter
     - Hourly (every 3600–86399s or cron firing hourly): 0–5 min
@@ -968,6 +1078,8 @@ def jitter_bound(job: CronJob) -> float:
     - Unrecognized cron patterns (fallback): 0–5 min
     """
     if job.strict_schedule or job.notify_only is True:
+        return 0.0
+    if job.managed_by.startswith(_DAILY_REMINDER_KEY):
         return 0.0
     sched = job.schedule
     if sched.kind == "at":
@@ -1086,36 +1198,65 @@ def _cron_occurrence_ts(expr: str, ts: float, tz: tzinfo) -> float | None:
 
 #: The longest gap between two timer ticks whose skipped cron minutes still run. A
 #: tick lands late when the loop or the worker thread its store scan waits on is
-#: busy; a longer gap is a host that slept, which nothing catches up.
+#: busy; a longer gap is a host that slept, which nothing catches up but a routine.
 _LATE_TICK_GRACE_SECS = 10 * 60
+
+#: How late a routine that works in apps (``CronJob.works_in_apps``) still runs, once: it needs
+#: the person's screen, which was asleep, locked or in use at its time.
+LATE_ROUTINE_SECS = 4 * 3600.0
+
+
+def _minute_counts(job: CronJob, at: datetime) -> bool:
+    """Whether *job*'s expression matches the minute of *at*, a time in the job's zone. A routine
+    looks back for hours, over a midnight too, so a day it skips hides none of the day before."""
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    if job.works_in_apps is True and at.strftime("%Y-%m-%d") in job.skip_dates:
+        return False
+    return bool(seams.cron_expr_matches(job.schedule.cron_expr or "", at))
 
 
 def _skipped_cron_minute(job: CronJob, now: float, since: float | None, tz: tzinfo) -> float | None:
     """The start of the cron minute a late timer tick skipped, which is due now, or ``None``.
 
-    ``since`` is the previous tick, at most the grace before ``now``. The minute is the
-    latest one after its minute and before ``now``'s that the expression matches, and
-    after the job's creation, its last run's end and any failure backoff. A process's
-    first tick has no ``since``.
+    ``since`` is the previous tick, at most the grace before ``now``. For a routine it may be
+    any time ago, and the last :data:`LATE_ROUTINE_SECS` count. The minute is the
+    latest one after its minute and before ``now``'s that the expression matches, after
+    the job's creation and its last run's end, and not before a failure backoff ends. A
+    process's first tick has no ``since``.
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
-    if since is None or not job.schedule.cron_expr or now - since > _LATE_TICK_GRACE_SECS:
+    if since is None or not job.schedule.cron_expr:
         return None
-    floor = max(
-        since,
-        job.created_ts,
-        job.last_run_ts or 0.0,
-        job.failure_backoff_until() or 0.0,
-    )
+    if job.works_in_apps is True:
+        since = max(since, now - LATE_ROUTINE_SECS)
+    elif now - since > _LATE_TICK_GRACE_SECS:
+        return None
+    floor = max(since, job.created_ts, job.last_run_ts or 0.0)
+    backoff_end = job.failure_backoff_until() or 0.0  # often a slot itself, which is due
     minute = (int(now) // 60 - 1) * 60
-    while minute > floor:
-        if seams.cron_expr_matches(
-            job.schedule.cron_expr, seams.datetime.fromtimestamp(minute, tz=tz)
-        ):
+    while minute > floor and minute >= backoff_end:
+        if _minute_counts(job, seams.datetime.fromtimestamp(minute, tz=tz)):
             return float(minute)
         minute -= 60
     return None
+
+
+def routine_time(job: CronJob, now: float, since: float | None) -> float | None:
+    """When the time of the routine *job* came, which is due at *now* (:func:`is_due`): how long
+    it may still wait counts from there. ``None``, from now, for one with an interval, which is
+    for no part of the day and runs however late it is found, and for any other job."""
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    if job.works_in_apps is not True or job.schedule.kind == "every":
+        return None
+    if job.schedule.kind == "at":
+        return job.schedule.at_ts
+    tz = _job_tz(job)
+    if _minute_counts(job, seams.datetime.fromtimestamp(now, tz=tz)):
+        return float(int(now) // 60 * 60)
+    return _skipped_cron_minute(job, now, since, tz)
 
 
 def is_due(job: CronJob, now: float, since: float | None = None) -> bool:
@@ -1127,13 +1268,13 @@ def is_due(job: CronJob, now: float, since: float | None = None) -> bool:
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     # A failing job past the default limit waits out its backoff whatever its schedule says.
-    backoff_until = job.failure_backoff_until()
+    backoff_until = job.failure_backoff_until(now)
     if backoff_until is not None and now < backoff_until:
         return False
     when = now
     if job.schedule.kind == "every" and job.schedule.every_secs:
         last = job.last_run_ts or job.created_ts
-        if now < last + job.schedule.every_secs:
+        if now < _every_due_ts(last, job.schedule.every_secs, now):
             return False
     elif job.schedule.kind == "at" and job.schedule.at_ts:
         if now < job.schedule.at_ts:
@@ -1141,7 +1282,7 @@ def is_due(job: CronJob, now: float, since: float | None = None) -> bool:
     elif job.schedule.kind == "cron" and job.schedule.cron_expr:
         tz = _job_tz(job)
         dt = seams.datetime.fromtimestamp(now, tz=tz)
-        if not seams.cron_expr_matches(job.schedule.cron_expr, dt):
+        if not _minute_counts(job, dt):
             skipped = _skipped_cron_minute(job, now, since, tz)
             if skipped is None:
                 return False
@@ -1207,11 +1348,11 @@ def next_wake_secs(jobs: Iterable[CronJob], claimed: Container[str], now: float)
             continue
         if job.schedule.kind == "every" and job.schedule.every_secs:
             last = job.last_run_ts or job.created_ts
-            next_run = last + job.schedule.every_secs
+            next_run = _every_due_ts(last, job.schedule.every_secs, now)
             # Wake when the backoff ends, not on each skipped interval. A cron
             # job keeps its boundary wakes: one landing inside the backoff is
             # the same cheap no-op as a skip date.
-            backoff_until = job.failure_backoff_until()
+            backoff_until = job.failure_backoff_until(now)
             if backoff_until is not None:
                 next_run = max(next_run, backoff_until)
             delay = max(0.0, next_run - now)
@@ -1219,7 +1360,7 @@ def next_wake_secs(jobs: Iterable[CronJob], claimed: Container[str], now: float)
             # Same as `every`: a re-enabled one-shot inside its backoff would
             # otherwise re-arm at 0 s and spin until the backoff ends.
             next_attempt = _at_next_attempt_ts(job)
-            backoff_until = job.failure_backoff_until()
+            backoff_until = job.failure_backoff_until(now)
             if backoff_until is not None:
                 next_attempt = max(next_attempt, backoff_until)
             delay = max(0.0, next_attempt - now)
@@ -1229,8 +1370,8 @@ def next_wake_secs(jobs: Iterable[CronJob], claimed: Container[str], now: float)
             # gap can straddle a cron's single matching minute and drop the
             # occurrence, most visibly on low-frequency crons. Use the
             # skip-free boundary helper: it is O(1), so a job with many
-            # skip_dates cannot make this on-loop re-arm traverse up to
-            # _MAX_SKIP_DATE_LOOKAHEAD occurrences. skip_dates is enforced at
+            # skip_dates cannot make this on-loop re-arm take a step for
+            # each skipped date. skip_dates is enforced at
             # fire time by is_due; a wake on a skipped boundary is a no-op
             # that re-arms to the next one. _effective_delay() still caps the
             # armed delay at _TIMER_POLL_SECS so an externally-added job is
@@ -1242,7 +1383,7 @@ def next_wake_secs(jobs: Iterable[CronJob], claimed: Container[str], now: float)
                 delay = _TIMER_POLL_SECS
             # A backoff ending inside a matching minute makes the job due at that
             # end, which can fall between the boundary wake and the next poll.
-            backoff_until = job.failure_backoff_until()
+            backoff_until = job.failure_backoff_until(now)
             if (
                 backoff_until is not None
                 and backoff_until > now

@@ -19,6 +19,9 @@
  * hidden part is not mounted, and the chat page and other panels keep theirs.
  * `onStatus` tells the app what the chat shows (`ChatPanelStatus`), so an app
  * that reads the same session can tell the chat has caught up by row id.
+ * `attachRef` lets the app put files (a screenshot it took) into this panel's composer.
+ * They go the way of a drop: the chat checks and uploads them and shows them as chips,
+ * the person can take them off, and nothing is sent.
  *
  * Usage:
  *   const { ChatPanel } = window.__kirocrew_modules['@kirocrew/app-sdk']
@@ -35,6 +38,7 @@ import { useOwnSlotChat } from '../hooks/useOwnSlotChat'
 import { ExpandStepsContext } from '../hooks/useToolCallsStartExpanded'
 import { AppSdkContext } from './scopedApi'
 import type { ChatPanelHideKey } from './chatEmbedHide'
+import { ChatPanelAttachContext, type PanelFileIntake } from './chatPanelAttachContext'
 import { ChatPanelHideContext } from './chatPanelHideContext'
 import { ChatPanelTranscriptContext } from './chatPanelTranscriptContext'
 import { midKeyOf, useReportStatus } from './reportStatus'
@@ -64,11 +68,13 @@ export interface ChatPanelProps {
   hide?: readonly ChatPanelHideKey[]
   /** Called once the panel is on screen and again whenever what it shows changes. */
   onStatus?: (status: ChatPanelStatus) => void
+  /** Filled while the panel's chat is on screen: puts files into its composer (level 122). */
+  attachRef?: { current: ((files: readonly File[]) => void) | null }
 }
 
 const NOTHING_HIDDEN: readonly ChatPanelHideKey[] = []
 
-export default function ChatPanel({ slotKey, conversationOnly = false, expandSteps = false, hide, onStatus }: ChatPanelProps) {
+export default function ChatPanel({ slotKey, conversationOnly = false, expandSteps = false, hide, onStatus, attachRef }: ChatPanelProps) {
   // Keyed on the content, so an app passing a fresh array literal each render does not re-render the chat.
   const hideKey = hide?.join('\n') ?? ''
   const hidden = useMemo(() => (hideKey ? hideKey.split('\n') as ChatPanelHideKey[] : NOTHING_HIDDEN), [hideKey])
@@ -126,6 +132,18 @@ export default function ChatPanel({ slotKey, conversationOnly = false, expandSte
   }, [goneKey, ownKey, failure, showChat, switching, drawnMids])
   useReportStatus(onStatus, hostActive, status, warnStatusThrew)
 
+  const intake = useRef<PanelFileIntake | null>(null)
+  const takesFiles = showChat && !failure && goneKey !== ownKey && hostActive
+  useEffect(() => {
+    if (!attachRef || !takesFiles) return
+    const attach = (files: readonly File[]) => {
+      const own = files.filter(file => file instanceof File)
+      if (own.length) intake.current?.(own)
+    }
+    attachRef.current = attach
+    return () => { if (attachRef.current === attach) attachRef.current = null }
+  }, [attachRef, takesFiles])
+
   return (
     <div className="flex flex-col h-full min-h-0 overflow-hidden">
       {goneKey === ownKey ? (
@@ -143,11 +161,13 @@ export default function ChatPanel({ slotKey, conversationOnly = false, expandSte
         <ExpandStepsContext.Provider value={expandSteps}>
           <ChatPanelHideContext.Provider value={hidden}>
             <ChatPanelTranscriptContext.Provider value={reports ? reportDrawn : null}>
-              <ChatPage
-                embedded
-                embedMode={conversationOnly ? 'chat' : undefined}
-                noUrlSync={conversationOnly || undefined}
-              />
+              <ChatPanelAttachContext.Provider value={attachRef ? intake : null}>
+                <ChatPage
+                  embedded
+                  embedMode={conversationOnly ? 'chat' : undefined}
+                  noUrlSync={conversationOnly || undefined}
+                />
+              </ChatPanelAttachContext.Provider>
             </ChatPanelTranscriptContext.Provider>
           </ChatPanelHideContext.Provider>
         </ExpandStepsContext.Provider>

@@ -15,16 +15,15 @@ import { useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import { X } from 'lucide-react'
 import Glass from '../components/Glass'
 import { useGuardedLeave } from '../components/NavigationLeaveGuard'
-import { IconButton } from '../components/ui'
+import { Btn, IconButton } from '../components/ui'
 import { i18nT } from '../i18n/t'
-import type { GuideLinkRefusal } from './guideLinks'
-import { GUIDE_LINK_NOTICE_EVENT } from './guideLinkEvents'
+import { GUIDE_LINK_NOTICE_EVENT, type GuideLinkNoticeReason } from './guideLinkEvents'
 import ErrorNotice from '../components/ErrorNotice'
 import type { ErrorReport } from '../utils/errorReport'
 
 export default function GuideLinkNotice() {
   // `seq` tells a repeated notice from the one it replaces.
-  const [notice, setNotice] = useState<{ reason: GuideLinkRefusal; seq: number; failure?: { report?: ErrorReport } } | null>(null)
+  const [notice, setNotice] = useState<{ reason: GuideLinkNoticeReason; seq: number; failure?: { report?: ErrorReport } } | null>(null)
   const navigate = useNavigate()
   const guardedLeave = useGuardedLeave()
   const { pathname } = useLocation()
@@ -51,7 +50,7 @@ export default function GuideLinkNotice() {
       const r = detail?.reason
       const failure = detail?.failure && typeof detail.failure === 'object' ? detail.failure as { report?: ErrorReport } : undefined
       // One at a time: a new notice replaces the one on screen.
-      if (r === 'unknown' || r === 'refused') setNotice({ reason: r, seq: (seq.current += 1), failure })
+      if (r === 'unknown' || r === 'refused' || r === 'load_failed') setNotice({ reason: r, seq: (seq.current += 1), failure })
     }
     window.addEventListener(GUIDE_LINK_NOTICE_EVENT, receive)
     return () => window.removeEventListener(GUIDE_LINK_NOTICE_EVENT, receive)
@@ -59,6 +58,20 @@ export default function GuideLinkNotice() {
   if (!notice) return null
   const { reason, failure } = notice
   const close = () => setNotice(null)
+  if (reason === 'load_failed') {
+    // The guide engine chunk would not load: no setting fixes it, and in
+    // Chromium a failed chunk keeps failing until the page reloads (a tab left
+    // open across a dashboard update), so the way forward is Reload page.
+    // No hand-off: the press can come from any page, and the hand-off's move to
+    // the chat would leave a draft on that page without asking.
+    return (
+      <div className="pointer-events-auto mt-2" data-testid="guide-link-notice">
+        <ErrorNotice message={i18nT('components.guideLayer.engine_load_failed_reload')} report={failure?.report} onDismiss={close}
+          actions={<Btn onClick={() => window.location.reload()}>{i18nT('components.errorBoundary.reload_page')}</Btn>}
+          testId="guide-link-error" />
+      </div>
+    )
+  }
   const text = i18nT(reason === 'unknown' ? 'components.guideLinkNotice.unknown' : 'components.guideLinkNotice.refused')
   // Where the person goes on from: the About page, whose own button checks
   // for updates (or which offers the update), or the Settings home.

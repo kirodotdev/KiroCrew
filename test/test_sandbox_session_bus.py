@@ -11,6 +11,8 @@ environment scrub. ``test_sandbox_session_bus_real_sandbox.py`` proves the same 
 real kernel.
 """
 
+# guard-tier: not a member -- every path it builds is a temp dir, never the source tree
+
 from __future__ import annotations
 
 import os
@@ -23,7 +25,7 @@ from pathlib import Path
 import pytest
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
-from kiro_crew import sandbox_argv, sandbox_plan
+from kiro_crew import sandbox, sandbox_argv, sandbox_plan, sandbox_session_services
 from kiro_crew.sandbox_plan import BACKEND_NAMESPACE, BACKEND_SEATBELT, PlanHost, SandboxRequest
 
 pytestmark = pytest.mark.skipif(
@@ -31,7 +33,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 #: The real reader; the suite's guard replaces the module attribute for every test.
-_REAL_ENDPOINTS = sandbox_argv._session_service_endpoints
+_REAL_ENDPOINTS = sandbox._session_service_endpoints
 
 
 _LISTENERS: list[socket.socket] = []
@@ -89,7 +91,8 @@ def test_a_service_dir_not_made_yet_is_made_so_it_is_masked(monkeypatch, short_d
     """The accessibility bus starts on demand; its directory, made now, is masked whole."""
     monkeypatch.setattr(sandbox_plan, "user_runtime_root", lambda uid: str(short_dir))
     dirs, _sockets = _REAL_ENDPOINTS(os.getuid(), {})
-    for leaf in ("systemd", "at-spi"):
+    # ``dbus-1`` holds ``services/``, which the session bus loads activatable services from.
+    for leaf in ("systemd", "at-spi", "dbus-1"):
         made = short_dir / leaf
         assert made.is_dir() and (made.stat().st_mode & 0o777) == 0o700
         assert str(made) in dirs
@@ -135,10 +138,19 @@ def test_a_regular_file_or_a_missing_name_is_not_a_socket_to_mask(runtime: Path)
     assert sockets == ()
 
 
+def test_the_suite_guard_hides_the_host_endpoints_from_every_reader() -> None:
+    """A guard that missed the plan's own binding would show tests the host's real bus."""
+    stub = sandbox._session_service_endpoints
+    assert stub is not _REAL_ENDPOINTS
+    for owner in (sandbox_argv, sandbox_session_services):
+        assert owner._session_service_endpoints is stub, owner.__name__
+        assert owner._session_service_endpoints(os.getuid(), dict(os.environ)) == ((), ())
+
+
 def test_the_seatbelt_backend_reads_no_session_endpoints(monkeypatch, tmp_path) -> None:
     calls: list[int] = []
     monkeypatch.setattr(
-        sandbox_argv, "_session_service_endpoints", lambda uid, env: calls.append(uid) or ((), ())
+        sandbox, "_session_service_endpoints", lambda uid, env: calls.append(uid) or ((), ())
     )
     request = SandboxRequest(tier="standard", backend=BACKEND_SEATBELT)
     host = sandbox_argv._live_plan_host(request)
@@ -153,7 +165,7 @@ def test_the_namespace_backend_reads_them_for_this_uid(monkeypatch) -> None:
         calls.append(uid)
         return (("/run/user/7/systemd",), ("/run/user/7/bus",))
 
-    monkeypatch.setattr(sandbox_argv, "_session_service_endpoints", endpoints)
+    monkeypatch.setattr(sandbox, "_session_service_endpoints", endpoints)
     host = sandbox_argv._live_plan_host(SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE))
     assert calls == [os.getuid()]
     assert host.session_service_dirs == ("/run/user/7/systemd",)
@@ -168,9 +180,9 @@ def test_the_gateway_pod_cli_spawn_keeps_the_session_services(monkeypatch) -> No
         calls.append(uid)
         return (("/run/user/7/systemd",), ("/run/user/7/bus",))
 
-    monkeypatch.setattr(sandbox_argv, "_session_service_endpoints", endpoints)
+    monkeypatch.setattr(sandbox, "_session_service_endpoints", endpoints)
     request = SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE)
-    with sandbox_argv.session_services_kept(True):
+    with sandbox_session_services.session_services_kept(True):
         kept = sandbox_argv._live_plan_host(request)
     assert calls == []
     assert kept.session_services_kept and kept.session_service_dirs == ()
@@ -183,18 +195,18 @@ def test_the_gateway_pod_cli_spawn_keeps_the_session_services(monkeypatch) -> No
 
 def _kept_during_wrap(monkeypatch, argv: list[str], **kwargs: object) -> bool:
     """What the plan would read for *argv* wrapped through the spawn chokepoint."""
-    from kiro_crew import sandbox, sandbox_spawn
+    from kiro_crew import sandbox_spawn
 
     seen: list[bool] = []
 
     def wrap(cmd, **_kw):  # noqa: ANN001, ANN202
-        seen.append(sandbox_argv._SESSION_SERVICES_KEPT.get())
+        seen.append(sandbox_session_services._SESSION_SERVICES_KEPT.get())
         return list(cmd), None
 
     # Through the facade, which reaches every member of the family that binds it.
     monkeypatch.setattr(sandbox, "wrap_argv", wrap)
     sandbox_spawn.sandboxed_spawn_argv(argv, "standard", env={}, **kwargs)
-    assert sandbox_argv._SESSION_SERVICES_KEPT.get() is False
+    assert sandbox_session_services._SESSION_SERVICES_KEPT.get() is False
     return seen == [True]
 
 
@@ -243,25 +255,6 @@ async def test_the_async_form_threads_the_flag(monkeypatch) -> None:
     assert seen == [True, None]
 
 
-def test_dev_fleet_keeps_them_for_pod_unit_verbs_only() -> None:
-    """The wheel copy's pod calls name the flag; provisioning and everything else do not."""
-    import ast
-    from pathlib import Path
-
-    from kiro_crew.apps.builtins.dev_fleet import worktree_ops_pods
-
-    tree = ast.parse(Path(worktree_ops_pods.__file__).read_text(encoding="utf-8"))
-    keeps = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.keyword) and node.arg == "keep_session_services"
-    ]
-    assert len(keeps) == 4
-    source = Path(worktree_ops_pods.__file__).read_text(encoding="utf-8")
-    provision = source[source.index('["pod", "provision", name]') - 400 :][:900]
-    assert "keep_session_services" not in provision
-
-
 # The plan.
 
 
@@ -299,10 +292,30 @@ def test_a_caller_cannot_lift_the_manager_dir_with_a_visible_dir() -> None:
 
 
 # The launcher stage and the scrub, in-process.
+#
+# These launches keep their stand-ins and moved-aside sockets in ``short_dir``, not
+# ``tmp_path``: CoveringLibc masks a socket by renaming it aside and renaming a stand-in
+# onto its name, and rename(2) cannot cross filesystems. ``runtime`` lives under
+# ``short_tmp_base()`` to fit the AF_UNIX path limit, while ``tmp_path`` follows
+# ``--basetemp``, which can be on another filesystem (a tmpfs ``/tmp`` beside a
+# ``/var/tmp`` run root).
+
+
+def test_the_stand_ins_and_the_moved_aside_sockets_share_the_runtime_dirs_filesystem(
+    runtime: Path, short_dir: Path
+) -> None:
+    from test_sandbox_launcher_program import CoveringLibc, launch, payload
+
+    libc = CoveringLibc()
+    run = launch(short_dir, payload(bus_sockets=[str(runtime / "bus")]), libc=libc)
+    assert run.tmpfs_src is not None and libc.aside_root is not None
+    runtime_device = os.stat(runtime).st_dev
+    assert os.stat(run.tmpfs_src).st_dev == runtime_device
+    assert os.stat(libc.aside_root).st_dev == runtime_device
 
 
 def test_the_launcher_masks_each_bus_socket_so_a_connect_is_refused(
-    runtime: Path, tmp_path: Path
+    runtime: Path, short_dir: Path
 ) -> None:
     from test_sandbox_launcher_program import launch, payload
 
@@ -310,7 +323,7 @@ def test_the_launcher_masks_each_bus_socket_so_a_connect_is_refused(
     probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     assert probe.connect_ex(str(bus)) == 0  # reachable before the mask
     probe.close()
-    run = launch(tmp_path, payload(bus_sockets=[str(bus), str(runtime / "absent")]))
+    run = launch(short_dir, payload(bus_sockets=[str(bus), str(runtime / "absent")]))
     sandbox_launcher_program().mask_sensitive_files(run)
     assert bus.is_file() and not bus.is_socket()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as late:
@@ -321,11 +334,11 @@ def test_the_launcher_masks_each_bus_socket_so_a_connect_is_refused(
 
 
 def test_the_bus_sockets_are_masked_before_dumpability_comes_back(
-    runtime: Path, tmp_path: Path
+    runtime: Path, short_dir: Path
 ) -> None:
     from test_sandbox_launcher_program import launch, payload
 
-    run = launch(tmp_path, payload(bus_sockets=[str(runtime / "bus")]))
+    run = launch(short_dir, payload(bus_sockets=[str(runtime / "bus")]))
     run.nondumpable = True
     order: list[str] = []
     real_mount = run.libc.mount

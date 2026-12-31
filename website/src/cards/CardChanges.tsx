@@ -6,6 +6,7 @@
  */
 import type { ReactNode } from 'react'
 import { useScrollEdges } from '../hooks/useScrollEdges'
+import { PartRestartNote, partRestartFromRows, partRestartWords } from '../components/settingRef/RestartRequiredBadge'
 import { i18nT } from '../i18n/t'
 import { effortLabel } from '../lib/effort'
 import { fmtList } from '../i18n/format'
@@ -32,7 +33,6 @@ export const FIELD_LABELS: Record<string, () => string> = {
   model: () => i18nT('components.changeCards.field_model'),
   reasoning_effort: () => i18nT('components.changeCards.field_reasoning_effort'),
   approval_mode: () => i18nT('components.changeCards.field_approval_mode'),
-  dynamic_capabilities: () => i18nT('components.changeCards.field_dynamic_capabilities'),
   sender: () => i18nT('components.changeCards.field_sender'),
   not_included: () => i18nT('components.changeCards.field_not_included'),
   not_imported: () => i18nT('components.changeCards.field_not_imported'),
@@ -301,7 +301,6 @@ const APPROVAL_MODE_HINTS: Record<string, () => string> = {
 export function changeHint(c: CardChange): string | null {
   if (c.field === 'approval_mode' && typeof c.after === 'string' && APPROVAL_MODE_HINTS[c.after]) return APPROVAL_MODE_HINTS[c.after]()
   if (c.field === 'import_approval') return i18nT('components.changeCards.approval_hint_import')
-  if (c.field === 'dynamic_capabilities' && c.after === true) return i18nT('components.changeCards.dynamic_capabilities_hint')
   return null
 }
 
@@ -336,8 +335,6 @@ function changeValue(c: CardChange, v: unknown): string {
   if (c.field === 'hook_matcher' && v === '') return i18nT('components.changeCards.hook_matcher_all')
   // Plain tool names read as the tools' own words, alternatives as "a or b", not as code.
   if (c.field === 'hook_matcher' && typeof v === 'string' && MATCHER_TOOL_NAMES.test(v)) return toolNamesInWords(v)
-  // A crewmate's own "may request tools" flag: on or off, never a raw boolean.
-  if (c.field === 'dynamic_capabilities' && typeof v === 'boolean') return i18nT(v ? 'components.changeCards.tool_access_allowed' : 'components.changeCards.tool_access_not_allowed')
   // An effort level is a code identifier on the wire; "" is the inherit
   // sentinel, which the crew editor also labels as inherited.
   if (c.field === 'reasoning_effort' && typeof v === 'string') return v === '' ? i18nT('pages.kiroCrewAgentsPage.inherited') : effortLabel(v)
@@ -404,7 +401,9 @@ export function AdditionLine({ addition, name }: { addition: CardAddition; name:
   const from = addition.origin === 'gateway'
     ? i18nT('components.changeCards.addition_from_gateway')
     : addition.origin === 'registry'
-      ? i18nT('components.changeCards.addition_from_registry', { id: addition.registry_id ?? '', name })
+      ? addition.registry_name
+        ? i18nT('components.changeCards.addition_from_source', { source: addition.registry_name, id: addition.registry_id ?? '', name })
+        : i18nT('components.changeCards.addition_from_registry', { id: addition.registry_id ?? '', name })
       : i18nT('components.changeCards.addition_from_card', { name })
   const tools = addition.auto_approve
   return (
@@ -420,15 +419,31 @@ export function AdditionLine({ addition, name }: { addition: CardAddition; name:
   )
 }
 
+/** One main row. The gateway sends a part restart as rows (`restarts_part`,
+ *  `restart_interrupts`, and `restart_scope` when it reaches every chat) worded in
+ *  English; a part this bundle has words for reads as one localized note, and a part it
+ *  does not know keeps the gateway's rows. */
+function MainRow({ c, author, wide }: { c: CardChange; author: string; wide: boolean }) {
+  if (c.addition) return <AdditionLine addition={c.addition} name={author} />
+  if (c.field === 'restarts_part' || c.field === 'restart_interrupts' || c.field === 'restart_scope') {
+    const words = partRestartWords(c.part)
+    if (words) {
+      return c.field === 'restarts_part'
+        ? <PartRestartNote words={words} wide={wide} testId="change-card-part-restart" />
+        : null
+    }
+  }
+  return <ChangeRow c={c} />
+}
+
 export function CardChanges({ changes }: { changes: CardChange[] }) {
   const author = useCardAuthor()
   const main = changes.filter(c => !c.detail)
   const details = changes.filter(c => c.detail)
+  const wide = partRestartFromRows(main)?.wide ?? false
   return (
     <>
-      {main.map((c, i) => (c.addition
-        ? <AdditionLine key={`add-${c.label}-${i}`} addition={c.addition} name={author} />
-        : <ChangeRow key={`${c.label}-${i}`} c={c} />))}
+      {main.map((c, i) => <MainRow key={`${c.addition ? 'add-' : ''}${c.label}-${i}`} c={c} author={author} wide={wide} />)}
       {details.length > 0 && (
         <details data-card-row="" data-testid="change-card-details" className="py-2">
           <summary className="cursor-pointer text-[12px] leading-5 text-muted hover:text-text">

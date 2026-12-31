@@ -19,10 +19,12 @@ __all__ = [
     "CONTROL_RUN_RE",
     "MARKED_CODE_RE",
     "TERMINAL_CODE_RE",
+    "escape_hidden_characters",
     "holds_control",
     "normalize_for_scanning",
     "reads_as_written",
     "safe_terminal_line",
+    "streamed_terminal_text",
     "strip_control_characters",
 ]
 
@@ -106,6 +108,42 @@ def _is_invisible(character: str) -> bool:
     )
 
 
+def hidden_as_markers(text: str) -> str:
+    """Show each format or default-ignorable character as a ``[U+XXXX]`` marker.
+
+    A bidi control reorders the text drawn around it and a zero-width character
+    draws as nothing, so either makes the line read other than what it holds.
+    """
+    if text.isascii():
+        return text
+    marks = {ord(ch): f"[U+{ord(ch):04X}]" for ch in set(text) if _is_invisible(ch)}
+    return text.translate(marks) if marks else text
+
+
+def escape_hidden_characters(text: str) -> str:
+    """*text* with every character that draws as nothing, or out of place, spelled out.
+
+    Format characters (``Cf``: bidi controls, zero-width characters), line and
+    paragraph separators (``Zl``/``Zp``), control characters but tab (``Cc``,
+    U+0085 among them) and Default_Ignorable_Code_Points read as ``\\uXXXX``
+    (``\\UXXXXXXXX`` past U+FFFF). A card shows a removed diff line this way: that
+    line comes from a revision saved earlier, which never passed the card's own
+    character checks, and drawn raw it could split in two or reorder.
+    """
+
+    def spelled(ch: str) -> str:
+        if (
+            unicodedata.category(ch) in ("Cf", "Zl", "Zp")
+            or (unicodedata.category(ch) == "Cc" and ch != "\t")
+            or _is_invisible(ch)
+        ):
+            cp = ord(ch)
+            return f"\\u{cp:04X}" if cp <= 0xFFFF else f"\\U{cp:08X}"
+        return ch
+
+    return "".join(spelled(ch) for ch in text)
+
+
 def _ascii_holds(value: str, unwanted: bytes) -> bool:
     """Whether ASCII *value* holds one of the *unwanted* bytes: deleting them and
     comparing lengths answers several times faster than a search does."""
@@ -148,9 +186,11 @@ _TERMINAL_TEXT_MAX = 2000
 # What a pattern scanner reads past. A control code is not text a reader sees, so a
 # scanner that matches a pattern reads a text with its control codes taken out as well as
 # the text as written, and applies every verdict to the text as written
-# (``security.redaction._credential_redaction_plan``). Nothing here rewrites a text: these
-# patterns only name the stretches a scan reads past, once for each kind of reader, because
-# the readers disagree on which printable characters belong to a control code.
+# (``security.redaction._credential_redaction_plan``). These patterns only name the
+# stretches a scan reads past, once for each kind of reader, because the readers disagree
+# on which printable characters belong to a control code. The terminal's reading also
+# decides what the chat prints of a streamed reply (:func:`streamed_terminal_text`), so a
+# change to it changes both the redaction and what the terminal shows.
 #
 # Tab, newline and carriage return are content: no reading drops one, and a code ends at
 # one. So does NUL, the padding of wide-encoded text, which its own pass reads
@@ -340,3 +380,38 @@ def safe_terminal_line(value: str) -> str:
     if len(cleaned) > _TERMINAL_TEXT_MAX:
         return cleaned[: _TERMINAL_TEXT_MAX - 1] + "…"
     return cleaned
+
+
+#: A character that starts a control code a later chunk can still finish.
+_CODE_STARTS = "\x1b\x90\x98\x9b\x9d\x9e\x9f"
+
+
+def _kept(code: re.Match[str]) -> str:
+    """A ``TERMINAL_CODE_RE`` match as the terminal is given it: a colour code, or nothing."""
+    text = code.group()
+    if text.startswith("\x1b[") and text.endswith("m") and not text[2:-1].strip("0123456789;:"):
+        return text
+    # A lone invisible character the pattern names for scanners is text, not a code.
+    return text if len(text) == 1 and not CONTROL_RE.match(text) else ""
+
+
+def streamed_terminal_text(held: str, chunk: str, *, end: bool = False) -> tuple[str, str]:
+    """A streamed *chunk* as the terminal is given it, and what to hold for the next one.
+
+    A model's reply can repeat a web page, a file or a tool result, and a control code in
+    it would move the cursor, redraw or scroll what is on screen, or set the window title,
+    a link or the clipboard. Each whole code ``TERMINAL_CODE_RE`` reads goes (with the
+    character a backspace in the same chunk strikes out), and so does every carriage
+    return and NUL; tab, newline and SGR colour codes stay, so a reply without a code
+    prints as written. *held* is what the call before returned to hold: a code still
+    running at the end of a chunk waits for the next one (it ends at its line's end at the
+    latest), and one still unfinished when *end* is set is dropped.
+    """
+    text, held = held + chunk, ""
+    start = -1 if end else max(map(text.rfind, _CODE_STARTS))
+    # A "0" goes on every code still running (as a parameter, a final character or a
+    # string's payload) and on none that has ended, so only an unfinished code waits.
+    code = TERMINAL_CODE_RE.match(text + "0", start) if start >= 0 else None
+    if code is not None and code.end() > len(text):
+        text, held = text[:start], text[start:]
+    return TERMINAL_CODE_RE.sub(_kept, text).replace("\r", "").replace("\x00", ""), held

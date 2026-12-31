@@ -3,7 +3,7 @@ import { OverlayPortal } from '../../components/overlayRoot'
 import { useNavigate } from 'react-router-dom'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { setActiveId } from '../../store/instancesSlice'
-import { getBuiltinSurface, selectSurfaceBadgeCount, selectSurfaceActivityCount } from '../../surfaces/registry'
+import { getBuiltinSurface, selectSurfaceBadgeCount, selectSurfaceActivityCount, useSurfaceCountInputs } from '../../surfaces/registry'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { AlertTriangle, ArrowUp, Bot, ShieldAlert } from 'lucide-react'
 import { useMayLeaveForNavigation, useIsCurrentUrl } from '../../components/NavigationLeaveGuard'
@@ -213,9 +213,11 @@ export function NavBadge({ navId, collapsed, appBadges, runState, permissionsWai
   appStatus?: AppRailStatus
 }) {
   const surface = getBuiltinSurface(navId)
-  // selectSurfaceBadgeCount caches per-navId so this stays referentially
-  // stable across renders inside a `.map()`.
-  const builtinCount = useAppSelector(selectSurfaceBadgeCount(navId))
+  // selectSurfaceBadgeCount caches per navId and input value, so this stays
+  // referentially stable across renders inside a `.map()`, and a count that
+  // depends on a setting (Smart notification) is taken again when it flips.
+  const countInputs = useSurfaceCountInputs()
+  const builtinCount = useAppSelector(selectSurfaceBadgeCount(navId, countInputs))
   // Dynamic-app badges live outside Redux (set via a window event or a
   // direct setAppBadges sync). Consult them whenever the surface itself
   // doesn't own a badge source — including stub surfaces that only exist to

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-import kiro_crew.skills as skills_mod
+import kiro_crew.deploy as deploy_pkg
 from kiro_crew.deploy import handlers_guards as guards
 from kiro_crew.deploy import profiles as profiles_mod
 
@@ -43,7 +43,7 @@ def _shell_words(cmd: str) -> list[str]:
 @pytest.fixture
 def _skills(monkeypatch, tmp_path):
     fake = tmp_path / "skills"
-    monkeypatch.setattr(skills_mod, "skills_dir", lambda: fake)
+    monkeypatch.setattr(deploy_pkg, "_SKILLS_DIR", fake)
     return fake
 
 
@@ -71,9 +71,9 @@ def test_base_remediation_quotes_both_steps(_skills):
 
 
 def test_template_and_script_paths_are_quoted_words(monkeypatch, tmp_path):
-    """A skills root containing a space is one word for the shell, too."""
+    """A skill root containing a space is one word for the shell, too."""
     fake = tmp_path / "my skills"
-    monkeypatch.setattr(skills_mod, "skills_dir", lambda: fake)
+    monkeypatch.setattr(deploy_pkg, "_SKILLS_DIR", fake)
     cmd = guards._base_remediation("p", "us-west-2")
     words = _shell_words(cmd)
     assert (
@@ -92,7 +92,7 @@ def test_safe_values_render_without_quotes(monkeypatch):
     The skills root is a fixed plain path: a temp root holding a space or ``(`` is
     rightly quoted, which is not the case this pins.
     """
-    monkeypatch.setattr(skills_mod, "skills_dir", lambda: Path("/opt/kc/skills"))
+    monkeypatch.setattr(deploy_pkg, "_SKILLS_DIR", Path("/opt/kc/skills"))
     cmd = guards._reaper_remediation("my-sso+dev", "us-gov-west-1")
     assert cmd == (
         "/opt/kc/skills/artifact-deploy/scripts/install-reaper.sh"

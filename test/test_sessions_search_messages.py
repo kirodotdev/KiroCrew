@@ -326,6 +326,25 @@ async def test_an_app_skips_a_chain_holding_a_transcript_it_does_not_own(tmp_pat
     assert body["results"] == []
 
 
+async def test_a_transcript_that_is_not_utf8_skips_its_chat_only(tmp_path, monkeypatch):
+    log = ConversationLog(base_dir=tmp_path)
+    log.append("bad", "user", "quince tart")
+    log.append("good", "user", "quince jam")
+    real = log.read_messages_chained_full
+
+    def _read(key):
+        if key == "bad":
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        return real(key)
+
+    monkeypatch.setattr(log, "read_messages_chained_full", _read)
+
+    status, body = await _get(log, "q=quince")
+
+    assert status == 200
+    assert [row["key"] for row in body["results"]] == ["good"]
+
+
 def test_a_message_must_hold_every_word_and_a_short_word_alone_is_no_hit():
     messages = [
         {"role": "user", "content": "deploy to staging tonight"},

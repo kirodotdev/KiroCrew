@@ -48,10 +48,12 @@ class FakeRuntime(AnswersByFuture):
             raise answer
         return answer(params) if callable(answer) else answer
 
-    async def send_response(self, request_id, result, *, withdrawal_check=None):
+    async def send_response(self, request_id, result, *, withdrawal_check=None, on_written=None):
         if withdrawal_check is not None:
             withdrawal_check()  # under the write lock, as the runtime runs it
         self.responses.append((request_id, result))
+        if on_written is not None:
+            on_written(b"")  # the pipe took it
 
     async def send_notification(self, method, params):
         self.notifications.append((method, params))
@@ -129,11 +131,28 @@ def name_chat_session(
     """What a turn of *slot_key* tells the router: *session_id* is that chat's KAS session.
 
     A run whose ``parentSessionId`` is *session_id* then belongs to *slot_key*, and
-    its steps are judged as the chat's, with no agent and no app unless a test's own
-    ``note_chat_session`` gave a reader.
+    its steps are judged as the chat's, with no agent and no app under the chat's
+    ``dashboard:`` key unless a test's own ``note_chat_session`` gave a reader.
     """
     router._parent_slot[session_id] = slot_key
-    router._slot_identity.setdefault(slot_key, lambda: ("", ""))
+    router._slot_identity.setdefault(slot_key, lambda: ("", "", f"dashboard:{slot_key}"))
+
+
+def chat_resolves_as(monkeypatch: Any, agent: str, model: str = "") -> None:
+    """Resolve every chat's bindings to *agent* and its default *model*, with no config read.
+
+    The resolution itself is the background start's, tested with it; the launch
+    route settles an idle chat's live session on what this answers.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard import chat_runner
+
+    async def resolve(slot, _key):
+        return chat_runner._SlotBindings(
+            chat_runner._slot_binding(slot), KiroCrewConfig(), None, agent, "", model
+        )
+
+    monkeypatch.setattr(chat_runner, "_resolve_slot_bindings", resolve)
 
 
 def listed_run(

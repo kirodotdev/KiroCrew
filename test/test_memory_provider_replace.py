@@ -488,7 +488,7 @@ def test_a_copy_of_crew_memory_carries_the_v1_file_lessons_and_documents() -> No
 
     vectors = SimpleNamespace(
         algorithm_version="v1",
-        get_lessons=lambda limit=None, offset=0: [],
+        get_lessons=lambda limit=None, offset=0, after_key=None: [],
         get_all_semantic=lambda **_k: [],
         get_episodic_list=lambda **_k: [],
     )
@@ -942,6 +942,36 @@ async def test_learn_add_measures_the_lesson_after_redaction(served) -> None:
 
 
 @pytest.mark.asyncio
+async def test_learn_add_passes_on_the_save_time_scope_check(served) -> None:
+    # The route judges the scope against the saving session's project; a provider's
+    # lessons load through the same gate, so its answer carries the same flag.
+    from kiro_crew.memory_provider import lesson_routes
+
+    set_provider("replace", FIXTURE_ID)
+
+    async def create(rule: str, unmatched: bool) -> dict:
+        response = await lesson_routes.create(
+            served.env.state,
+            resolver.route_for("default"),
+            store="",
+            session_key="dashboard:ui",
+            rule=rule,
+            category="tool",
+            negative=None,
+            repo_scope="MyRepo",
+            applies=None,
+            scope_unmatched=unmatched,
+        )
+        return json.loads(response.text)
+
+    flagged = await create("Bump the manifest version.", True)
+    assert flagged["ok"] is True and flagged.get("scope_unmatched") is True
+    plain = await create("Run the gate first.", False)
+    assert plain["ok"] is True and "scope_unmatched" not in plain
+    assert len(served.items("default")) == 2
+
+
+@pytest.mark.asyncio
 async def test_a_tier_change_refuses_a_stale_tier_and_two_copies(served) -> None:
     from dataclasses import replace
 
@@ -1189,7 +1219,11 @@ def test_an_imported_fact_keeps_its_type_and_a_deleted_one_is_named(tmp_path) ->
             assert json.loads(restored["value_json"]) == {"name": "vim", "tabs": 4}
             assert store.delete_semantic("pref.editor", "owner")
             again = BUILTIN.blocking_put(scope, replace(item, title="pref.editor"), "k2")
+            long = BUILTIN.blocking_put(
+                scope, NewItem(kind="fact", text="茶" * 1500, title="pref.tea"), "k3"
+            )
         assert again.outcome == "refused" and again.reason == "deleted_in_crew"
+        assert long.outcome == "refused" and long.reason == "Value too large (4502 bytes, max 4096)"
     finally:
         store.close()
 

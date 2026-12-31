@@ -26,7 +26,7 @@ from kiro_crew.apps import browser_recipes as br
 from kiro_crew.apps import browser_sites, hooks_integration, manager_records
 from kiro_crew.apps.manifest_sections import Permissions
 from kiro_crew.browser_harness import live_hub as hub_mod
-from kiro_crew.browser_harness import ops, recipes
+from kiro_crew.browser_harness import ops, recipes, windows
 from kiro_crew.dashboard.handlers import browser_media
 from kiro_crew.dashboard.handlers import browser_media_watch as watch
 from kiro_crew.dashboard.handlers import browser_ops
@@ -546,6 +546,7 @@ def route(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
         env.ran.append((key, recipe.name))
         return {"ok": True, "recipe": recipe.name, "steps": len(recipe.steps)}
 
+    monkeypatch.setattr(browser_sites, "app_browser_read_only", lambda app: False)
     monkeypatch.setattr(browser_ops, "app_browser_sites", lambda app: env.sites)
     monkeypatch.setattr(br, "app_browser_recipes", lambda app: env.approved)
     monkeypatch.setattr(br, "preview_on", lambda: env.preview)
@@ -645,7 +646,7 @@ async def test_approval_withdrawn_while_the_recipe_waits_for_the_lock_refuses(
     route.approved = (_one(PLAY),)
     monkeypatch.setattr(browser_media, "LOCK_WAIT_S", FALLBACK_TIMEOUT_SECS)
     async with TestClient(TestServer(_app())) as client:
-        lock = browser_ops._OP_LOCK
+        lock = windows.window_lock(KEY)
         await lock.acquire()
         pending = asyncio.create_task(_ask(client, "play"))
         try:
@@ -845,7 +846,7 @@ async def test_a_watch_recipe_cut_short_still_writes_its_audit_row(
         lambda who, outcome, error: rows.append((who.get("user"), outcome, error)),
     )
     with pytest.raises(RuntimeError):
-        await watch._run_watch_recipes(object(), "tunes", (_one(SKIP),))
+        await watch._run_watch_recipes(object(), "tunes", (_one(SKIP),), lambda: None)
     assert rows == [("app:tunes", "error", "interrupted")]
 
 

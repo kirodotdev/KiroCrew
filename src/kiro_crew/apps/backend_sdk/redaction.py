@@ -1,6 +1,7 @@
 """Outbound redaction: ``ctx.scrub.outbound`` for code that holds no context.
 
-The gateway's local-path pass for an error body is here too (seam level 21).
+The gateway's local-path pass for an error body is here too (seam level 21), and its
+pass for one of the app's own log lines (seam level 96).
 """
 
 from __future__ import annotations
@@ -9,7 +10,7 @@ from kiro_crew import security
 from kiro_crew.apps.backend_sdk import _platform
 from kiro_crew.apps.scrub_sdk import ScrubResult, ScrubSDK
 
-__all__ = ["ScrubResult", "redact_local_paths", "scrub_outbound"]
+__all__ = ["ScrubResult", "redact_local_paths", "redact_log_line", "scrub_outbound"]
 
 
 def scrub_outbound(text: str) -> ScrubResult:
@@ -41,3 +42,25 @@ def redact_local_paths(text: str) -> tuple[str, list[str]]:
     """
     redacted, notes = security.redact_local_paths(text)
     return redacted, list(notes)
+
+
+def redact_log_line(text: str) -> str:
+    """*text* redacted for one of the app's own log lines (level 96).
+
+    ``kiro_crew.platform.context.redact_log_via_context``, looked up at call time: the
+    pass the gateway runs on its own log lines. It masks credentials and exfiltration
+    URLs in full whatever the owner's redaction setting, inside an output seam opened
+    while that setting is off too. Clip the result, never the input: a clip taken first
+    can cut a credential into a fragment no later pass recognises.
+
+    With an installed platform context the pass is that context's policy; with none it
+    is the public baseline; when an installed context's policy cannot be composed the
+    answer is ``<withheld: redaction unavailable>`` instead of a raise. It resolves no
+    context itself, so a line costs no I/O.
+
+    Not an egress pass: text that leaves the machine goes through
+    :func:`scrub_outbound`, which raises where this withholds.
+    """
+    from kiro_crew.platform import context
+
+    return context.redact_log_via_context(text)

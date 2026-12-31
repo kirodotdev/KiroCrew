@@ -69,6 +69,9 @@ class _Log:
         slot = key.removeprefix("dashboard:")
         return {"title": self.titles.get(slot, ""), "agent": "kirocrew-worker"}
 
+    def get_metadata_status(self, key: str) -> tuple[dict[str, str], bool]:
+        return self.get_metadata(key), True
+
 
 def _row(key: str, **over: Any) -> dict[str, Any]:
     return {"key": key, "agent": "kirocrew-worker", "title": key, "running": False, **over}
@@ -157,6 +160,23 @@ async def test_an_unchanged_world_is_answered_without_a_read(world: _World) -> N
     again = await world.read()
     assert again == first
     assert (world.walks, world.ledger_reads, world.log.reads) == (0, [], [])
+
+
+@pytest.mark.asyncio
+async def test_every_worker_row_carries_its_creation_time(world: _World) -> None:
+    world.tree.born.update({"w1": 300, "c1": 100, "c2": 200})
+    out = await world.read()
+    # A live and a closed worker alike, from the session tree's creation records.
+    assert {key: row["created_at"] for key, row in out.items()} == {"w1": 300, "c1": 100, "c2": 200}
+
+
+@pytest.mark.asyncio
+async def test_a_worker_with_no_creation_record_is_sent_created_at_zero(world: _World) -> None:
+    world.tree.born.update({"c1": 100})
+    out = await world.read()
+    assert out["c1"]["created_at"] == 100
+    assert out["w1"]["created_at"] == 0
+    assert out["c2"]["created_at"] == 0
 
 
 @pytest.mark.asyncio

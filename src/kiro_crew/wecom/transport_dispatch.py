@@ -32,6 +32,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_switch_command import LiveDefaultAgent
+from kiro_crew.approval_mode_live import ApprovalModeSource, LiveApprovalMode
 from kiro_crew.config import live
 from kiro_crew.config.sections import _normalize_threshold_pair
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
@@ -126,6 +127,8 @@ class WeComDispatcher:
     construction.
     """
 
+    approval_mode = LiveApprovalMode()
+
     def __init__(
         self,
         *,
@@ -135,7 +138,7 @@ class WeComDispatcher:
         owner_id: str = "",
         agent: str | None = None,
         conv_log: "ConversationLog | None" = None,
-        approval_mode: str = APPROVAL_INTERACTIVE,
+        approval_mode: ApprovalModeSource = APPROVAL_INTERACTIVE,
     ) -> None:
         self.sessions = sessions
         self.ctx_builder = ctx_builder
@@ -306,6 +309,7 @@ class WeComDispatcher:
         )
         session_key = self._session_key(userid)
         conversation_id = f"wecom:{userid}"
+        gen = self._conv.current_gen(userid)
         # Resolve the kiro-cli agent: an explicit override wins, else the
         # configured default, else the canonical "kirocrew" agent -- so the
         # session loads kirocrew-core (spawn_run) instead of kiro-cli's bare
@@ -402,7 +406,7 @@ class WeComDispatcher:
                     persist=lambda user_text, reply, is_new: self._persist_turn(
                         session_key, user_text, reply, is_new, agent, images
                     ),
-                    notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider),
+                    notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider, gen=gen),
                     audit_caller=f"wecom:{userid}",
                     after_persist=_surface_new_session,
                     user_display_name=self._display_name(userid),
@@ -610,20 +614,29 @@ class WeComDispatcher:
         except Exception:
             logger.debug("WeCom: notice bubble send failed", exc_info=True)
 
-    async def _maybe_notice(self, inbound: "WeComInbound", session_key: str, provider: Any) -> None:
+    async def _maybe_notice(
+        self, inbound: "WeComInbound", session_key: str, provider: Any, *, gen: int
+    ) -> None:
         """Context-length handling, surfaced as a separate bubble post-turn.
 
         Soft threshold nudges the user to /compact or /new; hard threshold forces
         a compaction so the window never overflows. The backend autocompactor is
         an additional safety net.
+
+        *gen* is the chat's generation when the turn began. Once ``/new`` has moved
+        the chat on, the notices and the chat's once-per-conversation flag belong
+        to the fresh conversation, so the old turn neither speaks nor touches it.
         """
         userid = inbound.userid
+        current = self._conv.current_gen(userid) == gen
         pct = self.sessions.check_context_usage(session_key, provider)
         soft, hard = self._thresholds()
         if recycle_backend(provider):
             # Crew restarts this backend's session at the threshold; warn once
             # before it, offering a fresh start instead of a compaction.
-            if recycle_warning_should_send(self.sessions, self._conv, userid, session_key, pct):
+            if current and recycle_warning_should_send(
+                self.sessions, self._conv, userid, session_key, pct
+            ):
                 await self._notice_bubble(inbound, context_recycle_warning_zh())
             return
         if pct >= soft:
@@ -635,7 +648,8 @@ class WeComDispatcher:
                 logger.debug("WeCom: context notice skipped — %s compacts itself", unsupported)
                 return
         if pct >= hard:
-            self._conv.clear_awaiting(userid)
+            if current:
+                self._conv.clear_awaiting(userid)
             self._compacting.add(session_key)
             try:
                 await start_compaction(provider)
@@ -645,14 +659,16 @@ class WeComDispatcher:
                     timeout=self.sessions.compact_wait_budget_secs()
                 )
                 if cr["type"] == "completed":
-                    await self._notice_bubble(inbound, "🗜️ 上下文接近上限，已自动压缩。")
+                    # ``/new`` may have moved the chat on while the compaction ran.
+                    if self._conv.current_gen(userid) == gen:
+                        await self._notice_bubble(inbound, "🗜️ 上下文接近上限，已自动压缩。")
                 else:
                     logger.warning("WeCom hard-threshold compaction reported %s", cr["type"])
             except Exception:
                 logger.debug("WeCom hard-threshold compaction failed", exc_info=True)
             finally:
                 self._compacting.discard(session_key)
-        elif pct >= soft and not self._conv.is_awaiting(userid):
+        elif pct >= soft and current and not self._conv.is_awaiting(userid):
             self._conv.set_awaiting(userid)
             await self._notice_bubble(
                 inbound,

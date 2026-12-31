@@ -30,7 +30,11 @@ from chat_test_helpers import _make_app, _make_app_with_agent_routes, _make_stat
 
 from kiro_crew.dashboard import crew_api_chat_rows
 from kiro_crew.dashboard.chat_merge_back import _parent_not_dashboard_refusal
-from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history
+from kiro_crew.dashboard.chat_persistence import (
+    _rehydrate_slot_from_history,
+    rehydrate_slot_from_history_async,
+    save_slot_off_loop,
+)
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key, slot_history_key
 from kiro_crew.dashboard.session_control_parts.target_authorization import _live_target_refusal
 from kiro_crew.dashboard.state import _ChatSlot
@@ -65,10 +69,15 @@ def state(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     return st
 
 
-def _restored(state: Any, tmp_path: Any, **meta: Any) -> _ChatSlot:
-    """The job's tab as a gateway start restores it from its open line."""
+async def _restored(state: Any, tmp_path: Any, **meta: Any) -> _ChatSlot:
+    """The job's tab as a gateway start restores it from its open line.
+
+    Through the async driver, which commits the tab-id backfill the line's
+    missing ``tab_id`` mints before it returns, so no write to the transcript
+    is still running when the test goes on.
+    """
     _write_line(tmp_path, KEY, linked_session_key=KEY, origin="cron", **meta)
-    slot = _rehydrate_slot_from_history(state, TAB)
+    slot = await rehydrate_slot_from_history_async(state, TAB)
     assert slot is not None and slot.linked_session_key == KEY
     return slot
 
@@ -98,7 +107,7 @@ async def _reopened(state: Any, tmp_path: Any, **meta: Any) -> _ChatSlot:
 
 async def _job_tab(how: str, state: Any, tmp_path: Any, **meta: Any) -> _ChatSlot:
     if how == "restart":
-        return _restored(state, tmp_path, **meta)
+        return await _restored(state, tmp_path, **meta)
     return await _reopened(state, tmp_path, **meta)
 
 
@@ -141,17 +150,16 @@ async def test_a_job_tab_stays_in_the_chat_list(how, meta, state, tmp_path) -> N
 
 @pytest.mark.asyncio
 async def test_a_marked_line_keeps_its_flag_on_disk_and_is_not_read(state, tmp_path) -> None:
-    from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
-
-    slot = _restored(state, tmp_path, channel_origin=True)
+    slot = await _restored(state, tmp_path, channel_origin=True)
     slot.append("user", "a later turn")
     slot.drain()
-    _save_slot_to_history(state, slot, closed=False)
+    assert await save_slot_off_loop(state, slot, closed=False, best_effort=False)
 
     # The once-flag is carried as it was; the next restore reads past it again.
     assert _line(tmp_path, KEY).get("channel_origin") is True
     del state._slots[TAB]
-    assert _rehydrate_slot_from_history(state, TAB).channel_origin is False
+    restored = await rehydrate_slot_from_history_async(state, TAB)
+    assert restored is not None and restored.channel_origin is False
 
 
 @HOW
@@ -230,8 +238,9 @@ def test_a_channel_tab_still_restores_as_channel_origin_and_stays_off_the_list(
     assert _listed(slot) is False
 
 
-def test_an_apps_job_tab_stays_off_the_list(state, tmp_path) -> None:
-    slot = _restored(state, tmp_path, app="app-1")
+@pytest.mark.asyncio
+async def test_an_apps_job_tab_stays_off_the_list(state, tmp_path) -> None:
+    slot = await _restored(state, tmp_path, app="app-1")
 
     assert slot._app == "app-1" and slot.channel_origin is False
     assert _listed(slot) is False

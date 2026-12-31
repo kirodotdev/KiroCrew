@@ -382,15 +382,22 @@ async def label_enforce_kinds(result: dict, fenced: dict, ask: LabelCall) -> dic
     by a copy carrying the label, or ``fact`` when the answer gave it none, so a
     tag the model added on its own is never what decides.
 
+    Every item past *fenced*'s first ``_MAX_SEMANTIC_PER_CONSOLIDATION``, which no
+    writer reaches and the label call never sees, is left out by identity, as
+    :func:`without_routed` does, so a later stage that drops an item from the window
+    never moves an unlabelled one into it. *result* itself comes back when there is
+    neither a routed item nor such an item.
+
     Raises :class:`KindLabelUnavailable` when routed items exist and the call was
     not sent, failed, timed out or answered no ``{"kinds": {...}}`` object.
     """
     items = fenced.get("semantic")
     if not isinstance(items, list):
         return result
+    overflow = {id(item) for item in items[_MAX_SEMANTIC_PER_CONSOLIDATION:]}
     routed = [item for item in items[:_MAX_SEMANTIC_PER_CONSOLIDATION] if is_routed(item)]
     if not routed:
-        return result
+        return without_routed(result, fenced, lambda _item: False) if overflow else result
     decisions = [KindDecision(item["key"], KIND_FACT, item["value"]) for item in routed]
     labels = labels_by_index(await _ask_labels(decisions, ask), len(routed))
     if labels is None:
@@ -400,7 +407,11 @@ async def label_enforce_kinds(result: dict, fenced: dict, ask: LabelCall) -> dic
     }
     return {
         **result,
-        "semantic": [stamped.get(id(item), item) for item in result.get("semantic") or ()],
+        "semantic": [
+            stamped.get(id(item), item)
+            for item in result.get("semantic") or ()
+            if id(item) not in overflow
+        ],
     }
 
 
@@ -610,8 +621,10 @@ def record_kind_routing_in_transaction(
     """Write *routing*'s counters and refusals inside the caller's transaction.
 
     The caller holds ``store._db_lock`` and an open transaction, and commits. The
-    log runs under its own savepoint and never raises, so a log that cannot be
-    written leaves the caller's writes, and its transaction, as they were.
+    log runs under its own savepoint, so a log that cannot be written leaves the
+    caller's writes, and its transaction, as they were, and the answer is False.
+    It raises in one case: SQLite has ended the transaction itself (a full disk,
+    an I/O error). The caller's writes went with it, so the error is the answer.
     Returns whether anything was written.
     """
     if routing.mode == MODE_OFF or not routing.decisions:
@@ -623,11 +636,14 @@ def record_kind_routing_in_transaction(
         _bump_counts(db, routing, instant)
         _audit_refusals(db, routing, source)
     except Exception:
+        if not db.in_transaction:
+            raise
         db.execute("ROLLBACK TO memory_kind_log")
         logger.warning("Could not record memory kind routing", exc_info=True)
         return False
     finally:
-        db.execute("RELEASE memory_kind_log")
+        if db.in_transaction:
+            db.execute("RELEASE memory_kind_log")
     return True
 
 

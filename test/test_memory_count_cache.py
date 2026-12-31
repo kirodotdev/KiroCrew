@@ -9,6 +9,7 @@ every recall reports stays a cache hit.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import subprocess
 import sys
@@ -291,3 +292,148 @@ def test_the_decode_check_is_kept_until_a_write(tmp_path, opened, monkeypatch) -
         )
         store.db.commit()
     assert store.has_any_decodable_lesson() is False
+
+
+def _raw_semantic_row(store: VectorMemoryStore, key: str, value_json: str) -> None:
+    """A semantic row written straight to the file, as an import or old build might."""
+    with store._db_lock:
+        if store.algorithm_version == "v2":
+            store.db.execute(
+                "INSERT INTO memory_items (id, kind, key, text, value_json, source,"
+                " created_at, updated_at) VALUES (?, 'fact', ?, '', ?, 'test', 'now', 'now')",
+                (f"raw-{key}", key, value_json),
+            )
+        else:
+            store.db.execute(
+                "INSERT INTO semantic_memory (key, value_json, source, created_at, updated_at)"
+                " VALUES (?, ?, 'test', 'now', 'now')",
+                (key, value_json),
+            )
+        store.db.commit()
+
+
+def test_the_lesson_reads_match_like_for_every_key_case(store) -> None:
+    from kiro_crew.vector_memory_runtime import lessons
+
+    _seed(store)
+    value_json = store.get_lessons()[0]["value_json"]
+    # LIKE folds ASCII case, so the mixed-case keys are lessons to it; the rest are not.
+    for key in ("Lesson.mixed", "LESSON.upper", "lessons.plural", "learn.other", "m.lesson.x"):
+        _raw_semantic_row(store, key, value_json)
+    with store._db_lock:
+        like_rows = store.db.execute(
+            "SELECT key, value_json FROM semantic_memory "
+            "WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
+        ).fetchall()
+        expected_count = len(
+            lessons._renderable_entries(store._eligible_rows(like_rows, "directive"), None)
+        )
+    like_keys = sorted(row["key"] for row in like_rows)
+    assert len(like_keys) == 3 and like_keys[:2] == ["LESSON.upper", "Lesson.mixed"]
+    assert sorted(row["key"] for row in store.get_lessons()) == like_keys
+    assert lessons.count_session_lessons(store, None) == expected_count == 3
+
+
+def test_the_fact_identities_are_kept_until_a_write(store, monkeypatch) -> None:
+    assert store._fact_identities() == {}
+    calls = []
+    real = store._fetch_all_locked
+
+    def counting(sql, params=(), **kwargs):
+        calls.append(sql)
+        return real(sql, params, **kwargs)
+
+    monkeypatch.setattr(store, "_fetch_all_locked", counting)
+    assert store._fact_identities() == {}
+    assert not [sql for sql in calls if "FROM memory_record_meta" in sql]
+    metadata = {"subject": "database", "predicate": "engine"}
+    assert (
+        store.set_semantic("project.db", "postgres 13", 0.8, "user_explicit", metadata=metadata)
+        is None
+    )
+    identities = store._fact_identities()
+    assert identities == {"project.db": {"subject": "database", "predicate": "engine", "scope": ""}}
+    # A caller that changes its copy changes no later answer.
+    identities["project.db"]["subject"] = "changed"
+    identities.clear()
+    assert store._fact_identities()["project.db"]["subject"] == "database"
+
+
+def test_the_lesson_reads_use_the_key_index(store) -> None:
+    from kiro_crew.vector_memory_runtime import lessons
+
+    with store._db_lock:
+        plan = store.db.execute(
+            "EXPLAIN QUERY PLAN " + lessons._lesson_rows_sql(store, "key")
+        ).fetchall()
+    details = [row[3] for row in plan]
+    assert len([d for d in details if "(key>? AND key<?)" in d]) == 2, details
+
+
+#: Keys ``LIKE 'lesson.%'`` matches (ASCII case folds) and look-alikes it does not.
+_LESSON_KEY_FORMS = (
+    "lesson.plain",
+    "Lesson.mixed",
+    "LESSON.upper",
+    "lEsSoN.zigzag",
+    "lesson.",
+    "lesson.日本語",
+    "lesson.%_literal",
+    "lessons.plural",
+    "lesson",
+    "lesson_x",
+    "learn.other",
+    "m.lesson.x",
+    "ŀesson.unicode",
+    "İesson.dotted",
+    "ｌesson.fullwidth",
+    "LESSON\u0130.tail",
+)
+
+
+def test_has_any_lesson_matches_like_for_every_key_form(store) -> None:
+    from kiro_crew.vector_memory_runtime import lessons
+
+    _seed(store)
+    value_json = store.get_lessons()[0]["value_json"]
+    with store._db_lock:
+        store.db.execute(f"UPDATE {store._sem_rel} SET is_deleted = 1 WHERE key LIKE 'lesson.%'")
+        store.db.commit()
+    assert store.has_any_lesson() is False
+    hits = []
+    for key in _LESSON_KEY_FORMS:
+        _raw_semantic_row(store, key, value_json)
+        with store._db_lock:
+            like_rows = store.db.execute(
+                "SELECT key, value_json FROM semantic_memory "
+                "WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
+            ).fetchall()
+        expected = any(
+            lessons._renderable_lesson_text(json.loads(row["value_json"]), row["key"])
+            for row in like_rows
+        )
+        assert store.has_any_lesson() is expected, key
+        if expected:
+            hits.append(key)
+        with store._db_lock:
+            store.db.execute(f"UPDATE {store._sem_rel} SET is_deleted = 1 WHERE key = ?", (key,))
+            store.db.commit()
+    assert hits == [k for k in _LESSON_KEY_FORMS if k.lower().startswith("lesson.")]
+    assert len(hits) == 7, hits
+
+
+def test_has_any_lesson_reads_through_the_key_index(store, monkeypatch) -> None:
+    sqls = []
+    real = store._fetch_all_locked
+
+    def recording(sql, params=(), **kwargs):
+        sqls.append(sql)
+        return real(sql, params, **kwargs)
+
+    monkeypatch.setattr(store, "_fetch_all_locked", recording)
+    store.has_any_lesson()
+    assert len(sqls) == 1
+    with store._db_lock:
+        plan = store.db.execute("EXPLAIN QUERY PLAN " + sqls[0]).fetchall()
+    details = [row[3] for row in plan]
+    assert len([d for d in details if "(key>? AND key<?)" in d]) == 2, details

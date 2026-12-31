@@ -915,3 +915,49 @@ class TestDashboardFieldFrameIsOwnerOnly:
         from kiro_crew.dashboard.handlers import member_dashboard_fields
 
         assert member_dashboard_fields.FIELD_FRAME in ws_event_scope._OWNER_ONLY_EVENTS
+
+
+# ---------------------------------------------------------------------------
+# Owner-only: the Kiro Workflows revision frame
+# ---------------------------------------------------------------------------
+
+
+class TestKasWorkflowRevisionFrameIsOwnerOnly:
+    """The revision frame signals runs on the owner-only ``/api/workflows/kas/*``
+    surface; it goes out on ``broadcast_ws_owners``, and its classification makes an
+    app token's denial the audited ``owner_only`` one."""
+
+    FRAME = {"revision": 7}
+
+    def test_a_wildcard_manifest_does_not_receive_it(self):
+        state = _make_state()
+        assert (
+            ws_event_allowed(
+                "kas_workflow_revision",
+                self.FRAME,
+                app="mochi-pet",
+                allowed_events=build_allowed_event_set(["*"]),
+                state=state,
+            )
+            is False
+        )
+
+    def test_the_denial_is_audited_as_owner_only(self):
+        state = _make_state()
+        with patch("kiro_crew.sel.sel") as sel_mock:
+            ws_event_allowed(
+                "kas_workflow_revision",
+                self.FRAME,
+                app="mochi-pet",
+                allowed_events=build_allowed_event_set(["*"]),
+                state=state,
+            )
+        outcomes = [
+            c.kwargs.get("outcome") for c in sel_mock.return_value.log_api_access.call_args_list
+        ]
+        assert outcomes == ["denied:owner_only"]
+
+    def test_it_is_the_name_the_push_actually_broadcasts(self):
+        from kiro_crew.dashboard import kas_workflow_triggers, ws_event_scope
+
+        assert kas_workflow_triggers.KAS_REVISION_FRAME in ws_event_scope._OWNER_ONLY_EVENTS

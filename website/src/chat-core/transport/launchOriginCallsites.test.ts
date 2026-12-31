@@ -35,14 +35,15 @@ type Counts = { launch: number; person: number; reason: string }
 
 const PINNED: Record<string, Counts> = {
   'src/api/client/chat.ts': { launch: 1, person: 0, reason: 'the dashboard wire under `api.sendChat`: forwards `launch_origin` when its caller passes one' },
+  'src/api/decisionCards.ts': { launch: 0, person: 1, reason: 'a decision card’s answer: the person presses the answer the card labels, and the gateway takes the words from the stored card and marks the turn card-origin, never a person’s turn' },
   'src/app-sdk/ChatEmbed.tsx': { launch: 0, person: 1, reason: 'the embed’s own composer: the person types and presses Send' },
   'src/app-sdk/appSendWire.ts': { launch: 1, person: 0, reason: 'the app-sdk wire: forwards `launch_origin` when its caller passes one, and the embed composer passes none' },
   'src/app-sdk/hostSessions.ts': { launch: 1, person: 0, reason: '`send` posts text no person typed into a listed session' },
   'src/app-sdk/useChatSession.ts': { launch: 1, person: 0, reason: 'the seed of the session the hook creates, which no person typed' },
-  'src/apps/auto-improvement/lib/agentSession.ts': { launch: 1, person: 0, reason: 'the seed one click on a finding, PR or ruler sends' },
   'src/apps/mochi/panel/panelBridge.ts': { launch: 0, person: 1, reason: 'the panel’s composer: the person types and presses Send' },
   'src/chat-core/transport/sendTurn.ts': { launch: 1, person: 2, reason: 'the default dashboard wire: a send with `launchOrigin` takes the branch that forwards it, and the other two serve sends that carry none' },
   'src/components/crew/MateWorkerQuestions.tsx': { launch: 0, person: 1, reason: 'the person’s answer to a worker’s question' },
+  'src/components/notifications/RemoteInboxAnswer.tsx': { launch: 0, person: 1, reason: 'the person’s answer to a remote crew’s question in the bell' },
   'src/components/useChatPaneSend.ts': { launch: 0, person: 3, reason: 'a chat pane’s composer: the typed send, the steer and the follow-up the person sends' },
   'src/hooks/useBrowserLive.ts': { launch: 0, person: 1, reason: 'the note the person types when handing the browser back' },
   'src/hooks/useMemberDocumentComments.ts': { launch: 0, person: 1, reason: 'the comments the person wrote, submitted by them' },
@@ -54,9 +55,11 @@ const PINNED: Record<string, Counts> = {
   'src/pages/chat/SideChat.tsx': { launch: 0, person: 1, reason: 'Side Chat’s composer; its wire posts to the side endpoint' },
   'src/pages/chat/command-center/AttentionCard.tsx': { launch: 0, person: 1, reason: 'the person’s answer to a question card' },
   'src/pages/chat/crew-window/CrewChatWindow.tsx': { launch: 0, person: 1, reason: 'a crew window’s composer' },
+  'src/pages/chat/page/ComposerDockView.tsx': { launch: 0, person: 1, reason: 'the context popover’s Compact now: the person presses the button that names what it does, which sends the chat’s own `/compact`' },
   'src/pages/chat/page/composerSend.ts': { launch: 1, person: 0, reason: 'the composer’s send: forwards `launchOrigin` only on an isolated send whose caller passes it, and a typed send passes none' },
   'src/pages/chat/page/launchIntake.ts': { launch: 1, person: 0, reason: 'the armed launch the routed chat sends, staged here or forwarded from a pop-out' },
   'src/pages/chat/page/turnActions.ts': { launch: 0, person: 1, reason: 'the composer’s steer' },
+  'src/pages/desktop-agent/useDesktopAgentPanel.ts': { launch: 0, person: 2, reason: 'the request the person types or speaks in the desktop agent panel, and the words or card answer they give it to steer the running turn' },
   'src/pages/members/MembersPageProfile.tsx': { launch: 0, person: 1, reason: 'the opening message the person writes in the New goal modal' },
   'src/pages/members/sendCardReply.ts': { launch: 0, person: 2, reason: 'a Dashboard card’s reply: the person clicks the button the card labels, and the card’s own route decides what its text may do' },
   'src/pages/useArtifactDetailPageCompanion.ts': { launch: 0, person: 1, reason: 'the artifact comments the person wrote, submitted by them' },
@@ -70,7 +73,6 @@ type Staged = { stage: number; autoSendUrl: number; composeSend: number }
 type StagedRow = Staged & { why: 'seen' | 'no picture' | 'unmarked launch'; reason: string }
 
 const STAGED: Record<string, StagedRow> = {
-  'src/apps/dev-fleet/DevFleetPage.tsx': { stage: 0, autoSendUrl: 1, composeSend: 0, why: 'no picture', reason: 'QA video: fixed wording around a worktree’s directory name, which holds no `/`' },
   'src/components/chat/GrillCard.tsx': { stage: 0, autoSendUrl: 0, composeSend: 1, why: 'seen', reason: 'a discussion card: the person reads and edits its fields, then presses Start or No thanks' },
   'src/components/commandBar/useCommandBarOverlayActivation.ts': { stage: 1, autoSendUrl: 1, composeSend: 0, why: 'seen', reason: 'a command with an argument: the person reads the resolved text under Will send and presses Enter' },
   'src/components/milestones/useMilestones.ts': { stage: 1, autoSendUrl: 1, composeSend: 0, why: 'no picture', reason: 'a direct-send starter: a shipped catalog prompt that names no path' },

@@ -263,8 +263,8 @@ Time spent WAITING FOR A PERMIT is not charged to the startup deadline, on
 either start path. A start can queue at three places: the session manager's
 cold-start semaphore, the gateway's spawn admission, and the ACP
 `SessionStartGate` (`agent.session_start_concurrency`, default `auto`: 2..16
-sized from the host at boot and widened when memory frees later; an explicit
-number is fixed until a restart) around `session/new`.
+sized from the host at boot and widened when memory frees later; a saved change
+resizes it at the next start) around `session/new`.
 Each fires two callbacks around its wait: `on_gate_queued` immediately before
 the wait begins, and `on_gate_acquired` when the permit is granted, with the
 wait and the queue's name. The manager's `_gate_wait_mark` stamps
@@ -372,11 +372,12 @@ limit waits even while physical memory is free.
 - Stdlib only — no new dependencies. Memory/CPU are read per platform:
   Linux reads `/proc/meminfo`, `/proc/<pid>/stat`, and cgroup limits; macOS
   reads *available* memory in-process via the Mach `host_statistics64` syscall
-  through `ctypes`/`libSystem` (free + active + inactive pages × page size:
-  everything not wired and not compressed, the kernel's own figure that
-  `memory_pressure` reports) — no subprocess, so it is safe on the gateway
-  event loop and passes the spawn-audit guard. The spawn floor reads the same
-  figure; Windows reads available memory via
+  through `ctypes`/`libSystem` (free, file-backed and purgeable pages, and the
+  other active and inactive pages as far as swap can still take them, × page
+  size: while swap can grow, the kernel's own figure that `memory_pressure`
+  reports) — no subprocess, so it is safe on the gateway event loop and passes
+  the spawn-audit guard. The spawn floor and `platform_compat.host_available_mib`
+  read the same figure; Windows reads available memory via
   `GlobalMemoryStatusEx` (through `platform_compat.host_available_mib`) and has
   no cgroup clamp.
 - On a platform with no probe yet, or with no usable memory bound, the memory reader

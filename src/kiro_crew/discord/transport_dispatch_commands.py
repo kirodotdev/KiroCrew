@@ -34,6 +34,8 @@ from kiro_crew.messaging.commands import (
     COMPACT_ACCOUNT_CHANGED_TEXT,
     compact_unsupported_backend,
     compact_unsupported_reply,
+    keeps_session_on_unhelpful_compaction,
+    start_compaction,
 )
 from kiro_crew.messaging.link import rebind_conversation_location, release_conversation_location
 from kiro_crew.safety_override import describe_grant_lifetime, safety_override
@@ -85,8 +87,11 @@ async def _handle_link(
     if resumed_key is not None:
         await say("⚠️ A resumed session is active here. Send `!unlink` first.")
         return
+    # Off the loop: the batched whole-map write skips its rename retry on the
+    # loop, so a short Windows file hold would lose the change on disk.
     try:
-        linked = rebind_conversation_location(
+        linked = await asyncio.to_thread(
+            rebind_conversation_location,
             self.sessions,
             key=self._session_key(user_id, thread_id),
             location=self._origin_mirror_link(channel_id),
@@ -128,15 +133,21 @@ async def _handle_unlink(
     key = self._session_key(user_id, thread_id)
     # Persist the refusal BEFORE releasing: mirroring is re-asserted on every
     # inbound turn, so a release alone would be undone by the user's next
-    # message. Batched with the release so the pair is one whole-map write.
-    with self.sessions.batched_save():
-        self.sessions.set_mirror_opt_out(key, True)
-        released, swept = release_conversation_location(
-            self.sessions,
-            key=key,
-            location=self._origin_mirror_link(channel_id),
-            channel="discord",
-        )
+    # message. Batched with the release so the pair is one whole-map write,
+    # off the loop as for /link: on the loop that write skips its rename retry.
+    location = self._origin_mirror_link(channel_id)
+
+    def _unbind() -> tuple[str, list[str]]:
+        with self.sessions.batched_save():
+            self.sessions.set_mirror_opt_out(key, True)
+            return release_conversation_location(
+                self.sessions,
+                key=key,
+                location=location,
+                channel="discord",
+            )
+
+    released, swept = await asyncio.to_thread(_unbind)
     if swept:
         # A swept binding can belong to a dashboard slot whose link chip is
         # projected at push time — nudge the dashboard like every other
@@ -308,7 +319,7 @@ async def _handle_compact(
             # nested inside another timeout, or the graceful "timed out"
             # branch is unreachable and a slow-but-healthy session gets
             # destroyed by the outer TimeoutError.
-            await asyncio.wait_for(provider.compact(), timeout=120)
+            await start_compaction(provider)
             cr = await provider.wait_for_compaction(
                 timeout=self.sessions.compact_wait_budget_secs()
             )
@@ -329,13 +340,16 @@ async def _handle_compact(
             # ``destroy`` would silently unlink a mirrored conversation.
             # Housekeeping never unlinks (see ``SessionMap.prune`` and
             # ``SessionManager._recycle_held``).
-            try:
-                await self.sessions.discard_conversation(session_key)
-            except Exception:
-                logger.debug(
-                    "Discord: discard after compact failure failed",
-                    exc_info=True,
-                )
+            # Not on a backend that keeps its session: ``start_compaction`` ended
+            # the turn, so nothing is wedged and the conversation stays.
+            if not keeps_session_on_unhelpful_compaction(provider):
+                try:
+                    await self.sessions.discard_conversation(session_key)
+                except Exception:
+                    logger.debug(
+                        "Discord: discard after compact failure failed",
+                        exc_info=True,
+                    )
 
         final = result_text or "✅ Context compacted."
         # The status line is only a placeholder: when it cannot be edited (deleted

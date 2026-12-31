@@ -31,6 +31,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from chat_test_helpers import _make_ready_kiro_prerequisite
 
+from kiro_crew.dashboard import slot_queue_repository as sqr
 from kiro_crew.dashboard.chat_persistence import (
     _rehydrate_slot_from_history,
     _save_slot_to_history,
@@ -648,17 +649,17 @@ class TestRestoreIsBounded:
     re-projected to every client and re-serialized by every later save."""
 
     def test_a_tampered_line_cannot_exceed_the_byte_budget(self) -> None:
-        huge = "x" * (MAX_DURABLE_QUEUE_BYTES // 4)
+        huge = "x" * (sqr.MAX_RESTORED_QUEUE_BYTES // 4)
         raw = [{"id": f"q{i}", "content": huge} for i in range(MAX_DURABLE_QUEUE_ENTRIES)]
 
         entries = sanitize_restored_queue(raw)
 
         assert len(entries) < MAX_DURABLE_QUEUE_ENTRIES
-        assert len(json.dumps(entries)) <= MAX_DURABLE_QUEUE_BYTES
+        assert len(json.dumps(entries)) <= sqr.MAX_RESTORED_QUEUE_BYTES
 
     def test_one_oversized_prompt_is_dropped_whole_not_truncated(self) -> None:
         raw = [
-            {"id": "q1", "content": "x" * (MAX_DURABLE_QUEUE_BYTES + 1)},
+            {"id": "q1", "content": "x" * (sqr.MAX_RESTORED_QUEUE_BYTES + 1)},
             {"id": "q2", "content": "keep me"},
         ]
 
@@ -1626,22 +1627,22 @@ class TestRestoredEntriesCarryNoHumanAuthority:
         assert restored[0].get("_directive_channel_origin") is None
 
 
-class TestTheTwoByteBudgetsAgree:
-    """A durably-written queue must survive its own round trip.
+class TestTheRestoreBillsTheWritersProjection:
+    """A line within a few bytes of the restore's budget restores whole.
 
     The reader's budget is charged against the same key projection the writer
-    admits. Charging the reader for a key the writer never emitted makes the
-    reader's budget the smaller of the two, so a queue persisted just under the
-    ceiling drops its tail on the way back in -- losing a prompt that WAS
-    written, which is the one outcome this value exists to prevent.
+    admits. Billing the reader for a key the writer never emitted would make a
+    queue written just under the restore's ceiling drop its tail on the way back
+    in -- losing a prompt that WAS written, which is the one outcome this value
+    exists to prevent.
     """
 
     def test_a_queue_written_at_the_ceiling_restores_whole(self) -> None:
         # Sized from the two costs rather than from magic numbers, so the test
         # stays on the boundary if json's separators ever change. The head fills
-        # the budget to within a few bytes of the tail's WRITER cost, leaving the
-        # tail admissible to the writer and inadmissible to a reader that bills
-        # itself for the ``kind`` it adds.
+        # the restore's budget to within a few bytes of the tail's WRITER cost,
+        # leaving the tail admissible as written (no ``kind``) and inadmissible to
+        # a reader that bills itself for the ``kind`` it adds.
         tail = {"id": "q2", "content": "y" * 40}
         writer_cost = len(json.dumps(tail))
         reader_cost = len(json.dumps({**tail, "kind": ""}))
@@ -1649,14 +1650,15 @@ class TestTheTwoByteBudgetsAgree:
 
         budget_left = writer_cost + (reader_cost - writer_cost) // 2
         overhead = len(json.dumps({"id": "q1", "content": ""}))
-        head = {"id": "q1", "content": "x" * (MAX_DURABLE_QUEUE_BYTES - budget_left - overhead)}
-        assert len(json.dumps(head)) == MAX_DURABLE_QUEUE_BYTES - budget_left
+        head = {
+            "id": "q1",
+            "content": "x" * (sqr.MAX_RESTORED_QUEUE_BYTES - budget_left - overhead),
+        }
+        assert len(json.dumps(head)) == sqr.MAX_RESTORED_QUEUE_BYTES - budget_left
 
-        written = durable_queue_entries([{**head, "kind": ""}, {**tail, "kind": ""}])
-        assert [e["id"] for e in written] == ["q1", "q2"]
-
-        # Both were durably written, so both must come back. Billing the reader
-        # for its own added key drops "q2" here.
+        # The writer's projection, as the line carries it. Both were written, so
+        # both must come back; billing the reader for its own added key drops "q2".
+        written = [head, tail]
         restored = sanitize_restored_queue(written)
         assert [e["id"] for e in restored] == ["q1", "q2"]
 

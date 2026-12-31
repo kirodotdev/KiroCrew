@@ -10,6 +10,7 @@ that order. The sub-agent runs it cuts are recorded with them.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -101,6 +102,60 @@ def test_the_record_is_taken_in_its_written_order_once(home):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("held", ["read", "delete"])
+async def test_a_held_restart_record_does_not_keep_the_update_cut_chats_from_resuming(
+    home, monkeypatch, caplog, held
+):
+    """Windows refuses to delete a file another program holds open."""
+    restart_resume.write_intent(["planned"])
+    monkeypatch.setattr(restart_resume, "running_build", lambda: "1.0")
+    restart_resume.write_last_stop(["stop-cut"])
+    monkeypatch.setattr(restart_resume, "running_build", lambda: "2.0")
+    record = restart_resume.intent_path()
+    owner, name = (restart_resume, "_read") if held == "read" else (type(record), "unlink")
+    real = getattr(owner, name)
+
+    def refuse(path, *args, **kwargs):
+        if path == record:
+            raise PermissionError(13, "being used by another process")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(owner, name, refuse)
+    # The open-tab restore must build the stop's chat, or the resume below drops it.
+    assert "stop-cut" in restart_resume.recorded_slot_names()
+    caplog.clear()
+    calls: list[dict] = []
+
+    def start_resume_all(state, claims, **kwargs):
+        calls.append(kwargs)
+        return 202, {"total": len(kwargs["only"])}
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_resume_all.start_resume_all", start_resume_all)
+    await restart_resume.resume_after_restart(SimpleNamespace())
+
+    assert [call["order"] for call in calls] == [["stop-cut"]]
+    assert record.exists(), "a later boot inside the age limit may still take it"
+    warnings = [r.getMessage() for r in caplog.records if r.name == restart_resume.__name__]
+    assert len([m for m in warnings if str(record) in m]) == 1
+    assert "Resume after restart failed" not in warnings
+
+
+def test_an_unreadable_stop_record_does_not_hide_the_planned_chats_from_the_restore(home):
+    restart_resume.write_intent(["planned"])
+    restart_resume.last_stop_path().write_text("[]", encoding="utf-8")
+    real = restart_resume._read
+
+    def refuse(path):
+        if path == restart_resume.last_stop_path():
+            raise PermissionError(13, "being used by another process")
+        return real(path)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(restart_resume, "_read", refuse)
+        assert restart_resume.recorded_slot_names() == frozenset({"planned"})
+
+
+@pytest.mark.asyncio
 async def test_a_stop_records_in_run_start_order_and_a_new_build_takes_it_in_that_order(
     home, monkeypatch
 ):
@@ -141,7 +196,7 @@ def test_the_resume_run_dispatches_candidates_in_the_given_order(monkeypatch):
         lambda state, **kw: [("a", object()), ("b", object()), ("c", object())],
     )
 
-    async def run(state, candidates, claims, outcome, *, user_origin):
+    async def run(state, candidates, claims, outcome, *, user_origin, wake=False):
         started.append([name for name, _slot in candidates])
 
     monkeypatch.setattr(chat_resume_all, "_run_in_background", run)
@@ -203,3 +258,68 @@ def test_a_later_chat_dispatches_second_whatever_loads_or_locks_first(monkeypatc
     asyncio.run(chat_resume_all._resume_candidates(SimpleNamespace(), slots, {"app": ""}, outcome))
     assert order == ["first queued", "first started", "second queued", "second started"]
     assert outcome["resumed"] == ["first", "second"]
+
+
+def _idle_chat(tail: list[dict]) -> SimpleNamespace:
+    slot = _slot(running=False)
+    slot.mode = ""
+    slot.messages = [{"role": "user", "content": "go", "ts": "2026-12-13T10:00:00+00:00"}, *tail]
+    return slot
+
+
+_REMOVED = {
+    "role": "error",
+    "content": "Kiro Crew was updated, and the version this copy runs from was removed",
+    "ts": "2026-12-13T10:00:05+00:00",
+    "meta": {"notice": "install_removed"},
+}
+
+#: The process started before the card above was written.
+_STARTED = datetime(2026, 12, 13, 9, 0, tzinfo=timezone.utc).timestamp()
+
+
+@pytest.mark.asyncio
+async def test_a_chat_an_update_cut_by_removing_the_install_resumes_with_the_restart(home):
+    """Once an install manager deletes the version a gateway runs from, no
+    agent can start, and every turn ends on the "install removed" card. The restart
+    that brings the new version in is the first chance they have to run again, so
+    the record names them after the turns it cuts itself."""
+    state = SimpleNamespace(
+        start_time=_STARTED,
+        _slots={
+            "cut-by-removal": _idle_chat([_REMOVED]),
+            "running": _slot(started=5.0),
+            "other-error": _idle_chat([{**_REMOVED, "meta": {"kind": "transient_retry"}}]),
+            "answered-after": _idle_chat(
+                [_REMOVED, {"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}]
+            ),
+        },
+    )
+    await restart_resume.record_running_slots(state)
+    recorded = json.loads(restart_resume.intent_path().read_text(encoding="utf-8"))
+    assert recorded == ["running", "cut-by-removal"]
+
+
+@pytest.mark.asyncio
+async def test_a_card_an_earlier_process_wrote_is_left_to_the_person(home):
+    """A card from before this process started already had its restart: the chat
+    is not rerun unattended at every later restart."""
+    later = datetime(2026, 12, 13, 11, 0, tzinfo=timezone.utc).timestamp()
+    state = SimpleNamespace(
+        start_time=later,
+        _slots={
+            "old-card": _idle_chat([_REMOVED]),
+            "no-stamp": _idle_chat([{**_REMOVED, "ts": ""}]),
+            "running": _slot(started=5.0),
+        },
+    )
+    await restart_resume.record_running_slots(state)
+    recorded = json.loads(restart_resume.intent_path().read_text(encoding="utf-8"))
+    assert recorded == ["running"]
+
+
+@pytest.mark.asyncio
+async def test_the_desktop_apps_stop_records_them_too(home):
+    state = SimpleNamespace(start_time=_STARTED, _slots={"cut-by-removal": _idle_chat([_REMOVED])})
+    await restart_resume.record_running_slots(state, stop=True)
+    assert "cut-by-removal" in restart_resume.read_last_stop()

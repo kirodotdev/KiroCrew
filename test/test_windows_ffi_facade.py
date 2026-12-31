@@ -57,6 +57,7 @@ _BASE_ALL = frozenset(
         "reset_libraries",
         "reset_thread_state",
         "root_window_at_point",
+        "root_window_beneath",
         "scroll_element",
         "select_element",
         "set_element_focus",

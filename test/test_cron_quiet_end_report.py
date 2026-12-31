@@ -3,7 +3,7 @@
 A Bot's scheduled turn reports a changed result to the Bot's thread
 (``mate_thread_wakes.note_cron_result``). A run that ends on ``nothing_to_do``
 and writes nothing is delivered as the empty-reply placeholder, and on a job no
-surface confirms (a silent one, or one only the bell shows) the dedup anchor
+surface confirms (one only the bell shows) the dedup anchor
 never advances, so before this every such run woke the Bot with an empty
 report. A worker's quiet turn already reports nothing (``note_turn_end``); a
 cron run now takes the same rule, decided from the ``nothing_to_do`` call the
@@ -154,7 +154,7 @@ async def _deliver(state: Any, job: Any, result: str, rh: str, *, quiet_end: boo
 
 @pytest.mark.asyncio
 async def test_quiet_runs_of_a_silent_crewmate_job_wake_nobody(monkeypatch, woken) -> None:
-    """The anchor of a job no surface confirms stays empty, so each run is 'changed'."""
+    """Only the first run is 'changed' (a silent run records its hash), and it ended quietly."""
     monkeypatch.setattr(mate_worker, "cron_worker_execution", lambda execution, config=None: True)
     state = crewmate._State()
     job = crewmate._job(silent=True)
@@ -164,7 +164,7 @@ async def test_quiet_runs_of_a_silent_crewmate_job_wake_nobody(monkeypatch, woke
         await _deliver(state, job, placeholder, "quiet", quiet_end=True)
         await crewmate._settle()
 
-    assert job.last_posted_hash == ""
+    assert job.last_posted_hash == "quiet"
     assert woken == []
 
 

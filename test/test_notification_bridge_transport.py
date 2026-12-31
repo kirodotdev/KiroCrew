@@ -24,14 +24,20 @@ from redaction_structured_cases import github_classic
 
 from kiro_crew.constants import CHANNEL_OWNER_DM_NAMESPACES
 from kiro_crew.dashboard.handlers import messaging
+from kiro_crew.messaging.approval import INPUT_HIDDEN
 from kiro_crew.notifications import bridge_approval_note as approval_note
 from kiro_crew.notifications import bridge_transport
 from kiro_crew.notifications.bridge_transport import (
+    APPROVAL_PROMPT,
+    QUESTION_PROMPT,
+    REPLY_TRANSPORTS,
     TRANSPORT_SINKS,
     TransportBridgeSink,
+    render_reply_text,
     render_transport_text,
 )
 from kiro_crew.notifications.bus import NotificationPayload
+from kiro_crew.security.soft_confirm import HIGH_RISK_LINE
 
 #: A synthetic GitHub classic token (valid checksum) the redactor removes.
 _SECRET = github_classic(seed=103)
@@ -272,3 +278,126 @@ class TestRender:
 
     def test_default_note_has_no_marker_and_skips_empty_fields(self):
         assert render_transport_text({"priority": "default", "title": "t"}) == "**t**"
+
+
+#: Approval input a code fence cannot show as the tool gets it, by what hides it.
+_HIDDEN_INPUTS = {
+    "bidi-override": "cp notes.txt /srv/out/report\u202eexe.txt\u202c",
+    "zero-width-space": "rm -rf build\u200b/",
+    "zero-width-joiner-emoji": "echo \U0001f468\u200d\U0001f4bb",
+    "behind-a-colour-escape": "\x1b[31mcat\x1b[0m a\u2066b",
+    "control-character": "printf a\x07b",
+    # Whitespace to ``str.split``: collapsing first would show each as a space.
+    "carriage-return": "cat a\rb",
+    "form-feed": "cat 'a\x0cb'",
+    "unit-separator": "rm a\x1fb",
+}
+
+#: The host's high-risk line as the prompt's hand-off joins it above the input.
+_RISK = f"{HIGH_RISK_LINE} It deletes the bucket."
+
+
+class TestReplyTextHiddenInput:
+    """A bridged approval hides input the native cards hide, and keeps its prompt."""
+
+    @pytest.mark.parametrize("transport", REPLY_TRANSPORTS)
+    @pytest.mark.parametrize("detail", list(_HIDDEN_INPUTS.values()), ids=list(_HIDDEN_INPUTS))
+    def test_hidden_input_is_replaced_and_the_prompt_stays(self, transport, detail):
+        text = render_reply_text("**Approve?**", detail, transport, identity="MCP tool: `x`")
+        assert text == f"**Approve?**\nMCP tool: `x`\n\n{INPUT_HIDDEN}\n{APPROVAL_PROMPT}"
+        assert "```" not in text
+
+    @pytest.mark.parametrize("transport", REPLY_TRANSPORTS)
+    def test_a_backtick_in_clean_input_is_still_shown_broken(self, transport):
+        # The break's own zero-width space comes after the check, so it hides nothing.
+        text = render_reply_text("**Approve?**", "echo `id`", transport)
+        assert INPUT_HIDDEN not in text
+        assert "echo `\u200bid`\u200b" in text and text.endswith(APPROVAL_PROMPT)
+
+    @pytest.mark.parametrize("transport", REPLY_TRANSPORTS)
+    def test_clean_input_with_a_colour_escape_is_shown(self, transport):
+        text = render_reply_text("**Approve?**", "\x1b[31mgit status\x1b[0m", transport)
+        assert INPUT_HIDDEN not in text and "git status" in text
+
+    @pytest.mark.parametrize("transport", REPLY_TRANSPORTS)
+    @pytest.mark.parametrize(
+        "detail",
+        ["printf 'a\\n'\r\n\tprintf b\r\n", "line one\nline two\r"],
+        ids=["crlf-and-tab", "trailing-carriage-return"],
+    )
+    def test_line_breaks_and_tabs_are_not_hidden_characters(self, transport, detail):
+        text = render_reply_text("**Approve?**", detail, transport)
+        assert INPUT_HIDDEN not in text and "```" in text
+
+    @pytest.mark.parametrize("transport", REPLY_TRANSPORTS)
+    def test_the_hosts_high_risk_line_stays_above_hidden_input(self, transport):
+        detail = f"{_RISK}\naws s3 rb s3://a\u200bb"
+        text = render_reply_text("**Approve?**", detail, transport, risk=_RISK)
+        assert text == f"**Approve?**\n\n```\n{_RISK}\n```\n{INPUT_HIDDEN}\n{APPROVAL_PROMPT}"
+
+    @pytest.mark.parametrize("transport", REPLY_TRANSPORTS)
+    @pytest.mark.parametrize(
+        "detail",
+        [f"{_RISK}\naws s3 ls a\u202eb", f"{HIGH_RISK_LINE}\u200b It is safe.\nls"],
+        ids=["label-then-hidden-input", "label-with-a-hidden-character"],
+    )
+    def test_tool_input_that_spells_the_hosts_label_gets_no_label(self, transport, detail):
+        # The host held nothing here (no risk line of its own), so the words are the
+        # tool's: they are hidden with the rest of its input.
+        text = render_reply_text("**Approve?**", detail, transport)
+        assert text == f"**Approve?**\n\n{INPUT_HIDDEN}\n{APPROVAL_PROMPT}"
+        assert "High risk" not in text
+
+    @pytest.mark.parametrize("transport", REPLY_TRANSPORTS)
+    def test_clean_input_is_shown_as_before_with_the_hosts_line_in_it(self, transport):
+        detail = f"{_RISK}\naws s3 rb s3://bucket"
+        assert render_reply_text("**Approve?**", detail, transport, risk=_RISK) == (
+            render_reply_text("**Approve?**", detail, transport)
+        )
+
+    @pytest.mark.parametrize("transport", REPLY_TRANSPORTS)
+    def test_a_question_is_not_tested_for_hidden_characters(self, transport):
+        options = "1. yes \U0001f468\u200d\U0001f4bb · 2. no"
+        text = render_reply_text("**Pick**", options, transport, QUESTION_PROMPT, whole=True)
+        assert INPUT_HIDDEN not in text and "2. no" in text
+        assert text.endswith(QUESTION_PROMPT)
+
+    def test_a_hidden_note_too_long_for_one_message_carries_no_prompt(self):
+        assert render_reply_text("&" * 4000, "a\u202eb", "telegram") == ""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("risk", ["", _RISK], ids=["no-risk-line", "host-risk-line"])
+    @pytest.mark.parametrize("transport_id", REPLY_TRANSPORTS)
+    async def test_each_reply_transport_sends_the_hidden_line_and_links_the_prompt(
+        self, monkeypatch, transport_id, risk
+    ):
+        build, owner = _TRANSPORTS[transport_id]
+        transport, _ = build([owner])
+        registry = MagicMock()
+        state = SimpleNamespace(
+            get_channel_transport=lambda name: transport if name == transport_id else None,
+            bridge_actions=registry,
+        )
+        sent: list[str] = []
+
+        async def deliver(_state, _transport, text, **kw):
+            sent.append(text)
+            kw["posted"].append(("chat", "m-1"))
+            return True, "", ""
+
+        monkeypatch.setattr(messaging, "_deliver_channel_dm", deliver)
+        note = {
+            "channel": "system.approval",
+            approval_note.PRODUCER_KEY: approval_note.PRODUCER,
+            "title": "execute_bash is waiting for approval",
+            approval_note.ACTION_TOKEN_KEY: "token-1",
+            approval_note.APPROVAL_DETAIL_KEY: _HIDDEN_INPUTS["bidi-override"],
+        }
+        if risk:
+            note[approval_note.APPROVAL_RISK_KEY] = risk
+        await TransportBridgeSink(state, transport_id).deliver(note)
+        [text] = sent
+        assert INPUT_HIDDEN in text and text.endswith(APPROVAL_PROMPT)
+        assert (HIGH_RISK_LINE in text) == bool(risk)
+        assert "\u202e" not in text and "report" not in text
+        registry.link_message.assert_called_once_with(transport_id, "chat:m-1", "token-1")

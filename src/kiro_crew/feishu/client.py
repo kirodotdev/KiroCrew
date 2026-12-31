@@ -11,8 +11,9 @@ Outbound: ``send_reply`` (an answer to an inbound message), ``send_image_reply``
 never block the event loop.
 
 ``lark-oapi`` is an OPTIONAL dependency: it ships in the ``feishu`` extra, and
-is installed on its own with ``pip install 'lark-oapi>=1.4,<2'`` (this project
-is not on an index, so ``pip install kirocrew[feishu]`` cannot resolve).
+is installed on its own with ``pip install 'lark-oapi>=1.4,<2'`` (Kiro Crew is
+not on PyPI, so installing ``kirocrew[feishu]`` by name can fetch a different
+project).
 It is imported lazily inside this module's methods so that every other module
 in the package -- including :mod:`kiro_crew.feishu.transport` and the channel
 roster in :mod:`kiro_crew.channels` -- imports cleanly on a build that does not
@@ -31,11 +32,11 @@ import mimetypes
 import re
 import shutil
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, NoReturn
 
 from kiro_crew import extras
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.messaging.attachments import Attachment
 from kiro_crew.messaging.renderer import _default_redactor, chunk_text
 from kiro_crew.messaging.split import bounded_for_delivery, split_markdown_safe
@@ -88,6 +89,24 @@ _BOT_INFO_TIMEOUT_SECS = 10.0
 # Backoff between failed probes: doubling from the first delay, capped.
 _BOT_INFO_RETRY_FIRST_SECS = 30.0
 _BOT_INFO_RETRY_MAX_SECS = 600.0
+
+# Feishu refuses a send over its frequency limit (5 per second per user and per
+# group) with one of these codes. The refused message was not sent, so the same
+# chunk is sent again after the one-second window, a bounded number of times.
+_RATE_LIMIT_CODES = frozenset({230020, 99991400})
+_RATE_LIMIT_RETRY_SECS = 1.0
+_RATE_LIMIT_ATTEMPTS = 3
+
+
+class FeishuRateLimited(RuntimeError):
+    """A send Feishu refused for frequency; the same message may be sent again."""
+
+
+def _raise_refused(what: str, resp: Any) -> NoReturn:
+    """Raise for the unsuccessful *resp*: :class:`FeishuRateLimited` for a frequency code."""
+    error = FeishuRateLimited if resp.code in _RATE_LIMIT_CODES else RuntimeError
+    raise error(f"Feishu {what} error: code={resp.code} msg={resp.msg}")
+
 
 # The file a message carries is fetched with the message resource API, whose
 # ``type`` is ``image`` for a picture and ``file`` for anything else. Per message
@@ -407,12 +426,14 @@ class LarkClient:
         # Dedicated executor for the blocking REST replies. The default
         # (``None``) executor is process-global and shared with every other
         # ``run_in_executor`` caller in the gateway, so a burst of Feishu
-        # replies would steal its threads.
-        self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="feishu-rest")
+        # replies would steal its threads. Enqueue-only, as the loop submits here.
+        self._executor = EnqueueOnlyThreadPoolExecutor(
+            max_workers=4, thread_name_prefix="feishu-rest"
+        )
         # Downloads and file_send uploads get their own two workers, so large
         # files cannot hold up replies, and at most two SDK responses (each read
         # whole into memory) exist at once.
-        self._download_executor = ThreadPoolExecutor(
+        self._download_executor = EnqueueOnlyThreadPoolExecutor(
             max_workers=2, thread_name_prefix="feishu-download"
         )
         # Forward ref to the WS client so ``close()`` can stop it.
@@ -433,7 +454,8 @@ class LarkClient:
         chunks instead of rendering broken. Every chunk is a reply to the same
         inbound anchor, in order, and the first failure stops the rest — a
         partial send reported as success is what makes a dropped answer
-        invisible.
+        invisible. A chunk refused for frequency is sent again first, up to
+        ``_RATE_LIMIT_ATTEMPTS`` times one second apart.
 
         The cut is credential-aware because each chunk is its own message: a
         boundary here is a seam between two replies the reader reads in order, and
@@ -464,11 +486,19 @@ class LarkClient:
             return True
         loop = asyncio.get_running_loop()
         for chunk in chunks:
-            try:
-                await loop.run_in_executor(self._executor, send, target, chunk)
-            except Exception as exc:
-                logger.error("Feishu send failed (to %s): %s", target, exc)
-                return False
+            for attempt in range(1, _RATE_LIMIT_ATTEMPTS + 1):
+                try:
+                    await loop.run_in_executor(self._executor, send, target, chunk)
+                    break
+                except FeishuRateLimited as exc:
+                    if attempt == _RATE_LIMIT_ATTEMPTS:
+                        logger.error("Feishu send failed (to %s): %s", target, exc)
+                        return False
+                    logger.info("Feishu send rate-limited (to %s); retrying: %s", target, exc)
+                    await asyncio.sleep(_RATE_LIMIT_RETRY_SECS)
+                except Exception as exc:
+                    logger.error("Feishu send failed (to %s): %s", target, exc)
+                    return False
         return True
 
     def _sync_create(self, receive_id_type: str, receive_id: str, text: str) -> None:
@@ -503,7 +533,7 @@ class LarkClient:
         )
         resp = self._lark.im.v1.message.create(req)
         if not resp.success():
-            raise RuntimeError(f"Feishu send error: code={resp.code} msg={resp.msg}")
+            _raise_refused("send", resp)
         return str(getattr(getattr(resp, "data", None), "message_id", "") or "")
 
     def _sync_reply(self, message_id: str, text: str) -> None:
@@ -534,7 +564,7 @@ class LarkClient:
         )
         resp = self._lark.im.v1.message.reply(req)
         if not resp.success():
-            raise RuntimeError(f"Feishu reply error: code={resp.code} msg={resp.msg}")
+            _raise_refused("reply", resp)
 
     async def download_resource(
         self, message_id: str, key: str, resource_type: str, dest: str
@@ -1025,6 +1055,7 @@ class LarkClient:
         if not ready:
             self._closed = True
             self._executor.shutdown(wait=False)
+            self._download_executor.shutdown(wait=False)
             try:
                 ws_loop.call_soon_threadsafe(ws_loop.stop)
             except RuntimeError:
@@ -1032,6 +1063,7 @@ class LarkClient:
             raise RuntimeError("Feishu WebSocket client initialization timed out")
         if startup_errors:
             self._executor.shutdown(wait=False)
+            self._download_executor.shutdown(wait=False)
             startup_error = startup_errors[0]
             raise RuntimeError("Feishu WebSocket client initialization failed") from startup_error
 

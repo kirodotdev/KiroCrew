@@ -65,6 +65,7 @@ from kiro_crew.agent_sdk.backends_routing import (
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.providers.mirrors.base import Concern
 from kiro_crew.providers.mirrors.registry import mirror_for
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _cold_resolution_cache(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -306,6 +307,32 @@ def test_antigravity_probe_does_not_replace_the_spawn_cache(
     assert acp_driver.antigravity_components_resolve() == (True, True)
     assert antigravity_mod.antigravity_cached_resolution() == cached
     assert backend_install._probe_antigravity().restart_required is True
+
+
+def test_a_moved_antigravity_pair_is_resolved_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def pair(folder: Path) -> AntigravityResolution:
+        return AntigravityResolution(str(folder / "server"), str(folder / "helper"), "")
+
+    for name in ("server", "helper"):
+        (tmp_path / name).write_bytes(b"x")
+    stale, moved = pair(tmp_path / "gone"), pair(tmp_path)
+    found = [AntigravityResolution(None, None, ""), moved]
+    monkeypatch.setattr(antigravity_mod, "_cache", stale)
+    monkeypatch.setattr(antigravity_mod, "_resolve_antigravity_runtime", lambda: found.pop(0))
+
+    # A miss is this spawn's answer only: cached, it would outlive the reinstall.
+    assert resolve_antigravity_runtime().server is None
+    assert antigravity_mod.antigravity_cached_resolution() is stale
+    assert resolve_antigravity_runtime() is moved
+    assert resolve_antigravity_runtime() is moved
+    assert not found
+
+    # Half a pair is a cached miss, which waits for Check again even when its file is gone.
+    half = AntigravityResolution(stale.server, None, "")
+    monkeypatch.setattr(antigravity_mod, "_cache", half)
+    assert resolve_antigravity_runtime() is half
 
 
 def test_antigravity_recheck_fences_a_resolution_already_in_flight(
@@ -1867,3 +1894,48 @@ def test_other_backends_gain_no_unreadable_mark_from_the_antigravity_channel(
     event = client._build_permission_event(_titled_ask("call-big"))
     assert event is not None
     assert event.mcp_identity_unreadable is False
+
+
+# --- Antigravity turn usage reporting (ACP_BACKENDS_REPORT_USAGE) -----------------------
+
+
+@pytest.mark.asyncio
+async def test_antigravity_reports_turn_usage_from_live_turn_frames() -> None:
+    """Antigravity 1.4.4 sends ``usage_update`` notifications and per-turn ``usage``
+    token counts on prompt completion (``turn-live-tools.jsonl``)."""
+    from unittest.mock import patch
+
+    from kiro_crew.acp.types import ACP_BACKENDS_REPORT_USAGE, EVENT_COMPLETE, TurnUsage
+    from kiro_crew.providers.acp import AcpProvider
+
+    assert ACP_BACKEND_ANTIGRAVITY in ACP_BACKENDS_REPORT_USAGE
+    with patch("kiro_crew.providers.acp.AcpClient"):
+        provider = AcpProvider(acp_backend=ACP_BACKEND_ANTIGRAVITY)
+    provider._client = _mcp_client()
+    assert provider.reports_turn_usage is True
+
+    frames = _live_frames("turn-live-tools.jsonl")
+    # First live turn ends at prompt result id=3 (index 10 in frames after skipping _meta line).
+    turn_updates = frames[2:10]
+    prompt_result = frames[10]
+
+    async def _fake_loop(req_id, timeout):
+        del req_id, timeout
+        for raw in turn_updates:
+            yield ("update", JsonRpcMessage.from_dict(raw))
+        yield ("complete", JsonRpcMessage.from_dict(prompt_result))
+
+    client = _mcp_client()
+    client._prompt_loop = _fake_loop  # type: ignore[assignment]
+    events = [
+        event async for event in client._dispatch_events(req_id=3, timeout=FALLBACK_TIMEOUT_SECS)
+    ]
+    complete = next(e for e in events if e.kind == EVENT_COMPLETE)
+    assert isinstance(complete.usage, TurnUsage)
+    assert complete.usage.input_tokens == 32536
+    assert complete.usage.output_tokens == 92
+    assert complete.usage.cache_read_tokens == 14075
+    assert complete.usage.cache_creation_tokens == 0
+    assert client.last_prompt_stats.context_window_tokens == 1048576
+    assert client.last_prompt_stats.context_used_tokens == 30522
+    assert client.last_prompt_stats.context_pct == 2.9

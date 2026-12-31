@@ -39,7 +39,7 @@
         "title": {}
       }
     },
-    "agent_version": "0.113.0",
+    "agent_version": "0.115.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -207,7 +207,7 @@
       {
         "kind": "tool_call",
         "title": "ToolSearch",
-        "tool_call_id": "toolu_stub_001_0",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_kind": "other",
         "wire_title": "ToolSearch"
       }
@@ -223,7 +223,7 @@
         "raw_tool_params": {
           "query": "select:mcp__dot_probe__dot_echo,mcp__limit-probe__probe_echo"
         },
-        "tool_call_id": "toolu_stub_001_0",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_input": "{\n  \"query\": \"select:mcp__dot_probe__dot_echo,mcp__limit-probe__probe_echo\"\n}"
       }
     ],
@@ -239,7 +239,7 @@
           "max_results": 2,
           "query": "select:mcp__dot_probe__dot_echo,mcp__limit-probe__probe_echo"
         },
-        "tool_call_id": "toolu_stub_001_0",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_input": "{\n  \"query\": \"select:mcp__dot_probe__dot_echo,mcp__limit-probe__probe_echo\",\n  \"max_results\": 2\n}"
       }
     ],
@@ -257,7 +257,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_stub_001_0",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_final": true,
         "tool_output": "Tool: mcp__dot_probe__dot_echo\nTool: mcp__limit-probe__probe_echo",
         "tool_output_bytes": 65,
@@ -411,8 +411,8 @@
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      55280,
-      80,
+      50992,
+      8,
       0,
       0
     ],

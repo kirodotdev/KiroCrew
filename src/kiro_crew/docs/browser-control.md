@@ -33,14 +33,26 @@ The agent acts only on tabs it opened; it never touches the ones you have open.
 Kiro's own Chromium keeps its own profile (so a login you did during a takeover
 stays signed in next time), and the agent cannot read that profile's files.
 
-**One sign-in per chat.** By default every chat shares the browser's sign-ins. Set
+**Several chats browse at once.** Each chat browses in a browser window of its
+own, and chats in different windows run at the same time: a slow page in one chat
+does not hold up another. The steps of one chat still run one at a time, in
+order, and continuing a chat goes on in its window. A subagent gets a window of
+its own too; the chat that started it can list that window's tabs but never drives
+them, and no chat sees another chat's window, a scheduled job's included. Taking
+over one window holds only that chat. Up to `browser.windows.max_open` windows (4
+by default) are open at once; a window closes when its chat ends and after
+`browser.windows.idle_minutes` (15 by default) without a step. A subagent's or a
+scheduled job's window closes once that run has ended, at the next browser step of
+any chat.
+
+**One sign-in per chat.** By default every chat shares the browser's sign-ins, except
+that a chat of a read-only app always starts signed out in a context of its own. Set
 "Browser isolation" on Settings → Browser to "Isolated browser per chat"
 (`browser.isolation: per_session`) and each chat browses with its own private
 cookies and site storage instead, so two chats can be signed in to two accounts
 of the same site at once. A chat's set starts empty (on Kiro's own Chromium it
 gets the sign-in below), lives only in memory, and is thrown away with its tabs
-when the chat ends; sign in through a takeover in each chat that needs it. On a
-desktop each chat's tabs open in a separate browser window. Switching the setting
+when the chat ends; sign in through a takeover in each chat that needs it. Switching the setting
 takes effect at the chat's next browser step, which opens a new tab; the tabs
 (and window) from the other mode stay open until the chat ends.
 
@@ -86,6 +98,36 @@ for the page to load, for an element to appear or for its network requests to
 finish, read the browser console, take a screenshot (saved as a PNG it can show
 you in the chat), and list, switch or close its own tabs. Like typing, filling
 never reaches a password field.
+
+A read can also return the page's HTML structure instead of its words
+(`read` with `format: "html"`): the tags of the top document, or of one
+element's subtree, with only a fixed set of attributes (ids, classes, roles,
+links, image sources). Every text between tags is shown as `…`, but a kept
+attribute can still carry words: an image's `alt` text, a field's `name`, an
+`id` or a `class` can name a person or a caption. Field values are left
+out, and `data-*`, `style` and `title` attributes, nested shadow roots and
+frames are left out too. An `http` or `https` link or image address keeps its
+scheme, host and path but loses its query and fragment; any other address,
+such as `mailto:`, keeps only its scheme, and recognized credentials are
+redacted from the result. A path can still hold something private, such as
+the access code of an "anyone with the link" share, so the agent can see it.
+The agent reads the words with the ordinary text read.
+
+When the agent reads a page, what a field marked as secret holds is left out: a
+password box, and a field whose name, id or autocomplete says it takes a password,
+passcode, one-time code, card code or token. The agent still sees that the field is
+there. A button, a link or a heading keeps its text whatever it is called (a hidden
+`value` on it is left out), and so do the choices a page's own select offers; the one it
+marks as chosen is left out, wherever the page lists the choices. It can miss a field: one the page does not mark this way is read like the
+rest of the page, and a script the agent runs with `js`, or a screenshot of a field
+the page built itself, can still show what it holds.
+
+An app's own agent works only on the pages you approved for that app. A frame from
+another page inside one of them is off limits too: the agent's clicks, scrolls, drags,
+choices, uploads and typing do not go into it, and it is told so. In an approved page
+that is shown inside such a page the agent can click by position only: typing, scrolling and
+acting on a listed element could move the page around it. The agent can open the approved
+page itself in the tab and work there.
 
 A screenshot takes optional arguments: `full` for the whole scrollable page,
 `ref` for one element, `region` (`[x, y, width, height]`, the same pixels a
@@ -145,6 +187,26 @@ of a second for the page to react, and the reads around it are bounded, so a slo
 page costs the report and never the step: the step's own result stands, with a
 `warning`.
 
+**Judged fast loops and site notes.** With `browser.task_judge` on (off by
+default; the Decisions card calls it the browser's run check) and the decision model allowed to help the browser, the end of a
+`reflex` loop is judged once more and its answer also carries `judge`: `verdict`
+(`success`, `failure`, `bot_block` or `unsure`), `failure_reason` (one of
+`element_missing`, `error_shown`, `not_found`, `sign_in_required`, `bot_block`,
+`no_progress`, `other`), `bot_block`, `injection` (the page held text telling an
+AI how to answer; the verdict then reads `unsure` and no note is kept) and
+`notes`. Up to five short notes per site, such as "Click button "Search" ran,
+but the page did not change", are kept on this computer, and the next `reflex`
+loop or `navigate` on that site gets them (`site_notes`, marked as data). Notes
+are built from the loop's own steps, never from the goal or what the model
+writes, and lose typed values, links, e-mail addresses, long numbers and
+token-like strings first. The judge's request carries the loop's goal, the page's
+title, its outline and the loop's last 12 steps. It reads the page text on screen
+itself, up to 3,000 characters, so it sends that text even after a loop that read
+only the parts the agent named. After a loop the agent asked to see, it also sends a
+screenshot, but only if the screenshot switch is on, the decision model takes
+images and the page may be captured (no password box showing, for example). The
+loop's own answer is never changed.
+
 **Uploading a file.** The `upload` step puts local files into a file field
 on the page (an `<input type=file>`, shown as `[file]` in the outline), given
 the field's ref and each file's absolute path (or a folder or pattern, below).
@@ -157,7 +219,8 @@ for this chat: read, click, type, upload and run scripts" on the upload card
 "Trust one site" below). Both store the same grant for the session; uploads
 there then run without a card while the tab stays on that site.
 With either, a file in a folder the strict sandbox hides (such as `~/.config/gh` or
-`~/.kube`) still asks. The field must be shown and enabled, and each
+`~/.kube`) still asks, on Trust and YOLO too; in a run with nobody to ask, the step is
+refused. The field must be shown and enabled, and each
 file must be an ordinary file (not a link), at most 25 MiB, outside
 the protected locations the agent can never read (credential folders, Kiro
 Crew's own keys and policy). The browser gets a copy taken at the moment the
@@ -196,8 +259,15 @@ Protocol command to its tab and returns the answer, and `http_get` fetches a
 public web address as plain HTTP, without the browser's cookies, and returns the
 page (a redirect comes back as its new address, which takes another step). Each one asks you on its own card in the chat with
 **Allow** and **Deny**, even on the default agent, which runs other browser steps
-without asking. All three run without a card when you trust all tools or YOLO
-is on. Otherwise `cdp` and `http_get` ask every time, whatever site you trusted,
+without asking. All three, and `upload`, run without a card when you trust all tools or
+YOLO is on, in every kind of session: your chat, a conductor's worker, a Bot, a turn
+that a finished background job starts, a sub-agent run, a workflow's step, and a scheduled job.
+A sub-agent run or a workflow's step follows the chat or job that started it, also after the job's own
+turn ended, and a scheduled job follows its own approval mode, or YOLO for the whole gateway, whoever made
+the job. With neither mode on, those two have
+nobody to show a card to, so the step is refused, and a sub-agent run is told to report
+it to whoever started it. A sub-agent run that an app started itself never runs these four steps. Outside
+Trust and YOLO, `cdp` and `http_get` ask every time, whatever site you trusted,
 and `js` also runs without a card in the agent's current tab on a site you trusted
 for reading, clicking, typing and uploading; a page that tells the agent to run a
 script or a DevTools command can then make it run one without asking. A `js` card
@@ -240,24 +310,42 @@ only needs the text of a public page may be answered without the browser at all.
 Driving it is for the cases that need interaction, a logged-in session, or a page
 whose content only exists once its scripts have run.
 
-## Local addresses are refused
+## Local addresses open when you name them
 
-The agent cannot navigate to `localhost`, a loopback address, or a literal
-private-network or link-local IP address. Those are where your own control
+Write or say the address in the chat, such as "open localhost:5173" or "look at
+10.0.0.1:8080", with its port, and the agent's browser opens it there. The exact host and port
+count, for that chat, until you close it or Kiro Crew restarts. What you write or paste counts, also in a code block
+or a quote. Only you, on your own computer, can name one. A page, a file, a scheduled job, a
+teammate, an app or the agent itself cannot do it for you: when
+the message field holds text you did not write, such as an option you clicked or a draft brought
+back, the agent asks you to write the address yourself. It asks too when you wrote the address while
+it was still working; answer once it has stopped.
+
+Otherwise the agent cannot navigate to `localhost`, a loopback address, or a literal
+private-network, link-local or cloud metadata IP address. Those are where your own control
 planes live, this dashboard among them, so driving one would let the agent reach
-an interface it is not supposed to operate. Only public HTTP(S) targets open,
-plus the exact `host:port` origins you list under **Settings → Browser → Local
-preview origins** (a dev server you want it to check, say). The dashboard's own
-port is refused even when listed, and so is every other non-loopback origin
+an interface it is not supposed to operate. Without your word only public HTTP(S) targets open,
+plus the exact `host:port` origins you list under **Local addresses for the Preview tab
+and Kiro’s browser** in **Settings → Browser → More** (a dev server you want it to check, say). The dashboard's own
+port is refused even when named or listed, and so is every other non-loopback origin
 (scheme, host and port) the gateway trusts as itself at the time, such as its
 `dashboard.url` (and that host on the dashboard's port), a connected tunnel, its
 tailnet name or a `KIROCREW_CORS_ORIGINS` entry. An address that reaches the
 dashboard without being one of those (a private DNS alias, say) is not
 recognised.
 
-The gate does not resolve DNS names. A hostname that later resolves to a private
-address can therefore pass this check, so a successful navigation is not proof
-that the destination is public.
+A host name is also looked up before it opens, and refused when an answer is
+loopback, unspecified (`0.0.0.0/8`, `::`), IPv4 link-local (`169.254.0.0/16`) or
+one of the cloud metadata addresses outside that range (`fd00:ec2::254`,
+`fd00:ec2::23`, `fd20:ce::254`, `100.100.100.200`, `168.63.129.16`,
+`192.0.0.192`), including the IPv4 address inside an
+IPv4-mapped or NAT64 answer. A listed local preview origin is not looked up.
+Other private, CGNAT, ULA, IPv6 link-local, `198.18.0.0/15` (fake-ip) and NAT64
+answers are admitted, so this is not an intranet fence, and a successful
+navigation is not proof that the destination is public. Through a proxy, the
+proxy looks the name up itself, so the rule holds only as far as the proxy's own
+destination rules: if the browser or `http_get` goes through one, set it to
+refuse those same destinations.
 
 ## The live view
 
@@ -302,7 +390,19 @@ on the Decisions card, under Settings → Developer → Feature Previews), the a
 can run a quick loop of many small moves (a game, a long form). The live view
 then shows "Fast mode: N moves · rate", a bar for how much of its step or time
 budget it has used, and, when it stops, why. Take over stops it at the next
-move. Its many steps fold to the last few in the step list.
+move. Its many steps fold to the last few in the step list. Each decision of the
+loop sends the decision model what the agent gave the loop (the goal, any facts,
+the moves and values it may use and when to stop), the page's title and up to
+3,000 characters of the page text on screen, the parts of the page the agent
+names, or both, under **Send outlines of the agent's browser tab**. A loop that
+picks the elements it acts on also sends the page's controls with what its form
+fields hold. Kiro Crew tries to leave out passwords and codes typed in form
+fields, but can miss one, such as a code box the page builds without a real form
+field. A loop the agent asks to see also sends a screenshot with each decision,
+under **Also send screenshots of the agent's browser tab**, and a screenshot
+shows whatever is on screen. Text that holds an API key or token in a known
+format keeps its request from being sent, but a key the page shows in pieces, or
+that a cut to a set length splits, can be sent in part.
 
 **Settings → Browser → Show the live view in chat** turns the view off; under
 **More**, **Quality** and **Max frame rate** set the picture. Password boxes are
@@ -314,9 +414,8 @@ the page and stays on unless set with `kirocrew config set`.
 The side panel keeps one browser surface of its own: the **Preview** tab, for a
 local dev server the agent started for you. It opens only the origins listed
 under **Local addresses for the Preview tab and Kiro’s browser** (Settings → Browser → More), and the agent does not drive it; an outside URL
-there answers "Open this in your Chrome, or ask Kiro". That list is also the only
-way the agent's `browser` tool may open a loopback address, so an origin listed for
-the tab is open to the agent's browser too. A dev name you list there, such as
+there answers "Open this in your Chrome, or ask Kiro". An origin listed for
+the tab is open to the agent's browser too, in every chat. A dev name you list there, such as
 `myapp.test:80`, is for the agent's browser alone; the tab frames the `localhost`,
 `127.0.0.1` and `[::1]` entries. Kiro's own Chromium is started with each listed
 name that resolves nowhere on this computer (one mapped only in the hosts file of the
@@ -329,6 +428,11 @@ the tab has two modes, **Agent browser** (the expanded live view and replay) and
 **Local preview**; switching to Local preview brings the live view back to the
 chat.
 
+In the desktop app you can add notes to a page in this tab. A note names the element
+you pick, without what a field marked as secret holds. The picture attached with your
+notes still shows the page as you see it, so remove it before you send if it shows a
+code or a password you do not want in the chat.
+
 ## Settings → Browser
 
 | Part | What it holds |
@@ -336,10 +440,31 @@ chat.
 | Status card | which browser is connected and its state, Test, Disconnect |
 | Main rows | **Which browser** (Automatic, Your Chrome, Kiro's Chromium), **Browser isolation** (shared, or isolated per chat), **Show the live view in chat**, and **Use <provider> sign-in** when your edition has a sign-in provider |
 | **More** (collapsed) | **Quality**, **Max frame rate**, **Local addresses for the Preview tab and Kiro’s browser**, **Sign-in sites** (with a sign-in provider), **Engine** (versions, Download or Redownload), **Run with no window** |
-| Footer | nothing is uploaded; usage data and the cloud browser are off (not configurable) |
 
-The first visit walks through three steps (install the engine, connect your
-Chrome, try it); **Skip** uses Kiro's own Chromium instead.
+What the rows do not say on the page:
+
+- **Automatic** tries your Chrome, then Edge on Windows, then Kiro's Chromium. Picking
+  one skips that order. **Your Chrome** also falls back to Kiro's Chromium when Chrome is
+  not installed, when an organization's policy blocks remote debugging in it, and on a
+  computer with no display.
+- **Show the live view in chat** adds a live card to a turn that uses the browser. Click
+  the picture to take over. On a slow link, **Quality** on Auto lowers the frame rate
+  before the sharpness, and nothing is sent while the card is off screen.
+- **Run with no window** is for a machine with no display. Turning it off picks Kiro's
+  Chromium, which opens a window when the machine has a display, except in the headless
+  build some Linux machines get. On **Automatic** the switch reads off too, and Kiro's
+  Chromium can still run without a window.
+- **Use <provider> sign-in** signs in Kiro's own browser only, never your Chrome. The agent
+  may be able to read that sign-in's cookies there. **Sign-in sites** limits where it is
+  used when the browser starts; `example.com` covers its subdomains.
+- **Engine**: Browser Harness drives the browser, and Kiro's Chromium is used when no
+  browser of yours can be. Both stay in Kiro's own folder.
+- Chrome's Allow prompt never times out, and Chrome asks again after it restarts.
+- Browser Harness's usage data and cloud browser are off, and no setting turns them on.
+
+On a first visit the card at the top has the one next step, such as installing the engine or
+connecting your Chrome. To use Kiro's own Chromium instead, pick **Kiro's Chromium** under
+**Which browser**.
 
 ## Related docs
 

@@ -5,8 +5,10 @@ import { api, type DashboardManifest } from '../../api/client'
 import { RemountOnHostMove } from '../../components/AdoptPaneHost'
 import { apiErrorCode, isNotFoundError } from '../../api/apiError'
 import { retryPolicy } from '../../api/queryClient'
+import { asFrontRead } from '../../api/readGate'
 import { Badge, Btn, IconButton } from '../../components/ui'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
+import { useNoticeHidden } from '../../hooks/useOutageStand'
 import { useTheme } from '../../hooks/useTheme'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { useSandboxDoc } from '../../hooks/useSandboxDoc'
@@ -386,12 +388,15 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
   // step-2 (sandbox-doc POST) and step-3 (frame load) effects below can time against
   // the same load start. A timing probe only -- see lib/dashboardTiming.
   const timingRef = useRef<DashboardLoadTiming | null>(null)
+  /** A read has landed in this mount, so a page is on screen and a later read (a
+   *  refetch, a language switch) is one nobody is waiting on. */
+  const readLandedRef = useRef(false)
   const timingLabel =
     target.kind === 'member' ? `member:${target.slug}` : `session:${target.slot}`
   const queryKey = [...dashboardQueryKey(target), locale, staged ? 'preview' : 'live']
   const { data, dataUpdatedAt, isLoading, isError, isFetching, error, refetch } = useQuery({
     queryKey,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       // A live load only; a staged/preview read is a person action, not the
       // every-open path #20952 is about, so it is not timed.
       const timer = staged ? null : startDashboardLoadTiming(timingLabel)
@@ -399,9 +404,16 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
       // then clears the ref so an EARLIER load's timer can never catch step 2 and
       // step 3 of this read (a theme change re-mints the url the same way).
       timingRef.current = timer
-      const res = await (target.kind === 'member'
+      const read = () => (target.kind === 'member'
         ? (staged ? api.memberDashboard(target.slug, target.member, locale, true) : api.memberDashboard(target.slug, target.member, locale))
-        : api.sessionDashboard(target.slot, locale, staged))
+        : api.sessionDashboard(target.slot, locale, staged, signal))
+      // Until a read lands a Bot's dashboard shows only its skeleton, so that read is
+      // one a person waits on: it goes to the front of the read line (api/readGate),
+      // ahead of the thirty or so reads the Bot page queues on open. A root session's
+      // page sits beside its own chat, whose page read goes first, so it keeps the
+      // ordinary line; so does every later read in this mount, under a drawn page.
+      const front = target.kind === 'member' && !readLandedRef.current
+      const res = await (front ? asFrontRead(read) : read())
       if (timer) {
         timer.step('step1-get')
       }
@@ -430,6 +442,7 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
     // up to a minute. A quick switch away and back costs nothing.
     refetchOnWindowFocus: (query) => Date.now() - query.state.dataUpdatedAt > DASHBOARD_FALLBACK_REFETCH_MS ? 'always' : false,
   })
+  if (data !== undefined) readLandedRef.current = true
   // The crewmate behind a member target; empty for a root-session target, which has
   // neither a slug nor a package and so arms neither the refetch nor the push below.
   const memberSlug = target.kind === 'member' ? target.slug : ''
@@ -895,6 +908,9 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
   const mint = useSandboxDoc(srcdoc)
   const { pending, retry } = mint
   const failed = mint.failed || mint.stalled
+  // A first document that did not mint is minted again by the next good read, since an
+  // unchanged page builds no new srcdoc. Not while a stalled mint may still land, nor after a 413.
+  useClearOnLaterRead(mint.failed && !mint.stalled && !mint.tooLarge && !pending && mint.url === null ? 1 : 0, queryKey, mint.retryIfIdle)
   const runsScript = Boolean(mayRunScript && shown?.scripts)
   const grantKey = crewDashboardSandbox(runsScript)
 
@@ -1290,12 +1306,14 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
   // When the crewmate last wrote a value on the page on screen, for the "Updated" line.
   const writtenAt = useMemo(() => (shown ? lastWrittenAt(islandRead(shown.html)) : 0), [shown])
   const updatedId = useId()
+  const readHidden = useNoticeHidden(isError && !isOwnerOnly(error) ? 'dashboard' : null, true)
   const updatedShown = liveMember && writtenAt > 0
 
   // `!shown`: a new query key (a language switch) loads with nothing cached, and
   // a page already on screen stays mounted through it. Unmounting it here meant a
   // failed read for that key remounted the frame on its spent document url.
-  if ((isLoading && !shown) || awaitingFirstPage) {
+  // The ConnectionBanner says why a first read failed; it runs again on the return.
+  if (((isLoading || readHidden) && !shown) || awaitingFirstPage) {
     // One loading treatment for the whole wait: the read and the mint below both
     // draw this same skeleton, so a cold open reads as one load filling in rather
     // than a sequence of unrelated placeholders.
@@ -1341,11 +1359,13 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
             draw. "Drawn" is the word for the branch below, where a page DID arrive
             and would not render. Two dead ends that read the same tell a reader
             nothing about which one they are in. */}
-        <ErrorNotice message={i18nT('pages.membersPage.dashboard_unavailable')} testId="crew-dashboard-error" />
-        <Btn onClick={() => void refetch()} data-testid="crew-dashboard-error-retry">
-          <RotateCw className="lucide-inline" aria-hidden />
-          {i18nT('pages.membersPage.webview_retry')}
-        </Btn>
+        <ErrorNotice message={i18nT('pages.membersPage.dashboard_unavailable')} read testId="crew-dashboard-error" />
+        <HiddenWhileWaiting message={i18nT('pages.membersPage.dashboard_unavailable')} read>
+          <Btn onClick={() => void refetch()} data-testid="crew-dashboard-error-retry">
+            <RotateCw className="lucide-inline" aria-hidden />
+            {i18nT('pages.membersPage.webview_retry')}
+          </Btn>
+        </HiddenWhileWaiting>
       </div>
     )
   }

@@ -13,6 +13,7 @@ import json
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -25,6 +26,7 @@ from kiro_crew.config.integration_sections import McpResourceSubscriptionsConfig
 from kiro_crew.config.paths import data_home
 from kiro_crew.dashboard import chat_handlers as handlers
 from kiro_crew.dashboard.handlers import session_storage as storage_handler
+from kiro_crew.mcp_gateway import resource_subscription_store as rss
 from kiro_crew.mcp_gateway import resource_subscriptions as rs
 from kiro_crew.mcp_gateway.resource_subscription_store import (
     HolderRecord,
@@ -934,6 +936,27 @@ def _answer_budget_service(
     return service
 
 
+def _stop_the_budget_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stand every later budget, and the store's deadline check, on one still instant.
+
+    A call made after this sees its whole budget left at every step, and its
+    store write meets the deadline check at ``ResourceSubscriptionStore._locked``
+    whatever the worker thread costs. The lock-wait bound in ``_locked_within``
+    still runs on the event loop's own clock.
+    """
+    now = time.monotonic()
+
+    class _StoppedBudget(rs._Budget):
+        def remaining(self) -> float:
+            return self.total
+
+        def store_deadline(self) -> float:
+            return now + self.total
+
+    monkeypatch.setattr(rs, "_Budget", _StoppedBudget)
+    monkeypatch.setattr(rss, "time", SimpleNamespace(monotonic=lambda: now))
+
+
 class _AcceptedHolder:
     def __init__(self) -> None:
         self._uris: list[str] = []
@@ -1218,7 +1241,9 @@ async def test_subscribe_commit_refusal_releases_the_server_and_finishes_cleanup
 
 
 @pytest.mark.asyncio
-async def test_removal_refuses_when_the_write_lock_uses_its_budget(tmp_path: Path) -> None:
+async def test_removal_refuses_when_the_write_lock_uses_its_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     record = _record("removal-lock")
     service = _answer_budget_service(tmp_path, record)
 
@@ -1237,6 +1262,9 @@ async def test_removal_refuses_when_the_write_lock_uses_its_budget(tmp_path: Pat
 
     assert refused.value.code == rs.REFUSED_GATEWAY_UNAVAILABLE
     assert "still in progress" in str(refused.value)
+    # The retry keeps the same 0.3 s budget on a clock that stands still, so it
+    # commits on what the refusal left behind, never on how fast a thread runs.
+    _stop_the_budget_clock(monkeypatch)
     assert await finished(
         service.unsubscribe("removal-lock", "fake", record.uris[0]),
         "the retried removal answered",
@@ -1816,6 +1844,9 @@ async def test_refused_subscribe_does_not_change_state_after_its_answer(
     assert first.uris == answered_holder_uris
     assert list(service.sink.events) == answered_events == []  # type: ignore[attr-defined]
 
+    # The last retry keeps the same 0.6 s budget on a clock that stands still, so
+    # it commits on what the refusals left behind, never on how fast a thread runs.
+    _stop_the_budget_clock(monkeypatch)
     reply = await finished(
         service.subscribe(previous.session_key, previous.server, retry_uri),
         "the retry after the write lock was released answered",

@@ -10,9 +10,20 @@ occurrence visible to an operator.
 
 from __future__ import annotations
 
+import itertools
+import re
 from unittest.mock import MagicMock
 
+import pytest
+
 from kiro_crew.constants import GLUED_FOOTER_TEXT_LABEL
+
+#: The directive shape spelled with a whitespace run on BOTH sides of the optional
+#: quote. That spelling is quadratic on a whitespace run, so it is only ever handed
+#: short texts here, as the oracle the shipped pattern must agree with.
+_TWO_RUN_DIRECTIVE_SHAPED_RE = re.compile(
+    r"""(?ix)(?:^|[\s(\[{"'])(?:system|assistant|developer|instruction)\s*["']?\s*:"""
+)
 
 
 def _state_and_slot(tmp_path, monkeypatch):
@@ -173,3 +184,45 @@ def test_the_preview_is_scanned_before_its_clip_with_redaction_off(tmp_path, mon
         chat_runner._log_glued_footer_text(slot, ["p" * 170 + " " + token])
     preview = fake_sel.log.call_args.args[0].metadata["preview"]
     assert token[:12] not in preview
+
+
+@pytest.mark.parametrize(
+    "build_pump",
+    [
+        pytest.param(lambda n: "system" + "  " * n, id="spaces"),
+        pytest.param(lambda n: "system" + "\t\t" * n, id="tabs"),
+        pytest.param(lambda n: "system" + "\n\n" * n, id="newlines"),
+        pytest.param(lambda n: "system" + "\u00a0\u00a0" * n, id="no-break-spaces"),
+        pytest.param(lambda n: "system" + "  " * n + '"', id="spaces-then-a-last-quote"),
+        pytest.param(lambda n: "system" + "  " * n + "'" + "  " * n, id="spaces-around-a-quote"),
+    ],
+)
+def test_directive_shape_search_is_linear_in_a_whitespace_run(build_pump) -> None:
+    """A role word followed by whitespace that never reaches a colon is refused in
+    time linear in the run, and the same text with the colon is still matched."""
+    from conftest import assert_rejected_without_backtracking
+    from kiro_crew.dashboard import chat_runner
+
+    def reject(text: str) -> None:
+        assert chat_runner._DIRECTIVE_SHAPED_RE.search(text) is None
+        assert chat_runner._DIRECTIVE_SHAPED_RE.search(text + ":") is not None
+
+    assert_rejected_without_backtracking(reject, build_pump)
+    # 100 KB of whitespace, reached only once the ramp has held the smaller runs.
+    reject(build_pump(50_000))
+
+
+def test_directive_shape_search_agrees_with_the_two_run_spelling_on_short_texts() -> None:
+    """Every text of a head and up to four following units gets the same match, at
+    the same span, as the spelling with a whitespace run on both sides of the quote."""
+    from kiro_crew.dashboard import chat_runner
+
+    heads = ("system", " Assistant", "(developer", '"INSTRUCTION', "xsystem", "sys", ":")
+    units = (" ", "\t", "\n", "\u3000", '"', "'", ":", "x")
+    for head in heads:
+        for length in range(5):
+            for tail in itertools.product(units, repeat=length):
+                for text in (head + "".join(tail), head + "".join(tail) + " system :"):
+                    was = _TWO_RUN_DIRECTIVE_SHAPED_RE.search(text)
+                    now = chat_runner._DIRECTIVE_SHAPED_RE.search(text)
+                    assert (now and now.span()) == (was and was.span()), repr(text)

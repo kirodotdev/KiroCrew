@@ -179,7 +179,7 @@ export default function WorkflowsPage() {
   return (
     <div>
       <PageHeader title={i18nT('apps.workflows.workflowsPage.workflows')} subtitle={i18nT('apps.workflows.workflowsPage.author_run_and_watch_dynamic_workflows')} />
-      <div className="px-4 md:px-6 pb-4">
+      <div className="pl-rail-offset-4 pr-rail-offset-4 md:pl-rail-offset-6 md:pr-rail-offset-6 pb-4">
         <SegmentedControl<WorkflowsView>
           segments={[
             { key: 'author', label: i18nT('apps.workflows.workflowsPage.view_author'), icon: <FileCode size={14} /> },

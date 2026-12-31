@@ -55,25 +55,49 @@ from kiro_crew.memory_stores import (
 from kiro_crew.sel import SecurityEvent
 from kiro_crew.trust_patterns import ENV_ASSIGNMENT_RE
 
-from . import (
-    argv_floor,
-    argv_rules,
-    denied_rules,
-    diagnostics,
-    exfil,
-    helpers,
-    inline_payload,
-    paths,
-    redaction,
-    rm_floor,
-    s3_direction,
-    shell_normalizer,
-    stream_aws_anchor,
-    vocabulary,
-)
-
 if TYPE_CHECKING:
     from typing import Any
+
+    from . import (  # noqa: F401
+        argv_floor,
+        argv_rules,
+        denied_rules,
+        diagnostics,
+        exfil,
+        helpers,
+        inline_payload,
+        paths,
+        redaction,
+        rm_floor,
+        s3_direction,
+        shell_normalizer,
+        stream_aws_anchor,
+        vocabulary,
+    )
+
+#: Submodules this package once imported eagerly, served as attributes on first use.
+#: Each helper server holds ``kiro_crew.security`` for its whole life, and most of them
+#: never run a command gate, so loading every gate's graph at import cost ~1 MB per
+#: server. ``security.paths`` still answers: ``__getattr__`` imports the submodule on
+#: the first read, and the import system binds it here, so later reads never get there.
+_ON_FIRST_USE: frozenset[str] = frozenset(
+    {
+        "argv_floor",
+        "argv_rules",
+        "denied_rules",
+        "diagnostics",
+        "exfil",
+        "helpers",
+        "inline_payload",
+        "paths",
+        "redaction",
+        "rm_floor",
+        "s3_direction",
+        "shell_normalizer",
+        "stream_aws_anchor",
+        "vocabulary",
+    }
+)
 
 logger = logging.getLogger(__name__)
 
@@ -468,8 +492,10 @@ _EXPORTS: dict[str, str] = {
     "_resolved_spellings": "paths",
     "_run_resolution_bounded": "paths",
     "_stall_prefix": "paths",
+    "as_written_refusal": "paths",
     "caller_canonicalised": "paths",
     "canonical_path_refusal": "paths",
+    "credential_rule_targets": "paths",
     "crew_home_prefixes": "paths",
     "gate_expands_spelling": "paths",
     "is_sensitive_bash_command": "paths",
@@ -479,6 +505,7 @@ _EXPORTS: dict[str, str] = {
     "is_sensitive_write_path": "paths",
     "is_unverifiable_path_refusal": "paths",
     "path_contains_sensitive": "paths",
+    "read_gate_disk_targets": "disk_targets",
     "sandbox_credential_targets": "paths",
     "sensitive_home_dirs": "paths",
     "sensitive_path_refusal": "paths",
@@ -733,14 +760,20 @@ def __getattr__(name: str) -> Any:
     while letting ``ImportError`` through. Turning an unresolvable gate into a
     ``None`` a caller reads as falsy would grant what the gate exists to refuse,
     so the failure stays loud and the decision stays closed.
+
+    A submodule of :data:`_ON_FIRST_USE` is imported here on its first read, under
+    the import system's per-module lock, so two threads reading it at once get the
+    one module. Its ``ImportError`` stays loud for the same reason.
     """
+    if name in _ON_FIRST_USE:
+        return _submodule(name)
     if name not in _EXPORTS:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     return getattr(_owner(name), name)
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(_EXPORTS))
+    return sorted(set(globals()) | set(_EXPORTS) | _ON_FIRST_USE)
 
 
 class _ReExportModule(ModuleType):
@@ -795,7 +828,9 @@ from . import (  # noqa: E402
 # authorities rather than written out, so it is a projection of them and not a
 # third list of names to keep in step: the table's keys, plus what this module
 # binds, minus the private names a star import never carried.
-__all__ = sorted(name for name in set(globals()) | set(_EXPORTS) if not name.startswith("_"))
+__all__ = sorted(
+    name for name in set(globals()) | set(_EXPORTS) | _ON_FIRST_USE if not name.startswith("_")
+)
 
 
 if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
@@ -991,6 +1026,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         refusal_diagnostic,
         refusal_span_shape,
     )
+    from kiro_crew.security.disk_targets import read_gate_disk_targets  # noqa: F401
     from kiro_crew.security.display_safety import (  # noqa: F401
         _SANITIZED_OAUTH_HOST_MAX_LEN,
         _SANITIZED_OAUTH_PATH_MAX_LEN,
@@ -1159,8 +1195,10 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _ResolvedRoots,
         _run_resolution_bounded,
         _stall_prefix,
+        as_written_refusal,
         caller_canonicalised,
         canonical_path_refusal,
+        credential_rule_targets,
         crew_home_prefixes,
         gate_expands_spelling,
         is_sensitive_bash_command,

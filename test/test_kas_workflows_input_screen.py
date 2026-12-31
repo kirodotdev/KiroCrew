@@ -56,7 +56,10 @@ async def _router(mode: str = "trust", **kwargs: Any):
     name_chat_session(router)
     current = [mode]
     router.note_chat_session(
-        "chat-1", None, mode=lambda: (current[0], current[0]), identity=lambda: ("", "")
+        "chat-1",
+        None,
+        mode=lambda _: (current[0], current[0]),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
     rt = FakeRuntime()
     sink = router.sink_for(rt)
@@ -123,7 +126,7 @@ async def test_no_allow_path_answers_a_screened_step(site):
     assert router.approvals() == [], "nothing is held for a person to allow"
     if site == "mode-sweep":
         mode[0] = "trust"
-        await router.recheck_pending()
+        await router.recheck_pending({"chat-1"})
     assert _sent(rt) == ["no"]
 
 
@@ -133,7 +136,8 @@ def test_the_step_screen_is_the_chat_screen(monkeypatch):
 
     seen: list[str] = []
 
-    def _screen(event, hooks, normalized, judged_title, regexes):
+    def _screen(event, hooks, normalized, judged_title, regexes, waived):
+        assert waived == frozenset(), "no mode of the chat passes a rule here"
         seen.append(event.tool_input)
         return None
 

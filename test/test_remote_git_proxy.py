@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
 
+from kiro_crew import platform_compat
 from kiro_crew.remote_session import git_gateway, git_proxy, workspace_tools
 from kiro_crew.remote_session.git_gateway import (
     HOSTS,
@@ -399,6 +400,8 @@ async def test_the_git_helper_is_never_allowed_to_prompt(clis):
     env = calls[0]["env"]
     assert env["GIT_TERMINAL_PROMPT"] == "0" and env["GCM_INTERACTIVE"] == "never"
     assert env["GIT_ASKPASS"] == "" and env["SSH_ASKPASS"] == ""
+    # WSL interop hands a Windows helper only the variables WSLENV names.
+    assert "GCM_INTERACTIVE" in env["WSLENV"].split(":")
 
 
 # ── End to end: real git, real guest proxy, real gateway channel ─────────
@@ -919,7 +922,11 @@ async def test_a_host_with_no_gateway_login_is_not_routed_at_all(tmp_path, upstr
     )
     try:
         lend = Path(str(port_file) + workspace_tools.GIT_PROXY_LEND_SUFFIX)
-        assert lend.read_text().split() == [port_file.read_text().strip()]
+        # The proxy's ``os.replace`` can still hold the renamed file with delete
+        # access; a shared read opens beside that handle on Windows.
+        with os.fdopen(platform_compat.open_file_for_shared_read(lend), "rb") as handle:
+            listed = handle.read().decode("ascii").split()
+        assert listed == [port_file.read_text().strip()]
         env = _client_env(tmp_path, port_file, routed=False)
         assert "GIT_CONFIG_COUNT" not in env
         assert upstream.calls == []
@@ -1659,7 +1666,14 @@ async def test_login_status_reads_exit_codes_and_never_asks_the_credential_helpe
     assert await git_gateway.login_status("dev.azure.com") == "unchecked"
     assert await git_gateway.login_status("bitbucket.org") == "unchecked"
     assert [c["argv"] for c in calls] == [
-        ("auth", "status", "--hostname", "github.com"),
+        (
+            "api",
+            "rate_limit",
+            "--jq",
+            'if .resources.graphql.limit > 0 then . else error("not signed in") end',
+            "--hostname",
+            "github.com",
+        ),
         ("account", "show", "--output", "none"),
     ]
     assert all(c["stdout"] == asyncio.subprocess.DEVNULL for c in calls)
@@ -1811,6 +1825,36 @@ async def test_strict_tier_reads_anonymously_and_refuses_pushes(monkeypatch, tie
     finally:
         link.stdout.feed_eof()
         await await_until(serve, what="gateway channel closed")
+
+
+def test_a_channels_login_policy_follows_its_live_chat_floor():
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.chat_sandbox_floor import inherit_floor, note_floor
+
+    chat, other, child = "dashboard:floor-git", "dashboard:other-git", "subagent:floor-git"
+    source = AsyncMock(return_value=HEADER)
+    lends = True
+    channels = [
+        GitProxyChannel(
+            object(),
+            key,
+            agent="researcher",
+            logins_lent=lambda: lends,
+            credential_source=source,
+            http_session=object(),
+        )
+        for key in (chat, other, child)
+    ]
+    assert all(channel._logins_lent() for channel in channels)
+    note_floor(chat, "strict")
+    inherit_floor(child, chat)
+    assert not channels[0]._logins_lent()
+    assert channels[1]._logins_lent()
+    assert not channels[2]._logins_lent()
+    lends = False
+    assert not channels[1]._logins_lent()
+    source.assert_not_called()
 
 
 @pytest.mark.asyncio

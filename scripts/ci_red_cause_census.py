@@ -30,7 +30,11 @@ One cause per job. The rules are checked in this order and the first match wins:
 
 1. ``rate_limit``      a failure annotation or the log names an API rate limit.
 2. ``broken_main``     a failing test of the job is listed in a `main-red` issue
-                       that was open when the job started.
+                       that was open when the job started, or that was filed
+                       later the same UTC day (its evidence then says
+                       ``filed later``): the watcher files the issue after
+                       main's own red run, so a pull request that failed the
+                       same test in between inherited it all the same.
 3. ``infrastructure``  a runner or worker signature: the runner was lost or shut
                        down, an xdist worker crashed, the job ran out of memory
                        or disk, it timed out, or its checkout or setup step
@@ -333,6 +337,10 @@ class MainRed(NamedTuple):
     def open_at(self, stamp: str) -> bool:
         return self.opened_at <= stamp and (self.closed_at is None or stamp < self.closed_at)
 
+    def filed_later_same_day(self, stamp: str) -> bool:
+        """True when the issue was opened after ``stamp``, on the same UTC day."""
+        return stamp < self.opened_at and self.opened_at[:10] == stamp[:10]
+
 
 class LogFacts(NamedTuple):
     rate_limit: str | None
@@ -466,10 +474,18 @@ def classify(
 
     failures = WATCH.parse_annotations(list(job.annotations)) or (log.failures if log else {})
     stamp = job.started_at or job.completed_at or job.run.created_at
+    # An issue open when the job started wins over one filed later that day.
+    later: str | None = None
     for nodeid in failures:
         for issue in main_red:
-            if issue.open_at(stamp) and SKIP.without_group(nodeid) in issue.nodeids:
+            if SKIP.without_group(nodeid) not in issue.nodeids:
+                continue
+            if issue.open_at(stamp):
                 return "broken_main", evidence_text(f"#{issue.number} {nodeid}")
+            if later is None and issue.filed_later_same_day(stamp):
+                later = f"#{issue.number} filed later: {nodeid}"
+    if later is not None:
+        return "broken_main", evidence_text(later)
 
     hit = first_match(INFRASTRUCTURE, messages) or (log.infrastructure if log else None)
     if hit:
@@ -1110,8 +1126,13 @@ def read_jobs(
     return kept, passed, len(unread)
 
 
-def read_main_red(api: Api, repo: str, start: str, end: str) -> list[MainRed]:
-    """The watcher's main-red issues that were open at some point in ``[start, end)``."""
+def read_main_red(api: Api, repo: str, start: str) -> list[MainRed]:
+    """The watcher's main-red issues that were not closed before ``start``.
+
+    There is no upper bound on when an issue was filed: a run created just before
+    the window ends can start its job after midnight, and ``classify`` checks each
+    issue against the job's own start.
+    """
     owner, _, name = repo.partition("/")
     found: list[MainRed] = []
     cursor: str | None = None
@@ -1129,7 +1150,6 @@ def read_main_red(api: Api, repo: str, start: str, end: str) -> list[MainRed]:
                 or not WATCH.is_watcher_author(row)
                 or not str(node.get("title") or "").startswith(WATCH.TITLE_PREFIXES)
                 or not isinstance(node.get("number"), int)
-                or opened >= end
                 or (isinstance(closed, str) and closed < start)
             ):
                 continue
@@ -1161,7 +1181,7 @@ def take_census(api: Api, repo: str, start: str, end: str, logs: str, workers: i
     census = Census()
     try:
         api.check_budget()
-        main_red = read_main_red(api, repo, start, end)
+        main_red = read_main_red(api, repo, start)
     except BudgetStop as stop:
         census.partial = str(stop)
         return census

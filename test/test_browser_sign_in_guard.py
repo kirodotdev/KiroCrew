@@ -36,6 +36,7 @@ class Relay:
 
     def __init__(self, *, keep_cookies: bool = True, tab_url: str = PAGE) -> None:
         self.sent: list[tuple[str, dict[str, Any], str | None]] = []
+        self.bare_contexts: dict[str, str] = {}
         self.jar: dict[str, list[dict[str, Any]]] = {}
         self.keep_cookies = keep_cookies
         self.tab_url = tab_url
@@ -51,6 +52,12 @@ class Relay:
 
     def opener_of(self, target_id: str) -> str:
         return TAB if target_id == "P1" else ""
+
+    #: Tab -> the caller the gateway opened it for (``CdpRelay.open_tag``).
+    tags: dict[str, str] = {}
+
+    def open_tag(self, target_id: str) -> str:
+        return self.tags.get(target_id, "")
 
     def adopted_sessions(self) -> dict[str, str]:
         return dict(self.adopted)
@@ -503,7 +510,7 @@ async def test_a_takeover_or_a_turned_off_switch_during_the_providers_wait_write
     import asyncio
     import threading
 
-    for change in ("held", "off"):
+    for change in ("held", "off", "bare"):
         release = threading.Event()
         relay = Relay()
         guard = _guard(relay, SlowProvider(release))
@@ -513,6 +520,8 @@ async def test_a_takeover_or_a_turned_off_switch_during_the_providers_wait_write
         await _until(lambda: bool(relay.methods("Storage.getCookies")))
         if change == "held":
             state["held"] = True
+        elif change == "bare":
+            relay.bare_contexts["C1"] = "turn"
         else:
             guard.active, guard.generation = False, guard.generation + 1
         release.set()
@@ -583,9 +592,42 @@ async def test_a_tabs_new_names_its_host_to_the_tab_it_opens() -> None:
     guard.expect_new(PAGE, "dashboard:chat-1")
     await guard.on_adopted("T9", "S9")
     await guard.on_event("T9", "S9", _redirect(frame="T9"))
-    assert guard.take_new() == ["T9"]
+    assert guard.take_new("dashboard:chat-1") == ["T9"]
     assert [sid for m, _p, sid in relay.sent if m == "Page.navigate"] == ["S9"]
     assert guard.take("T9")[-1]["outcome"] == "signed_in"
+
+
+@pytest.mark.asyncio
+async def test_two_chats_tabs_new_at_once_each_tab_takes_its_own_chat_s() -> None:
+    """Chats open tabs at the same time: the tab the gateway opened for chat A takes
+    A's caller and gate even when B's ``tabs new`` started after A's, and neither
+    chat's ``take_new`` hands over, or ends, the other's tab."""
+    relay, provider = Relay(), Provider()
+    relay.tags = {"TA": "dashboard:chat-a", "TB": "dashboard:chat-b"}
+    guard = _guard(relay, provider)
+
+    def gate_a(url: str) -> bool:
+        return True
+
+    def gate_b(url: str) -> bool:
+        return False
+
+    guard.expect_new(PAGE, "dashboard:chat-a", gate_a)
+    guard.expect_new("https://other.example.com/", "dashboard:chat-b", gate_b)
+    await guard.on_adopted("TA", "SA")
+    await guard.on_adopted("TB", "SB")
+    assert guard._callers["TA"] == "dashboard:chat-a"
+    assert guard._callers["TB"] == "dashboard:chat-b"
+    assert guard._gates["TA"] is gate_a and guard._gates["TB"] is gate_b
+    assert guard._requested["TA"] == {"app.example.com"}
+    assert guard._requested["TB"] == {"other.example.com"}
+    assert guard.take_new("dashboard:chat-b") == ["TB"]
+    assert guard.take_new("dashboard:chat-a") == ["TA"]
+    # A tab the gateway opened for a chat with no ``tabs new`` running takes nothing.
+    guard.expect_new(PAGE, "dashboard:chat-a")
+    relay.tags["TC"] = "dashboard:chat-c"
+    await guard.on_adopted("TC", "SC")
+    assert "TC" not in guard._requested and guard.take_new("dashboard:chat-c") == []
 
 
 @pytest.mark.asyncio
@@ -1430,3 +1472,14 @@ async def test_a_turn_off_during_an_adoptions_enable_still_disables_that_tab() -
     s9 = [m for m, _p, sid in relay.sent if sid == "S9" and m.startswith("Fetch.")]
     assert s9 == ["Fetch.enable", "Fetch.disable"]
     assert relay.on_tab_event is None
+
+
+@pytest.mark.asyncio
+async def test_bare_tab_continues_redirect_without_signing() -> None:
+    relay, provider = Relay(), Provider()
+    relay.bare_contexts["C1"] = "turn"
+    guard = _guard(relay, provider)
+    guard.begin(TAB, PAGE)
+    await guard.on_event(TAB, SID, _redirect())
+    assert relay.methods("Fetch.continueRequest") == [{"requestId": "R1"}]
+    assert not provider.asked and not relay.methods("Storage.setCookies")

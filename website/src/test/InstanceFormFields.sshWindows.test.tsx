@@ -31,10 +31,10 @@ function renderForm() {
 }
 
 describe('InstanceFormFields ssh transport on a Windows gateway', () => {
-  it('says the SSH tunnel is not supported on Windows', () => {
+  it('says the SSH tunnel needs the OpenSSH client on Windows', () => {
     platformEnv.value = 'windows'
     renderForm()
-    expect(screen.getByText(/SSH tunnels are not yet supported when .* runs on Windows/)).toBeTruthy()
+    expect(screen.getByText(/On Windows, SSH tunnels need the OpenSSH client on PATH/)).toBeTruthy()
     expect(screen.queryByText(/Opens ssh -N -L to the host/)).toBeNull()
     // The badge row keeps the display label, not the raw option value.
     expect(screen.getByRole('combobox', { name: 'Connection method' }).textContent).toContain('SSH tunnel')
@@ -46,9 +46,9 @@ describe('InstanceFormFields ssh transport on a Windows gateway', () => {
     try {
       renderForm()
       const options = screen.getAllByRole('option').map(o => o.textContent)
-      expect(options).toContain('SSH tunnel — Not supported on Windows')
+      expect(options).toContain('SSH tunnel — Needs OpenSSH client')
       // Only the SSH row carries it.
-      expect(options.filter(t => t?.includes('Not supported on Windows'))).toHaveLength(1)
+      expect(options.filter(t => t?.includes('Needs OpenSSH client'))).toHaveLength(1)
     } finally {
       device.touch = false
     }
@@ -58,6 +58,6 @@ describe('InstanceFormFields ssh transport on a Windows gateway', () => {
     platformEnv.value = 'other'
     renderForm()
     expect(screen.getByTitle(/Opens ssh -N -L to the host/)).toBeTruthy()
-    expect(screen.queryByText(/not yet supported when .* runs on Windows/)).toBeNull()
+    expect(screen.queryByText(/On Windows, SSH tunnels need the OpenSSH client on PATH/)).toBeNull()
   })
 })

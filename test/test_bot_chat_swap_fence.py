@@ -231,14 +231,18 @@ def _session_starting_methods() -> dict[str, list[str]]:
 
 def test_every_native_session_start_goes_through_the_one_record():
     """A new way to create or load a native session would start one the stop
-    cannot see: it must be one of these, each carrying the record."""
+    cannot see: it must be one of these, each carrying the record. The Claude
+    client's ``_initialize_session`` starts none itself: it hands over to
+    ``client_start``'s, which carries it."""
     from kiro_crew.acp.client import AcpClient
+    from kiro_crew.acp.client_claude import ClaudeAcpClient
     from kiro_crew.acp.runtime import AcpRuntime
 
     assert _session_starting_methods() == {
         "acp/runtime_session_create.py": ["create_session"],
         "acp/runtime_session_load.py": ["load_session"],
         "acp/client_start.py": ["_initialize_session"],
+        "acp/client_claude_mode_seams.py": ["_initialize_session"],
     }
     for method in (
         AcpRuntime.create_session,
@@ -246,3 +250,20 @@ def test_every_native_session_start_goes_through_the_one_record():
         AcpClient._initialize_session,
     ):
         assert getattr(method, "__bot_chat_start_recorded__", False) is True, method
+    claude = ast.parse((SRC / "acp" / "client_claude_mode_seams.py").read_text(encoding="utf-8"))
+    (wrapper,) = (
+        node
+        for node in ast.walk(claude)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_initialize_session"
+    )
+    handed_over = [
+        node.func
+        for node in ast.walk(wrapper)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "_initialize_session"
+    ]
+    assert [ast.unparse(func) for func in handed_over] == ["_client_start._initialize_session"]
+    assert (
+        ClaudeAcpClient._initialize_session.__module__ == "kiro_crew.acp.client_claude_mode_seams"
+    )

@@ -145,11 +145,35 @@ def _full_payload_ttl(payload: dict[str, Any]) -> float:
     projection uses) rather than from the chip cache, so the two caches cannot
     disagree about whether a URL is finished. A github.com payload past the open
     TTL is revalidated instead of served on this clock (``fetch_pull_request``).
+    A read that failed a section (``failedSections``) is not a complete read of
+    a finished pull request, so it keeps the open TTL whatever its lifecycle.
     """
+    if payload.get("failedSections"):
+        return _CACHE_TTL_SECS
     state = projection._project_state(
         str(payload.get("state") or ""), draft=bool(payload.get("draft"))
     )
     return _lifecycle_ttl(state or "")
+
+
+def _swept_after(url: str, payload: dict[str, Any]) -> float:
+    """How old a cached full payload may get before the write sweep drops it.
+
+    Its own TTL (``_full_payload_ttl``), except a complete github.com read with a
+    head to probe. Past the open TTL ``fetch_pull_request`` revalidates that one:
+    a probe learns its validators when it has none, and an all-304 serves it with
+    no fanout. So it stays until ``_REVALIDATED_MAX_AGE_SECS`` after its last
+    write or re-stamp; dropped sooner, its next read would be a cold full read,
+    which learns no validators. The entry and byte caps still bound the cache.
+    """
+    ttl = _full_payload_ttl(payload)
+    if payload.get("failedSections") or not payload.get("headSha"):
+        return ttl
+    try:
+        ref = links.parse_source_url(url)
+    except ValueError:
+        return ttl
+    return max(ttl, _REVALIDATED_MAX_AGE_SECS) if _revalidation_applies(ref) else ttl
 
 
 _T = TypeVar("_T")
@@ -374,11 +398,13 @@ async def _fetch_pull_request_uncached(
         # Sweep expired entries on write, then cap by both recency count and
         # aggregate serialized weight. A PR combines several provider commands,
         # so per-command pipe limits alone do not bound retained cache memory.
-        # Each entry ages by its own lifecycle-derived TTL (`_full_payload_ttl`).
+        # Each entry ages by its own TTL, except one that revalidation will probe
+        # (`_swept_after`): dropped, its next read would be a cold full read,
+        # whose own sweep would then drop the next such entry.
         for key in [
             key
             for key, (stored_at, _, payload) in _CACHE.items()
-            if now - stored_at >= _full_payload_ttl(payload)
+            if now - stored_at >= _swept_after(key, payload)
         ]:
             del _CACHE[key]
         _CACHE[ref.url] = _CacheEntry(now, payload_size, data)
@@ -431,7 +457,8 @@ async def _fetch_pull_request_uncached(
 # URL, which has no validator to send and only LEARNS the ETags) or that fails
 # is "unknown", and unknown runs the fanout. Nothing is ever judged unchanged by
 # comparing bodies. An explicit refresh, a mutation invalidation and any
-# non-GitHub provider (GitLab, a registered plugin) skip the probes entirely.
+# non-GitHub provider (GitLab, a registered plugin) skip the probes entirely,
+# and so does a cached read that failed a section, which is read again in full.
 
 
 @dataclass(frozen=True)
@@ -598,6 +625,16 @@ async def _revalidate_pull_request(
         # (kept, they would pin `read_at` and force every later cycle too).
         _REVALIDATORS.pop(ref.url, None)
         return await _fetch_pull_request_uncached(ref, generation)
+    if payload.get("failedSections"):
+        # A 304 shows that the pull request has not moved, not that the cache
+        # holds a complete read of it: a read that failed a section is read
+        # again rather than re-stamped as current until the next change. The
+        # validators predate this read, so they stay safe to probe with; it is
+        # a full read, so the ceiling counts from it.
+        fresh = await _fetch_pull_request_uncached(ref, generation)
+        if known is not None and _REVALIDATORS.get(ref.url) is known:
+            _commit_revalidator(ref.url, replace(known, read_at=time.monotonic()))
+        return fresh
     outcome = await _probe_github_payload(ref, payload)
     if outcome.unchanged:
         async with _CACHE_LOCK:

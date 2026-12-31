@@ -41,6 +41,7 @@ from kiro_crew.computer_use import (
     macos_driver,
     macos_ffi,
     macos_skylight,
+    pointer_toolkit_macos,
     snapshot_macos,
 )
 from kiro_crew.computer_use import types as cu_types
@@ -89,8 +90,25 @@ def _recorded_pacing(_floor_monkeypatch: pytest.MonkeyPatch, manual_clock):
 
 @pytest.fixture(autouse=True)
 def _the_point_belongs_to_the_app(_floor_monkeypatch: pytest.MonkeyPatch):
-    """Grant the real-pointer confinement, so the ``global`` cases reach the events."""
-    _floor_monkeypatch.setattr(apps_macos, "pid_owns_point", lambda pid, x, y: True)
+    """Grant both confinements, so every case reaches the events.
+
+    ``global`` asks whether the point belongs to the app, and ``app_post`` and
+    ``sky_click`` whether it lies inside the window, whose rect is staged around every
+    point used here, under no other window of the app, and whether the app's toolkit
+    takes a background point (it does).
+    """
+    _floor_monkeypatch.setattr(
+        apps_macos, "point_verdict", lambda *_: apps_macos.PointVerdict(True)
+    )
+    _floor_monkeypatch.setattr(apps_macos, "window_bounds", lambda *_: (0.0, 0.0, 4000.0, 4000.0))
+    _floor_monkeypatch.setattr(
+        apps_macos, "window_above_target", lambda *_: apps_macos.PointVerdict(True)
+    )
+    _floor_monkeypatch.setattr(pointer_toolkit_macos, "pointer_toolkit", lambda *_: None)
+    # And the keys and the title of that window.
+    elsewhere = apps_macos.other_space_macos
+    _floor_monkeypatch.setattr(elsewhere, "target_may_be_driven", lambda *_: True)
+    _floor_monkeypatch.setattr(elsewhere, "has_keys", lambda _app: True)
 
 
 def _refuse(fakes: _Fakes, symbol: str, refused: "Callable[[int, tuple], bool]") -> None:
@@ -649,6 +667,7 @@ class _FakeSkyLight:
     """
 
     capability = macos_skylight.SkyLightCapability()
+    get_front_process = None
 
     def __init__(self, fakes: _Fakes) -> None:
         self._calls = fakes.cg.calls
@@ -693,6 +712,7 @@ def _sky_click(monkeypatch: pytest.MonkeyPatch, spi: _FakeSkyLight) -> None:
     monkeypatch.setattr(macos_skylight, "_get_spi", lambda: spi)
     monkeypatch.setattr(macos_skylight, "_window_is_current", lambda window_id, pid: True)
     monkeypatch.setattr(apps_macos, "is_frontmost", lambda pid: False)
+    monkeypatch.setattr(apps_macos, "window_changed", lambda *_: "")
     macos_skylight.sky_click(
         pid=_PID,
         window_id=77,
@@ -702,6 +722,7 @@ def _sky_click(monkeypatch: pytest.MonkeyPatch, spi: _FakeSkyLight) -> None:
         window_y=1.0,
         window_width=10.0,
         window_height=10.0,
+        window_origin=(4.0, 4.0),
     )
 
 

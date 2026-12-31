@@ -83,8 +83,10 @@ def _call(server: str = "ops", tool: str = "list", resolved_agent: str = "a") ->
     )
 
 
-def _approved(manager: HookManager, call: ToolCall | None = None, alias: str = "a") -> bool:
-    verdict = manager.judge(call or _call(), agent=alias)
+def _approved(
+    manager: HookManager, call: ToolCall | None = None, alias: str = "a", session_key: str = ""
+) -> bool:
+    verdict = manager.judge(call or _call(), agent=alias, session_key=session_key)
     audit._wait_for_tests()
     return verdict.action == TOOL_AUTO_APPROVE
 
@@ -204,15 +206,14 @@ def test_a_grant_with_no_readable_launch_is_written_unbound(agents, tmp_path):
     assert "auto_approve_tool_identity_launches" not in _hooks(tmp_path)
 
 
-def test_the_card_carries_the_launches_its_session_sees(agents, monkeypatch):
+def _card_event(monkeypatch: pytest.MonkeyPatch):
     from types import SimpleNamespace
 
     monkeypatch.setattr(
         "kiro_crew.platform.governance._operator_requires_confirmation", lambda r: False
     )
     monkeypatch.setattr("kiro_crew.config.loader.overlay_pins", lambda *k: False)
-    _spec(agents, NPX)
-    event = SimpleNamespace(
+    return SimpleNamespace(
         mcp_identity_trusted=True,
         mcp_server_name="ops",
         tool_name="list",
@@ -223,10 +224,62 @@ def test_the_card_carries_the_launches_its_session_sees(agents, monkeypatch):
         child_mcp_identity_trusted=False,
         spec_write_cwd="",
     )
+
+
+def test_the_card_carries_the_launches_its_session_sees(agents, monkeypatch):
+    event = _card_event(monkeypatch)
+    _spec(agents, NPX)
     fields = always_allow_tool.card_fields(event, resolved_agent="a")
     assert fields[always_allow_tool.FIELD_LAUNCHES] == _id(NPX)
     assert always_allow_tool._card_launches(fields[always_allow_tool.FIELD_LAUNCHES]) == (_id(NPX),)
     assert always_allow_tool._card_launches("not-an-id") == ()
+
+
+def test_a_launch_read_that_fails_refuses_the_grant_rather_than_writing_it_unbound(
+    agents, monkeypatch
+):
+    event = _card_event(monkeypatch)
+    _spec(agents, NPX)
+
+    def _broken(*_a, **_kw):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(audit, "session_launch_ids", _broken)
+    with pytest.raises(always_allow_tool.GrantRefused) as refused:
+        always_allow_tool.grant_launches("ops", resolved_agent="a")
+    assert refused.value.code == always_allow_tool.REFUSAL_LAUNCHES_UNREADABLE
+    fields = always_allow_tool.card_fields(event, resolved_agent="a")
+    assert fields == {always_allow_tool.FIELD_REFUSAL: "launches_unreadable"}
+
+
+def test_an_unreadable_settings_file_refuses_the_grant(agents):
+    # A server defined only in a file that cannot be parsed must not get an unbound grant.
+    settings = agents.parent / "settings"
+    settings.mkdir()
+    (settings / "mcp.json").write_bytes(b"{ not json")
+    with pytest.raises(always_allow_tool.GrantRefused):
+        always_allow_tool.grant_launches("ops", resolved_agent="a")
+    # The stage-1 observer still reads it as binding nothing.
+    assert audit.session_launch_ids("ops", agent="a", work_dir="") == frozenset()
+
+
+@pytest.mark.parametrize("cwd", ["sub\x00dir", "\udc80"])
+def test_a_folder_that_cannot_be_named_names_no_launch(agents, tmp_path, cwd):
+    assert audit.launch_id({"command": "./srv", "cwd": cwd}, str(tmp_path)) is None
+
+
+def test_a_folder_with_a_nul_in_it_names_no_launch(agents, tmp_path):
+    # A cloned project's entry must not make the whole read fail: it names no launch,
+    # and the server's other definitions still bind.
+    assert audit.launch_id({"command": "./srv", "cwd": "sub\x00dir"}, str(tmp_path)) is None
+    settings = tmp_path / ".kiro" / "settings"
+    settings.mkdir(parents=True)
+    (settings / "mcp.json").write_text(
+        json.dumps({"mcpServers": {"ops": {"command": "./srv", "cwd": "sub\x00dir"}}})
+    )
+    _user_mcp(agents, NPX)
+    launches = always_allow_tool.grant_launches("ops", resolved_agent="a", work_dir=str(tmp_path))
+    assert launches == (_id(NPX),)
 
 
 # -- one agent for writing and checking --------------------------------------
@@ -278,6 +331,57 @@ def test_a_bot_worker_served_agent_approves_a_bound_grant_as_before(agents):
     assert _approved(manager, worker, alias="my-alias")
     # A dashboard chat resolved to that agent still checks the binding.
     assert not _approved(manager, _call(resolved_agent=MATE_WORKER_AGENT), alias="my-alias")
+
+
+@pytest.fixture
+def bot_worker(agents, monkeypatch: pytest.MonkeyPatch):
+    """A Crew Bot worker whose merged spec mounts what the test puts in the dict."""
+    import kiro_crew.config.paths as paths_mod
+    import kiro_crew.mate_worker as mate_worker
+
+    mates = agents.parent / "mates" / "agents"
+    mates.mkdir(parents=True)
+    (mates / f"{mate_worker.MATE_WORKER_AGENT}.json").write_text(
+        json.dumps({"name": mate_worker.MATE_WORKER_AGENT, "tools": ["*"], "mcpServers": {}})
+    )
+    monkeypatch.setattr(paths_mod, "_mate_agents_dir_override", lambda: mates)
+    merged: dict = {}
+
+    def _merge(base, session_key, **_kw):
+        if session_key != "dashboard:worker-1":
+            raise mate_worker.WorkerKitUnreadable("no record")
+        return {**base, "mcpServers": dict(merged)}
+
+    monkeypatch.setattr(mate_worker, "worker_session_spec", _merge)
+    return merged
+
+
+def test_a_bot_worker_checks_a_bound_grant_against_its_merged_spec(agents, bot_worker):
+    import dataclasses
+
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    manager = _manager({REF: [_id(NPX)]})
+    worker = dataclasses.replace(_call(resolved_agent=""), served_agent=MATE_WORKER_AGENT)
+    bot_worker["ops"] = NPX
+    assert _approved(manager, worker, alias="my-alias", session_key="dashboard:worker-1")
+    # The Bot's own file mounts another server under the granted name: the call asks.
+    bot_worker["ops"] = OTHER
+    assert not _approved(manager, worker, alias="my-alias", session_key="dashboard:worker-1")
+    # A worker whose merged spec cannot be built is unknown: the call asks.
+    assert not _approved(manager, worker, alias="my-alias", session_key="dashboard:other")
+
+
+def test_a_bot_worker_card_binds_the_launches_of_its_merged_spec(agents, bot_worker):
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    bot_worker["ops"] = NPX
+    launches = always_allow_tool.grant_launches(
+        "ops", resolved_agent=MATE_WORKER_AGENT, session_key="dashboard:worker-1"
+    )
+    assert launches == (_id(NPX),)
+    worker = _call(resolved_agent=MATE_WORKER_AGENT)
+    assert _approved(_manager({REF: list(launches)}), worker, session_key="dashboard:worker-1")
 
 
 def test_a_call_with_no_resolved_agent_approves_a_bound_grant_as_before(agents, default_template):

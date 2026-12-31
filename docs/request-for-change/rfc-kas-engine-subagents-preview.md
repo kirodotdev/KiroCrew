@@ -37,7 +37,7 @@ superseded-by: []
 
 On KAS, a person's dashboard chat on the default agent can run its short
 in-turn sub-agents inside the KAS engine instead of starting a full Kiro Crew
-session for each one. One switch decides it: "KAS sub-agents" under Settings >
+session for each one. One switch decides it: "Kiro Agent sub-agents" under Settings >
 Developer > Feature Previews, off by default. Off, or never set, a chat uses
 Kiro Crew's own sub-agents as it does today. On, the bar is parity with
 kiro-cli v3 in both directions: an agent file is neither held tighter nor run
@@ -116,7 +116,7 @@ two read an agent file differently.
 
 | | |
 |---|---|
-| Where | Settings > Developer > Feature Previews, "KAS sub-agents" (**next**) |
+| Where | Settings > Developer > Feature Previews, "Kiro Agent sub-agents" (**next**) |
 | Card | A title, one sentence and the switch (**next**) |
 | Stored as | `dashboard.feature_previews.kas_subagents`; only a stored `true` is on (**next**) |
 | Default | Off. Never set reads as off (**next**) |

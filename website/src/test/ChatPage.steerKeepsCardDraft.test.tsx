@@ -173,7 +173,7 @@ describe('steer while the question card holds a pick', { timeout: 20_000 }, () =
 
     // 1. A pick in the card publishes a draft, so a steer must not resolve the ask.
     fireEvent.click(screen.getByText('Teal'))
-    await waitFor(() => expect(store.getState().chat.pendingQuestions['slot-a']?.draftAnswers).toEqual({ 'Which color?': 'Teal' }))
+    await waitFor(() => expect(store.getState().chat.pendingQuestions['slot-a']?.draftAnswers).toEqual({ 'Which color?': ['Teal'] }))
 
     // 2. Steer typed text into the running turn.
     fireEvent.change(input, { target: { value: STEERED_TEXT } })

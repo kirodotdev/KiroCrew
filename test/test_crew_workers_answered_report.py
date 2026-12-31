@@ -3,7 +3,8 @@
 A ``blocked`` / ``question`` report puts the worker in ``with_conductor`` ("Waiting on
 the main chat"). The conductor's ``decide``, or the person's steer after the report,
 hands the next move back to the worker, as the Board (``answered_since_report``) and
-the stale rule read it. These cases read the real work-ledger store through
+the stale rule read it, and so does a ``done`` the conductor ruled ``fail``. These cases
+read the real work-ledger store through
 ``crew_workers._ledger_items``; nothing waits on a clock.
 """
 
@@ -80,3 +81,11 @@ def test_an_answered_report_groups_as_an_idle_worker():
     item = wl.read_work_item(CONDUCTOR, _asking_item("question"))
     assert crew_workers._group("idle", crew_workers._progress_of(item, True)) == "waiting"
     assert crew_workers._group("idle", crew_workers._progress_of(item)) == "with_conductor"
+
+
+@pytest.mark.parametrize(("verdict", "progress"), [("fail", ""), ("pending", "done")])
+def test_a_done_the_conductor_ruled_fail_is_the_workers_move(verdict, progress):
+    item_id = _asking_item("done")
+    counted = {"fails": 1} if verdict == "fail" else {}
+    wl.apply_conductor_action(CONDUCTOR, "verdict", item_id=item_id, verdict=verdict, **counted)
+    assert _progress() == progress

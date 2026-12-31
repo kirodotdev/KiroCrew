@@ -363,7 +363,7 @@ def crew_answered_commands(tools_settings: Any, authored_permissions: Any = None
     A shell allow never reaches the KAS policy (:data:`WITHHELD_CAPABILITIES`),
     so each command raises a permission request; the gate's ``spec-builtin-grant``
     tier approves one whose recovered command fullmatches a pattern here, after
-    every deny tier and governance (``gate_tiers._tier_spec_builtin_grant``).
+    every deny tier and governance (``gate_spec_tiers._tier_spec_builtin_grant``).
     Pure: the caller asks the governance ceiling about the shell tool.
 
     :data:`_MAX_ALLOWED_COMMANDS` bounds the ``allowedCommands`` part alone, and the
@@ -627,7 +627,7 @@ def crew_answered_builtins(allowed_tools: Any, authored_permissions: Any = None)
     prompt. This is the set Crew answers ITSELF at that request: the gate's
     ``spec-builtin-grant`` tier approves a call to one of these only after the
     deny floor, the sensitive-path check and the governance ceiling have run on
-    it (``hook_runtime.gate_tiers._tier_spec_builtin_grant``). Nothing here
+    it (``hook_runtime.gate_spec_tiers._tier_spec_builtin_grant``). Nothing here
     reaches the wire as an allow rule.
 
     Pure: the caller asks the governance ceiling about each name
@@ -1744,9 +1744,10 @@ def auto_approved_capabilities(policy: Any) -> frozenset[str]:
     While ``mcp`` is approved, each pattern a scoped ``mcp`` ``ask`` or ``deny``
     names is also listed, as a :data:`HELD_MCP_PREFIX` entry, so
     :func:`hook_gated_auto_approved` can tell a per-tool withhold already in
-    place from one still missing, and each server the grant is confined to, as a
-    :data:`APPROVED_MCP_SERVER_PREFIX` entry, so coverage can be re-read against
-    the same servers (:func:`approved_mcp_servers`).
+    place from one still missing. Each server an ``mcp`` ``allow`` is confined to
+    is listed as a :data:`APPROVED_MCP_SERVER_PREFIX` entry, whether or not an
+    unscoped ``ask`` or ``deny`` cancels that grant, so coverage can be re-read
+    against the same servers the projection read (:func:`approved_mcp_servers`).
     """
     return _approved_under(policy, ())
 
@@ -1785,8 +1786,11 @@ def _approved_under(policy: Any, unprompted: Iterable[str]) -> frozenset[str]:
     approved = allowed - cancelled
     if _MCP_CAPABILITY in approved:
         approved.update(HELD_MCP_PREFIX + pattern for pattern in held)
-        servers = auto_approved_mcp_servers(policy)
-        approved.update(APPROVED_MCP_SERVER_PREFIX + server for server in servers or ())
+    # The servers are listed even when an unscoped ``ask`` or ``deny`` cancels the
+    # grant: the projection read the hooks against them, and a staleness check that
+    # reads them as unknown takes a bare tool-name hook for one on every capability.
+    servers = auto_approved_mcp_servers(policy)
+    approved.update(APPROVED_MCP_SERVER_PREFIX + server for server in servers or ())
     return frozenset(approved)
 
 

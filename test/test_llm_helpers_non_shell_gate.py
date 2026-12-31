@@ -33,8 +33,10 @@ from kiro_crew.platform.tool_paths import (
 from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, LLMEvent
 
 # Prose that the full document scan refuses: the first sentence trips the
-# ``rm -rf /`` deny glob, the second names a credential path.
-_QUOTED_COMMAND = "rm -rf" + " /"
+# ``rm -rf /.*`` deny glob, the second names a credential path. The path is under
+# ``/``, not ``/`` itself, so the catalog row answers and not the root-wipe floor,
+# whose refusal does not quote the command.
+_QUOTED_COMMAND = "rm -rf" + " /opt"
 _PROSE = (
     "# Runbook\n\n"
     f"Never run `{_QUOTED_COMMAND}` on a shared host.\n"

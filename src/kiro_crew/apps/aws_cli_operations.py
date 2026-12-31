@@ -142,9 +142,10 @@ LIST_FLAGS: frozenset[str] = frozenset(
 
 #: ``aws configure get <setting>`` (accounts.py classify_profile and
 #: configured_region): how a profile signs in and its region. Never a key: ``aws_secret_access_key`` and ``aws_session_token`` are
-#: settings too.
+#: settings too. ``login_session`` is the line ``aws login`` writes: it names who
+#: signed in and holds no secret.
 CONFIGURE_GET_SETTINGS: frozenset[str] = frozenset(
-    {"region", "sso_session", "sso_start_url", "credential_process"}
+    {"region", "sso_session", "sso_start_url", "credential_process", "login_session"}
 )
 #: The declared entry for ``aws configure get <setting>``.
 CONFIGURE_ENTRY = "configure get"

@@ -3,9 +3,11 @@ import { CheckCircle, ChevronRight, Handshake, Ban, Wrench, AlertTriangle } from
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import { purposeFromToolArgs } from '../../utils/toolPurpose'
 import { deriveToolCallTitle } from '../../utils/toolCallTitle'
+import { showInvisible } from '../../utils/invisibleText'
 import { ToolInputText } from '../../components/ToolInputText'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
+import { SafetyFlagLine, SafetyFlagReason } from '../../components/SafetyFlagLine'
 import { ApiError } from '../../api/client'
 import { isTerminalApprovalRefusal } from '../../api/apiError'
 import { useRowDisclosure } from './rowDisclosure'
@@ -211,9 +213,10 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
   // When more than one approval is pending in this group AND the host supplied a
   // batch resolver, one click applies the decision to every pending call (Req 4.1-4.4);
   // otherwise the id-scoped single-approval path is used unchanged.
-  // A first-use AWS card is never approved in a batch, whose rows show two lines of each input.
+  // A first-use AWS card is never approved in a batch, whose rows show two lines of each input,
+  // nor is a call the safety check flagged: a yes to it counts for that one.
   const isBatch = !!onApproveBatch && !!pendingPermCount && pendingPermCount > 1
-    && !permissionMetas?.some(m => m.aws_first_use === '1')
+    && !permissionMetas?.some(m => m.aws_first_use === '1' || m.safety_flagged === '1')
   // A security-rule override card takes only its own allow choices or a
   // rejection, and this row offers no allow choice: it keeps Reject alone.
   const overrideCard = !isBatch && !!permissionMeta?.deny_override_rule
@@ -269,10 +272,7 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
         aria-label={expanded ? i18nT('pages.chat.collapsibleToolGroup.collapse', { name: labelText }) : i18nT('pages.chat.collapsibleToolGroup.expand', { name: labelText })}
       >
         {headerPending ? (
-          <span className="relative w-2.5 h-2.5 flex-shrink-0" aria-label={i18nT('pages.chat.collapsibleToolGroup.approval_needed')}>
-            <span className="absolute inset-0 rounded-full bg-warn animate-ping opacity-60" />
-            <span className="relative block w-2.5 h-2.5 rounded-full bg-warn" />
-          </span>
+          <span className="w-2.5 h-2.5 rounded-full bg-warn flex-shrink-0" aria-label={i18nT('pages.chat.collapsibleToolGroup.approval_needed')} />
         ) : localResolved ? (
           <span className="w-2.5 h-2.5 rounded-full bg-ok flex-shrink-0" aria-label={i18nT('pages.chat.collapsibleToolGroup.resolved')} />
         ) : isRunning ? (
@@ -309,24 +309,28 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
               <div className="max-h-[15em] overflow-y-auto mb-2">
                 {batchPreviews.map((p, i) => (
                   p
-                    ? <pre key={i} className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-[4.5em] overflow-y-auto mb-2 last:mb-0"><ToolInputText text={p} /></pre>
+                    ? <pre key={i} className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-[4.5em] overflow-y-auto mb-2 last:mb-0"><ToolInputText text={p} escapeHidden /></pre>
                     : <div key={i} className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 italic text-muted mb-2 last:mb-0">{i18nT('pages.chat.collapsibleToolGroup.batch_preview_none')}</div>
                 ))}
               </div>
             </>
           ) : (
             <>
-              {heading && <div className="text-[12px] leading-5 text-muted mb-1" data-testid="approval-derived-title">{heading}</div>}
+              {heading && <div className="text-[12px] leading-5 text-muted mb-1" data-testid="approval-derived-title">{showInvisible(heading)}</div>}
               {/* The FULL command, for the same reason the batch rows are full: a
                   cut preview can hide a destructive suffix behind a benign prefix
                   at the one point the human vets what will run. The box is
                   height-bounded and scrolls, so a long call cannot push the
                   buttons below the fold. */}
-              <pre className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-[15em] overflow-y-auto mb-2"><ToolInputText text={preview} /></pre>
+              <pre className="bg-bg-hover rounded-md px-3 py-2 text-[13px] leading-5 font-mono overflow-x-auto whitespace-pre-wrap break-all max-h-[15em] overflow-y-auto mb-2"><ToolInputText text={preview} escapeHidden /></pre>
             </>
           )}
         </div>
       )}
+      {/* The only card in a crew's window and in an app's embedded chat, so it says why. */}
+      {needsAttention && (onApprove || onApproveBatch) && !failure?.terminal && (permissionMeta?.safety_flag_reason
+        ? <SafetyFlagReason reason={permissionMeta.safety_flag_reason} className="mt-1 ml-4 pl-3" />
+        : <SafetyFlagLine flagged={permissionMeta?.safety_flagged} className="mt-1 ml-4 pl-3" />)}
       {needsAttention && (onApprove || onApproveBatch) && !failure?.terminal && (
         <div ref={buttonsRef} className="mt-1 ml-4 pl-3 flex gap-2 flex-wrap">
           {!overrideCard && <button disabled={submitting} className="px-3 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] leading-5 cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed" onClick={e => { e.stopPropagation(); submitDecision('approved') }}><CheckCircle className="lucide-inline" /> {isBatch ? i18nT('pages.chat.collapsibleToolGroup.approve_all', { count: pendingPermCount }) : i18nT('pages.chat.collapsibleToolGroup.approve')}</button>}

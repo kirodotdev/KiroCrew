@@ -435,17 +435,19 @@ class TaskControls:
         Reads the spec the task launches by its path: the launch copy *launch* kiro-cli
         is asked for (``agent_launch.read_launch_copy``), else the app's registered
         spec (``agent_launch``'s reader, which proves it declares *agent*), which KAS
-        reads. Refuses one that approves any call itself (:func:`preapproves`), and
-        narrows the allowlist to its ``tools`` (:func:`narrow`), refusing an empty
-        result. The pool asks it before the task waits for a place, and the turn asks
-        it again of the copy it launches, once it holds the key's claim lock, so the
-        spec judged is the spec that runs.
+        reads; an unattended task's as its session runs it
+        (``agent_launch.unattended_view``). Refuses one that approves any call itself
+        (:func:`preapproves`), and narrows the allowlist to its ``tools``
+        (:func:`narrow`), refusing an empty result. The pool asks it before the task
+        waits for a place, and the turn asks it again of the copy it launches, once it
+        holds the key's claim lock, so the spec judged is the spec that runs.
         """
         from kiro_crew.apps import bridges
         from kiro_crew.apps.agent_launch import (
             _read_registered_spec,
             read_launch_copy,
             registered_spec_path,
+            unattended_view,
         )
 
         agents_dir = bridges._kiro_agents_dir()
@@ -459,6 +461,8 @@ class TaskControls:
                 spec = read_launch_copy(launch)
             else:
                 spec = _read_registered_spec(self._app, agent, agents_dir)
+                if self.unattended:
+                    spec = unattended_view(spec)
         except Exception:  # noqa: BLE001 - an unreadable spec cannot be narrowed
             logger.warning("an app agent's registered spec could not be read for its task")
             return "the agent's registered spec could not be read"

@@ -4,7 +4,8 @@
 of a finished workflow's `[Workflow completion event]`. A result that says
 ``~/reports/q3.md`` names a file under the home folder; listing it as
 ``/reports/q3.md`` sends the launching agent to a file at the filesystem root
-that does not exist. The same holds for ``${HOME}/...`` and ``$(pwd)/...``.
+that does not exist. The same holds for ``${HOME}/...``, ``$(pwd)/...`` and
+``%USERPROFILE%/...``.
 An absolute path is listed as before, whatever punctuation stands before it.
 """
 
@@ -39,6 +40,7 @@ def gateway(request, monkeypatch):
         "draft at ~/proj-/drafts/q3.md",
         "mail in ~/me@host/inbox/q3.md",
         "kept in ${HOME}/a:b/c/q3.md",
+        "Wrote %USERPROFILE%/reports/q3.md",
     ],
     ids=[
         "tilde",
@@ -48,6 +50,7 @@ def gateway(request, monkeypatch):
         "dash-folder",
         "at-folder",
         "colon-folder",
+        "percent-var",
     ],
 )
 def test_a_relative_path_is_not_listed_cut_to_the_root(gateway, text: str) -> None:

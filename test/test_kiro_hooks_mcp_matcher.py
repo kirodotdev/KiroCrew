@@ -13,7 +13,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture  # noqa: F401
+from hook_root_helpers import (  # noqa: F401
+    admitted_tmp_path_fixture,
+    hook_plant_root_fixture,
+    no_git_bash_fixture,
+)
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.agent import _apply_user_kiro_hooks, _autoimport_kiro_hooks

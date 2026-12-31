@@ -24,7 +24,7 @@ from kiro_crew.computer_use.backend import (
     UnsupportedBackend,
     select_default_backend,
 )
-from kiro_crew.computer_use.types import DRIVER_NATIVE, PLATFORM_LINUX
+from kiro_crew.computer_use.types import PLATFORM_LINUX
 from kiro_crew.testing.wait import default_timeout
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -43,11 +43,15 @@ DRIVER_MODULES: tuple[str, ...] = (
 NEW_MODULES: tuple[str, ...] = (
     *DRIVER_MODULES,
     "computer_use/linux_session.py",
+    "computer_use/linux_wayland.py",
     "computer_use/snapshot_linux.py",
     "computer_use/x11_wire.py",
     "computer_use/x11_windows.py",
     "computer_use/x11_capture.py",
     "computer_use/x11_input.py",
+    "computer_use/x11_discovery.py",
+    "computer_use/desktop_peer.py",
+    "computer_use/atspi_bus.py",
     "computer_use/atspi_tree.py",
     "computer_use/atspi_actions.py",
     "dbus_wire.py",
@@ -220,7 +224,7 @@ def test_a_driver_that_will_not_import_degrades_to_a_typed_refusal(
     monkeypatch.setattr(platform_compat, "IS_LINUX", True)
     # A None entry makes the next import of the module raise ImportError.
     monkeypatch.setitem(sys.modules, "kiro_crew.computer_use.linux_driver", None)
-    driver = select_default_backend(DRIVER_NATIVE)
+    driver = select_default_backend()
     assert isinstance(driver, UnsupportedBackend)
     assert driver.platform_id == PLATFORM_LINUX
     assert driver.reason.startswith(DRIVER_IMPORT_REASON.split("{", 1)[0])

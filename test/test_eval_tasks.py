@@ -552,6 +552,7 @@ import json, os, shutil, subprocess, sys, time
 mode = {mode!r}
 signal_dir = {str(signal_dir)!r}
 print(json.dumps({{"type": "system", "subtype": "init", "model": "claude-served-1"}}))
+print(json.dumps({{"type": "assistant", "message": {{"model": "claude-served-1", "content": []}}}}))
 if mode in ("fix", "fix_slow", "server", "dirty"):
     shutil.copy({str(S1 / "ref" / "attach_names.py")!r}, "attach_names.py")
     subprocess.run(["git", "commit", "-qam", "fix"], check=True)
@@ -746,6 +747,8 @@ def test_a_crew_run_is_judged_before_its_gateway_stops(tmp_path, monkeypatch):
             "sandbox": "strict",
             "sandbox_allow_unsandboxed_exec": False,
             "kiro_hooks_autoimport": False,  # no ~/.kiro/hooks/*.sh script is imported
+            # The fresh data home has no Crew sign-in: the arm's key is the engine's.
+            "kas_api_key_sign_in": True,
         }
     }
     env = json.loads((tmp_path / "env.json").read_text())
@@ -758,19 +761,133 @@ def test_a_crew_run_is_judged_before_its_gateway_stops(tmp_path, monkeypatch):
     assert env["HOME"].startswith(str(root)) and env["KIROCREW_HOME"].startswith(str(root))
 
 
+def _run_pinned_crew(tmp_path, monkeypatch, served, stderr="", pin="claude-opus-5.5"):
+    """One Crew run on a fake gateway whose turns name *served*; returns record and config.
+
+    The fake CLI writes one chat transcript into the run's data home with a footer per
+    model in *served* (``None``: a footer with no model), and prints *stderr*.
+    """
+    seen: dict[str, object] = {}
+
+    def start_gateway(dirs, env):
+        seen["config"] = json.loads((dirs.crew / "config.json").read_text())
+        return SimpleNamespace(pid=UNALLOCATABLE_PID), 4321
+
+    footers = [{"role": "assistant", "meta": {"turn_stats": {"model": m}}} for m in served]
+    script = tmp_path / "fake_crew.py"
+    script.write_text(
+        "import json, os, sys\n"
+        "sessions = os.path.join(os.environ['KIROCREW_HOME'], 'sessions')\n"
+        "os.makedirs(sessions, exist_ok=True)\n"
+        "path = os.path.join(sessions, 'dashboard_chat-1-1.jsonl')\n"
+        f"rows = {footers!r}\n"
+        "open(path, 'w').write(''.join(json.dumps(r) + '\\n' for r in rows))\n"
+        f"sys.stderr.write({stderr!r})\n"
+        "print(json.dumps({'status': 'done', 'asks': 0, 'credits': 1.0, 'transcript': path}))\n"
+    )
+
+    class FakeCrew(CrewChatArm):
+        effort = "xhigh"
+
+        def argv(self, seed, repo, caps, model, tools):
+            return [sys.executable, str(script)]
+
+    monkeypatch.setattr(tasks, "start_gateway", start_gateway)
+    monkeypatch.setattr(tasks, "stop_process", lambda proc: None)
+    root = tmp_path / "root"
+    root.mkdir()
+    source = {"PATH": os.environ["PATH"], "KIRO_API_KEY": "k"}
+    record = tasks.run_one(
+        tasks.load_case(S1), FakeCrew(), 1, root, tmp_path / "out", SUITE, pin, source
+    )
+    return record, seen["config"]
+
+
+def test_a_pinned_crew_run_sets_the_pin_and_effort_for_every_session(tmp_path, monkeypatch):
+    record, config = _run_pinned_crew(tmp_path, monkeypatch, ["claude-opus-5.5"])
+    assert config["agent"]["model"] == "claude-opus-5.5"
+    assert config["agent"]["reasoning_effort"] == "xhigh"
+    # Served the pin on every turn: scored on the task, not voided.
+    assert (record["verdict"], record["reason"]) == ("FAILED", "hidden_check")
+    assert (record["model"], record["effort"]) == ("claude-opus-5.5", "xhigh")
+    assert record["served_models"] == ["claude-opus-5.5"]
+
+
+@pytest.mark.parametrize(
+    "served",
+    [["auto"], [None], [], ["claude-opus-5.5", "claude-sonnet-5.5"]],
+    ids=["auto", "no-model-on-a-turn", "no-turn", "a-fallback"],
+)
+def test_a_crew_run_that_did_not_serve_its_pin_is_void(tmp_path, monkeypatch, served):
+    record, _ = _run_pinned_crew(tmp_path, monkeypatch, served)
+    assert record["verdict"] == "VOID"
+    assert record["reason"].startswith("harness:") and "claude-opus-5.5" in record["reason"]
+
+
+def test_a_crew_run_whose_config_was_not_in_effect_is_void(tmp_path, monkeypatch):
+    held = (
+        "01:34:29 WARNING kiro_crew.config.loader: config.json on disk is not the gateway's "
+        "own write, so the edit is held for review and NOT in effect\n"
+    )
+    record, _ = _run_pinned_crew(tmp_path, monkeypatch, ["claude-opus-5.5"], stderr=held)
+    assert record["verdict"] == "VOID"
+    assert record["reason"] == "harness: arm.stderr says a config file on disk was NOT in effect"
+
+
+def test_eval_run_pins_one_model_and_effort_on_every_arm_by_default(tmp_path, monkeypatch):
+    seen: dict[str, object] = {}
+
+    def run_batch(cases, arms, repeat, root, out, suite, models, env, **kw):
+        seen["models"] = models
+        seen["efforts"] = {a.name: a.effort for a in arms}
+        return []
+
+    monkeypatch.setattr(tasks, "preflight", lambda arms, env: [])
+    monkeypatch.setattr(tasks, "run_batch", run_batch)
+    base = ["run", "--suite", str(SUITE), "--harness", "crew-chat,crew-conductor,claude-code"]
+    base += ["--eval-home", str(tmp_path / "h"), "--out", str(tmp_path / "out")]
+    cli_commands_eval._run_eval_tasks(_parse(base))
+    assert seen["models"] == {
+        "crew-chat": "claude-opus-5.5",
+        "crew-conductor": "claude-opus-5.5",
+        "claude-code": "claude-opus-5-5",
+    }
+    assert set(seen["efforts"].values()) == {"xhigh"}
+    # The shared arms are never changed: each batch gets its own copies.
+    assert ARMS["claude-code"].effort == ""
+    more = ["--crew-model", "claude-sonnet-5.5", "--claude-model", "claude-sonnet-5-5"]
+    cli_commands_eval._run_eval_tasks(_parse([*base, *more, "--effort", "high"]))
+    assert seen["models"]["crew-chat"] == "claude-sonnet-5.5"
+    assert seen["models"]["claude-code"] == "claude-sonnet-5-5"
+    assert set(seen["efforts"].values()) == {"high"}
+
+
+def test_eval_run_refuses_auto_an_unknown_effort_and_the_shared_model_flag(tmp_path, monkeypatch):
+    monkeypatch.setattr(tasks, "run_batch", lambda *a, **kw: pytest.fail("ran"))
+    base = ["run", "--suite", str(SUITE), "--harness", "codex"]
+    base += ["--eval-home", str(tmp_path / "h"), "--out", str(tmp_path / "out")]
+    assert cli_commands_eval._run_eval_tasks(_parse([*base, "--effort", "huge"])) == 2
+    assert cli_commands_eval._run_eval_tasks(_parse([*base, "--crew-model", "auto"])) == 2
+    assert cli_commands_eval._run_eval_tasks(_parse([*base, "--claude-model", "Auto"])) == 2
+    args = _parse([*base, "--model", "claude-opus-5.5"])
+    assert cli_commands_eval._eval_run_flag_refusal(args) == (
+        "kirocrew eval run does not take --model"
+    )
+
+
 def test_a_batch_runs_each_case_its_tier_k_times_by_default(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(
         tasks, "run_one", lambda case, arm, i, *a: calls.append((case.id, arm.name, i)) or {}
     )
     cases = tasks.find_cases(SUITE, "all", TWO_CASES)
-    tasks.run_batch(cases, [ARMS["codex"]], None, tmp_path, tmp_path, SUITE, "", {})
+    tasks.run_batch(cases, [ARMS["codex"]], None, tmp_path, tmp_path, SUITE, {}, {})
     assert sorted(calls) == sorted(
         [("S1-image-name-cap", "codex", i) for i in range(1, 6)]
         + [("M1-ics-feed", "codex", i) for i in range(1, 4)]
     )
     calls.clear()
-    tasks.run_batch(cases, [ARMS["codex"]], 1, tmp_path, tmp_path, SUITE, "", {})
+    tasks.run_batch(cases, [ARMS["codex"]], 1, tmp_path, tmp_path, SUITE, {}, {})
     assert len(calls) == 2
 
 
@@ -952,7 +1069,7 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
         env=env,
         timeout=FALLBACK_TIMEOUT_SECS,
     )
-    verdict = tasks._synced_check(case, dirs)
+    verdict, _ = tasks._synced_check(case, dirs)
     assert verdict["pass"] is False and "could not be synced" in verdict["notes"][0]
 
 
@@ -1282,7 +1399,7 @@ def test_a_run_that_changes_the_suite_is_void_and_stops_the_batch(tmp_path, monk
         return {"run_id": f"r{len(calls)}", "verdict": "PASSED", "reason": ""}
 
     monkeypatch.setattr(tasks, "run_one", run_one)
-    records = tasks.run_batch(cases, [ARMS["codex"]], 1, tmp_path, tmp_path / "out", suite, "", {})
+    records = tasks.run_batch(cases, [ARMS["codex"]], 1, tmp_path, tmp_path / "out", suite, {}, {})
     assert len(calls) == 1
     assert (records[0]["verdict"], records[0]["reason"]) == (
         "VOID",
@@ -1860,3 +1977,14 @@ def test_kept_outputs_replace_a_link_planted_at_outputs(tmp_path):
     os.mkfifo(dirs.out / "outputs" / "report.md")
     tasks._keep_outputs(s2, dirs)
     assert (dirs.out / "outputs" / "report.md").read_text() == "Q1: 1\n"
+
+
+@pytest.mark.parametrize("key_sign_in", [True, False], ids=["eval-key", "no-key"])
+def test_a_crew_arms_config_lets_the_engine_sign_in_with_its_eval_key(tmp_path, key_sign_in):
+    """The run's data home holds no Crew sign-in, and KAS ignores ``KIRO_API_KEY``
+    unless ``agent.kas_api_key_sign_in`` is on, so the arm's key is its only sign-in."""
+    dirs = tasks.RunDirs(tmp_path / "r")
+    dirs.crew.mkdir(parents=True, exist_ok=True)
+    tasks.write_crew_config(dirs, api_key_sign_in=key_sign_in)
+    agent = json.loads((dirs.crew / "config.json").read_text(encoding="utf-8"))["agent"]
+    assert agent.get("kas_api_key_sign_in", False) is key_sign_in

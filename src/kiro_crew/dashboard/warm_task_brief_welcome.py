@@ -235,6 +235,7 @@ def render(
 ) -> str:
     """The welcome as markdown: goal, what needs you, being done now, comes after.
 
+    *goal* is what the thread works toward; a blank goal leaves the goal line out.
     *awaits* is the Board's ``awaits_person`` per open item id, which needs the
     conductor's current ``ask`` record; *checking* the open item ids whose worker
     names a person but that carry no current record yet: they read under "Being done
@@ -305,7 +306,8 @@ def render(
         needs.extend(f"  - {label}" for label in labels)
         needs.append(f"  - {words['card_not_written']}")
 
-    lines = [f"**{words['goal']}**{colon}{clean(goal, _MAX_GOAL)}", "", f"**{words['needs']}**"]
+    lines = [f"**{words['goal']}**{colon}{clean(goal, _MAX_GOAL)}", ""] if goal.strip() else []
+    lines.append(f"**{words['needs']}**")
     lines.extend(needs or [words["nothing"]])
     if doing:
         lines += ["", f"**{words['doing']}**", *doing]

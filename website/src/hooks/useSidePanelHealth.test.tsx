@@ -79,6 +79,17 @@ describe('useSidePanelHealth', () => {
     expect(warn).not.toHaveBeenCalled()
   })
 
+  it('leaves a laid-out loading frame open while the panel chunk is pending', () => {
+    const col = mountPanel()
+    col.firstElementChild!.setAttribute('data-testid', 'side-panel-loading')
+    const heal = heals()
+    run({ heal })
+    tick(); tick()
+    expect(heal.close).not.toHaveBeenCalled()
+    expect(warn).not.toHaveBeenCalled()
+    expect(findSidePanelFaults({ slot, chatPane, deskSlide: false, nativeSuspect: false })).toEqual([])
+  })
+
   it('does nothing while the panel is not open (or on a phone / embed)', () => {
     const heal = heals()
     run({ heal, enabled: false })

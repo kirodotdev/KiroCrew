@@ -411,6 +411,10 @@ _HISTOGRAM_BUCKETS_MS: dict[str, list[float]] = {
     # turns, so the same buckets.
     "kirocrew.turn.completed.duration": _TURN_BUCKETS_MS,
     "kirocrew.tool.call.duration": _TOOL_CALL_BUCKETS_MS,
+    # Answered decision calls: a hosted provider answers in ~100-200ms, a local
+    # model in a few hundred, and the session-LLM lane in seconds up to its 60s
+    # ceiling. _FAST_BUCKETS_MS (0.5ms..60s) covers all three.
+    "kirocrew.decisions.latency": _FAST_BUCKETS_MS,
     "kirocrew.session.duration": _SESSION_BUCKETS_MS,
     "kirocrew.watchdog.idle.duration": _WATCHDOG_IDLE_BUCKETS_MS,
     # Embedding queue wait + inference time, both ms. Neither name ends in
@@ -1515,6 +1519,7 @@ def _build_otlp_reader(
         # in code gets a copy of its authenticated session (Session.auth is
         # re-evaluated per request, so a rotating credential keeps working).
         kwargs["session"] = otlp_session.export_session(dest.session, own_only)
+        kwargs["certificate_file"] = otlp_session.certificate_file("METRICS")
         exporter = OTLPMetricExporter(**kwargs)
         # Every later export is held to the policy in force THEN, so a runtime
         # policy install stops a running reader without waiting for a rebuild.
@@ -1923,10 +1928,10 @@ def reset_for_testing() -> None:
     module globals underneath it.
     """
     global _ever_built, _is_gatewayd
+    if not _provider_flush.join_all(_RESET_WAIT_BOUND_SECS):  # first: it may be building
+        raise RuntimeError("reset_for_testing: a background provider flush is still running")
     shutdown()
     _wait_for_in_flight_consent_worker()
-    if not _provider_flush.join_all(_RESET_WAIT_BOUND_SECS):
-        raise RuntimeError("reset_for_testing: a background provider flush is still running")
     with _lock:
         _ever_built = False
     # A process-level provider override and role (a gatewayd entry point run

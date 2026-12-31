@@ -1,4 +1,5 @@
 import { TAB_ID } from '../api/tabId'
+import { closeContext } from './audioContext'
 
 let requestSequence = 0
 
@@ -9,10 +10,16 @@ export function createVoiceRequestId(): string {
 }
 
 /** Schedule short PCM WAV chunks on one audio clock instead of opening an audio
- * element per chunk, which introduces a loading gap at every boundary. */
+ * element per chunk, which introduces a loading gap at every boundary. Each
+ * chunk may carry a tag (the text it voices), and `onAudible` hears the tag
+ * of the chunk that plays now, the oldest one not yet ended, as it changes:
+ * null once none is left. */
 export class VoicePcmPlayer {
   private context: AudioContext | null = null
   private sources = new Set<AudioBufferSourceNode>()
+  /** The chunks scheduled and not yet ended, in the order they play. */
+  private order: { source: AudioBufferSourceNode; tag: string }[] = []
+  private audible: string | null = null
   private chain: Promise<void> = Promise.resolve()
   private generation = 0
   private nextStart = 0
@@ -22,7 +29,15 @@ export class VoicePcmPlayer {
     private onPlaying: (playing: boolean) => void,
     private onError: (code: string) => void,
     private isPaused: () => boolean,
+    private onAudible: (tag: string | null) => void = () => {},
   ) {}
+
+  private hear(): void {
+    const tag = this.order[0]?.tag ?? null
+    if (tag === this.audible) return
+    this.audible = tag
+    this.onAudible(tag)
+  }
 
   /** Call synchronously inside the user's click/key handler; Safari does not
    * transfer that permission across a synthesis request or a WebSocket frame. */
@@ -33,7 +48,7 @@ export class VoicePcmPlayer {
     } catch { /* enqueue reports a failure only when speech was requested */ }
   }
 
-  enqueue(bytes: ArrayBuffer): void {
+  enqueue(bytes: ArrayBuffer, tag = ''): void {
     const generation = this.generation
     this.pending++
     this.onPlaying(true)
@@ -63,11 +78,15 @@ export class VoicePcmPlayer {
         source.disconnect()
         if (generation !== this.generation) return
         this.sources.delete(source)
+        this.order = this.order.filter(entry => entry.source !== source)
+        this.hear()
         this.settle()
       }
       const start = Math.max(context.currentTime + 0.03, this.nextStart)
       this.nextStart = start + buffer.duration
       source.start(start)
+      this.order.push({ source, tag })
+      this.hear()
     }).catch(error => {
       if (generation !== this.generation) return
       this.onError(error instanceof Error && error.message === 'voice_playback_blocked'
@@ -101,6 +120,8 @@ export class VoicePcmPlayer {
       try { source.disconnect() } catch { /* already detached */ }
     }
     this.sources.clear()
+    this.order = []
+    this.hear()
     this.pending = 0
     this.nextStart = 0
     this.chain = Promise.resolve()
@@ -109,32 +130,86 @@ export class VoicePcmPlayer {
 
   close(): void {
     this.stop()
-    void this.context?.close()
+    closeContext(this.context)
     this.context = null
   }
 }
 
 /** Offset after the latest safe speech boundary. Fences stay whole so partial
- * code is never spoken as prose. Clauses cap latency for long unpunctuated text. */
-export function voiceBoundary(text: string, consumed: number): number {
+ * code is never spoken as prose. Clauses cap latency for long unpunctuated text.
+ * With *sentences*, only a sentence's end (`voiceBoundaries`), for a view that
+ * hears each sentence on its own, so a flush never cuts what a sentence holds. */
+export function voiceBoundary(text: string, consumed: number, sentences = false): number {
+  return voiceBoundaries(text, consumed, sentences).at(-1) ?? consumed
+}
+
+/** *text* cut at the end of each sentence and code fence, each piece
+ *  trimmed, empty ones dropped: what a view that hears each sentence on its
+ *  own synthesizes. */
+export function voiceSentences(text: string): string[] {
+  const pieces: string[] = []
+  let start = 0
+  for (const end of [...voiceBoundaries(text, 0, true), text.length]) {
+    const piece = text.slice(start, end).trim()
+    if (piece) pieces.push(piece)
+    start = end
+  }
+  return pieces
+}
+
+/** Every safe speech boundary after *consumed*, in order. With *sentences*,
+ *  only where a sentence, a code fence or a table ends: a stop, `!` or `?`
+ *  before a space the text already holds, a CJK stop, a closed fence, or the
+ *  first line after a table's rows. Never a line break, a clause, a mark
+ *  inside a word or a stop inside a table row, so a table and a link's `?`
+ *  stay in one piece, and text still arriving is never cut at its end. */
+function voiceBoundaries(text: string, consumed: number, sentences = false): number[] {
+  const boundaries: number[] = []
   let fenced = false
   let inline = false
   let boundary = consumed
+  // The line so far: whether it showed a character yet, whether it is a table
+  // row (its first character is `|`), and whether the last line that showed
+  // one was a row.
+  let lineStart = 0
+  let shown = false
+  let row = false
+  let afterRow = false
   for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (c === '\n') {
+      if (shown) afterRow = row
+      lineStart = i + 1
+      shown = false
+      row = false
+    } else if (!shown && c.trim() !== '') {
+      shown = true
+      row = c === '|'
+      if (sentences && !fenced && afterRow && !row && lineStart > consumed) boundaries.push(lineStart)
+    }
     if (text.startsWith('```', i) || text.startsWith('~~~', i)) {
       fenced = !fenced
       i += 2
+      if (sentences && !fenced && i + 1 > consumed) boundaries.push(i + 1)
       continue
     }
     if (fenced) continue
     if (text[i] === '`') { inline = !inline; continue }
     if (inline || i < consumed) continue
     const ch = text[i]
+    if (sentences) {
+      if (row) continue
+      const ends = i + 1 < text.length && text[i + 1].trim() === ''
+      if ('。！？'.includes(ch) || ('.!?'.includes(ch) && ends)) boundaries.push(i + 1)
+      continue
+    }
     if (/[。！？!?\n]/u.test(ch) || (ch === '.' && (i + 1 === text.length || /\s/u.test(text[i + 1])))) {
       boundary = i + 1
+      boundaries.push(boundary)
     } else if (i - boundary >= 60 && /[，、；：,;:\s]/u.test(ch)) {
       boundary = i + 1
+      boundaries.push(boundary)
     }
   }
-  return boundary
+  return boundaries
 }

@@ -166,7 +166,7 @@ test('missing configured model and no inherited vectors: short pointer to the fi
   // …so the setup status in the Embedding Model card renders the SHORT pointer, not the message or the path.
   const pointer = page.getByTestId('embedding-setup-error-pointer')
   await expect(pointer).toHaveCount(1)
-  await expect(pointer).toContainText('memory uses keyword search meanwhile')
+  await expect(pointer).toContainText('Memory uses keyword search meanwhile')
   await expect(pointer).not.toContainText('No file at that path.')
   // The destination is named once, by the link; the prose stops at the consequence.
   await expect(pointer).not.toContainText('Fix the path')
@@ -178,11 +178,13 @@ test('missing configured model and no inherited vectors: short pointer to the fi
   expect(configuredPath).toMatch(/[/\\\\]moved-away-custom\.gguf$/)
   await expect(pointer).not.toContainText('moved-away-custom.gguf')
   await expect(fieldError).not.toContainText('moved-away-custom.gguf')
-  await expect(page.getByText(configuredPath, { exact: false })).toHaveCount(0)
-  const disclosure = page.getByText('moved-away-custom.gguf', { exact: false })
+  // The full path is in the tip, which a hidden copy describes the line by; it is not shown.
+  await expect(page.getByText(configuredPath, { exact: false }).filter({ visible: true })).toHaveCount(0)
+  const disclosure = page.getByText('moved-away-custom.gguf', { exact: false }).filter({ visible: true })
   await expect(disclosure).toHaveCount(1)
   await expect(disclosure).toHaveText(before.model_dim ? `moved-away-custom.gguf · ${before.model_dim}-dim` : 'moved-away-custom.gguf')
-  expect(await disclosure.getAttribute('title')).toContain(configuredPath)
+  expect(await disclosure.getAttribute('title')).toBe('')
+  await expect(page.locator('[hidden]').filter({ hasText: configuredPath })).toHaveCount(1)
   await expect(page.getByTestId('embedding-setup-warning')).toHaveCount(0)
   await expect(page.getByTestId('embedding-setup-diagnostic')).toHaveCount(0)
   await expect(page.getByText('points at a file', { exact: false })).toHaveCount(0)

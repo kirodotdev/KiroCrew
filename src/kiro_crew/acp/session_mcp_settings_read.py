@@ -12,6 +12,7 @@ import errno
 from pathlib import Path
 
 from kiro_crew.acp.mcp_session_report import sanitize_sink_text
+from kiro_crew.user_json import NOT_UTF8_REASON
 
 # How many characters of a settings file's PATH a refusal repeats. The path is
 # the remedy -- it names the file the user opens -- so it is cut from the FRONT,
@@ -44,7 +45,7 @@ _UNREADABLE_UNOPENABLE = (
     " a file this account cannot read, or a cloud placeholder)"
 )
 _UNREADABLE_TOO_LARGE = "it is larger than the safe read limit"
-_UNREADABLE_NOT_UTF8 = "it is not UTF-8 text; re-save it as UTF-8"
+_UNREADABLE_NOT_UTF8 = NOT_UTF8_REASON
 _UNREADABLE_TOO_DEEP = "it nests deeper than the JSON limit"
 _UNREADABLE_NOT_OBJECT = "it does not hold an object of servers"
 _UNREADABLE_CHURN = "it was rewritten during every read"

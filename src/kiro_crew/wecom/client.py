@@ -243,6 +243,9 @@ class WeComClient:
         # anti-kick), the server kicks the bot, or a healthy connection closes
         # cleanly (that report also resets the dedupe, see _run_loop).
         self.on_status: Callable[[bool, str], None] | None = None
+        #: Told WeCom's answer to each subscribe, True when it accepted it. Unset for
+        #: the built-in channel; the WeCom channel server's "Connected" waits for it.
+        self.on_subscribe_answer: Callable[[bool], None] | None = None
         self._last_status: bool | None = None
 
     @property
@@ -738,12 +741,10 @@ class WeComClient:
         channel is unavailable/expired. The response_code embedded in the URL
         is the only credential required (single-use, 1h TTL).
 
-        Returns whether the platform ACCEPTED it. The status and errcode were
-        always inspected here and then thrown away, which left every caller
-        guessing: the renderer had to treat "a response_url exists" as proof of
-        delivery, so a failed POST looked identical to a delivered one and a
-        headless answer tail went out behind it. Reporting the verdict makes that
-        a decision instead of an assumption.
+        Returns whether the platform ACCEPTED it (HTTP 200 and an errcode of 0
+        or none), so a caller can tell a failed POST from a delivered one: the
+        renderer withholds an answer's tail when the head's POST was refused,
+        rather than sending a headless fragment.
         """
         if not response_url:
             logger.warning("WeCom: no response_url on inbound, cannot reply")
@@ -783,7 +784,7 @@ class WeComClient:
             logger.warning("WeCom reply POST error: %s", type(exc).__name__)
             return False
         finally:
-            if owns_session and session is not None:
+            if owns_session:
                 await session.close()
 
     # -- Internal --
@@ -1040,6 +1041,11 @@ class WeComClient:
         the dashboard while the gateway runs, and the backoff already prevents a
         hot loop.
         """
+        if self.on_subscribe_answer is not None:
+            try:
+                self.on_subscribe_answer(errcode in (0, None))
+            except Exception:  # never let an observer break the WS loop
+                logger.exception("WeCom on_subscribe_answer callback failed")
         if errcode in (0, None):
             return
         # The code and message are externally-derived frame content, so neither

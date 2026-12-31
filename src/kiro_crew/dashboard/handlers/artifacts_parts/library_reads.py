@@ -29,7 +29,10 @@ from kiro_crew.dashboard.chat_folders import (
     chat_folder_subtree_ids,
     live_slot_names_in_folders,
 )
-from kiro_crew.dashboard.handlers._shared import _is_restricted_session
+from kiro_crew.dashboard.handlers._shared import (
+    _is_restricted_session,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import (
     _redact_text,
     _resolve_session_title,
@@ -316,6 +319,9 @@ async def _chat_folder_session_names(state: Any, folder_id: str) -> set[str]:
 
 
 async def api_artifacts_list(request: web.Request) -> web.Response:
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifacts_list")
+    if denied is not None:
+        return denied
     tag = request.query.get("tag") or None
     kind = request.query.get("kind") or None
     # Bounded: q feeds a substring scan over every artifact's full content —
@@ -328,6 +334,18 @@ async def api_artifacts_list(request: web.Request) -> web.Response:
     q_lower = (q or "").lower()
     # ?content=1 broadens ?q from a name-only substring to name + tags + content.
     do_content = content_match and bool(q_lower)
+    # An app (its own token, or the internal secret from a session it owns) gets the
+    # records only: a body is read with the ``artifacts.read`` grant, not from this
+    # list. So it gets no ``snippet``, and its ``content=1`` search reads the name,
+    # tags and description its rows already carry, never a body. Inside the
+    # function: a module-level import would add a name the facade serves.
+    from kiro_crew.apps.manifest_names import app_name_error  # noqa: PLC0415
+
+    app_claim = request.get("app")
+    records_only = False
+    if isinstance(app_claim, str) and app_claim and app_name_error(app_claim) is None:
+        want_snippet = False
+        records_only, do_content = do_content, False
     # ``folder`` scopes the browse view to one folder id. Absent = all folders
     # (unscoped); present-but-empty ("?folder=") = the unfiled/root bucket. We
     # must distinguish the two, so read the raw key rather than ``or None``.
@@ -394,7 +412,7 @@ async def api_artifacts_list(request: web.Request) -> web.Response:
                 kind=kind,
                 # When content-matching, don't let the store's name-only filter
                 # exclude content/tag matches: filter in this layer instead.
-                name_contains=None if do_content else q,
+                name_contains=None if do_content or records_only else q,
                 source=source,
                 source_path=source_path,
                 folder=folder,
@@ -407,6 +425,11 @@ async def api_artifacts_list(request: web.Request) -> web.Response:
     except (ArtifactError, OSError) as exc:
         logger.warning("artifact list failed: %s", exc)
         return _err(str(exc), status=500)
+    if records_only:
+        # The scan's own match text, without the body it ends with.
+        items = [
+            a for a in items if q_lower in f"{a.name} {' '.join(a.tags)} {a.description} ".lower()
+        ]
     # File reads + regex stripping are sync — keep them off the event loop so
     # a large-library content scan can't stall unrelated requests. Cached
     # content (version-keyed) makes repeated keystroke queries cheap.
@@ -427,6 +450,9 @@ async def api_artifacts_list(request: web.Request) -> web.Response:
 
 # ── Item: detail and asset ────────────────────────────────────────────────────
 async def api_artifact_detail(request: web.Request) -> web.Response:
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_detail")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     try:
         store = get_default_store()
@@ -497,7 +523,13 @@ async def api_artifact_detail(request: web.Request) -> web.Response:
                     error=str(exc),
                     extra={"slug": slug, "via": "detail_read"},
                 )
-    return _json_response(_serialize(art, include_content=True, state=state))
+    payload = await asyncio.to_thread(_serialize, art, include_content=True)
+    # The session title reads dashboard ``state``, so it stays on the loop.
+    if state is not None:
+        title = _resolve_session_title(state, payload.get("session_key") or "")
+        if title:
+            payload["session_title"] = _redact_text(title)
+    return _json_response(payload)
 
 
 async def api_artifact_asset(request: web.Request) -> web.Response:
@@ -514,6 +546,9 @@ async def api_artifact_asset(request: web.Request) -> web.Response:
     (an asset fetch is a sub-resource load of a detail view already counted).
     404 when the slug does not resolve or is not an image artifact.
     """
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_asset")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     try:
         store = get_default_store()
@@ -550,6 +585,9 @@ async def api_artifact_docx(request: web.Request) -> web.Response:
     Built from the text the detail route shows (the same redaction), live or the
     numbered version. The redaction and the build run off the event loop.
     """
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_docx")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     version = None
     if "version" in request.query:
@@ -599,6 +637,9 @@ async def api_artifact_docx(request: web.Request) -> web.Response:
 
 # ── Versions ─────────────────────────────────────────────────────────────────
 async def api_artifact_versions(request: web.Request) -> web.Response:
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_versions")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     try:
         # Off the loop although it only reads: it takes the store's lock, and a
@@ -612,6 +653,9 @@ async def api_artifact_versions(request: web.Request) -> web.Response:
 
 
 async def api_artifact_version_detail(request: web.Request) -> web.Response:
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_version_detail")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     version_str = request.match_info.get("version", "")
     try:
@@ -630,7 +674,7 @@ async def api_artifact_version_detail(request: web.Request) -> web.Response:
     except (ArtifactError, OSError) as exc:
         logger.warning("artifact version read failed for %s: %s", slug, exc)
         return _err(str(exc), status=500)
-    return _json_response(_serialize(art, include_content=True))
+    return _json_response(await asyncio.to_thread(_serialize, art, include_content=True))
 
 
 # ── Lifecycle events ─────────────────────────────────────────────────────────
@@ -644,6 +688,9 @@ async def api_artifact_events(request: web.Request) -> web.Response:
     a real artifact (the fallback synthesizes ``created`` / ``edited`` from
     ``created_at`` / ``updated_at``).
     """
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_events")
+    if denied is not None:
+        return denied
     slug = request.match_info.get("slug", "")
     try:
         art = await _run_off_loop(lambda: get_default_store().get(slug))

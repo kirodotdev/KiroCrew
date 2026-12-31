@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import MarkdownRenderer from '../components/MarkdownRenderer'
+import { installInitialResizeObserver } from './initialResizeObserver'
 
 const TABLE = '| Name | Value |\n| --- | --- |\n| alpha | 1 |'
 const CELL_WIDTH = 120
@@ -14,12 +15,16 @@ describe('markdown table column resize', () => {
     Object.defineProperty(HTMLElement.prototype, prop, { configurable: true, get() { return get(this as HTMLElement) } })
   }
   beforeEach(() => {
+    // The sizer takes its first measurement from the observer's first
+    // delivery, as a browser makes it after layout, not from a read in the commit.
+    installInitialResizeObserver()
     stub('offsetWidth', el => (el.tagName === 'TH' ? CELL_WIDTH : 0))
     stub('offsetHeight', el => (el.tagName === 'THEAD' ? 36 : 0))
     stub('offsetLeft', el => (el.tagName === 'TH' ? (el as HTMLTableCellElement).cellIndex * CELL_WIDTH : 0))
     stub('offsetTop', () => 0)
   })
   afterEach(() => {
+    vi.unstubAllGlobals()
     for (const [prop, d] of Object.entries(originals)) {
       if (d) Object.defineProperty(HTMLElement.prototype, prop, d)
       else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[prop]
@@ -191,7 +196,9 @@ describe('markdown table column resize', () => {
         constructor(private readonly cb: () => void) {}
         observe(el: Element) {
           this.els.push(el)
-          if (el.tagName === 'THEAD') { observed = this.els; notify = this.cb }
+          // A browser's observer delivers once for a new target: the first
+          // measurement rides on it.
+          if (el.tagName === 'THEAD') { observed = this.els; notify = this.cb; this.cb() }
         }
         disconnect() {}
         unobserve() {}

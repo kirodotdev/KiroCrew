@@ -279,8 +279,8 @@ export function ComposerActionRows({ items, onPick }: { items: readonly Composer
   )
 }
 
-/** The same rows as items of the touch overflow menu (ChatInput's
- *  `composer-more-trigger`), which stands in for the "+" menu on a phone. */
+/** The same rows as items of the ⋯ overflow menu (ChatInput's
+ *  `composer-more-trigger`), which stands in for "+" on a host with no "+". */
 export function ComposerActionMenuItems({ items, onPick }: { items: readonly ComposerActionItem[]; onPick: (item: ComposerActionItem) => void }) {
   if (!items.length) return null
   return (

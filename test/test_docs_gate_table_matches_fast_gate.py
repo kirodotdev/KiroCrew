@@ -72,13 +72,14 @@ _STEP_DOC_NAMES = {
     "scripts/check_feature_map.py": "feature-map-lint",
     "scripts/check_changelog_history.py": "changelog-history",
     "scripts/check_decisions_history.py": "decision-ledger-history",
+    "scripts/check_app_sdk_level_files.py": "app-sdk-level-files",
     "scripts/check_builtin_skill_scope.py": "builtin-skill-scope",
     "scripts/check_loop_bound_locks.py": "loop-bound-locks",
     "scripts/check_testpaths_coverage.py": "testpaths-coverage",
     "scripts/check_cwd_relative_repo_reads.py": "cwd-relative-repo-reads",
     "scripts/check_harness_parity.py": "harness-parity",
     "scripts/check_memory_store_seam.py": "memory-store-seam",
-    "scripts/docs-lint.sh": "docs-lint",
+    "scripts/docs_lint.py": "docs-lint",
 }
 
 
@@ -139,7 +140,7 @@ class TestFastGateDocParity:
         )
 
     def test_step_table_matches_the_gates_source_gates_runs(self) -> None:
-        # The job table says there are sixteen gates; this is the table that
+        # The job table says there are seventeen gates; this is the table that
         # names them, so a gate added to or dropped from the job must move a
         # row here too.
         workflow = fast_gate_source_gate_steps()

@@ -129,7 +129,7 @@ def tools_app(tmp_path, monkeypatch, walks):
         def append_history(self, entry: str) -> None:
             return None
 
-    from kiro_crew import context, crewmate_dynamic_capabilities
+    from kiro_crew import context
     from kiro_crew import sel as sel_module
     from kiro_crew.dashboard import agent_folders, crewmate_worker_reload
     from kiro_crew.mcp_gateway import overlay_refresh
@@ -137,7 +137,6 @@ def tools_app(tmp_path, monkeypatch, walks):
     monkeypatch.setattr(handler, "require_owner_dashboard_request", owner)
     monkeypatch.setattr(agent_folders, "announce_written", announced)
     monkeypatch.setattr(crewmate_worker_reload, "schedule_reload_workers", lambda *_a: None)
-    monkeypatch.setattr(crewmate_dynamic_capabilities, "enabled_for", lambda _member: False)
     # No broker: the save runs under the config lock alone, as with none running.
     monkeypatch.setattr(overlay_refresh, "_refresher", None)
     monkeypatch.setattr(sel_module, "sel", lambda: _Null())

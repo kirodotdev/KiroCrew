@@ -40,7 +40,8 @@ never blocks: `session_create`, `session_read_message`, `session_status`,
 `worker_capabilities`, `work_ledger_read`, `work_ledger_record`, `work_ledger_rebuild`,
 `work_ask_record`, `work_brief`, `work_report`, `accept_eval`, and these
 `@kirocrew-core` verbs only: `monitor_start`, `monitor_update`,
-`autonudge_stop`, `wait`, `resource_status`, `list_sessions`,
+`monitor_watch`, `monitor_inspect`, `monitor_stop`, `autonudge_stop`, `wait`,
+`schedule`, `list`, `cancel`, `resource_status`, `list_sessions`,
 `session_ledger_read`, `session_ledger_record`, `skill_search`, `skill_fetch`,
 `select_crew`, `send_message`, `send_notification`, `ask_question`,
 `nothing_to_do`, `reset_conversation`. `session_send` and `session_close` into
@@ -51,5 +52,8 @@ that session's own turn and you ingest external content by design.
 `session_stop` (it discards the target's in-flight work), `execute_bash` and
 every other core tool prompt, including `task_run`, `workflow_run` and the
 `spawn_*` family, which you never route an item to. A governance ceiling or an operator `hooks.confirm_tools` pattern can
-make even a granted verb prompt. A prompt is a tool approval, never a reason to
+make even a granted verb prompt. On the claude backend none of this holds: it
+reads no spec grant and its requests do not say which session sent them, so
+every verb above can prompt, own-child sends included.
+A prompt is a tool approval, never a reason to
 hand a worker's choice to the person: decide it as Patrol step 2 says.

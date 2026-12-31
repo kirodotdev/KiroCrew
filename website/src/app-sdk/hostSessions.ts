@@ -21,6 +21,9 @@
  * - A BUILTIN page is host code and gets every member.
  * - With no app identity at all every member fails closed, like an external app
  *   with nothing declared.
+ * - A startup component that calls `useComposerSpots` gets no `send`, `decide` or
+ *   `create`: its box beside send is display-only, and an app never speaks or acts
+ *   for the person (#27715).
  *
  * That grants nothing the scoped transport would not: a scoped request carries
  * the dashboard user's own authority too (the frontend scoping is a guardrail,
@@ -49,8 +52,9 @@ import { agentOrDefaultLabel } from '../utils/agentLabel'
 import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { mintSendId } from '../utils/sendDelivery'
 import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
+import { ComposerSpotCallerContext, callsComposerSpots, useComposerSpotsVersion } from './composerSpots'
 import { useAppIdentity } from './identity'
-import { AppSdkContext, apiPathAllowed, permissionDenied } from './scopedApi'
+import { AppSdkContext, apiPathAllowed, permissionDenied, refuseSendBesideSend } from './scopedApi'
 
 /** Every path a member sends a request to, for an app author to declare. A bare
  *  manifest entry covers its children, so `/api/chat/slots` admits the list, a
@@ -78,8 +82,9 @@ export interface HostSessionApproval {
    *  different for a later request under the same id. */
   readonly key: string
   /** A first-use AWS card, whose account and role only the chat's own card
-   *  shows. This form names the tool alone, so it offers reject only: `decide`
-   *  sends no approve for it. Send the person to the session to approve it. */
+   *  shows, or a call that Kiro's safety check flagged. This form names the tool
+   *  alone, so it offers reject only: `decide` sends no approve for it. Send the
+   *  person to the session to approve it. */
   readonly rejectOnly: boolean
 }
 
@@ -153,6 +158,8 @@ const selectNoSlots = (): readonly ChatSlot[] => NO_SLOTS
 /** The decide target behind each approval object handed out. Keyed by the object,
  *  so an app holds no reference that names a request by itself. */
 const approvalTargets = new WeakMap<HostSessionApproval, ApprovalTarget>()
+/** Those of a call that Kiro's safety check flagged, for the sentence of a refused approve. */
+const flaggedApprovals = new WeakSet<HostSessionApproval>()
 
 function slotApprovalTarget(sl: ChatSlot): ApprovalTarget | null {
   const info = sl.pending_approval_info
@@ -195,6 +202,12 @@ export function useHostSessions(): HostSessions {
     (paths: readonly string[]) => (builtin ? undefined : paths.find((path) => !apiPathAllowed(declared, path))),
     [builtin, declared],
   )
+  const spotCaller = useContext(ComposerSpotCallerContext)?.name
+  const spotsVersion = useComposerSpotsVersion()
+  const drawsBesideSend = useMemo(() => {
+    void spotsVersion
+    return !!spotCaller && callsComposerSpots(spotCaller)
+  }, [spotCaller, spotsVersion])
 
   const listAdmitted = admits(HOST_SESSIONS_PATHS.sessions)
   const slots = useAppSelector(listAdmitted ? selectSlotsWithLiveLastTs : selectNoSlots)
@@ -218,9 +231,10 @@ export function useHostSessions(): HostSessions {
             sessionKey: sl.key,
             tool: sl.pending_approval_info.tool,
             key: approvalGoneKey(sl.pending_approval_info.request_id, target),
-            rejectOnly: sl.pending_approval_info.aws_first_use === '1',
+            rejectOnly: sl.pending_approval_info.aws_first_use === '1' || sl.pending_approval_info.safety_flagged === '1',
           })
           if (target) approvalTargets.set(pendingApproval, target)
+          if (sl.pending_approval_info.safety_flagged === '1') flaggedApprovals.add(pendingApproval)
         }
         return Object.freeze({
           key: sl.key,
@@ -238,6 +252,7 @@ export function useHostSessions(): HostSessions {
   }, [listAdmitted, slots, defaultAgent, langGen])
 
   const send = useCallback(async (sessionKey: string, message: string, opts?: { steer?: boolean }) => {
+    refuseSendBesideSend(spotCaller, appLabel)
     const refused = firstRefused(HOST_SESSIONS_PATHS.send)
     if (refused) throw refuse(refused)
     // The send id is what makes the gateway echo the row to every tab that has this
@@ -247,16 +262,18 @@ export function useHostSessions(): HostSessions {
     // No person typed this text, so it goes out as context.
     const receipt = await sendTurn({ message, slot: sessionKey, steer: !!opts?.steer, meta: { sendId: mintSendId() }, launchOrigin: 'software' })
     return receipt.reason !== undefined ? { status: receipt.status, reason: receipt.reason } : { status: receipt.status }
-  }, [firstRefused, refuse])
+  }, [firstRefused, refuse, spotCaller, appLabel])
 
   const decide = useCallback(async (approval: HostSessionApproval, action: 'approve' | 'reject') => {
+    refuseSendBesideSend(spotCaller, appLabel)
     const target = approvalTargets.get(approval)
     // No target: the session sent no owner-bound identity for the request (or the
     // object is not one this hook handed out), so nothing can name it.
     if (!target) return decisionFor(new ApiError(404, i18nT('components.approvalCard.approval_no_longer_pending') as string))
     // The object is one this hook froze, so its mark is the slot's own.
     if (action === 'approve' && approval.rejectOnly) {
-      return { outcome: 'reject-only', message: i18nT('appSdk.hostSessions.approve_in_chat') as string } as const
+      const message = i18nT(flaggedApprovals.has(approval) ? 'components.notifications.notificationInbox.chat_only' : 'appSdk.hostSessions.approve_in_chat') as string
+      return { outcome: 'reject-only', message } as const
     }
     const path = decideApprovalPath(target, action)
     if (!builtin && !apiPathAllowed(declared, path)) throw refuse(path)
@@ -266,22 +283,23 @@ export function useHostSessions(): HostSessions {
     } catch (err) {
       return decisionFor(err)
     }
-  }, [builtin, declared, refuse])
+  }, [builtin, declared, refuse, spotCaller, appLabel])
 
   const create = useCallback(async () => {
+    refuseSendBesideSend(spotCaller, appLabel)
     const refused = firstRefused(HOST_SESSIONS_PATHS.create)
     if (refused) throw refuse(refused)
     const slot = await api.createChatSlot()
     return { key: slot.key }
-  }, [firstRefused, refuse])
+  }, [firstRefused, refuse, spotCaller, appLabel])
 
   const can = useMemo(() => ({
     sessions: listAdmitted,
-    send: admits(HOST_SESSIONS_PATHS.send),
+    send: admits(HOST_SESSIONS_PATHS.send) && !drawsBesideSend,
     // Both decide routes, with a placeholder where the request names itself.
-    decide: admits(['/api/chat/slots/session/approve', '/api/approvals/request/approve']),
-    create: admits(HOST_SESSIONS_PATHS.create),
-  }), [listAdmitted, admits])
+    decide: admits(['/api/chat/slots/session/approve', '/api/approvals/request/approve']) && !drawsBesideSend,
+    create: admits(HOST_SESSIONS_PATHS.create) && !drawsBesideSend,
+  }), [listAdmitted, admits, drawsBesideSend])
 
   return useMemo(() => ({ sessions, can, send, decide, create }), [sessions, can, send, decide, create])
 }

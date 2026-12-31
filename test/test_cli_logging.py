@@ -1444,7 +1444,7 @@ def _signing_key_cannot_be_locked_down() -> None:
 def test_permission_warnings_stay_on_the_chat_terminal(emit, _floor_monkeypatch, caplog):
     """A file other users can read or write is the user's to fix, so chat still shows it."""
     # Through the facade: more than one loader owner binds this name.
-    _floor_monkeypatch.setattr("kiro_crew.config.loader.read_config_text", lambda _p: "{}")
+    _floor_monkeypatch.setattr("kiro_crew.config.loader.read_config_text", lambda _p, **_how: "{}")
     _floor_monkeypatch.setattr(loader_credentials.platform_compat, "IS_POSIX", True)
 
     def _refuse(_path):

@@ -296,10 +296,9 @@ class TestItCannotLoseOrInventContent:
         """Moving one is the defect a presence check cannot see.
 
         ``"$100 fee"`` returned as ``"100$ fee"`` holds the same letters and the same
-        currency sign, and divides in the same places -- every check built on
-        normalising both sides and comparing what is left says yes. Aligning the two
-        strings instead reports the sign deleted in one place and inserted in another,
-        and neither span is punctuation.
+        currency sign, and divides in the same places. The sign is no punctuation mark,
+        so it is compared with the letters, in order, and it sits at another place
+        among them.
         """
         cfg, sent, set_reply = polish
         set_reply("100$ fee.")
@@ -358,6 +357,36 @@ class TestItCannotLoseOrInventContent:
         result = await _call(_request("deploy the service then run the smoke tests"))
         assert result["changed"] is True
         assert result["text"] == "Deploy the service, then run the smoke tests."
+
+    @pytest.mark.asyncio
+    async def test_a_turkish_i_changes_its_case_and_nothing_else(self, polish):
+        """``İ`` is the capital of ``i`` and ``I`` that of ``ı``; ``İ`` is never ``I``."""
+        cfg, sent, set_reply = polish
+        for original, reply, changed in (
+            ("yarın İSKİ'ye gidiyorum", "Yarın İSKİ'ye gidiyorum.", True),
+            ("TAKSİ GELDİ", "Taksi geldi.", True),
+            ("istanbul çok güzel", "İstanbul çok güzel.", True),
+            ("ışık açık", "Işık açık.", True),
+            ("TAKSİ GELDİ", "TAKSI GELDI.", False),
+            ("kız geldi", "Kiz geldi.", False),
+        ):
+            set_reply(reply)
+            result = await _call(_request(original))
+            assert result["changed"] is changed, original
+            assert result["text"] == (reply if changed else original)
+
+    @pytest.mark.asyncio
+    async def test_marks_around_a_repeated_word_still_pass(self, polish):
+        """A repeated word must not be matched with the wrong copy of itself.
+
+        Only marks and case differ here. An alignment may pair the last "no" of one
+        side with an earlier one of the other, and then reports a word as changed.
+        """
+        cfg, sent, set_reply = polish
+        set_reply("No - no, no.")
+        result = await _call(_request("no no no"))
+        assert result["changed"] is True
+        assert result["text"] == "No - no, no."
 
     @pytest.mark.asyncio
     async def test_a_chinese_substitution_is_caught_without_spaces(self, polish):

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from redaction_structured_cases import github_classic
 
 from kiro_crew.mcp_dashboard import TABLE, _list_tools
@@ -299,6 +300,43 @@ class TestTagAssign:
         """A delta lands whole or not at all — no partial re-labelling."""
         out, dash = _call("chat_tag_assign", {"session": "chat-2-200", "add": ["Blocked", "Nope"]})
         assert out.startswith("Error:") and "no tag matches" in out and "chat_tag_create" in out
+        assert _writes(dash) == []
+
+    @pytest.mark.parametrize("twin", [False, True])
+    def test_a_tag_stored_decomposed_is_found_by_its_name(self, twin: bool) -> None:
+        """A tool's text arrives composed, also when the agent copied the stored name."""
+        rows = [*_TAGS, {"id": "dddddddddddd", "name": "Cafe\u0301"}]
+        if twin:
+            rows.append({"id": "cccccccccccd", "name": "Caf\u00e9"})
+        found = rows[-1]["id"]
+        _, dash = _call(
+            "chat_tag_assign",
+            {"session": "chat-3-300", "add": ["Cafe\u0301"]},
+            _reads(tags=rows, put={"ok": True, "tags": [found]}),
+        )
+        assert _writes(dash)[-1].body["tags"] == [found]
+
+    def test_a_name_composed_in_lower_case_only_is_found(self) -> None:
+        """Lowering "H" + U+0331 leaves two characters that compose to U+1E96."""
+        _, dash = _call(
+            "chat_tag_assign",
+            {"session": "chat-3-300", "add": ["H\u0331"]},
+            _reads(tags=[{"id": "dddddddddddd", "name": "\u1e96"}], put={"ok": True}),
+        )
+        assert _writes(dash)[-1].body["tags"] == ["dddddddddddd"]
+
+    def test_two_tags_of_one_composed_name_are_refused(self) -> None:
+        """Neither is stored composed, so the name does not say which one is meant."""
+        pair = [
+            {"id": "eeeeeeeeeeee", "name": "Re\u0301sum\u00e9"},
+            {"id": "ffffffffffff", "name": "R\u00e9sume\u0301"},
+        ]
+        out, dash = _call(
+            "chat_tag_assign",
+            {"session": "chat-3-300", "add": ["R\u00e9sum\u00e9"]},
+            _reads(tags=pair),
+        )
+        assert "2 tags share the name" in out
         assert _writes(dash) == []
 
     def test_a_partial_name_is_not_a_match(self) -> None:

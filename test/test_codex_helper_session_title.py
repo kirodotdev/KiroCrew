@@ -1,12 +1,13 @@
 """A codex helper session is titled before its first turn, a chat is not.
 
-codex-acp generates a title after a session's first turn on an ephemeral
-``thread/start`` that carries none of the session's config, so the helper's
-``CODEX_CONFIG`` disable override does not reach it and codex starts the user's
-``config.toml`` servers for that thread. A session with an explicit title skips
-the generator, so ``CodexHarness.after_session_start`` sends codex-acp's
-``/rename`` command for a helper process before ``create_session`` returns its
-handle, which is before any turn can run.
+codex-acp generates a title once a session's first prompt is recorded (after its
+first turn before 2.13.0) on an ephemeral ``thread/start`` that carries none of
+the session's config, so the helper's ``CODEX_CONFIG`` disable override does not
+reach it and codex starts the user's ``config.toml`` servers for that thread. A
+session with an explicit title skips the generator, so
+``CodexHarness.after_session_start`` sends codex-acp's ``/rename`` command for a
+helper process before ``create_session`` returns its handle, which is before any
+turn can run.
 """
 
 from __future__ import annotations

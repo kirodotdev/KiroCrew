@@ -76,10 +76,19 @@ def _git(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _base_skill_files(base: str) -> list[str]:
-    res = _git("ls-tree", "-r", "--name-only", base, "--", str(SKILLS_ROOT))
+    # `-z` prints each name as it is; line output C-quotes a non-ASCII one, which then
+    # matches no file. Bytes, decoded here: text mode turns a CR inside a name into a
+    # newline. surrogateescape, so a name that is not UTF-8 reaches `git show` intact.
+    res = subprocess.run(
+        ["git", "ls-tree", "-r", "-z", "--name-only", base, "--", str(SKILLS_ROOT)],
+        capture_output=True,
+        check=False,
+    )
     if res.returncode != 0:
-        raise SystemExit(f"error: cannot list {SKILLS_ROOT} at {base}: {res.stderr.strip()}")
-    return [p for p in res.stdout.splitlines() if p.endswith("/SKILL.md")]
+        detail = res.stderr.decode("utf-8", "replace").strip()
+        raise SystemExit(f"error: cannot list {SKILLS_ROOT} at {base}: {detail}")
+    names = res.stdout.decode("utf-8", "surrogateescape").split("\0")
+    return [p for p in names if p.endswith("/SKILL.md")]
 
 
 def _skill_refs(skill_dir: Path) -> dict[str, str]:

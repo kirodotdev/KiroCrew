@@ -72,6 +72,9 @@ vi.mock('../../components/ChatPane', () => ({
 
 import { api } from '../../api/client'
 import MembersPage from './MembersPage'
+// Loaded up front: the page draws its side panel through LazySidePanel, and a
+// chunk already in the module graph resolves at once.
+import '../chat/SidePanel'
 
 const sendChat = api.sendChat as ReturnType<typeof vi.fn>
 const accepted = () => ({ ok: true, json: async () => ({ ok: true }) })

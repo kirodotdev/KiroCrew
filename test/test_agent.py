@@ -1067,7 +1067,18 @@ class TestKirocrewMcpInvocation:
         ):
             assert _kirocrew_mcp_invocation("mcp-core") == (
                 str(python),
-                ["-s", "-OO", "-X", f"pycache_prefix={cache}", "-P", "-m", "kiro_crew", "mcp-core"],
+                [
+                    "-s",
+                    "-OO",
+                    "-X",
+                    "no_debug_ranges",
+                    "-X",
+                    f"pycache_prefix={cache}",
+                    "-P",
+                    "-m",
+                    "kiro_crew",
+                    "mcp-core",
+                ],
             )
             assert _kirocrew_mcp_invocation("mcp-secrets") == (str(script), ["mcp-secrets"])
             with patch(resolve, return_value=str(wrapper)):

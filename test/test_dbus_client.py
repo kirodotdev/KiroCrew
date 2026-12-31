@@ -865,8 +865,9 @@ def test_a_send_that_stops_part_way_ends_the_connection(
 class _OneShotBus:
     """A listening unix socket that serves one :class:`FakeBusPeer` connection."""
 
-    def __init__(self, address: str) -> None:
+    def __init__(self, address: str, **peer: Any) -> None:
         self.address = address
+        self.peer_args = peer
         self.peer: FakeBusPeer | None = None
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.listener.bind(address)
@@ -884,7 +885,7 @@ class _OneShotBus:
             return
         # Published before the peer thread starts, so a client that got any reply
         # from the peer already sees it here.
-        peer = FakeBusPeer(sock)
+        peer = FakeBusPeer(sock, **self.peer_args)
         self.peer = peer
         peer.start()
 
@@ -935,6 +936,8 @@ def test_connect_uses_the_first_candidate_that_listens(
         clock=clock.monotonic,
         call_timeout=FALLBACK_TIMEOUT_SECS,
     ) as conn:
+        # The uid behind the socket, where this platform tells it.
+        assert conn.owner == platform_compat.unix_socket_peer_uid(conn._sock)
         assert conn.unique_name == ":1.42"
     assert bus.peer is not None and bus.peer.auth_line is not None
 
@@ -1011,7 +1014,7 @@ def test_a_socket_owned_by_another_user_is_refused_before_auth(
     one_shot_bus.append(bus)
     uid = 4242
     monkeypatch.setattr(platform_compat, "unix_socket_peer_uid", lambda _sock: uid + 1)
-    with pytest.raises(DBusAuthError):
+    with pytest.raises(dbus_client.DBusForeignBus):
         dbus_client.connect(
             f"unix:path={sock_dir}/bus",
             uid=uid,
@@ -1022,6 +1025,134 @@ def test_a_socket_owned_by_another_user_is_refused_before_auth(
     bus.close()
     assert bus.peer is not None and bus.peer.auth_line is None
     one_shot_bus.clear()
+
+
+@needs_unix_paths
+@pytest.mark.parametrize(
+    ("owner", "reply", "foreign"),
+    [
+        (0, b"REJECTED EXTERNAL\r\n", True),
+        (0, b"ERROR\r\n", False),
+        (4242, b"REJECTED EXTERNAL\r\n", False),
+        (None, b"REJECTED EXTERNAL\r\n", False),
+    ],
+    ids=["root's-rejects-us", "root's-answers-badly", "our-own-rejects-us", "owner-unknown"],
+)
+def test_only_a_bus_of_roots_that_rejects_us_is_not_ours(
+    clock: ManualClock,
+    sock_dir: Path,
+    one_shot_bus: list[_OneShotBus],
+    monkeypatch: pytest.MonkeyPatch,
+    owner: int | None,
+    reply: bytes,
+    foreign: bool,
+) -> None:
+    bus = _OneShotBus(str(sock_dir / "bus"), auth_reply=reply)
+    one_shot_bus.append(bus)
+    monkeypatch.setattr(platform_compat, "unix_socket_peer_uid", lambda _sock: owner)
+    with pytest.raises(DBusAuthError) as caught:
+        dbus_client.connect(
+            f"unix:path={sock_dir}/bus",
+            uid=4242,
+            deadline=FALLBACK_TIMEOUT_SECS,
+            clock=clock.monotonic,
+            call_timeout=FALLBACK_TIMEOUT_SECS,
+        )
+    assert isinstance(caught.value, dbus_client.DBusForeignBus) is foreign
+    assert getattr(caught.value, "owner", None) == (owner if foreign else None)
+    bus.close()
+    one_shot_bus.clear()
+
+
+class _RecordingListener:
+    """A listening unix socket that takes one connection and keeps every byte it gets."""
+
+    def __init__(self, address: str) -> None:
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(address)
+        self.listener.listen(2)
+        self.listener.settimeout(FALLBACK_TIMEOUT_SECS)
+        #: What the connection sent before it closed; ``None`` until it has closed.
+        self.received: bytes | None = None
+        self._thread = threading.Thread(target=self._serve, name="fake-refused-bus", daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        try:
+            sock, _ = self.listener.accept()
+        except OSError:
+            return
+        with sock:
+            sock.settimeout(FALLBACK_TIMEOUT_SECS)
+            data = b""
+            try:
+                while chunk := sock.recv(4096):
+                    data += chunk
+            except OSError:
+                return
+            self.received = data
+
+    def close(self) -> None:
+        self._thread.join(FALLBACK_TIMEOUT_SECS)
+        assert not self._thread.is_alive()
+        self.listener.close()
+
+
+def _refuse_at(path: Path, reason: str) -> Callable[[socket.socket], str]:
+    """A listener check that refuses the socket connected to *path* with *reason*."""
+
+    def refusal(sock: socket.socket) -> str:
+        name = sock.getpeername()
+        return reason if os.fsdecode(name) == str(path) else ""
+
+    return refusal
+
+
+@needs_unix_paths
+def test_a_refused_listener_is_sent_nothing_and_the_next_candidate_is_used(
+    clock: ManualClock, sock_dir: Path, one_shot_bus: list[_OneShotBus]
+) -> None:
+    refused = _RecordingListener(str(sock_dir / "refused"))
+    bus = _OneShotBus(str(sock_dir / "bus"))
+    one_shot_bus.append(bus)
+    try:
+        with dbus_client.connect(
+            f"unix:path={sock_dir}/refused;unix:path={sock_dir}/bus",
+            uid=_uid(),
+            deadline=FALLBACK_TIMEOUT_SECS,
+            clock=clock.monotonic,
+            call_timeout=FALLBACK_TIMEOUT_SECS,
+            refusal=_refuse_at(sock_dir / "refused", "it was started inside the agent's sandbox"),
+        ) as conn:
+            assert conn.unique_name == ":1.42"
+    finally:
+        refused.close()
+    # Not the credentials byte, not the SASL line, not Hello.
+    assert refused.received == b""
+    assert bus.peer is not None and bus.peer.auth_line is not None
+
+
+@needs_unix_paths
+def test_a_bus_whose_only_listener_is_refused_says_why_and_is_sent_nothing(
+    clock: ManualClock, sock_dir: Path
+) -> None:
+    why = "where it was started could not be read"
+    refused = _RecordingListener(str(sock_dir / "refused"))
+    try:
+        with pytest.raises(dbus_client.DBusPeerRefused) as caught:
+            dbus_client.connect(
+                f"unix:path={sock_dir}/refused",
+                uid=_uid(),
+                deadline=FALLBACK_TIMEOUT_SECS,
+                clock=clock.monotonic,
+                call_timeout=FALLBACK_TIMEOUT_SECS,
+                refusal=_refuse_at(sock_dir / "refused", why),
+            )
+    finally:
+        refused.close()
+    assert caught.value.reason == why
+    assert isinstance(caught.value, DBusConnectError)
+    assert refused.received == b""
 
 
 #: The uid the fake host gives this process, on every OS: Windows has none.
@@ -1055,24 +1186,47 @@ def _os_error(kind: type[OSError], code: int) -> Callable[[], OSError]:
 _ACCEPT_QUEUE_FULL = _os_error(BlockingIOError, errno.EAGAIN)
 _REFUSED = _os_error(ConnectionRefusedError, errno.ECONNREFUSED)
 _NO_SOCKET_FILE = _os_error(FileNotFoundError, errno.ENOENT)
+_NOT_A_DIRECTORY = _os_error(NotADirectoryError, errno.ENOTDIR)
+_CLOSED = _os_error(PermissionError, errno.EACCES)
+#: Errors that leave open that a bus is there.
+_PROVES_NOTHING = (
+    errno.EACCES,
+    errno.EPERM,
+    errno.ELOOP,
+    errno.EMFILE,
+    errno.ENFILE,
+    errno.ENOBUFS,
+    errno.EIO,
+)
 
 
+@pytest.mark.parametrize("linux", [True, False], ids=["linux", "elsewhere"])
 @pytest.mark.parametrize(
     ("errors", "expected"),
     [
         pytest.param((_ACCEPT_QUEUE_FULL,), DBusTimeout, id="accept-queue-full"),
         pytest.param((TimeoutError,), DBusTimeout, id="waited-and-ran-out"),
-        pytest.param((_REFUSED,), DBusConnectError, id="refused"),
-        pytest.param((_NO_SOCKET_FILE,), DBusConnectError, id="no-socket-file"),
+        pytest.param((_REFUSED,), "DBusNoListener", id="refused"),
+        pytest.param((_NO_SOCKET_FILE,), "DBusNoListener", id="no-socket-file"),
+        pytest.param((_NOT_A_DIRECTORY,), "DBusNoListener", id="not-a-directory"),
         pytest.param((_ACCEPT_QUEUE_FULL, _NO_SOCKET_FILE), DBusTimeout, id="busy-then-absent"),
         pytest.param((_NO_SOCKET_FILE, _ACCEPT_QUEUE_FULL), DBusTimeout, id="absent-then-busy"),
+        *(
+            pytest.param((_os_error(OSError, code),), DBusConnectError, id=errno.errorcode[code])
+            for code in _PROVES_NOTHING
+        ),
+        pytest.param((ValueError,), DBusConnectError, id="a-path-no-socket-takes"),
+        pytest.param((_CLOSED, _NO_SOCKET_FILE), DBusConnectError, id="closed-then-absent"),
+        pytest.param((_NO_SOCKET_FILE, _CLOSED), DBusConnectError, id="absent-then-closed"),
+        pytest.param((_REFUSED, _NO_SOCKET_FILE), "DBusNoListener", id="both-absent"),
     ],
 )
-def test_a_busy_bus_is_a_timeout_and_an_absent_one_a_connect_error(
+def test_only_a_bus_proven_absent_has_no_listener_and_a_busy_one_is_a_timeout(
     clock: ManualClock,
     monkeypatch: pytest.MonkeyPatch,
     errors: tuple[Callable[[], OSError], ...],
-    expected: type[DBusError],
+    expected: type[DBusError] | str,
+    linux: bool,
 ) -> None:
     opened: list[_RefusedSocket] = []
 
@@ -1082,6 +1236,7 @@ def test_a_busy_bus_is_a_timeout_and_an_absent_one_a_connect_error(
 
     fake_socket = types.SimpleNamespace(AF_UNIX=1, SOCK_STREAM=1, socket=open_socket)
     monkeypatch.setattr(dbus_client, "socket", fake_socket)
+    monkeypatch.setattr(platform_compat, "IS_LINUX", linux)
     address = ";".join(f"unix:path={FAKE_BUS_PATH}{index}" for index in range(len(errors)))
     with pytest.raises(DBusError) as caught:
         dbus_client.connect(
@@ -1091,6 +1246,12 @@ def test_a_busy_bus_is_a_timeout_and_an_absent_one_a_connect_error(
             clock=clock.monotonic,
             call_timeout=FALLBACK_TIMEOUT_SECS,
         )
+    if not linux and _REFUSED in errors:
+        # macOS refuses so for a full accept queue too: a bus may be there.
+        assert type(caught.value) is DBusConnectError
+        return
+    if expected == "DBusNoListener":
+        expected = dbus_client.DBusNoListener
     assert type(caught.value) is expected
     assert [sock.closed for sock in opened] == [True] * len(errors)
 

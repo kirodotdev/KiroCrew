@@ -251,7 +251,15 @@ async def test_tool_list_adds_lists_and_removes_one_grant(state, tmp_path, no_re
         added = await client.post("/api/security/tool-grants", json={"ref": REF})
         assert added.status == 200
         listed = await (await client.get("/api/security/tool-grants?server=notes")).json()
-        assert listed == {"grants": [{"ref": REF}], "server": "notes", "refusal": ""}
+        assert listed == {
+            "grants": [{"ref": REF}],
+            "server": "notes",
+            "refusal": "",
+            "agentAllows": [],
+            "askLocked": [],
+            "askLockedBy": [],
+            "askRefusal": "",
+        }
         assert _stored(tmp_path) == [REF] and _legacy(tmp_path) == []
         removed = await client.post("/api/security/tool-grants/remove", json={"ref": REF})
         assert (await removed.json())["grants"] == []
@@ -293,6 +301,25 @@ async def test_tool_list_refuses_a_kiro_crew_server(state, tmp_path, no_refusal)
         listed = await (await client.get("/api/security/tool-grants?server=kirocrew-core")).json()
     assert resp.status == 409 and code == "crew_owned"
     assert listed["refusal"] == "crew_owned"
+    assert _stored(tmp_path) == []
+
+
+@pytest.mark.asyncio
+async def test_tool_list_refuses_a_grant_whose_launches_cannot_be_read(
+    state, tmp_path, no_refusal, monkeypatch
+):
+    from kiro_crew import tool_grant_launch_audit as audit
+
+    monkeypatch.setattr(audit, "grant_agent", lambda _agent: "a")
+
+    def _broken(*_a, **_kw):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(audit, "session_launch_ids", _broken)
+    async with TestClient(TestServer(_app(state))) as client:
+        resp = await client.post("/api/security/tool-grants", json={"ref": REF})
+        code = (await resp.json())["code"]
+    assert resp.status == 409 and code == "launches_unreadable"
     assert _stored(tmp_path) == []
 
 
@@ -474,3 +501,42 @@ async def test_each_tool_list_refusal_writes_one_denied_record(
     assert body["code"] == code
     assert _denied(sel_records) == [(f"security.tool_grants.{op}", code)]
     assert _stored(tmp_path) == []
+
+
+@web.middleware
+async def _teammate(request: web.Request, handler):
+    from teammate_caller import publish_teammate
+
+    publish_teammate(request)
+    return await handler(request)
+
+
+@pytest.mark.asyncio
+async def test_a_teammate_writes_a_tool_grant_under_their_name_and_a_removed_one_cannot(
+    state, tmp_path, no_refusal, sel_records, _floor_monkeypatch
+):
+    """A tool grant is no owner-only row (a maintainer's ruling): an admitted Shared
+    Crew teammate writes it for the whole machine through the owner gate, audited under
+    their own name. Once removed, they change nothing."""
+    from teammate_caller import TEAMMATE_INVITE, TEAMMATE_SUBJECT, enable_teammates
+
+    from kiro_crew.shared_crew import ssm_invites, teammate_gate
+
+    enable_teammates(_floor_monkeypatch)
+    _floor_monkeypatch.setattr(ssm_invites, "_cache", {TEAMMATE_INVITE: {"secret_sha256": "x"}})
+    app = _app(state, _teammate)
+    teammate_gate.install(app)
+    async with TestClient(TestServer(app)) as client:
+        added = await client.post("/api/security/tool-grants", json={"ref": REF})
+        assert added.status == 200, await added.text()
+        assert _stored(tmp_path) == [REF]
+        ssm_invites._cache.pop(TEAMMATE_INVITE)
+        removed = await client.post("/api/security/tool-grants/remove", json={"ref": REF})
+        assert removed.status == 403
+    assert _stored(tmp_path) == [REF]
+    (saved,) = [
+        r
+        for r in sel_records
+        if r["operation"] == "security.tool_grants.add" and r["outcome"] == "success"
+    ]
+    assert saved["caller"] == TEAMMATE_SUBJECT

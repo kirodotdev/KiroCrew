@@ -12,12 +12,21 @@ let loads = 0
 let run = 0
 /** The key this test's rest catalog holds. */
 let restKey = ''
+/** How the next rest import ends: this test's catalog, or a failed fetch. */
+let outcome: 'ok' | 'fail' = 'ok'
+/** The rest import ends only once this settles. */
+let landed: Promise<void> = Promise.resolve()
 
-/** The rest chunk for the next import: this test's catalog, or a failed fetch. */
-function serveRest(outcome: 'ok' | 'fail') {
+/**
+ * The rest chunk for the next import, as `outcome` and `landed` say. Mocked at
+ * most once before each import: vitest resolves the mocks queued before an
+ * import in parallel, and whichever resolves last wins.
+ */
+function serveRest() {
   const leaf = restKey.split('.').pop() as string
-  vi.doMock('virtual:kirocrew-en-rest', () => {
+  vi.doMock('virtual:kirocrew-en-rest', async () => {
     loads += 1
+    await landed
     if (outcome === 'fail') throw new Error('chunk failed')
     return { default: { pages: { restOnly: { [leaf]: 'Loaded later' } } } }
   })
@@ -28,7 +37,9 @@ beforeEach(() => {
   loads = 0
   run += 1
   restKey = `pages.restOnly.title_${run}`
-  serveRest('ok')
+  outcome = 'ok'
+  landed = Promise.resolve()
+  serveRest()
 })
 
 afterEach(() => {
@@ -106,12 +117,7 @@ describe('loadEnglishRest', () => {
 
   it('releases waiters on a stall, and repaints once the late rest lands', async () => {
     let land: () => void = () => {}
-    const landed = new Promise<void>((resolve) => { land = resolve })
-    const leaf = restKey.split('.').pop() as string
-    vi.doMock('virtual:kirocrew-en-rest', async () => {
-      await landed
-      return { default: { pages: { restOnly: { [leaf]: 'Loaded later' } } } }
-    })
+    landed = new Promise<void>((resolve) => { land = resolve })
     const { loadEnglishRest, i18next, CATALOG_LOAD_TIMEOUT_MS, STRINGS_ADDED_EVENT } = await freshModules()
     const { repaint, languageChanged } = watchRepaints(i18next, STRINGS_ADDED_EVENT)
     vi.useFakeTimers()
@@ -136,7 +142,7 @@ describe('loadEnglishRest', () => {
   })
 
   it('resolves on a failed load, reports it, and the retry that succeeds repaints once', async () => {
-    serveRest('fail')
+    outcome = 'fail'
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { loadEnglishRest, i18next, STRINGS_ADDED_EVENT } = await freshModules()
     const { repaint } = watchRepaints(i18next, STRINGS_ADDED_EVENT)
@@ -145,7 +151,8 @@ describe('loadEnglishRest', () => {
     expect(i18next.t(restKey)).toBe(restKey)
 
     // What rendered after the failure shows bare keys, so the retry that lands repaints it.
-    serveRest('ok')
+    outcome = 'ok'
+    serveRest()
     await loadEnglishRest()
     expect(i18next.t(restKey)).toBe('Loaded later')
     expect(repaint).toHaveBeenCalledTimes(1)

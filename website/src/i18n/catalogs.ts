@@ -4,7 +4,7 @@
  *
  * Importing it pulls 14 modules and ~12 MB into the graph, which is why it is
  * separate from `./index`: only `./all` (the eager entry the catalog tests and
- * the crew-companion / Mochi app windows use) and the tests that audit the full
+ * the Mochi app windows use) and the tests that audit the full
  * catalog set pay that cost. The browser entry, `./lazy`, imports each catalog
  * dynamically instead. Under vitest that cost is charged
  * once per test FILE, and it is the module count rather than the bytes that
@@ -21,6 +21,7 @@ import pt from './locales/pt.json'
 import ru from './locales/ru.json'
 import de from './locales/de.json'
 import ja from './locales/ja.json'
+import tr from './locales/tr.json'
 import ko from './locales/ko.json'
 import it from './locales/it.json'
 import enXA from './locales/en-XA.json'
@@ -65,6 +66,7 @@ const AUTHORED_CATALOGS: Record<string, { translation: Record<string, unknown> }
   ru: { translation: ru },
   de: { translation: de },
   ja: { translation: ja },
+  tr: { translation: tr },
   ko: { translation: ko },
   it: { translation: it },
 }

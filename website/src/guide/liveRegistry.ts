@@ -17,7 +17,7 @@
  * is open or not; that is all an observation can carry off the page.
  */
 import { inUntrustedContent } from './guideMarkers'
-import { GUIDE_OBSERVABLE_IDS } from '../uiLocations/guidePlans.gen'
+import { GUIDE_OBSERVABLE_IDS } from '../uiLocations/guideIndex.gen'
 import { registeredCopies } from '../uiLocations/targetRegistry'
 import { isAutoSiteId, UI_AUTO_BUILD_DIGEST } from '../uiLocations/autoBuild'
 import { registerModuleStateReset } from '../lib/moduleStateReset'

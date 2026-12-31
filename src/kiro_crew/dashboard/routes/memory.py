@@ -96,6 +96,11 @@ def register(app: web.Application) -> None:
     app.on_startup.append(memory_copy_scheduler.start_scheduler)
     app.on_cleanup.append(memory_copy_scheduler.stop_scheduler)
 
+    # Kiro Memory, read through the engine (handlers/memory_kiro.py).
+    app.router.add_get("/api/memory/kiro", handlers.api_memory_kiro_list)
+    app.router.add_get("/api/memory/kiro/sync", handlers.api_memory_kiro_sync)
+    app.router.add_get("/api/memory/kiro/items/{id}", handlers.api_memory_kiro_item)
+
     # Memory providers (handlers/memory_provider.py and memory_provider_migrations.py).
     # Literal sub-paths first; the revisions route before the greedy item id.
     app.router.add_get("/api/memory/provider/items", handlers.api_memory_provider_items)

@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from kiro_crew.bounded_read import bounded_read
+from kiro_crew.computer_use import launch_linux
 from kiro_crew.computer_use import x11_wire as xw
 from kiro_crew.computer_use.x11_wire import PropertyReply, X11Connection, X11RequestError
 
@@ -47,7 +48,8 @@ APP_WINDOW_TYPES = (
     "_NET_WM_WINDOW_TYPE_DIALOG",
     "_NET_WM_WINDOW_TYPE_UTILITY",
 )
-MAX_TITLE_CHARS = 512
+#: More than any ``text_limit`` shows, so a title is not cut through a credential.
+MAX_TITLE_CHARS = 25_000
 #: Parent hops from a client window to the root. Window managers nest a client
 #: two or three levels deep; a longer chain is a broken or hostile tree.
 MAX_TOPLEVEL_HOPS = 16
@@ -78,7 +80,6 @@ _MAX_PID = (1 << 31) - 1
 #: /proc/<pid>/status is a couple of kilobytes; comm is at most 16 bytes.
 _STATUS_BYTES = 16 * 1024
 _COMM_BYTES = 64
-_DELETED_SUFFIX = " (deleted)"
 _NSPID_PREFIX = "NSpid:"
 
 Rect = tuple[int, int, int, int]
@@ -299,16 +300,6 @@ def _proc_text(proc_root: str, pid: int, name: str) -> str:
     return data.decode("utf-8", errors="replace").strip()
 
 
-def _exe_name(proc_root: str, pid: int) -> str:
-    try:
-        target = os.readlink(os.path.join(proc_root, str(pid), "exe"))
-    except OSError:
-        return ""
-    if target.endswith(_DELETED_SUFFIX):
-        target = target[: -len(_DELETED_SUFFIX)]
-    return os.path.basename(target)
-
-
 # Geometry and stacking.
 
 
@@ -455,18 +446,69 @@ def owns_point(conn: X11Connection, win: X11Window, x: int, y: int) -> bool:
     return False
 
 
-def is_obscured(conn: X11Connection, win: X11Window) -> bool:
-    """Whether any toplevel above *win* overlaps its client area.
+def _sibling_above_overlaps(conn: X11Connection, parent: int, child: int, bounds: Rect) -> bool:
+    """Whether a viewable drawn child of *parent* stacked above *child* meets *bounds*.
 
-    The app's own windows count too. A dialog it opened over its main window
-    is not in the main window's accessibility tree, so that tree's secure
-    check says nothing about the dialog's pixels. A window that is not among
-    the viewable toplevels counts as obscured, so a caller that captures
-    pixels fails closed.
+    *bounds* is in root coordinates. A *child* that is not among *parent*'s
+    children counts as overlapped: the tree changed while it was read.
+    """
+    origin = conn.translate_coordinates(parent, conn.root, 0, 0)
+    for sibling in reversed(conn.query_tree(parent).children):
+        if sibling == child:
+            return False
+        attrs = conn.get_window_attributes(sibling)
+        if attrs.map_state != xw.MAP_VIEWABLE or attrs.klass != xw.CLASS_INPUT_OUTPUT:
+            continue
+        g = conn.get_geometry(sibling)
+        border = 2 * g.border_width
+        rect = (origin.x + g.x, origin.y + g.y, g.width + border, g.height + border)
+        if _intersects(rect, bounds):
+            return True
+    return True
+
+
+def _obscured_inside_frame(conn: X11Connection, win: X11Window) -> bool:
+    """Whether a window inside *win*'s own root child is drawn over its client area.
+
+    A window manager with a virtual root puts every app's frame inside one
+    child of the root, so the root's children say nothing about which app is
+    on top. This walks from *win* up to its root child, and at each level a
+    viewable drawn sibling stacked above the walked window that meets *win*'s
+    bounds covers it. A frame that holds only *win*'s own chain has no such
+    sibling. Any X error on the walk, or a walk that never reaches
+    ``win.frame``, counts as covered: a walk that did not finish cannot say no.
+    """
+    if win.xid == win.frame:
+        return False
+    try:
+        child = win.xid
+        for _ in range(MAX_TOPLEVEL_HOPS):
+            parent = conn.query_tree(child).parent
+            if not parent or parent == conn.root:
+                return True
+            if _sibling_above_overlaps(conn, parent, child, win.bounds):
+                return True
+            if parent == win.frame:
+                return False
+            child = parent
+    except X11RequestError:
+        return True
+    return True
+
+
+def is_obscured(conn: X11Connection, win: X11Window) -> bool:
+    """Whether any window stacked above *win* overlaps its client area.
+
+    Toplevels above *win*'s frame count, and so do windows above it inside
+    that frame (:func:`_obscured_inside_frame`). The app's own windows count
+    too. A dialog it opened over its main window is not in the main window's
+    accessibility tree, so that tree's secure check says nothing about the
+    dialog's pixels. A window that is not among the viewable toplevels counts
+    as obscured, so a caller that captures pixels fails closed.
     """
     for window, rect in stacking_toplevels(conn):
         if window == win.frame:
-            return False
+            return _obscured_inside_frame(conn, win)
         if _intersects(rect, win.bounds):
             return True
     return True
@@ -609,7 +651,7 @@ def _read_window(
         wm_instance=instance,
         wm_class=klass,
         comm=_proc_text(proc_root, pid, "comm"),
-        exe_name=_exe_name(proc_root, pid),
+        exe_name=launch_linux.exe_name(pid, proc_root=proc_root),
         flatpak_id=flatpak_id(pid),
         bounds=client_bounds(conn, xid),
         viewable=viewable,
@@ -634,8 +676,6 @@ def list_windows(
     "these are all the apps".
     """
     if flatpak_id is None:
-        from kiro_crew.computer_use import launch_linux
-
         flatpak_id = functools.partial(launch_linux.flatpak_app_id, proc_root=proc_root)
     host = socket.gethostname() if hostname is None else hostname
     atoms = _Atoms(conn)

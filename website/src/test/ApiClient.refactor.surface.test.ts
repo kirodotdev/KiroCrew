@@ -54,7 +54,7 @@ const NO_SESSION_KEY = [
   'mcpActive', 'connectionsMintState', 'connectionsMintServerState', 'connectionsStatus', 'connectionsOAuthClients',
   'mcpGatewayStatus', 'mcpGatewayFootprint', 'mcpGatewayMetrics', 'mcpGatewayServers', 'mcpGatewayLaunchPreview',
   'mcpMeasureProgress', 'agentConfig', 'defaultAgent', 'kirocrewConfig',
-  'patchConfig', 'acpBackends', 'kiroUsage', 'capabilityMcpList',
+  'patchConfig', 'acpBackends', 'kiroUsage', 'usageWrapped', 'capabilityMcpList',
   'capabilitySkillsList', 'capabilityAgentsList', 'capabilityPluginsList', 'capabilityMcpRegistry',
   'sttConfig', 'sttStatus', 'sttVocabularies', 'sttTranscribe', 'chatSlots',
   'chatSlotsUnrestored', 'autonudgeList', 'autonudgeForSlot', 'monitorsList', 'monitorForSlot',
@@ -158,7 +158,7 @@ function spreadGroups(): { name: string; group: Group }[] {
   // The factories close over the transport; nothing here calls an endpoint.
   const transport = new Proxy({}, { get: () => () => { throw new Error('transport called while building groups') } })
   const domains = new Map<string, Record<string, Group>>()
-  for (const [, local, factory] of source.matchAll(/^const (\w+) = (create\w+Endpoints)\(transport\)/gm)) {
+  for (const [, local, factory] of source.matchAll(/^const (\w+) = (create\w+Endpoints)\(transport[,)]/gm)) {
     const create = factories.get(factory)
     expect(create, `${factory} is not exported from src/api/client/*.ts`).toBeTypeOf('function')
     domains.set(local, create!(transport))

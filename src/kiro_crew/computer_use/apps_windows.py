@@ -25,10 +25,12 @@ Nothing in this module imports ctypes: all native work goes through
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 
 from kiro_crew.computer_use import (
     app_identity,
     enable_state,
+    overlay,
     policy,
     windows_ffi,
     windows_program_identity,
@@ -268,12 +270,17 @@ def list_apps() -> tuple[AppRef, ...]:
     # returning () would report "no applications on screen" — indistinguishable
     # from an empty desktop — and resolve_app would then name computer_list_apps
     # as the remedy, pointing the model at the call that just lied to it.
+    return _apps_of(windows_ffi.window_list())
+
+
+def _apps_of(infos: "Iterable[windows_ffi.WindowInfo]") -> tuple[AppRef, ...]:
+    """The :func:`list_apps` entries for the windows *infos* names, filtered as it says."""
     seen: dict[int, AppRef] = {}
     bot_name = enable_state.dashboard_bot_name()
     # The window-host readings run here, after the enumeration returned, so the
     # ``EnumWindows`` callback itself does no file I/O.
     memo = _Identities()
-    for info in windows_ffi.window_list():
+    for info in infos:
         if info.class_name in _SHELL_CLASSES:
             continue
         # A popup is dropped UNLESS its title is denied. The exception is not a
@@ -372,10 +379,7 @@ def find_window_for(name: str) -> "AppRef | None":
         logger.debug("window lookup failed while matching %r", name, exc_info=True)
         return None
     for app in apps:
-        stem = app.bundle_id.lower()
-        if stem.endswith(".exe"):
-            stem = stem[:-4]
-        if wanted in (app.name.lower(), app.bundle_id.lower(), stem):
+        if _is_named(app, wanted):
             return app
     # Only now the title, and only as a substring: a hosted window's identity IS its
     # title, so this is the sole form that can match a packaged app.
@@ -383,6 +387,105 @@ def find_window_for(name: str) -> "AppRef | None":
         if wanted in app.window_title.lower():
             return app
     return None
+
+
+def find_parked_window_for(name: str) -> "AppRef | None":
+    """A minimized or cloaked window of the app *name* identifies, or ``None``.
+
+    The launch verb's "is it already running?" check, for the windows
+    :func:`find_window_for` cannot see. Its list holds on-screen windows only, so without
+    this check an app whose only window is minimized, or on another virtual desktop (which
+    DWM reports as cloaked), reads as not running, and the launch starts a second copy of
+    it: for an editor a second unsaved document, which the model then drives instead of
+    the user's window. A refusal costs the model one turn; a second copy is a process
+    that cannot be taken back. :func:`list_apps` keeps leaving these windows out, since
+    nothing may read or drive a window the operator cannot see.
+
+    Matched on the exact names only (display name, executable, its stem), never on the
+    title, and a HOSTED window is passed over. A title substring is there for a packaged
+    app's window, whose identity is its title (:func:`find_window_for`), and a packaged
+    app is the one case this check must leave alone: DWM cloaks a SUSPENDED packaged app
+    too, although nothing of it is open, and a launch of a running packaged app
+    activates its own instance unless the app opts in to several, so a spawn makes no
+    second copy of it.
+
+    An enumeration failure answers ``None``, as :func:`find_window_for` does, so the
+    launch goes on as it would have without this check.
+    """
+    wanted = (name or "").strip().lower()
+    if not wanted:
+        return None
+    try:
+        parked = _apps_of(
+            info for info in windows_ffi.window_list(include_parked=True) if info.parked
+        )
+    except Exception:
+        logger.debug("parked window lookup failed while matching %r", name, exc_info=True)
+        return None
+    for app in parked:
+        if app.anchor != ANCHOR_HOST_TITLE and _is_named(app, wanted):
+            return app
+    return None
+
+
+def _is_named(app: AppRef, wanted: str) -> bool:
+    """Whether *wanted*, lower-cased, is *app*'s display name, executable or its stem."""
+    stem = app.bundle_id.lower()
+    if stem.endswith(".exe"):
+        stem = stem[:-4]
+    return wanted in (app.name.lower(), app.bundle_id.lower(), stem)
+
+
+def windows_of(app: AppRef) -> tuple[AppRef, ...]:
+    """The on-screen top-level windows of *app*'s program, front to back.
+
+    For ``window_change``. The same program, never the same pid: the system window host
+    fronts unrelated apps under one pid (module docstring), so a pid match would name
+    another app's window as this one's. A window anchored on its program file matches
+    another anchored on the same reported file. A hosted window, whose only identity is
+    its title, matches only a hosted window of that title in the same process. The
+    window acted on is listed whenever it is on screen, whatever its title says now.
+    An enumeration failure propagates, as in :func:`list_apps`.
+    """
+    return tuple(
+        ref for ref in list_apps() if ref.window_id == app.window_id or _same_program(ref, app)
+    )
+
+
+def blocking_window(app: AppRef) -> "AppRef | None":
+    """The dialog of *app*'s own process that holds its input while *app*'s window is disabled.
+
+    A modal dialog (Save As, a message box) disables the window that owns it until it
+    closes, so a click on that window is refused. The dialog named
+    here is a window :func:`list_apps` lists (on screen, titled, not shell furniture) of
+    the same pid, whose owner chain ends at *app*'s window, and that is enabled itself:
+    in a chain of dialogs, the front one holds the input. ``None`` when *app*'s window is
+    enabled or no listed window holds its input. Names only, for ``window_change``: the
+    dialog is not read, and *app* stays the target. An enumeration failure propagates,
+    as in :func:`list_apps`.
+    """
+    if app.window_id <= 0 or not windows_ffi.window_is_disabled(app.window_id):
+        return None
+    # The window itself is disabled, so the last test below passes it over.
+    for ref in list_apps():
+        if ref.pid != app.pid:
+            continue
+        if windows_ffi.window_root_owner(ref.window_id) != app.window_id:
+            continue
+        if not windows_ffi.window_is_disabled(ref.window_id):
+            return ref
+    return None
+
+
+def _same_program(ref: AppRef, app: AppRef) -> bool:
+    """Whether the window *ref* belongs to the program *app* identifies."""
+    if ref.anchor != app.anchor:
+        return False
+    if app.anchor == ANCHOR_IMAGE_PATH:
+        return bool(app.image_path) and ref.image_path == app.image_path
+    if app.anchor == ANCHOR_HOST_TITLE:
+        return ref.pid == app.pid and bool(app.bundle_id) and ref.bundle_id == app.bundle_id
+    return False
 
 
 def window_bounds(app: AppRef) -> "tuple[float, float, float, float] | None":
@@ -405,7 +508,7 @@ def hwnd_owns_point(app: AppRef, x: float, y: float) -> bool:
     """Does *app*'s own top-level window sit under the screen point?
 
     THE confinement check for any pointer-moving gesture, and the Windows
-    replacement for ``apps_macos.pid_owns_point``. It compares HANDLES, not pids,
+    replacement for ``apps_macos.point_verdict``. It compares HANDLES, not pids,
     and that is the whole point of the function:
 
     * a pid does not identify an application here. ``ApplicationFrameHost.exe``
@@ -424,6 +527,13 @@ def hwnd_owns_point(app: AppRef, x: float, y: float) -> bool:
     it authorizes and clicks the wrong window while both halves agree with each
     other.
 
+    The agent cursor's own window is passed over. It is drawn directly above the
+    target, at the very point a click aims at; it is click-through, so a hit test
+    should not name it, and if one does, the window beneath it at the point is the
+    answer (``root_window_beneath``). Only the window the live overlay child
+    reported is passed over, and only while that child's pid owns it
+    (:func:`_is_agent_cursor`).
+
     Fails CLOSED (``False``) on a zero handle, a mismatched root, a window that is
     not live, or any error. Refusing a legitimate click costs the model one
     clear refusal; permitting a mis-aimed one is an irreversible action in an app
@@ -436,6 +546,8 @@ def hwnd_owns_point(app: AppRef, x: float, y: float) -> bool:
             if not windows_ffi.window_is_live(app.window_id):
                 return False
             root = windows_ffi.root_window_at_point(x, y)
+            if root and _is_agent_cursor(int(root)):
+                root = windows_ffi.root_window_beneath(int(root), x, y)
             if not root:
                 # The point belongs to nobody we can name, so we cannot prove it
                 # belongs to the authorized window.
@@ -446,9 +558,63 @@ def hwnd_owns_point(app: AppRef, x: float, y: float) -> bool:
         return False
 
 
+def point_in_owned_popup(app: AppRef, x: float, y: float) -> bool:
+    """Is the window under the point a popup (a menu, a drop-down) *app*'s window owns?
+
+    Chooses the WORDING of a refusal only, never whether to refuse:
+    :func:`hwnd_owns_point` still refuses such a point, because ``GA_ROOT`` stops at
+    the popup. Telling the model "another window is on top" there is false and sends
+    it looking for a window that does not exist. A native menu's window has no owner, so
+    its thread's menu owner is asked instead (``windows_ffi.window_menu_owner``). Nor has
+    a drop-down control's list, so its thread's active window is asked
+    (``windows_ffi.window_thread_active``).
+    ``False`` on any error, so a failed lookup keeps the existing wording.
+    """
+    if not app.window_id:
+        return False
+    try:
+        with windows_ffi.dpi_awareness_scope():
+            root = windows_ffi.root_window_at_point(x, y)
+            if root and _is_agent_cursor(int(root)):
+                root = windows_ffi.root_window_beneath(int(root), x, y)
+            if not root or int(root) == int(app.window_id):
+                return False
+            window_class = windows_ffi.window_class(root)
+            if window_class == windows_ffi.MENU_WINDOW_CLASS:
+                opener = int(windows_ffi.window_menu_owner(root))
+            elif window_class == windows_ffi.DROPDOWN_LIST_WINDOW_CLASS:
+                opener = int(windows_ffi.window_thread_active(root))
+            elif int(windows_ffi.window_root_owner(root)) == int(app.window_id):
+                return True
+            else:
+                opener = int(root)
+            if not opener or opener == int(app.window_id):
+                return bool(opener)
+            # A dialog may stand between: it opened the popup, or it is *app*'s window.
+            return windows_ffi.window_is_owned_by(opener, app.window_id)
+    except Exception:
+        logger.debug("owned popup lookup failed", exc_info=True)
+        return False
+
+
+def _is_agent_cursor(hwnd: int) -> bool:
+    """Whether *hwnd* is the agent cursor's window, owned by its live child.
+
+    The handle alone is not enough: once the child is gone, Windows may give the same
+    handle to another app's window, which must be seen again.
+    """
+    own = overlay.overlay_window()
+    if own is None:
+        return False
+    pid, handle = own
+    return hwnd == handle and windows_ffi.window_pid(hwnd) == pid
+
+
 __all__ = [
+    "find_parked_window_for",
     "find_window_for",
     "hwnd_owns_point",
+    "point_in_owned_popup",
     "list_apps",
     "resolve_app",
     "window_bounds",

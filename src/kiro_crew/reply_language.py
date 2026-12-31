@@ -25,6 +25,14 @@ import re
 #: and every script the detector does not recognise or that several languages share).
 FOLLOW_USER = "follow"
 
+#: Injected in the place of :data:`FOLLOW_USER`, never stored: this turn answers words the
+#: person typed, and :func:`detect` gives them no name. The line then starts from English
+#: and gives way to the language of the request. "The language of the user's latest
+#: request" alone let the model answer an English request in German after a tool result.
+#: No other turn has it (a wake, a worker report, words that may not be the person's): beside
+#: an English report it turned German chats to English.
+OWN_REQUEST = "own_request"
+
 #: ``language_of`` codes whose script one language owns, each with the name the
 #: rule spells out. Han reads as "Chinese" with no script named, since the detector
 #: cannot tell Simplified from Traditional. Cyrillic (Russian, Ukrainian,
@@ -37,7 +45,24 @@ NAMES: dict[str, str] = {
     "ko": "Korean",
 }
 
-_CODE_SPANS = re.compile(r"```.*?(?:```|$)|`[^`\n]*`", re.DOTALL)
+#: Pasted code, which says nothing about the language a person writes in; the
+#: session card's language sample cuts the same spans. A fence of four or more
+#: backticks opened at a line start after at most three spaces, with no backtick
+#: after its info string, closes only on a line holding a run at least as long and
+#: nothing but white space after it, so a ```` block that holds a ``` one is dropped
+#: whole, as the chat draws it. Any other ``` run closes on the next ```, and a fence
+#: that never closes, even one opened on the last line, runs to the end.
+#: shortcut: a fence in a quote, or indented four spaces or more in a list item,
+#: reads as any other run does; read container blocks if a README pasted in one is
+#: seen judged wrongly.
+#: shortcut: an unpaired ``` run inside a line before a long fence closes on that
+#: fence's first three backticks, as on main, so the fence is read in pieces; read
+#: runs inside a line as the chat does if a request holding both is judged wrongly.
+CODE_SPANS = re.compile(
+    r"^ {0,3}(?P<ticks>`{4,})[^`\n]*(?:\n|\Z).*?(?:^ {0,3}(?P=ticks)`*[^\S\n]*$|\Z)"
+    r"|```.*?(?:```|\Z)|`[^`\n]*`",
+    re.DOTALL | re.MULTILINE,
+)
 _WORD = re.compile(r"[^\W\d_]{2,}")
 _HIRAGANA_RUN = re.compile(r"[\u3040-\u309f]+")
 #: Letters a named script needs before it is trusted; Latin text needs this many words.
@@ -84,7 +109,7 @@ def detect(text: str) -> str | None:
     """
     from kiro_crew.dashboard.warm_task_brief_inputs import language_of
 
-    unfenced = _CODE_SPANS.sub(" ", (text or "")[:_MAX_JUDGED_CHARS])
+    unfenced = CODE_SPANS.sub(" ", (text or "")[:_MAX_JUDGED_CHARS])
     prose = " ".join(token for token in unfenced.split() if not _is_url_or_path(token))
     detected = language_of(prose)
     code = detected if detected in NAMES else ""

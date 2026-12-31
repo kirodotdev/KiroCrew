@@ -42,9 +42,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kiro_crew import _ssl_compat
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.browser_harness import libcups
 
 logger = logging.getLogger(__name__)
+
+#: How long the final rename of an install waits out a Windows sharing violation:
+#: a scanner or an indexer can hold a file just extracted for a second or two.
+_SWAP_IN_RENAME_BUDGET_S = 2.0
 
 #: The Chrome for Testing version Kiro Crew downloads. The same build Playwright
 #: 1.64's ``chromium-1244`` ships, so hosts that proved it already ran it.
@@ -160,6 +165,25 @@ class ChromiumDownloadError(RuntimeError):
 
 class ChromiumDownloadStopped(ChromiumDownloadError):
     """The install was stopped while the archive was downloading."""
+
+
+class ChromiumCertificateError(ChromiumDownloadError):
+    """Every source failed, at least one on its certificate check.
+
+    Its message is already a sentence for the owner, cause and next step first,
+    with the sources' own errors after it as the detail.
+    """
+
+
+#: What an owner reads when the download failed its certificate check. It names no
+#: store and no file, so it is true whichever roots this computer trusts. Each try
+#: builds a new TLS context (:func:`_default_opener`), so an added root certificate
+#: counts at the next Retry, without a restart.
+CERTIFICATE_FAILURE_MESSAGE = (
+    "Couldn't download the browser: this network's security certificate isn't trusted. "
+    "Use another network, or make the computer that runs Kiro Crew trust your "
+    "organization's root certificate, then retry."
+)
 
 
 @dataclass(frozen=True)
@@ -317,6 +341,8 @@ def download_chromium(
             note = _ssl_compat.system_trust_note() if certificate_failed else None
             if note:
                 message = f"{message} ({note})"
+            if certificate_failed:
+                raise ChromiumCertificateError(f"{CERTIFICATE_FAILURE_MESSAGE} Details: {message}")
             raise ChromiumDownloadError(message)
         notify(STAGE_EXTRACTING, str(target))
         staging = Path(tmp) / "extract"
@@ -373,6 +399,9 @@ def _swap_in(staging: Path, target: Path, root: Path) -> Path | None:
     refused while the browser runs from it (its executable and libraries are open),
     and then nothing has been touched. A failed final rename puts the old copy back;
     if even that fails, the old copy is left where it is and the error names it.
+    The final rename goes through ``rename_with_retry`` with a two-second budget, so
+    a short Windows sharing violation (a scanner or an indexer holding a file just
+    extracted) is waited out. This runs in a worker thread (``install_sync``).
     """
     aside: Path | None = None
     if target.exists():
@@ -390,7 +419,7 @@ def _swap_in(staging: Path, target: Path, root: Path) -> Path | None:
                 f"could not move the installed browser aside: {exc}"
             ) from exc
     try:
-        staging.rename(target)
+        rename_with_retry(staging, target, budget_s=_SWAP_IN_RENAME_BUDGET_S)
     except OSError as exc:
         if aside is not None and not target.exists():
             try:

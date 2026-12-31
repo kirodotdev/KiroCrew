@@ -20,6 +20,7 @@ from kiro_crew.dashboard.session_control_parts.caller_access import (
     SessionControlError,
     _audit,
     _caller_is_ownership_fenced,
+    _creation_parent,
 )
 from kiro_crew.dashboard.session_control_parts.code_channel_exemption import (
     _defuse,
@@ -36,6 +37,8 @@ from kiro_crew.dashboard.session_control_parts.target_authorization import (
     refuse_caller_surface,
 )
 from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
+from kiro_crew.history_schema import HUMAN_TURN_META_KEY, is_retracted_steer_row
+from kiro_crew.history_search import _has_user_content
 from kiro_crew.metrics.sessions import END_REASON_REMOVED
 from kiro_crew.metrics.turns import turn_outcome
 from kiro_crew.security import redact, redact_and_truncate
@@ -353,19 +356,6 @@ def _pending_approval_fields(state: "DashboardState", slot: Any) -> dict[str, An
     return fields
 
 
-def _creation_parent(slot_key: str) -> str:
-    """*slot_key*'s creator from the crew log's CREATION records, or ``""``. No I/O.
-
-    Never the sidebar parent: an adoption or a handoff moves that, and it says nothing
-    about who made the session.
-    """
-    from kiro_crew.crew_log.session_tree_projection import creator_of
-
-    if not crew_log_emit.enabled():
-        return ""
-    return creator_of(slot_key)
-
-
 def _created_history_roster(
     state: "DashboardState", caller_key: str, caller_workspace: str, ownership_fenced: bool
 ) -> tuple[dict[str, dict[str, Any]], str, int]:
@@ -415,6 +405,10 @@ def _created_history_roster(
         if str(meta.get("created_by", "")) != caller_key:
             continue
         if str(meta.get("workspace", "default")) != caller_workspace:
+            continue
+        if not _has_user_content(log, session, indexed=True):
+            # Never used: no title and no message, which is what a ready worker
+            # nobody took leaves behind. Older Sessions drops it by the same test.
             continue
         if ownership_fenced:
             creator = _creation_parent(slot_key)
@@ -778,6 +772,17 @@ async def created_session_status(
     }
 
 
+def _typed_by_person(row: Mapping[str, Any]) -> bool:
+    """Whether the gateway recorded that a person typed *row*: never read from its text."""
+    meta = row.get("meta")
+    return (
+        row.get("role") == "user"
+        and isinstance(meta, Mapping)
+        and meta.get(HUMAN_TURN_META_KEY) is True
+        and not is_retracted_steer_row(row)
+    )
+
+
 def read_messages(
     state: "DashboardState",
     *,
@@ -931,6 +936,8 @@ def read_messages(
         }
         if len(content) > MAX_READ_CONTENT_CHARS:
             row["truncated"] = True
+        if _typed_by_person(msg):
+            row["typed_by_person"] = True
         out.append(row)
 
     activity = session_activity(state, slot)

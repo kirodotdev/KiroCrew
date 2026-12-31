@@ -3,6 +3,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const {
+  defaultWindowsRoot,
   parseNetstatListenPids,
   windowsGatewayExecutablePaths,
   windowsSystemToolPaths,
@@ -18,6 +19,28 @@ const {
 } = require("../gateway-stop");
 
 const TEST_TOOLS = windowsSystemToolPaths("D:\\Windows");
+
+test("the tool table's Windows directory is the kernel's before any SystemRoot", () => {
+  const kernel = (answer) => ({
+    realpathSync: {
+      native: (p) => {
+        assert.strictEqual(p, "\\\\?\\GLOBALROOT\\SystemRoot");
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+    },
+  });
+  const planted = { SystemRoot: "E:\\Windows" };
+  assert.strictEqual(
+    defaultWindowsRoot("win32", kernel("\\\\?\\D:\\Windows"), planted),
+    "D:\\Windows"
+  );
+  // No plain `X:\Windows` from the kernel: the variables, as before, then `C:\Windows`.
+  assert.strictEqual(defaultWindowsRoot("win32", kernel(new Error("ENOENT")), planted), "E:\\Windows");
+  assert.strictEqual(defaultWindowsRoot("win32", kernel("\\\\?\\D:\\Other"), { WINDIR: "D:\\Windows" }), "D:\\Windows");
+  assert.strictEqual(defaultWindowsRoot("win32", kernel(new Error("ENOENT")), {}), "C:\\Windows");
+  assert.strictEqual(defaultWindowsRoot("linux", kernel("\\\\?\\D:\\Windows"), planted), "C:\\Windows");
+});
 
 test("windowsSystemToolPaths resolves every utility beneath the system root", () => {
   assert.deepStrictEqual(TEST_TOOLS, {
@@ -103,7 +126,12 @@ test("parseNetstatListenPids finds IPv4 and IPv6 listeners without reading state
   assert.deepStrictEqual(parseNetstatListenPids(output, 5476), [4242, 4343]);
 });
 
-test("parseNetstatListenPids requires the exact local port and a wildcard peer", () => {
+test("parseNetstatListenPids finds a listener whose peer column names its own host", () => {
+  const output = "  TCP    127.0.0.1:5476        127.0.0.1:0            LISTENING       14596";
+  assert.deepStrictEqual(parseNetstatListenPids(output, 5476), [14596]);
+});
+
+test("parseNetstatListenPids requires the exact local port and a peer port of 0", () => {
   const output = [
     "  TCP    127.0.0.1:54760       0.0.0.0:0              LISTENING       1111",
     "  TCP    127.0.0.1:5476        10.0.0.5:443           ESTABLISHED     2222",
@@ -167,10 +195,31 @@ test("windowsProcessCommand asks PowerShell for UTF-8 output without a BOM", asy
   const script = calls[0].args.at(-1);
   assert.match(
     script,
-    /^\[Console\]::OutputEncoding = New-Object System\.Text\.UTF8Encoding \$false; /,
+    /^\[Console\]::OutputEncoding = \[System\.Text\.UTF8Encoding\]::new\(\$false\); /,
     "the encoding is set before anything is written",
   );
   assert.strictEqual(command, '"C:\\Users\\José\\AppData\\Local\\Programs\\KiroCrew\\kirocrew.exe" gateway');
+});
+
+test("windowsProcessCommand's PowerShell script runs no cmdlet", async () => {
+  // A cmdlet makes Windows PowerShell load modules from PSModulePath first,
+  // which an inherited PowerShell 7 path stretches past the probe budget.
+  const calls = [];
+  const execFileFn = (command, args, options, callback) => {
+    calls.push({ args });
+    callback(null, '"C:\\Program Files\\KiroCrew\\kirocrew.exe" gateway\r\n');
+  };
+  await windowsProcessCommand(4242, { execFileFn, tools: TEST_TOOLS });
+  // The whole script is pinned: PowerShell names are case-insensitive and
+  // have aliases, so no pattern can prove a cmdlet is absent.
+  assert.strictEqual(
+    calls[0].args.at(-1),
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+      + "foreach ($p in ([wmisearcher]'SELECT ExecutablePath, CommandLine FROM Win32_Process "
+      + "WHERE ProcessId = 4242').Get()) { "
+      + "if ($p.ExecutablePath) { "
+      + "[Console]::Out.Write(('\"' + $p.ExecutablePath + '\" ' + $p.CommandLine).Trim()) } }"
+  );
 });
 
 test("a non-ASCII install path is ours only when it matches exactly", () => {

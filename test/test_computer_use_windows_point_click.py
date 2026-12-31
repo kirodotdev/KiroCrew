@@ -38,17 +38,18 @@ from mcp_computer_helpers import _dispatch, _enable
 
 from kiro_crew import mcp_computer, platform_compat
 from kiro_crew.computer_use import backend as cu_backend
+from kiro_crew.computer_use import disabled_windows
 from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import point_click, point_click_windows, point_hit_windows
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import snapshot_windows
 from kiro_crew.computer_use import tools as cu_tools
 from kiro_crew.computer_use import windows_desktop, windows_driver, windows_ffi
+from kiro_crew.computer_use.lookup_drift import DriftFact, fact_of, refused
 from kiro_crew.computer_use.point_click import PointHit
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_AUTO,
-    DEFAULT_TEXT_LIMIT,
     ERROR_PREFIX,
     TOOL_CLICK,
     TOOL_GET_STATE,
@@ -134,7 +135,7 @@ class _Native:
     @contextmanager
     def addressed(self, app: AppRef, rec: ElementRec, req: Any, *, for_write: bool = False):
         self.log.append(("addressed", rec.index, for_write))
-        yield None if self.gone else ("element", rec.index)
+        yield refused(rec.index, None) if self.gone else ("element", rec.index)
 
     def hit(
         self,
@@ -142,9 +143,8 @@ class _Native:
         point: "tuple[float, float]",
         *,
         origin: "tuple[float, float, float, float]",
-        text_limit: int,
     ) -> "PointHit | str":
-        self.log.append(("hit", point, self.in_scope > 0, origin, text_limit))
+        self.log.append(("hit", point, self.in_scope > 0, origin))
         return self.hits.get(
             point, point_click.ERR_NO_CONTROL_AT_POINT.format(app=app.bundle_id, x=0, y=0)
         )
@@ -194,6 +194,9 @@ def native_fixture(monkeypatch: pytest.MonkeyPatch) -> _Native:
     monkeypatch.setattr(windows_ffi, "window_bounds", fake.window_bounds)
     monkeypatch.setattr(windows_ffi, "window_is_live", fake.window_is_live)
     monkeypatch.setattr(windows_driver.apps_windows, "hwnd_owns_point", fake.owns)
+    monkeypatch.setattr(
+        windows_driver.apps_windows, "point_in_owned_popup", lambda app, x, y: False
+    )
     monkeypatch.setattr(snapshot_windows, "addressed", fake.addressed)
     monkeypatch.setattr(point_hit_windows, "hit", fake.hit)
     monkeypatch.setattr(point_hit_windows, "confirm", fake.confirm)
@@ -227,25 +230,25 @@ _ORIGIN = _BOUNDS
 
 class TestTheHitTestAsksAboutThisWindowOnly:
     def test_ownership_is_checked_in_the_scope_before_the_hit_test(self, native: _Native) -> None:
-        answer = WindowsBackend().point_target(_APP, _AT_BUTTON, origin=_ORIGIN, text_limit=40)
+        answer = WindowsBackend().point_target(_APP, _AT_BUTTON, origin=_ORIGIN)
         assert answer == _HITS[_AT_BUTTON]
         assert native.log == [
             "scope",
             ("owns", _AT_BUTTON, True),
-            ("hit", _AT_BUTTON, True, _ORIGIN, 40),
+            ("hit", _AT_BUTTON, True, _ORIGIN),
             "/scope",
         ]
 
     def test_a_covered_point_refuses_with_no_hit_test(self, native: _Native) -> None:
         native.owned = False
-        answer = WindowsBackend().point_target(_APP, _AT_BUTTON, origin=_ORIGIN, text_limit=40)
+        answer = WindowsBackend().point_target(_APP, _AT_BUTTON, origin=_ORIGIN)
         assert isinstance(answer, str)
         assert "(520, 160) is not owned by target.exe's own window" in answer
         assert _entries(native, "hit") == []
 
     def test_the_hit_tests_refusal_is_the_answer(self, native: _Native) -> None:
         native.hits[_AT_BUTTON] = "the hit test found no element there"
-        answer = WindowsBackend().point_target(_APP, _AT_BUTTON, origin=_ORIGIN, text_limit=40)
+        answer = WindowsBackend().point_target(_APP, _AT_BUTTON, origin=_ORIGIN)
         assert answer == "the hit test found no element there"
 
     @pytest.mark.parametrize("seam", ["owns", "hit"])
@@ -259,7 +262,7 @@ class TestTheHitTestAsksAboutThisWindowOnly:
             monkeypatch.setattr(windows_driver.apps_windows, "hwnd_owns_point", boom)
         else:
             monkeypatch.setattr(point_hit_windows, "hit", boom)
-        answer = WindowsBackend().point_target(_APP, _AT_BUTTON, origin=_ORIGIN, text_limit=40)
+        answer = WindowsBackend().point_target(_APP, _AT_BUTTON, origin=_ORIGIN)
         assert answer == "click failed unexpectedly (OSError)"
 
 
@@ -324,13 +327,51 @@ class TestTheControlOnTopIsConfirmedAtThePress:
         assert native.called(*_RUNGS) == []
         _no_input(native)
 
+    @pytest.mark.parametrize(
+        ("rec", "point"),
+        [(_LIST_ITEM, _AT_LIST_ITEM), (_BUTTON, _AT_BUTTON)],
+        ids=["select", "ladder"],
+    )
+    def test_the_hit_test_is_the_last_read_before_the_pattern(
+        self,
+        native: _Native,
+        monkeypatch: pytest.MonkeyPatch,
+        rec: ElementRec,
+        point: "tuple[float, float]",
+    ) -> None:
+        """The live ``IsEnabled`` read is a call into the app too, so it comes first."""
+        native.outcomes = {name: windows_ffi.S_OK for name in _RUNGS}
+
+        def enabled(element: Any) -> bool:
+            native.log.append(("is-enabled", element))
+            return False
+
+        monkeypatch.setattr(disabled_windows, "reports_disabled", enabled)
+        assert WindowsBackend().click(_APP, rec, _resolved(point)).ok is True
+        after = native.log[3:]
+        assert after[:3] == [
+            ("addressed", rec.index, False),
+            ("is-enabled", ("element", rec.index)),
+            ("confirm", point, ("element", rec.index)),
+        ]
+        assert after[3] in _RUNGS
+
+    def test_a_disabled_control_refuses_with_no_hit_test(
+        self, native: _Native, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(disabled_windows, "reports_disabled", lambda _element: True)
+        result = WindowsBackend().click(_APP, _BUTTON, _resolved(_AT_BUTTON))
+        assert result.ok is False
+        assert "disabled" in result.text
+        assert _entries(native, "confirm") == []
+        assert native.called(*_RUNGS) == []
+        _no_input(native)
+
     def test_a_gone_element_is_not_confirmed(self, native: _Native) -> None:
         native.gone = True
         result = WindowsBackend().click(_APP, _BUTTON, _resolved(_AT_BUTTON))
         assert result.ok is False
-        assert result.text == windows_driver._ERR_ELEMENT_GONE.format(
-            index=_BUTTON.index, app=_APP.bundle_id
-        )
+        assert fact_of(result) == DriftFact(_BUTTON.index, None)
         assert _entries(native, "confirm") == []
         assert native.called(*_RUNGS) == []
 
@@ -528,7 +569,7 @@ class TestTheWholeCall:
         self, windows: _Native
     ) -> None:
         _click(_AT_BUTTON)
-        assert _entries(windows, "hit") == [("hit", _AT_BUTTON, True, _BOUNDS, DEFAULT_TEXT_LIMIT)]
+        assert _entries(windows, "hit") == [("hit", _AT_BUTTON, True, _BOUNDS)]
         assert _entries(windows, "confirm") == [("confirm", _AT_BUTTON, ("element", _BUTTON.index))]
         kinds = [e if isinstance(e, str) else e[0] for e in windows.log]
         assert kinds.index("hit") < kinds.index("confirm") < kinds.index("invoke_element")

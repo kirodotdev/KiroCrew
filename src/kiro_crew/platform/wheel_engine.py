@@ -121,6 +121,7 @@ from kiro_crew.platform.wheel_engine_layout import (
     _is_owned_tree,
     _is_stable_target,
     _realpath,
+    _serving_tree,
     managed_venv_layout,
 )
 from kiro_crew.platform.wheel_engine_transfer import (
@@ -411,9 +412,9 @@ def parse_and_validate_manifest(
         )
     version = manifest["version"]
     check_release_version(version)
-    if not _SHA256_RE.match(manifest["sha256"]):
+    if not _SHA256_RE.fullmatch(manifest["sha256"]):
         raise WheelUpdateError("manifest sha256 fails validation")
-    if not _PUB_DATE_RE.match(manifest["pub_date"]):
+    if not _PUB_DATE_RE.fullmatch(manifest["pub_date"]):
         raise WheelUpdateError("manifest pub_date fails validation")
     requires = manifest["python_requires"]
     if len(requires) > 128 or any(not (0x20 <= ord(c) <= 0x7E) for c in requires):
@@ -638,11 +639,11 @@ def _discard_if_unheld(tree: Path, *, remove: bool = True) -> bool:
             os.close(fd)
 
 
-def _require_free_space(parent: Path) -> None:
+def _require_free_space(parent: Path, *, staged: int = 0) -> None:
     free = shutil.disk_usage(parent).free
-    if free < _SHADOW_MIN_FREE_BYTES:
+    if free + staged < _SHADOW_MIN_FREE_BYTES:
         raise WheelUpdateError(
-            f"not enough free disk space for a shadow install "
+            f"not enough free disk space for the update in {parent} "
             f"({free // (1024 * 1024)} MiB free, "
             f"{_SHADOW_MIN_FREE_BYTES // (1024 * 1024)} MiB required)"
         )
@@ -725,7 +726,8 @@ def build_shadow_venv(
                 "refusing to remove it. Stop that process and re-run."
             )
 
-    _require_free_space(shadow_dir.parent)
+    staged = wheel_path.stat().st_size if wheel_path.is_file() else 0
+    _require_free_space(shadow_dir.parent, staged=staged)
     _raise_if_cancelled(ctx.cancel)
 
     # Claim ownership BEFORE any build step: the marker and the sentinel are
@@ -1252,7 +1254,7 @@ def apply_wheel_update(
     the wheel, build the shadow tree, prove it serves the promised version, run
     *install_engine* on the verified tree, run *before_promote*, promote the
     stable link, repoint the launcher, then prune superseded trees. Every failure
-    before :func:`promote` leaves the install untouched; promote itself is atomic.
+    before :func:`promote` leaves the running install untouched; promote itself is atomic.
 
     *install_engine* is the release step ``release_apply.apply_release`` supplies:
     it gets the verified tree and this apply's build context (cancel, lock,
@@ -1357,16 +1359,14 @@ def _repair_dangling_stable_link(layout: ManagedVenvLayout) -> None:
             return
     except OSError:
         return
-    for tree in (_realpath(Path(sys.prefix)), layout.legacy):
-        if tree is None or not layout.is_managed_tree(tree) or _interpreter_in(tree) is None:
-            continue
-        try:
-            promote(tree, link)
-        except WheelUpdateError as exc:
-            logger.warning("Could not repair the dangling stable link %s: %s", link, exc)
-            return
-        logger.warning("The stable link %s named a missing tree; repointed it at %s", link, tree)
+    if (tree := _serving_tree(layout)) is None:
         return
+    try:
+        promote(tree, link)
+    except WheelUpdateError as exc:
+        logger.warning("Could not repair the dangling stable link %s: %s", link, exc)
+        return
+    logger.warning("The stable link %s named a missing tree; repointed it at %s", link, tree)
 
 
 def _apply_locked(
@@ -1391,16 +1391,21 @@ def _apply_locked(
     # stable-target refusal ("already promoted, not a leftover") and abort,
     # stranding the launcher on the old venv forever. Detect that state up
     # front and finish what remains — the sentinel, the launcher — rather than
-    # refusing. Strict: a DANGLING link, or a target with no interpreter, is not
-    # promoted, and falls through to a rebuild.
+    # refusing. Strict: a DANGLING link, a target with no interpreter, or one lacking a
+    # carried extra's package is not promoted, and falls through to a rebuild.
     expected_tree = layout.versioned_tree(expected_version)
-    if _usable_promoted_tree(layout, expected_tree):
+    promoted = _usable_promoted_tree(layout, expected_tree)
+    lacking = promoted and _wheel_engine_extras.missing_from_tree(expected_tree, _carried_extras())
+    if promoted and not lacking:
         _raise_if_cancelled(ctx.cancel)
         progress(f"{expected_version} is already promoted; completing the launcher handoff…")
         with contextlib.suppress(OSError):
             (expected_tree / _SHADOW_SENTINEL).unlink(missing_ok=True)
         repoint_launcher_symlink(layout)
         return expected_tree
+    # The build refuses the link's target, and any failure from here on restarts *serving*.
+    if lacking and (serving := _serving_tree(layout)) is not None:
+        promote(serving, layout.stable_link)
     # Early refusal so a pinned host does not download a release it cannot take;
     # the enforcing read is the one just before ``promote``.
     check_policy_channel(channel)

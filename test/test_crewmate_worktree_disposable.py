@@ -5,7 +5,8 @@
 own worktree, made by the per-worker path (:func:`kiro_crew.crewmate_worktree.ensure`
 with a worker) on that worker's own branch, asked as the worker's close asks it:
 every state a removal would lose keeps it, whatever a config or an index flag hides,
-and what outlives the removal lets it go. The removals around it are covered in
+and what outlives the removal lets it go. What its history keeps is covered in
+``test_crewmate_worktree_history``, the removals around it in
 ``test_crewmate_worktree_workers``.
 """
 
@@ -45,8 +46,8 @@ class _PerWorker(DefaultAgentRuntime):
         return ("src", os.path.basename(repo))
 
 
-@pytest.fixture
-def worker_worktree(repo, tmp_path, edition_runtime):
+@pytest.fixture(name="worker_worktree")
+def worker_worktree_fixture(repo, tmp_path, edition_runtime):
     """Makes worker ``w1``'s own worktree of *repo*, called once the repository is set up."""
     edition_runtime(_PerWorker())
     return lambda: cw.ensure("atlas", str(tmp_path / "ws-atlas"), repo, worker="w1")
@@ -218,6 +219,24 @@ def test_a_commit_left_on_a_detached_head_keeps_the_worktree(worker_worktree):
     assert why == f"it holds a commit no shared branch, tag or reflog keeps ({sha[:12]})"
 
 
+def test_the_history_read_puts_no_commit_name_on_the_command_line(worker_worktree, monkeypatch):
+    """A long history stays under the command-line limit (WinError 206 on Windows)."""
+    found = worker_worktree()
+    sha = _commit_left_detached(found)
+    wt = cw._wt()
+    real_run_git = wt._run_git
+    rev_list_args: list[str] = []
+
+    def run_git(args, cwd, **kwargs):
+        if args[:1] == ["rev-list"]:
+            rev_list_args.extend(args)
+        return real_run_git(args, cwd, **kwargs)
+
+    monkeypatch.setattr(wt, "_run_git", run_git)
+    removable, why = _verdict(found)
+    assert (removable, sha[:12] in why, sha in rev_list_args) == (False, True, False)
+
+
 @pytest.mark.parametrize("ref", ["refs/worktree/keep", "refs/bisect/bad"])
 def test_a_commit_only_a_per_worktree_ref_keeps_keeps_the_worktree(worker_worktree, ref):
     found = worker_worktree()
@@ -290,7 +309,7 @@ def _an_option_in_a_reflog_line(folder: Path, head: str) -> None:
         fh.write(f"--not {head} a <a@b> 0 +0000\tcheckout\n")
 
 
-@pytest.mark.parametrize("pseudo_ref", ["ORIG_HEAD", "FETCH_HEAD"])
+@pytest.mark.parametrize("pseudo_ref", ["ORIG_HEAD", "REBASE_HEAD", "FETCH_HEAD"])
 @pytest.mark.parametrize("value", ["--quiet", "short", "refs/heads/main"])
 def test_a_pseudo_ref_without_reflogs_still_requires_a_full_object_name(
     worker_worktree, pseudo_ref, value
@@ -310,11 +329,11 @@ def test_pseudo_refs_without_reflogs_keep_valid_and_empty_inputs(worker_worktree
     folder = Path(_own_git_folder(found.path))
     head = _git(found.path, "rev-parse", "HEAD")
     shutil.rmtree(folder / "logs")
-    for name in ("ORIG_HEAD", "FETCH_HEAD"):
+    for name in ("ORIG_HEAD", "REBASE_HEAD", "FETCH_HEAD"):
         (folder / name).unlink(missing_ok=True)
 
     assert history.history_commits(cw._wt(), found.path) == set()
-    for name in ("ORIG_HEAD", "FETCH_HEAD"):
+    for name in ("ORIG_HEAD", "REBASE_HEAD", "FETCH_HEAD"):
         (folder / name).write_text("", encoding="utf-8")
     assert history.history_commits(cw._wt(), found.path) == set()
     (folder / "ORIG_HEAD").write_text(f"{head}\n", encoding="utf-8")

@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from kiro_crew import session_surface
+from kiro_crew.decisions import consent
 from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -99,7 +100,8 @@ def wired(tmp_path, monkeypatch, opened):
                 "endpoint": ENDPOINT,
                 "history_budget_chars": 0,
                 "tool_args": False,
-                "memory_text": True,
+                consent.STATE_KEY_MEMORY_TEXT: True,
+                consent.STATE_KEY_GRANTED_ENDPOINT: ENDPOINT,
             }
         ),
         encoding="utf-8",
@@ -228,9 +230,11 @@ class TestTheHookIsReachedOnARealRecall:
         """Reached AND asked about the right thing, not merely reached."""
         await _recall(wired)
         assert _Oracle.asked, "the oracle was never asked"
-        keys = {row["key"] for row in _Oracle.asked[0]["candidates"]}
-        assert keys, "the question carried no candidates"
-        assert keys <= {mem_id for mem_id, _text in EPISODES}
+        offered = _Oracle.asked[0]["candidates"]
+        snippets = {row["snippet"] for row in offered}
+        assert snippets, "the question carried no candidates"
+        assert snippets <= {text for _mem_id, text in EPISODES}
+        assert [row["key"] for row in offered] == [f"Memory {i + 1}" for i in range(len(offered))]
 
     @pytest.mark.asyncio
     async def test_the_tool_returns_the_kept_subset(self, wired):
@@ -400,10 +404,9 @@ class TestOnlyACommittedRecallLeavesAReceipt:
 
         monkeypatch.setattr(type(wired.store), "_recall_once", _discard_first)
 
-        # The RETRY finds nothing. Keyed on the ATTEMPT rather than on a call count,
-        # because `search_episodic` re-enters itself once to hold the identity check and
-        # the index read under one lock, so each attempt reaches this twice. `calls` is
-        # appended after an attempt returns, so it is empty for the whole first one.
+        # The RETRY finds nothing. Keyed on the ATTEMPT rather than on a call count:
+        # `calls` is appended after an attempt returns, so it is empty for the whole
+        # first one.
         real_search = wired.store.search_episodic
 
         def _empty_on_the_retry(*args, **kwargs):
@@ -578,8 +581,7 @@ class TestOnlyACommittedRecallLeavesAReceipt:
 
         monkeypatch.setattr(mr, "_wait_budget", _record_wait)
 
-        # Burned ONCE: `search_episodic` re-enters itself to hold the identity check
-        # and the index read under one lock, so an unguarded advance would be paid twice.
+        # Burned ONCE, however many times the search reaches this.
         burned: list[int] = []
         real_search = wired.store.search_episodic
 

@@ -32,19 +32,30 @@ WARNING = "WARNING: a Kiro Crew gateway is running and still has the previous ve
 # Each stub records its argv and answers from the environment.
 # FAKE_SYSTEM_ACTIVE / FAKE_USER_ACTIVE: 1 = our unit is active; "alias" =
 # the name is an alias of another, active unit (the manager reports that
-# unit's Id). Anything else: no unit by that name in the scope.
+# unit's Id); "activating" / "deactivating" = our unit in that state.
+# Anything else: no unit by that name in the scope.
+# FAKE_UNIT_ENV: the unit's Environment= entries after USER=; unset, the unit
+# names this run's HOME and KIROCREW_HOME. FAKE_UNIT_EXEC: the program its
+# ExecStart= names; unset, no ExecStart= line. Any property list gets the same
+# answer.
 _SYSTEMCTL = """#!/bin/sh
 printf 'systemctl %s\\n' "$*" >> "$FAKE_SVC_LOG"
 case "$*" in
-  "show -p Id -p ActiveState kirocrew.service") state="${FAKE_SYSTEM_ACTIVE:-0}" ;;
-  "--user show -p Id -p ActiveState kirocrew.service") state="${FAKE_USER_ACTIVE:-0}" ;;
+  "show -p "*" kirocrew.service") state="${FAKE_SYSTEM_ACTIVE:-0}" ;;
+  "--user show -p "*" kirocrew.service") state="${FAKE_USER_ACTIVE:-0}" ;;
   *) exit 1 ;;
 esac
 case "$state" in
   1) printf 'Id=kirocrew.service\\nActiveState=active\\n' ;;
   alias) printf 'Id=shared.service\\nActiveState=active\\n' ;;
+  activating|deactivating) printf 'Id=kirocrew.service\\nActiveState=%s\\n' "$state" ;;
   *) printf 'Id=kirocrew.service\\nActiveState=inactive\\n' ;;
 esac
+printf 'Environment=USER=kc %s\\n' "${FAKE_UNIT_ENV-HOME=$HOME KIROCREW_HOME=$KIROCREW_HOME}"
+if [ -n "${FAKE_UNIT_EXEC:-}" ]; then
+  printf 'ExecStart={ path=%s ; argv[]=%s gateway --no-open ; ignore_errors=no ; pid=0 }\\n' \\
+    "$FAKE_UNIT_EXEC" "$FAKE_UNIT_EXEC"
+fi
 exit 0
 """
 
@@ -62,8 +73,8 @@ exit 0
 
 # The only argv shapes the probes may send: every one is a read.
 _READ_ONLY_CALLS = {
-    "systemctl show -p Id -p ActiveState kirocrew.service",
-    "systemctl --user show -p Id -p ActiveState kirocrew.service",
+    "systemctl show -p Id -p ActiveState -p Environment -p ExecStart kirocrew.service",
+    "systemctl --user show -p Id -p ActiveState -p Environment -p ExecStart kirocrew.service",
     f"launchctl print gui/{getattr(os, 'getuid', lambda: 0)()}/dev.kirocrew.gateway",
 }
 
@@ -89,6 +100,8 @@ def _run(
     argv, env, run_root, _argv_file = _prepare_installer(
         case, key, with_pipx=with_pipx, existing_pipx_venv=with_pipx and existing
     )
+    # A real account's home exists; the probe compares a unit's HOME= with it.
+    Path(env["HOME"]).mkdir(parents=True, exist_ok=True)
     stubs = run_root / "svc-stubs"
     stubs.mkdir()
     for name, body in (("systemctl", _SYSTEMCTL), ("launchctl", _LAUNCHCTL), ("ps", _PS)):
@@ -205,6 +218,178 @@ def test_an_alias_of_another_unit_gets_no_restart_command(
     assert result.returncode == 0, result.stderr
     assert WARNING not in result.stderr
     assert "systemctl" not in result.stderr
+    _assert_only_reads(calls)
+
+
+_USER_RESTART = "systemctl --user restart kirocrew"
+
+
+@pytest.mark.parametrize("with_pipx", [True, False], ids=["pipx", "managed-venv"])
+@pytest.mark.parametrize(
+    (
+        "unit_env",
+        "unit_exec",
+        "scope_state",
+        "default_home",
+        "lock_pid",
+        "launcher",
+        "expected_pipx",
+        "expected_managed",
+    ),
+    [
+        ("HOME={home}", "", "USER=1", False, None, "", _USER_RESTART, None),
+        ("HOME={home} KIROCREW_HOME={other}", "", "USER=1", False, "4242", "", _USER_RESTART, None),
+        (
+            "HOME={home} KIROCREW_HOME={other}",
+            "",
+            "USER=activating",
+            False,
+            "4242",
+            "",
+            "kirocrew restart",
+            None,
+        ),
+        (
+            "HOME={home} KIROCREW_HOME={other}",
+            "{data_home}-venv/bin/kirocrew",
+            "USER=1",
+            False,
+            None,
+            "",
+            _USER_RESTART,
+            _USER_RESTART,
+        ),
+        (
+            "HOME={home} KIROCREW_HOME={other}",
+            "{home}/.local/bin/kirocrew",
+            "USER=1",
+            False,
+            None,
+            "{data_home}-venv/bin/kirocrew",
+            _USER_RESTART,
+            _USER_RESTART,
+        ),
+        (
+            "HOME={home}",
+            "{home}/.local/bin/kirocrew",
+            "USER=1",
+            False,
+            None,
+            "{home}/.kiro/crew-venv/bin/kirocrew",
+            _USER_RESTART,
+            None,
+        ),
+        ("HOME={account}", "", "USER=1", True, None, "", None, None),
+        ('"HOME={home}"', "", "USER=1", True, None, "", None, None),
+        ("", "", "SYSTEM=1", True, None, "", None, None),
+        ("HOME={home}", "", "USER=1", True, None, "", _USER_RESTART, _USER_RESTART),
+        (
+            "HOME={home}/ KIROCREW_HOME={data_home}/",
+            "",
+            "USER=1",
+            False,
+            None,
+            "",
+            _USER_RESTART,
+            _USER_RESTART,
+        ),
+        (
+            "HOME={home} KIROCREW_HOME=~/.kiro/crew",
+            "",
+            "USER=1",
+            True,
+            None,
+            "",
+            _USER_RESTART,
+            _USER_RESTART,
+        ),
+    ],
+    ids=[
+        "second-home-run",
+        "other-home-unit-beside-a-live-lock",
+        "other-home-unit-starting-beside-a-live-lock",
+        "other-home-unit-running-this-venv",
+        "other-home-unit-running-this-venv-through-the-shared-link",
+        "default-home-unit-through-the-shared-link-on-a-second-home-run",
+        "unit-of-another-account",
+        "unit-with-a-quoted-home",
+        "system-unit-naming-no-home",
+        "default-home-run",
+        "same-home-spelled-differently",
+        "unit-home-with-a-tilde",
+    ],
+)
+def test_a_unit_counts_only_if_it_loaded_the_tree_this_run_replaced(
+    tmp_path: Path,
+    signing_key: SigningKey,
+    unit_env: str,
+    unit_exec: str,
+    scope_state: str,
+    default_home: bool,
+    lock_pid: str | None,
+    launcher: str,
+    expected_pipx: str | None,
+    expected_managed: str | None,
+    with_pipx: bool,
+) -> None:
+    """A managed venv belongs to one data home, so a re-run for a second
+    ``KIROCREW_HOME`` replaced only that home's venv: a unit counts when its
+    ``KIROCREW_HOME``, else the default home under its ``HOME=``, is this run's
+    data home, or when its ``ExecStart`` program is in that venv, through
+    ``~/.local/bin/kirocrew`` only as that link pointed before the run. The pipx venv
+    is the account's, shared by every home, so there a unit counts when its
+    ``HOME=`` is this run's; a quoted ``HOME=``, or none on a system unit, is
+    another account's. While a unit that loaded another tree runs,
+    ``kirocrew restart`` would restart it, so no command is named even beside
+    this home's live ``gateway.lock``; a starting unit of this account is left
+    to that lock. Every home the unit names exists, so the comparison, not a
+    missing directory, decides."""
+    case = tmp_path / "case"
+    home = case / "run" / "home"
+    data_home = home / ".kiro" / "crew" if default_home else case / "run" / "data-home"
+    other = case / "other-home"
+    account = case / "another-account"
+    for directory in (home / ".kiro" / "crew", other, account / ".kiro" / "crew"):
+        directory.mkdir(parents=True)
+    if not with_pipx:
+        venv = Path(f"{data_home}-venv")
+        (venv / "bin").mkdir(parents=True)
+        (venv / "pyvenv.cfg").write_text("home = /previous\n", encoding="utf-8")
+        (venv / "bin" / "kirocrew").write_text("#!/bin/sh\necho previous\n", encoding="utf-8")
+        (venv / "bin" / "kirocrew").chmod(0o755)
+    names = {"home": home, "data_home": data_home, "other": other, "account": account}
+    if launcher and not with_pipx:
+        target = Path(launcher.format(**names))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            target.write_text("#!/bin/sh\necho other\n", encoding="utf-8")
+            target.chmod(0o755)
+        (home / ".local" / "bin").mkdir(parents=True)
+        (home / ".local" / "bin" / "kirocrew").symlink_to(target)
+    scope, state = scope_state.split("=")
+    env_extra = {
+        f"FAKE_{scope}_ACTIVE": state,
+        "FAKE_UNIT_ENV": unit_env.format(**names),
+        "FAKE_UNIT_EXEC": unit_exec.format(**names),
+        "FAKE_PS_ARGS": "/srv/kc/.local/bin/kirocrew gateway",
+        "KIROCREW_HOME": str(data_home),
+    }
+    result, calls = _run(
+        case,
+        signing_key,
+        with_pipx=with_pipx,
+        existing=with_pipx,
+        lock_pid=lock_pid,
+        env_extra=env_extra,
+    )
+
+    expected = expected_pipx if with_pipx else expected_managed
+    assert result.returncode == 0, result.stderr
+    if expected is None:
+        assert WARNING not in result.stderr
+    else:
+        assert WARNING in result.stderr
+        assert f"  {expected}\n" in result.stderr
     _assert_only_reads(calls)
 
 

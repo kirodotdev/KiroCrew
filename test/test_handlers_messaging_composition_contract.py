@@ -331,11 +331,15 @@ _PACKAGE_REEXPORTS = (
     "api_notification_ack",
     "api_notification_agent_dismiss",
     "api_notification_agent_push",
+    "api_notification_bot_rules_delete",
+    "api_notification_bot_rules_get",
     "api_notification_channel_settings",
     "api_notification_channels",
     "api_notification_delete",
     "api_notification_dnd_get",
     "api_notification_dnd_put",
+    "api_notification_feedback",
+    "api_notification_inbox_dismiss",
     "api_notification_unack",
     "api_notifications",
     "api_notifications_ack_all",
@@ -1694,6 +1698,36 @@ def test_a_config_json_that_is_not_an_object_is_corrupt_to_the_savers(
         {"error": "config.json is corrupt"},
     )
     assert cfg.read_text(encoding="utf-8") == "[1]"
+
+
+@pytest.mark.parametrize(
+    ("channel", "body"),
+    [
+        ("slack", {"show_thinking": True}),
+        ("wecom", {"session_folder": "Team"}),
+        ("telegram", {"show_thinking": True}),
+        ("discord", {"show_thinking": True}),
+    ],
+)
+def test_a_config_json_write_failure_is_a_named_500_from_the_savers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, channel: str, body: dict
+) -> None:
+    """A read-only or full data folder answers ``config_write_failed``, not aiohttp's bare 500."""
+    import kiro_crew.config.loader as loader
+
+    def _refuse(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(loader, "update_config_locked", _refuse)
+    cfg = tmp_path / "config.json"
+    cfg.write_text("{}", encoding="utf-8")
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    assert _saver_put(monkeypatch, tmp_path, channel, body) == (
+        500,
+        {"error": "failed to write config file", "code": "config_write_failed"},
+    )
+    assert cfg.read_text(encoding="utf-8") == "{}"
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == ""
 
 
 @pytest.mark.parametrize(

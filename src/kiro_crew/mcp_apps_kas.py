@@ -102,17 +102,18 @@ async def spool_kas_app(
         )
     except kas_mcp_apps.FetchFailed as exc:
         logger.warning(
-            "mcp-apps: no app for %s/%s; showing its text: %s",
+            "mcp-apps: no app for %r/%r; showing its text: %r",
             app.server_name,
             app.tool_name,
             exc,
         )
         return None
     except Exception:  # noqa: BLE001 -- the text still shows
-        logger.warning("mcp-apps: KAS app spool failed for %s", app.server_name, exc_info=True)
+        logger.warning("mcp-apps: KAS app spool failed for %r", app.server_name, exc_info=True)
         return None
+    # %r: the resource URI is the server's own declaration and may carry a newline.
     logger.info(
-        "mcp-apps: spooled KAS app %s for tool=%s server=%s id=%s",
+        "mcp-apps: spooled KAS app %r for tool=%r server=%r id=%s",
         app.resource_uri,
         app.tool_name,
         app.server_name,

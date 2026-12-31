@@ -19,6 +19,7 @@ import builtins
 import io
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -90,12 +91,21 @@ def _record(root: Path) -> Path:
 
 
 def _archive_opens(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Record every archive segment opened from here on."""
+    """Record every archive segment a read opens from here on.
+
+    A newest page starts a timer that indexes the newest segment for "load
+    earlier", off the read. On a loaded runner it fires before the assertion, or
+    during a later test, so what that thread opens is left out.
+    """
     opened: list[str] = []
     real_open = builtins.open
 
     def spy(file: Any, *args: Any, **kwargs: Any) -> Any:
-        if isinstance(file, (str, os.PathLike)) and Path(file).parent.name == "archive":
+        if (
+            isinstance(file, (str, os.PathLike))
+            and Path(file).parent.name == "archive"
+            and threading.current_thread().name != "archive-offsets"
+        ):
             opened.append(Path(file).name)
         return real_open(file, *args, **kwargs)
 
@@ -278,14 +288,16 @@ async def test_a_rotation_cut_off_half_way_takes_the_full_reader(
     # The read that found the overlap stored no count for the unfinished segment.
     assert _recorded_rows(rotating) is None
 
-    # The next append rotates again and archives those rows a second time.
+    # The next append rotates again. It leaves out the twenty rows the cut-off
+    # segment already holds, so no row is archived twice and the record, which a
+    # later read then trusts, counts every archived row once.
     await asyncio.to_thread(_append, log, 240, 400)
     state = _make_state(rotating)
     _resident_slot(state)
     corpus = _corpus(rotating)
     assert len(corpus) == 400
     _assert_newest_page(await _get(state, BOT_PAGE), corpus)
-    assert _recorded_rows(rotating) is None
+    assert _recorded_rows(rotating) == len(corpus) - len(log.read_messages(KEY))
 
 
 @pytest.mark.asyncio

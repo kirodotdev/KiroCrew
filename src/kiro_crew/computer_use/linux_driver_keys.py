@@ -2,8 +2,11 @@
 
 Text goes in through AT-SPI ``EditableText`` where the element has it. Anything else
 takes X and AT-SPI keyboard focus, verifies it, and sends XTest keys; how far the focus
-moved is reported (:class:`_Moves`), never worded here. The ``LinuxBackend``
-members here are bound in its one class body in ``linux_driver``, the import path.
+moved is reported (:class:`_Moves`), never worded here. Routes ``wa`` and ``wx``
+send no raw input, so there a key press and typing outside a text field get the one
+raw-input refusal, and every XTest send opens its X connection through
+``_input_session``, which refuses every route but ``x``. The ``LinuxBackend`` members
+here are bound in its one class body in ``linux_driver``, the import path.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from kiro_crew.computer_use.linux_driver_texts import (
     _ERR_FOCUS_NOT_HELD,
     _ERR_NEEDS_INDEX,
     _ERR_NO_KEY_FOCUS,
+    _ERR_NO_RAW_INPUT,
     _ERR_READ_ONLY,
     _ERR_TAB_OR_BREAK,
     _ERR_UNITS_UNKNOWN,
@@ -30,10 +34,13 @@ from kiro_crew.computer_use.linux_driver_texts import (
     _named,
 )
 from kiro_crew.computer_use.types import (
+    READBACK_MATCHED,
     TOOL_PRESS_KEY,
     TOOL_TYPE_TEXT,
     AppRef,
+    ComputerUseError,
     DriverResult,
+    EffectFact,
     ElementRec,
     SnapshotRequest,
 )
@@ -154,8 +161,10 @@ def type_text(
         from kiro_crew.computer_use import x11_input
 
         if rec is None:
+            if self._raw_input_off():
+                return _fail(_ERR_NO_RAW_INPUT)
             return _fail(_ERR_NEEDS_INDEX.format(tool=TOOL_TYPE_TEXT))
-        if any(ord(ch) in x11_input.CONTROL_CHARS for ch in text):
+        if any(ord(ch) in x11_input.CONTROL_CHARS for ch in text.replace("\r", "")):
             return _fail(x11_input.ERR_CONTROL_CHAR)
         return self._type(app, rec, text, moves)
 
@@ -165,17 +174,20 @@ def type_text(
 def _type(
     self: LinuxBackend, app: AppRef, rec: ElementRec, text: str, moves: _Moves
 ) -> DriverResult:
-    from kiro_crew.computer_use import atspi_actions, x11_input
+    from kiro_crew.computer_use import atspi_actions, line_breaks, x11_input
     from kiro_crew.computer_use.atspi_tree import (
         IFACE_EDITABLE_TEXT,
         STATE_EDITABLE,
         STATE_READ_ONLY,
     )
 
-    label = _label(app)
+    given, text = text, line_breaks.typed(text)
+    label, left_out = _label(app), ""
     deadline = self._deadline()
     with self._client(deadline) as client:
         refs, ref, node = self._resolve(app, rec, client, for_write=True, deadline=deadline)
+        if line_breaks.ATSPI_SINGLE_LINE in node.states:
+            text, left_out = line_breaks.for_one_line(text, rec.index)
         if IFACE_EDITABLE_TEXT in node.interfaces:
             if STATE_READ_ONLY in node.states:
                 return _fail(_ERR_READ_ONLY.format(index=rec.index, app=label))
@@ -198,13 +210,27 @@ def _type(
                     deadline=deadline,
                 )
                 if result.inserted == result.expected:
+                    # The character count read back through the field is the readback.
                     return DriverResult(
-                        ok=True, text=_RESULT_TYPED.format(n=len(text), index=rec.index)
+                        ok=True,
+                        text=_RESULT_TYPED.format(n=len(text), index=rec.index) + left_out,
+                        effect=EffectFact(
+                            READBACK_MATCHED, same_handle=True, surface=refs.surfaces[rec.index]
+                        ),
                     )
-                raise atspi_actions.short_insert_refusal(result, index=rec.index, app_label=label)
+                short = atspi_actions.short_insert_refusal(result, index=rec.index, app_label=label)
+                counted = line_breaks.counted(given, text)
+                said = f" {counted}." if counted else ""
+                if result.expected != len(text):  # Qt counts UTF-16 units
+                    said += line_breaks.NOTE_UNITS
+                raise ComputerUseError(f"{short}{said}") if said else short
+        if self._raw_input_off():
+            return _fail(_ERR_NO_RAW_INPUT)
+        text, edges = line_breaks.without_edges(text, line_breaks.WHY_KEYS_ALONE)
+        left_out += edges
         if any(ch in _TAB_AND_BREAKS for ch in text):
             return _fail(_ERR_TAB_OR_BREAK.format(index=rec.index))
-        with self._session(deadline) as sess:
+        with self._input_session(deadline) as sess:
             opcode = x11_input.require_xtest(sess.conn, what=_WHAT_TYPING)
             if not self._focus_for_keys(
                 sess,
@@ -223,7 +249,7 @@ def _type(
             count = x11_input.type_chars(
                 sess.conn, opcode, keys, text, clock=self._clock, sleep=self._sleep
             )
-    return DriverResult(ok=True, text=_RESULT_TYPED.format(n=count, index=rec.index))
+    return DriverResult(ok=True, text=_RESULT_TYPED.format(n=count, index=rec.index) + left_out)
 
 
 def press_key(
@@ -239,6 +265,8 @@ def press_key(
     def run() -> DriverResult:
         from kiro_crew.computer_use import x11_input
 
+        if self._raw_input_off():
+            return _fail(_ERR_NO_RAW_INPUT)
         spec = keymap.parse_spec(key)
         if rec is None:
             return _fail(_ERR_NEEDS_INDEX.format(tool=TOOL_PRESS_KEY))
@@ -246,7 +274,7 @@ def press_key(
         deadline = self._deadline()
         with self._client(deadline) as client:
             refs, ref, node = self._resolve(app, rec, client, for_write=True, deadline=deadline)
-            with self._session(deadline) as sess:
+            with self._input_session(deadline) as sess:
                 opcode = x11_input.require_xtest(sess.conn, what=_WHAT_KEY)
                 if not self._focus_for_keys(
                     sess,

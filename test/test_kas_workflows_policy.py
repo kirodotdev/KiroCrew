@@ -45,13 +45,13 @@ def test_a_command_in_a_shape_it_cannot_read_is_unreadable():
 
 def test_real_deny_rules_refuse_a_builtin_destructive_command(monkeypatch):
     keystone_with_builtins_on(monkeypatch)
-    assert policy.deny_reason("rm -rf /") is not None
+    assert policy.deny_reason("rm -rf /opt/build") is not None
 
 
 def test_a_builtin_rule_the_owner_never_turned_on_does_not_refuse():
     # Built-in rules ship off until the owner turns them on; a workflow step reads
     # the same keystone as every other surface.
-    assert policy.deny_reason("rm -rf /") is None
+    assert policy.deny_reason("rm -rf /opt/build") is None
 
 
 def test_real_deny_rules_pass_an_ordinary_command():

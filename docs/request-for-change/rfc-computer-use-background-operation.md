@@ -1,6 +1,6 @@
 ---
 title: Computer Use runs behind the user's app and shows where it acts (background launch, an in-call take report, one narrow give-back, Windows chord refusals, and an agent cursor beneath the user's app, on by default)
-status: accepted
+status: partial
 author: bolichen97
 created: 2026-12-07
 last-audited: 2026-12-08
@@ -152,7 +152,12 @@ Paths are under `src/kiro_crew/` unless they start with `src/`, `docs/` or `test
   keystone key. The one on/off row stays `enabled` ANDed with `capabilities.computer_use`
   ([LTS RFC](rfc-crew-lts-edition.md#appendix-control-defaults)).
 - **Preventing a take.** No watcher after the call, no Objective-C block observer or event tap in
-  the gateway, and no private macOS key-focus call.
+  the gateway, and no private macOS key-focus call. *As built:* the last part no longer
+  holds for the keyboard verbs. To type into a native macOS app that is not in front, they
+  borrow that app's own key window for the length of the call through the private module of
+  `sky_click` ("An app that is not in front is typed into through a borrowed key window" in
+  [computer-use.md](../system-specs/modules/computer-use.md)). It prevents no take and
+  undoes none: without it PowerPoint takes no text and Excel loses the first character.
 - **Writing another process's window or thread state on Windows**: no `EnableWindow`,
   `WS_EX_NOACTIVATE` on its window, `SuspendThread`, `AttachThreadInput`, synthetic unlock key or
   foreground-lock change.
@@ -252,7 +257,8 @@ Then:
 
 ### 5. Keyboard and text
 
-- **macOS routes do not change.** The driver writes `AXFocused` on the element, then posts to the
+- **macOS routes do not change.** *As built:* they do for a native app that is not in front,
+  see the note under Non-goals. The driver writes `AXFocused` on the element, then posts to the
   pid. A take that write causes is reported and left in place. The Cmd caveat does not change: it
   names the element routes and asking the user, never `global`. Background menu chords,
   untypable characters and secure input keep their own refusals and owners (row U adds the last).
@@ -280,10 +286,11 @@ Then:
 
   | Chords | Effect on the user's desktop |
   |---|---|
-  | `win+d`, `win+m`, `win+shift+m`, `win+comma` | hide or show every window |
-  | `alt+tab`, `alt+shift+tab`, `alt+esc`, `win+tab`, `win+<digit>` | switch the user's front app |
+  | `win+d`, `win+m`, `win+shift+m`, `win+comma`, `win+home` | hide or show every window |
+  | `alt+tab`, `alt+shift+tab`, `alt+esc`, `alt+shift+esc`, `ctrl+alt+tab`, `win+tab`, `win+t`, `win+b`, `win+<digit>`, `win+ctrl+<digit>` | switch the user's front app |
   | `win+ctrl+left`, `win+ctrl+right`, `win+ctrl+d`, `win+ctrl+f4` | switch, add or close a virtual desktop |
-  | `win` alone, `ctrl+esc`, `ctrl+shift+esc`, `win+e`, `win+r`, `win+s`, `win+x`, `win+i`, `win+a`, `win+n` | open a system surface over the user's app |
+  | `win+shift+<digit>`, `win+ctrl+shift+<digit>` | start a taskbar app |
+  | `win` alone, `ctrl+esc`, `ctrl+shift+esc`, `win+e`, `win+r`, `win+s`, `win+x`, `win+i`, `win+a`, `win+n`, `win+v`, `win+g`, `win+h`, `win+k`, `win+p`, `win+u`, `win+c`, `win+shift+s`, `win+space`, `win+period`, `win+ctrl+enter`, `win+alt+d`, `win+alt+<digit>` | open a system surface over the user's app |
   | `win+l` | lock the session |
 
 ### 6. Click methods
@@ -309,9 +316,9 @@ Then:
 - **Pace.** A pointer-free action snaps, or glides for at most 0.15 s. A newer command cancels an
   older glide. Only clicks pulse.
 - **Look.** A tinted glyph, not the system arrow, so it cannot pass for the user's pointer.
-- **Point checks.** The child reports its own window id when it starts. `pid_owns_point`,
-  `hwnd_owns_point`, both `list_apps`, and the Dock-aware point check that ships in the same pull
-  request skip exactly that window, and only while the child's pid owns it and the gateway's handle
+- **Point checks.** The child reports its own window id when it starts. The Dock-aware point
+  check that ships in the same pull request (`point_verdict`), `hwnd_owns_point` and both
+  `list_apps` skip exactly that window, and only while the child's pid owns it and the gateway's handle
   shows the child alive. A skip keyed on the pid alone would outlive the child.
 - **Unchanged.** Click-through, never key, sharing type none (so captures never show it), fire and
   forget, never on the success path, never a permit.
@@ -481,7 +488,10 @@ safe.
 - **The open-source driver's watchers as they are.** They catch activations up to about 8 s late,
   but they run after the call returns and need an Objective-C block observer, an event tap and
   private key-focus calls in the gateway. Their 1 s arbiter can undo a switch the user started on a
-  slow app. Rejected.
+  slow app. Rejected. *As built:* the watchers, the observer and the tap stay rejected. The
+  keyboard verbs do make private key-focus calls, inside the call only and to the target
+  process only; they are given back before it returns, and only while the window server says
+  that the user has not brought the app forward.
 - **Cross-process shields on Windows** (`EnableWindow`, `WS_EX_NOACTIVATE`, `SuspendThread`). The
   only measured preventer on XAML and Chromium, but a gateway crash or a modal pumped inside an
   Invoke leaves the target disabled, unable to activate, or frozen with unsaved work. Rejected.

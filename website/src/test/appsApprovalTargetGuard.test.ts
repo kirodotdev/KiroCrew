@@ -16,7 +16,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join, relative, sep } from 'node:path'
 
 const SRC = join(__dirname, '..')
 const APPS = join(SRC, 'apps')
@@ -50,7 +50,7 @@ function decideSites(): { bound: Site[]; unbound: Site[] } {
     for (const m of src.matchAll(DECIDE_URL)) {
       const at = m.index ?? 0
       const site = {
-        file: relative(SRC, file),
+        file: relative(SRC, file).split(sep).join('/'),
         line: src.slice(0, at).split('\n').length,
         text: m[0],
       }

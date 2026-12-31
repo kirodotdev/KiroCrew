@@ -43,6 +43,7 @@ finding, an unreachable ceiling that is silent is a wrong number.
 from __future__ import annotations
 
 import logging
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -138,9 +139,12 @@ class IngestConfig:
 class IngestReport:
     """What actually landed, including what did not.
 
-    ``dropped_fragments`` is the count the store refused — dedup collisions or the
-    capacity cap. ``dropped_gold`` is the subset that some query needed, which is
-    the number that actually bounds achievable recall. Reporting only the first
+    ``dropped_fragments`` is the count the store refused or later removed — dedup
+    collisions, a longer near-duplicate merged over it, or the capacity cap.
+    ``dropped_gold`` is the subset that some scored query
+    (``BenchQuery.scorable_retrieval``) needed, by turn id, or by session id for a
+    gold session with no gold turn; that is the number that actually
+    bounds achievable recall. Reporting only the first
     would understate the damage; reporting neither would make an unreachable
     ceiling look like a ranking failure.
     """
@@ -348,6 +352,21 @@ def _ingest_units(session: BenchSession, cfg: IngestConfig) -> list[tuple[str, s
     ]
 
 
+def _gold_in_unit(
+    unit_id: str, session: BenchSession, gold_turns: set[str], cfg: IngestConfig
+) -> list[str]:
+    """The gold turn ids a dropped ``(unit_id, text)`` pair takes with it.
+
+    `gold_turns` holds TURN ids. In session mode `unit_id` is a session id, so
+    testing it directly would never match and the report would claim no gold
+    evidence was dropped no matter what actually happened. Dropping a session
+    fragment loses every gold turn inside that session, so those are what count.
+    """
+    if cfg.granularity == "session":
+        return [t.turn_id for t in session.turns if t.turn_id in gold_turns]
+    return [unit_id] if unit_id in gold_turns else []
+
+
 # ── Ingest ───────────────────────────────────────────────────────────────────
 
 
@@ -435,15 +454,32 @@ def ingest_instance(
         # reports a zero span for it.
         report.decay_span_days = span
 
-        gold_turns = {tid for q in inst.queries for tid in q.gold_turn_ids}
+        # Only the gold of queries retrieval scores: an unanswerable query carries
+        # evidence (LoCoMo's adversarial items) but is never scored, so a refused turn
+        # only it names bounds no recall the report publishes. `corpus_has_distractors`
+        # applies the same predicate.
+        scored = [q for q in inst.queries if q.scorable_retrieval]
+        gold_turns = {tid for q in scored for tid in q.gold_turn_ids}
+        gold_sessions = {sid for q in scored for sid in q.gold_session_ids}
         text_to_turn: dict[str, str] = {}
         dropped_gold: list[str] = []
+        written_units: dict[str, tuple[str, BenchSession]] = {}
+        attempted_sessions: set[str] = set()
+
+        def unwrite(stored_text: str) -> None:
+            """Move a counted write the store does not hold over to dropped."""
+            unit_id, session = written_units.pop(stored_text)
+            del text_to_turn[stored_text]
+            report.written -= 1
+            report.dropped_fragments += 1
+            dropped_gold.extend(_gold_in_unit(unit_id, session, gold_turns, cfg))
 
         for session in inst.sessions:
             for unit_id, text in _ingest_units(session, cfg):
                 if not text.strip():
                     continue
                 report.attempted += 1
+                attempted_sessions.add(session.session_id)
                 if len(text) > _EPISODIC_TEXT_MAX:
                     # Systematic, not incidental: the ingest strategy is producing text
                     # of a shape this store cannot hold, so the haystack would not be
@@ -472,9 +508,22 @@ def ingest_instance(
                 # either is equally defensible, but silently overwriting the mapping
                 # would make turn-level recall depend on iteration order. Keep the
                 # first and let the drop be counted below.
-                first_seen = text in text_to_turn
+                #
+                # Keyed on the text as STORED: `write_episodic` strips the text before
+                # it writes, and every reader of this map looks a row up by the text
+                # the store hands back, so a fragment with whitespace at either end
+                # (an EventQA chunk cut at a space) is otherwise never attributed.
+                stored_text = text.strip()
+                first_seen = stored_text in text_to_turn
+                if first_seen and not store.has_episodic_text(stored_text):
+                    # The earlier fragment was merged away or capped out, so this
+                    # write is a reinsertion, not a dedup collision: the earlier one
+                    # is the drop, and the live row belongs to this fragment.
+                    unwrite(stored_text)
+                    first_seen = False
                 embedding = embed_fn(text)
-                if embedding is None:
+                # A NaN, an infinity or only zeros is stored as a NULL embedding too.
+                if embedding is None or not (all(map(math.isfinite, embedding)) and any(embedding)):
                     # Empty and whitespace-only text was already skipped above, so a
                     # None here is an INFERENCE failure, not a benign empty input.
                     # Storing the row anyway leaves a NULL vector that search_episodic
@@ -486,7 +535,8 @@ def ingest_instance(
                     # makes that trade at startup, so a mid-run failure has to make it
                     # too, or the guarantee covers only the first fragment.
                     raise IngestError(
-                        "the embedder returned no vector for a non-empty fragment "
+                        "the embedder returned no vector (or one with a NaN, an infinity "
+                        "or only zeros) for a non-empty fragment "
                         f"after readiness was confirmed ({report.attempted} fragments "
                         "in). Continuing would store a NULL embedding, which is "
                         "reachable only by keyword match, and report the result as "
@@ -502,7 +552,8 @@ def ingest_instance(
                 )
                 if ok and not first_seen:
                     report.written += 1
-                    text_to_turn[text] = unit_id
+                    text_to_turn[stored_text] = unit_id
+                    written_units[stored_text] = (unit_id, session)
                 else:
                     report.dropped_fragments += 1
                     # Classify the cause while the text is still to hand. `write_episodic` returns
@@ -511,17 +562,24 @@ def ingest_instance(
                     # or the capacity cap, and the one refusal LoCoMo produces is neither.
                     if _contains_injection(text):
                         report.injection_rejected += 1
-                    # `gold_turns` holds TURN ids. In session mode `unit_id` is a
-                    # session id, so testing it directly would never match and the
-                    # report would claim no gold evidence was dropped no matter what
-                    # actually happened. Dropping a session fragment loses every gold
-                    # turn inside that session, so those are what must be recorded.
-                    if cfg.granularity == "session":
-                        dropped_gold.extend(
-                            t.turn_id for t in session.turns if t.turn_id in gold_turns
-                        )
-                    elif unit_id in gold_turns:
-                        dropped_gold.append(unit_id)
+                    dropped_gold.extend(_gold_in_unit(unit_id, session, gold_turns, cfg))
+
+        # A True write can still remove an EARLIER row: a longer near-duplicate merges
+        # by tombstoning the row it matched, and the capacity cap tombstones the
+        # lowest-importance, oldest row before it inserts. Neither shows in the bool,
+        # so a written fragment missing from the store after the loop is counted as
+        # dropped. One exact-text lookup per written fragment, once per ingest.
+        for stored_text in [t for t in written_units if not store.has_episodic_text(t)]:
+            unwrite(stored_text)
+
+        # A scored query whose gold names a session but no turn (LongMemEval's
+        # `answer_session_ids`) is scored by session, so a session left with no live
+        # fragment is dropped gold, unless a dropped gold turn already names it.
+        turn_session = {t.turn_id: s.session_id for s in inst.sessions for t in s.turns}
+        accounted = {s.session_id for _, s in written_units.values()}
+        accounted.update(turn_session.get(t, t) for t in dropped_gold)
+        lost = (gold_sessions & attempted_sessions) - accounted
+        dropped_gold.extend(s.session_id for s in inst.sessions if s.session_id in lost)
 
         report.dropped_gold = tuple(dropped_gold)
 

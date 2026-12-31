@@ -682,9 +682,11 @@ def test_a_refused_key_press_keeps_no_character() -> None:
     [
         ({"text": "hunter2-SECRET", "secret": True}, {"ok": True}),
         ({"text": "hunter2-SECRET", "ref": "e2"}, {"ok": False, "code": "password_field"}),
+        # Landed in a field the walker names secret (an OTP, a token): its op says so.
+        ({"text": "hunter2-SECRET", "ref": "e2"}, {"ok": True, "chars": 14, "secret": True}),
     ],
 )
-@pytest.mark.parametrize("op", ["type", "fill"])
+@pytest.mark.parametrize("op", ["type", "paste", "fill"])
 async def test_a_secret_type_keeps_its_length_only(tmp_path: Path, args, result, op) -> None:
     rec, store, _clock = make_recorder(tmp_path)
     rec.turn_started(KEY, TURN)
@@ -692,7 +694,7 @@ async def test_a_secret_type_keeps_its_length_only(tmp_path: Path, args, result,
     rec.turn_ended(KEY)
     await rec.flush()
     (event,) = store.turn_detail(KEY, TURN)["events"]
-    assert event["args"]["chars"] == len("hunter2-SECRET") and event["args"]["secret"] is True
+    assert event["args"]["chars"] == len("hunter2-SECRET") and event["args"].get("secret") is True
     assert b"hunter2" not in all_bytes(tmp_path)
 
 

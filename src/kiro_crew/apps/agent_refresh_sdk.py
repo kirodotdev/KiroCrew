@@ -21,7 +21,9 @@ releasing it early would let a disable run its deregistration and finish while t
 worker is still writing, and the worker would then leave a disabled app's agents in
 place. The deadline bounds only what the caller waits for. Waiting for the lock is
 abandoned at the deadline, so a call from the app's own enable or disable hook (the
-lock is not re-entrant) answers ``timed_out`` instead of deadlocking; a rewrite that is
+lock is not re-entrant) answers ``timed_out`` instead of deadlocking. The start the
+gateway makes of the app lends its lock to the call (``boot_start.own_lock``) and waits
+for the rewrite, so there it runs at once. A rewrite that is
 still running at the deadline also answers ``timed_out`` and finishes on its own, and a
 disable that arrives meanwhile waits for it, which is bounded by one rewrite of the
 app's own agent files.
@@ -147,11 +149,11 @@ async def refresh_own_agents(app_name: str) -> AgentRefresh:
     An exception from a rewrite the caller is still waiting for propagates, after the
     lock is released.
     """
-    from kiro_crew.apps import manager
+    from kiro_crew.apps.boot_start import own_lock
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + REFRESH_TIMEOUT_SEC
-    lock = manager.app_lifecycle_lock(app_name)
+    lock = own_lock(app_name)
     try:
         await asyncio.wait_for(lock.acquire(), REFRESH_TIMEOUT_SEC)
     except asyncio.TimeoutError:

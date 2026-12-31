@@ -29,6 +29,28 @@ from kiro_crew.onboarding_plan import (
 from kiro_crew.onboarding_scan import _named_descendant_dirs, _parse_configs, _Scan, _walk_files
 
 
+def _without_matching_type(config: dict[str, Any]) -> dict[str, Any]:
+    """*config* with each ``mcpServers`` entry's ``type`` dropped where it restates the shape.
+
+    ``claude mcp add`` writes ``"type": "stdio"`` beside ``command`` and
+    ``"type": "http"`` beside ``url``; Kiro Crew reads the same from the shape.
+    Any other ``type``, or one that contradicts the shape, is kept, so
+    ``_sanitize_mcp_spec`` still refuses it.
+    """
+    servers = config.get("mcpServers")
+    if not isinstance(servers, dict):
+        return config
+    rebuilt: dict[str, Any] = {}
+    for name, spec in servers.items():
+        if isinstance(spec, dict) and (
+            (spec.get("type") == "stdio" and "command" in spec and "url" not in spec)
+            or (spec.get("type") == "http" and "url" in spec and "command" not in spec)
+        ):
+            spec = {key: value for key, value in spec.items() if key != "type"}
+        rebuilt[name] = spec
+    return {**config, "mcpServers": rebuilt}
+
+
 def _scan_claude(scan: _Scan) -> None:
     root = scan.root
     # Workspaces come from explicit configuration ONLY. Session transcripts are
@@ -62,7 +84,7 @@ def _scan_claude(scan: _Scan) -> None:
     for config in configs:
         for configured_workspace in _collect_project_paths(config):
             _workspace_item(scan, configured_workspace)
-    _add_mcp_configs(scan, configs)
+    _add_mcp_configs(scan, [_without_matching_type(config) for config in configs])
     skill_roots = [root / "skills"]
     skill_roots.extend(Path(workspace) / ".claude" / "skills" for workspace in workspaces)
     _add_skills(scan, skill_roots)

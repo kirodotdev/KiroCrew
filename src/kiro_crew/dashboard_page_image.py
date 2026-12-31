@@ -147,9 +147,13 @@ def png_size(data: bytes) -> tuple[int, int] | None:
 
 
 def capture(
-    call: Callable[[Mapping[str, Any]], Mapping[str, Any]], viewport: tuple[int, int]
+    call: Callable[[Mapping[str, Any]], Mapping[str, Any]],
+    viewport: tuple[int, int],
+    pixels: int = 1,
 ) -> PageImage:
     """Take a PNG of the viewport, at full scale and if needed once more at half.
+
+    *pixels* is how many device pixels the run draws for one CSS pixel of *viewport*.
 
     *call* sends ``Page.captureScreenshot`` with the parameters it is given and returns the
     reply's ``result``. The exceptions it raises are the caller's to answer: they say the
@@ -176,7 +180,7 @@ def capture(
         size = png_size(png)
         if size is None:
             return PageImage(reason="the browser returned a picture that is not a PNG")
-        if size[0] > width or size[1] > height:
+        if size[0] > width * pixels or size[1] > height * pixels:
             # Larger than the viewport it was asked for: not the picture that was asked
             # for, and not one whose cost is known.
             return PageImage(reason="the browser returned a picture larger than the page view")

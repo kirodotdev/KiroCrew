@@ -2,7 +2,9 @@
 
 Only a tab in ``ctx.agent_targets()`` (this chat's own tabs and the popups they
 opened) is listed, switched to or closed; a tab the person opened, or another
-chat's, is never named. Closing the tab the browser is on moves it to another of
+chat's, is never named. The one exception is read-only: ``list`` also names, under
+``reporting``, the tabs of the sub-agents that report to this chat
+(``ctx.reporting_tabs``), which a ``switch`` or ``close`` still refuses. Closing the tab the browser is on moves it to another of
 the chat's tabs, or to a new blank one when none is left. ``ops._tabs`` reaches
 this module by a call-time import.
 """
@@ -40,7 +42,14 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
             for t, ok in zip(listed, passes)
             if ok
         ]
-        return {"ok": True, "tabs": mine}
+        answer: dict[str, Any] = {"ok": True, "tabs": mine}
+        # The windows of the sub-agents reporting to this chat: shown, never driven.
+        reporting = await ctx.reporting_tabs() if ctx.reporting_tabs is not None else []
+        shown = await asyncio.gather(*(_shown(ctx, t.get("url")) for t in reporting))
+        reporting = [t for t, ok in zip(reporting, shown) if ok]
+        if reporting:
+            answer["reporting"] = reporting
+        return answer
     if action == "switch":
         target = args.get("target_id")
         if not isinstance(target, str) or target not in owned:

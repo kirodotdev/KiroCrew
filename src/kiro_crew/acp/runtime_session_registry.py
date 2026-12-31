@@ -8,7 +8,8 @@ binds it by name, so it reads and writes the runtime's own state on the instance
 of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_announced_children``, ``_announced_overflow``,
-``_mcp_consent_hooks``, ``_mcp_sign_in_ended_hooks``, ``_pending_init_notifications``,
+``_mcp_consent_hooks``, ``_mcp_sign_in_ended_hooks``, ``_mcp_sign_in_offers``,
+``_pending_init_notifications``,
 ``_prompt_request_ids``, ``_routed_requests``, ``_session_activity_at``, ``_session_cwds``,
 ``_session_harness_states``, ``_session_inits_in_flight``, ``_session_mcp_reports``,
 ``_session_queues``,
@@ -38,6 +39,7 @@ from kiro_crew.acp.session_frame_queue import set_parked
 from kiro_crew.acp.session_handle import AcpRequestTimeout
 from kiro_crew.acp.types import (
     MCP_ROSTER_COMPLETE_NOTE,
+    METHOD_KAS_SESSION_DELETE,
     METHOD_MCP_OAUTH_REQUEST,
     METHOD_MCP_SERVER_INIT_FAILURE,
     METHOD_MCP_SERVER_INITIALIZED,
@@ -171,13 +173,33 @@ def _queued_behind_note(ahead: list[tuple[str, float]]) -> str:
 _TERMINATE_TIMEOUT = 5.0
 
 
-def _when_answered_late(exc: BaseException, what: str, then: Callable[[], None]) -> None:
+def _teardown_acknowledged(method: str, result: Any) -> bool:
+    """Whether *result*, the answer to the teardown verb *method*, confirms it.
+
+    KAS answers ``_kiro/session/delete`` with ``{"success": <bool>}`` and a
+    ``false`` is a refusal or a missing record, not a delete, so only a literal
+    ``true`` confirms it there. Every other host's verb is confirmed by any
+    answer that is not a JSON-RPC error, as before.
+    """
+    if method != METHOD_KAS_SESSION_DELETE:
+        return True
+    return isinstance(result, dict) and result.get("success") is True
+
+
+def _when_answered_late(
+    exc: BaseException,
+    what: str,
+    then: Callable[[], None],
+    method: str = "",
+) -> None:
     """Run *then* if the request *exc* timed out on is answered with success later.
 
     ``_send_and_await`` keeps listening for a teardown verb it lists in
     ``_LATE_ANSWER_METHODS`` and hands the caller the request's future as
-    ``late_answer``. Any other failure carries none. A late error answer and the
-    runtime's death run nothing, so the caller's unconfirmed state and retry stand.
+    ``late_answer``. Any other failure carries none. A late error answer, a late
+    answer *method* does not count as confirmed (:func:`_teardown_acknowledged`)
+    and the runtime's death run nothing, so the caller's unconfirmed state and
+    retry stand.
     """
     late = getattr(exc, "late_answer", None)
     if late is None:
@@ -186,6 +208,9 @@ def _when_answered_late(exc: BaseException, what: str, then: Callable[[], None])
 
     def settle(answer: "asyncio.Future[Any]") -> None:
         if answer.cancelled() or answer.exception() is not None:
+            return
+        if not _teardown_acknowledged(method, answer.result()):
+            logger.info("%s was answered late without confirming it", what)
             return
         logger.info(
             "%s answered %.1fs after the %gs wait ended",
@@ -204,7 +229,8 @@ def session_activity_at(self: AcpRuntime, session_id: str) -> float | None:
     Counts only frames with an owner: a session-tagged frame, or a child's
     frame observed for the session that owns the child, even if dropped.
     An ownerless broadcast says nothing about which tenant is working,
-    so it is not counted.
+    so it is not counted, and neither is a re-sent state frame
+    (``session_frame_queue.is_resent_state``), which reaches idle sessions too.
     """
     return self._session_activity_at.get(session_id)
 
@@ -218,6 +244,7 @@ def unregister_session(self: AcpRuntime, session_id: str) -> None:
     self._session_activity_at.pop(session_id, None)
     self._mcp_sign_in_ended_hooks.pop(session_id, None)
     self._mcp_consent_hooks.pop(session_id, None)
+    self._mcp_sign_in_offers.pop(session_id, None)
     _kas_mcp_apps.forget_app_asks(self, session_id)
     # Its registry loopback record too: a load the host refused is evicted with
     # no handle to tear down, and the fresh session that replaces it on this
@@ -365,17 +392,21 @@ async def terminate_session(self: AcpRuntime, session_id: str) -> None:
                     # the harness declares rather than one shape for every host.
                     await self.send_notification(policy.method, {"sessionId": session_id})
                 else:
-                    await self._send_and_await(
+                    answer = await self._send_and_await(
                         policy.method,
                         {"sessionId": session_id},
                         timeout=_TERMINATE_TIMEOUT,
                     )
-                    self._unconfirmed_teardowns.discard(session_id)
+                    if _teardown_acknowledged(policy.method, answer):
+                        self._unconfirmed_teardowns.discard(session_id)
+                    else:
+                        logger.debug("the host did not confirm the teardown of %s", session_id)
             except Exception as exc:
                 _when_answered_late(
                     exc,
                     f"the teardown of {session_id}",
                     lambda: self._unconfirmed_teardowns.discard(session_id),
+                    policy.method,
                 )
                 logger.debug(
                     "session teardown failed for %s (runtime dead/slow); "
@@ -689,9 +720,9 @@ async def delete_session_record(
 
     Sends the harness's teardown verb for a session that was released
     earlier, possibly by another process that has since exited. On KAS that
-    is ``_kiro/session/delete``, which finds the record by its id alone and
-    answers success for an id it does not hold. Returns ``True`` only when
-    the host answered within *timeout*, so the caller keeps the record's entry
+    is ``_kiro/session/delete``, which finds the record by its id alone.
+    Returns ``True`` only when the host confirmed the delete within *timeout*
+    (on KAS, ``{"success": true}``), so the caller keeps the record's entry
     and tries again on any failure. A host whose teardown is a notification
     cannot confirm a delete, and answers ``False``.
     """
@@ -699,13 +730,16 @@ async def delete_session_record(
     if self._dead or self._process is None or policy.notification:
         return False
     try:
-        await self._send_and_await(
+        answer = await self._send_and_await(
             policy.method,
             {"sessionId": session_id},
             timeout=timeout,
         )
     except Exception:
         logger.debug("deleting the record of %s failed", session_id, exc_info=True)
+        return False
+    if not _teardown_acknowledged(policy.method, answer):
+        logger.debug("the host did not confirm deleting the record of %s", session_id)
         return False
     return True
 

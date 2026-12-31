@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import subprocess
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
@@ -25,6 +26,9 @@ from kiro_crew.shared_crew.contracts import EnforcementLevel, Principal
 from kiro_crew.shared_crew.work_store import WorkStore
 from kiro_crew.taskq.store import TaskStore
 from kiro_crew.testing.clock import ManualClock
+
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
 
 S = OperationState
 ALICE = Principal.system("alice-entry").id
@@ -197,7 +201,7 @@ async def test_remote_crew_turn_refusal_answers_the_coded_envelope(monkeypatch):
     async def inner(_request):
         reached.append("x")
 
-    monkeypatch.setattr(handlers_instances, "_guard", lambda _r, _op: None)
+    monkeypatch.setattr(handlers_instances, "_guard", AsyncMock(return_value=None))
     monkeypatch.setattr(source_providers, "is_owner_dashboard_request", lambda _r: True)
     monkeypatch.setattr(handlers_crew_turn, "_crew_turn", inner)
     request = make_mocked_request("POST", "/api/instances/i-1/crew-turn", match_info={"id": "i-1"})

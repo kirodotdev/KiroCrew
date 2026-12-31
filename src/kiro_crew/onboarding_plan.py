@@ -379,7 +379,12 @@ def _sanitize_mcp_spec(
         scan.diagnostic("mcp_servers", "credential_bearing_server")
         return None
 
-    fields = set(spec)
+    # An empty `env`/`headers` (`claude mcp add` writes `"env": {}`) carries nothing to copy.
+    fields = {
+        key
+        for key, value in spec.items()
+        if not (key in ("env", "headers") and isinstance(value, (dict, list)) and not value)
+    }
     has_command = "command" in fields
     has_url = "url" in fields
     if has_command == has_url:
@@ -601,7 +606,7 @@ def _add_memory_files(scan: _Scan, paths: list[tuple[Path, Path]]) -> None:
         if marker in seen or not _is_file_safe(path):
             continue
         seen.add(marker)
-        content = _read_text(path, anchor, scan, "memories")
+        content = _read_text(path, anchor, scan, "memories", wide=True)
         if content is None:
             continue
         cleaned = _sanitize_text(content, scan)
@@ -716,7 +721,7 @@ def _add_instruction_files(
         if marker in seen or not _is_file_safe(path):
             continue
         seen.add(marker)
-        content = _read_text(path, anchor, scan, "instructions")
+        content = _read_text(path, anchor, scan, "instructions", wide=True)
         if content is None:
             continue
         try:

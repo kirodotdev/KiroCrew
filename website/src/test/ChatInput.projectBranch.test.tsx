@@ -1,6 +1,6 @@
 import React from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
 import ChatInput from '../components/ChatInput'
@@ -145,13 +145,15 @@ describe('ChatInput project chip branch copy', () => {
     }
   })
 
-  it('clicking the branch does not open the project picker', () => {
+  it('clicking the branch does not open the project picker', async () => {
     stubClipboard()
     const onProjectClick = vi.fn()
     renderWithProviders(
       <ChatInput {...defaultProps} onProjectClick={onProjectClick} projectBranch="feat/example" />,
     )
     fireEvent.click(branchBtn())
+    // The copy settles into its confirmation; the picker never opened on the way.
+    await screen.findByRole('button', { name: 'Copied Git branch feat/example' })
     expect(onProjectClick).not.toHaveBeenCalled()
   })
 
@@ -175,12 +177,14 @@ describe('ChatInput project chip branch copy', () => {
     const writeText = stubClipboard()
     renderWithProviders(<ChatInput {...defaultProps} projectBranch="feat/example" />)
     const input = screen.getByRole('textbox', { name: 'Message input' })
-    input.focus()
+    act(() => input.focus())
 
     await user.click(branchBtn())
 
     expect(input).toHaveFocus()
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('feat/example'))
+    await screen.findByRole('button', { name: 'Copied Git branch feat/example' })
+    expect(input).toHaveFocus()
   })
 })
 

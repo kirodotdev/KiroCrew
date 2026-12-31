@@ -369,7 +369,10 @@ class TestRegistryInstallStream:
         """When install fails, done event should contain the error."""
 
         async def _fake_install(
-            name: str, log_lines: list[str] | None = None, agent_tools_consent: Any = ()
+            name: str,
+            log_lines: list[str] | None = None,
+            agent_tools_consent: Any = (),
+            grants_consent: Any = None,
         ) -> dict[str, Any]:
             if log_lines is not None:
                 log_lines.append("cloning...")
@@ -406,7 +409,10 @@ class TestRegistryInstallStream:
         """needsClientInstall results should be forwarded in the done event."""
 
         async def _fake_install(
-            name: str, log_lines: list[str] | None = None, agent_tools_consent: Any = ()
+            name: str,
+            log_lines: list[str] | None = None,
+            agent_tools_consent: Any = (),
+            grants_consent: Any = None,
         ) -> dict[str, Any]:
             return {
                 "ok": False,
@@ -440,7 +446,10 @@ class TestRegistryInstallStream:
         """Unhandled exceptions should be caught and streamed as done error."""
 
         async def _fake_install(
-            name: str, log_lines: list[str] | None = None, agent_tools_consent: Any = ()
+            name: str,
+            log_lines: list[str] | None = None,
+            agent_tools_consent: Any = (),
+            grants_consent: Any = None,
         ) -> dict[str, Any]:
             if log_lines is not None:
                 log_lines.append("starting...")
