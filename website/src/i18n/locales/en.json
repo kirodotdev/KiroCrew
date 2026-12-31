@@ -9076,7 +9076,7 @@
         "identity_unknown_chosen": "This computer's Kiro sign-in could not be read. The new crew will sign in with the option you picked below.",
         "identity_unknown_no_answer": "This computer's Kiro sign-in could not be read (kiro-cli whoami did not answer), so no identity is preselected. Choose one below to enable Launch.",
         "identity_unknown_no_portal": "This computer signs in through Identity Center, but its portal address could not be read. Choose Identity Center below and enter your start URL and region, or choose Builder ID.",
-        "identity_work_account": "This computer uses a Work account, but a new Crew can't sign in with one. Choose Company SSO only if your company also uses IAM Identity Center. Builder ID is a personal account.",
+        "identity_work_account": "A new Crew can't use a Work account. Choose Company SSO (IAM Identity Center) or Builder ID (personal account).",
         "keep_setting_up": "Keep setting up",
         "keeps_running": "Keeps running if you leave this page.",
         "launch": "Launch",

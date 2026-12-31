@@ -20312,7 +20312,7 @@
         "identity_unknown_chosen": "Não foi possível ler o login do Kiro deste computador. A nova crew vai entrar com a opção que você escolheu abaixo.",
         "identity_unknown_no_answer": "Não foi possível ler o login do Kiro deste computador (kiro-cli whoami não respondeu), então nenhuma identidade está pré-selecionada. Escolha uma abaixo para habilitar Iniciar.",
         "identity_unknown_no_portal": "Este computador faz login pelo Identity Center, mas o endereço do portal não pôde ser lido. Escolha Identity Center abaixo e informe sua URL inicial e região, ou escolha Builder ID.",
-        "identity_work_account": "Este computador usa uma conta de trabalho, mas um novo Crew não pode entrar com ela. Escolha SSO da empresa somente se a sua empresa também usar o IAM Identity Center. Builder ID é uma conta pessoal.",
+        "identity_work_account": "Um novo Crew não pode usar uma conta de trabalho. Escolha SSO da empresa (IAM Identity Center) ou Builder ID (conta pessoal).",
         "keep_setting_up": "Continuar a configuração",
         "keeps_running": "Continua em execução se você sair desta página.",
         "launch": "Lançar",

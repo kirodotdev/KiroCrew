@@ -19372,7 +19372,7 @@
         "identity_unknown_chosen": "无法读取此计算机的 Kiro 登录信息。新的团队将使用你在下方选择的方式登录。",
         "identity_unknown_no_answer": "无法读取此计算机的 Kiro 登录信息（kiro-cli whoami 未响应），因此未预选任何身份。请在下方选择一个以启用启动。",
         "identity_unknown_no_portal": "此电脑通过 Identity Center 登录，但无法读取其门户地址。在下方选择 Identity Center 并输入你的起始 URL 和区域，或选择 Builder ID。",
-        "identity_work_account": "此电脑使用工作账号，但新的 Crew 无法用工作账号登录。仅当你的公司也使用 IAM Identity Center 时，才选择公司 SSO。Builder ID 是个人账号。",
+        "identity_work_account": "新的 Crew 无法使用工作账号。请选择公司 SSO（IAM Identity Center）或 Builder ID（个人账号）。",
         "keep_setting_up": "继续创建",
         "keeps_running": "离开此页面后仍会继续运行。",
         "launch": "启动",

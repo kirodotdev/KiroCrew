@@ -161,6 +161,7 @@ beforeEach(() => {
   // selected provisioner is known to be the built-in one). The stock single-row
   // answer is the default; a test that cares overrides it.
   vi.mocked(api.cloudProvisioners).mockResolvedValue({ provisioners: [AWS_EC2_ROW] })
+  vi.mocked(api.cloudIdentity).mockReset() // a queued one-shot answer would reach the next test
   vi.mocked(api.cloudIdentity).mockResolvedValue({ identity: { account_type: "BuilderId" }, suggested_target: { license: "", start_url: "", region: "" } })
 })
 
@@ -1306,7 +1307,7 @@ describe('RemoteCrewPanel', () => {
     const u = userEvent.setup()
     renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
-    expect(await screen.findByText(/uses a Work account, but a new Crew can't sign in with one/i)).toBeInTheDocument()
+    expect(await screen.findByText("A new Crew can't use a Work account. Choose Company SSO (IAM Identity Center) or Builder ID (personal account).")).toBeInTheDocument()
     expect(screen.queryByText(/did not answer/i)).toBeNull()
     expect(screen.getByRole('radio', { name: /^Builder ID$/i })).not.toBeChecked()
     expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
@@ -1340,7 +1341,7 @@ describe('RemoteCrewPanel', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /^Launch$/ })).not.toBeDisabled())
     first.unmount()
     await open()
-    expect(await screen.findByText(/uses a Work account/i)).toBeInTheDocument()
+    expect(await screen.findByText(/can't use a Work account/i)).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: /^Builder ID$/i })).not.toBeChecked()
     expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
   })
