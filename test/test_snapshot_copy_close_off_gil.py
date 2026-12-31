@@ -11,7 +11,7 @@ left to write.
 
 from __future__ import annotations
 
-import os
+import random
 import shutil
 from contextlib import closing
 from pathlib import Path
@@ -19,6 +19,9 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import snapshot as snap
+
+# One row's payload, drawn once from a fixed seed so a red replays.
+_ROW = random.Random(61247).randbytes(2000)
 
 
 def _wal_size(db: Path) -> int:
@@ -37,12 +40,12 @@ def test_the_copy_leaves_no_wal_for_its_close_to_write(
     try:
         live.execute("PRAGMA journal_mode=WAL")
         live.execute("CREATE TABLE t (b BLOB)")
-        live.executemany("INSERT INTO t (b) VALUES (?)", [(os.urandom(2000),)] * 400)
+        live.executemany("INSERT INTO t (b) VALUES (?)", [(_ROW,)] * 400)
         live.commit()
         live.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         # The tree walk's byte copy, which carries the store's WAL mode across.
         shutil.copyfile(src, dst)
-        live.executemany("INSERT INTO t (b) VALUES (?)", [(os.urandom(2000),)] * 400)
+        live.executemany("INSERT INTO t (b) VALUES (?)", [(_ROW,)] * 400)
         live.commit()
 
         wal_at_close: list[int] = []

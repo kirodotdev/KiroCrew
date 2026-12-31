@@ -467,6 +467,41 @@ def test_a_closed_database_changed_during_its_immutable_copy_is_refused(home, tm
             _copy_store_database(home, db, tmp_path / "staged.db")
 
 
+@needs_unprivileged
+def test_a_source_write_during_the_staged_checkpoint_keeps_the_copy(home, tmp_path):
+    """The staged copy checkpoints after the identity check, so a write that lands then,
+    once the copy is complete, does not refuse it."""
+    db = _closed_wal_store(home)
+    staged = tmp_path / "staged.db"
+    os.utime(db, (1_000_000_000, 1_000_000_000))
+    checkpoints: list[str] = []
+
+    class _Checkpointing(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if "wal_checkpoint" in sql:
+                checkpoints.append(sql)
+                info = os.stat(db)
+                os.utime(db, ns=(info.st_atime_ns, info.st_mtime_ns + 2_000_000_000))
+            return super().execute(sql, *args)
+
+    class _Driver:
+        def __getattr__(self, name):
+            return getattr(sqlite3, name)
+
+        @staticmethod
+        def connect(target, *args, **kwargs):
+            if str(target) == str(staged):
+                kwargs["factory"] = _Checkpointing
+            return sqlite3.connect(target, *args, **kwargs)
+
+    with _unwritable(db.parent), pytest.MonkeyPatch.context() as mp:
+        mp.setattr(snap, "sqlite3", _Driver())
+        assert _copy_store_database(home, db, staged) == snap.DB_COPIED
+    assert checkpoints, "the copy never checkpointed its destination; nothing was proven"
+    with closing(sqlite3.connect(staged)) as conn:
+        assert conn.execute("SELECT count(*) FROM semantic_memory").fetchone()[0] == ROWS
+
+
 @contextmanager
 def _live_writer(db: Path, rows: int) -> Iterator[None]:
     """Another process holding *db* open after committing *rows* that only its -wal holds.
