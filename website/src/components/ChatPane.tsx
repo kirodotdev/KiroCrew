@@ -1045,7 +1045,7 @@ export default function ChatPane({
   // jump above (unfold, glide, ring); one not held yet pages older history in
   // through the pane's own walk until it arrives.
   const { jumpToMessage: landHit, say: sayHitNotice } = quoteJump
-  const { showHit } = useSearchHitWalk({
+  const { showHit, walking: hitWalking } = useSearchHitWalk({
     messages,
     older: {
       hasMore: olderHasMore,
@@ -1067,7 +1067,7 @@ export default function ChatPane({
     setHistoryLoadError(null)
     showHit({ ts: hit.ts, mid: hit.mid })
   }, [showHit])
-  useCrewmateMessageJump(crewmate ? slotKey : undefined, showHit, allMessages)
+  useCrewmateMessageJump(crewmate ? slotKey : undefined, showHit, hitWalking, allMessages)
   // The search's text, marked in this pane's rows while the search is open.
   const [historyTerm, setHistoryTerm] = useState('')
   const historyHighlight = useMemo(() => ({

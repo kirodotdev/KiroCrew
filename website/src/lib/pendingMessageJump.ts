@@ -7,6 +7,8 @@
  *  In memory only: a reload drops a jump that was never taken. */
 import { useSyncExternalStore } from 'react'
 import { registerModuleStateReset } from './moduleStateReset'
+import type { ChatMessage } from '../types'
+import { answersDecisionCard } from '../utils/decisionCardAnswer'
 
 export interface MessageJumpTarget {
   /** The slot key the resume returned, which the chat page compares with its active slot. */
@@ -52,4 +54,11 @@ function snapshot() {
 
 export function usePendingMessageJump(): MessageJumpTarget | null {
   return useSyncExternalStore(subscribe, snapshot, snapshot)
+}
+
+/** The loaded row a `fill` jump (Put in composer) can fill the draft from: a
+ *  message the person wrote, not a decision card's answer (as in the Sessions chat). */
+export function composerRowFor(messages: readonly ChatMessage[], ts: string, mid?: string): ChatMessage | undefined {
+  return messages.find(m => m.role === 'user' && !answersDecisionCard(m.meta)
+    && (mid && typeof m.meta?.mid === 'string' ? m.meta.mid === mid : m.ts === ts))
 }

@@ -70,7 +70,7 @@ import { hearConfirms } from '../../components/ConfirmDialog'
 import { useAppDispatch, type RootState } from '../../store'
 import { stageDashboardDraft } from './crewDashboardStage'
 import { useChatPins } from '../../hooks/useChatPins'
-import { requestMessageJump } from '../../lib/pendingMessageJump'
+import { composerRowFor, requestMessageJump } from '../../lib/pendingMessageJump'
 import { selectSlotMessages } from '../../store/chatSlice'
 
 /** The chat side panel's right-dock mount preset — module-pure, so one
@@ -449,8 +449,7 @@ export function useMembersPageSidePanel({
     if (!confirmedSlot) return false
     if (!besideRef.current) setOverlayOpen(false)
     requestMessageJump({ slotKey: confirmedSlot, ts: messageTs, mid, fill: true })
-    return selectSlotMessages(pinStore.getState(), confirmedSlot)
-      .some(m => m.role === 'user' && (mid && typeof m.meta?.mid === 'string' ? m.meta.mid === mid : m.ts === messageTs))
+    return !!composerRowFor(selectSlotMessages(pinStore.getState(), confirmedSlot), messageTs, mid)
   }, [confirmedSlot, pinStore, setOverlayOpen])
   const unpin = useCallback((id: string) => { void unpinById(id).catch(() => {}) }, [unpinById])
   // A Sessions row's Live shows that worker's browser big in this panel's

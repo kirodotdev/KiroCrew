@@ -113,7 +113,7 @@ describe("Put in composer from a Bot's Pins tab", () => {
   it("lands on the message and puts its text in the chat's draft once the row is loaded", () => {
     const show = vi.fn()
     let rows: ChatMessage[] = []
-    const { store, rerender } = renderHookWithProviders(() => useCrewmateMessageJump('member-radar', show, rows))
+    const { store, rerender } = renderHookWithProviders(() => useCrewmateMessageJump('member-radar', show, true, rows))
     act(() => { requestMessageJump({ slotKey: 'member-radar', ts: ASK.ts!, mid: 'u-1', fill: true }) })
     expect(show).toHaveBeenCalledWith({ ts: ASK.ts, mid: 'u-1' })
     expect(store.getState().chat.mainComposerAppend).toBeNull()
@@ -123,9 +123,29 @@ describe("Put in composer from a Bot's Pins tab", () => {
     expect(store.getState().chat.mainComposerAppend).toEqual({ slot: 'member-radar', text: 'Check the logs' })
   })
 
+  it('drops the fill when the walk to the row ends without it, so a later load leaves the draft alone', () => {
+    let rows: ChatMessage[] = []
+    let walking = true
+    const { store, rerender } = renderHookWithProviders(() => useCrewmateMessageJump('member-radar', vi.fn(), walking, rows))
+    act(() => { requestMessageJump({ slotKey: 'member-radar', ts: ASK.ts!, mid: 'u-1', fill: true }) })
+    // A page failed: the walk ends with the row still missing.
+    walking = false
+    rerender()
+    rows = [ASK]
+    rerender()
+    expect(store.getState().chat.mainComposerAppend ?? null).toBeNull()
+  })
+
+  it("does not fill the draft from a decision card's answer", () => {
+    const answer = { ...ASK, meta: { mid: 'u-1', decisionCardId: 'card-1' } } as unknown as ChatMessage
+    const { store } = renderHookWithProviders(() => useCrewmateMessageJump('member-radar', vi.fn(), false, [answer]))
+    act(() => { requestMessageJump({ slotKey: 'member-radar', ts: ASK.ts!, mid: 'u-1', fill: true }) })
+    expect(store.getState().chat.mainComposerAppend ?? null).toBeNull()
+  })
+
   it('only lands on a pin without the fill', () => {
     const show = vi.fn()
-    const { store } = renderHookWithProviders(() => useCrewmateMessageJump('member-radar', show, [ASK]))
+    const { store } = renderHookWithProviders(() => useCrewmateMessageJump('member-radar', show, false, [ASK]))
     act(() => { requestMessageJump({ slotKey: 'member-radar', ts: ASK.ts!, mid: 'u-1' }) })
     expect(show).toHaveBeenCalled()
     expect(store.getState().chat.mainComposerAppend ?? null).toBeNull()
