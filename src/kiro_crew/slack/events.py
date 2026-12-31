@@ -1184,7 +1184,7 @@ async def _route_message(
         # DM session_key is already the channel-scoped owning key, so the lookup
         # falls back to it unchanged.
         force_stop = False
-        if _compaction_in_flight(orch.sessions, session_key):
+        if _compaction_in_flight(orch.sessions, _stop_target):
             # A repeat !stop within the window is the second press and forces
             # (the Kill Now button is the other route). The first is declined
             # BEFORE any side effect: the Stop record, the queue clear, the
@@ -1193,8 +1193,8 @@ async def _route_message(
             # ends nothing. Same answer ``stop_turn`` gives for the race. Keyed
             # by the presser too: a thread's session key is every member's, and
             # another member's declined !stop must not arm this member's first.
-            force_stop = consume_stop_declined(session_key, sender_id)
-        if _compaction_in_flight(orch.sessions, session_key) and not force_stop:
+            force_stop = consume_stop_declined(_stop_target, sender_id)
+        if _compaction_in_flight(orch.sessions, _stop_target) and not force_stop:
             # Posted before the marker is armed, and nothing is armed when there
             # is no client to post with: an undelivered warning plus an armed
             # escalation is a retry that hard-resets the session with this member
@@ -1210,7 +1210,7 @@ async def _route_message(
                     )
                 )
 
-            await decline_stop(session_key, sender_id, _say_declined)
+            await decline_stop(_stop_target, sender_id, _say_declined)
             sel().log_tool_invocation(
                 session_key=session_key,
                 source="slack",
@@ -1276,7 +1276,7 @@ async def _route_message(
                                 channel,
                                 sender_id,
                                 "Stopping…",
-                                blocks=build_stopping_blocks(session_key),
+                                blocks=build_stopping_blocks(_stop_target),
                                 thread_ts=stop_post_ts,
                             )
                         except SlackChannelRefused:
@@ -1348,7 +1348,7 @@ async def _route_message(
                             )
                         )
 
-                    await decline_stop(session_key, sender_id, _say_declined_race)
+                    await decline_stop(_stop_target, sender_id, _say_declined_race)
                 else:
                     # The destructive half, AFTER the outcome: a Stop that ended a
                     # turn drops what was queued behind it. Placed before the cancel
