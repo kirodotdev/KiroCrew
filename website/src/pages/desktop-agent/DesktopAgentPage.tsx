@@ -35,6 +35,7 @@ import { besideIcon, useClearCorners, useIslandDocument, useIslandFit, useRoomBe
 import { islandEnding, useIslandView } from './useIslandView'
 import { useDesktopAgentOpen } from './useDesktopAgentOpen'
 import { useAttention } from './useAttention'
+import { useKeysBack } from './useKeysBack'
 import { useAppRelaunch } from '../../hooks/useAppRelaunch'
 import type { KeptGrantAnswers } from '../settings/ComputerUseSetupStatus'
 import { useFocusCarry } from './useFocusCarry'
@@ -188,7 +189,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const relaunch = useAppRelaunch()
 
   const hasFeed = feed.steps.length > 0 || !!feed.reply
-  const look = live && (panel.stopping || panel.run === 'paused') ? null : talkLook(talk, panel.handsFree.hearing, live)
+  const look = live && (panel.stopping || panel.run === 'paused') ? null : talkLook(talk, panel.handsFree.hearing, live, panel.handsFree.connecting)
   const settledKey = look?.status ?? panelStatusKey(state, live, listening, hasFeed, panel.stopping, panel.speaking, panel.sessionStarting)
   const unavailable = !live && settledKey !== null && UNAVAILABLE_KEYS.has(settledKey)
   // Words the shortcut sent read as sent from the press on, not as how the run before ended,
@@ -233,6 +234,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // The turn of a request that waited begins by itself, so it closes nothing the person has open.
   const attention = useAttention({ inView, summons: panel.summons, typing: panel.mode === 'typing' || panel.fieldAsked || voiceNeeds, live: stoppable, hovers: pinned })
   const { attended, hold } = attention
+  const keysStillHere = useKeysBack({ works: stoppable && !panel.sending && inView, cardUp, words: Boolean(panel.text), sent: panel.sent, attention, giveKeys: bridge?.giveKeys })
   // What a summon found selected or open waits for words only while the panel is open for
   // them. It has a moment, which a start of listening takes too.
   const { context, forgetContext, refreshContext } = panel
@@ -363,9 +365,11 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const cardSaid = useSaidAfterVoice(cardFace === 'approval' ? { of: approval.approvalKey, text: approvalSaid(approval) } : { of: asked, text: cardFace ? questionSaid.text : '' }, voiceSpeaks)
   const statusSaid = useSaidAfterVoice(status, voiceSpeaks)
   // What the icon's warning is about, or an answer that did not land, for a
-  // screen reader: on a face the notice says itself.
+  // screen reader: on a face the notice says itself. After those that a voice
+  // connects, on the icon and on a face, while the status line is the run's.
   const unanswered = (approvalNotice !== noticeSeen && (answerFailed || approvalNotice)) || question && questionRequest.failure?.id === questionKeyOf(question) && questionRequest.failure.message
-  const noteSaid = useSaidAfterVoice(icon ? unanswered || alert || panel.liveVoiceStopped || panel.voiceRefused?.words || noticeShows || idleNote : '', voiceSpeaks)
+  const connects = live && panel.handsFree.connecting ? i18nT('pages.settings.instancesPanel.state_connecting') : ''
+  const noteSaid = useSaidAfterVoice((icon && (unanswered || alert || panel.liveVoiceStopped || panel.voiceRefused?.words || noticeShows || idleNote)) || connects, voiceSpeaks)
   const slotHolds = orbSlot(orb)
   // While the microphone is on the status line says that, so how a run ended comes with its words.
   const endSays = [(listening || (waits && view.ending !== 'stopped')) && view.ending ? i18nT(endingWordKey(view.ending)) : '', view.caption].filter(Boolean).join(' · ')
@@ -438,6 +442,8 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
           (`panel.text`), and the hand-off would load the chat page over this
           window and its Stop. */}
       <div className={`${notesWidth} flex shrink-0 flex-col gap-1 pr-3.5 pb-2.25 pl-3.5 text-[12px] leading-4 empty:hidden`} data-testid="desktop-agent-notes">
+        {/* A line for a screen reader says it aloud. A line of its own: beside the stop it has no room in every language. */}
+        {panel.handsFree.connecting && <div aria-hidden="true" className="text-muted" data-testid="desktop-agent-connecting">{i18nT('pages.settings.instancesPanel.state_connecting')}</div>}
         <ErrorNotice variant="inline" announce={!voiceSpeaks} message={panel.error || (panel.helpersLost ? i18nT('desktopAgent.panel.activity_read_failed_open') : '')} testId="desktop-agent-error" />
         <ErrorNotice variant="inline" announce={!voiceSpeaks} message={stateFailed || null} testId="desktop-agent-state-error" />
         <ErrorNotice variant="inline" announce={!voiceSpeaks} message={panel.chatFailure} testId="desktop-agent-chat-error" />
@@ -572,7 +578,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
         {/* The way to the pill takes no click; the time the panel keeps after the pointer left covers it.
             A frame that keeps the window's center has no room for a pill that has drawn back. */}
         <div className={`ml-2 flex min-h-(--da-orb) items-center ${!pinned && face === 'orb' ? 'absolute left-full' : ''}`} style={hideTip.top === null ? undefined : { alignItems: 'flex-start', paddingTop: hideTip.top }} data-desktop-agent-beside="">
-          <DesktopAgentSurface face={face} fit={fit} still={still || !inView} onOpen={openIcon} onWrite={write} onShow={view.show}>
+          <DesktopAgentSurface face={face} fit={fit} still={still || !inView} onOpen={openIcon} onWrite={write} keysStillHere={keysStillHere} onShow={view.show}>
             <HideTipContext.Provider value={hideTip}>{content}</HideTipContext.Provider>
           </DesktopAgentSurface>
         </div>

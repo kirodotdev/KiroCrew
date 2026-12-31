@@ -14,14 +14,14 @@ afterEach(cleanup)
 
 const YES_NO = [false, true]
 const CELLS: FaceState[] = (['pill', 'opened', 'card'] as const).flatMap(face =>
-  YES_NO.flatMap(listening => YES_NO.flatMap(speaking => YES_NO.flatMap(words => YES_NO.flatMap(over => YES_NO.flatMap(paused => YES_NO.flatMap(wordsWait => YES_NO.map(failed => (
-    { face, listening, speaking, words, over, paused, wordsWait, failed }
-  )))))))))
+  YES_NO.flatMap(listening => YES_NO.flatMap(speaking => YES_NO.flatMap(words => YES_NO.flatMap(over => YES_NO.flatMap(paused => YES_NO.flatMap(wordsWait => YES_NO.flatMap(failed => YES_NO.map(talks => (
+    { face, listening, speaking, words, over, paused, wordsWait, failed, talks }
+  ))))))))))
 const name = (s: FaceState) => [s.face, ...Object.entries(s).filter(([, on]) => on === true).map(([key]) => key)].join(', ')
 const count = (list: readonly string[], one: string) => list.filter(b => b === one).length
 
 describe('what every row keeps', () => {
-  it('covers every place and state', () => expect(CELLS).toHaveLength(3 * 2 ** 7))
+  it('covers every place and state', () => expect(CELLS).toHaveLength(3 * 2 ** 8))
 
   it.each(CELLS.map(s => [name(s), s] as const))('%s', (_name, s) => {
     const row = faceRow(s)
@@ -34,6 +34,8 @@ describe('what every row keeps', () => {
     // Send and New share a place, and a send goes once.
     if (buttons.includes('send')) expect([s.words, s.wordsWait, buttons.includes('new')]).toEqual([true, false, false])
     if (buttons.includes('new')) expect([s.over, s.words]).toEqual([true, false])
+    // The icon's ring follows the microphone on every face but a card's, whose ring says that it waits.
+    if (s.face !== 'card' || s.talks) expect(row?.bars ?? false).toBe(false)
     if (row?.bars) expect([s.listening, s.speaking]).toEqual([true, false])
     // The words of a field that shows are never without their Send.
     if (row?.line === 'field' && s.words && !s.wordsWait) expect(buttons).toContain('send')
@@ -50,11 +52,10 @@ describe('the request\'s row draws what it names', () => {
     voice: {}, handsFree: { level: 0 },
   }) as unknown as DesktopAgentPanel
 
-  it.each(CELLS.filter(s => s.face !== 'card' && !(s.over && s.paused)).map(s => [name(s), s] as const))('%s', (_name, s) => {
+  it.each(CELLS.filter(s => s.face !== 'card' && !s.talks && !(s.over && s.paused)).map(s => [name(s), s] as const))('%s', (_name, s) => {
     const shown = render(<FieldRow panel={panelOf(s)} foot={s.face === 'opened'} failed={s.failed} />)
     const row = faceRow(s)
     for (const [button, id] of Object.entries(DRAWN)) expect(shown.queryAllByTestId(id)).toHaveLength(count(row?.buttons ?? [], button))
-    expect(shown.queryAllByTestId('desktop-agent-bars')).toHaveLength(row?.bars ? 1 : 0)
     // The other input is one press away, unless the voice's stop has its place or words are on their way.
     const typeInstead = shown.queryByTestId('desktop-agent-mode') ?? shown.queryByTestId('desktop-agent-type-instead')
     expect(typeInstead !== null).toBe(row?.line === 'heard' || row?.line === 'failed' ? row.line === 'failed' || !s.wordsWait : row?.line === 'field' && !row.buttons.includes('voice-stop') && !s.wordsWait)

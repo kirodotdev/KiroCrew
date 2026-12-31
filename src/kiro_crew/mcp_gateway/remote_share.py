@@ -39,6 +39,7 @@ stay on the holder's own link. No bearer, header value or message body is logged
 from __future__ import annotations
 
 import asyncio
+import email.utils
 import hashlib
 import hmac
 import itertools
@@ -51,6 +52,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from datetime import timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 logger = logging.getLogger(__name__)
@@ -186,15 +188,31 @@ class _Pending:
             self._caller.unsent.add(self._id)
 
 
-def _retry_after_secs(value: Optional[str]) -> float:
-    """A ``Retry-After`` in seconds (delta-seconds only; a date or junk is 0).
-
-    shortcut: an HTTP-date Retry-After counts as 0 (the backoff floor applies);
-    parse dates if a server sends them."""
+def _http_date(value: Optional[str]) -> Optional[float]:
+    """An HTTP-date as a POSIX time; ``-0000`` (no zone named) is UTC. Junk is None."""
     try:
-        secs = float((value or "").strip())
+        when = email.utils.parsedate_to_datetime((value or "").strip())
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.timestamp()
+
+
+def _retry_after_secs(value: Optional[str], date: Optional[str] = None) -> float:
+    """A ``Retry-After`` in seconds: delta-seconds, or an HTTP-date (RFC 9110 section
+    10.2.3) as the seconds from the response's own ``Date`` to it, so a gateway clock
+    that runs ahead of the server's does not shorten the wait. With no usable ``Date``
+    the local clock is the reference. A past date or junk is 0."""
+    text = (value or "").strip()
+    try:
+        secs = float(text)
     except ValueError:
-        return 0.0
+        until = _http_date(text)
+        if until is None:
+            return 0.0
+        sent = _http_date(date)
+        secs = until - (time.time() if sent is None else sent)
     return secs if math.isfinite(secs) and secs > 0 else 0.0
 
 
@@ -411,10 +429,10 @@ class SharedRemoteSession:
             self._unuse(client)
         relayed = {k: resp.headers[k] for k in ("Retry-After", "Content-Type") if k in resp.headers}
         if resp.status == 429:
-            self._limited(relayed.get("Retry-After"))
+            self._limited(relayed.get("Retry-After"), resp.headers.get("Date"))
         raise _Refused(resp.status, relayed, body)
 
-    def _limited(self, retry_after: Optional[str]) -> None:
+    def _limited(self, retry_after: Optional[str], date: Optional[str] = None) -> None:
         """Record a 429: hold every upstream send until its ``Retry-After`` and the
         backoff for this many 429s in a row have both passed (with jitter)."""
         self._limit_streak += 1
@@ -423,7 +441,7 @@ class SharedRemoteSession:
             LIMIT_BACKOFF_MAX_SECS,
         )
         # The server's own wait is never shortened; only the local backoff is capped.
-        wait = max(_retry_after_secs(retry_after), backoff)
+        wait = max(_retry_after_secs(retry_after, date), backoff)
         wait += random.uniform(0, wait / 4)
         self._not_before = max(self._not_before, self._clock() + wait)
         logger.info(

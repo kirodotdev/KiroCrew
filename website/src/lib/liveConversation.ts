@@ -199,7 +199,7 @@ class Reader {
   }
 }
 
-interface Frame { type?: unknown; begins?: unknown; resumes?: unknown; id?: unknown; text?: unknown; audio?: unknown; sound?: unknown; asked?: unknown; spoken?: unknown; reason?: unknown; keep?: unknown; tasks?: unknown }
+interface Frame { type?: unknown; begins?: unknown; resumes?: unknown; id?: unknown; text?: unknown; audio?: unknown; sound?: unknown; asked?: unknown; spoken?: unknown; confirm?: unknown; reason?: unknown; keep?: unknown; tasks?: unknown }
 function parse(data: unknown): Frame | null {
   if (typeof data !== 'string') return null
   try {
@@ -222,7 +222,7 @@ interface Sentence {
   play: ((audio: string) => void) | null
   /** All of it is with the player, or was read. */
   whole: boolean
-  /** It was heard to its end. */
+  /** It was heard to its end, or as far as it will be. */
   heard: boolean
   /** Some of it was. */
   begun: boolean
@@ -230,6 +230,8 @@ interface Sentence {
   given: boolean
   /** The player failed before any of it was: this computer's voice reads it. */
   lost: boolean
+  /** The gateway asked to be told once all of it was heard. */
+  confirm: boolean
   end: () => void
   ended: Promise<void>
 }
@@ -250,6 +252,8 @@ export function useVoiceTalks(): boolean {
 }
 
 export interface LiveConversationHost {
+  /** The gateway listens: it is signed in to the provider. */
+  onReady: () => void
   onTalk: (talk: LiveTalk) => void
   /** Somebody said something, or a task changed. */
   onSign: () => void
@@ -292,7 +296,12 @@ export class LiveConversation {
     setTalks(true)
     this.reader = new Reader(provider, seen)
     this.player = new VoicePcmPlayer(
-      on => { this.sounding = on; if (!on) this.wake() },
+      on => {
+        this.sounding = on
+        if (on) return
+        if (!this.held) this.begins()
+        this.wake()
+      },
       () => this.unheard(),
       () => this.held,
       id => { this.playsNow = id; if (!this.held) this.begins() },
@@ -344,11 +353,12 @@ export class LiveConversation {
   }
 
   /** What is first in the player is heard now, and what played before it, or before the quiet, was
-   *  heard to its end. While the voice is held nothing is: this waits for the end of that. */
+   *  heard to its end. A gap before a piece that is not ready yet is no quiet. While the voice is
+   *  held nothing is: this waits for the end of that. */
   private begins(): void {
     const at = this.queue.findIndex(s => s.id === this.playsNow)
     if (at >= 0) { this.queue[at].begun = true; this.wake() }
-    this.queue.forEach((s, n) => { if (at < 0 ? s.begun && s.whole : n < at) s.heard = true })
+    this.queue.forEach((s, n) => { if (s.begun && (at < 0 ? s.whole && !this.sounding : n < at)) this.wasHeard(s) })
   }
 
   private lower(on: boolean): void {
@@ -386,6 +396,7 @@ export class LiveConversation {
   private receive(frame: Frame | null): void {
     switch (frame?.type) {
       case 'ready':
+        this.host.onReady()
         // It tells the tasks anew. What it does not remember is of a conversation that is over.
         if (this.talk !== NOTHING_SAID) this.set({ tasks: [], ...(frame.resumes !== true && { lines: [] }) })
         return
@@ -403,7 +414,7 @@ export class LiveConversation {
         return
       }
       case 'reply':
-        if (typeof frame.id === 'string' && typeof frame.text === 'string') this.says(frame.id, frame.text, frame.sound === true, typeof frame.spoken === 'string' ? frame.spoken : '')
+        if (typeof frame.id === 'string' && typeof frame.text === 'string') this.says(frame.id, frame.text, frame.sound === true, typeof frame.spoken === 'string' ? frame.spoken : '', frame.confirm === true)
         return
       case 'speech': {
         const sentence = this.queue.find(s => s.id === frame.id)
@@ -437,15 +448,15 @@ export class LiveConversation {
   }
 
   /** *spoken*: with no sound of its own, what is read in its place. */
-  private says(id: string, text: string, sound: boolean, spoken: string): void {
+  private says(id: string, text: string, sound: boolean, spoken: string, confirm: boolean): void {
     this.lineOf.set(id, this.line('voice', text))
     this.host.onSign()
     // What a redaction changed is only shown.
     if (!sound && !spoken) return
-    if (this.hushed) { this.cut([{ id }]); return }
+    if (this.hushed) { this.cut([{ id, heard: false }]); return }
     let end = () => {}
     const ended = new Promise<void>(resolve => { end = resolve })
-    this.queue.push({ id, text: spoken, read: !sound, pieces: [], play: null, whole: false, heard: false, begun: false, given: false, lost: false, end, ended })
+    this.queue.push({ id, text: spoken, read: !sound, pieces: [], play: null, whole: false, heard: false, begun: false, given: false, lost: false, confirm, end, ended })
     this.set({ speaking: true })
     if (this.running) this.wake()
     else {
@@ -488,7 +499,7 @@ export class LiveConversation {
         if (sentence.lost) continue
       }
       sentence.whole = true
-      if (sentence.begun && !this.sounding) sentence.heard = true
+      if (sentence.begun && !this.sounding) this.wasHeard(sentence)
     }
     if (round !== this.round) return
     this.running = false
@@ -497,6 +508,13 @@ export class LiveConversation {
     this.lineOf.clear()
     this.set({ speaking: false })
     this.tell({ type: 'playing', on: false })
+  }
+
+  /** To its end. The gateway counts a yes to a card only once its question was. */
+  private wasHeard(sentence: Sentence): void {
+    if (sentence.heard) return
+    sentence.heard = true
+    if (sentence.confirm) this.tell({ type: 'heard', id: sentence.id })
   }
 
   private async read(sentence: Sentence, play: (audio: string) => void, round: number): Promise<void> {
@@ -528,7 +546,7 @@ export class LiveConversation {
       if (!started) { whole = false; over() }
     })
     if (round !== this.round) return
-    if (whole) sentence.heard = true
+    if (whole) this.wasHeard(sentence)
     else this.cut([sentence])
   }
   private dropSpeech = () => {}
@@ -538,12 +556,13 @@ export class LiveConversation {
   private unheard(): void {
     const given = this.queue.filter(s => s.given && !s.heard && !s.lost)
     this.cut(given.filter(s => s.begun))
-    given.forEach(s => { if (s.begun) s.heard = true; else s.lost = true })
+    given.filter(s => !s.begun).forEach(s => { s.lost = true })
   }
 
   /** The transcript says that these were not heard to their end. */
-  private cut(sentences: readonly Pick<Sentence, 'id'>[]): void {
+  private cut(sentences: readonly Pick<Sentence, 'id' | 'heard'>[]): void {
     if (sentences.length === 0) return
+    sentences.forEach(s => { s.heard = true })
     const ids = new Set(sentences.map(s => this.lineOf.get(s.id)))
     this.set({ lines: this.talk.lines.map(line => (ids.has(line.id) ? { ...line, cut: true } : line)) })
   }

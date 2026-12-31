@@ -806,6 +806,8 @@ class CronService:
     record_continued_run_async = _job_writes.record_continued_run_async
     file_later_end = _job_writes.file_later_end
     _record_continued_run_locked = _job_writes._record_continued_run_locked
+    take_later_success = _job_writes.take_later_success
+    _take_later_success_locked = _job_writes._take_later_success_locked
     record_crew_api_stop_async = _job_writes.record_crew_api_stop_async
     report_changed_script_async = _job_writes.report_changed_script_async
     _deny_changed_script_locked = _job_writes._deny_changed_script_locked

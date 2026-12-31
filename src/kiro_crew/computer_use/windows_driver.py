@@ -107,6 +107,7 @@ from kiro_crew.computer_use import (
     launch_windows,
     line_breaks,
     live_capture_windows,
+    point_click,
     point_click_windows,
     point_hit_windows,
     scroll_windows,
@@ -1059,7 +1060,7 @@ class WindowsBackend(ComputerUseBackend):
             )
         else:
             result = self._press_element(app, rec, budget, confirm=confirm)
-        return point_click_windows.named(result, rec, x, y)
+        return point_click.named(result, rec, x, y)
 
     def _click_global(self, app: AppRef, req: ClickRequest) -> DriverResult:
         """THE pointer-moving path: warp the operator's real cursor and click.

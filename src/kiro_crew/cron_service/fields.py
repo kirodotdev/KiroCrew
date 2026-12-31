@@ -738,6 +738,13 @@ def _still_theirs(job: CronJob, asked_for: dict[str, Any], *, by_owner: bool) ->
     return not changed or (by_owner and changed.issubset(_ROUTINE_OWNERS))
 
 
+def edited_since(run: CronJob, listed: CronJob) -> bool:
+    """Whether the routine that *run* fired is another one by now, as *listed*: somebody changed
+    what the owner can change of it, or it is none any more."""
+    owners = {*_ROUTINE_OWNERS, *_ROUTINE_KEEPS} - {"last_error"}  # which the run writes too
+    return not listed.works_in_apps or any(getattr(run, n) != getattr(listed, n) for n in owners)
+
+
 def take_owner_edits(job: CronJob, listed: CronJob | None) -> bool:
     """A routine's run *job* that has not begun does what the owner's edits since, in *listed*,
     say: the words, the mode and what the run is held to. Its time is its own. Whether there were any.
