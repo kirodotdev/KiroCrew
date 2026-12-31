@@ -319,6 +319,21 @@ describe('SecurityPanel - settings files changed outside the dashboard', () => {
     expect(within(theme).queryByTestId('config-pending-security-hint')).toBeNull()
   })
 
+  it('names turning on the shared Kiro sign-in in words', async () => {
+    await renderPanel({
+      ...ONE,
+      pending: [{
+        ...ONE.pending[0],
+        changes: [
+          { path: ['cron', 'share_kiro_sign_in'], change: 'changed', before: false, after: true },
+        ],
+      }],
+    })
+    const [on] = within(screen.getByTestId('config-pending-card')).getAllByRole('listitem')
+    expect(within(on).getByTestId('config-pending-security-hint'))
+      .toHaveTextContent(i18nT('pages.settings.securityPanel.configPending.hint_share_kiro_sign_in'))
+  })
+
   it('a deleted file says so, cannot be applied, and can be discarded', async () => {
     await renderPanel({
       ...ONE,
