@@ -41,12 +41,16 @@
 ; An empty file in an install for all users. It tells the app that runs there which install
 ; its update is for (runtime/update/win-prepare.js): the person's own can be there as well.
 !define KIRO_ALL_USERS_MARKER "resources\INSTALLED-FOR-ALL-USERS"
+; A progress bar that runs without an end (KiroToDisk).
+!define KIRO_GWL_STYLE -16
+!define KIRO_PBS_MARQUEE 0x08
+!define KIRO_PBM_SETMARQUEE 0x40A
 Var KiroNew       ; the folder with the complete new version, "" when there is none
 Var KiroOld       ; the folder the replaced version moves to
 Var KiroWhy       ; why there is no new version ("space", "path" or "files"), or the file that blocked the switch
 Var KiroHas       ; free megabytes at the last look
 Var KiroFiles
-Var KiroFlush     ; 1: KiroCount also has each file written to the disk (KiroNote)
+Var KiroFlush     ; 1: KiroCount also has each file written to the disk (KiroToDisk)
 Var KiroFrom
 Var KiroTo
 Var KiroInside
@@ -456,7 +460,7 @@ FunctionEnd
 
 ; Add the files below a folder to $KiroFiles. Names only, unless $KiroFlush is set:
 ; then Windows also writes out what it still holds of each file, without a wait for the
-; disk's own cache (2: FLUSH_FLAGS_NO_SYNC), which KiroNote empties once at the end.
+; disk's own cache (2: FLUSH_FLAGS_NO_SYNC), which KiroToDisk empties once at the end.
 Function KiroCount
   Exch $R0
   Push $R1
@@ -686,13 +690,25 @@ Function KiroTakeTurn
   Pop $0
 FunctionEnd
 
-; Note where the new version lies, for the update that a later quit starts. The note
-; outlives a restart of Windows and a power cut, so everything it names is written to the
-; disk first. Windows does that by itself within about half a minute; here it takes 8 s
-; in which nobody waits. An update that switches at once after unpacking does without:
-; the person waits for it, and a power cut in that half minute costs a run of Setup.
-Function KiroNote
+; Write every file of $KiroNew to the disk, and what NTFS notes about them. Windows does that by
+; itself within about half a minute, and a power cut before it leaves a version of files with
+; the right size and no content. So nothing takes a new version for complete before this: not
+; the note (KiroNote), and not the switch of a run that has just unpacked. It takes about 6 s.
+Function KiroToDisk
   Push $0
+  Push $1
+  Push $2
+  ${IfNot} ${Silent}
+    ; The unpacker has moved the bar. Nothing says how much of this is done, and a bar that
+    ; stands still looks like a hang, so it runs through again and again meanwhile. Without
+    ; a bar, or where Windows refuses the style, these calls change nothing.
+    FindWindow $1 "#32770" "" $HWNDPARENT
+    GetDlgItem $1 $1 1004
+    System::Call 'user32::GetWindowLongW(p r1, i ${KIRO_GWL_STYLE})i.r2'
+    IntOp $0 $2 | ${KIRO_PBS_MARQUEE}
+    System::Call 'user32::SetWindowLongW(p r1, i ${KIRO_GWL_STYLE}, i r0)'
+    SendMessage $1 ${KIRO_PBM_SETMARQUEE} 1 0
+  ${EndIf}
   StrCpy $KiroFlush 1
   Push "$KiroNew"
   Call KiroCountVersion
@@ -700,10 +716,22 @@ Function KiroNote
   System::Call 'kernel32::CreateFileW(w "$KiroNew\resources\payload-files.txt", i 0x40000000, i 7, p 0, i 3, i 0, p 0)p.r0'
   System::Call 'kernel32::FlushFileBuffers(p r0)'
   System::Call 'kernel32::CloseHandle(p r0)'
+  ${IfNot} ${Silent}
+    SendMessage $1 ${KIRO_PBM_SETMARQUEE} 0 0
+    System::Call 'user32::SetWindowLongW(p r1, i ${KIRO_GWL_STYLE}, i r2)'
+  ${EndIf}
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; Note where the new version lies, for the update that a later quit starts. The note
+; outlives a restart of Windows and a power cut, so what it names is on the disk first.
+Function KiroNote
+  Call KiroToDisk
   WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}\Prepared" Folder "$KiroNew"
   WriteRegDWORD HKCU "${INSTALL_REGISTRY_KEY}\Prepared" Files $KiroFiles
   WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}\Prepared" Build "${APP_64_HASH}"
-  Pop $0
 FunctionEnd
 
 ; Set $KiroNew when a version that KiroNote noted is this build and still complete.
@@ -1182,6 +1210,12 @@ FunctionEnd
     ${EndIf}
     ${If} $KiroNew == ""
       Call KiroUnpack
+      ${If} $KiroNew != ""
+        ; Before the look at what runs, which has to be the last thing before the switch. A
+        ; version the app has prepared is on the disk already, so the person waits for this
+        ; only here: in a first install, a run by hand, and one update from before --prepare.
+        Call KiroToDisk
+      ${EndIf}
     ${EndIf}
     ${If} $KiroNew != ""
       ${If} $KiroVisibleUpdate == 1
