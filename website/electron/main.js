@@ -74,7 +74,7 @@ const { armCrashCollector, collectCrashReports } = require("./crash-collector");
 const { initGpuPolicy } = require("./disable-gpu");
 const { applyAuthServerAllowlist } = require("./auth-allowlist");
 const { initGpuCrashFallback } = require("./gpu-crash-fallback");
-const { isRelaunching, comesBack, watchRelaunch, relaunchAsChild } = require("./relaunch-intent");
+const { isRelaunching, restartKind, comesBack, watchRelaunch, relaunchAsChild } = require("./relaunch-intent");
 const { opensBehind, takeOpenedBehind } = require("./opened-behind");
 const { createQuitHold } = require("./quit-hold");
 const { cancelPendingTrayHide } = require("./hide-to-tray");
@@ -1484,7 +1484,7 @@ app.on("before-quit", () => {
   if (sessionEndStop.claimQuitStop()) {
     quitHold.until(gateway.stopOnQuit({
       userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching(),
-      restart: isRelaunching(),
+      restart: restartKind(),
     }));
   }
 });

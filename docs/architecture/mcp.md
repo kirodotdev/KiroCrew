@@ -4439,6 +4439,15 @@ the turn to be one the person sent (`_turn_user_sent`, set from
 `_directive_user_origin` the same way): a loop wake, a cron or app injection, a
 `session_send`, a subagent completion and a Bot's hidden first-welcome
 kickoff are refused with 403 `not_user_turn`, while their reads still answer.
+One gateway turn may still raise a card: the turn that continues, after a press, a
+card a person's request raised in the same chat (its row's `injectKind: card_result`
+and `cardIds`, and the card's private `raised_on_person_turn`, or for a restart card a
+chat joined, its private `person_asked_in`; `handlers.guide_turn_origin`), and only for
+the card-raising operations. Every
+card tool answers `not_user_turn`, `unattended_caller`, `subagent_caller` and
+`app_caller` with one sentence (`change_card_asks.NO_PERSON_ASKED`: only a person can
+ask for a change to Kiro Crew; tell the user what you found and let them ask in a
+chat), so the agent tells the person instead of retrying from another turn.
 `guide_start` does not need the person's own turn: its offer is a card that does
 nothing until they press Start, and nothing a guide carries takes effect without
 another press of theirs (`crewmate.create` only opens the New Bot form with the
@@ -4694,7 +4703,13 @@ Selectable Models' hidden models) takes `op` (`add`/`remove`) and one `item`
 instead of `value`, and writes the Settings page's own one-item delta key
 (`model_picker_hidden_models_add`/`_remove`) to `PUT /api/dashboard/config`;
 `find_setting` reports it as `value_type: "string_list"`, its undo is the
-reverse delta, and its risk is `normal`. `schedule.create` takes exactly one of
+reverse delta, and its risk is `normal`. A `setting.change` on a setting the config
+schema marks `restart=True` (`find_setting`'s `restart_required`) is not a card of its
+own: it joins the gateway's one pending restart card, `restart.gateway`, which
+`propose_change` cannot name (403 `use_setting_change`), and its optional
+`after_restart_note` (at most 1,000 characters) is what this chat's turn after the
+restart starts with ([learn-cron-dashboard](../system-specs/modules/learn-cron-dashboard.md),
+"A change that needs a restart is one restart card"). `schedule.create` takes exactly one of
 `cron_expr` (recurring) or `at` (one-time: a local ISO-8601 date-time with no
 offset, read in the card's `timezone`, else the configured zone). For `at` the
 gateway resolves the instant (`change_cards.one_shot_context`; a time already
@@ -4933,7 +4948,9 @@ loop when the slot was popped) or a persisted `closed` flag read off-loop throug
 reopen, an unreadable metadata record -- reads OPEN and keeps its proposal; there
 is no fallback to `get_slot` or `slot_exists`, whose absence a restore-window read
 would misread as closure. Cards reach owners as `card_update` frames, and their outcomes reach the
-proposing slot's next turn as a `[CHANGE CARD RESULTS]` block; a turn that starts
+proposing slot's next turn as a `[CHANGE CARD RESULTS]` block. A person's Apply, failed
+Apply or Undo starts that turn itself once the chat is idle (`dashboard/card_continuation.py`;
+a Bot's own thread gets its `[User action]` note instead, and a Decline starts none); a turn that starts
 while one of the slot's cards is still open gets that block with a line telling it to
 read `get_change_status` before it states the card's status or its model, since a
 press during the turn reaches neither. Each card (and each

@@ -179,6 +179,7 @@ THE_END = (
     "kiro_crew.connected_computers.disable",
     "kiro_crew.connections.warm",
     "kiro_crew.dashboard.goal_reminder",
+    "kiro_crew.dashboard.pending_restart",
     "kiro_crew.dashboard.stale_wake",
     "kiro_crew.dashboard.stop_report_hold",
     "kiro_crew.diag.recorder",

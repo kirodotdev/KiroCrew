@@ -1162,8 +1162,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
 
     if name == "propose_change":
         body = {"kind": args.get("kind"), "params": args.get("params")}
-        if args.get("reason"):
-            body["reason"] = args["reason"]
+        for field in ("reason", "after_restart_note"):
+            if args.get(field):
+                body[field] = args[field]
         d = _post("/api/cards/agent/propose", body, session_key=sk)
         if d.get("transport_error"):
             # The reply was lost after the request may have reached the gateway, so
@@ -1173,7 +1174,18 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                 "chat. Check it with get_change_status or look at this chat before you ask "
                 "again; if it is there, do not propose it again."
             )
-        return _error_for(name, d) or _render({**d, "next": _offer_next(d, "change")})
+        if d.get("error"):
+            from kiro_crew.change_card_asks import refusal_for
+
+            if no_person := refusal_for(d):
+                return no_person
+        if refused := _error_for(name, d):
+            return refused
+        # A joined restart card also holds other chats' changes: say so first, with
+        # this chat's own lines, so they are not read as changes nobody asked for.
+        shared = d.pop("shared_card", None)
+        lead = f"{shared} " if isinstance(shared, str) and shared else ""
+        return _render({**d, "next": lead + _offer_next(d, "change")})
 
     if name == "get_change_status":
         path = "/api/cards/agent/status"

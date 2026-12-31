@@ -806,6 +806,9 @@ async def steer_into_running_turn(
         # (``update_self``), so the turn counts as one the user did not send.
         # Set before the RPC for the reason above; ``chat_runner`` resets it.
         slot._turn_user_sent = False
+        from kiro_crew.dashboard.handlers.guide_turn_origin import note_other_voice
+
+        note_other_voice(slot)
     elif not channel_origin:
         slot._turn_person_asked = True
     vouched = not owner_origin and creator_vouches(state, slot, sender_key)
