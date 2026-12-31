@@ -1386,7 +1386,7 @@ def _matching_entries(folder: str, memo: dict, stop: threading.Event) -> dict[st
     the literal spelling stands for it, as before the case expansion. shortcut: a folder
     this user's agent made unlistable keeps its case variants unknown; telling that from
     another account's folder (a second Windows profile, ``/home``) needs more than the
-    owner a mount reports, see #63274. Stops, by raising, once *stop* is set.
+    owner a mount reports. Stops, by raising, once *stop* is set.
     """
     _match_fold = str.casefold  # this line's name gate compares casefolded paths
 
