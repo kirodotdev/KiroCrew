@@ -383,10 +383,10 @@ describe('chat sidebar — Resume all interrupted sessions', () => {
     resumeAll.mockResolvedValue({ ok: true, total: 1, run_id: 'run-w' })
     const { getByTestId, getAllByTitle, queryAllByTitle } = renderSidebar([slot('a', { interrupted: true, title: 'Parser' })])
     await settle()
-    expect(getAllByTitle('Turn interrupted · Resume')).toHaveLength(1)
+    expect(getAllByTitle('Message interrupted')).toHaveLength(1)
     await act(async () => { fireEvent.click(getByTestId('resume-all-button')) })
-    await waitFor(() => expect(getAllByTitle('Turn interrupted · Waiting to resume')).toHaveLength(1))
-    expect(queryAllByTitle('Turn interrupted · Resume')).toHaveLength(0)
+    await waitFor(() => expect(getAllByTitle('Message interrupted · Waiting to resume')).toHaveLength(1))
+    expect(queryAllByTitle('Message interrupted')).toHaveLength(0)
     // A state, not a dimmed action: full opacity in the muted ink.
     const button = getByTestId('resume-all-button')
     expect(button.className).toContain('text-muted')
@@ -395,7 +395,7 @@ describe('chat sidebar — Resume all interrupted sessions', () => {
     act(() => {
       window.dispatchEvent(new CustomEvent(RESUME_ALL_DONE_EVENT, { detail: { ok: true, run_id: 'run-w', total: 1, resumed: [], skipped: [{ slot: 'a', code: 'turn_not_failed' }], failed: [] } }))
     })
-    await waitFor(() => expect(getAllByTitle('Turn interrupted · Resume')).toHaveLength(1))
+    await waitFor(() => expect(getAllByTitle('Message interrupted')).toHaveLength(1))
     vi.useRealTimers()
   })
 

@@ -435,8 +435,8 @@ class TestExtractionOnKas:
         finally:
             await pool.shutdown()
         assert str(caught.value) == (
-            "Couldn't add the document because your organization's security settings are blocking "
-            "Kiro. If you're not on your organization's network or VPN, connect and try again. If "
+            "Couldn't add the document because your organization's security rules don't allow this "
+            "connection to Kiro. Connect to your organization's network or VPN, then try again. If "
             "that doesn't help, ask your admin to allow Kiro."
         )
 

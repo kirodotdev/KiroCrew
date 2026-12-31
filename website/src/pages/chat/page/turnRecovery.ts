@@ -13,7 +13,7 @@ import { selectContinuable, selectResumeInterrupted, selectTrailingSendUnconfirm
 import type { ChatMessage } from '../../../types'
 import { KIRO_SIGN_IN_PATH } from '../../developer/kiroSignInLink'
 import { memberCapabilitiesLink, type CapabilityFix, type FreshSessionState, type RepairImagesState } from '../ErrorCard'
-import { authRequiredIsNewest, newestErrorOwnsRecovery } from '../transcriptRenderers'
+import { authRequiredIsNewest, messageNeverGotThrough, newestErrorOwnsRecovery } from '../transcriptRenderers'
 
 /** A slot's repair-images state and the error row it was pressed for. */
 interface RepairImagesEntry { state: RepairImagesState; row: string }
@@ -160,6 +160,7 @@ export function useTurnRecovery({
   // A sign-in error keeps Resume (it works once the sign-in lands); only the
   // composer's hint names the sign-in first. The panes read the same predicate.
   const resumeAfterSignIn = authRequiredIsNewest(messages)
+  const resumeRetries = messageNeverGotThrough(messages)
 
   // The fix on a `context_overflow` row: drop the native conversation so the
   // next message starts a fresh one from a text summary of this chat. One entry
@@ -281,7 +282,7 @@ export function useTurnRecovery({
   return {
     continuable, interrupted, sendUnconfirmed, continuing, handleContinue,
     openModelPickerFromError, openProjectPickerFromError, openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openTurnLimitSetting,
-    cardOwnsRecovery, resumeAfterSignIn,
+    cardOwnsRecovery, resumeAfterSignIn, resumeRetries,
     freshSession, handleFreshSession,
     repairImages, handleRepairImages,
   }

@@ -37,7 +37,7 @@ import ThinkingBlock from './ThinkingBlock'
 import ToolCallLine from './ToolCallLine'
 import NudgeCard, { nudgeMatchesLoop } from './NudgeCard'
 import ConversationCard, { CARD_ROLE, changeCardShownAgainBelow } from '../../cards/ConversationCard'
-import RecoveryCard, { opensTurn, resolveNoteCard } from './RecoveryCard'
+import RecoveryCard, { isResumePress, opensTurn, resolveNoteCard } from './RecoveryCard'
 import { SystemNoticeRow } from './CompactionCard'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import SkillLoadCard, { isSkillLoadRow } from './SkillLoadCard'
@@ -45,7 +45,7 @@ import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAge
 import { isFeatureRequestRow } from '../../prompts/featureRequest'
 import { feedbackTracker } from '../../feedbackTracker'
 import NoticeCard from './NoticeCard'
-import { installRemovedCanRestart, isKasSignedOut, isKiroProfileGone, resolveGatewayNotice, toolLimitsOpensHarnessSetting } from './gatewayNotice'
+import { installRemovedCanRestart, isKasSignedOut, isKiroProfileGone, isNeverSentNotice, resolveGatewayNotice, toolLimitsOpensHarnessSetting } from './gatewayNotice'
 import KiroProfileGoneChooser from './KiroProfileGoneChooser'
 import { selectErrorRuns } from './errorRuns'
 import CrewDispatchNoticeCard from './CrewDispatchNoticeCard'
@@ -463,6 +463,30 @@ export function authRequiredIsNewest(messages: readonly ChatMessage[]): boolean 
     if (followsUpError(messages, idx, j)) return false
   }
   return isAuthRequired(messages[idx]) || isKiroCliSignIn(messages[idx])
+}
+
+/** True when the newest error stopped the message before the agent got it: the
+ *  error is one of a refused start or sign-in, and no row since the message shows
+ *  work. The card and the composer then say Retry; otherwise the agent had begun,
+ *  and they say Resume. A Resume press and another such error are looked through,
+ *  so a second try reads the same. Any row this does not know counts as work. */
+export function messageNeverGotThrough(messages: readonly ChatMessage[]): boolean {
+  const idx = lastErrorIndex(messages)
+  if (idx < 0) return false
+  for (let j = idx + 1; j < messages.length; j++) {
+    if (followsUpError(messages, idx, j)) return false
+  }
+  for (let j = idx; j >= 0; j--) {
+    const row = messages[j]
+    if (row.role === 'error') {
+      if (!isNeverSentNotice(row) && !isSessionStartFailed(row)) return false
+    } else if (opensTurn(row)) {
+      return true
+    } else if (row.role !== 'notice' && row.role !== 'system' && !isResumePress(row) && !isSystemNoticeRow(row) && !isGatewaySubagentCard(row)) {
+      return false
+    }
+  }
+  return false
 }
 
 /** Index of the last `error` row, so only that one offers Continue. Derived
@@ -1029,6 +1053,7 @@ export function createTranscriptRenderers(
         // Signed in since this row: Resume, with the kept sign-in button,
         // reruns its turn in this chat, with copy that says so.
         const signInWorks = authRequired && onContinue !== undefined
+        const retries = onContinue !== undefined && messageNeverGotThrough(ctx.messages)
         // The project switch fixes the chat's current state, so only the newest
         // unresolved project-changed row offers it; an older one is settled.
         const projectSwitch =
@@ -1039,8 +1064,9 @@ export function createTranscriptRenderers(
             resumeContent={
               signInWorks
                 ? i18nT('pages.chat.errorCard.retry_kas_signed_in')
-                : transient?.card === 'error' ? transient.resumeText : undefined
+                : transient?.card === 'error' ? (retries ? transient.retryText : transient.resumeText) : undefined
             }
+            retries={retries}
             meta={toolLimitsRow.meta}
             onContinue={onContinue}
             sessionStartRepeat={sessionStartRepeat}

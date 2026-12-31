@@ -95,7 +95,7 @@ export function KiroProfileChange({ disabled = false, auto = false }: { disabled
   const failureText = noProfile
     ? i18nT('components.kasLogin.no_kiro_profile_body')
     : blocked
-      ? i18nT('pages.chat.gatewayNotice.organization_blocked')
+      ? i18nT('pages.developer.kiroSignInCard.change_profile_blocked')
       : failure ? signInErrorText(failure) : ''
   const cannotChatOnKas = noProfile || blocked || beginCode === 'sign_in_expired'
   // Same config read (and key) as the card: on KAS every agent runs as this sign-in.

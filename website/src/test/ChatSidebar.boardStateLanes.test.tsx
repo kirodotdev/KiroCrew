@@ -374,7 +374,7 @@ describe('board state lanes: queued children', () => {
       store.dispatch(sseSubagentQueued({ slot: 'chat-queued', queued: 1 }))
     })
     const row = container.querySelector('[data-slot-key="chat-queued"]')
-    expect(row?.textContent).toContain('Turn interrupted')
+    expect(row?.textContent).toContain('Message interrupted')
   })
 
   it('clears a ghost queued count on a session that is not open when a slots push says 0', async () => {

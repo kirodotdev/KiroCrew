@@ -211,6 +211,7 @@ function ChatInput({
   continuable = false,
   continueIsRecovery = false,
   resumeAfterSignIn = false,
+  resumeRetries = false,
   restoredQueueCount = 0,
   onContinue,
   continuing = false,
@@ -604,8 +605,11 @@ function ChatInput({
     ? i18nT('components.chatInput.turn_interrupted_restored_queue', { count: restoredQueueCount })
     : i18nT(restoredQueueCount === 1 ? 'components.chatInput.turn_interrupted_restored_card'
       : resumeAfterSignIn ? 'components.chatInput.turn_interrupted_sign_in_first'
+      : resumeRetries ? 'components.chatInput.message_failed_press_retry'
       : 'components.chatInput.turn_interrupted_press_resume')
-  const continueLabel = i18nT(continueIsRecovery
+  // The restored-queue hint names Resume, so the button keeps that word beside it.
+  const saysRetry = resumeRetries && restoredQueueCount === 0
+  const continueLabel = i18nT(saysRetry ? 'pages.chat.errorCard.retry' : continueIsRecovery
     ? 'components.chatInput.resume_interrupted_turn'
     : 'components.chatInput.continue_thread')
   // A peer session's threshold is the peer's; this machine has none to show.
@@ -1699,7 +1703,7 @@ function ChatInput({
                   {...offlineProps(connected, i18nT('utils.offline.continue'), continueLabel, gatewayConnecting)}
                 >
                   {continuing ? <Loader2 size={14} className="animate-spin" /> : <RotateCw size={14} />}
-                  {i18nT('components.chatInput.resume')}
+                  {i18nT(saysRetry ? 'pages.chat.errorCard.retry' : 'components.chatInput.resume')}
                 </button>
               ) : (
               <button

@@ -39,7 +39,10 @@ from kiro_crew.auth.login.endpoints import (
     IdcProfile,
     oidc_url,
 )
-from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT, blocked_by_organization
+from kiro_crew.auth.organization_block import (
+    ORGANIZATION_BLOCKED_SIGN_IN_TEXT,
+    blocked_by_organization,
+)
 from kiro_crew.auth.store import KasToken
 from kiro_crew.http_proxy import resolve_proxy
 
@@ -63,7 +66,7 @@ class OrganizationBlockedError(BuilderIdAuthError):
     """The organization's own network or key rule refused the sign-in."""
 
     def __init__(self) -> None:
-        super().__init__(ORGANIZATION_BLOCKED_TEXT)
+        super().__init__(ORGANIZATION_BLOCKED_SIGN_IN_TEXT)
 
 
 class StartUrlRejectedError(BuilderIdAuthError):

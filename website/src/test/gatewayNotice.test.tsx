@@ -420,6 +420,7 @@ describe('the other gateway status-row families', () => {
       card: 'error',
       text: GN.signed_in_refused,
       resumeText: en.pages.chat.errorCard.retry_signed_in_refused,
+      retryText: en.pages.chat.errorCard.unsent_signed_in_refused,
     })
     expect(resolveGatewayNotice(errorRow('session_stuck'), [], 0)).toEqual({ card: 'error', text: GN.session_stuck.replace('{{detail}}', '') })
   })
@@ -1085,11 +1086,14 @@ describe('the row of a Kiro the organization blocks', () => {
   it.each([
     ['by its token', msg('error', { content: 'x', meta: { notice: 'organization_blocked' } } as Partial<ChatMessage>)],
     ['by the fixed sentence of a send refused before its turn', msg('error', { content: GN.organization_blocked })],
+    ['by the sentence an older gateway saved', msg('error', { content: "Your organization's security settings are blocking Kiro. If you're not on your organization's network or VPN, connect and try again. If that doesn't help, ask your admin to allow Kiro." })],
   ])('names the admin, %s', async (_name, row) => {
     await i18next.changeLanguage('ja')
     expect(resolveGatewayNotice(row, [row], 0)).toEqual({
       card: 'error',
       text: i18next.t('pages.chat.gatewayNotice.organization_blocked'),
+      resumeText: i18next.t('pages.chat.errorCard.retry_organization_blocked'),
+      retryText: i18next.t('pages.chat.errorCard.unsent_organization_blocked'),
     })
   })
 })
@@ -1168,5 +1172,19 @@ describe('the rows for refused or unloadable cloud credentials', () => {
       card: 'error',
       text: i18next.t('pages.chat.gatewayNotice.credentials_reload_failed', { detail: provider }),
     })
+  })
+})
+
+describe('the button and the words of a blocked message', () => {
+  const blocked = msg('error', { content: 'x', meta: { notice: 'organization_blocked' } } as Partial<ChatMessage>)
+  const user = msg('user', { content: 'check the notes' })
+  it.each([
+    ['Retry when the agent never had the message', [user, blocked], 'Retry'],
+    ['Resume when the agent had begun', [user, msg('assistant', { content: 'Looking' }), blocked], 'Resume'],
+  ])('%s', (_name, rows, word) => {
+    renderWith(mainRegistry, blocked, { messages: rows, index: rows.length - 1 })
+    expect(screen.getByTestId('error-card-continue')).toHaveTextContent(new RegExp(`^${word}$`))
+    expect(screen.getByTestId('error-card')).toHaveTextContent(`then press ${word}.`)
+    cleanup()
   })
 })

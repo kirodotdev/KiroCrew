@@ -2,9 +2,7 @@
  *
  *  The run resumes a few sessions at a time and starts the next as an earlier one
  *  ends, so a candidate can sit interrupted for a while after the press. Its
- *  sidebar row would still say "Turn interrupted · Resume" and invite a press the
- *  run is about to make. The row reads this set instead and says the session is
- *  waiting. `useResumeAll` writes it from the keys it counted at the press and
+ *  sidebar row reads this set and says the session is waiting to resume. `useResumeAll` writes it from the keys it counted at the press and
  *  empties it when the run's outcome arrives or the wait ends; a row reads only
  *  its own key, so a change re-renders the rows whose answer changed. */
 import { useSyncExternalStore } from 'react'

@@ -343,6 +343,23 @@ const RESUME_KEY = {
   tool_stalled_give_up: 'pages.chat.errorCard.retry_tool_stalled',
   tools_not_ready: 'pages.chat.errorCard.retry_tools_not_ready',
   kiro_profile_gone: 'pages.chat.errorCard.retry_kiro_profile_gone',
+  organization_blocked: 'pages.chat.errorCard.retry_organization_blocked',
+} as const satisfies Partial<Record<GatewayNoticeToken, string>>
+
+/**
+ * Errors that stop a message before the agent gets it: the start or the sign-in
+ * was refused. Their card says Retry, unless the agent had already worked on the
+ * message (`messageNeverGotThrough`). A lost connection, a stall and a busy
+ * session are not here: the agent may have had the message.
+ */
+const NEVER_SENT: ReadonlySet<GatewayNoticeToken> = new Set<GatewayNoticeToken>([
+  'organization_blocked', 'sign_in_not_renewed', 'signed_in_refused', 'tools_not_ready',
+])
+
+/** Copy that names the Retry button, for a token whose own copy sends the message again by hand. */
+const RETRY_KEY = {
+  signed_in_refused: 'pages.chat.errorCard.unsent_signed_in_refused',
+  organization_blocked: 'pages.chat.errorCard.unsent_organization_blocked',
 } as const satisfies Partial<Record<GatewayNoticeToken, string>>
 
 const RESTORED_KEY = 'pages.chat.transientNotice.restored'
@@ -525,6 +542,7 @@ const LEGACY: readonly Legacy[] = [
   { re: /^⟳ Tool appeared stalled — please retry\.$/u, token: 'tool_stalled_give_up' },
   // The gateway's fixed sentence for a send it refused before the turn: that row has no token.
   { re: /^Your organization's security settings are blocking Kiro\. If you're not on your organization's network or VPN, connect and try again\. If that doesn't help, ask your admin to allow Kiro\.$/u, token: 'organization_blocked' },
+  { re: /^Your message failed because your organization's security rules don't allow this connection to Kiro\. Connect to your organization's network or VPN, then try again\. If that doesn't help, ask your admin to allow Kiro\.$/u, token: 'organization_blocked' },
   { re: /^Session stuck(?<detail> \(exit -?\d+\))? — please start a new chat\.$/u, token: 'session_stuck' },
   {
     re: /^The agent process this chat shares kept restarting(?<detail> \(exit -?\d+\))? — please retry\.$/u,
@@ -1109,11 +1127,13 @@ export type GatewayNotice =
       /**
        * The person has to act (or the family keeps its red card): the row keeps
        * the ErrorCard, and with it the Continue affordance the host may attach.
-       * `resumeText` is the same notice worded for a row that offers Resume.
+       * `resumeText` is the same notice worded for a row that offers Resume,
+       * `retryText` for one that offers Retry.
        */
       card: 'error'
       text: string
       resumeText?: string
+      retryText?: string
     }
 
 /** How THIS recovery ended, as far as the transcript below the notice shows. */
@@ -1202,6 +1222,12 @@ export function isKasSignedOut(m: ChatMessage): boolean {
   return shapeOf(m)?.token === 'kas_signed_out'
 }
 
+/** True for an error row that stopped its message before the agent got it (`NEVER_SENT`). */
+export function isNeverSentNotice(m: ChatMessage): boolean {
+  const token = m.role === 'error' ? shapeOf(m)?.token : undefined
+  return token !== undefined && NEVER_SENT.has(token)
+}
+
 /** True for the row of a chat whose chosen Kiro profile was deleted. */
 export function isKiroProfileGone(m: ChatMessage): boolean {
   return shapeOf(m)?.token === 'kiro_profile_gone'
@@ -1264,7 +1290,15 @@ export function resolveGatewayNotice(
     }
     // Worded by token alone: a wording's own Resume copy is for `resumeProseFor`.
     const resumeText = resumeTextOf({ token: shape.token, args: shape.args })
-    return { card: 'error', text: copyOf(shape), ...(resumeText ? { resumeText } : {}) }
+    const retryText = shape.token in RETRY_KEY
+      ? i18nT(RETRY_KEY[shape.token as keyof typeof RETRY_KEY])
+      : NEVER_SENT.has(shape.token) ? copyOf(shape) : undefined
+    return {
+      card: 'error',
+      text: copyOf(shape),
+      ...(resumeText ? { resumeText } : {}),
+      ...(retryText ? { retryText } : {}),
+    }
   }
   const outcome = outcomeAfter(messages, index)
   const settled = shape.token in SETTLED_KEY ? SETTLED_KEY[shape.token as keyof typeof SETTLED_KEY] : undefined

@@ -31,11 +31,12 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _DENIED = {"error": "access_denied", "error_description": "Access denied"}
 _BLOCKED = "organization_blocked"
-_TEXT = (
-    "Your organization's security settings are blocking Kiro. If you're not on your "
-    "organization's network or VPN, connect and try again. If that doesn't help, ask your "
-    "admin to allow Kiro."
+_WHY = (
+    "your organization's security rules don't allow this connection to Kiro. Connect to your "
+    "organization's network or VPN, then try again. If that doesn't help, ask your admin to "
+    "allow Kiro."
 )
+_TEXT = f"Your message failed because {_WHY}"
 
 #: An answer that names the organization's rule by its reason.
 _RULES = [
@@ -138,7 +139,7 @@ async def test_a_rule_met_while_signing_in_is_named(tmp_path, issuer, body):
             issuer.answers = {step: (400, body)}
             with pytest.raises(builder_id.BuilderIdAuthError) as refused:
                 await _sign_in(login)
-            assert str(refused.value) == _TEXT
+            assert str(refused.value) == f"You can't sign in because {_WHY}"
         await login.close()
 
 

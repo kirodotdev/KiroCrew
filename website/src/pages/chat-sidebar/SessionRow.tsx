@@ -1103,7 +1103,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             ? i18nT('pages.chatSidebar.loop_waiting_cycle', { count: fmtNumber(goalLoop.cycleCount), total: fmtNumber(goalLoop.maxCycles) })
             : i18nT('pages.chatSidebar.loop_waiting_cycle_2', { count: fmtNumber(goalLoop.cycleCount) }))
           : i18nT('pages.chatSidebar.loop_waiting_monitor')}`
-        case 'interrupted': return i18nT('pages.chat.recoveryCard.turn_interrupted')
+        case 'interrupted': return interruptedLabel
         case 'crew_stalled': return i18nT('pages.chatSidebar.crew_work_stalled_title', { count: crewWork?.stalled ?? 0 })
         case 'crew_running': return crewRunningText
         case 'crew_waiting': return i18nT('pages.chatSidebar.crew_work_waiting_title', { count: crewWork?.moving ?? 0 })

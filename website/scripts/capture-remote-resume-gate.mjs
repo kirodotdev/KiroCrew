@@ -51,7 +51,7 @@ const PROJECT = '/home/user/workspace/KiroCrew'
 /** en.json — read from the catalog rather than paraphrased, so a copy change
  *  fails this harness instead of silently passing against stale wording. */
 const RESUME_WORD = 'Resume'
-const TURN_INTERRUPTED = 'Turn interrupted'
+const TURN_INTERRUPTED = 'Message interrupted'
 const PRESS_RESUME = 'Last turn was interrupted — press Resume, or just type'
 
 const now = () => Date.now() / 1000
@@ -319,10 +319,10 @@ if (boundRow.includes(RESUME_WORD)) {
 } else {
   ok('crew-bound row drops the Resume instruction')
 }
-if (!localRow.includes(`${TURN_INTERRUPTED} · ${RESUME_WORD}`)) {
-  fail(`the local row lost its "${TURN_INTERRUPTED} · ${RESUME_WORD}" label: ${JSON.stringify(localRow)}`)
+if (!localRow.includes(TURN_INTERRUPTED)) {
+  fail(`the local row lost its "${TURN_INTERRUPTED}" label: ${JSON.stringify(localRow)}`)
 } else {
-  ok('local row keeps the full marker + instruction')
+  ok('local row keeps the interruption marker')
 }
 
 const sidebar = await page.evaluate(() => {

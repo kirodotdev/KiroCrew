@@ -480,9 +480,10 @@ by-flavor are not.
 An organization's own network or key rule can refuse Kiro. `auth/organization_block`
 tells it by the typed `reason` beside the error code, in an SSO-OIDC or a profile list
 answer, and never reads the message. A declined sign-in, an expired code and a revoked
-grant name no such reason and keep their answers. The text shows
-everywhere (`ORGANIZATION_BLOCKED_TEXT`): connect to the organization's network or VPN and
-try again, else ask the admin.
+grant name no such reason and keep their answers. The steps are the
+same everywhere (`ORGANIZATION_BLOCKED_WHY`: connect to the organization's network or VPN,
+then try again, else ask the admin), after a lead that names what failed: a message
+(`ORGANIZATION_BLOCKED_TEXT`), a sign-in, a profile change or a Knowledge document.
 Limit: a rule first met by a chat, with a token that needs no renewal, has no typed reason
 here and keeps its own error.
 

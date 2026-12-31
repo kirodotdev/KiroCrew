@@ -36,7 +36,7 @@ clears it on every path out of the window. The slots projection reads that same
 `running` (`slot_projection.turn_in_flight`, which adds the linked session's
 turn lease) for the row's `running` and `interrupted`, so the trailing user row
 of a reserved first turn is a turn on its way, not one a restart cut off, and the
-row never reads "Turn interrupted" across the hold; the bulk Resume's candidate
+row never reads as interrupted across the hold; the bulk Resume's candidate
 set (`chat_resume_all.collect_interrupted_idle`) reads the same predicate, so
 the banner's count and the server's total agree. Because a frame pushed inside
 either reserved window (the fair-admission await, the link hold) reads the slot

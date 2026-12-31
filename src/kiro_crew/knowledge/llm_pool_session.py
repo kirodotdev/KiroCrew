@@ -75,10 +75,10 @@ class KnowledgeOrganizationBlocked(_pool.KnowledgeHarnessUnavailable):
     code = "knowledge_organization_blocked"
 
     def __init__(self) -> None:
-        from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT as why
+        from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_WHY
 
         # Skip the parent's LTS text: this is not a build refusal.
-        RuntimeError.__init__(self, f"Couldn't add the document because {why[0].lower()}{why[1:]}")
+        RuntimeError.__init__(self, f"Couldn't add the document because {ORGANIZATION_BLOCKED_WHY}")
 
 
 class KnowledgeHostMemoryCritical(_pool.KnowledgeHarnessUnavailable):

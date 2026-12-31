@@ -125,6 +125,17 @@ describe('ChatInput continue affordance', () => {
     expect(input).toHaveAttribute('placeholder', i18nT('components.chatInput.turn_interrupted_restored_card'))
   })
 
+  it('says Retry when the message never got to the agent, and Resume beside the restored-queue wording', () => {
+    const { rerender } = renderWithProviders(
+      <ChatInput {...defaultProps} continuable continueIsRecovery resumeRetries onContinue={vi.fn()} />,
+    )
+    const input = screen.getByLabelText('Message input')
+    expect(input).toHaveAttribute('placeholder', 'Your last message failed — press Retry, or just type')
+    expect(screen.getByTestId('composer-continue')).toHaveTextContent(/^Retry$/)
+    rerender(<ChatInput {...defaultProps} continuable continueIsRecovery resumeRetries restoredQueueCount={1} onContinue={vi.fn()} />)
+    expect(screen.getByTestId('composer-continue')).toHaveTextContent(/^Resume$/)
+  })
+
   it('keeps the ordinary placeholder when the turn is not resumable', () => {
     renderWithProviders(<ChatInput {...defaultProps} />)
     expect(screen.getByPlaceholderText(/\/command/)).toBeInTheDocument()

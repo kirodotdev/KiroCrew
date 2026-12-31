@@ -435,7 +435,7 @@ async def _run_device_login(
     from kiro_crew.auth.login.device import DeviceAuthError
     from kiro_crew.auth.organization_block import (
         ORGANIZATION_BLOCKED_CODE,
-        ORGANIZATION_BLOCKED_TEXT,
+        ORGANIZATION_BLOCKED_SIGN_IN_TEXT,
     )
     from kiro_crew.auth.service import (
         InvalidRegionError,
@@ -538,7 +538,7 @@ async def _run_device_login(
                 line = _refusal_line(result.get("refusal"))
             plain = _FAILURE_TEXT.get(code)
             if code == ORGANIZATION_BLOCKED_CODE:
-                plain = ORGANIZATION_BLOCKED_TEXT
+                plain = ORGANIZATION_BLOCKED_SIGN_IN_TEXT
             if line:
                 print(line, file=sys.stderr)
             elif plain:

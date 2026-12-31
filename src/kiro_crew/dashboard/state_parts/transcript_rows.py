@@ -639,6 +639,45 @@ def is_interruption_stale(messages: list[dict], now: float) -> bool:
 _SIGN_IN_KINDS = ("auth_required", "kiro_cli_sign_in")
 
 
+#: ``cut_turn._CUT_KINDS``, the rows a restart or a close leaves, spelled here as
+#: ``_SIGN_IN_KINDS`` is (``test_newest_error_is_sign_in.py`` pins them equal).
+_CUT_OFF_KINDS = ("gateway_restart_interruption", "chat_close_interruption")
+
+
+def _newest_error_row(messages: list[dict]) -> dict | None:
+    """The newest error row, or ``None`` when a reply or a new turn follows it."""
+    for m in newest_first_past_file_changes_row(messages):
+        role = m.get("role")
+        if role == "error":
+            return m
+        if is_gateway_subagent_card(m):
+            continue
+        meta = m.get("meta")
+        if not isinstance(meta, dict):
+            meta = {}
+        if role in ("assistant", "nudge", "subagent") or (role == "user" and not meta.get("steer")):
+            return None
+        if role == "inject" and meta.get("injectKind") in TURN_OPENING_INJECT_KINDS:
+            return None
+    return None
+
+
+def _row_kind_in(row: dict, kinds: tuple[str, ...]) -> bool:
+    """Whether *row*'s kind, at its top level (a rebuilt row) or in its meta, is one of *kinds*."""
+    meta = row.get("meta")
+    return row.get("kind") in kinds or (isinstance(meta, dict) and meta.get("kind") in kinds)
+
+
+def newest_error_is_failure(messages: list[dict]) -> bool:
+    """True when the last turn ended in an error of its own.
+
+    False for the row a restart or a close leaves: that turn was cut off, nothing
+    failed. The sidebar says "Message failed" or "Message interrupted" from it.
+    """
+    row = _newest_error_row(messages)
+    return row is not None and not _row_kind_in(row, _CUT_OFF_KINDS)
+
+
 def newest_error_is_sign_in(messages: list[dict]) -> bool:
     """True when the newest error row is a sign-in error and no reply or new turn follows it.
 
@@ -647,20 +686,8 @@ def newest_error_is_sign_in(messages: list[dict]) -> bool:
     session's row names the sign-in first, as the composer's hint does.
     ``test/fixtures/sign_in_newest_rows.json`` holds both to the same answers.
     """
-    for m in newest_first_past_file_changes_row(messages):
-        role = m.get("role")
-        meta = m.get("meta")
-        if not isinstance(meta, dict):
-            meta = {}
-        if role == "error":
-            return m.get("kind") in _SIGN_IN_KINDS or meta.get("kind") in _SIGN_IN_KINDS
-        if is_gateway_subagent_card(m):
-            continue
-        if role in ("assistant", "nudge", "subagent") or (role == "user" and not meta.get("steer")):
-            return False
-        if role == "inject" and meta.get("injectKind") in TURN_OPENING_INJECT_KINDS:
-            return False
-    return False
+    row = _newest_error_row(messages)
+    return row is not None and _row_kind_in(row, _SIGN_IN_KINDS)
 
 
 def _mark_permission_resolved(

@@ -41,6 +41,33 @@ def test_the_slot_summary_carries_it_beside_interrupted() -> None:
     assert row["interrupted_by_sign_in"] is True
 
 
+@pytest.mark.parametrize(
+    ("row", "failed"),
+    [
+        ({"role": "error", "content": "Connection dropped."}, True),
+        (dict(_SIGN_IN_ERROR), True),
+        (
+            {"role": "error", "content": "cut", "meta": {"kind": "gateway_restart_interruption"}},
+            False,
+        ),
+        ({"role": "error", "content": "cut", "kind": "chat_close_interruption"}, False),
+        (None, False),
+    ],
+)
+def test_the_slot_summary_tells_an_error_from_a_restart_or_a_close(row, failed) -> None:
+    slot = _ChatSlot("chat-1")
+    slot.messages = [{"role": "user", "content": "hello"}, *([row] if row else [])]
+    summary = slot.to_dict()
+    assert summary["interrupted"] is True
+    assert summary["interrupted_by_error"] is failed
+
+
+def test_the_cut_off_kinds_are_the_ones_a_restart_and_a_close_write() -> None:
+    from kiro_crew.dashboard import cut_turn
+
+    assert set(transcript_rows._CUT_OFF_KINDS) == cut_turn._CUT_KINDS
+
+
 def test_a_running_turn_is_never_flagged() -> None:
     # The sign-in error is still the newest row, but a turn is running again.
     slot = _ChatSlot("chat-1")
