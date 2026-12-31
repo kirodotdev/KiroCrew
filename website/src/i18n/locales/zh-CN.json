@@ -8436,6 +8436,10 @@
     "account_and_settings": "账号与设置"
   },
   "pages": {
+    "cardSecret": {
+      "not_found": "这个提议已处理或已过期。请让 {{name}} 重新提议。",
+      "title": "保存凭据"
+    },
     "crewPopoutFrame": {
       "this_crew_is_not_connected": "此 Crew 未连接。请在主窗口中连接它，然后重新弹出。",
       "this_pop_out_cannot_be_opened": "无法在此打开这个弹出窗口。"

@@ -9393,6 +9393,10 @@
     "webhooks": "Webhook'lar"
   },
   "pages": {
+    "cardSecret": {
+      "not_found": "Bu öneri zaten yanıtlandı veya süresi doldu. {{name}} adlı bottan yeniden önermesini isteyin.",
+      "title": "Gizli bilgi kaydet"
+    },
     "wrapped": {
       "wordmark": "{{productName}} Yıl Özeti",
       "banner_title": "{{productName}} ile {{year}} yılı özetiniz hazır",
