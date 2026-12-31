@@ -812,3 +812,64 @@ def test_a_chat_user_cannot_spend_another_sessions_question(monkeypatch, level, 
     )
     assert out is refused
     assert told.await_count == (1 if refused else 0)
+
+
+def test_a_guest_turns_options_carry_its_own_session_as_the_asker(monkeypatch):
+    from kiro_crew.slack.outbound import decode_options_token
+
+    monkeypatch.setattr(handler, "_orch_cfg", _cfg())
+    built: list = []
+
+    class _Renderer:
+        def __init__(self, *a, **k) -> None:
+            self.stamp_options = None
+            built.append(self)
+
+    monkeypatch.setattr(shared_chat_turn, "SlackRenderer", _Renderer)
+    monkeypatch.setattr(shared_chat_turn, "drive_turn", AsyncMock())
+    asyncio.run(
+        _real_chat_turn(MagicMock(), MagicMock(), "C1", "hi", None, KEY_TS, FRIEND, flat_dm=True)
+    )
+    token = asyncio.run(built[0].stamp_options("raw"))
+    asker = decode_options_token(token)
+    assert asker is not None
+    assert asker[0] == shared_chat_turn.chat_session_key(FRIEND, "C1", "dm")
+    assert shared_chat_turn.owns_chat_session(FRIEND, asker[0])
+    assert not shared_chat_turn.owns_chat_session(PAL, asker[0])
+
+
+@pytest.mark.parametrize("thread, flat", [("dm", True), (KEY_TS, False)])
+def test_an_answer_to_a_guest_card_goes_back_to_the_session_that_asked(monkeypatch, thread, flat):
+    _install(monkeypatch, trust="chat")
+    chat = AsyncMock()
+    monkeypatch.setattr(shared_chat_turn, "run_shared_chat_turn", chat)
+    asker = shared_chat_turn.chat_session_key(FRIEND, "C1", thread)
+    served = asyncio.run(
+        shared_chat_turn.served_as_chat_user(
+            MagicMock(),
+            MagicMock(),
+            "C1",
+            "A",
+            KEY_TS,
+            KEY_TS,
+            FRIEND,
+            review=False,
+            asker_key=asker,
+        )
+    )
+    assert served and chat.await_args.kwargs["flat_dm"] is flat
+
+
+@pytest.mark.parametrize("level", ["chat", "prompt"])
+def test_a_chat_users_stop_ends_their_own_guest_session(monkeypatch, level):
+    from kiro_crew.slack import events
+
+    _install(monkeypatch, trust=level)
+    key = events._chat_user_stop_key(FRIEND, "C1", KEY_TS, flat=False)
+    flat = events._chat_user_stop_key(FRIEND, "D1", "slack:D1", flat=True)
+    if level == "chat":
+        assert key == shared_chat_turn.chat_session_key(FRIEND, "C1", KEY_TS)
+        assert flat == shared_chat_turn.chat_session_key(FRIEND, "D1", "dm")
+    else:
+        assert (key, flat) == (KEY_TS, "slack:D1")
+    assert events._chat_user_stop_key(OWNER, "C1", KEY_TS, flat=False) == KEY_TS

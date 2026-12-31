@@ -464,6 +464,19 @@ async def dispatch_envelope(
     )
 
 
+def _chat_user_stop_key(sender_id: str, channel: str, key: str, *, flat: bool) -> str:
+    """The session a ``chat`` user's ``!stop`` ends: their own guest session in this thread
+    (``shared_chat_turn.chat_session_key``), not the thread's, which runs nothing for them.
+    Any other sender keeps *key*."""
+    from kiro_crew.config.sections_slack import SHARED_TRUST_CHAT
+    from kiro_crew.slack.handler import shared_trust_of
+    from kiro_crew.slack.shared_chat_turn import FLAT_DM_THREAD, chat_session_key
+
+    if shared_trust_of(sender_id) != SHARED_TRUST_CHAT:
+        return key
+    return chat_session_key(sender_id, channel, FLAT_DM_THREAD if flat else key)
+
+
 async def _route_message(
     orch: GatewayOrchestrator,
     event: dict,
@@ -1151,6 +1164,9 @@ async def _route_message(
             # therefore acks where the !stop was typed -- inside its thread if it
             # had one, at channel root otherwise -- the same split the turn uses.
             stop_post_ts = thread_ts if _flat_stop_key else session_key
+            session_key = _chat_user_stop_key(
+                sender_id, channel, session_key, flat=bool(_flat_stop_key)
+            )
         # A shared user stops nothing in a code channel's session (key checked once final).
         if await shared_stop_refused(orch, sender_id, session_key, thread_ts or msg_ts, channel):
             return

@@ -1218,6 +1218,7 @@ async def handle_message(
         start_priority=start_priority,
         inbound_route=_inbound_route,
         inbound_restricted=_is_slack_restricted(session_key),
+        asker_key=asker_key,
     ):
         return
 

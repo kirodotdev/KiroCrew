@@ -17,6 +17,8 @@ record.
 
 from __future__ import annotations
 
+import functools
+from datetime import datetime, timezone
 from typing import Any
 
 from kiro_crew.messaging.dispatch import TOOLLESS_TURN_AGENT, ChannelTurn, drive_turn
@@ -34,6 +36,15 @@ CHAT_SESSION_PREFIX = "slack-chat"
 def chat_session_key(user_id: str, channel: str, reply_ts: str) -> str:
     """The session a ``chat`` user's thread runs in: theirs, in that thread, nobody else's."""
     return f"{CHAT_SESSION_PREFIX}:{user_id}:{channel}:{reply_ts}"
+
+
+async def _stamp_options(session_key: str, _raw: str) -> str | None:
+    """The token a guest turn's OPTIONS control carries: its own session as the asker, so
+    a click on it reaches this session and a click from anyone else's card does not.
+    No transcript holds a guest turn, so the staleness check abstains on it."""
+    from kiro_crew.slack.outbound import encode_options_token
+
+    return encode_options_token(session_key, datetime.now(timezone.utc).isoformat())
 
 
 def owns_chat_session(user_id: str, session_key: str | None) -> bool:
@@ -96,6 +107,7 @@ async def run_shared_chat_turn(
         user_id=user_id,
         uploads_allowed=False,
     )
+    renderer.stamp_options = functools.partial(_stamp_options, session_key)
     await drive_turn(
         ChannelTurn(
             channel_type="slack",
@@ -137,6 +149,7 @@ async def served_as_chat_user(
     start_priority: StartPriority = StartPriority.BACKGROUND,
     inbound_route: InboundRoute | None = None,
     inbound_restricted: bool = False,
+    asker_key: str | None = None,
 ) -> bool:
     """Whether *user_id* is a ``chat`` user, whose message the native path handed off.
 
@@ -170,5 +183,7 @@ async def served_as_chat_user(
         start_priority=start_priority,
         inbound_route=inbound_route,
         inbound_restricted=inbound_restricted,
+        # An answer to a card from their flat DM's session goes back to that session.
+        flat_dm=asker_key == chat_session_key(user_id, channel, FLAT_DM_THREAD),
     )
     return True
