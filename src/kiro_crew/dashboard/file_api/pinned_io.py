@@ -21,6 +21,7 @@ if TYPE_CHECKING:
         _UNC_PATH_REFUSED_ERROR,
         MEMORY_DB_FILE,
         SQLITE_SIDECAR_SUFFIXES,
+        AliasCheckUnavailable,
         _path_probe_stall_key,
         _PathProbeBusy,
         _probe_busy_response,
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
         atomic_write,
         bounded_read,
         config_dir,
+        credential_alias_refused,
         is_sensitive_path,
         logger,
         open_access_control_source,
@@ -377,13 +379,25 @@ def _open_checked_file(
     try:
         # fstat is authoritative for THIS fd; a file that grows afterwards
         # only extends past the size announced here, never past the cap.
-        size = os.fstat(fobj.fileno()).st_size
+        info = os.fstat(fobj.fileno())
     except OSError:
         with contextlib.suppress(Exception):
             fobj.close()
         if log_open_failure:
             logger.exception("%s fstat failed for %s", tool_name, path)
         return _OpenDenied("read_failed", path)
+    size = info.st_size
+    # A hard link gives a credential leaf an ordinary name the path check cannot see,
+    # so the opened file's identity is compared with every file the name check refuses.
+    try:
+        aliased = credential_alias_refused(info, path)
+    except AliasCheckUnavailable:
+        # Retryable, as a file another program holds is: the check had no time to answer.
+        fobj.close()
+        return _OpenDenied("file_busy", path)
+    if aliased:
+        fobj.close()
+        return _OpenDenied("sensitive_path", path)
     if fstat_cap is not None and size > fstat_cap:
         fobj.close()
         return _OpenDenied("file_too_large", path)

@@ -291,15 +291,21 @@ def _run_on_reloaded(on_reloaded: OnReloaded | None, key: str) -> None:
         logger.warning("Bot reload of %s: its follow-up failed", key, exc_info=True)
 
 
+def _member_id_of(member: str) -> str:
+    """The id crewmate *member*'s workers are known by; ``""`` when it has none. Blocking."""
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    record = KiroCrewConfig.load().agents.get(member)
+    return str(getattr(record, "member_id", "") or "") if record is not None else ""
+
+
 def _workers_of(state: Any, member: str) -> list[Any]:
     """The live slots that are crewmate *member*'s own workers. Blocking (record reads)."""
-    from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.dashboard.chat_utils import slot_history_key
     from kiro_crew.execution_context import read_session_execution
     from kiro_crew.mate_worker import MATE_WORKER_AGENT
 
-    record = KiroCrewConfig.load().agents.get(member)
-    member_id = str(getattr(record, "member_id", "") or "") if record is not None else ""
+    member_id = _member_id_of(member)
     if not member_id:
         return []
     out = []
@@ -321,13 +327,23 @@ async def reload_workers(state: Any, member: str, *, notice: str = _NOTICE) -> d
     """Reload every live worker of crewmate *member* (idle now, busy at turn end).
 
     Each reloaded chat gets *notice*. Returns ``{slot key: outcome}``. Never raises.
+    A worker with no chat (a hidden scheduled job that keeps its session between runs)
+    is ended the same way (``crewmate_worker_running.end_chatless``) and is not in the
+    answer.
     """
     try:
         workers = await asyncio.to_thread(_workers_of, state, member)
     except Exception:  # noqa: BLE001 - no roster names no worker
         logger.debug("Bot reload: workers of %s unreadable", member, exc_info=True)
         return {}
-    return {slot.key: await reload_if_idle(state, slot, notice=notice) for slot in workers}
+    outcomes = {slot.key: await reload_if_idle(state, slot, notice=notice) for slot in workers}
+    from kiro_crew.dashboard.crewmate_worker_running import end_chatless
+
+    try:
+        await end_chatless(state, await asyncio.to_thread(_member_id_of, member))
+    except Exception:  # noqa: BLE001 - its next start reads the file anyway
+        logger.warning("Bot reload: a worker of %s with no chat was not ended", member)
+    return outcomes
 
 
 def schedule_reload_workers(

@@ -1485,6 +1485,15 @@ describe('useWebSocket frame router', () => {
     expect(steer?.meta?.author).toEqual(author)
   })
 
+  it("a card answer's steer echo keeps its card, so the row is drawn as that card at once", () => {
+    const { ws } = mount()
+    const meta = { decisionCardId: 'card-1', decisionCardFace: { title: 'Ship it?' } }
+    act(() => {
+      ws.simulateMessage({ type: 'steer_push', data: { slot: ACTIVE, content: 'Ship', ts: '34', meta } })
+    })
+    expect(chat().messages.find(m => m.content === 'Ship')?.meta).toMatchObject(meta)
+  })
+
   it('a steer echo keeps its paste blocks and knowledge mark, so another tab draws the chips', () => {
     const { ws } = mount()
     const pasted = 'line one\nline two\nline three'

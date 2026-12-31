@@ -18,7 +18,7 @@ from aiohttp import web
 
 from kiro_crew import session_directive
 from kiro_crew.agent_sdk.mcp_problems import mcp_server_state
-from kiro_crew.dashboard import directive_queue
+from kiro_crew.dashboard import directive_queue, kept_pause
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS
 from kiro_crew.dashboard.handlers._shared import (
@@ -558,6 +558,9 @@ async def api_session_keepalive(request: web.Request) -> web.Response:
     wait_id = str(body.get("wait_id") or "").strip()[:64]
     if wait_id:
         _service_wait_ping(state, session_key, wait_id, body, reply, provider)
+        slot = _displaying_slot(state, session_key)
+        if slot is not None:
+            await kept_pause.after_ping(request, state, slot, provider, body, reply)
     # The parked ``mcp_server_wait`` tool asks, on this same ping, what is true of
     # one of THIS session's MCP servers. A read of the session's own report.
     mcp_server = body.get("mcp_server")
@@ -831,24 +834,6 @@ def _own_job_ended(provider: Any, wait_id: str) -> bool:
     return bool(session_id) and held_job_notices.take_for_wait(session_id, wait_id)
 
 
-def _end_reason_fields(state: Any, session_key: str, provider: Any, reason: str) -> dict[str, Any]:
-    """The reply's word for *reason*, and whether the sleep is a conductor's.
-
-    Its spec approves ``wait`` in advance and not ``schedule``, so the tool's text names
-    ``schedule`` to every session but a conductor, as ``sections.JOBS_CONDUCTOR_PROCESS_RULE``
-    does. Only a Kiro Agent session records the agent it runs on the provider
-    (``session_agent``); on any other harness the session's own record names it.
-    """
-    from kiro_crew.agent_sdk.background_tasks import CHAT_CONDUCTOR, chat_kind
-    from kiro_crew.agent_sdk.spec_hooks import session_agent
-
-    fields: dict[str, Any] = {"end_wait_reason": reason}
-    agent = session_agent(provider, "") or state.sessions.get_agent(session_key)
-    if chat_kind(session_key, agent) == CHAT_CONDUCTOR:
-        fields["end_wait_conductor"] = True
-    return fields
-
-
 def _end_on_own_job(
     state: Any, session_key: str, wait_id: str, body: dict, reply: dict, provider: Any
 ) -> None:
@@ -862,7 +847,7 @@ def _end_on_own_job(
         reason = _own_job_reason(state, "", session_key, provider, wait_id)
     if reason is not None:
         reply["end_wait"] = wait_id
-        reply.update(_end_reason_fields(state, session_key, provider, reason))
+        reply["end_wait_reason"] = reason
         logger.info("wait ending early for %s (reason=%s)", session_key, reason)
 
 
@@ -1014,7 +999,7 @@ def _service_wait_ping(
         if ended_by:
             reply["end_wait_by"] = ended_by
         if reason in ("queued", "job_end", "job_running"):
-            reply.update(_end_reason_fields(state, session_key, provider, reason))
+            reply["end_wait_reason"] = reason
         logger.info("wait ending early for %s (reason=%s)", session_key, reason)
         state.push_slots_update()
 

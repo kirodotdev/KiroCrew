@@ -55,11 +55,20 @@ class _FakeEmbedder:
         return list(self._vec) if self._vec else None
 
 
+# A persistent caller: the agent-document route refuses a request that names no session.
+SESSION = {"X-Session-Key": "cli_chat"}
+
+
 def _make_app(store, *, pipeline=None, embedder=None, watcher=None):
     """Minimal app + every route these tests exercise."""
     app = web.Application()
     state = MagicMock()
     state.knowledge_store = store
+    # Real session maps: a mock slot reads as private whatever the key.
+    state._slots = {}
+    state._restricted_keys = set()
+    state.context_builder._session_memory_modes = {}
+    state.subagents.running = []
     app["state"] = state
     if pipeline is not None:
         app["knowledge_pipeline"] = pipeline

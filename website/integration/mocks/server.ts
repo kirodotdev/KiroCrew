@@ -650,6 +650,11 @@ handlers.push(
     new HttpResponse('', { status: 200, headers: { 'Content-Type': 'application/javascript' } })),
   http.get('/vendor/mermaid.min.js', () =>
     new HttpResponse('', { status: 200, headers: { 'Content-Type': 'application/javascript' } })),
+  // The widget kit's chart libraries (lib/widgetKit.ts).
+  http.get('/vendor/d3.min.js', () =>
+    new HttpResponse('', { status: 200, headers: { 'Content-Type': 'application/javascript' } })),
+  http.get('/vendor/plot.umd.min.js', () =>
+    new HttpResponse('', { status: 200, headers: { 'Content-Type': 'application/javascript' } })),
 )
 
 handlers.push(

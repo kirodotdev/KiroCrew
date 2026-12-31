@@ -234,6 +234,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "browser.credentials",
             "browser.live.mask_passwords",
             "browser.local_network_access",
+            # What the owner's own Mac panel runs without asking.
+            "computer_use.desktop_agent.start_mode",
             "dashboard.browser_local_origins",
             "dashboard.feature_previews.pod_host_sign_in",
             "dashboard.sso_login_flags",
@@ -292,6 +294,13 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         Reason.SECURITY,
         ("/api/members/{slug}/dashboard/summaries/on",),
         held_in="kiro_crew.dashboard.handlers.member_dashboard_refresh",
+    ),
+    # Applies a change card that widens what an agent may do. The press rides the
+    # settings routes every card uses, so no path decides it; any other card stays open.
+    OwnerRule(
+        "change_card.widen_press",
+        Reason.SECURITY,
+        held_in="kiro_crew.dashboard.handlers.change_cards_press_rules",
     ),
     OwnerRule(
         "yolo.acknowledge",

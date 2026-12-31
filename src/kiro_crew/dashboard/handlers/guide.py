@@ -55,6 +55,11 @@ from kiro_crew.dashboard.guide_observe import (
 )
 from kiro_crew.dashboard.guide_runs import GuideError, GuideStore, guide_store_for
 from kiro_crew.dashboard.handlers.guide_link import api_guide_open
+from kiro_crew.dashboard.handlers.guide_turn_origin import (
+    CARD_RAISING_OPERATIONS,
+    REQ_PERSON_REQUEST,
+    turn_carries_a_persons_request,
+)
 from kiro_crew.guide_app_show import (
     AppActionRefused,
     check_app_session_actions,
@@ -243,6 +248,10 @@ async def _resolve_agent_caller(
     injection, a ``session_send`` and a sub-agent completion are refused with
     403 ``not_user_turn``, and so is a user's turn once any text that is not the
     user's was steered into it (``chat_delivery.steer_into_running_turn``).
+    One gateway turn is admitted for the operations that raise a card
+    (``guide_turn_origin.CARD_RAISING_OPERATIONS``): the turn that continues a
+    card a person's request raised in this chat, so it may raise the next one; the
+    request is marked :data:`~guide_turn_origin.REQ_PERSON_REQUEST` either way.
 
     *own_goal* lets one caller (``member.propose_self``) also admit a turn
     the user did not send when it runs in the crewmate's own thread (a check-in,
@@ -311,6 +320,7 @@ async def _resolve_agent_caller(
         raise GuideError(403, "app_scoped_caller", "app-scoped sessions cannot start guides")
     request[REQ_CALLER_APP] = slot_app
     request[REQ_USER_SENT] = getattr(slot, "_turn_user_sent", False) is True
+    request[REQ_PERSON_REQUEST] = request[REQ_USER_SENT]
     if slot_key.startswith(UNATTENDED_SLOT_PREFIXES):
         _audit(sk, operation, "denied", "unattended slot")
         raise GuideError(403, "unattended_caller", "scheduled runs cannot start guides")
@@ -333,6 +343,13 @@ async def _resolve_agent_caller(
             "this message came from a messaging channel, not the dashboard",
         )
     if operation in _USER_TURN_OPERATIONS and getattr(slot, "_turn_user_sent", False) is not True:
+        if operation in CARD_RAISING_OPERATIONS and await turn_carries_a_persons_request(
+            state, slot
+        ):
+            # The gateway's turn after a press, continuing the card a person asked for:
+            # it may raise the next card, and only that (``guide_turn_origin``).
+            request[REQ_PERSON_REQUEST] = True
+            return slot_key, sk
         if own_goal and _is_crewmate_thread(slot):
             request[REQ_OWN_GOAL_TURN] = True
             request[REQ_CHECKIN_TURN] = (

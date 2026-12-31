@@ -439,6 +439,36 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "list_queued_chat_messages": Operation(
+        "listQueuedChatMessages",
+        "get_v1_crew_chats_chat_id_queue",
+        "GET",
+        "/v1/crew/chats/{chat_id}/queue",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
+    "delete_queued_chat_message": Operation(
+        "deleteQueuedChatMessage",
+        "delete_v1_crew_chats_chat_id_queue_message_id",
+        "DELETE",
+        "/v1/crew/chats/{chat_id}/queue/{message_id}",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
+    "run_queued_chat_message": Operation(
+        "runQueuedChatMessage",
+        "post_v1_crew_chats_chat_id_queue_message_id_run",
+        "POST",
+        "/v1/crew/chats/{chat_id}/queue/{message_id}/run",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
     "reopen_chat": Operation(
         "reopenChat",
         "post_v1_crew_chats_chat_id_reopen",
@@ -765,10 +795,40 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "create_owner_bot_mcp_server": Operation(
+        "createOwnerBotMcpServer",
+        "post_v1_crew_owner_bots_slug_mcp_servers",
+        "POST",
+        "/v1/crew/owner/bots/{slug}/mcp-servers",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
     "get_owner_bot_mcp_server": Operation(
         "getOwnerBotMcpServer",
         "get_v1_crew_owner_bots_slug_mcp_servers_server",
         "GET",
+        "/v1/crew/owner/bots/{slug}/mcp-servers/{server}",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
+    "update_owner_bot_mcp_server": Operation(
+        "updateOwnerBotMcpServer",
+        "patch_v1_crew_owner_bots_slug_mcp_servers_server",
+        "PATCH",
+        "/v1/crew/owner/bots/{slug}/mcp-servers/{server}",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
+    "delete_owner_bot_mcp_server": Operation(
+        "deleteOwnerBotMcpServer",
+        "delete_v1_crew_owner_bots_slug_mcp_servers_server",
+        "DELETE",
         "/v1/crew/owner/bots/{slug}/mcp-servers/{server}",
         "owner",
         "1b",
@@ -2541,7 +2601,7 @@ def create_chat_message(
 ) -> m.ChatMessage:
     """Send a message to one of the user's chats
 
-    Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529: Sends a message to one of the user's dashboard chats, so another client of the owner's own, such as an editor or a terminal, continues a chat the owner opened in the dashboard. For the machine owner only; no scope reaches it yet. (1) The message takes the path a message typed in the dashboard takes: the chat's own agent, model and approval mode apply, and the request sets none of them. A body whose Content-Type is not JSON is 415 unsupported_media_type. The body takes text and files only; any other field is 400 invalid_request, and a body over 1 MiB is 413 payload_too_large. (2) A chat the list does not show the machine owner, one closed while the message is sent included, is 404 not_found, and no chat is ever created. A chat that closes just after it took the message, before the wait of (4), is 404 too: the message is in the chat, and no turn answers it. When the chat is reset while the message is sent, the message can land in that same chat after the reset. (3) While a turn runs, the message joins it (steered), as the dashboard's default does. That declines an approval the turn is waiting on. When the message cannot join, it waits in the chat's queue for a later turn (queued), and the running turn goes on. queued is also the answer when no turn runs but something else holds the queue, such as a waiting message that is open for editing. An agent that took a steered message confirms it. When the turn ends without that, the gateway sends the message once more, in a new turn, as it does for a message typed in the dashboard. The agent can then read it twice, and the chat holds it twice: id names the first of the two, and the new turn's crew.message_ids leave it out. A Bot's own chat differs, as it does in the dashboard. There a message can stop the running turn: at once when it cannot join that turn, and after 3 seconds when it joined and the agent has not confirmed it. The stopped turn's stream ends with response.incomplete, what it wrote stays in the chat, and the message runs in the next turn, whose crew.message_ids name it. When the turn was stopped at once, the answer is started, or queued when the next turn has not opened yet. A steered answer still names the stopped turn in response_id, so a client that does not see its message answered there looks in the next turn. While a turn in a Bot's own chat waits on an approval or a question, a message neither stops it nor answers for the owner: the approval or question stays open, and the message is queued. (4) The answer is 202 once the message's turn opens (started, with the turn's response_id). It waits for that at most 30 seconds, a number we chose and did not measure; after that, status is accepted and response_id null. accepted says that the chat took the message and that no turn is confirmed to have opened for it; one can still open. Wait on the chat's stream for the turn whose crew.message_ids hold the message's id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. no_turn, with response_id null, says that the message is settled and no turn will ever open for it: Kiro Crew answered it itself, as it does /clear on most engines, or its turn failed before it started, or the chat refused to run it. Kiro Crew's own answer is in the chat's items. The error of a turn that failed before it started, or of a chat that refused to run, is not: only the chat's own record in the dashboard shows it. Do not send the message again for it: a send with a new key or none is a new message, so the chat holds it twice, and a retry with the same Idempotency-Key sends nothing: it answers no_turn again, or accepted when the gateway stopped before it kept that answer (6). It is a 202, not an error: the chat took the message. no_turn is given only when that is certain; every other end is accepted, an engine that did not start, a sign-in that is missing, a prompt file that cannot be read and a turn the owner stopped before it opened included. The status is what was true when the gateway looked at the chat, right after its last save of the message. What happens later is told by the chat's stream and items, not by this answer. The answer kept for the key is that same answer, so a retry gives what the first request saw. A chat closed during the wait is 404, as in (2). A message that waits in the queue again by then is queued, unless its turn had opened: then it is started. Do not send the message again. (5) The reply is not in the answer: read it on GET /v1/crew/chats/{chat_id}/stream, or in the chat's items once the turn ends. The id of this answer is not the id of the message's item in GET /v1/crew/chats/{chat_id}/items, though both begin with msg_, so do not look for it there. (6) A retry with the same Idempotency-Key within 24 hours never adds a send of its own. Unlike amendment (9) of that header, this holds when no first answer was kept: the gateway stopped, or the answer was the 503 of (7) or the 404 of a chat that closed with the message in it. The retry is then 202 accepted with the id of the first message when GET /v1/crew/chats still lists the chat and its saved copy holds it, also for a message that opens no turn. A kept first answer is given again as it was: no_turn stays no_turn, and accepted stays accepted even when the message has since settled with no turn. Otherwise it is not known whether the message was sent, and the retry is 404 idempotency_result_gone. The message can then still wait in the chat's queue, and the chat's items do not show a waiting message. So do not send it with a new key because the items lack it: the agent could get it twice. Retry with the same key instead: within the 24 hours each retry looks again and sends nothing, and 202 says that the chat holds the message, waiting or not. After the 24 hours the key is new: a request with it sends the message, and the agent can get it twice. While the retry is 404, nothing in this API shows whether the message waits; the dashboard shows the messages that wait in a chat. Send it with a new key only once the owner has seen there that the chat neither shows the message nor has it waiting. Even then the agent can have read it, just before the gateway stopped. When the key cannot be kept, the request is 503 instance_unavailable and nothing is sent. (7) The 202 comes only once the message is saved with the chat, so the chat still has it after the gateway stops. A message still queued then does not run by itself after the restart: it waits in the chat until the owner sends it in the dashboard, as a message typed there does, and a retry of (6) is still accepted. The one exception is a Shared Crew gateway with Fair Admission on. There a message that waited in the queue normally runs after the restart, whatever it waited for, such as the running turn or a waiting message that was open for editing. On any gateway, when Pause all had stopped the chat's turn and nothing newer waits in the chat, Resume all, or Continue in that paused worker's chat, also sends the first of the waiting messages. Before a message that waited through a restart runs, the gateway checks the chat again. It removes the message, and says so in the chat, when it finds a limit on the chat, such as a chat that is mirrored to a channel. When the save is not confirmed within 5 seconds, the answer is 503 instance_unavailable, and it is not known whether the message will reach the agent: it can still wait in the chat. Retry with the same key, and send it with a new key, or again when you sent none, only as (6) says. The 5 seconds are proposed, a number we chose and did not measure, so that a request does not hang while a save does. A message that has to wait in a queue already too long or too large to save whole gets the same 503 at once. (8) files names 1 to 20 files the machine owner uploaded with POST /v1/files. The agent gets them as it gets files attached in the dashboard: each file by its place on this computer, and a picture also as an image in a message that starts a turn, when the agent takes images; a picture that joins a running turn goes by its place only. The request names files by id only and its answers hold no path; the chat's items give an attached file by its name, not its path. text may then be empty. An app's file, another person's file, an unknown id, and a file that has expired, was deleted or was never stored whole are all 404 not_found; a file larger than the dashboard's upload setting is 413 payload_too_large; files that cannot be read or copied are 503 instance_unavailable. In all of them nothing is sent. The message takes a copy of each file, so a refused message uses nothing up, one file can go with several messages, and deleting an upload later changes no message already sent. The files travel with their message when it joins a running turn or waits in the queue. A retry of (6) attaches nothing again, and is answered as the first request was even when a file has gone since.
+    Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529: Sends a message to one of the user's dashboard chats, so another client of the owner's own, such as an editor or a terminal, continues a chat the owner opened in the dashboard. For the machine owner only; no scope reaches it yet. (1) The message takes the path a message typed in the dashboard takes: the chat's own agent, model and approval mode apply, and the request sets none of them. A body whose Content-Type is not JSON is 415 unsupported_media_type. The body takes text, files and when_busy only; any other field is 400 invalid_request, and a body over 1 MiB is 413 payload_too_large. (2) A chat the list does not show the machine owner, one closed while the message is sent included, is 404 not_found, and no chat is ever created. A chat that closes just after it took the message, before the wait of (4), is 404 too: the message is in the chat, and no turn answers it. When the chat is reset while the message is sent, the message can land in that same chat after the reset. (3) While a turn runs, the message joins it (steered), as the dashboard's default does. That declines an approval the turn is waiting on. When the message cannot join, it waits in the chat's queue for a later turn (queued), and the running turn goes on. queued is also the answer when no turn runs but something else holds the queue, such as a waiting message that is open for editing. An agent that took a steered message confirms it. When the turn ends without that, the gateway sends the message once more, in a new turn, as it does for a message typed in the dashboard. The agent can then read it twice, and the chat holds it twice: id names the first of the two, and the new turn's crew.message_ids leave it out. A Bot's own chat differs, as it does in the dashboard. There a message can stop the running turn: at once when it cannot join that turn, and after 3 seconds when it joined and the agent has not confirmed it. The stopped turn's stream ends with response.incomplete, what it wrote stays in the chat, and the message runs in the next turn, whose crew.message_ids name it. When the turn was stopped at once, the answer is started, or queued when the next turn has not opened yet. A steered answer still names the stopped turn in response_id, so a client that does not see its message answered there looks in the next turn. While a turn in a Bot's own chat waits on an approval or a question, a message neither stops it nor answers for the owner: the approval or question stays open, and the message is queued. (4) The answer is 202 once the message's turn opens (started, with the turn's response_id). It waits for that at most 30 seconds, a number we chose and did not measure; after that, status is accepted and response_id null. accepted says that the chat took the message and that no turn is confirmed to have opened for it; one can still open. Wait on the chat's stream for the turn whose crew.message_ids hold the message's id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. no_turn, with response_id null, says that the message is settled and no turn will ever open for it: Kiro Crew answered it itself, as it does /clear on most engines, or its turn failed before it started, or the chat refused to run it. Kiro Crew's own answer is in the chat's items. The error of a turn that failed before it started, or of a chat that refused to run, is not: only the chat's own record in the dashboard shows it. Do not send the message again for it: a send with a new key or none is a new message, so the chat holds it twice, and a retry with the same Idempotency-Key sends nothing: it answers no_turn again, or accepted when the gateway stopped before it kept that answer (6). It is a 202, not an error: the chat took the message. no_turn is given only when that is certain; every other end is accepted, an engine that did not start, a sign-in that is missing, a prompt file that cannot be read and a turn the owner stopped before it opened included. The status is what was true when the gateway looked at the chat, right after its last save of the message. What happens later is told by the chat's stream and items, not by this answer. The answer kept for the key is that same answer, so a retry gives what the first request saw. A chat closed during the wait is 404, as in (2). A message that waits in the queue again by then is queued, unless its turn had opened: then it is started. Do not send the message again. (5) The reply is not in the answer: read it on GET /v1/crew/chats/{chat_id}/stream, or in the chat's items once the turn ends. The id of this answer is not the id of the message's item in GET /v1/crew/chats/{chat_id}/items, though both begin with msg_, so do not look for it there. (6) A retry with the same Idempotency-Key within 24 hours never adds a send of its own. Unlike amendment (9) of that header, this holds when no first answer was kept: the gateway stopped, or the answer was the 503 of (7) or the 404 of a chat that closed with the message in it. The retry is then 202 accepted with the id of the first message when GET /v1/crew/chats still lists the chat and its saved copy holds it, also for a message that opens no turn. A kept first answer is given again as it was: no_turn stays no_turn, and accepted stays accepted even when the message has since settled with no turn. Otherwise it is not known whether the message was sent, and the retry is 404 idempotency_result_gone. The message can then still wait in the chat's queue, and the chat's items do not show a waiting message. So do not send it with a new key because the items lack it: the agent could get it twice. Retry with the same key instead: within the 24 hours each retry looks again and sends nothing, and 202 says that the chat holds the message, waiting or not. After the 24 hours the key is new: a request with it sends the message, and the agent can get it twice. While the retry is 404, GET /v1/crew/chats/{chat_id}/queue shows whether the message waits, when the client knows its id or its text; the dashboard shows the messages that wait in a chat too. Send it with a new key only once the owner has seen there that the chat neither shows the message nor has it waiting. Even then the agent can have read it, just before the gateway stopped. When the key cannot be kept, the request is 503 instance_unavailable and nothing is sent. (7) The 202 comes only once the message is saved with the chat, so the chat still has it after the gateway stops. A message still queued then does not run by itself after the restart: it waits in the chat until the owner sends it in the dashboard, as a message typed there does, or runs it with POST /v1/crew/chats/{chat_id}/queue/{message_id}/run, and a retry of (6) is still accepted. The one exception is a Shared Crew gateway with Fair Admission on. There a message that waited in the queue normally runs after the restart, whatever it waited for, such as the running turn or a waiting message that was open for editing. On any gateway, when Pause all had stopped the chat's turn and nothing newer waits in the chat, Resume all, or Continue in that paused worker's chat, also sends the first of the waiting messages. Before a message that waited through a restart runs, the gateway checks the chat again. It removes the message, and says so in the chat, when it finds a limit on the chat, such as a chat that is mirrored to a channel. When the save is not confirmed within 5 seconds, the answer is 503 instance_unavailable, and it is not known whether the message will reach the agent: it can still wait in the chat. Retry with the same key, and send it with a new key, or again when you sent none, only as (6) says. The 5 seconds are proposed, a number we chose and did not measure, so that a request does not hang while a save does. A message that has to wait in a queue already too long or too large to save whole gets the same 503 at once. (8) files names 1 to 20 files the machine owner uploaded with POST /v1/files. The agent gets them as it gets files attached in the dashboard: each file by its place on this computer, and a picture also as an image in a message that starts a turn, when the agent takes images; a picture that joins a running turn goes by its place only. The request names files by id only and its answers hold no path; the chat's items give an attached file by its name, not its path. text may then be empty. An app's file, another person's file, an unknown id, and a file that has expired, was deleted or was never stored whole are all 404 not_found; a file larger than the dashboard's upload setting is 413 payload_too_large; files that cannot be read or copied are 503 instance_unavailable. In all of them nothing is sent. The message takes a copy of each file, so a refused message uses nothing up, one file can go with several messages, and deleting an upload later changes no message already sent. The files travel with their message when it joins a running turn or waits in the queue. A retry of (6) attaches nothing again, and is answered as the first request was even when a file has gone since. (9) when_busy: queue asks that the message wait while a turn runs. It never joins the running turn, never stops it and never declines or answers what it waits on, in a Bot's own chat too. A later turn takes it. When no turn runs and nothing holds the queue, it starts a turn at once, as without the field. A scheduled job can hold the chat's session while the chat has no turn of its own. The message cannot wait for that run, so the answer is 409 chat_busy and nothing is sent. The gateway looks for such a job once, when it takes the send, and can miss one that starts during the send. The message is then sent, and while that job has the session the message's turn waits for the job's run to end, so the answer can be accepted. A refusal is not kept: the same Idempotency-Key sends the message later, and a retry of a send that was accepted still gets its first answer. steer, the default, is (3).
     """
     result: m.ChatMessage = t.call(
         "POST",
@@ -2555,6 +2615,111 @@ def create_chat_message(
         },
         body=body,
         body_kind="json",
+        auth=["bearer"],
+        ok={202: m.ChatMessage},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            415: m.Error,
+            422: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def list_queued_chat_messages(
+    t: Transport,
+    chat_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.ChatQueue:
+    """List the messages that wait in a chat
+
+    Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: Lists the messages that wait in a chat for a later turn, in the order of the queue. For the machine owner only; no scope reaches it yet. data holds the messages sent with POST /v1/crew/chats/{chat_id}/messages, each under the id that call answered, the id crew.message_ids uses too. other_waiting counts everything else that waits there: a message typed in the dashboard, another person's message, a report of a scheduled job or a sub-agent. The answer says nothing more of those. The list has no pages. A message a turn has taken no longer waits, also when that turn itself still waits for a free place on a Shared Crew gateway.
+    """
+    result: m.ChatQueue = t.call(
+        "GET",
+        "/v1/crew/chats/{chat_id}/queue",
+        path_params={"chat_id": chat_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.ChatQueue},
+        errors={401: m.Error, 403: m.Error, 404: m.Error, 429: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+def delete_queued_chat_message(
+    t: Transport,
+    chat_id: str,
+    message_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.Deleted:
+    """Take back a message that waits in a chat
+
+    Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: Takes back a message that waits in a chat, for the machine owner only. The message is either taken back or run, never both: 200 means no turn will take it, one after a restart of the gateway included. A message that does not wait is 404 message_not_waiting and nothing changes, so a second delete is 404 too. In a Bot's own chat a message sent without when_busy: queue is shown in the chat while it waits; it is 409 message_already_in_chat, as the dashboard refuses it. The gateway looks among the messages it holds in memory: after a restart it can miss one far back in a long chat, and then takes the message back although the chat still shows it. While POST /v1/crew/chats/{chat_id}/queue/{message_id}/run runs this message, the answer is 409 chat_busy and it is not taken back. When the removal is not confirmed as saved within 5 seconds, the answer is 503 instance_unavailable: the message no longer waits, but a gateway that stops then can have it waiting again after its restart. The 5 seconds are proposed, a number we chose and did not measure.
+    """
+    result: m.Deleted = t.call(
+        "DELETE",
+        "/v1/crew/chats/{chat_id}/queue/{message_id}",
+        path_params={"chat_id": chat_id, "message_id": message_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.Deleted},
+        errors={
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def run_queued_chat_message(
+    t: Transport,
+    chat_id: str,
+    message_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.ChatMessage:
+    """Run a message that waits in a chat now
+
+    Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: Runs one waiting message now, for the machine owner only, as the dashboard's Run now does. (1) When a turn is running, that turn is stopped: its stream ends with response.incomplete, what it wrote stays in the chat, and an approval or a question it waits on is closed. The other messages stay in the queue. (2) When no turn runs, the message starts one, also while sub-agents of the chat still work, and also when it is held. (3) The answer is 202 with the ChatMessage of the send: started, with the turn's response_id; queued, when the message still waits because the stopped turn has not ended or another message goes first; accepted, when it was taken and no turn is known. The answer waits for the turn at most 30 seconds, as the send does. (4) The turn can take the messages that wait behind this one too, as in the dashboard; its crew.message_ids name them all. In a Bot's own chat a message sent without when_busy: queue goes before one sent with it, a run included. (5) A message that does not wait is 404 message_not_waiting and stops nothing, so a message never runs twice. (6) The body is empty or {}. A retry with the same Idempotency-Key within 24 hours gets the first 202 again and stops nothing; a refusal is not kept, so the same key can be sent again after it.
+    """
+    result: m.ChatMessage = t.call(
+        "POST",
+        "/v1/crew/chats/{chat_id}/queue/{message_id}/run",
+        path_params={"chat_id": chat_id, "message_id": message_id},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=None,
+        body_kind=None,
         auth=["bearer"],
         ok={202: m.ChatMessage},
         errors={
@@ -3738,6 +3903,51 @@ def list_owner_bot_mcp_servers(
     return result
 
 
+def create_owner_bot_mcp_server(
+    t: Transport,
+    slug: str,
+    body: m.OwnerBotMcpServerCreate | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+    member: str | None = None,
+) -> m.OwnerBotMcpServerWritten:
+    """Add an MCP server to a Bot (Owner view)
+
+    Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. Adds a server to the Bot's own agent file and selects it, through the save behind the Capabilities page. The server is a command this machine then runs, or a URL. The Bot's idle workers are reloaded before the answer, and pending_workers counts the busy ones. 409 name_taken when the Bot, the workers' own agent or an enabled app has a server of that name. 409 stale_revision when the file changed since the read. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+    """
+    result: m.OwnerBotMcpServerWritten = t.call(
+        "POST",
+        "/v1/crew/owner/bots/{slug}/mcp-servers",
+        path_params={"slug": slug},
+        query={"member": member},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={201: m.OwnerBotMcpServerWritten},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            415: m.Error,
+            422: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 def get_owner_bot_mcp_server(
     t: Transport,
     slug: str,
@@ -3762,6 +3972,83 @@ def get_owner_bot_mcp_server(
         auth=["bearer"],
         ok={200: m.OwnerBotMcpServer},
         errors={401: m.Error, 403: m.Error, 404: m.Error, 409: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+def update_owner_bot_mcp_server(
+    t: Transport,
+    slug: str,
+    server: str,
+    body: m.OwnerBotMcpServerUpdate | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    member: str | None = None,
+) -> m.OwnerBotMcpServerWritten:
+    """Change one of a Bot's MCP servers (Owner view)
+
+    Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. An absent field stays and null removes it; env and headers merge by name, and null removes that name. autoApprove replaces every approval of this server; a pattern that can cover other servers too stays. A server cannot be renamed. Of a server an enabled app starts, only disabled, disabledTools and autoApprove can be changed. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+    """
+    result: m.OwnerBotMcpServerWritten = t.call(
+        "PATCH",
+        "/v1/crew/owner/bots/{slug}/mcp-servers/{server}",
+        path_params={"slug": slug, "server": server},
+        query={"member": member},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.OwnerBotMcpServerWritten},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            415: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def delete_owner_bot_mcp_server(
+    t: Transport,
+    slug: str,
+    server: str,
+    revision: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    member: str | None = None,
+) -> m.OwnerBotMcpServerDeleted:
+    """Remove one of a Bot's MCP servers (Owner view)
+
+    Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. Removes the server and what selects or approves its tools. 200 when every worker that ran at the removal is known to have ended. 202 when it has left the file and may still be running: in a busy worker, until its turn ends, in a worker that is starting or closing, or in the shared MCP gateway, until it has been unused for mcp_gateway.idle_timeout_secs. The answer can take 20 seconds or more while idle workers close. A removal is made also while the audit log cannot be written. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+    """
+    result: m.OwnerBotMcpServerDeleted = t.call(
+        "DELETE",
+        "/v1/crew/owner/bots/{slug}/mcp-servers/{server}",
+        path_params={"slug": slug, "server": server},
+        query={"member": member, "revision": revision},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.OwnerBotMcpServerDeleted, 202: m.OwnerBotMcpServerDeleted},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
     )
     return result
 

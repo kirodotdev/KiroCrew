@@ -8,7 +8,6 @@ and patch; this module never imports it.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from datetime import datetime
 
@@ -16,7 +15,10 @@ from aiohttp import web
 
 from kiro_crew.artifacts import get_default_store
 from kiro_crew.config import live
-from kiro_crew.config.loader import KiroCrewConfig, config_dir, read_config_text
+from kiro_crew.config.loader import (  # noqa: F401 - config_dir: served by the knowledge facade
+    KiroCrewConfig,
+    config_dir,
+)
 from kiro_crew.dashboard.handlers.knowledge_access import _task_registry
 from kiro_crew.dashboard.handlers.knowledge_agent_context import (
     add_agent_document_route,
@@ -77,16 +79,22 @@ from kiro_crew.knowledge.watcher import KnowledgeWatcher
 logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
 
 
-def _create_embedder(app):
-    """Create embedder from Kiro Crew config. Returns None if disabled/unavailable."""
-    cfg_path = config_dir() / "config.json"
-    try:
-        cfg = json.loads(read_config_text(cfg_path)) if cfg_path.exists() else {}
-    except Exception:
-        cfg = {}
-    if not isinstance(cfg, dict):
-        cfg = {}
-    return create_embedder_from_config(cfg)
+def _create_embedder(knowledge):
+    """Build the embedder from the ``knowledge`` section of a loaded config.
+
+    The caller hands over the section it already holds, so both values are the
+    loader's reading (``config.local.json`` merged over ``config.json``) and no
+    file is read here. A value that is not positive keeps the built-in default
+    (``create_embedder_from_config``).
+    """
+    return create_embedder_from_config(
+        {
+            "knowledge": {
+                "embed_timeout_secs": knowledge.embed_timeout_secs,
+                "embed_content_budget": knowledge.embed_content_budget,
+            }
+        }
+    )
 
 
 async def _reclaim_interrupted_ingest_jobs(app: web.Application) -> None:
@@ -237,9 +245,9 @@ async def _apply_knowledge_config(app: web.Application, change: object) -> None:
     others:
 
     * ``embed_timeout_secs`` / ``embed_content_budget`` -- rebuild the embedder
-      and swap it into both the app key and the pipeline. The embedder holds no
-      connection, so a swap is a plain object replacement; an embed already in
-      flight finishes against the old one.
+      from the new settings and swap it into both the app key and the pipeline.
+      The embedder holds no connection, so a swap is a plain object replacement;
+      an embed already in flight finishes against the old one.
     * ``auto_ingest_artifacts`` -- register or unregister the artifact listener,
       so the toggle takes effect on the next artifact write.
     * ``auto_ingest_artifact_kinds`` -- replace the kinds set on the live sync
@@ -249,7 +257,7 @@ async def _apply_knowledge_config(app: web.Application, change: object) -> None:
     touched = getattr(change, "touched")
     if touched("knowledge.embed_timeout_secs", "knowledge.embed_content_budget"):
         try:
-            embedder = await asyncio.to_thread(_create_embedder, app)
+            embedder = _create_embedder(new.knowledge)
             app["knowledge_embedder"] = embedder
             pipeline = app.get("knowledge_pipeline")
             if pipeline is not None:
@@ -323,7 +331,7 @@ def setup_knowledge_routes(app: web.Application) -> None:
             # This pool's own harness pick (knowledge.extraction_backend).
             backend_key="extraction_backend",
         )
-        embedder = _create_embedder(app)
+        embedder = _create_embedder(cfg.knowledge)
         pipeline = IngestionPipeline(
             store=store,
             extractor=EntityExtractor(pool=extraction_pool),

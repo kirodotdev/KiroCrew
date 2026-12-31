@@ -9,8 +9,11 @@ reads it.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import unittest.mock
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,6 +30,7 @@ from kiro_crew.config.loader import (
     tailnet_effective_allowed_logins,
     tailnet_identity_unknown,
 )
+from kiro_crew.config.resolution import observed_degraded_sections
 from kiro_crew.dashboard import tailnet
 from kiro_crew.dashboard.tailnet import (
     TailnetTrust,
@@ -497,6 +501,107 @@ class TestALostOverlayCannotReadmitAnyone:
         logged = " ".join(r.getMessage() for r in caplog.records)
         assert "config.local.json" in logged
         assert "SSH" in logged
+
+
+@contextmanager
+def _unopenable(path: Path, code: int) -> Iterator[None]:
+    """Every read of *path* fails with errno *code*."""
+    real = Path.read_text
+
+    def read_text(self: Path, *args, **kwargs) -> str:
+        if self == path:
+            raise OSError(code, "injected", str(self))
+        return real(self, *args, **kwargs)
+
+    with unittest.mock.patch.object(Path, "read_text", read_text):
+        yield
+
+
+class TestAShortageClosesOnlyItsOwnLoad:
+    """A host out of descriptors or memory says nothing about the file.
+
+    The load it hits is closed like any unread file; the next whole read is the
+    operator's policy again. A file that is itself damaged or unreadable stays closed
+    until a restart, also once it is fixed.
+    """
+
+    _BASE = {
+        "default_memory_mode": "persistent",
+        "tailscale": {
+            "enabled": True,
+            "trust_identity": True,
+            "allowed_logins": ["alice@example.com", "bob@example.com"],
+        },
+    }
+    _WITHOUT_ALICE = TestALostOverlayCannotReadmitAnyone._NARROWING_OVERLAY
+
+    def _write(self, home: Path) -> None:
+        (home / "config.json").write_text(json.dumps({"dashboard": self._BASE}), encoding="utf-8")
+        (home / "config.local.json").write_text(self._WITHOUT_ALICE, encoding="utf-8")
+
+    @staticmethod
+    def _load(home: Path) -> KiroCrewConfig:
+        with unittest.mock.patch("kiro_crew.config.loader.config_dir", return_value=home):
+            return KiroCrewConfig.load()
+
+    @staticmethod
+    def _assert_closed(cfg: KiroCrewConfig, name: str) -> None:
+        assert {DEGRADED_WHOLE_CONFIG, f"{DEGRADED_WHOLE_CONFIG}{name}"} <= cfg.degraded_sections
+        assert cfg.dashboard.default_memory_mode == "temporary"
+        assert _trust(cfg).allowed_logins == ()
+        assert not _admits(_trust(cfg), "alice@example.com")
+        assert not _admits(_trust(cfg), "bob@example.com")
+
+    @pytest.mark.parametrize("name", ["config.json", "config.local.json"])
+    @pytest.mark.parametrize("code", [errno.EMFILE, errno.ENFILE, errno.ENOMEM])
+    def test_the_next_whole_read_is_the_policy_again(
+        self, tmp_path: Path, name: str, code: int
+    ) -> None:
+        self._write(tmp_path)
+        with _unopenable(tmp_path / name, code):
+            self._assert_closed(self._load(tmp_path), name)
+        after = self._load(tmp_path)
+        assert after.degraded_sections == frozenset()
+        assert after.dashboard.default_memory_mode == "persistent"
+        assert _admits(_trust(after), "bob@example.com")
+        assert not _admits(_trust(after), "alice@example.com"), "the overlay still narrows"
+        assert DEGRADED_WHOLE_CONFIG in observed_degraded_sections()
+
+    @pytest.mark.parametrize("name", ["config.json", "config.local.json"])
+    @pytest.mark.parametrize("code", [errno.EIO, errno.EACCES])
+    def test_a_file_that_cannot_be_read_stays_closed(
+        self, tmp_path: Path, name: str, code: int
+    ) -> None:
+        self._write(tmp_path)
+        with _unopenable(tmp_path / name, code):
+            self._assert_closed(self._load(tmp_path), name)
+        self._assert_closed(self._load(tmp_path), name)
+
+    @pytest.mark.parametrize("name", ["config.json", "config.local.json"])
+    @pytest.mark.parametrize("damage", [b'{"dashboard": {"tail', b"[]", b"\xff\xfe{", b""])
+    @pytest.mark.parametrize("shortage_first", [False, True])
+    def test_a_damaged_file_stays_closed_after_it_is_fixed(
+        self, tmp_path: Path, name: str, damage: bytes, shortage_first: bool
+    ) -> None:
+        """Also when a shortage hid the damage from the first load."""
+        self._write(tmp_path)
+        (tmp_path / name).write_bytes(damage)
+        if shortage_first:
+            with _unopenable(tmp_path / name, errno.EMFILE):
+                self._assert_closed(self._load(tmp_path), name)
+        self._assert_closed(self._load(tmp_path), name)
+        self._write(tmp_path)
+        self._assert_closed(self._load(tmp_path), name)
+
+    def test_the_closed_load_writes_nothing_back(self, tmp_path: Path) -> None:
+        """The base read whole and a migration is due, but the overlay was not seen."""
+        self._write(tmp_path)
+        before = (tmp_path / "config.json").read_bytes()
+        with _unopenable(tmp_path / "config.local.json", errno.EMFILE):
+            self._load(tmp_path)
+        assert (tmp_path / "config.json").read_bytes() == before
+        self._load(tmp_path)
+        assert (tmp_path / "config.json").read_bytes() != before, "no migration was due"
 
 
 class TestEffectiveAllowlistBySeverity:

@@ -27,6 +27,9 @@ from kiro_crew.cron_service.identity import agent_sequence_dispatches
 from kiro_crew.cron_service.model import (
     _ALERT_AFTER_DEFAULT,
     _AUTO_PAUSE_THRESHOLD,
+    APP_SCHEDULE_HOOK,
+    HOOK_JOB_DEFAULT_TIMEOUT_SECS,
+    HOOK_JOB_MAX_TIMEOUT_SECS,
     CronJob,
     CronSchedule,
     validate_alert_after_failures,
@@ -216,6 +219,8 @@ _CRON_STRING_FIELD_CAPS: tuple[tuple[str, int], ...] = (
     ("model", MAX_SHORT_STRING),
     ("command", 5000),
     ("script", 200),
+    # A hook job's hook name (``APP_SCHEDULE_HOOK``); ``check_hook_job`` holds the value.
+    ("hook", MAX_SHORT_STRING),
     ("timezone", 50),
     # Written by the app bridge alone (a sha256 hex digest); listed so the
     # create and update gates type-check it like every other persisted string.
@@ -405,6 +410,68 @@ def check_wake_budget_covers(timeout_secs: int, timeout: int, *, script: bool) -
         )
 
 
+#: Refusals for a hook job (``CronJob.hook``), shared by every create and update path.
+HOOK_JOB_APP_ONLY = (
+    "A job that calls an app's on_schedule hook is made by that app, for itself: "
+    "through ctx.cron or a crons entry in its app.json."
+)
+HOOK_JOB_UNKNOWN_HOOK = f'hook must be "{APP_SCHEDULE_HOOK}"'
+#: The fields a hook job cannot carry: it runs its app's hook, not an agent, a
+#: command or a script, so these would read as settings that do nothing.
+HOOK_JOB_REFUSED_FIELDS = (
+    "message",
+    "agent",
+    "agent_sequence",
+    "command",
+    "script",
+    "env",
+    "persistent_session",
+    "approval_mode",
+    "timeout",
+)
+
+
+def hook_job_field_refusal(field_name: str) -> str:
+    """The refusal for *field_name* set on a hook job."""
+    return f"a hook job cannot set {field_name!r}: it runs its app's {APP_SCHEDULE_HOOK} hook"
+
+
+def check_hook_timeout_secs(timeout_secs: int) -> int:
+    """A hook job's ``timeout_secs`` (``0`` is the default, 60); ``ValueError`` outside 1..600."""
+    value = whole_seconds("timeout_secs", timeout_secs) if timeout_secs else 0
+    if not value:
+        return HOOK_JOB_DEFAULT_TIMEOUT_SECS
+    if not 1 <= value <= HOOK_JOB_MAX_TIMEOUT_SECS:
+        raise ValueError(
+            f"timeout_secs of a hook job must be within 1..{HOOK_JOB_MAX_TIMEOUT_SECS}, "
+            f"got {value}"
+        )
+    return value
+
+
+def check_hook_job(
+    hook: str,
+    *,
+    created_by: str,
+    set_fields: dict[str, Any],
+    timeout_secs: int,
+) -> int:
+    """Refuse a hook job a create path may not make; its ``timeout_secs`` when it may.
+
+    *set_fields* maps each of :data:`HOOK_JOB_REFUSED_FIELDS` to whether the create set
+    it. Only an app makes a hook job, for itself (``created_by`` is ``app:<name>``,
+    stamped by the host), and only ``on_schedule``. Raises ``ValueError``.
+    """
+    if not str(created_by or "").startswith("app:") or created_by == "app:":
+        raise ValueError(HOOK_JOB_APP_ONLY)
+    if hook != APP_SCHEDULE_HOOK:
+        raise ValueError(HOOK_JOB_UNKNOWN_HOOK)
+    for field_name in HOOK_JOB_REFUSED_FIELDS:
+        if set_fields.get(field_name):
+            raise ValueError(hook_job_field_refusal(field_name))
+    return check_hook_timeout_secs(timeout_secs)
+
+
 def _stored_timezone(timezone: str) -> str:
     """The spelling a validated *timezone* is stored in: ``local`` in one case, else as given."""
     return LOCAL_TIMEZONE if timezone and is_local_timezone(timezone) else timezone
@@ -451,6 +518,7 @@ def build_job(
     app_manifest_digest: str = "",
     auto_pause_after_failures: int | None = None,
     alert_after_failures: int | None = None,
+    hook: str = "",
 ) -> CronJob:
     """Validate inputs and construct the :class:`CronJob` (no I/O, no lock).
 
@@ -511,6 +579,7 @@ def build_job(
             "model": model,
             "command": command,
             "script": script,
+            "hook": hook,
             "timezone": timezone,
             "app_manifest_digest": app_manifest_digest,
         },
@@ -530,6 +599,27 @@ def build_job(
         raise ValueError(_NOTIFY_ONLY_MESSAGE_ONLY)
     if notify_only and silent:
         raise ValueError(_NOTIFY_ONLY_NOT_SILENT)
+    if hook:
+        # The rest of the create checks still run: a hook job has a schedule, a
+        # name, a zone and failure limits like any other.
+        timeout_secs = check_hook_job(
+            hook,
+            created_by=created_by,
+            set_fields={
+                "message": message,
+                "agent": agent_id or member_id,
+                "agent_sequence": agent_sequence,
+                "command": command,
+                "script": script,
+                "env": env,
+                "persistent_session": not persistent_session,
+                "approval_mode": approval_mode,
+                "timeout": timeout,
+            },
+            timeout_secs=timeout_secs,
+        )
+        if notify_only or new_chat_per_run or project_path or delete_after_run or at_ts:
+            raise ValueError("a hook job runs on a repeating schedule (every or cron_expr)")
     project_path = resolve_project_path(project_path)
     validate_create_timeouts(timeout, timeout_secs, command=command, script=script)
     _auto_pause = (
@@ -606,6 +696,7 @@ def build_job(
         app_manifest_digest=app_manifest_digest or "",
         auto_pause_after_failures=_auto_pause,
         alert_after_failures=_alert_after,
+        hook=hook,
     )
 
 
@@ -759,6 +850,10 @@ def apply_job_update(
     _alert_after: int | None = None
     if "alert_after_failures" in kwargs and kwargs["alert_after_failures"] is not None:
         _alert_after = validate_alert_after_failures(kwargs["alert_after_failures"])
+    if "hook" in kwargs and kwargs["hook"] != job.hook:
+        raise ValueError("a job's hook is set when it is made and cannot change")
+    if job.hook:
+        _check_hook_job_update(kwargs, _tsecs)
     # Script/command subprocess timeout. MCP cron_update passes this
     # field, so a branch has to consume it here — otherwise the
     # update is accepted and silently dropped.
@@ -1017,7 +1112,39 @@ def apply_job_update(
         job.schedule = CronSchedule(kind="every", every_secs=int(kwargs["every_secs"]))
         job.delete_after_run = False
     if job.works_in_apps and _asked_for(job) != asked_for:
+        from kiro_crew.cron_service.auto_vouch import without_edited_note
+
         job.end_routine()
+        job.last_error = without_edited_note(job.last_error)  # said by ``routine_ended``
+
+
+#: Update keywords a hook job refuses when they carry a value, by the field they set.
+_HOOK_UPDATE_REFUSED = {
+    "message": "message",
+    "agent_id": "agent",
+    "approval_mode": "approval_mode",
+    "timeout": "timeout",
+    "project_path": "project_path",
+    "new_chat_per_run": "new_chat_per_run",
+    # No update applies these to any job; a hook job says so instead of ignoring them.
+    "env": "env",
+    "command": "command",
+    "script": "script",
+    "agent_sequence": "agent_sequence",
+}
+
+
+def _check_hook_job_update(kwargs: dict[str, Any], tsecs: int | None) -> None:
+    """Refuse an update that would give hook *job* a field it cannot carry, or a
+    ``timeout_secs`` outside 1..600. Times, ``every``, the zone and the rest stay
+    editable. Runs before the first assignment, like every check in the update."""
+    for key, field_name in _HOOK_UPDATE_REFUSED.items():
+        if kwargs.get(key):
+            raise ValueError(hook_job_field_refusal(field_name))
+    if kwargs.get("persistent_session") is False:
+        raise ValueError(hook_job_field_refusal("persistent_session"))
+    if tsecs is not None:
+        check_hook_timeout_secs(tsecs)
 
 
 def refuse_policy_denied_auto(approval_mode: str) -> None:

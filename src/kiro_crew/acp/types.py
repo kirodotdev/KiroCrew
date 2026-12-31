@@ -836,38 +836,18 @@ class TurnUsage:
     unbilled_answers: int = 0
 
 
-#: Bounds on the request ids one turn carries (``kas_wire.turn_request_ids``).
-MAX_TURN_REQUEST_IDS = 256
-
-
-def merge_request_ids(left: object, right: object) -> tuple[tuple[str, ...], int]:
-    """*left*'s request ids, then *right*'s new ones, capped, and how many the cap cut.
-
-    The union two attempts of one turn report: each attempt's frame lists only
-    the requests it made, and a frame replayed into a later attempt repeats ids
-    already counted. A side that is not a tuple of strings adds nothing. The
-    count is the distinct ids left out at ``MAX_TURN_REQUEST_IDS``. Never raises.
-    """
-    out: list[str] = []
-    cut: set[str] = set()
-    for side in (left, right):
-        if not isinstance(side, tuple):
-            continue
-        for rid in side:
-            if not isinstance(rid, str) or rid in out:
-                continue
-            if len(out) < MAX_TURN_REQUEST_IDS:
-                out.append(rid)
-            else:
-                cut.add(rid)
-    return tuple(out), len(cut)
-
-
 # The command a shell tool's params stand for lives in its own module by size; both names
 # stay importable from here.
 from kiro_crew.acp.types_command import (  # noqa: E402,F401 - re-exported for importers
     _command_from_tool_params,
     _normalize_to_kebab,
+)
+
+# The request-id cap and merge live in their own module by size; both names stay
+# importable from here.
+from kiro_crew.acp.types_request_ids import (  # noqa: E402,F401 - re-exported for importers
+    MAX_TURN_REQUEST_IDS,
+    merge_request_ids,
 )
 
 
@@ -1017,8 +997,12 @@ class AcpEvent:
     #: layer: a consumer that re-parsed the text would be re-deciding a protocol
     #: question it does not own.
     control_notice: bool = False
+    notice_proven: bool = False  #: The frame proves the adapter wrote it (``TextNotice.proven``).
     #: On ``EVENT_STEER_CONSUMED``: the steer is a background job's notice, not a message.
     job_notice: bool = False
+    #: On ``EVENT_STEER_CONSUMED``: the engine's notice about work that runs beside the turn (a
+    #: job, a workflow's step or end). It is read only once the text before it is complete.
+    side_notice: bool = False
     #: True when this ``agent_message_chunk`` named no ``messageId``. Provenance
     #: only, and only meaningful for a harness in
     #: ``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``: there model text always names
@@ -1276,6 +1260,8 @@ class AcpEvent:
     #: ``administration`` (``permission_requests.kas_managed_ask``). Engine-written,
     #: like ``harness_tool_id``; False on every other harness.
     kas_managed_ask: bool = False
+    #: KAS's folder round of a shell call, read as a listing (``kas_folder_round``).
+    folder_round: bool = False
     #: The kiro-cli read built-in (``fs_read``, ``web_fetch``, ...) a claude
     #: permission request is for, mapped from the ``_meta.claudeCode.toolName``
     #: claude-agent-acp stamped on the preceding ``tool_call`` frame. Set only on
@@ -1404,6 +1390,7 @@ class AcpEvent:
             and self.mcp_identity_trusted
             and self.shell_classified
             and not self.is_shell
+            and not self.folder_round
             and not self.mcp_server_name
             and isinstance(self.raw_tool_params, dict)
         )

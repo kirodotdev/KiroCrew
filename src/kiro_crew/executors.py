@@ -106,6 +106,7 @@ __all__ = [
     "path_resolve_executor",
     "path_probe_executor",
     "path_transfer_executor",
+    "office_parse_executor",
     "crew_log_executor",
     "memory_preparation_executor",
     "governance_executor",
@@ -414,7 +415,7 @@ _MAX_PATH_RESOLVE_WORKERS = _path_resolve_worker_count()
 
 # Dashboard file endpoints take a path from the REQUEST, so which mount it lands
 # on is the caller's choice, and a probe on an unresponsive mount blocks its
-# thread for as long as the kernel takes.  Two pools, split by how long a
+# thread for as long as the kernel takes.  Three pools, split by how long a
 # healthy call holds a worker, so that a burst of large transfers cannot starve
 # the millisecond validation probes behind them:
 #
@@ -423,16 +424,21 @@ _MAX_PATH_RESOLVE_WORKERS = _path_resolve_worker_count()
 #   many can be WEDGED at once, not on ordinary throughput.
 # * ``mc-pathxfer`` -- the calls that hold a worker for the length of a transfer:
 #   the shared open-and-check envelope's bounded full read, the search walk, the
-#   browse listings, the spreadsheet and document parses.  Bounded by their own
-#   caps when healthy, wedged exactly like a stat when not.
+#   browse listings.  Bounded by their own caps when healthy, wedged exactly
+#   like a stat when not.
+# * ``mc-officeparse`` -- the spreadsheet, document and deck parses, each waiting
+#   on a parser child of up to 1 GiB until its deadline.  Four workers bound
+#   these children, and slow documents cannot take the transfer workers.  A
+#   content search's one child runs under its own ``mc-pathxfer`` worker.
 #
-# Both are reached only through the dashboard's admission gate
+# All are reached only through the dashboard's admission gate
 # (``handlers.files._run_path_probe`` -> :func:`run_in_cron_pool`), which
 # refuses with a typed error when no worker frees within its queue budget, so
-# saturating either pool degrades the file surface alone and never the default
+# saturating any of them degrades the file surface alone and never the default
 # executor the rest of the gateway shares.
 _MAX_PATH_PROBE_WORKERS = 8
 _MAX_PATH_TRANSFER_WORKERS = 8
+_MAX_OFFICE_PARSE_WORKERS = 4
 # ONE worker, and the count is the contract: ``wheel_apply.run_wheel_apply``
 # admits one managed-venv apply per process (a second answers busy before it is
 # submitted), and that apply holds the layout's exclusive update lock for its
@@ -471,6 +477,7 @@ _tool_gate_pool: ThreadPoolExecutor | None = None
 _path_resolve_pool: SubprocessPoolExecutor | None = None
 _path_probe_pool: ThreadPoolExecutor | None = None
 _path_transfer_pool: ThreadPoolExecutor | None = None
+_office_parse_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _crew_log_pool: ThreadPoolExecutor | None = None
 _update_pool: ThreadPoolExecutor | None = None
 
@@ -965,6 +972,25 @@ def path_transfer_executor() -> ThreadPoolExecutor:
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _path_transfer_pool
+
+
+def office_parse_executor() -> ThreadPoolExecutor:
+    """Return the dashboard Office PARSE pool, creating it on first use.
+
+    Threads are named ``mc-officeparse``.  Serves the sheet, preview and deck
+    routes, whose workers wait on a parser child until its deadline (see
+    :data:`_MAX_OFFICE_PARSE_WORKERS`); same gate and refusal as the path pools.
+    """
+    global _office_parse_pool
+    if _office_parse_pool is None:
+        with _lock:
+            if _office_parse_pool is None:
+                _office_parse_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_OFFICE_PARSE_WORKERS,
+                    thread_name_prefix="mc-officeparse",
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _office_parse_pool
 
 
 def crew_log_executor() -> ThreadPoolExecutor:
@@ -1856,7 +1882,7 @@ def shutdown_maintenance_executor() -> None:
     global _governance_pool, _identity_pool, _image_pool, _cron_gate_pool, _tool_gate_pool, _stt_pool
     global _temp_copy_pool, _guard_pool, _channel_settings_pool
     global _path_resolve_pool
-    global _path_probe_pool, _path_transfer_pool
+    global _path_probe_pool, _path_transfer_pool, _office_parse_pool
     global _crew_log_pool, _kiro_spawn_pool, _mcp_probe_pool, _update_pool
     global _result_check_pool, _crew_stream_pool, _crew_revoke_pool
     with _lock:
@@ -1887,6 +1913,7 @@ def shutdown_maintenance_executor() -> None:
         path_resolve_pool, _path_resolve_pool = _path_resolve_pool, None
         path_probe_pool, _path_probe_pool = _path_probe_pool, None
         path_transfer_pool, _path_transfer_pool = _path_transfer_pool, None
+        office_parse_pool, _office_parse_pool = _office_parse_pool, None
         crew_log_pool, _crew_log_pool = _crew_log_pool, None
         update_pool, _update_pool = _update_pool, None
     if pool is not None:
@@ -1949,6 +1976,8 @@ def shutdown_maintenance_executor() -> None:
         path_probe_pool.shutdown(wait=False, cancel_futures=True)
     if path_transfer_pool is not None:
         path_transfer_pool.shutdown(wait=False, cancel_futures=True)
+    if office_parse_pool is not None:
+        office_parse_pool.shutdown(wait=False, cancel_futures=True)
     if crew_log_pool is not None:
         crew_log_pool.shutdown(wait=False, cancel_futures=True)
     if update_pool is not None:

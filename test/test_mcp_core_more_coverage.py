@@ -1093,31 +1093,46 @@ class TestTaskRunTool:
     def test_a_cron_caller_is_attributed_as_cron(self) -> None:
         with patch.object(mcp_core, "_resolve_session_key", return_value="cron:nightly"):
             with patch.object(mcp_core, "_post", return_value={"ok": True}) as p:
-                out = _call_tool_inner("task_run", {"spec": "do the thing", "name": "Nightly"})
+                out = _call_tool_inner(
+                    "task_run", {"spec": "__inline__:do the thing", "name": "Nightly"}
+                )
         assert out == "Task runner started: Nightly"
         assert p.call_args.args[1]["source"] == "cron"
 
     def test_an_unnamed_task_is_labelled_from_the_spec_head(self) -> None:
         with patch.object(mcp_core, "_resolve_session_key", return_value="dashboard:c"):
             with patch.object(mcp_core, "_post", return_value={"ok": True}) as p:
-                out = _call_tool_inner("task_run", {"spec": "s" * 200})
+                out = _call_tool_inner("task_run", {"spec": "__inline__:" + "s" * 200})
         assert p.call_args.args[1]["source"] == "mcp"
-        assert out == "Task runner started: " + "s" * 80
+        assert out == "Task runner started: " + "__inline__:" + "s" * 69
 
     def test_the_reply_names_the_folder_the_run_was_started_for(self) -> None:
         reply = {"ok": True, "work_dir": "/crew/work/spec"}
         with patch.object(mcp_core, "_resolve_session_key", return_value="dashboard:c"):
             with patch.object(mcp_core, "_post", return_value=reply):
-                out = _call_tool_inner("task_run", {"spec": "/repo/spec.md"})
-        assert out.startswith("Task runner started: /repo/spec.md\n")
+                out = _call_tool_inner("task_run", {"spec": "__inline__:do it"})
+        assert out.startswith("Task runner started: __inline__:do it\n")
         assert "started for this folder: /crew/work/spec\n" in out
         assert "not the spec's folder" in out
         assert "at the top of a separate checkout of the whole repository, on a new branch" in out
 
+    def test_the_reply_asks_for_no_promise_that_the_chat_hears_the_end(self) -> None:
+        from kiro_crew.dashboard.task_run_notices import reaches_origin
+
+        # Nothing posts the end of a run to its chat, so the agent must not promise it.
+        assert not reaches_origin("[n] Task completed")
+        assert not reaches_origin("[n] Error: Task failed")
+        reply = {"ok": True, "work_dir": "/crew/work/spec"}
+        with patch.object(mcp_core, "_resolve_session_key", return_value="dashboard:c"):
+            with patch.object(mcp_core, "_post", return_value=reply):
+                out = _call_tool_inner("task_run", {"spec": "__inline__:do it"})
+        assert "No message comes to this conversation when the run ends" in out
+        assert "Task Runner page shows when and how it ends" in out
+
     def test_a_backend_error_is_surfaced(self) -> None:
         with patch.object(mcp_core, "_resolve_session_key", return_value="dashboard:c"):
             with patch.object(mcp_core, "_post", return_value={"error": "no runner"}):
-                assert _call_tool_inner("task_run", {"spec": "x"}) == "Error: no runner"
+                assert _call_tool_inner("task_run", {"spec": "__inline__:x"}) == "Error: no runner"
 
 
 # ── resource_status ─────────────────────────────────────────────────────

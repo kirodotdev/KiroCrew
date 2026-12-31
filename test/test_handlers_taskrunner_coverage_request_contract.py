@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,7 @@ from kiro_crew.dashboard.handlers.taskrunner import (
 )
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 from kiro_crew.taskrunner import TaskRun, TaskRunner
+from kiro_crew.testing.links import make_dir_link
 
 # These tests start runs; a new install starts with Task Runner off.
 pytestmark = pytest.mark.usefixtures("task_runner_on")
@@ -131,6 +133,74 @@ async def test_a_start_answers_the_folder_the_run_works_in(tmp_path):
     response = await api_taskrunner_start(_request(_state(runner), json_body={"spec": str(spec)}))
     assert response.status == 200
     assert json.loads(response.body)["work_dir"] == work
+
+
+@pytest.mark.asyncio
+async def test_a_spec_s_sent_text_is_what_runs_and_its_path_only_names_it(tmp_path):
+    spec = tmp_path / "spec.md"
+    spec.write_text("what the gateway would read")
+    runner = _runner(tmp_path)
+    body = {"spec": os.path.realpath(spec), "content": "what the chat read"}
+    response = await api_taskrunner_start(_request(_state(runner), json_body=body))
+    assert response.status == 200
+    call = runner.start_background.await_args
+    assert call.kwargs["input_content"] == "what the chat read"
+    assert Path(call.args[0]).name == "spec.md"
+
+
+@pytest.mark.asyncio
+async def test_a_sent_spec_whose_path_now_leads_elsewhere_is_refused(tmp_path):
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / "spec.md").write_text("x")
+    make_dir_link(tmp_path / "read", tmp_path / "other")
+    runner = _runner(tmp_path)
+    was_read = os.path.join(os.path.realpath(tmp_path), "read", "spec.md")
+    body = {"spec": was_read, "content": "what the chat read"}
+    response = await api_taskrunner_start(_request(_state(runner), json_body=body))
+    assert response.status == 400
+    runner.start_background.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case, status",
+    [("made up", 400), ("a folder", 400), ("protected", 403), ("other name of a file", 403)],
+)
+async def test_a_sent_spec_s_path_gets_the_gateway_s_own_checks(
+    tmp_path, monkeypatch, case, status
+):
+    """The path is only a name: sending the text with it proves nothing about it."""
+    home = tmp_path / "home"
+    (home / ".aws").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    protected = home / ".aws" / "credentials"
+    protected.write_text("x")
+    other_name = tmp_path / "spec.md"
+    if case == "other name of a file":  # A second link alone is refused, so only here.
+        os.link(protected, other_name)
+    path = {
+        "made up": tmp_path / "none" / "spec.md",
+        "a folder": home,
+        "protected": protected,
+        "other name of a file": other_name,
+    }[case]
+    runner = _runner(tmp_path)
+    body = {"spec": os.path.realpath(path), "content": "what the chat read"}
+    response = await api_taskrunner_start(_request(_state(runner), json_body=body))
+    assert response.status == status
+    runner.start_background.assert_not_awaited()
+    assert not list(tmp_path.rglob("TASK_PROGRESS.md"))
+
+
+@pytest.mark.asyncio
+async def test_a_spec_s_sent_text_must_be_a_string(tmp_path):
+    runner = _runner(tmp_path)
+    body = {"spec": "__inline__:# t", "content": ["x"]}
+    response = await api_taskrunner_start(_request(_state(runner), json_body=body))
+    assert response.status == 400
+    runner.start_background.assert_not_awaited()
 
 
 @pytest.mark.asyncio

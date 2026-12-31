@@ -1017,7 +1017,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   its `fetch`, and each redirect, by these rules. The settings go to the engine in one variable
   that the preload deletes before the engine runs, so the agent's tools get the same
   environment as without it. `NODE_USE_ENV_PROXY` is not set, because every tool would
-  inherit it and a local server would go to the proxy. Where the operator sets
+  inherit it and a local server would go to the proxy. The engine's service client reads
+  the proxy variables itself and takes `host:port` for an `https` proxy, so `HTTP_PROXY`,
+  `HTTPS_PROXY` and `ALL_PROXY` (either case) written that way are handed to the engine
+  with `http://` in front (`http_proxy.with_proxy_scheme`); its tools inherit that, and
+  `NO_PROXY` is untouched. Where the operator sets
   `NODE_USE_ENV_PROXY=1`, Node's own proxy support stays in charge and there is no
   preload. A server with headers runs through Crew's bridge, which reads the proxy
   variables itself. Pinned by `test/test_mcp_remote_route.py` and
@@ -2022,10 +2026,10 @@ the process that ran it, the path and SHA-256 of every file it merged, taken
 before the merge reads them (`mcp_sources.sources_fingerprint`: the Kiro global
 `mcp.json`, each provider global, the `~/.kiro/crew/mcp.json` store).
 `ensure_agent_materialized` reruns the rebuild before a default-agent session
-when one of those files no longer matches. A file the merge got no answer from
-because it could not be read at that moment (another program held it) is kept as
-no file's digest, so the next session start rebuilds; a file with no answer to
-give (malformed, say) keeps its own. The digest
+when one of those files no longer matches. A file the merge got no answer from,
+though it has one right after (another program held it, or it read as cut short
+for that moment), is kept as no file's digest, so the next session start rebuilds
+once; a file with no answer to give (malformed, say) keeps its own. The digest
 (`agent_spec_format.mcp_file_digest`) leaves out the value of a per-launch env
 nonce (`agent_spec_format.volatile_env_keys()`): a launcher that re-stamps one
 into such a file on every launch has not edited it, so no session start and no
@@ -2143,9 +2147,23 @@ own spec. One record keyed by template name.
 ### A Bot's servers over the Crew API
 
 `/v1/crew/owner/bots/{slug}/mcp-servers` (`dashboard/crew_api_owner_bot_mcp.py`) lets the
-machine owner list and read the servers of a Bot's own agent file
+machine owner list, read, add, change and remove the servers of a Bot's own agent file
 (`mates/agents/<id>.json`) with no dashboard. It reads through the service behind the
-Bot's Capabilities page and writes nothing.
+Bot's Capabilities page and writes through that page's save.
+
+- **A write** (`dashboard/crew_api_owner_bot_mcp_write.py`) is turned into the page's own
+  operations and saved by `handlers.agent_capabilities.save_capabilities`, which the page's
+  `PUT` calls too. It writes the Bot's agent file and the record of approvals taken back,
+  never `mcp.json`. An add or a change writes its `requested` audit row first and is not
+  made when that row cannot be written. A removal is made either way, also while the log
+  cannot start (`audit_gated(required=False)`). The two reads answer then too, because a
+  removal sends the `revision` they give. So a broken log never keeps a program running.
+- **When it takes effect.** The answer waits for the reload of the Bot's idle workers
+  (`crewmate_worker_running.still_on_old_file`, at most `RELOAD_WAIT_SECS`) and counts in
+  `pending_workers` those that still hold the session they had at the save. A removal
+  says `stopped` only when the process tree of every worker that ran at the save is confirmed
+  dead (`crewmate_worker_running.all_ended`) and the gateway does not share the server, whose
+  own process ends after `mcp_gateway.idle_timeout_secs`; otherwise it is a 202.
 
 - **Who gets the server.** The Bot's worker sessions (`kirocrew-mate-worker`). The Bot's
   own chat runs `kirocrew-mate-conductor` and does not get it, and neither does a
@@ -3057,7 +3075,7 @@ read by the calling chat's stub, not by the server. `mcp_sent_file.SENT_FILES` l
 tools that send a file and where their arguments hold the paths. Before the stub forwards
 such a call it runs a short-lived child beside itself. The child checks the arguments as
 the server does, so both mean the same path, and copies nothing for a call the server will
-refuse. It reads each path with `safe_read_file_bytes` and puts a sealed copy, or a sealed
+refuse. It reads each path as the tool does (`_read`) and puts a sealed copy, or a sealed
 note that says why there is none, in `<data home>/mcp_spill/`. The tool takes it with
 `read_chat_file`.
 
@@ -3081,6 +3099,12 @@ note that says why there is none, in `<data home>/mcp_spill/`. The tool takes it
   the working folder. With no usable copy (`NotCopiedError`) the tool says the file was not copied.
 - A server the chat runs for itself is not shared, and `read_chat_file` opens the path
   directly.
+- `task_run` sends its spec's text to the gateway with the file's real path (`content` on
+  `POST /api/taskrunner`), so the run uses what the chat read. A spec with another hard
+  link is refused, as the Task Runner's own reader does. An inline spec names no file.
+- `decision_card` (on `kirocrew-mate`) may name a file in more than one place, so each
+  place has a copy of its own. The child stops at a file it cannot give, or past the 20 MB
+  one card may hold, as the tool does. A card that names no picture starts no child.
 - A browser `upload` ends in the gateway, not in the server, so its copy is a kind of its
   own (`browser_harness/upload_copy.py`): one sealed file with every file the call names,
   under the same token. The `browser` tool passes the token on and removes the copy when
@@ -4415,6 +4439,15 @@ the turn to be one the person sent (`_turn_user_sent`, set from
 `_directive_user_origin` the same way): a loop wake, a cron or app injection, a
 `session_send`, a subagent completion and a Bot's hidden first-welcome
 kickoff are refused with 403 `not_user_turn`, while their reads still answer.
+One gateway turn may still raise a card: the turn that continues, after a press, a
+card a person's request raised in the same chat (its row's `injectKind: card_result`
+and `cardIds`, and the card's private `raised_on_person_turn`, or for a restart card a
+chat joined, its private `person_asked_in`; `handlers.guide_turn_origin`), and only for
+the card-raising operations. Every
+card tool answers `not_user_turn`, `unattended_caller`, `subagent_caller` and
+`app_caller` with one sentence (`change_card_asks.NO_PERSON_ASKED`: only a person can
+ask for a change to Kiro Crew; tell the user what you found and let them ask in a
+chat), so the agent tells the person instead of retrying from another turn.
 `guide_start` does not need the person's own turn: its offer is a card that does
 nothing until they press Start, and nothing a guide carries takes effect without
 another press of theirs (`crewmate.create` only opens the New Bot form with the
@@ -4670,7 +4703,13 @@ Selectable Models' hidden models) takes `op` (`add`/`remove`) and one `item`
 instead of `value`, and writes the Settings page's own one-item delta key
 (`model_picker_hidden_models_add`/`_remove`) to `PUT /api/dashboard/config`;
 `find_setting` reports it as `value_type: "string_list"`, its undo is the
-reverse delta, and its risk is `normal`. `schedule.create` takes exactly one of
+reverse delta, and its risk is `normal`. A `setting.change` on a setting the config
+schema marks `restart=True` (`find_setting`'s `restart_required`) is not a card of its
+own: it joins the gateway's one pending restart card, `restart.gateway`, which
+`propose_change` cannot name (403 `use_setting_change`), and its optional
+`after_restart_note` (at most 1,000 characters) is what this chat's turn after the
+restart starts with ([learn-cron-dashboard](../system-specs/modules/learn-cron-dashboard.md),
+"A change that needs a restart is one restart card"). `schedule.create` takes exactly one of
 `cron_expr` (recurring) or `at` (one-time: a local ISO-8601 date-time with no
 offset, read in the card's `timezone`, else the configured zone). For `at` the
 gateway resolves the instant (`change_cards.one_shot_context`; a time already
@@ -4715,7 +4754,11 @@ with `use_request_server`, and `request_server` raises `mcp.server` instead) sho
 everything Apply sends: the full launch line
 (`shlex.join` of command and args, or the url; the row wraps), every env and
 header value (`KEY=value`, `Name: value`), and any other spec field, each passed
-through the credential redactor as a second line of defence. `list_change_kinds`, `find_setting`, `get_member_capabilities`, `diagnose_settings`, `propose_change` and `get_change_status` are exact
+through the credential redactor as a second line of defence. An `mcp.install` card
+sends only the provider and id, so its server lands switched off: the card shows
+`Enabled: false`, and the kind's summary tells the agent to send the user to the MCP
+Servers page after Apply, to review the launch and turn the server on there. A `capability` package is installed switched on and has no such row. A card
+stored without the row is kept and shows it (`rebuild_record`). `list_change_kinds`, `find_setting`, `get_member_capabilities`, `diagnose_settings`, `propose_change` and `get_change_status` are exact
 `allowedTools` grants on every agent (`agent._GUIDE_AUTO_GRANTS`)
 because none of them can change anything: the strict-internal
 `/api/cards/agent/*` routes use the guide's caller checks and only create or read
@@ -4905,7 +4948,9 @@ loop when the slot was popped) or a persisted `closed` flag read off-loop throug
 reopen, an unreadable metadata record -- reads OPEN and keeps its proposal; there
 is no fallback to `get_slot` or `slot_exists`, whose absence a restore-window read
 would misread as closure. Cards reach owners as `card_update` frames, and their outcomes reach the
-proposing slot's next turn as a `[CHANGE CARD RESULTS]` block; a turn that starts
+proposing slot's next turn as a `[CHANGE CARD RESULTS]` block. A person's Apply, failed
+Apply or Undo starts that turn itself once the chat is idle (`dashboard/card_continuation.py`;
+a Bot's own thread gets its `[User action]` note instead, and a Decline starts none); a turn that starts
 while one of the slot's cards is still open gets that block with a line telling it to
 read `get_change_status` before it states the card's status or its model, since a
 press during the turn reaches neither. Each card (and each
@@ -5310,7 +5355,9 @@ answers `tools/list` from):
   create or rotate answer and nowhere else. A send that fails after it left the tool says
   the change may have happened, because the answer that held the token is lost. Refused to a channel agent
   (`channel_dispatch_verbs.py`) and not mounted on an app's turn
-  (`mate_worker_app_turns.py`), as `register_hook` is
+  (`mate_worker_app_turns.py`), as `register_hook` is. The `list` tool also shows the
+  connections that send to the chat, with no token, and names this remove on the rows
+  the session made ([channel-host](../system-specs/modules/channel-host.md))
 - **App-declared tools:** whatever a first-party app declares in its manifest
   `agentTools` block, and the tools of a third-party app's block that the owner
   approved, such as Design Tweak's `design_tweak_update_thread`, Issue
@@ -7514,7 +7561,7 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 
 A desktop agent chat (Ask Kiro Crew) keeps `DESKTOP_CHAT_TOOLS` loaded beside its agent's
 row: the eleven `computer_*` tools and the five session and drawing tools only that chat is
-given, of those its spec mounts (`desktop_chat_tool_ids`, budget 4,900). The handshake adds
+given, of those its spec mounts (`desktop_chat_tool_ids`, budget 5,200). The handshake adds
 them for a process whose founding session is such a chat
 (`identity.is_desktop_chat_key`), with and without the loader in the spec. Nearly every
 request there starts with `computer_get_state`: in 114 recorded requests the load in
@@ -7522,7 +7569,7 @@ front of it cost 1.35 s (median). On KAS the chat founds and joins no shared cha
 (`desktop_agent_chat`, `chat_sharing_ineligible_reason`), so no other chat's list changes.
 Its own sub-agents and workflow steps on that process take the list too. The five are never
 given to them (`desktop_agent_sessions.with_desktop_tools`), so one that mounts
-`kirocrew-computer` carries the eleven, 3,137 schema tokens a request, against a process and
+`kirocrew-computer` carries the eleven, 3,166 schema tokens a request, against a process and
 a start of its own. A loaded tool gives no right: every call is judged by its caller as before.
 
 A row reaches the engine through the `initialize` request of the process the agent's

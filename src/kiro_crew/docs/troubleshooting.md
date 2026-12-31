@@ -602,6 +602,7 @@ starts with. If none is set, it uses the proxy in the Windows or macOS settings.
   If your computer can look the host up itself, the proxy is asked for the host's address,
   not its name. A proxy that allows by name only can refuse that.
 - Only an `https://` address goes through the proxy. An `http://` address is reached directly.
+- A value without a scheme, such as `proxy.example.com:8080`, is used as `http://proxy.example.com:8080`.
 - A setup (PAC) script or a SOCKS proxy alone is not used. Set `HTTPS_PROXY` instead.
 
 Restart the gateway after a change to a variable, then start a new chat.

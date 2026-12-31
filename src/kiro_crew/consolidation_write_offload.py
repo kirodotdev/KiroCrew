@@ -23,6 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from kiro_crew.consolidation_fact_age import stamp_said
 from kiro_crew.consolidation_write_child import (
     ChildUnavailable,
     facets_to_json,
@@ -171,14 +172,22 @@ def write_structured_memory(
     snapshot: dict | None = None,
     visible_keys: frozenset[str] | None = None,
     messages: list[dict] | None = None,
+    prompted: list[dict] | None = None,
     commit_state: "_RunCommitState | None" = None,
 ) -> None:
-    """``consolidator._write_structured_memory``, in the child when it can."""
+    """``consolidator._write_structured_memory``, in the child when it can.
+
+    *messages* are the rows a correction quote is verified against: the whole window, or
+    the chunk the model read on a prefs-only pass. *prompted* are the rows the model read;
+    the facts' quotes are dated from them here, because no messages go to the child.
+    """
     facade = _facade()
     if isinstance(vector_store, facade._InheritGlobal):
         vector_store = consolidator._vector_store
     store = cast("VectorMemoryStore | None", vector_store)
     state = commit_state or facade._RunCommitState()
+    if prompted is not None:
+        result = stamp_said(result, prompted)
 
     def here() -> None:
         consolidator._write_structured_memory(

@@ -459,10 +459,12 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             job, _held(dispatch), still_allowed=lambda: _message_gate_allows(job)
         )
 
-    async def _message_gate_allows(job: CronJob) -> bool:
+    async def _message_gate_allows(
+        job: CronJob, *, tool_name: str = "cron_message_dispatch", tool_kind: str = "cron_message"
+    ) -> bool:
         # False: the run must not start, and the gate recorded why (starved or denied).
         gate_reason, gate_starved = await _await_cron_fire_time_gate(
-            job, tool_name="cron_message_dispatch", tool_kind="cron_message"
+            job, tool_name=tool_name, tool_kind=tool_kind
         )
         if gate_starved:
             return False
@@ -475,14 +477,12 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             try:
                 sel().log_tool_invocation(
                     session_key=f"cron:{job.id}",
-                    tool_name="cron_message_dispatch",
-                    tool_kind="cron_message",
+                    tool_name=tool_name,
+                    tool_kind=tool_kind,
                     outcome="denied",
                 )
             except Exception:
-                logger.debug(
-                    "SEL logging failed in cron message fire-time deny path", exc_info=True
-                )
+                logger.debug("SEL logging failed in cron fire-time deny path", exc_info=True)
             await self._alert_cron_failure(job, gate_reason, denied=True)
             return False
         return True
@@ -633,6 +633,31 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
     from kiro_crew.apps.boot_start import bring_up_for_job
 
     _cron_svc.set_app_starter(bring_up_for_job)
+
+    async def _run_app_hook_job(job: CronJob, event: dict[str, str]) -> None:
+        # A hook job's run (``run_execution``): its app's own on_schedule hook, for its
+        # timeout_secs, cancelled past it. Silent on success: nothing is delivered.
+        from kiro_crew.apps.cron_sdk import app_owner_name
+        from kiro_crew.apps.hooks_integration import run_schedule_hook
+
+        # The fire-time gate every kind passes: the app's enabled state and the
+        # capabilities.cron switch. It records and alerts its own denial.
+        if not await _message_gate_allows(
+            job, tool_name="cron_hook_dispatch", tool_kind="cron_hook"
+        ):
+            return
+        # As a command or script job: no app code starts after a restart closed admission.
+        if getattr(self.sessions, "admission_closed", False) is True:
+            _defer_cron_before_dispatch(job, "gateway admission is closed")
+            return
+        error = await run_schedule_hook(app_owner_name(job.created_by), job, event)
+        if not error:
+            return
+        job.last_status, job.last_error = "error", error
+        job.record_failure()
+        await self._alert_cron_failure(job, error)
+
+    _cron_svc.set_app_hook_runner(_run_app_hook_job)
     if self._no_crons:
         logger.info("Cron scheduler disabled (--no-crons)")
     elif arm:

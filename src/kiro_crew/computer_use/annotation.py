@@ -5,13 +5,11 @@ write and the reaping of the agent cursor's supervisor (:class:`.overlay.CursorO
 a fixed argv, a process group of its own and a bounded wait. It differs where a drawing is
 more than decoration:
 
-* every command is answered with the number of items on the screen. A child that does not
-  answer within :data:`ANSWER_SECS` is ended, so nothing it shows can stay;
-* only :meth:`start` starts a child, and never beside one that has not exited yet, however
-  long that takes (:attr:`stuck`);
-* :meth:`stop` kills it at once, whatever command is in flight, and returns when it has
-  exited; :meth:`kill` does the first half from any thread. The child's end takes its windows
-  with it, which is how a drawing is cleared.
+* every command is answered, a scene with the number of its items and whether they are in sight.
+  A child that does
+  not answer within :data:`ANSWER_SECS` is ended, and its owner starts another one;
+* only :meth:`start` starts a child, so its owner knows that a new one shows nothing yet, and
+  never beside one that was told to end and has not exited (:attr:`stuck`).
 
 It draws nothing by itself and reads no setting: whether anything may be drawn is
 :mod:`.desktop_agent.drawing`'s decision. No method raises.
@@ -24,7 +22,6 @@ import json
 import logging
 from typing import Any, Callable, Final, Sequence
 
-from kiro_crew import platform_compat
 from kiro_crew.computer_use import overlay
 from kiro_crew.computer_use.annotation_proc import (
     CMD_KEEP,
@@ -46,31 +43,36 @@ class DrawingChild(overlay.CursorOverlay):
     """At most one drawing child, started at the first scene and ended with the last item."""
 
     #: The child that was told to end. It stays ``_proc`` until it has exited.
-    _ended: Any = None
+    _told: Any = None
+    _teardown: "asyncio.Future[None] | None" = None
 
     def _module(self) -> str:
         return DRAWING_MODULE
 
-    async def start(self) -> None:
-        """Start a child when none is left. One that does not start answers no command.
-
-        Tried once for each drawing a person asks for, so nothing is given up for good.
-        """
+    async def start(self) -> bool:
+        """Start a child when none is there to be asked: whether that was so. One that does not
+        start, for a stuck one before it too, answers no command."""
         async with self._get_lock():
-            if not self._live():
-                await self.stop()
-                if self._proc is None:
-                    overlay.set_drawing_child(await self._spawn())
+            if self.running and not self.stuck:
+                return False
+            if await self.stop():
+                overlay.set_drawing_child(await self._spawn())
+            return True
 
-    async def show(self, scene: "dict[str, Any]", over: Callable[[], bool]) -> int:
-        """Show exactly *scene*'s items, unless it is *over* as it would be sent. How many are
-        shown: 0 for a failure, which ends the child."""
-        return await self._ask({OVERLAY_CMD_KEY: CMD_SCENE, **scene}, _drawn, over) or 0
+    @property
+    def stuck(self) -> bool:
+        """Whether it was told to end and has not exited, so that it may still show something."""
+        return self.running and self._proc is self._told
 
-    async def keep(self, late: float) -> int:
-        """Say that what is shown may stay until *late*, by ``time.monotonic``, which every
-        process of a Mac shares. How many items are shown."""
-        return await self._ask({OVERLAY_CMD_KEY: CMD_KEEP, "late": late}, _drawn) or 0
+    async def show(self, scene: "dict[str, Any]") -> "tuple[int, bool] | None":
+        """Show exactly *scene*'s items. How many it has, and whether they are in sight, which
+        they are not on an old reading of the screen; ``None`` for a failure, which ends it."""
+        return await self._ask({OVERLAY_CMD_KEY: CMD_SCENE, **scene}, _drawn)
+
+    async def keep(self, at: float) -> "tuple[int, bool] | None":
+        """Say that what is shown was right when the screen was read *at* that moment, by
+        ``time.monotonic``, which every process of a Mac shares. Answers as :meth:`show`."""
+        return await self._ask({OVERLAY_CMD_KEY: CMD_KEEP, "at": at}, _drawn)
 
     async def measure(
         self, texts: "Sequence[tuple[str, float]]"
@@ -85,55 +87,31 @@ class DrawingChild(overlay.CursorOverlay):
             return None
         return dict(zip(texts, rows))
 
-    async def stop(self) -> None:
-        """Kill the child, and with it everything it shows, and wait until it has exited,
-        for the reaping's time at most. Never raises."""
+    async def stop(self) -> bool:  # type: ignore[override]
+        """End the child, and with it everything it shows, whatever it is doing: whether it has
+        exited, within the reaping's time. All who ask meanwhile wait for the one teardown."""
         proc = self._proc
-        if proc is not None:
-            await self._kill()
-            await self._reap(proc)
-            if self._proc is proc and proc.returncode is not None:
-                self._proc = None
-                overlay.set_drawing_child(None)
+        if proc is None:
+            return True
+        self._told = proc
+        if self._teardown is None or self._teardown.done():
+            self._teardown = asyncio.ensure_future(self._reap(proc))
+        await asyncio.shield(self._teardown)
+        if proc.returncode is None:
+            return False
+        if self._proc is proc:
+            self._proc = self._told = None
+            overlay.set_drawing_child(None)
+        return True
 
-    def kill(self) -> None:
-        """Kill the child from a thread with no event loop. Waits for nothing. Never raises."""
-        asyncio.run(self._kill())
-
-    async def _kill(self) -> None:
-        # On a Mac this signals at once and waits for no loop, so any thread may run it.
-        proc = self._ended = self._proc
-        if proc is not None and proc.returncode is None:
-            try:
-                await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGKILL)
-            except Exception:
-                logger.debug("the drawing child was not killed", exc_info=True)
-
-    @property
-    def stuck(self) -> bool:
-        """Whether it was killed and has not exited."""
-        return self.running and self._proc is self._ended
-
-    def _live(self) -> bool:
-        return self.running and not self.stuck
-
-    async def _ask(
-        self,
-        command: "dict[str, Any]",
-        read: Callable[[str], Any],
-        over: Callable[[], bool] = lambda: False,
-    ) -> Any:
-        """The child's answer to *command* as *read* reads it, or ``None``, which ends it. One
-        that is *over* is not sent: nothing waits between that question and the write."""
+    async def _ask(self, command: "dict[str, Any]", read: Callable[[str], Any]) -> Any:
+        """The child's answer to *command* as *read* reads it, or ``None``, which ends it."""
         async with self._get_lock():
-            if not self._live() or over():
-                return None
-            answer = None
-            if await self._write_line(self._proc, command):
-                answer = await self._answer(self._proc, read)
-            if answer is None or not self._live():
+            proc, answer = self._proc, None
+            if self.running and not self.stuck and await self._write_line(proc, command):
+                answer = await self._answer(proc, read)
+            if answer is None and self._proc is proc:
                 await self.stop()
-                return None
             return answer
 
     async def _write_line(self, proc: Any, command: "dict[str, Any]") -> bool:
@@ -147,19 +125,33 @@ class DrawingChild(overlay.CursorOverlay):
         """The child's next line as *read* reads it, or ``None`` for no such line in time."""
         if proc.stdout is None:
             return None
+        line = asyncio.ensure_future(proc.stdout.readline())
         try:
-            line = await asyncio.wait_for(proc.stdout.readline(), ANSWER_SECS)
-            return read(line.decode("utf-8", "replace"))
+            if await in_time(line, ANSWER_SECS):
+                return read(line.result().decode("utf-8", "replace"))
+            line.cancel()
+            return None
         except Exception:
             logger.debug("the drawing child did not answer", exc_info=True)
             return None
 
 
-def _drawn(line: str) -> "int | None":
+async def in_time(work: "asyncio.Future[Any]", seconds: float) -> bool:
+    """Whether *work* is over within *seconds*. Asked in two halves: a loop that stalled over the
+    first one finds in the second that it is."""
+    for _half in range(2):
+        if (await asyncio.wait({work}, timeout=seconds / 2))[0]:
+            return True
+    return False
+
+
+def _drawn(line: str) -> "tuple[int, bool] | None":
     parts = line.split()
-    if len(parts) != 2 or parts[0] != DRAWN_LINE or not (parts[1].isascii() and parts[1].isdigit()):
+    if len(parts) != 3 or parts[0] != DRAWN_LINE or parts[2] not in ("0", "1"):
         return None
-    return int(parts[1])
+    if not (parts[1].isascii() and parts[1].isdigit()):
+        return None
+    return int(parts[1]), parts[2] == "1"
 
 
 def _measured(line: str) -> "list[list[float]] | None":
@@ -171,4 +163,4 @@ def _measured(line: str) -> "list[list[float]] | None":
     return rows if good else None
 
 
-__all__ = ["ANSWER_SECS", "DRAWING_MODULE", "DrawingChild"]
+__all__ = ["ANSWER_SECS", "DRAWING_MODULE", "DrawingChild", "in_time"]

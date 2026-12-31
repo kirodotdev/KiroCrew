@@ -26,6 +26,7 @@ import asyncio
 import time
 from typing import TYPE_CHECKING
 
+from kiro_crew.session_allocation_parts.errors import SpeculativeResumeRefused
 from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:
@@ -85,6 +86,17 @@ async def _wait_for_joined_start(
                 key,
                 PREFETCH_UNWIND_WAIT_SECS,
             )
+
+
+def _start_failed(exc: BaseException, speculative: bool) -> bool:
+    """Whether *exc* says that the agent could not start.
+
+    A start ahead of a message that found nothing to load, or that the next click or
+    message cancelled, did not fail: the chat starts with its message.
+    """
+    if isinstance(exc, SpeculativeResumeRefused):
+        return False
+    return not (speculative and isinstance(exc, asyncio.CancelledError))
 
 
 def _start_is_ending(entry: SpeculativeStart) -> bool:

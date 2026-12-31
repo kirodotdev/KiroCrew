@@ -240,6 +240,9 @@ class OpContext:
     #: The app's approved ``browserSites`` when the session is an app's own, so an
     #: app browser recipe judges them again inside its click call; empty otherwise.
     sites: tuple[str, ...] = ()
+    #: The session is a read-only app's own (``permissions.browserReadOnly``): the route
+    #: binds it to a bare context of its own (``session_contexts.prepare_bare``).
+    read_only_app: bool = False
     screenshot_dir: Path = field(default_factory=lambda: Path(os.getcwd()))
     sleep: _SleepFn = _no_sleep
     now: Callable[[], float] = time.monotonic

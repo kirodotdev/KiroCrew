@@ -1,8 +1,7 @@
 /**
  * What this window read aloud lately (`useVoicePlayback`). The desktop agent's
  * hands-free session reads it to tell the reply's own sound from the person's
- * words, to know what the agent said last, and whether a reply that played to
- * its end asked a question. Kept in memory only.
+ * words, and whether a reply that played to its end asked a question. Kept in memory only.
  *
  * What played (`noteAudible`, `playedSince`) is what the voice read aloud, with
  * when each stretch started and stopped: the echo comparison reads that alone,
@@ -10,16 +9,17 @@
  * long reply hands many lines to synthesis ahead of the one that plays. Every
  * playback path notes it: the PCM player's oldest chunk not yet ended, the
  * audio element's, and the webview's speech once it starts. A line handed to
- * synthesis (`noteSpoken`) only joins the current reply's record below; what
- * the agent said last (`lastHeard`) is the last of its lines that played.
+ * synthesis (`noteSpoken`) is only of the current reply, below.
  * Whether a reply was HEARD to its end
  * is a separate record, per reply rather than per stretch of audio, because a
  * reply plays as several stretches with gaps between them:
  *
+ * A reply does not begin while the person is speaking (`personPauses`).
+ *
  * - `noteReplyStart` starts a new reply: a new turn, a replay, a message read
  *   aloud;
- * - `noteSpoken` adds a line to the current reply, or starts a new reply once
- *   the current one is complete;
+ * - `noteSpoken` starts a new reply at the first line, or once the current one
+ *   is complete;
  * - `noteReplyComplete` says every line of the current reply has been handed to
  *   synthesis (the turn's tail, or a whole message read aloud);
  * - `noteVoiceCut` says playback was stopped (Stop, barge-in, a new turn, a
@@ -57,7 +57,6 @@ export function noteWords(text: string, words: string): void {
 }
 
 interface Reply {
-  last: string
   /** The last of its lines the voice read aloud: a line that never played
    *  (an emoji the gateway synthesized to nothing) is not the one heard. */
   heard: string | null
@@ -85,10 +84,7 @@ export function noteReplyStart(): void {
 
 /** Note *text* as handed to speech now. */
 export function noteSpoken(text: string): void {
-  const line = text.trim()
-  if (!line) return
-  if (!current || current.complete) current = { last: line, heard: null, complete: false, cut: false, played: false }
-  else current.last = line
+  if (text.trim() && (!current || current.complete)) current = { heard: null, complete: false, cut: false, played: false }
 }
 
 /** *text* is what the voice reads aloud from *at* on (one synthesis request: a
@@ -136,22 +132,37 @@ export function onReplyPlayed(listener: (played: ReplyPlayed) => void): () => vo
   return () => { listeners.delete(listener) }
 }
 
-/** What the agent said last in the current reply: the last of its lines the
- *  voice read aloud, or, when none has played yet, the last handed to speech;
- *  null before a reply's first line. */
-export function lastHeard(): string | null {
-  return current ? heardLine(current) : null
+/** Whether the person is in the middle of a phrase: the open hands-free session's
+ *  answer, null with none open. */
+let personSpeaks: (() => boolean) | null = null
+
+export function setPersonSpeaks(speaks: (() => boolean) | null): void {
+  personSpeaks = speaks
 }
 
-function heardLine(reply: Reply): string {
-  return reply.heard ?? reply.last
+/** How often a reply that waits for the person looks again, and the longest it waits: a
+ *  noise that never stops must not keep it quiet for good. */
+const PERSON_POLL_MS = 100
+export const PERSON_WAIT_MS = 8_000
+
+/** The end of the phrase the person is in the middle of: a reply begins only then. Null
+ *  when they are not speaking, and false when they still spoke at the longest wait. */
+export function personPauses(): Promise<boolean> | null {
+  if (!personSpeaks?.()) return null
+  return (async () => {
+    const until = Date.now() + PERSON_WAIT_MS
+    while (personSpeaks?.() && Date.now() < until) {
+      await new Promise(resolve => setTimeout(resolve, PERSON_POLL_MS))
+    }
+    return !personSpeaks?.()
+  })()
 }
 
-/** What the voice read aloud at any moment from *since* on (by default, what
- *  plays now), oldest first, each line as written and as a duplex provider said it. A
- *  line only queued is not in it. */
-export function playedSince(since: number = Date.now()): readonly string[] {
-  return audible.filter(a => a.until === null || a.until >= since).flatMap(a => (a.words ? [a.text, a.words] : [a.text]))
+/** What the voice read aloud at any moment from *since* (by default, what
+ *  plays now) to *until*, oldest first, each line as written and as a duplex provider said it. A
+ *  line only queued is not in it, nor is *except*, in either form. */
+export function playedSince(since: number = Date.now(), except?: string, until = Infinity): readonly string[] {
+  return audible.filter(a => (a.until === null || a.until >= since) && a.from <= until && a.text !== except).flatMap(a => (a.words ? [a.text, a.words] : [a.text]))
 }
 
 /** Forget every line, reply and stretch that played: for tests. */

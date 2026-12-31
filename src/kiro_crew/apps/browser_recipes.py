@@ -264,6 +264,11 @@ def _runnable(app: str, *, watch: bool) -> tuple[Recipe, ...]:
         manifest = get_app_manifest(app)
         if manifest is None:
             return ()
+        from kiro_crew.apps.browser_sites import read_only_declared  # noqa: PLC0415
+
+        if read_only_declared(manifest.permissions):
+            # Each recipe is a click; a read-only app runs none, even one approved before.
+            return ()
         approved = _approved(app, _declared(manifest.permissions))
         if watch:
             opted = set(_approved(app, [r for r in approved if r.watch], WATCH_FAMILY))

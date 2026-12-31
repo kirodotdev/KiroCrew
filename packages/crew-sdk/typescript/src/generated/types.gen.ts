@@ -382,6 +382,10 @@ export type Capabilities = {
          * Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529: whether POST /v1/crew/chats/{chat_id}/messages takes files. False to an app credential: only the machine owner sends to a chat.
          */
         chat_message_files?: boolean;
+        /**
+         * Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: whether when_busy of POST /v1/crew/chats/{chat_id}/messages and the operations of /v1/crew/chats/{chat_id}/queue can be used. False to an app credential.
+         */
+        chat_queue?: boolean;
         client_tools?: boolean;
         /**
          * Whether POST /v1/files can be used (phase 2).
@@ -410,6 +414,10 @@ export type Capabilities = {
          * Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684, and by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8197126058: whether /v1/crew/owner/bots/{slug}/mcp-servers is served. False to an app credential: only the machine owner may call it.
          */
         owner_bot_mcp_servers?: boolean;
+        /**
+         * Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918: whether a server under /v1/crew/owner/bots/{slug}/mcp-servers can be added, changed and removed. False to an app credential: only the machine owner may.
+         */
+        owner_bot_mcp_servers_change?: boolean;
         /**
          * Amendment, 2026-12-23, proposed: whether a tool call and an approval of a chat carry the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an OwnerApproval) and the chat stream's Response its `crew.stop_reason`. False to an app credential: only the machine owner's routes give them.
          */
@@ -558,6 +566,25 @@ export type ChatMessageRequest = {
      * The message, as typed in the dashboard. Not empty and not only white space, unless files is given.
      */
     text: string;
+    /**
+     * What the message does while a turn runs. steer, also when the field is absent, it joins that turn as the dashboard's default does. queue, it waits for a later turn and leaves the running one alone; 409 chat_busy when a scheduled job holds the chat's session as the gateway takes the send.
+     */
+    when_busy?: 'steer' | 'queue';
+};
+
+/**
+ * The messages that wait in a chat for a later turn. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.
+ */
+export type ChatQueue = {
+    /**
+     * The waiting messages sent with POST /v1/crew/chats/{chat_id}/messages, in the order of the queue.
+     */
+    data: Array<QueuedChatMessage>;
+    object: 'list';
+    /**
+     * How many other entries wait in the same queue. They are not described.
+     */
+    other_waiting: number;
 };
 
 /**
@@ -2307,6 +2334,11 @@ export type OwnerBotHealth = {
     } | null;
 };
 
+/**
+ * The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends.
+ */
+export type OwnerBotMcpPendingWorkers = number;
+
 export type OwnerBotMcpServer = {
     /**
      * Only on a command server.
@@ -2359,6 +2391,48 @@ export type OwnerBotMcpServer = {
     url?: string;
 };
 
+export type OwnerBotMcpServerCreate = {
+    args?: Array<string> | null;
+    /**
+     * The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays.
+     */
+    autoApprove?: Array<string> | null;
+    command?: string | null;
+    disabled?: boolean | null;
+    disabledTools?: Array<string> | null;
+    /**
+     * Write only. No answer carries a value.
+     */
+    env?: {
+        [key: string]: string | null;
+    } | null;
+    /**
+     * Write only. No answer carries a value.
+     */
+    headers?: {
+        [key: string]: string | null;
+    } | null;
+    /**
+     * Not . or .., and not a word the engine keeps for itself, such as builtin, mcp or sandbox.
+     */
+    name: string;
+    revision: string;
+    timeout?: number | null;
+    url?: string | null;
+};
+
+export type OwnerBotMcpServerDeleted = {
+    deleted: true;
+    name: string;
+    object: 'crew.bot_mcp_server';
+    pending_workers: OwnerBotMcpPendingWorkers;
+    revision: string;
+    /**
+     * Whether nothing runs the server any more. True exactly when the status is 200.
+     */
+    stopped: boolean;
+};
+
 export type OwnerBotMcpServerList = {
     data: Array<OwnerBotMcpServer>;
     object: 'list';
@@ -2373,6 +2447,97 @@ export type OwnerBotMcpServerStatus = {
      * Open enum: values will be added, and a client must treat one it does not know as not known. disabled: the Bot's file turns the server off. not_checked: nothing has checked the server; it does not mean the server works.
      */
     state: string;
+};
+
+export type OwnerBotMcpServerUpdate = {
+    args?: Array<string> | null;
+    /**
+     * The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays.
+     */
+    autoApprove?: Array<string> | null;
+    command?: string | null;
+    disabled?: boolean | null;
+    disabledTools?: Array<string> | null;
+    /**
+     * Write only. No answer carries a value.
+     */
+    env?: {
+        [key: string]: string | null;
+    } | null;
+    /**
+     * Write only. No answer carries a value.
+     */
+    headers?: {
+        [key: string]: string | null;
+    } | null;
+    revision: string;
+    timeout?: number | null;
+    url?: string | null;
+};
+
+export type OwnerBotMcpServerWritten = {
+    /**
+     * Only on a command server.
+     */
+    args?: Array<string>;
+    /**
+     * Only on a command server.
+     */
+    command?: string;
+    /**
+     * Only on a command server.
+     */
+    env?: {
+        [key: string]: {
+            /**
+             * Whether it has a value that is not empty.
+             */
+            set: boolean;
+            /**
+             * Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source.
+             */
+            stored_in: string;
+        };
+    };
+    /**
+     * Whether a server the MCP gateway shares changes only when the gateway restarts.
+     */
+    gateway_restart_required: boolean;
+    /**
+     * Only on a URL server.
+     */
+    headers?: {
+        [key: string]: {
+            /**
+             * Whether it has a value that is not empty.
+             */
+            set: boolean;
+            /**
+             * Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source.
+             */
+            stored_in: string;
+        };
+    };
+    name: string;
+    /**
+     * Each approval the server has now and did not have before, as @server, @server/tool or a pattern that covers it.
+     */
+    newly_auto_approved: Array<string>;
+    object: 'crew.bot_mcp_server';
+    pending_workers: OwnerBotMcpPendingWorkers;
+    /**
+     * The agent file's revision; a write sends it back.
+     */
+    revision: string;
+    status: OwnerBotMcpServerStatus;
+    /**
+     * Only on a URL server.
+     */
+    url?: string;
+    /**
+     * Each approval the request asked for that the policy did not allow, so the tool still asks. An approval for a server that an app starts is always one.
+     */
+    withheld_approvals: Array<string>;
 };
 
 /**
@@ -2796,6 +2961,29 @@ export type OwnerSettingsUpdate = {
      * The version of the last read.
      */
     version: string;
+};
+
+/**
+ * One waiting message. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.
+ */
+export type QueuedChatMessage = {
+    /**
+     * Whether it can be taken back. False when the chat already shows it, as far as the gateway holds the chat's messages in memory, and while POST /v1/crew/chats/{chat_id}/queue/{message_id}/run runs it.
+     */
+    deletable: boolean;
+    /**
+     * Whether the message waits for the owner. The gateway restarted while it waited, and no turn takes it now; it runs when the owner runs it. Resume all or Continue also runs the first one, when Pause all had stopped the chat's turn and nothing newer waits. On a Shared Crew gateway with Fair Admission on, a message that waited normally runs by itself after the restart.
+     */
+    held: boolean;
+    /**
+     * The id the send answered; crew.message_ids of the turn that takes the message holds it.
+     */
+    id: string;
+    object: 'chat.queued_message';
+    /**
+     * The message as the dashboard's queue shows it, with each attached file given by its name, never by its path. After a restart of the gateway, secrets in it are redacted here; the agent still gets the message as sent.
+     */
+    text: string;
 };
 
 /**
@@ -6108,7 +6296,7 @@ export type CreateChatMessageErrors = {
      */
     404: Error;
     /**
-     * 409: chat_read_only, the chat shows a finished record and takes no message. idempotency_key_in_use, the first request with this key still runs. Any other code is the dashboard's own refusal of the message. This request sent nothing.
+     * 409: chat_read_only, the chat shows a finished record and takes no message. chat_busy (amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it), when_busy is queue and a scheduled job holds the chat's session; send it again after Retry-After seconds. idempotency_key_in_use, the first request with this key still runs. Any other code is the dashboard's own refusal of the message. This request sent nothing.
      */
     409: Error;
     /**
@@ -6147,6 +6335,222 @@ export type CreateChatMessageResponses = {
 };
 
 export type CreateChatMessageResponse = CreateChatMessageResponses[keyof CreateChatMessageResponses];
+
+export type ListQueuedChatMessagesData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * A chat id GET /v1/crew/chats lists to the machine owner.
+         */
+        chat_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/chats/{chat_id}/queue';
+};
+
+export type ListQueuedChatMessagesErrors = {
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type ListQueuedChatMessagesError = ListQueuedChatMessagesErrors[keyof ListQueuedChatMessagesErrors];
+
+export type ListQueuedChatMessagesResponses = {
+    /**
+     * The waiting messages, in the order of the queue.
+     */
+    200: ChatQueue;
+};
+
+export type ListQueuedChatMessagesResponse = ListQueuedChatMessagesResponses[keyof ListQueuedChatMessagesResponses];
+
+export type DeleteQueuedChatMessageData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * A chat id GET /v1/crew/chats lists to the machine owner.
+         */
+        chat_id: string;
+        /**
+         * The id POST /v1/crew/chats/{chat_id}/messages answered.
+         */
+        message_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/chats/{chat_id}/queue/{message_id}';
+};
+
+export type DeleteQueuedChatMessageErrors = {
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost. origin_not_allowed, the Host header, or the Origin of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. Nothing was changed.
+     */
+    403: Error;
+    /**
+     * 404: not_found, no chat the list shows the machine owner has that id. message_not_waiting, no message sent with POST /v1/crew/chats/{chat_id}/messages waits there under that id: a turn took it, it was taken back, or it was never there. Nothing was changed.
+     */
+    404: Error;
+    /**
+     * message_already_in_chat: the chat already shows the message (deletable: false), so it can no longer be taken back. It still waits and runs in its turn. The gateway looks among the messages it holds in memory: after a restart it can miss one far back in a long chat, and then takes the message back although the chat still shows it. chat_busy: POST /v1/crew/chats/{chat_id}/queue/{message_id}/run is running this message, so it was not taken back. Retry-After says when to send the request again.
+     */
+    409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type DeleteQueuedChatMessageError = DeleteQueuedChatMessageErrors[keyof DeleteQueuedChatMessageErrors];
+
+export type DeleteQueuedChatMessageResponses = {
+    /**
+     * No turn will take the message.
+     */
+    200: Deleted;
+};
+
+export type DeleteQueuedChatMessageResponse = DeleteQueuedChatMessageResponses[keyof DeleteQueuedChatMessageResponses];
+
+export type RunQueuedChatMessageData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * A chat id GET /v1/crew/chats lists to the machine owner.
+         */
+        chat_id: string;
+        /**
+         * The id POST /v1/crew/chats/{chat_id}/messages answered.
+         */
+        message_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/chats/{chat_id}/queue/{message_id}/run';
+};
+
+export type RunQueuedChatMessageErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost. origin_not_allowed, the Host header, or the Origin of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. Nothing was changed.
+     */
+    403: Error;
+    /**
+     * 404: not_found, no chat the list shows the machine owner has that id. message_not_waiting, no message sent with POST /v1/crew/chats/{chat_id}/messages waits there under that id: a turn took it, it was taken back, or it was never there. Nothing was changed.
+     */
+    404: Error;
+    /**
+     * chat_busy: the chat compacts, a typed /compact included, a stop is already under way, or the chat changed during the request; the request stops no turn of the chat, though a scheduled or channel run in the chat can already be stopped. The list shows whether the message still waits. Retry-After says when to send it again. chat_read_only: the chat shows a finished record and runs nothing. idempotency_key_in_use: the first request with this key still runs. Any other code is the dashboard's own refusal.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 415: unsupported_content_encoding, the body is compressed. Nothing was changed.
+     */
+    415: Error;
+    /**
+     * 422: capability_unavailable, idempotency_key_reused. For embed-credential endpoints: no quota headers.
+     */
+    422: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type RunQueuedChatMessageError = RunQueuedChatMessageErrors[keyof RunQueuedChatMessageErrors];
+
+export type RunQueuedChatMessageResponses = {
+    /**
+     * The message was moved to the front. status says what became of it.
+     */
+    202: ChatMessage;
+};
+
+export type RunQueuedChatMessageResponse = RunQueuedChatMessageResponses[keyof RunQueuedChatMessageResponses];
 
 export type ReopenChatData = {
     body?: never;
@@ -8445,7 +8849,7 @@ export type ListOwnerBotMcpServersErrors = {
      */
     500: Error;
     /**
-     * 503 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: instance_unavailable, prune_in_progress, audit_unavailable (the audit log cannot start), capabilities_unavailable (a file could not be read, or not in time). No quota headers.
+     * 503 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: instance_unavailable, prune_in_progress, capabilities_unavailable (a file could not be read, or not in time). No quota headers.
      */
     503: Error;
 };
@@ -8460,6 +8864,180 @@ export type ListOwnerBotMcpServersResponses = {
 };
 
 export type ListOwnerBotMcpServersResponse = ListOwnerBotMcpServersResponses[keyof ListOwnerBotMcpServersResponses];
+
+export type CreateOwnerBotMcpServerData = {
+    body: OwnerBotMcpServerCreate;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+    };
+    query?: {
+        /**
+         * The Bot's exact name. Needed only when several Bots share the slug.
+         */
+        member?: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/mcp-servers';
+};
+
+export type CreateOwnerBotMcpServerErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * 404 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: not_found. No quota headers.
+     */
+    404: Error;
+    /**
+     * 409 of POST on /v1/crew/owner/bots/{slug}/mcp-servers: ambiguous_slug, bot_file_required, invalid_spec, stale_revision, name_taken, idempotency_key_in_use. No quota headers.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 415: unsupported_media_type. The body is not declared application/json. No quota headers.
+     */
+    415: Error;
+    /**
+     * 422: capability_unavailable, idempotency_key_reused. For embed-credential endpoints: no quota headers.
+     */
+    422: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: instance_unavailable, prune_in_progress, audit_unavailable (an add or a change could not be recorded; a removal never answers this), capabilities_unavailable (a file could not be read or saved; the message says what was written). No quota headers.
+     */
+    503: Error;
+};
+
+export type CreateOwnerBotMcpServerError = CreateOwnerBotMcpServerErrors[keyof CreateOwnerBotMcpServerErrors];
+
+export type CreateOwnerBotMcpServerResponses = {
+    /**
+     * The server as written
+     */
+    201: OwnerBotMcpServerWritten;
+};
+
+export type CreateOwnerBotMcpServerResponse = CreateOwnerBotMcpServerResponses[keyof CreateOwnerBotMcpServerResponses];
+
+export type DeleteOwnerBotMcpServerData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+        /**
+         * The MCP server's name, the name field of its row in GET /v1/crew/owner/bots/{slug}/mcp-servers.
+         */
+        server: string;
+    };
+    query: {
+        /**
+         * The Bot's exact name. Needed only when several Bots share the slug.
+         */
+        member?: string;
+        /**
+         * The revision the last read gave.
+         */
+        revision: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/mcp-servers/{server}';
+};
+
+export type DeleteOwnerBotMcpServerErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * 404 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: not_found. No quota headers.
+     */
+    404: Error;
+    /**
+     * 409 of PATCH and DELETE on /v1/crew/owner/bots/{slug}/mcp-servers/{server}: ambiguous_slug, bot_file_required, invalid_spec, stale_revision. No quota headers.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: instance_unavailable, prune_in_progress, audit_unavailable (an add or a change could not be recorded; a removal never answers this), capabilities_unavailable (a file could not be read or saved; the message says what was written). No quota headers.
+     */
+    503: Error;
+};
+
+export type DeleteOwnerBotMcpServerError = DeleteOwnerBotMcpServerErrors[keyof DeleteOwnerBotMcpServerErrors];
+
+export type DeleteOwnerBotMcpServerResponses = {
+    /**
+     * The server was removed
+     */
+    200: OwnerBotMcpServerDeleted;
+    /**
+     * The server has left the file and may still be running
+     */
+    202: OwnerBotMcpServerDeleted;
+};
+
+export type DeleteOwnerBotMcpServerResponse = DeleteOwnerBotMcpServerResponses[keyof DeleteOwnerBotMcpServerResponses];
 
 export type GetOwnerBotMcpServerData = {
     body?: never;
@@ -8514,7 +9092,7 @@ export type GetOwnerBotMcpServerErrors = {
      */
     500: Error;
     /**
-     * 503 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: instance_unavailable, prune_in_progress, audit_unavailable (the audit log cannot start), capabilities_unavailable (a file could not be read, or not in time). No quota headers.
+     * 503 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: instance_unavailable, prune_in_progress, capabilities_unavailable (a file could not be read, or not in time). No quota headers.
      */
     503: Error;
 };
@@ -8529,6 +9107,87 @@ export type GetOwnerBotMcpServerResponses = {
 };
 
 export type GetOwnerBotMcpServerResponse = GetOwnerBotMcpServerResponses[keyof GetOwnerBotMcpServerResponses];
+
+export type UpdateOwnerBotMcpServerData = {
+    body: OwnerBotMcpServerUpdate;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+         */
+        slug: string;
+        /**
+         * The MCP server's name, the name field of its row in GET /v1/crew/owner/bots/{slug}/mcp-servers.
+         */
+        server: string;
+    };
+    query?: {
+        /**
+         * The Bot's exact name. Needed only when several Bots share the slug.
+         */
+        member?: string;
+    };
+    url: '/v1/crew/owner/bots/{slug}/mcp-servers/{server}';
+};
+
+export type UpdateOwnerBotMcpServerErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * 404 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: not_found. No quota headers.
+     */
+    404: Error;
+    /**
+     * 409 of PATCH and DELETE on /v1/crew/owner/bots/{slug}/mcp-servers/{server}: ambiguous_slug, bot_file_required, invalid_spec, stale_revision. No quota headers.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 415: unsupported_media_type. The body is not declared application/json. No quota headers.
+     */
+    415: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: instance_unavailable, prune_in_progress, audit_unavailable (an add or a change could not be recorded; a removal never answers this), capabilities_unavailable (a file could not be read or saved; the message says what was written). No quota headers.
+     */
+    503: Error;
+};
+
+export type UpdateOwnerBotMcpServerError = UpdateOwnerBotMcpServerErrors[keyof UpdateOwnerBotMcpServerErrors];
+
+export type UpdateOwnerBotMcpServerResponses = {
+    /**
+     * The server as written
+     */
+    200: OwnerBotMcpServerWritten;
+};
+
+export type UpdateOwnerBotMcpServerResponse = UpdateOwnerBotMcpServerResponses[keyof UpdateOwnerBotMcpServerResponses];
 
 export type CreateOwnerBotRestartData = {
     body?: never;

@@ -61,7 +61,6 @@ _DECISIONS_NOT_LABELS = {
     "Which model answers a chat message.",
     "What a mid-turn message does.",
     "Whether a watching loop should wake its session.",
-    "Whether speech was meant for the desktop agent.",
     "Which step comes next in a short desktop task.",
     "Its default is `2000`, about the last two or three turns.",
     "ceiling",
@@ -72,9 +71,6 @@ _DECISIONS_NOT_LABELS = {
     "This can cost more.",
     "Nothing is kept.",
     "Tool output is never sent.",
-    "act",
-    "reply",
-    "none",
 }
 _BOLD = re.compile(r"\*\*(.+?)\*\*", re.S)
 
@@ -135,7 +131,7 @@ def test_every_doc_gives_a_decisions_switch_its_whole_title() -> None:
         for path in paths
         for found in re.findall(r"\*(Also send [^*]+)\*", path.read_text(encoding="utf-8"))
     }
-    assert {name for name, _title in titles} >= {"decisions.md", "computer-use.md", "README.md"}
+    assert {name for name, _title in titles} >= {"decisions.md", "README.md"}
     assert {(name, title) for name, title in titles if title not in plain} == set()
 
 
