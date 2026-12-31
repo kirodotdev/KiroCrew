@@ -39,6 +39,7 @@ from kiro_crew.metrics.sessions import (
     record_session_started,
     started_trigger_of,
 )
+from kiro_crew.session_compaction_in_turn import compact_kept_session
 from kiro_crew.session_compaction_kas_budget import (
     TimeoutBackoff,
     arm_timeout_backoff,
@@ -46,7 +47,6 @@ from kiro_crew.session_compaction_kas_budget import (
     failed_by_timeout,
     timeout_backoff_declines,
 )
-from kiro_crew.session_compaction_in_turn import compact_kept_session
 from kiro_crew.session_compaction_methods import COMPACTION_METHOD_NATIVE
 from kiro_crew.session_compaction_retry import CooldownRetry
 from kiro_crew.session_idle_compaction import (
