@@ -789,7 +789,7 @@ none and goes in the next arm's save. At start, each running
 plain dashboard loop of `autonudge.json` with a saved transcript is carried there, with its
 id, text, quiet time, caps, count, start and deadline; its row stays, stopped
 `moved_to_schedule`, which an older build shows as paused and this build reads around; it
-goes when its job is removed. A carried loop keeps `self_armed` only when its trust record
+goes when its job is removed. The row's stop shares the job's id, so the carry tells the service's watchers the job last (`ScheduleBridge.carry`): an open dashboard shows the carried loop running, not Paused; a job that ended or went meanwhile gets no running frame. A carried loop keeps `self_armed` only when its trust record
 confirms it, as the old fire reads both. A row a person, a fire or a bound watch changes while it is
 copied keeps that change and stays (the copy goes, the row's trust record with it stays), and
 a loop waking at start moves at the next one. A row whose stop did not land wakes nothing
