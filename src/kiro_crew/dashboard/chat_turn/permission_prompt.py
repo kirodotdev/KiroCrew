@@ -233,7 +233,7 @@ async def _on_permission_prompt(
             "tool",
             tool_row("refused", f"{_title} (rejected)"),
             "msg msg-tool",
-            meta=_tool_meta(event),
+            meta=_tool_meta(event, refusal=True),
         )
         # Mark the permission as resolved so UI shows rejection
         perm_meta: dict[str, str] = {
