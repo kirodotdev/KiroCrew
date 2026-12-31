@@ -145,6 +145,10 @@ answer has Copy, in sight under the pointer or with keyboard focus. The row offe
 no Edit: an edit names a row by its `ts`, which the panel doesn't keep. A message
 sent since the panel opened offers one.
 
+An answer is shown and copied without the agent's steering note, also while it
+arrives (`extractSteeringAcks`; messaging.md, steering frames). The panel draws no
+"Steered" chip, and an answer that is only a note is no row.
+
 New work for a responsibility in the table goes to its owner; anything else starts
 in `ChatPanel.tsx`. A fix ported from upstream Mochi's `ChatPanel.tsx` lands in
 whichever of the four files holds that code. `ChatPanel.owners.test.tsx` pins the
