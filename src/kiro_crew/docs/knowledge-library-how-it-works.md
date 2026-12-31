@@ -16,6 +16,10 @@ when it is off. Text is split into overlapping chunks so a match can be quoted
 in context, and entities and relations found in each chunk are linked into a
 graph that connects passages across different files.
 
+A very long document can be cut: only its start is stored, and its end is not
+searchable. The Knowledge page marks such a source "Partly indexed" and names the
+last searchable line. To cover the end, add it as separate smaller documents.
+
 A single web page can be added too: Add Source, then Web Page, then paste an
 `https://` link. Kiro Crew fetches it once itself, with no agent involved, and stores
 the text, with the link and the fetch time on the source row; Sync fetches it
