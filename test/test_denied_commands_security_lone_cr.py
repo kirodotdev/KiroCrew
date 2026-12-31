@@ -166,3 +166,15 @@ def test_off_windows_a_lone_carriage_return_stays_inside_the_word(
 ) -> None:
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     assert is_denied(f"{lead}\r{_PRODUCT} stop") is None
+
+
+def test_a_call_the_host_also_runs_reads_the_statement_end_on_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An unplaced workspace call is judged for both shells (``posix_shell`` without
+    # ``posix_shell_only``), so the host's PowerShell reading still applies; only a
+    # placed guest's ``sh`` alone keeps the carriage return inside the word.
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    cmd = f"echo hi\r{_PRODUCT} stop"
+    assert _rule(is_denied(cmd, posix_shell=True)) == "self-protection-stop"
+    assert is_denied(cmd, posix_shell=True, posix_shell_only=True) is None

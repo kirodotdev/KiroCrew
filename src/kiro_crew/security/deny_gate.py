@@ -1280,9 +1280,11 @@ def is_denied(
     )
     if floor_hit is None:
         floor_hit = _windows_ssh_self_hit(lower, tool_name, floor_enabled)
-    if floor_hit is None and "\r" in tool_name and not posix_shell:
+    if floor_hit is None and "\r" in tool_name and not posix_shell_only:
         # On Windows PowerShell ends a statement at a lone carriage return, so the floor
-        # reads each statement too; that can only add a refusal.
+        # reads each statement too; that can only add a refusal. A call the host also
+        # runs (an unplaced workspace call: ``posix_shell`` without ``posix_shell_only``)
+        # is read this way too; only a guest's ``sh`` alone keeps the CR in the word.
         lines = _submodule("shell_normalizer_line_ends")._powershell_statements(tool_name)
         floor_hit = next(
             (h for s in lines if (h := _self_protection_floor_hit(s.lower(), s, floor_enabled))),
