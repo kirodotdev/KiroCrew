@@ -19,7 +19,6 @@ import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnrea
 import { refreshOnce, __resetRefreshOnceForTests } from './refreshOnce'
 import { isNotSignedIn, noteNotSignedIn } from './signInState'
 import { retryEdgeThrottle } from './edgeThrottleRetry'
-import { isEmbeddedPane } from '../lib/embedded'
 import { sendWhileSessionLoads } from './sessionLoading'
 import { holdRead, noteTransportRejection, noteTransportResponse, transportEpoch } from './transportHealth'
 import {
@@ -45,7 +44,7 @@ import { createElement } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { X } from 'lucide-react'
-import { signInCommand, signInSentence } from './signInCommand'
+import { sessionSignInAdvice, signInCommand, signInSentence } from './signInCommand'
 import { showNotVerifiedHere } from './signInGatewayId'
 import type { ClientTransport } from './client/transport'
 import { sendResendable } from './readResend'
@@ -473,7 +472,7 @@ export function attemptSilentRefresh(): Promise<boolean> {
     // 401 = terminal (chain revoked / no cookie) → latch to banner; 5xx is transient.
     if (res.status === 401) {
       _silentRefreshExhausted = true
-      _silentRefreshExhaustedAt = Date.now()
+      _silentRefreshExhaustedAt = performance.now()
     }
     return false
   })
@@ -887,10 +886,16 @@ export function checkSessionExpired(r: Response): Response {
     // every ask with a mint, so an unrepairable session used to produce one mint
     // per rate-limit window for as long as the window stayed open.
     if (window.parent && window.parent !== window) {
-      if (_silentRefreshExhausted && Date.now() - _silentRefreshExhaustedAt >= PANE_REFRESH_RETRY_MS) {
-        _silentRefreshExhausted = false
+      // A refused refresh is probed again once per PANE_REFRESH_RETRY_MS. The deadline
+      // moves before the probe, so an unanswered or transient probe waits a full
+      // interval, and the hand-off latch opens once per probe so a failed hub mint is asked again.
+      const probeDue = _silentRefreshExhausted
+        && performance.now() - _silentRefreshExhaustedAt >= PANE_REFRESH_RETRY_MS
+      if (probeDue) {
+        _silentRefreshExhaustedAt = performance.now()
+        _embeddedHandoffPosted = false
       }
-      if (!_silentRefreshExhausted) {
+      if (!_silentRefreshExhausted || probeDue) {
         void attemptSilentRefresh().then((ok) => {
           if (ok) removeAuthBanner()
           else postAuthExpiredToHub()
@@ -1024,14 +1029,9 @@ const apiFailure = (r: Response, errText: string, benign?: Benign): ApiError => 
   // A framed pane cannot complete a sign-in inside itself and its message already
   // says where to go, so only a top-level document raises the notice.
   if (edgeOutcome === 'challenged') showEdgeChallengeBanner()
-  // A pane has no banner and no paste field, so it gets the pane's own sentence.
-  const message = (staleOwnerSession || authRequired) && isEmbeddedPane()
-    ? i18nT('api.client.pane_sign_in_not_renewed')
-    : staleOwnerSession
-    ? signInSentence(i18nT('api.client.stale_owner_session_sign_in_again'))
-    : authRequired
-      ? signInSentence(i18nT('api.client.session_expired_sign_in_again'))
-      : withOutageRead(r, edgeChallengeMessage(edgeOutcome)
+  const message = staleOwnerSession || authRequired
+    ? sessionSignInAdvice(staleOwnerSession)
+    : withOutageRead(r, edgeChallengeMessage(edgeOutcome)
         || friendlyErrText(r.status, errText)
         || statusErrText(r.status, errText))
   const code = parseErrorCode(errText)
