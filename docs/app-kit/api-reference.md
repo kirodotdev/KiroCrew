@@ -849,8 +849,10 @@ read; a send that is refused or unconfirmed hands its text back to the composer
 as usual.
 
 A file the agent sends with `file_send` appears in the transcript as the same
-card the main chat shows: a download card, or an inline player or image for
-audio, video and pictures. The card links to `/api/outbox/<filename>` (its
+card the main chat shows: a file card, or an inline player or image for
+audio, video and pictures. A non-media file card opens the file through the
+renderer context's `onFileOpen` when the host supplies one, and is otherwise
+the download link. The card links to `/api/outbox/<filename>` (its
 Save adds `?download=1`, which the gateway answers as an attachment) as an
 ordinary same-origin URL, so the browser fetches it with the viewer's dashboard
 sign-in and the gateway's own download checks apply. It does not go through
@@ -1695,6 +1697,106 @@ const claiming = sdk.useClaimChatLinks?.((sessionKey) => {
   that returns `true` takes the link.
 - Showing the chat still needs your declared chat paths, as for any `ChatEmbed`.
 
+## Guide on Your Page
+
+Show people around your own page. You name the controls and write the steps; the
+dashboard draws the outline, the arrow and the card beside each control, scrolls to it,
+and handles phones, dark mode and screen readers. It needs `APP_SDK_LEVEL >= 128` and no
+`permissions.api` entry. Use the namespace import: an older host lacks these names, and a
+named import of a missing one stops your whole app from loading.
+
+```tsx
+import * as sdk from '@kirocrew/app-sdk'
+
+const STEPS = [
+  { target: 'filter', text: 'Pick a month here.' },
+  { target: 'export', text: 'Export sends that month as a file.' },
+]
+
+function Reports() {
+  const [step, setStep] = useState<number | null>(null)
+  const filterRef = sdk.useGuideTarget?.('filter')
+  const exportRef = sdk.useGuideTarget?.('export')
+  return (
+    <>
+      {sdk.AppGuide && <button onClick={() => setStep(0)}>Show me around</button>}
+      <select ref={filterRef}>…</select>
+      <button ref={exportRef}>Export</button>
+      {sdk.AppGuide && <sdk.AppGuide steps={STEPS} step={step} onStep={setStep} />}
+    </>
+  )
+}
+```
+
+| `AppGuide` prop | Meaning |
+|---|---|
+| `steps` | Each step's `target` (the id you gave `useGuideTarget`) and `text` (one or two short sentences, in the person's language). Add `caution: true` when the control removes data: the step then says so |
+| `step` | The index of the step shown; `null` is closed. Your page holds it |
+| `onStep(next, finished)` | The person pressed Next (`next` is the next index), or the guide ended (`next` is `null`). `finished` is true only when they reached the end; Close and Escape give `false` |
+
+- **Start it from a press.** The person asks for the guide; do not open it by itself over
+  their work.
+- To wait for the person to do something, leave `step` as it is and set the next one when
+  they have done it. Pressing the control itself does not move the guide on.
+- A step whose control is not on screen still shows its text, with Next and Close, and
+  keeps looking for the control. The console says when no single one is shown.
+- It hides while a modal dialog is open, while the dashboard's own guide is showing and
+  while your kept page is hidden, then returns at the same step. It is drawn at your page's
+  level, above your content: whatever the dashboard puts over your page covers it.
+- It works on your routed page only, not in a side-panel tab, a startup component or a
+  desktop window. It cannot point into a frame, or into a dialog that is outside your page.
+
+### Your own look
+
+Give the dashboard your components and it draws with them, for `AppGuide` and for an
+agent's [`app.show`](manifest-reference.md) guide on your page alike:
+
+```tsx
+import type { GuideStepProps } from '@kirocrew/app-sdk'
+
+const Circle = ({ rect }: GuideStepProps) => (
+  <div style={{ position: 'absolute', ...rect, borderRadius: '50%', outline: '3px solid var(--accent)' }} />
+)
+const Bubble = ({ text, step, total, next }: GuideStepProps) => (
+  <div className="my-bubble">
+    <p>{text}</p>
+    <button onClick={next}>{step === total ? 'Done' : 'Next'}</button>
+  </div>
+)
+
+sdk.useGuideUi?.({ highlight: Circle, showStep: Bubble })
+```
+
+Call it in your routed page. It holds until that component unmounts. Leave a part out and
+the dashboard draws that part.
+
+| Prop both components get | Meaning |
+|---|---|
+| `source` | `'page'` for your `AppGuide`, `'agent'` for an agent's guide |
+| `app`, `target`, `text` | Your app's display name, the control's id and the step's line |
+| `rect` | The control's box, in pixels from the corner of the layer `highlight` draws in |
+| `step`, `total` | 1-based, over the whole guide |
+| `caution` | The control removes something. The dashboard shows its warning above your drawing |
+| `next()` | The person went on. On the last step this finishes the guide. It does nothing once another step is shown |
+| `close()` | The person ended it early |
+
+- **Define the components at module level.** One made while rendering is a new component
+  each time, so React remounts it.
+- `highlight` draws over the page area only and takes no clicks. `showStep` draws in a box
+  beside the control. Each box clips what you draw, `position: fixed` included.
+- The dashboard always draws "From &lt;your app&gt;" and a Close button above `showStep`,
+  so you need no close button of your own.
+- Label the button that calls `next()` Next, and Done on the last step: the line of an
+  agent's guide names them.
+- Call `next()` only from the person's press. A step that moves on by itself skips lines
+  the person never read, and on an agent's guide it skips the agent's steps too.
+- When a component throws while drawing, the dashboard draws that part itself, at the same
+  step, until the page is loaded again. An error in your click handler is yours to catch.
+- Your look appears only while the control is on screen; otherwise the dashboard's card
+  says what is going on.
+- Follow `useTheme()` and the person's reduced-motion setting. Never make a step look like
+  an approval: no Allow, Approve or Trust button.
+
 ## Drafts
 
 An app send to `POST /api/chat` that sets `"hold_for_draft": true` is answered
@@ -2504,6 +2606,44 @@ record is what the other routes read: `GET /api/spawn` lists, and
 `release` reach, only the runs your app started. Any other run id answers 404
 `task_scope_denied`, the same answer a run id that does not exist gets.
 
+#### Calling your own backend on a schedule (`hook`, level 129)
+
+Level 129. A cron job with `hook="on_schedule"` calls your app's own `backend.hooks.on_schedule(ctx, event)` in the Gateway on its schedule, with no model turn, command or script. Gate on `getattr(ctx, "sdk_level", 0) >= 129`. Declare the hook in `app.json` (`"backend": {"hooks": {"on_schedule": "backend.watch:on_schedule"}}`) and `"cron": true` under `permissions`.
+
+Make one from `app.json` (a `crons` entry with `"hook": "on_schedule"`, see [manifest-reference.md](manifest-reference.md#crons--cron-job-definitions)) or at runtime:
+
+```python
+await ctx.cron.add_job_if_absent_async(  # None when the job already exists
+    "evening-mix", "", cron_expr="0 19 * * *", timezone="America/Los_Angeles",
+    strict_schedule=True, hook="on_schedule", timeout_secs=180, enabled=False,
+)
+jobs = await ctx.cron.list_jobs_async(include_disabled=True)  # enabled reads the pause back
+job = next(j for j in jobs if j.name == "evening-mix")
+await ctx.cron.set_enabled_async(job.id, True)  # only when the person turns it on
+await ctx.cron.update_job_async(job.id, cron_expr="30 19 * * *")
+await ctx.cron.remove_job_async(job.id)
+```
+
+`add_job`, `add_job_async` and `add_job_if_absent_async` take `hook`. Pass `message=""` and no `agent`, `agent_sequence`, `command`, `script`, `env`, `approval_mode` or `timeout`, and leave `persistent_session` at its default; each of those raises `ValueError`, and so does any hook other than `"on_schedule"`. The schedule is `every_secs` or `cron_expr` (no one-time `at`), with `timezone`, `skip_dates`, `strict_schedule`, `enabled`, the two failure limits and `timeout_secs` as on any job. An update cannot change `hook` or set one of the refused fields.
+
+Only an app makes a hook job, for itself: the job is stamped `created_by: app:<name>` and runs that app's hook. The owner's `kirocrew cron add`, the `cron_add` tool and `POST /api/crons` (with or without an app token, answering 400 `hook_job_app_only`) refuse one.
+
+Each run calls the hook with this event, times in ISO 8601 UTC:
+
+```json
+{"event": "schedule", "job_id": "3f2a9c1d", "job_name": "evening-mix",
+ "scheduled_at": "2026-12-30T03:00:00Z", "fired_at": "2026-12-30T03:00:00Z",
+ "run_id": "9b1e...", "trigger": "schedule"}
+```
+
+`scheduled_at` is when the scheduler took the run (at its slot, up to one timer pass late, or when Run was pressed), `fired_at` when the run asked for the hook after any start delay (the hook itself may start up to 10 seconds later, while the app is being changed); `trigger` is `"schedule"` or `"manual"`; `run_id` is the run's id in the job's history.
+
+- **Timeout.** The hook gets `timeout_secs`: 1 to 600 seconds, 60 when unset. Past it the hook is cancelled and the run fails. Other app events keep their 30 seconds.
+- **Keep `on_schedule` well under `timeout_secs`.** A hook that overruns is cancelled, and your app is then marked as possibly still running code, because work the hook handed to a thread cannot be proven stopped: until Kiro Crew restarts, the owner cannot turn the app off, update it or uninstall it. A sync hook runs in a worker thread; while that thread is still running, the job's next run fails without calling the hook.
+- **Success** is the hook returning. **Failure** is the hook raising, timing out, or the app not being enabled, trusted or loaded. Like every job, the run first passes the fire-time gate (the app enabled, `capabilities.cron` on); a denial is filed without calling the hook. On a failure the run is filed failed and counts toward `alert_after_failures` and `auto_pause_after_failures`; a disabled or untrusted app's hook is not called. Nothing is delivered on success: write what the run made into your own store and push a [bell note](#backend-environment-variables) if the person should hear of it.
+- **Gateway only.** A hook job runs in the Gateway's scheduler. Run it from the Schedule page, `ctx.cron.run_job_async` or `kirocrew cron trigger`, which goes through the Gateway; a run in any other process fails, saying it runs in the Gateway.
+- **The owner's pause wins.** A job your manifest ships with `"enabled": false` starts paused; once the owner pauses or resumes it on the Schedule page, an update of your app does not change that.
+
 #### Watching something without paying for a model call (`kiro_crew.irq`)
 
 > **Provisional surface.** `kiro_crew.irq` has two in-tree probes: `gh_pr`
@@ -3249,8 +3389,8 @@ is not text, among them), `"write_not_allowed"` (any method but exactly one of t
 above, no case folding; or a write that does not only drive the pod's chats),
 `"credential_route"` (the route mints, returns or manages a credential, or reads a file,
 a stored credential or the config's env maps, or lists or searches the files of the pod's
-computer, or reads the audit rows, the memory history, a chat's export, the knowledge
-export or a prompt as it was sent, or reads the prompts, the steering files, the agent
+computer, or reads the audit rows, the memory history, a chat's export, a picture
+an answered decision card left in its chat, the knowledge export or a prompt as it was sent, or reads the prompts, the steering files, the agent
 catalog, a project folder's tree or git state or anything under `/api/skills`, or a
 cloud launch job or the decision model presets, or looks something up outside the pod
 (an app store, MCP server or update check, a Discord or Slack app's status), which only
@@ -3831,7 +3971,8 @@ Windows does not have), `build_failed` (the sessions archive could not be built)
 `nothing_to_export` or `write_failed`. `conversationsSkipped` is not a refusal: it names why the conversation tables
 were not carried (`store_absent`, `store_relocated_outside_fence`, `store_rejected_link`,
 `store_unreadable`, `no_conversation_table`, `credential_audit_unavailable` and the like) so
-you can record it. Every call writes one Security Event Log row under your app. Delete an
+you can record it. `store_rejected_link` means the store's path holds a link the Gateway
+does not follow: one below the home, a home link that leads nowhere or links to itself or, on Windows, any link. Every call writes one Security Event Log row under your app. Delete an
 export once you have used it; the Gateway does not.
 
 ### Data home (`ctx.data_home`)

@@ -8,7 +8,7 @@ import { renderWithProviders, createTestStore } from './helpers'
 import ChatInput from '../components/ChatInput'
 import { APPROVAL_MODE_ADJUSTED_LS_KEY } from '../components/ApprovalModePicker'
 import { api } from '../api/client'
-import { sseChatMessage } from '../store/chatSlice'
+import { selectSlotPendingApproval, sseChatMessage, sseSubagentPending } from '../store/chatSlice'
 import type { RootState } from '../store'
 
 vi.mock('../api/client', () => {
@@ -65,6 +65,7 @@ function stateWithApproval(meta: Record<string, unknown> = {}): Partial<RootStat
         permissionMsg(1, meta),
       ],
       toolLog: [],
+      subagents: {},
       slotStatusDetail: {},
     } as unknown as RootState['chat'],
     dashboard: {
@@ -136,9 +137,9 @@ describe('approval nudge trigger (B2)', () => {
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'Want fewer approval prompts?' })).toBeInTheDocument())
   })
 
-  it('is held back while a Crew Mode worker approval card shows above the composer', async () => {
+  it.each(['crew_root', 'mate_root'])('is held back while a worker approval card shows above the composer (%s)', async root => {
     const base = stateWithApproval()
-    const withWorker = { ...base, dashboard: { ...base.dashboard, slots: [...(base.dashboard as RootState['dashboard']).slots, { key: 'w-1', crew_root: 'slot-1', pending_approval: true, messages: 0, running: true, waiting_for_input: false }] } as unknown as RootState['dashboard'] }
+    const withWorker = { ...base, dashboard: { ...base.dashboard, slots: [...(base.dashboard as RootState['dashboard']).slots, { key: 'w-1', [root]: 'slot-1', pending_approval: true, messages: 0, running: true, waiting_for_input: false }] } as unknown as RootState['dashboard'] }
     const { store } = await act(async () => renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(withWorker) }))
     await approveN(store, 3)
     expect(screen.queryByRole('dialog', { name: 'Want fewer approval prompts?' })).not.toBeInTheDocument()
@@ -175,17 +176,55 @@ describe('review-round fixes (hint retirement + coexistence)', () => {
     expect(localStorage.getItem(APPROVAL_MODE_ADJUSTED_LS_KEY)).toBe('1')
   })
 
-  it('the hint row is suppressed while the nudge callout is up', async () => {
+  async function approveThreeAndLeaveOneOpen() {
     const store = createTestStore(stateWithApproval())
     await act(async () => renderWithProviders(<ChatInput {...defaultProps} />, { store }))
+    await approveThree(store)
+    return store
+  }
+
+  async function approveThree(store: ReturnType<typeof createTestStore>) {
     for (let i = 1; i <= 3; i++) {
       fireEvent.click(screen.getByText('Allow once'))
       await waitFor(() => expect(api.decideApproval).toHaveBeenCalledTimes(i))
       act(() => { store.dispatch(sseChatMessage({ slot: 'slot-1', ...permissionMsg(i + 1) } as never)) })
       await waitFor(() => expect(screen.getByText('Allow once')).toBeInTheDocument())
     }
+  }
+
+  it('the callout waits while a card is open, then shows once it is answered', async () => {
+    await approveThreeAndLeaveOneOpen()
+    // On a phone the callout covers the card's buttons; the card's own hint row does not.
+    expect(screen.queryByRole('dialog', { name: 'Want fewer approval prompts?' })).not.toBeInTheDocument()
+    expect(screen.getByText('Tired of confirming every step?')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Allow once'))
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'Want fewer approval prompts?' })).toBeInTheDocument())
-    // A fresh approval card is on screen, but the hint yields to the nudge.
-    expect(screen.queryByText('Tired of confirming every step?')).not.toBeInTheDocument()
+  })
+
+  it('the held-back callout does not show after the picker was found from the card', async () => {
+    const store = await approveThreeAndLeaveOneOpen()
+    fireEvent.click(screen.getByText('Adjust approval mode'))
+    fireEvent.click(screen.getByText('Allow once'))
+    await waitFor(() => expect(selectSlotPendingApproval(store.getState(), 'slot-1')).toBeNull())
+    expect(screen.queryByRole('dialog', { name: 'Want fewer approval prompts?' })).not.toBeInTheDocument()
+  })
+
+  it('the held-back callout does not show in a chat that left Normal meanwhile', async () => {
+    const store = createTestStore(stateWithApproval())
+    const view = await act(async () => renderWithProviders(<ChatInput {...defaultProps} />, { store }))
+    await approveThree(store)
+    view.rerender(<ChatInput {...defaultProps} approvalMode="trust_reads" />)
+    fireEvent.click(screen.getByText('Allow once'))
+    await waitFor(() => expect(selectSlotPendingApproval(store.getState(), 'slot-1')).toBeNull())
+    expect(screen.queryByRole('dialog', { name: 'Want fewer approval prompts?' })).not.toBeInTheDocument()
+  })
+
+  it('the callout waits while a sub-agent start waits for approval', async () => {
+    const store = await approveThreeAndLeaveOneOpen()
+    act(() => { store.dispatch(sseSubagentPending({ slot: 'slot-1', id: 'run-1', task: 'count files', approval_id: 'spawn:run-1' })) })
+    fireEvent.click(screen.getByText('Allow once'))
+    await waitFor(() => expect(selectSlotPendingApproval(store.getState(), 'slot-1')).toBeNull())
+    expect(screen.getByTestId('spawn-approval-card')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Want fewer approval prompts?' })).not.toBeInTheDocument()
   })
 })

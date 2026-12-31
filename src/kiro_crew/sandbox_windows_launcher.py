@@ -459,9 +459,9 @@ def project_refusal(
     the third), and a folder that is one of *kiro_home*, the Kiro homes that hold them.
     A folder that only holds one of them, or what a link at one of them leads to, is
     not refused: an ordinary repository can hold its ``KIRO_HOME``, and a dotfiles
-    folder the target of such a link. Its label reaches what it holds, so the mask
-    does not cover that layout, except that the configured hooks folder in it keeps Low
-    out (:meth:`Mask._write_label`) while its own name can still be replaced. The rule
+    folder the target of such a link. Its label reaches what it holds, except that each
+    of *kiro_cli* in it, and the configured hooks folder, keeps Low out
+    (:meth:`Mask._write_label`) while its own name can still be replaced. The rule
     is the same for every folder the harness is given, and *what* names which one the sentence is about: a state folder comes from
     a variable (``CODEX_HOME``) that can point anywhere.
     """
@@ -926,6 +926,12 @@ class Mask:
         #: The configured hooks folder, links resolved, which a write folder labels
         #: read-only instead of writable (:meth:`_write_label`).
         self._kiro_hooks = [os.path.normpath(p) for p in plan.get("kiro_hooks", [])]
+        #: Every folder a write folder labels read-only: the configured hooks folder and
+        #: the folders Kiro loads hooks, agents and settings from (the plan's ``kiro_cli``).
+        self._kiro_read_only = [
+            *self._kiro_hooks,
+            *(os.path.normpath(p) for p in plan.get("kiro_cli", [])),
+        ]
         #: The policy files the governance variables name, as spelled (:meth:`_ceiling_held`).
         self._ceiling_paths = [os.path.normpath(p) for p in plan.get("ceiling", [])]
         self._ceiling = {os.path.normcase(path) for path in self._ceiling_paths}
@@ -998,7 +1004,7 @@ class Mask:
                 self.grant(os.path.realpath(folder), user)
             for folder in self._state:
                 os.makedirs(folder, exist_ok=True)
-            self._make_kiro_hooks()
+            self._make_kiro_folders()
             for folder in self.write_folders():
                 self.label_writable(folder)
             self.label_kiro_hooks()
@@ -1247,34 +1253,46 @@ class Mask:
     def _write_label(self, path, _is_dir):
         """Everything in a write folder is writable, but a hidden path inside it, also
         when the folder is named through a loopback share, which is left to the hide pass,
-        and the configured hooks folder (the plan's ``kiro_hooks``) with everything in it,
-        which keeps Low out and lifts nothing its label already denies
-        (:func:`read_only_keeping`).
+        and each folder Kiro loads hooks, agents and settings from, the configured hooks
+        folder too, with everything in it, which keeps Low out and lifts nothing its label
+        already denies (:func:`read_only_keeping`).
 
-        shortcut: the hooks folder's own name is still in a Low folder, so the harness can
-        rename or replace it from there, as it can the default hooks folder. A name holds
-        only when every folder above it keeps Low out too (:meth:`_ceiling_held`), so
-        refusing the session is the only stronger answer, and a project start is never
-        refused for it.
+        shortcut: such a folder's own name is still in a Low folder, so the harness can
+        rename or replace it from there. A name holds only when every folder above it keeps
+        Low out too (:meth:`_ceiling_held`), so refusing the session is the only stronger
+        answer, and a project start is never refused for it.
         """
         hidden = os.path.normcase(_fold_loopback_admin_share(path)) in self._hidden
         if hidden:
             return None
-        in_hooks = any(is_inside_entry(path, hooks) for hooks in self._kiro_hooks)
-        return EXPOSE if in_hooks else WRITABLE
+        read_only = any(is_inside_entry(path, folder) for folder in self._kiro_read_only)
+        return EXPOSE if read_only else WRITABLE
 
-    def _make_kiro_hooks(self):
-        """Create each absent configured hooks folder before anything is labelled, as the
-        Linux and macOS launchers do, so the labels below reach it: one the harness made
-        after the start would inherit a write folder's writable label. A folder that
-        cannot be made is passed by, since nothing here refuses a session."""
-        for hooks in self._kiro_hooks:
-            if any(is_under(hooks, hidden) for hidden in self._hide):
+    def _make_kiro_folders(self):
+        """Create each absent configured hooks folder, and each absent folder Kiro loads
+        hooks, agents and settings from that a write folder holds, before anything is
+        labelled, as the Linux and macOS launchers do for the hooks folders, so the labels
+        below reach it: one the harness made after the start would inherit a write
+        folder's writable label. One a write folder holds that is still absent afterwards
+        raises ``OSError``, which refuses the session (:meth:`apply`), because the harness
+        could create it there and write in it. A configured hooks folder no write folder
+        holds is passed by when it cannot be made."""
+        write = self.write_folders()
+        for folder in self._kiro_read_only:
+            held = any(is_inside_entry(folder, root) for root in write)
+            if folder not in self._kiro_hooks and not held:
                 continue
-            try:
-                self._make_folder(hooks)
-            except OSError:
+            if any(is_under(folder, hidden) for hidden in self._hide):
                 continue
+            if not held:
+                try:
+                    self._make_folder(folder)
+                except OSError:
+                    pass
+                continue
+            self._make_folder(folder)
+            if not os.path.lexists(folder):
+                raise OSError(_ERROR_PATH_NOT_FOUND, "a Kiro folder could not be made")
 
     def _make_folder(self, path):
         """Create *path* and its missing parents without following a link on the way.

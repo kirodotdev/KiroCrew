@@ -1,7 +1,9 @@
-"""Task Runner routes: an app caller names only its own agents.
+"""Task Runner routes: an app caller names one of its own agents.
 
 The proof, its audit rows and the 403 for an app that names an agent that is not its own,
-on ``POST /api/taskrunner``, ``/plan`` and ``/{task_id}/execute``.
+on ``POST /api/taskrunner``, ``/plan`` and ``/{task_id}/execute``, and the 403 for a
+request with an installed app's claim that names none there and on ``/{task_id}/retry``:
+its work would run on the owner's default agent.
 :mod:`kiro_crew.dashboard.handlers.taskrunner` imports the names its routes call, so that
 module stays the import path.
 """
@@ -16,10 +18,17 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
+from kiro_crew.dashboard.crew_api_owner_remote import PREFIX as OWNER_REMOTE_PREFIX
 from kiro_crew.dashboard.slot_ownership import APP_ISOLATION_SOURCE, _record_isolation_denial
 
 # The handler module's logger: the log format prints the logger name.
 logger = logging.getLogger("kiro_crew.dashboard.handlers.taskrunner")
+
+#: The prefixes of the app claims the Crew API publishes for a local grant's session and
+#: for the owner's remote credential. A request whose claim starts with one is not judged
+#: for naming no agent.
+_CLAIM_PREFIXES_NOT_JUDGED = (LOCAL_GRANT_APP_PREFIX, OWNER_REMOTE_PREFIX)
 
 
 def _handler() -> ModuleType:
@@ -50,6 +59,24 @@ def _not_own_agent() -> web.Response:
         },
         status=403,
     )
+
+
+def _agent_required() -> web.Response:
+    """The answer to a request with an installed app's claim that names no agent."""
+    return web.json_response(
+        {
+            "error": "an app's Task Runner work must name one of the app's own agents; "
+            "without one it would run on the owner's default agent",
+            "code": "app_agent_required",
+        },
+        status=403,
+    )
+
+
+def _run_agent(runner: Any, task_id: str) -> str | None:
+    """The agent run *task_id* keeps, in any state (``""`` for none); ``None`` for no such run."""
+    run = runner._runs.get(task_id)
+    return None if run is None else str(run.agent or "")
 
 
 def _kept_agent(runner: Any, task_id: str) -> str | None:
@@ -131,18 +158,36 @@ def _agent_row(app: str, operation: str, agent: object, refusal: str = "") -> No
 
 
 async def _foreign_agent_refusal(
-    request: web.Request, agent: object, endpoint: str, kept: str | None = None
+    request: web.Request,
+    agent: object,
+    endpoint: str,
+    kept: str | None = None,
+    run: tuple[Any, str] | None = None,
 ) -> web.Response | None:
-    """403 for an app caller that names an agent that is not one of its own.
+    """403 for an app caller that names an agent that is not one of its own, or none.
 
     The proof (:func:`_foreign_agent_reason`) reads the agents directory, so it runs off
-    the loop. Not judged: a request that names no agent (absent, ``null`` or ``""``), the
-    owner's dashboard (``request["app"] == ""``) and an internal caller with no app claim.
+    the loop. Not judged: the owner's dashboard (``request["app"] == ""``) and an internal
+    caller with no app claim.
+
+    A request that names no agent (absent, ``null`` or ``""``) runs on the owner's default
+    agent, so one that carries an app claim is refused with one denied row: a new run
+    (start, plan), and on execute and retry the run *run* (the runner and its id) when it
+    keeps no agent (:func:`_run_agent`). A run that keeps one runs it, and a reference to
+    no run is the runner's to answer. A claim that starts with a Crew API prefix
+    (:data:`_CLAIM_PREFIXES_NOT_JUDGED`) is not judged for naming none.
     """
     app = request.get("app")
-    if not app or agent is None or agent == "":
+    if not app:
         return None
     operation = f"taskrunner.{endpoint}"
+    if agent is None or agent == "":
+        if str(app).startswith(_CLAIM_PREFIXES_NOT_JUDGED):
+            return None
+        if run is not None and _run_agent(*run) != "":
+            return None
+        await _file_agent_row(app, operation, "", f"app {app!r} named no agent")
+        return _agent_required()
     # Execute files its one row itself, when the request ends (``api_taskrunner_execute_plan``).
     defer = endpoint == "execute"
     check = asyncio.ensure_future(

@@ -165,6 +165,7 @@ def _install_dashboard_middlewares(
     """
 
     from kiro_crew.invalid_name import InvalidNameError
+    from kiro_crew.mcp_file_save import HalfSaved
 
     # No-cache: prevents Chrome from caching stale assets
     @web.middleware  # type: ignore[misc]
@@ -184,7 +185,8 @@ def _install_dashboard_middlewares(
     # refresh on e.g. /apps/<name> for an app with no server-side route.
     # It also answers a save refused because the file has a pending outside
     # change, for every handler without its own catch: one 409 with the code the
-    # frontend translates, instead of a generic 500. And it answers a method a
+    # frontend translates, instead of a generic 500. An MCP settings file whose save was
+    # cut short gets a 409 that names the repair. And it answers a method a
     # routed Crew API path does not serve with that API's own 405. And it answers a
     # name that cannot be one (a NUL, a separator, ``..``) with a 400: the code that
     # builds the path refuses it with ``InvalidNameError``, and a NUL is refused here,
@@ -229,6 +231,8 @@ def _install_dashboard_middlewares(
             # %r: the path is URL-decoded, so it may hold a line break.
             logger.info("save refused: %s has a pending change (%r)", exc.leaf, request.path)
             return web.json_response({"error": str(exc), "code": exc.code}, status=409)
+        except HalfSaved as exc:
+            return web.json_response({"error": str(exc), "code": "config_unreadable"}, status=409)
 
     # SEL: log mutating API operations
     _sel_log_methods = {"POST", "PUT", "DELETE", "PATCH"}
@@ -333,8 +337,8 @@ def _install_dashboard_middlewares(
         # as the request arrives (dashboard/shared_turn.py).
         shared_turn_arrival_middleware,
         # Outer to every layer that can refuse, the deny-audit boundary included: on
-        # ``POST /v1/crew/chats`` and on the ``/messages``, ``/cancel``, ``/close``
-        # and ``/reopen`` of one chat alone, a refusal of any of them goes out in the Crew API's error shape
+        # the Crew API's chat routes that change something alone, a refusal of any of
+        # them goes out in the Crew API's error shape
         # (dashboard/crew_api_contract_refusals.py). Every other request passes untouched.
         contract_refusals_middleware,
         # The relay-path header rule (dashboard/kiro_relay): a request the in-process

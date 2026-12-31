@@ -206,21 +206,74 @@ def test_the_options_reminder_keeps_every_constraint(phrase):
     assert turn.OPTIONS_REMINDER.count(phrase) == 1
 
 
+#: What the slow-work paragraph must still say, in the words it says it.
+_SLOW_WORK_CONSTRAINTS = (
+    "before you start something that takes minutes or wait for it",
+    "(a job, CI, a review, an approval, a deploy, another person)",
+    "go through each later step of this request",
+    "do now, in the same step, what does not need its whole result",
+    "on what is there already, on a candidate or on a copy",
+    "leave the result's line open",
+    "Start independent slow commands together, each in its own call",
+    "Never pass a gate early",
+)
+
+
+def test_the_slow_work_paragraph_stays_within_budget():
+    """It goes out with the reply-format rules, on some harnesses with every message."""
+    from kiro_crew.context_assembly import turn
+
+    assert len(turn.SLOW_WORK_GUIDANCE) <= 600
+    assert turn.SLOW_WORK_GUIDANCE.startswith("\n\n(Slow work: ")
+
+
+@pytest.mark.parametrize("phrase", _SLOW_WORK_CONSTRAINTS)
+def test_the_slow_work_paragraph_keeps_every_constraint(phrase):
+    from kiro_crew.context_assembly import turn
+
+    assert turn.SLOW_WORK_GUIDANCE.count(phrase) == 1
+
+
+@pytest.mark.parametrize("interactive", [True, False], ids=["a chat", "a run no person reads"])
+@pytest.mark.parametrize("first", [True, False], ids=["first message", "later message"])
+def test_every_session_reads_the_slow_work_paragraph_once(
+    interactive: bool, first: bool, tmp_path: Path
+) -> None:
+    """A cron job, a sub-agent or a task step waits for slow things as a chat does. It has
+    no reply rules, so the paragraph stands alone, next to the request."""
+    from kiro_crew import context as ctx
+    from kiro_crew.context_assembly import turn
+
+    builder = ContextBuilder(
+        memory=MemoryStore(workspace=tmp_path / "ws"),
+        skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
+    )
+
+    message, _ = builder.build_message("the task", first, "cron:job-1", interactive=interactive)
+
+    paragraph = turn.SLOW_WORK_GUIDANCE.strip()
+    assert message.count(paragraph) == 1
+    assert (ctx._REPLY_FORMAT_RULES_MARKER in message) is interactive
+    if not interactive:
+        request = "[CURRENT USER REQUEST -- respond to this]\nthe task"
+        assert message.endswith(f"\n\n{paragraph}\n\n{request}")
+
+
 #: Each reader's session key, how its turn is built, and the ceiling of its whole first
-#: message: the measured size plus about 500 bytes.
+#: message: the size measured on Linux plus about 500 bytes. On Windows it is 55 bytes longer.
 _FIRST_MESSAGES: dict[str, tuple[str | None, dict[str, Any], int]] = {
-    "dashboard chat": ("dashboard:chat-1", {"runtime_source": "dashboard"}, 44_340),
-    "slack thread": ("slack:C1:1790000000.0001", {"runtime_source": "slack"}, 41_750),
-    "cron job": ("cron:job-1", {"interactive": False}, 41_280),
-    "minimal cron job": ("cron:job-2", {"interactive": False, "minimal_context": True}, 33_840),
-    "run with no session key": (None, {"interactive": False}, 39_540),
-    "named sub-agent": ("subagent:run-1", {"interactive": False, "agent": "kirocrew"}, 31_074),
+    "dashboard chat": ("dashboard:chat-1", {"runtime_source": "dashboard"}, 45_700),
+    "slack thread": ("slack:C1:1790000000.0001", {"runtime_source": "slack"}, 43_080),
+    "cron job": ("cron:job-1", {"interactive": False}, 42_600),
+    "minimal cron job": ("cron:job-2", {"interactive": False, "minimal_context": True}, 35_610),
+    "run with no session key": (None, {"interactive": False}, 41_210),
+    "named sub-agent": ("subagent:run-1", {"interactive": False, "agent": "kirocrew"}, 32_400),
     "unnamed sub-agent": (
         "subagent:run-2",
         {"interactive": False, "spawns_forbidden": True},
-        27_676,
+        28_940,
     ),
-    "workflow step": ("wf:run-1:0", {"interactive": False, "runtime_source": "workflow"}, 31_096),
+    "workflow step": ("wf:run-1:0", {"interactive": False, "runtime_source": "workflow"}, 32_420),
 }
 
 

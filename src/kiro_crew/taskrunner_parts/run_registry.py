@@ -32,7 +32,7 @@ from kiro_crew.task_reporter import (
     save_progress,
 )
 from kiro_crew.taskrunner_log import logger
-from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX, _auto_approve_scope
+from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX, _auto_approve_scope, is_saved_run
 from kiro_crew.workflow_memory import TaskSnapshotError
 
 if TYPE_CHECKING:
@@ -160,9 +160,7 @@ def _serialize_runs(self: TaskRunner) -> str:
     """
     data: list[dict] = []
     for run in self._runs.values():
-        if run.source == "cron" or (
-            run.execution_context and run.execution_context.memory_mode != "persistent"
-        ):
+        if not is_saved_run(run):
             continue
         if run.status in (
             "planning",
@@ -203,6 +201,7 @@ def _serialize_runs(self: TaskRunner) -> str:
                     "worktree_path": run.worktree_path,
                     "repo_root": run.repo_root,
                     "git_enabled": run.git_enabled,
+                    **({"keep_worktree": True} if run.keep_worktree else {}),
                     "commit_hashes": run.commit_hashes,
                     # Produced once by `_extract_lesson` during the run and
                     # NOT recomputable: the lesson text is separately
@@ -516,6 +515,7 @@ def _load_runs(self: TaskRunner) -> None:
                 # coordination" behaviour instead of committing into a path
                 # that is not identified.
                 git_enabled=bool(item.get("git_enabled", bool(_worktree_path))),
+                keep_worktree=item.get("keep_worktree") is True,
                 commit_hashes=list(item.get("commit_hashes", [])),
                 lessons_learned=list(item.get("lessons_learned", [])),
                 original_input=item.get("original_input", ""),

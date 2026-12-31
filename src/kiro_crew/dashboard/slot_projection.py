@@ -11,6 +11,7 @@ from typing import Any
 from kiro_crew.apps.hidden_sessions import listed_surface
 from kiro_crew.clear_command import CLEAR_COMMAND, is_clear_command_row  # noqa: F401 - re-exported
 from kiro_crew.dashboard.agent_welcome import welcome_preview
+from kiro_crew.dashboard.cut_turn import cut_turn_end, offered_above_cut
 from kiro_crew.dashboard.nest_parent import witnessed_nest_parent
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.slot_preparing import is_preparing, preparing_caption
@@ -43,6 +44,13 @@ def _admission_queue_ids(slot_key: str) -> list[str]:
     from kiro_crew.shared_crew.admission_entry import pending_queue_ids
 
     return pending_queue_ids(slot_key)
+
+
+def _admission_row_mid(slot_key: str) -> str:
+    """The ``meta.mid`` of the row the waiting turn runs on, so Start now sits on it."""
+    from kiro_crew.shared_crew.admission_entry import pending_row_mid
+
+    return pending_row_mid(slot_key)
 
 
 #: What a deny-rule override card draws beside its tool: the rule, what it protects, the
@@ -79,6 +87,9 @@ def _card_marks(marks: Mapping[str, Any], redact: Callable[[str], str]) -> dict[
     # A yes covers its kind for the session (``session_approvals``).
     if marks.get("session_allow"):
         out["session_allow"] = redact(str(marks["session_allow"]))
+    # Which rule kept the chat's live Trust or YOLO off the call (a job wake's hold).
+    if marks.get("mode_set_aside"):
+        out["mode_set_aside"] = redact(str(marks["mode_set_aside"]))
     # A deny-rule override (``deny_override``): a plain approve never answers it, so a
     # surface that cannot send its own decisions offers Reject alone.
     if marks.get("deny_override_rule"):
@@ -598,10 +609,19 @@ class SlotProjection:
         needs_input = bool(slot._question_pending) or kas_slot_needs_person(
             str(getattr(slot, "key", "") or "")
         )
-        interrupted = not in_flight and is_turn_interrupted(rows)
+        cut_end = None if in_flight else cut_turn_end(rows)
+        interrupted = not in_flight and (cut_end is not None or is_turn_interrupted(rows))
+        # Whether the choices are a finished wake-up's, asked after the turn that was cut:
+        # they still wait (`_offered`, `offeredReplyOptions`), as `live_choice` says too.
+        interrupted_below_wakes = (
+            cut_end is not None
+            and not is_turn_interrupted(rows)
+            and not offered_above_cut(rows, cut_end, options_ts)
+        )
         # Still `interrupted` for the row and the composer; only the bulk Resume
-        # leaves it out (the sidebar's count and `collect_interrupted_idle`).
-        interrupted_stale = interrupted and is_interruption_stale(rows, time.time())
+        # leaves it out (the sidebar's count and `collect_interrupted_idle`). A wake-up
+        # after the cut turn, failed or not, is no use of the chat: the cut turn's age counts.
+        interrupted_stale = interrupted and is_interruption_stale(rows[:cut_end], time.time())
         # The row then names the sign-in first, as the composer's hint does.
         interrupted_by_sign_in = interrupted and newest_error_is_sign_in(rows)
 
@@ -693,6 +713,7 @@ class SlotProjection:
             "admission_queued": _admission_queued(slot.key),
             "admission_work_id": _admission_work_id(slot.key),
             "admission_queue_ids": _admission_queue_ids(slot.key),
+            "admission_row_mid": _admission_row_mid(slot.key),
             # The same for a turn waiting for a background-turn permit
             # (``DashboardState.run_background_turn``).
             "background_queued": bool(getattr(slot, "_background_waits", 0)),
@@ -774,6 +795,7 @@ class SlotProjection:
             ),
             "interrupted_stale": interrupted_stale,
             "interrupted_by_sign_in": interrupted_by_sign_in,
+            "interrupted_below_wakes": interrupted_below_wakes,
             "stop_state": slot._stop_state,
             "wait_state": slot._wait_state,
             "created": slot.created_at,
@@ -795,7 +817,8 @@ class SlotProjection:
             # /api/mcp/probe answer questions about the host, this answers one
             # about this session, and conflating them is what let a dashboard
             # look like it had confirmed a server the session never mounted.
-            "mcp_report": slot.mcp_report_payload(),
+            # The panel's copy: a named start failure's row text and detail.
+            "mcp_report": slot.mcp_report_panel_payload(),
             "has_options": has_options,
             "options_ts": options_ts,
             "options": list(summary.options),

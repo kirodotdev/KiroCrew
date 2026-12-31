@@ -65,6 +65,7 @@ from kiro_crew.metrics.sessions import (
     record_session_ended,
     record_session_started,
 )
+from kiro_crew.remote_turn import is_one_turn
 from kiro_crew.required_harness import recheck_replayed_pick, session_start_mark
 from kiro_crew.runtime_ownership import (
     acquire_session_lease,
@@ -99,6 +100,7 @@ from kiro_crew.session_allocation_parts.pool_claim import (
 )
 from kiro_crew.session_allocation_parts.scratch_cwd import (  # noqa: F401 (re-exported)
     HIDDEN_SCRATCH_CWD_NOTICE,
+    _note_moved_scratch,
     _note_skipped_hidden_cwd,
     _stored_cwd_is_hidden_scratch,
 )
@@ -1014,6 +1016,9 @@ async def _get_or_create_impl(
         # A pooled child listed its tools with no session key, so it holds none of the
         # desktop agent's session tools, and a client reads that list once.
         pool_decision = "bypass_desktop_agent"
+    elif is_one_turn(key):
+        # Same list: a pooled child has no ``submit_result`` for this turn's ``json_schema``.
+        pool_decision = "bypass_one_turn"
     elif app_launch_agent:
         # A pooled child was spawned as the pool's agent, never as this copy.
         pool_decision = "bypass_app_launch"
@@ -1419,11 +1424,15 @@ async def _get_or_create_impl(
         # Whether this start asks its process to restore a saved session.
         restores_history = bool(resume_sid)
         recorded_scratch: Path | None = None
+        # The directory this chat had before, read before the start binds a new one,
+        # so a resume that cannot rejoin it tells the chat its new path.
+        previous_scratch: Path | None = None
         if (
             memory_mode == "persistent"
             and resume_sid
             and extra_factory_kwargs.get("shared_scratch") is None
         ):
+            previous_scratch = await asyncio.to_thread(agent_scratch_trees.previous_tree, key)
             recorded_scratch = await _recorded_tree_of_own_session_tree(key, self._deps.logger)
             if recorded_scratch is not None:
                 extra_factory_kwargs["shared_scratch"] = recorded_scratch
@@ -1599,6 +1608,7 @@ async def _get_or_create_impl(
                         provider.focus_resume = focus_resume
                     else:
                         break
+                _note_moved_scratch(key, previous_scratch, provider)
             except (asyncio.CancelledError, Exception) as exc:
                 if preparation.revision and _start_failed(exc, speculative):
                     self._remember_capability_failure(key, preparation)

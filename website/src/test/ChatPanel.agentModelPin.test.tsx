@@ -215,7 +215,7 @@ describe('ChatPanel — default agent model pin notice', () => {
     await settled()
     const notice = await screen.findByTestId('agent-model-pin-notice')
     expect(notice).toHaveTextContent(
-      'New chats on the default agent use claude-opus-5, which comes from its agent template or the backend default, not this setting. This agent does not pin a model itself, so there is nothing to clear here. To choose one, open the chat model picker and pin a model to this agent.'
+      'New chats on the default agent use claude-opus-5, from its agent template or the backend default, not this setting. To choose one, open the chat model picker and pin a model to this agent.'
     )
     expect(screen.queryByRole('button', CLEAR_BUTTON)).toBeNull()
   })
@@ -227,7 +227,7 @@ describe('ChatPanel — default agent model pin notice', () => {
     seedResolved('claude-opus-5', false)
     wrap()
     await settled()
-    expect(await screen.findByTestId('agent-model-pin-notice')).toHaveTextContent('nothing to clear here')
+    expect(await screen.findByTestId('agent-model-pin-notice')).toHaveTextContent('from its agent template or the backend default')
     expect(screen.queryByRole('button', CLEAR_BUTTON)).toBeNull()
   })
 

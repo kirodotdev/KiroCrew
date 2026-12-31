@@ -499,6 +499,13 @@ def _inline_interpreter_bindings(text: str) -> str:
 SESSION_OVERRIDE_MECHANISM = "session_override"
 
 
+#: Set while an extra ``hash_readings`` text is judged: the :func:`_hard_keys` result.
+#: Every rule outside it that an owner could waive steps aside (``_DenyWaiver``).
+_LIFT_ALL_BUT: "ContextVar[tuple[set[str], tuple[str, ...]] | None]" = ContextVar(
+    "deny_gate_lift_all_but", default=None
+)
+
+
 class _DenyWaiver:
     """The refusal keys a person waived for one judgement of :func:`is_denied`.
 
@@ -524,6 +531,11 @@ class _DenyWaiver:
         self._used: dict[str, bool] = {} if reading is None else reading[1]
 
     def __call__(self, key: str) -> bool:
+        hard = _LIFT_ALL_BUT.get()
+        if hard is not None:  # a question about an extra reading: nothing is granted
+            from .deny_waiver import deny_key_is_self_guard, waivable_keys
+
+            return bool(waivable_keys((key,), *hard)) and not deny_key_is_self_guard(key)
         if key not in self._keys:
             return False
         verdict = self._used.get(key)
@@ -817,6 +829,76 @@ def _reading_script_blocks(judge):  # type: ignore[no-untyped-def]
     return run
 
 
+def _hard_keys() -> "tuple[set[str], tuple[str, ...]] | None":
+    """What :func:`~.deny_waiver.waivable_keys` filters a waiver by, or ``None`` when unreadable.
+
+    The ceiling's pins and the authority's own patterns, both held in memory, so
+    this is safe on the event loop. A rule pinned only by a profile is not in it.
+    """
+    from kiro_crew.platform.context import current_context
+
+    try:
+        pinned = _submodule("denied_rules").pinned_builtin_command_ids()
+        return pinned, current_context().security.effective_patterns()
+    except Exception:
+        return None
+
+
+def _refused_for_good(judge, text: str, args: tuple, kwargs: dict, hard) -> bool:  # type: ignore[type-arg,no-untyped-def]
+    """Whether *judge* refuses *text* by a rule no override lifts.
+
+    One judgement with every rule an owner could waive stepped aside, so what is
+    left is a rule no waiver reaches: a self-guard rule or one of *hard*
+    (:func:`_hard_keys`). If that cannot be read, nothing is waivable, as at the
+    hook gate, and only a rule the caller already waived is stepped past.
+    """
+    token = _LIFT_ALL_BUT.set(hard)
+    try:
+        return judge(text, *args, **kwargs) is not None
+    finally:
+        _LIFT_ALL_BUT.reset(token)
+
+
+def _reading_hashes_as_text(judge):  # type: ignore[no-untyped-def]
+    """Also refuse a command that a ``hash_readings`` text of it is refused for good.
+
+    The extra texts are judged first and silently, so only the added refusal or the
+    command as written records anything. Only a refusal no override lifts counts, and
+    only for a command the reading as written allows; a refused one keeps its own.
+    """
+
+    @functools.wraps(judge)
+    def run(tool_name: str, *args, **kwargs):  # type: ignore[no-untyped-def]
+        # Without a ``#`` there is no extra text, and the module stays unloaded.
+        if "#" not in tool_name:
+            return judge(tool_name, *args, **kwargs)
+        hashes = _submodule("hash_readings")
+        texts = hashes.extra_readings(tool_name)
+        if not texts:
+            return judge(tool_name, *args, **kwargs)
+        # The depth cap holds for every text, before a floor walks the command.
+        if any(map(_nested_past_cap, texts)):
+            _emit_deny_event(tool_name, _DEPTH_REFUSAL, tool_name.lower())
+            rules = _submodule("denied_rules")
+            return rules._deny_reason(_DEPTH_REFUSAL, None, note_override=_DEPTH_NOTE)
+        hard = _hard_keys()
+        muted = _AUDIT_MUTED.set(True)
+        try:
+            added = any(_refused_for_good(judge, text, args, kwargs, hard) for text in texts) and (
+                judge(tool_name, *args, **kwargs) is None
+            )
+        finally:
+            _AUDIT_MUTED.reset(muted)
+        if not added:
+            return judge(tool_name, *args, **kwargs)
+        key = "comment-or-text-reading"
+        _emit_deny_event(tool_name, key, tool_name, rule=key, component="deny-gate")
+        return hashes.REFUSAL
+
+    return run
+
+
+@_reading_hashes_as_text
 @_reading_script_blocks
 @sharing_views
 @_refusing_uncheckable_characters
@@ -1092,6 +1174,14 @@ def is_denied(
         for publish_source in publish_sources:
             floor_tags |= _argv._git_publish_floor_tags(
                 publish_source, posix_shell, posix_shell_only
+            )
+        if _rules._GIT_PUBLISH_UNGATED in floor_tags and '"' in lower and "$(" in lower:
+            # A double-quoted ``$( )`` body ends at its own ``)``; read such a line again
+            # (imported here, so the module stays off the servers' start-up path).
+            from .push_floor_quoted_body import _reread_floor_tags
+
+            floor_tags = _reread_floor_tags(
+                lower, floor_tags, posix_shell, posix_shell_only, _argv, _rules._GIT_PUBLISH_UNGATED
             )
         # The ungated tag denies regardless of opt-out: it marks a command whose
         # target could not be verified at all, which is what keeps the gated

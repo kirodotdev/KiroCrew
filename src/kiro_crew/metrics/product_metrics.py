@@ -120,6 +120,13 @@ _FEATURES = frozenset(
         # value), and only an app with a public store id records either name.
         "kirocrew.app.event",
         "kirocrew.app.amount",
+        # At most one per app per UTC day or ISO week (metrics/app_days.py);
+        # `use` is first/again.
+        "kirocrew.app.active",
+        "kirocrew.app.viewer_active",
+        "kirocrew.app.active_week",
+        # One finished turn of an app's session; outcome is TURN_OUTCOME_VALUES.
+        "kirocrew.app.turns",
         "kirocrew.channel.message.received",
         # One per admitted dashboard chat turn; `mode` is a tuple-backed enum
         # of the approval-mode ids with `other` as the remainder.

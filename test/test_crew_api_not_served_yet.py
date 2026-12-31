@@ -34,7 +34,6 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 import pytest
-import yaml
 from test_crew_api_responses import (  # noqa: F401 -- fixtures
     AS_OWNER,
     ASK,
@@ -45,6 +44,7 @@ from test_crew_api_responses import (  # noqa: F401 -- fixtures
     _hermetic_home,
     client,
 )
+from yaml_helpers import load_yaml_file
 
 MARK: Mapping[str, list[str]] = OPERATION.get("x-crew-not-served-yet", {})
 REQUEST_SCHEMA = OPERATION["requestBody"]["content"]["application/json"]["schema"]
@@ -77,9 +77,7 @@ REFUSED_FOR_ITS_OWN_SHAPE = {
     "input[].role=system": "400 invalid_request",
 }
 
-MODELS = yaml.safe_load((SPEC_DIR / "crew-public.yaml").read_text(encoding="utf-8"))["paths"][
-    "/v1/models"
-]["get"]
+MODELS = load_yaml_file(SPEC_DIR / "crew-public.yaml")["paths"]["/v1/models"]["get"]
 
 Variant = tuple[str, Any]
 

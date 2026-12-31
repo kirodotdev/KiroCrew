@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write, open_access_control_source
+from kiro_crew.atomic_write import atomic_write, on_event_loop, open_access_control_source
 from kiro_crew.config.paths import kiro_home
 from kiro_crew.mcp_provenance import COPIED_KEY, SOURCE_KEY, WITHHELD_KEY
 from kiro_crew.user_json import loads_user_json
@@ -281,7 +281,8 @@ def mcp_server_muted_in_any_store(
     Several keys folding onto one row are all read rather than refused as ambiguous:
     one mute among them mutes the server, this predicate's fail-closed direction.
 
-    Never raises. A scope that cannot be read or parsed mutes nothing, the contract
+    Raises only while an MCP registry holds an unfinished save, whose mutes are not known.
+    Any other scope that cannot be read or parsed mutes nothing, the contract
     every reader on a launch path keeps: an unreadable config must not cost a session
     the servers the readable ones declare.
 
@@ -318,10 +319,13 @@ def mcp_scope_muted_aliases() -> frozenset[str]:
     # Deferred: both modules sit above this leaf (``mcp_discovery_config`` resolves
     # the live data home through ``config.paths``, which pulls config).
     from kiro_crew.mcp_discovery_config import _load_mcp_json_by_source
+    from kiro_crew.mcp_file_save import HalfSaved
     from kiro_crew.mcp_utils import mcp_server_alias
 
     try:
         by_source = _load_mcp_json_by_source()
+    except (HalfSaved, BlockingIOError):
+        raise
     except Exception:
         logger.debug("could not read the MCP scopes for the mute check", exc_info=True)
         return frozenset()
@@ -676,12 +680,22 @@ def clean_stale_managed_mcp() -> list[str]:
     * **By command** — any server whose command is a superseded agent's launcher,
       e.g. a leftover ``npm:@playwright/mcp`` proxy pointing at its old runtime.
 
-    Returns names of removed servers (empty list on no-op or error).
+    Returns names of removed servers (empty list on no-op or error). Waits for the lock
+    of the MCP page, so it is not for an event loop.
     """
     if not _kiro_mcp_json().is_file():
         return []
+    from kiro_crew.apps.bridges import _mcp_lock  # kept out of the MCP servers
+
+    with _mcp_lock(target=_kiro_mcp_json()):
+        return _clean_stale_managed_mcp_locked()
+
+
+def _clean_stale_managed_mcp_locked() -> list[str]:
+    from kiro_crew.mcp_file_save import read_mcp_text
+
     try:
-        data = loads_user_json(_kiro_mcp_json().read_text(encoding="utf-8"))
+        data = loads_user_json(read_mcp_text(_kiro_mcp_json()))
     except (json.JSONDecodeError, UnicodeDecodeError, OSError):
         return []
     if not isinstance(data, dict):
@@ -722,16 +736,16 @@ def clean_stale_managed_mcp() -> list[str]:
 
 
 def _replace_mcp_json(content: str, path: Path | None = None) -> None:
-    """Publish *content* as the global mcp.json by temp file + rename, never in place.
+    """Publish *content* as the global mcp.json, never truncating it first.
 
     *path* names the file when the caller holds its own spelling of it (the app
     bridge's legacy scrub); by default it is :func:`_kiro_mcp_json`.
 
-    An in-place rewrite truncates first, and a reader that lands in that window
-    sees a 0-byte file -- which the session-start reader deliberately treats as
-    "no servers" (``session_mcp._read_mcp_settings``), so it would read as "no
-    restrictions". Every other
-    writer of this file (Kiro Crew's and kiro-cli's) already replaces it whole.
+    A reader that lands on a truncated file sees 0 bytes -- which the session-start
+    reader deliberately treats as "no servers" (``session_mcp._read_mcp_settings``), so
+    it would read as "no restrictions". On Linux the file a sandbox holds read-only is
+    written in place without that moment (:mod:`kiro_crew.mcp_file_save`); anything
+    else is replaced whole by temp file + rename.
 
     The replacement keeps what the in-place write kept: the permission bits and
     any POSIX ACL are carried onto the new inode, and a symlinked mcp.json (a
@@ -747,6 +761,10 @@ def _replace_mcp_json(content: str, path: Path | None = None) -> None:
     inherited one is narrowed. kiro-cli runs as the same user.
     """
     target = (path or _kiro_mcp_json()).resolve()
+    from kiro_crew.mcp_file_save import save_in_place  # kept out of the MCP servers
+
+    if save_in_place(target, content.encode("utf-8"), keep_mode=True):
+        return
     src_fd = open_access_control_source(target)
     try:
         info = os.fstat(src_fd) if src_fd is not None else target.stat()
@@ -760,6 +778,7 @@ def _replace_mcp_json(content: str, path: Path | None = None) -> None:
             mode=None if windows else stat.S_IMODE(info.st_mode),
             preserve_access_control_from=src_fd,
             restrict_to_owner=windows,
+            fsync=not on_event_loop(),
         )
     finally:
         if src_fd is not None:

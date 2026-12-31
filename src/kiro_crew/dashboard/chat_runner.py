@@ -98,6 +98,7 @@ from kiro_crew.agent_discovery import (
     warm_project_agent_names,
 )
 from kiro_crew.agent_sdk import claude_image_strip  # noqa: F401
+from kiro_crew.agent_sdk import request_limit as request_limit_gate  # noqa: F401  (owners read it)
 from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name  # noqa: F401
 from kiro_crew.agent_sdk.capabilities import capabilities_of
 from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout
@@ -169,6 +170,7 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
 from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _ask_the_owed_cancel_answered,
     _close_event_stream,
+    _keep_retry_past_pause,
     _note_kas_wake,
     _send_owed_agent_cancel,
     agent_origin_meta,
@@ -217,6 +219,7 @@ from kiro_crew.dashboard.chat_turn.elicitation_prompt import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_turn.file_change_shapes import (  # noqa: F401
     _client_cwd,
+    _named_write_paths,
     _snapshot_tool_writes,
 )
 from kiro_crew.dashboard.chat_turn.file_changes import _MAX_RECONSTRUCT_BYTES  # noqa: F401
@@ -286,8 +289,11 @@ from kiro_crew.dashboard.chat_turn.queue_report import (  # noqa: F401
     turn_reported_agent,
 )
 from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
+    _ECHO_FILE_PREFIX,
+    _ECHO_IMAGE_PREFIX,
     MIRROR_ECHO_OWED_META_KEY,
     _authorize_recipient,
+    _local_file_name,
     _mirror_upload_roots,
     _name_local_attachments,
     _recipient_principal,
@@ -298,11 +304,18 @@ from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
 from kiro_crew.dashboard.chat_turn.recovery import (  # noqa: F401
     _answer_text_only,
     _current_turn_carries_image_ref,
+    _drop_revoked_replays,
+    _shared_dependency_delay,
     _should_suppress_requeue,
 )
 from kiro_crew.dashboard.chat_turn.regenerate_swap import (  # noqa: F401
     RegenerateTarget,
     release_regenerate_on_done,
+)
+from kiro_crew.dashboard.chat_turn.request_limit_notice import (
+    _bind_request_limit,
+    _on_engine_wait,
+    _unbind_request_limit,
 )
 from kiro_crew.dashboard.chat_turn.segment_flush import (  # noqa: F401
     _TOOL_GROUP_ROLES,
@@ -359,6 +372,7 @@ from kiro_crew.dashboard.chat_turn.stream_chunks import (
     _on_thinking_chunk,
     _release_held_text,
     _settle_echo_hold,
+    _settle_held_before,
 )
 from kiro_crew.dashboard.chat_turn.tool_approval import (  # noqa: F401
     _auto_approve_reason,
@@ -406,6 +420,7 @@ from kiro_crew.dashboard.chat_turn.turn_failures import (  # noqa: F401
     _on_error,
     _on_prompt_busy,
     _on_session_closing,
+    _tell_conductor_not_started,
 )
 from kiro_crew.dashboard.chat_turn.turn_ledgers import _replay_owes_delivery
 from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
@@ -1380,6 +1395,7 @@ async def _run_chat(
     _timing_hidden = None if _recorded else turn_timing.suspend()
     # Held from the stream's start to this turn's end: see the hold below.
     _turn_notes = ExitStack()
+    _request_limit_binding = None
     try:
         if _recorded:
             turn_timing.mark("admit_start")
@@ -1485,10 +1501,16 @@ async def _run_chat(
         # behind this turn, so the session's background helpers (title, tags)
         # cannot delay it from here on: this is the mark they wait for.
         prompt_handed_off(slot)
+        # The request limit gate reads the turn's priority and hold row from this
+        # task's context, undone in ``finally``: a person's own send goes first.
+        # The ``finally`` also settles a hold row that a Stop left pending.
+        _request_limit_binding = _bind_request_limit(turn)
         async for event in event_stream:
             if event.kind == EVENT_COMPLETE:
                 # Before any await: a cancel in one of them must not lose what it says.
                 note_engine_end(turn, event)
+            if _on_engine_wait(turn, event):
+                continue
             if _recorded:
                 turn_timing.mark("first_event")
             turn._first_event.mark("event")
@@ -1609,6 +1631,7 @@ async def _run_chat(
             if event.tool_call_id or event.kind == EVENT_COMPLETE:
                 await chat_tool_data.note(turn, event)
 
+            await _settle_held_before(turn, event)
             if event.kind == EVENT_TEXT_CHUNK:
                 # An adapter notice rides a text chunk; it becomes a notice row.
                 if not _on_harness_notice(turn, event):
@@ -1616,7 +1639,6 @@ async def _run_chat(
             elif event.kind == EVENT_THINKING_CHUNK:
                 await _on_thinking_chunk(turn, event)
             elif event.kind == EVENT_TOOL_CALL:
-                await _settle_echo_hold(turn)
                 await _release_held_text(turn, before_tool=True)
                 await _on_tool_call(turn, event)
                 chat_tool_data.stamp(turn, event)
@@ -1694,13 +1716,12 @@ async def _run_chat(
                 # cut, so it runs after the call's audit and hooks above.
                 await _render_subagent_app(turn, event)
             elif event.kind == EVENT_COMPLETE:
-                await _settle_echo_hold(turn)
                 _flow = await _on_complete(turn, event)
                 if _flow is _Flow.BREAK:
                     break
 
         # A stream that ended with no terminal event still ends the segment.
-        await _settle_echo_hold(turn)
+        await _settle_echo_hold(turn, turn_end=True)
         # Before every arm that reads ``_refusal_reasons``.
         _fold_host_refusals(turn)
         _flow = await _turn_stop_recovery(turn)
@@ -1785,7 +1806,7 @@ async def _run_chat(
             and not _escalation.one_shot_spent
             and _prompt_depth == 0
             and (
-                (_image_replay_owed := not turn._turn_emitted and _replay_owes_delivery(turn))
+                (_image_replay_owed := _replay_owes_delivery(turn))
                 or (
                     not _should_suppress_requeue(slot)
                     # Resolved Stop: the `_image_stop_gen` snapshot in
@@ -1804,7 +1825,11 @@ async def _run_chat(
             await _on_acp_error_card(turn, exc)
         elif await _pre_token_transient_step(turn, exc):
             pass
-        elif turn._turn_emitted and acp_error_is_transient(exc) and not slot._posttoken_retry_used:
+        elif (
+            turn._turn_emitted
+            and acp_error_is_transient(exc)
+            and (not slot._posttoken_retry_used or request_limit_gate.paces(exc))
+        ):
             await _on_acp_posttoken_transient(turn, exc)
         elif (
             turn._turn_emitted
@@ -1852,6 +1877,7 @@ async def _run_chat(
             # Before the queue hand-off below, which can skip chat_done; never raises.
             _wake_turn_ended(state, slot.key)
         _disarm_first_event_notice(turn)
+        _unbind_request_limit(_request_limit_binding)
         trace_turns.release_turn_root(_trace_root)
         state.release_turn_heartbeat(turn)
         _turn_notes.close()  # never raises
@@ -1898,6 +1924,7 @@ async def _run_chat(
             or _step_limit_still_owed(turn)
         ):
             _notify_turn_died(turn, turn.died_notice)
+        _tell_conductor_not_started(turn)  # never raises
         await _turn_release_handles(turn)
         _held_flush_cancel = await _turn_flush_file_changes(turn)
         await _turn_settle_debts(turn)

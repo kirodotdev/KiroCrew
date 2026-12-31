@@ -62,6 +62,7 @@ from kiro_crew.constants import (
 )
 from kiro_crew.deny_notice import (
     DENY_CAUSE_BOT_WAKE_NO_ASKER,
+    decider_reject_kwargs,
     host_reject_kwargs,
     steer_refusal_notice,
 )
@@ -70,6 +71,10 @@ from kiro_crew.hooks import approver_present
 from kiro_crew.late_approvals import ApprovalDeferred
 from kiro_crew.messaging import late_cards, session_trust
 from kiro_crew.messaging.alternation_echo import could_be_echo, drop_echo, echo_prefix_len, is_echo
+from kiro_crew.messaging.compaction_notice import (
+    _CompactionNoticeFilter,
+    is_internal_compaction_notice,
+)
 from kiro_crew.messaging.directive_tracker import DirectiveTracker
 from kiro_crew.messaging.driver_quoted_markers import QuotedDirectiveFilter
 from kiro_crew.messaging.empty_turn_copy import (
@@ -142,7 +147,7 @@ APPROVAL_INTERACTIVE = "interactive"
 #: the running turn BEFORE it rejects, each with its own reason, so the model is
 #: not left with kiro-cli's generic "User denied tool execution" for a call
 #: nobody answered. A plain callable without the attribute is a denial with no
-#: cause.
+#: cause. One offering ``take_person_reason`` hands over a reason typed with a Deny.
 ApprovalDecider = Callable[[Any], Awaitable[bool]]
 
 #: Strong references to the teardown-time orphan rejects scheduled by
@@ -317,70 +322,6 @@ _MAX_STEER_MARKER_CHARS = 16_384
 #: a probe stricter than the recognizer beside it would leak the very frames
 #: ``[steering steer-4a2f: ...]`` is accepted as.
 _STEER_TAIL_PREFIX_RE = re.compile(_STEERING_TAIL_PREFIX_RE.pattern, re.IGNORECASE | re.DOTALL)
-
-# These are KiroCrew-generated status prefixes, not model-authored prose. A
-# legacy dashboard transcript can contain the completed summary as an assistant
-# message; after a cold resume that provenance is lost and kiro-cli can echo it
-# back as an ordinary text chunk. The channel boundary is the last layer that
-# still knows the destination is external, so reserve the prefixes and replace
-# the internal summary with a terse user-safe status. The dashboard does not use
-# TurnDriver and retains its authoritative transcript/audit record.
-# Current writers lead with no glyph; the U+2705 forms are what saved
-# transcripts and older gateways carry, so both stay reserved.
-_COMPACTION_NOTICE_PREFIXES = (
-    "\u2705 Conversation compacted:",  # emoji-ok: old saved lead
-    "Conversation compacted:",
-    "\u2705 Compacted:",  # emoji-ok: old saved lead
-)
-_COMPACTION_NOTICE_REPLACEMENT = "Context compacted."
-_COMPACTION_PROBE_MAX = max(map(len, _COMPACTION_NOTICE_PREFIXES)) + 64
-
-
-def is_internal_compaction_notice(text: str) -> bool:
-    """Return whether *text* starts with a reserved summary-bearing notice."""
-    probe = (text or "").lstrip()
-    return any(probe.startswith(prefix) for prefix in _COMPACTION_NOTICE_PREFIXES)
-
-
-class _CompactionNoticeFilter:
-    """Classify a streamed turn before exposing its leading text.
-
-    Only a whole-turn reserved prefix is suppressed. Ordinary mentions later in
-    an answer and the user-facing ``[OPTIONS: ...]`` trailer pass unchanged.
-    """
-
-    __slots__ = ("_buffer", "_decided", "_suppress")
-
-    def __init__(self) -> None:
-        self._buffer = ""
-        self._decided = False
-        self._suppress = False
-
-    def feed(self, chunk: str) -> str:
-        if not chunk or self._suppress:
-            return ""
-        if self._decided:
-            return chunk
-        self._buffer += chunk
-        probe = self._buffer.lstrip()
-        if is_internal_compaction_notice(self._buffer):
-            self._buffer = ""
-            self._suppress = True
-            return _COMPACTION_NOTICE_REPLACEMENT
-        if (
-            not probe or any(prefix.startswith(probe) for prefix in _COMPACTION_NOTICE_PREFIXES)
-        ) and (len(self._buffer) <= _COMPACTION_PROBE_MAX):
-            return ""
-        self._decided = True
-        out, self._buffer = self._buffer, ""
-        return out
-
-    def flush(self) -> str:
-        if self._suppress:
-            return ""
-        out, self._buffer = self._buffer, ""
-        self._decided = True
-        return out
 
 
 class _SteeringMarkerFilter:
@@ -1842,10 +1783,9 @@ class TurnDriver:
         :func:`kiro_crew.deny_notice.steer_refusal_notice`; a failure there
         never blocks the reject that follows.
 
-        Returns the ``reject_tool`` keyword arguments for that reject: Crew's own
-        reason (:func:`~kiro_crew.deny_notice.host_reject_kwargs`) for a host
-        cause on a request that takes one, else ``{}``, so a human's Deny stays
-        the bare reject.
+        Returns the ``reject_tool`` keyword arguments for that reject, only on a
+        request that takes a reason: Crew's own for a host cause, else the one a
+        person typed with their Deny (:func:`~kiro_crew.deny_notice.decider_reject_kwargs`).
 
         Cancellation mid-steer (turn teardown) must still answer the wire: a
         stranded ``session/request_permission`` blocks the subprocess forever and
@@ -1866,7 +1806,7 @@ class TurnDriver:
             DENY_CAUSE_BOT_WAKE_NO_ASKER: "no message started this turn (a background job did)",
         }.get(cause)
         if reason is None:
-            return {}
+            return decider_reject_kwargs(event, self.decider)
         reject_kwargs = host_reject_kwargs(event, reason, cause=cause)
         await self._steer_host_deny(
             event,

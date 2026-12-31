@@ -18,11 +18,13 @@ import { crewWorkersQueryKey } from './CrewWorkerList'
 
 const BTN = 'shrink-0 inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border text-[12px] font-semibold disabled:opacity-50 disabled:cursor-default'
 
-export function CrewPauseRow({ root, paused, running, needsYou, leadRunning = false }: {
+export function CrewPauseRow({ root, paused, running, stops = running, needsYou, leadRunning = false }: {
   root: string
   paused: CrewPause | undefined
   /** Running workers; the lead's own turn is `leadRunning`. */
   running: number
+  /** Of them, those Pause all stops (`CrewWorker.pause_stops`): what its confirm counts. */
+  stops?: number
   needsYou: number
   leadRunning?: boolean
 }) {
@@ -33,8 +35,8 @@ export function CrewPauseRow({ root, paused, running, needsYou, leadRunning = fa
   const act = async (which: 'pause' | 'resume') => {
     if (which === 'pause' && !await confirm({
       title: i18nT('components.crewMode.conductor_mode_pause_confirm_title'),
-      body: running > 0
-        ? i18nT('components.crewMode.conductor_mode_pause_confirm_body', { count: running })
+      body: stops > 0 || !leadRunning
+        ? i18nT('components.crewMode.conductor_mode_pause_confirm_body', { count: stops })
         : i18nT('components.crewMode.conductor_mode_pause_confirm_lead'),
       confirmLabel: i18nT('components.crewMode.conductor_mode_pause_all'),
       primary: true,

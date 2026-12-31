@@ -152,6 +152,9 @@ const LOCAL_ONLY_MENU_IDS = new Set([
 //     `serializeMenuItems` blanks the caption of any gated row whose chord
 //     does NOT survive the gate.
 const LOCAL_ONLY_ITEM_IDS = new Set([
+  // Quit is a custom click, not the `quit` role (app-menu.js, #59548), so the
+  // role fence above no longer reaches it.
+  "quit",
   "keep-on-top",
   // `toggleFocusMode` sends `focus-mode:toggle` to `focusedDashboardWindow()`,
   // so it reaches whichever dashboard the LOCAL user has focused rather than

@@ -937,6 +937,16 @@ describe('desktop agent panel: the shortcut', () => {
     expect(screen.getByTestId('desktop-agent-island').className).toContain('max-w-[min(340px,var(--da-room-w,340px))]')
   })
 
+  it('voice off after Live conversation lacked a step: its setup still opens Settings > Voice', async () => {
+    fx.sttReady = false
+    fx.voiceErrorCode = 'duplex_not_ready'
+    mount(state('idle'))
+    await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
+    act(() => shortcut())
+    fireEvent.click(await screen.findByTestId('desktop-agent-voice-settings'))
+    expect(fx.forwardToMain).toHaveBeenCalledExactlyOnceWith({ path: '/settings/voice' })
+  })
+
   it('voice unable to run: points at its setup', async () => {
     fx.sttReady = false
     fx.sttReason = 'unavailable'

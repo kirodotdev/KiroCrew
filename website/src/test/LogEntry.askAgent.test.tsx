@@ -1,6 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, fireEvent } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
+import { act, screen, fireEvent } from '@testing-library/react'
+import { onlineManager } from '@tanstack/react-query'
 import { renderWithProviders } from './helpers'
+import { i18nT } from '../i18n/t'
 import LogEntry, { type LogEntryData } from '../components/LogEntry'
 import { consumeChatHandoff } from '../utils/errorReport'
 import { buildCronRunReport, MAX_TRACE_TAIL } from '../utils/cronRunReport.prompt'
@@ -13,6 +15,8 @@ const cronRunDetail = vi.fn()
 vi.mock('../api/client', () => ({
   api: { cronRunDetail: (...args: unknown[]) => cronRunDetail(...args) },
 }))
+
+beforeEach(() => { cronRunDetail.mockReset() })
 
 function row(status: LogEntryData['status']): LogEntryData {
   return { run_id: 'run-42', status, started_at: 1_790_000_000, duration_ms: 1200, trigger: 'scheduled', summary: 'exit 1' }
@@ -39,6 +43,35 @@ describe('LogEntry failed-run hand-off (#7403)', () => {
     expect(prompt).toContain('Run id: run-42')
     expect(prompt).toContain('Traceback: boom')
     expect(cronRunDetail).toHaveBeenCalledWith('job-7', 'run-42')
+  })
+
+  it('shows the error of a run that printed nothing', async () => {
+    cronRunDetail.mockResolvedValue({ trace: '', error: 'RuntimeError: Traceback: boom' })
+    await openRow('failure')
+    expect(screen.getByRole('alert')).toHaveTextContent('RuntimeError: Traceback: boom')
+    expect(screen.queryByText('(no output)')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask the agent' }))
+    const prompt = consumeChatHandoff()
+    expect(prompt).toContain('Run id: run-42')
+    expect(prompt).toContain('RuntimeError: Traceback: boom')
+  })
+
+  it('shows the text of a cancelled run as text, not as an error', async () => {
+    cronRunDetail.mockResolvedValue({ trace: '', error: 'Cancelled before Traceback: boom' })
+    await openRow('cancelled')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('says the run is loading, not "(no output)", while its read is paused offline', async () => {
+    onTestFinished(() => onlineManager.setOnline(true))
+    onlineManager.setOnline(false)
+    renderWithProviders(<LogEntry entry={row('failure')} jobId="job-7" jobName="Nightly digest" />)
+    fireEvent.click(screen.getByRole('button', { name: /exit 1/ }))
+    expect(screen.getByText(i18nT('components.logEntry.loading_trace'))).toBeInTheDocument()
+    expect(screen.queryByText('(no output)')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Ask the agent' })).not.toBeInTheDocument()
+    act(() => onlineManager.setOnline(true))
+    expect(await screen.findByText(/Traceback: boom/)).toBeInTheDocument()
   })
 
   it.each(['success', 'cancelled'] as const)('offers nothing on a %s row', async (status) => {

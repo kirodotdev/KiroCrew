@@ -137,6 +137,8 @@ from kiro_crew.cli_doctor_parts.mcp_sections import (
     _doctor_mcp_tools,
     _doctor_unused_own_entries,
     _doctor_whoami_governance,
+    _probe_env,
+    _shown,
     _spec_gate_closed,
 )
 from kiro_crew.cli_doctor_parts.model_section import (
@@ -990,6 +992,7 @@ def _doctor(
     agents._doctor_unreadable_allowed_commands(cfg, proj or None, issues)
     # The same specs' shell and write allowlists, which a Codex session does not apply.
     agents._doctor_codex_unenforced_allowlists(cfg, proj or None, issues)
+    agents._doctor_rejected_hooks_dir(issues)
 
     # ── Config ──
     dashboard = services._doctor_configuration(

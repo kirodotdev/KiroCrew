@@ -61,7 +61,7 @@ describe('UpdatePill', () => {
   it('a newer version that is ready replaces the failed one', async () => {
     const { queryClient } = await mount({ desktop: true, state: { state: 'downloaded', version: '3.0.0' } })
     await act(async () => { queryClient.setQueryData(['update-info'], { version: '1.0.0', installRetryFailed: '2.0.0' }) })
-    expect(pill()).toHaveTextContent(i18nT('components.updatePill.update_ready'))
+    await waitFor(() => expect(pill()).toHaveTextContent(i18nT('components.updatePill.update_ready')))
   })
 
   it.each(['checking', 'not-available'] as const)('a check that offers nothing keeps the failure (%s)', async state => {
@@ -163,7 +163,7 @@ describe('UpdatePill', () => {
     await waitFor(() => expect(pill()).toHaveTextContent('42'))
   })
 
-  it('says that the update is prepared once Windows unpacks what it downloaded', async () => {
+  it('says that the update is prepared once the app unpacks what it downloaded', async () => {
     await mount({ desktop: true, state: { state: 'downloading', version: '9.9.9', stage: 'preparing' } })
     await waitFor(() => expect(pill()?.textContent).toBe('Preparing the update.'))
   })

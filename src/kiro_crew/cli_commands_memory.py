@@ -17,6 +17,7 @@ import argparse
 import contextlib
 import json
 import logging
+import os
 import sys
 import time as _time
 from datetime import datetime
@@ -1505,8 +1506,26 @@ def _memory_verb(args: argparse.Namespace) -> None:
                     try:
                         # A missing parent folder is created, as `perf` and
                         # `manifest` do for their own output path.
-                        Path(out_file).parent.mkdir(parents=True, exist_ok=True)
-                        Path(out_file).write_text(output, encoding="utf-8")
+                        # One `Path` for both calls: it drops a trailing slash, a
+                        # `/.` tail and doubled slashes from the name before the
+                        # open, so `backup.json/` writes backup.json.
+                        target = Path(out_file)
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        # Imported here: a module-level import would be served
+                        # through the `cli_commands` facade as a new public name.
+                        from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
+
+                        # The payload is the raw memory store, so a new file is
+                        # created 0600 from its first byte. Otherwise this is
+                        # `write_text`'s own open, in place: an existing file keeps
+                        # its mode and inode, and a link at the name is followed.
+                        with open(
+                            target,
+                            "w",
+                            encoding="utf-8",
+                            opener=lambda name, flags: os.open(name, flags, OWNER_ONLY_FILE_MODE),
+                        ) as handle:
+                            handle.write(output)
                     except OSError as exc:
                         # A directory at the path, a file where a folder should be
                         # or a read-only target: one line, not a traceback.

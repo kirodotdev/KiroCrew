@@ -91,8 +91,12 @@ class TestUserSafeFailureReason:
         exc = AcpError("provider said: {'data': 'opaque'}", transient=False)
         assert _user_safe_failure_reason(exc) is None
 
-    def test_transient_returns_none(self) -> None:
+    def test_retryable_worded_failure_yields_its_reason(self) -> None:
         exc = AcpError("5xx", transient=True, user_worded=True)
+        assert _user_safe_failure_reason(exc) == "⚠️ 5xx"
+
+    def test_retryable_provider_text_returns_none(self) -> None:
+        exc = AcpError("provider said: opaque", transient=True)
         assert _user_safe_failure_reason(exc) is None
 
     def test_unclassified_returns_none(self) -> None:

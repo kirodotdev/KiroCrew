@@ -145,9 +145,11 @@ def _register_mcp_routes(app: web.Application) -> None:
     """Register API routes used by MCP tools (spawn, lessons, crons, etc.)."""
     # Both entrypoints register this table, so both start reading the conductor mode
     # pause file off-loop at startup; the hook returns at once.
-    from kiro_crew import crew_pause, mcp_listing_gateway
+    from kiro_crew import crew_pause, mcp_listing_gateway, worker_ended
 
     app.on_startup.append(crew_pause.startup_preload)
+    # The same for the workers a person stopped or closed before the restart.
+    app.on_startup.append(worker_ended.startup_load)
     # The same shape: the listing relay's code stamp is read off-loop at startup, and
     # until it is in, a server that asks builds its own list.
     app.on_startup.append(mcp_listing_gateway.startup_stamp)
@@ -157,6 +159,8 @@ def _register_mcp_routes(app: web.Application) -> None:
     # MCP Apps (SEP-1865): embedded app iframe -> gateway tool callback.
     app.router.add_post("/api/mcp-apps/call", _deferred("mcp_apps", "api_mcp_apps_call"))
     app.router.add_post("/api/mcp-apps/message", _deferred("mcp_apps", "api_mcp_apps_message"))
+    # A claimed app's render payload again, for a reload or an unattended turn.
+    app.router.add_post("/api/mcp-apps/rebuild", _deferred("mcp_apps", "api_mcp_apps_rebuild"))
     app.router.add_get("/api/spawn", handlers.api_spawn_list)
     app.router.add_post("/api/spawn/stop-all", handlers.api_spawn_stop_all)
     # Fairness: the resume-hold, lanes and adaptive routes
@@ -249,6 +253,22 @@ def _register_mcp_routes(app: web.Application) -> None:
     _connection_proxy = _deferred("connection_proxy", "api_connection_proxy")
     app.router.add_post("/api/connection-proxy", _connection_proxy)
     app.router.add_delete("/api/connection-proxy", _connection_proxy)
+    # A remote MCP server shared by every agent runtime of this gateway: a runtime's
+    # stdio bridge is its only caller. Strict internal, Unix-socket only.
+    _remote_mcp_share = _deferred("remote_mcp_share", "api_remote_mcp_share")
+    app.router.add_post("/api/remote-mcp-share", _remote_mcp_share)
+    app.router.add_delete("/api/remote-mcp-share", _remote_mcp_share)
+
+    async def _close_remote_shares(_app: web.Application) -> None:
+        # End each shared session at shutdown, so its server frees the slot. Only when
+        # a share was made: a gateway that never shared imports nothing here.
+        import sys
+
+        share = sys.modules.get("kiro_crew.mcp_gateway.remote_share")
+        if share is not None:
+            await share.close_all()
+
+    app.on_cleanup.append(_close_remote_shares)
     # The ``aws_access`` tool's gateway leg: strict internal, the caller's attested
     # session only. It answers only against an approval the permission gate recorded.
     app.router.add_post("/api/aws-access", _deferred("aws_access", "api_aws_access"))
@@ -932,6 +952,18 @@ def _register_mcp_routes(app: web.Application) -> None:
     # _STRICT_INTERNAL_API_PATHS -- a browser is its only caller, so it stays on
     # the same cookie auth as GET /api/autonudge.
     app.router.add_get("/api/monitor-contract", api_monitor_contract)
+    # A chat's schedules, for the nudge popover's list: the owner gate of the routes above.
+    from kiro_crew.dashboard.handlers.chat_schedules import (
+        api_chat_schedule_delete,
+        api_chat_schedule_run,
+        api_chat_schedule_update,
+        api_chat_schedules_get,
+    )
+
+    app.router.add_get("/api/chat-schedules/slot/{slot_key}", api_chat_schedules_get)
+    app.router.add_patch("/api/chat-schedules/slot/{slot_key}/{job_id}", api_chat_schedule_update)
+    app.router.add_delete("/api/chat-schedules/slot/{slot_key}/{job_id}", api_chat_schedule_delete)
+    app.router.add_post("/api/chat-schedules/slot/{slot_key}/{job_id}/run", api_chat_schedule_run)
 
     # Agent questions. The MCP ask_question tool opens a BLOCKING card through
     # /api/agent-ask/* (strict internal paths, the caller's attested session
@@ -959,6 +991,32 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post("/api/agent-ask/open", api_agent_ask_open)
     app.router.add_post("/api/agent-ask/{ask_id}/wait", api_agent_ask_wait)
     app.router.add_post("/api/agent-ask/{ask_id}/withdraw", api_agent_ask_withdraw)
+
+    # Decision cards: a Bot opens and withdraws its own through /api/agent-decision/*
+    # (strict internal paths, the caller's attested Bot thread only); the owner's
+    # dashboard reads them, and answers through POST /api/chat.
+    # Deferred: an optional, preview-gated subsystem is not imported at boot.
+    app.router.add_get(
+        "/api/decision-cards", _deferred("decision_cards", "api_decision_cards_list")
+    )
+    app.router.add_get(
+        "/api/decision-cards/{card_id}/frame",
+        _deferred("decision_cards", "api_decision_card_frame"),
+    )
+    app.router.add_get(
+        "/api/decision-cards/{card_id}/picture/{name}",
+        _deferred("decision_cards", "api_decision_card_picture"),
+    )
+    app.router.add_post(
+        "/api/agent-decision/open", _deferred("decision_cards", "api_agent_decision_open")
+    )
+    app.router.add_post(
+        "/api/agent-decision/{card_id}/withdraw",
+        _deferred("decision_cards", "api_agent_decision_withdraw"),
+    )
+    app.router.add_post(
+        "/api/agent-decision/list", _deferred("decision_cards", "api_agent_decision_list")
+    )
 
     # Artifacts — persistent, versioned LLM-generated UI
     app.router.add_get("/api/artifacts", api_artifacts_list)

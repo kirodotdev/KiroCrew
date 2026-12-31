@@ -212,7 +212,12 @@ class TestToolSafety:
     def test_classify_safe_tool(self, tool_name, expected):
         class FakeEvent:
             title = tool_name
+            mcp_identity_trusted = True
+            mcp_server_name = ""
 
+        FakeEvent.tool_name = tool_name
+        # The exact names are served by one MCP server; the prefixes name built-ins.
+        FakeEvent.mcp_server_name = "builder-mcp" if expected == "exact" else ""
         assert EvalRunner._classify_safe_tool(FakeEvent()) == expected
 
 
@@ -431,6 +436,9 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title="WorkspaceSearch",
+                    tool_name="WorkspaceSearch",
+                    mcp_identity_trusted=True,
+                    mcp_server_name="builder-mcp",
                     tool_input='{"searchQuery": "hello"}',
                     request_id="r1",
                 )
@@ -459,6 +467,9 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title="WorkspaceSearch",
+                    tool_name="WorkspaceSearch",
+                    mcp_identity_trusted=True,
+                    mcp_server_name="builder-mcp",
                     tool_input='{"searchQuery": "hello"}',
                     request_id="r-policy",
                 )
@@ -499,6 +510,8 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title="read_file",
+                    tool_name="read_file",
+                    mcp_identity_trusted=True,
                     tool_input="some-opaque-input-no-path",
                     request_id="r1",
                 )
@@ -528,6 +541,8 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title="write_file",
+                    tool_name="write_file",
+                    mcp_identity_trusted=True,
                     tool_input='{"path": "/tmp/safe.txt"}',
                     request_id="r1",
                 )
@@ -557,6 +572,8 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title="read_file",
+                    tool_name="read_file",
+                    mcp_identity_trusted=True,
                     tool_input='{"path": "/tmp/safe.txt"}',
                     request_id="r1",
                 )
@@ -587,6 +604,8 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title="read_file",
+                    tool_name="read_file",
+                    mcp_identity_trusted=True,
                     tool_input=json.dumps({"path": sensitive_path}),
                     request_id="r1",
                 )
@@ -644,6 +663,8 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title="read_file",
+                    tool_name="read_file",
+                    mcp_identity_trusted=True,
                     tool_input=json.dumps({"path": str(target)}),
                     request_id="r1",
                 )
@@ -690,6 +711,9 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title=title,
+                    tool_name=title,
+                    mcp_server_name="builder-mcp" if title == "WorkspaceSearch" else "",
+                    mcp_identity_trusted=True,
                     tool_input=tool_input,
                     request_id="r1",
                 )
@@ -706,7 +730,7 @@ class TestPermissionFlow:
         outcomes = [
             call.kwargs.get("outcome")
             for call in audit.log_tool_invocation.call_args_list
-            if call.kwargs.get("tool_name") == title
+            if call.kwargs.get("tool_name") in (title, f"@builder-mcp/{title}")
         ]
         assert outcomes == [OUTCOME_PENDING_APPROVAL, expected]
 
@@ -732,6 +756,9 @@ class TestPermissionFlow:
                 yield LLMEvent(
                     kind=EVENT_PERMISSION_REQUEST,
                     title=title,
+                    tool_name=title,
+                    mcp_server_name="builder-mcp" if title == "WorkspaceSearch" else "",
+                    mcp_identity_trusted=True,
                     tool_input=tool_input,
                     request_id="r-dead",
                 )
@@ -749,7 +776,7 @@ class TestPermissionFlow:
         rows = [
             call.kwargs
             for call in audit.log_tool_invocation.call_args_list
-            if call.kwargs.get("tool_name") == title
+            if call.kwargs.get("tool_name") in (title, f"@builder-mcp/{title}")
         ]
         assert [row["outcome"] for row in rows] == [OUTCOME_PENDING_APPROVAL]
         assert rows[0]["session_key"] == "eval-session"

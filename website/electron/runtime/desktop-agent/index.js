@@ -389,6 +389,14 @@ function init({
     if (!locked && panel.isVisible()) panel.notify("desktop-agent:panel-shown");
   }
 
+  /** A routine is about to start, with nobody at the panel: put it on the screen, where its
+   *  Stop and its cards are, and leave the keys in the app in front. True once it is there. */
+  function broughtUp() {
+    if (!usable() || locked) return false;
+    if (!panel.isVisible()) panel.show({ focus: false });
+    return panel.isVisible();
+  }
+
   // The agent turned off, or this app no longer runs its gateway: the panel
   // goes away, except during a run, whose Stop stays in reach until it ends.
   function hideIfUnusable() {
@@ -469,6 +477,10 @@ function init({
       if (disposed) return;
       const was = offered;
       const active = await readOffered();
+      // A routine asks the panel's page before it starts, which is not there until the
+      // person opened the panel since the app started. During a run it is there, or it
+      // was lost and its run is being stopped, which a new page's report would end.
+      if (!live && usable() && stopper.routineDue()) panel.load();
       // A lost panel's stop that could not reach the gateway tries again once
       // this app runs it. Not awaited: a slow gateway must not hold settings.
       if (owned && orphaned) void settle(true);
@@ -622,7 +634,9 @@ function init({
         if (!offered) return { granted: false, error: "unavailable" };
         return mic.ask(arrival);
       },
-      reportState: ({ live: running, listening: hearing, tray, askFirst: opensFirst }) => {
+      reportState: ({ live: running, listening: hearing, tray, askFirst: opensFirst, show }) => {
+        panel.heard();
+        if (show === true && !broughtUp()) return false;
         // A panel document that reports owns the run's state again. Applied
         // before the report is answered, so a live report the panel was told
         // the shell took is live here whatever happens to the panel next.
@@ -643,6 +657,7 @@ function init({
         const first = reporting !== reported;
         reported = reporting;
         if ((listening || first) && (hidden || locked)) tellHidden();
+        return true;
       },
       hidePanel: () => panel.hide(),
       passClicks: (on) => panel.passClicks(on),
