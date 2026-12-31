@@ -10,6 +10,7 @@ alone, and the Settings channel listing shows it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -20,7 +21,8 @@ from kiro_crew.autonudge import MONITOR_TERMINAL_REASON, NudgeLoop
 from kiro_crew.dashboard.handlers.messaging import api_notification_channels
 from kiro_crew.dashboard.notification_coordinator import unread_count
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.monitoring.models import MonitorOutcome, MonitorState
+from kiro_crew.events.mcp_source import ID_PREFIX
+from kiro_crew.monitoring.models import MonitorCreationSurface, MonitorOutcome, MonitorState
 from kiro_crew.notifications.bus import (
     MONITOR_CHANNEL,
     SYSTEM_CHANNELS,
@@ -29,6 +31,7 @@ from kiro_crew.notifications.bus import (
 )
 from kiro_crew.notifications.settings import PROTECTED_CHANNELS
 from kiro_crew.slack.gateway import GatewayOrchestrator
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _make_state(monkeypatch, tmp_path) -> DashboardState:
@@ -43,8 +46,9 @@ def _make_state(monkeypatch, tmp_path) -> DashboardState:
 
 
 def _orch(state: DashboardState) -> SimpleNamespace:
-    # _notify_nudge_expired only reads dashboard_state and _notif_meta.
-    return SimpleNamespace(dashboard_state=state, _notif_meta=GatewayOrchestrator._notif_meta)
+    # What _notify_nudge_expired reads.
+    meta = GatewayOrchestrator._notif_meta
+    return SimpleNamespace(dashboard_state=state, _notif_meta=meta, autonudge_svc=MagicMock())
 
 
 def _merged_monitor_loop() -> NudgeLoop:
@@ -60,6 +64,100 @@ def _merged_monitor_loop() -> NudgeLoop:
         stopped_reason="pull_request_merged",
     )
     return loop
+
+
+def _signed_out_monitor_loop(reason: str = "provider_authentication") -> NudgeLoop:
+    loop = _merged_monitor_loop()
+    assert loop.monitor is not None
+    loop.monitor.outcome, loop.monitor.stopped_reason = MonitorOutcome.BLOCKED, reason
+    return loop
+
+
+@pytest.mark.parametrize(
+    "reason,said",
+    [
+        ("provider_setup", "sign in with `gh auth login`, then restart the monitor."),
+        ("provider_authentication", "Restore its credentials before restarting."),
+        ("provider_authorization", ""),
+        ("pull_request_closed", ""),
+    ],
+)
+def test_a_watch_without_its_signed_in_tool_says_so_in_its_chat(
+    monkeypatch, tmp_path, reason, said
+) -> None:
+    state, loop = _make_state(monkeypatch, tmp_path), _signed_out_monitor_loop(reason)
+    slot = state.get_or_create_slot(loop.slot_key)
+    assert GatewayOrchestrator._notify_nudge_expired(_orch(state), loop) is True
+    bell = state._notification_log[-1]
+    assert loop.monitor is not None and loop.monitor.target in bell["body"]
+    rows = [(row["role"], row["content"]) for row in slot.messages]
+    words = bell["body"].removesuffix(f"\n\n{loop.monitor.target}")
+    assert rows == ([("notice", f"Warning: {bell['title']}. {words}")] if said else [])
+    assert words.endswith(said)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("twice", [True, False])
+async def test_a_watch_that_stops_during_a_reply_is_told_below_it(
+    monkeypatch, tmp_path, twice
+) -> None:
+    state, loop = _make_state(monkeypatch, tmp_path), _signed_out_monitor_loop()
+    slot = state.get_or_create_slot(loop.slot_key)
+    reply_over = asyncio.Event()
+
+    async def turn(more: bool) -> None:
+        await reply_over.wait()
+        slot.append("assistant", "the whole reply", "msg msg-a")
+        slot.task = asyncio.ensure_future(turn(False)) if more else None
+
+    slot.task = asyncio.ensure_future(turn(twice))
+    try:
+        assert GatewayOrchestrator._notify_nudge_expired(_orch(state), loop) is True
+        assert list(slot.messages) == [] and slot._deferred_notes == []  # the hold is saved
+    finally:
+        reply_over.set()
+        await asyncio.wait_for(asyncio.gather(*state._background_tasks), FALLBACK_TIMEOUT_SECS)
+    rows = [row["role"] for row in slot.messages]
+    assert rows == ["assistant"] * (1 + twice) + ["notice"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gone", ["", "chat", "watch"])
+async def test_a_stopped_watch_waits_for_a_held_recovery(monkeypatch, tmp_path, gone) -> None:
+    state, loop = _make_state(monkeypatch, tmp_path), _signed_out_monitor_loop()
+    slot = state.get_or_create_slot(loop.slot_key)
+    slot._queue.append({"kind": "recovery"})
+    orch = _orch(state)
+    assert GatewayOrchestrator._notify_nudge_expired(orch, loop) is True
+    assert list(slot.messages) == []
+    slot._queue.clear()
+    if gone == "chat":
+        state._slots.pop(slot.key)
+    elif gone == "watch":  # Restart was pressed
+        orch.autonudge_svc.get_by_id.return_value = None
+    await asyncio.wait_for(asyncio.gather(*state._background_tasks), FALLBACK_TIMEOUT_SECS)
+    assert len(slot.messages) == (not gone)
+
+
+@pytest.mark.parametrize("why", ["rows on disk", "MCP events", "Slack", "Bitbucket"])
+def test_a_chat_that_gets_no_line_leaves_the_stop_to_the_bell(monkeypatch, tmp_path, why) -> None:
+    state, loop = _make_state(monkeypatch, tmp_path), _signed_out_monitor_loop()
+    slot = state.get_or_create_slot(loop.slot_key)
+    assert loop.monitor is not None
+    if why == "MCP events":
+        loop.id = f"{ID_PREFIX}0123456789ab"
+    elif why == "rows on disk":
+        slot._lazy_window = MagicMock()
+    elif why == "Slack":
+        loop.monitor.creation_surface = MonitorCreationSurface.CHANNEL
+    else:
+        loop.monitor.kind = "bitbucket_pull_request"
+    assert GatewayOrchestrator._notify_nudge_expired(_orch(state), loop) is True
+    assert len(state._notification_log) == 1
+    if why == "rows on disk":
+        assert slot._lazy_window.mock_calls == [] and slot.window_pending
+        slot._lazy_window = None
+    assert list(slot.messages) == []
 
 
 def _closed_monitor_loop() -> NudgeLoop:

@@ -32,7 +32,7 @@ describe('run background-job endpoints', () => {
   it('sends a Stop once, with a signal, and reads its receipt as one', async () => {
     const { t, transport } = fakeTransport()
     await createRunBackgroundJobsEndpoints(transport).runBackgroundJobs.runBackgroundJobStop('cron', 'nightly', 'j1')
-    expect(RUN_JOB_STOP_DEADLINE_MS).toBeGreaterThan(30_000)
+    expect(RUN_JOB_STOP_DEADLINE_MS).toBeGreaterThan(75_000)
     expect(t.jfetch).toHaveBeenCalledTimes(1)
     const [url, init] = t.jfetch.mock.calls[0] as [string, RequestInit]
     expect(url).toBe('/api/crons/nightly/background-jobs/j1/stop')

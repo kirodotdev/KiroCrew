@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import {
-  Check, Copy, ExternalLink, Globe, Hand, History, Lock, LogIn, Maximize2,
+  Check, Copy, ExternalLink, Eye, Globe, Hand, History, Lock, LogIn, Maximize2,
   Monitor, MoreHorizontal, MousePointer2, PanelRight, Play, ShieldCheck, Undo2, X,
 } from 'lucide-react'
 
 import { Btn, IconButton } from '../../components/ui'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import ShownLink from '../../components/ShownLink'
 import { i18nT } from '../../i18n/t'
 import { fmtDuration } from '../../i18n/format'
@@ -71,14 +72,26 @@ function gatewayScreenIsHere(): boolean {
   return isLoopbackHost(window.location.hostname)
 }
 
-/** The window "Open in …" focuses; a headless browser has none, and a dashboard
- *  that cannot see the gateway's screen is offered none. */
+/** The window "Open in …" focuses; a headless browser has none, a dashboard
+ *  that cannot see the gateway's screen is offered none, and nor is a read-only
+ *  app's chat, whose window nobody is handed (the gateway refuses it too). */
 export function openTarget(turn: BrowserLiveTurn): string | null {
-  if (!gatewayScreenIsHere()) return null
+  if (turn.readOnly || !gatewayScreenIsHere()) return null
   if (turn.browser === 'user_chrome') return i18nT('pages.chat.browserLiveCard.chrome')
   if (turn.browser === 'edge') return i18nT('pages.chat.browserLiveCard.edge')
   if (turn.browser === 'kiro_chromium' && !turn.headless) return i18nT('pages.chat.browserLiveCard.kiro_browser_short')
   return null
+}
+
+/** Where Take over would be on a read-only app's chat: what holds, and why. */
+export function ReadOnlyBadge() {
+  return (
+    <span className="flex items-center gap-1 text-[12px] text-muted whitespace-nowrap shrink-0" data-testid="browser-live-read-only">
+      <Eye size={13} aria-hidden="true" />
+      {i18nT('pages.chat.browserLiveCard.read_only')}
+      <InfoTip text={i18nT('pages.chat.browserLiveCard.read_only_hint')} />
+    </span>
+  )
 }
 
 function title(turn: BrowserLiveTurn): string {
@@ -237,8 +250,7 @@ function OpenUrlMenuItem({ url }: { url: string }) {
 // connection and no tab to bring forward, so the card can only say where to look.
 export function BrowserLiveAllowView({ turn, onUseKiroBrowser }: {
   turn: BrowserLiveTurn
-  /** Absent on a view-only card: it offers no way out of the wait. */
-  onUseKiroBrowser?: () => void
+  onUseKiroBrowser: () => void
 }) {
   const browser = browserLabel(turn.browser, turn.headless)
   return (
@@ -257,11 +269,9 @@ export function BrowserLiveAllowView({ turn, onUseKiroBrowser }: {
           <p className="mt-1 text-[13px] leading-5 text-muted">
             {i18nT('pages.chat.browserLiveCard.allow_explainer_asked_once')}
           </p>
-          {onUseKiroBrowser && (
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <Btn onClick={onUseKiroBrowser}>{i18nT('pages.chat.browserLiveCard.use_kiro_browser')}</Btn>
-            </div>
-          )}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Btn onClick={onUseKiroBrowser}>{i18nT('pages.chat.browserLiveCard.use_kiro_browser')}</Btn>
+          </div>
         </div>
         <div className="shrink-0 self-center flex items-center gap-1.5 text-[12px] text-muted" role="status">
           <span aria-hidden="true" className="inline-block size-2 rounded-full bg-warn" />
@@ -274,21 +284,18 @@ export function BrowserLiveAllowView({ turn, onUseKiroBrowser }: {
 
 // ---- Live and In control -----------------------------------------------------
 
-export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRelease, onOpenInBrowser, onExpand, onCloseLive, viewOnly = false }: {
+export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRelease, onOpenInBrowser, onExpand, onCloseLive }: {
   turn: BrowserLiveTurn
   onScreen: boolean
   canvasRef: RefObject<BrowserLiveCanvasHandle>
   onClaim: () => void
   /** Hand back; with what the person said on the hand-back bar, when they said it. */
   onRelease: (said?: BrowserHandbackSaid) => void
-  /** Bring the Bot's real browser tab forward; absent on a view-only card. */
-  onOpenInBrowser?: () => void
+  onOpenInBrowser: () => void
   /** Show the picture big: the side panel's Preview tab, or a full-screen sheet. */
   onExpand: () => void
   /** A reopened view (the turn is over): fold it back to the done line. */
   onCloseLive?: () => void
-  /** `BrowserLiveCardProps.viewOnly`: the picture and the reading controls only. */
-  viewOnly?: boolean
 }) {
   const inControl = turn.state === 'in_control'
   const loginNeeded = turn.state === 'login_needed'
@@ -303,9 +310,8 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
   const copyUrl = useCopyPageUrl(url)
   const maxHeight = useFrameMaxHeight(rootRef, boxRef)
   const quick = useQuickAsk(turn.sessionKey, turn.ask, 1)
-  // A view-only card asks nothing and takes no input (the quick ask's scope
-  // would make the picture interactive).
-  const scoped = !viewOnly && quick.scoped
+  // A read-only app's chat: nothing on this card hands the tab to the person.
+  const canClaim = !turn.readOnly
 
   // Two controls per row in either header: the primary (Take over or Hand back),
   // then everything else behind this one menu. Expand lives here in control too,
@@ -319,21 +325,18 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
         </Btn>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-[190px]">
-        {/* The big view has its own Take over. */}
-        {!viewOnly && (
-          <DropdownMenuItem onSelect={onExpand} data-testid="browser-live-expand">
-            <Maximize2 size={14} aria-hidden="true" />
-            {i18nT('pages.chat.browserLiveCard.expand')}
-          </DropdownMenuItem>
-        )}
-        {target && onOpenInBrowser && (
+        <DropdownMenuItem onSelect={onExpand} data-testid="browser-live-expand">
+          <Maximize2 size={14} aria-hidden="true" />
+          {i18nT('pages.chat.browserLiveCard.expand')}
+        </DropdownMenuItem>
+        {target && (
           <DropdownMenuItem onSelect={onOpenInBrowser}>
             <ExternalLink size={14} aria-hidden="true" />
             {i18nT('pages.chat.browserLiveCard.open_in', { browser: target })}
           </DropdownMenuItem>
         )}
         {url && <OpenUrlMenuItem url={url} />}
-        {!viewOnly && turn.turnOver && onCloseLive && (
+        {turn.turnOver && onCloseLive && (
           <DropdownMenuItem onSelect={onCloseLive} data-testid="browser-live-close-live">
             <X size={14} aria-hidden="true" />
             {i18nT('pages.chat.browserLiveCard.close_live')}
@@ -357,13 +360,10 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
             <span className="text-[13px] font-semibold text-text-strong whitespace-nowrap">{i18nT('pages.chat.browserLiveCard.you_are_in_control')}</span>
             <span className="hidden sm:inline text-[12px] text-muted truncate min-w-0">{i18nT('pages.chat.browserLiveCard.kiro_paused')}</span>
             <span className="flex-1" />
-            {/* Hand back is a write too: a view-only card leaves it to the live view. */}
-            {!viewOnly && (
-              <Btn primary onClick={() => onRelease()} className="whitespace-nowrap shrink-0">
-                {i18nT('pages.chat.browserLiveCard.hand_back')}
-                <kbd className="ml-0.5 rounded border border-accent-fg/40 px-1 py-px font-sans text-[10px] leading-4">Esc</kbd>
-              </Btn>
-            )}
+            <Btn primary onClick={() => onRelease()} className="whitespace-nowrap shrink-0">
+              {i18nT('pages.chat.browserLiveCard.hand_back')}
+              <kbd className="ml-0.5 rounded border border-accent-fg/40 px-1 py-px font-sans text-[10px] leading-4">Esc</kbd>
+            </Btn>
             {moreMenu}
           </>
         ) : (
@@ -382,13 +382,13 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
                 {browserLabel(turn.browser, turn.headless)}
               </span>
             </div>
-            {!viewOnly && (
+            {canClaim ? (
               <Btn primary onClick={onClaim} data-testid="browser-live-take-over">
                 <Hand size={14} aria-hidden="true" />
                 <span className="hidden sm:inline">{i18nT('pages.chat.browserLiveCard.take_over')}</span>
                 <span className="sr-only sm:hidden">{i18nT('pages.chat.browserLiveCard.take_over')}</span>
               </Btn>
-            )}
+            ) : <ReadOnlyBadge />}
             {moreMenu}
           </>
         )}
@@ -410,8 +410,7 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
         </div>
       )}
 
-      {/* A view-only card cannot take over, so it gives no sign-in instruction. */}
-      {loginNeeded && !inControl && !viewOnly && (
+      {loginNeeded && !inControl && canClaim && (
         <div className="flex items-center gap-2 px-3 py-1.5 bg-accent-subtle text-[13px] text-text border-b border-border" role="status">
           <LogIn size={14} aria-hidden="true" className="text-accent shrink-0" />
           <span className="flex-1">{i18nT('pages.chat.browserLiveCard.take_over_to_sign_in')}</span>
@@ -429,11 +428,11 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
               sessionKey={turn.sessionKey}
               turnId={turn.turnId}
               visible={onScreen}
-              interactive={!viewOnly && (inControl || scoped)}
+              interactive={inControl || quick.scoped}
               onHandBack={() => onRelease()}
-              onClaim={viewOnly || inControl || scoped ? undefined : onClaim}
+              onClaim={inControl || quick.scoped || !canClaim ? undefined : onClaim}
               onFrameSize={setFrameSize}
-              aria-label={!viewOnly && (inControl || scoped) ? i18nT('pages.chat.browserLiveCard.frame_label_in_control', { host: hostOf(turn.url) }) : frameLabel}
+              aria-label={inControl || quick.scoped ? i18nT('pages.chat.browserLiveCard.frame_label_in_control', { host: hostOf(turn.url) }) : frameLabel}
             />
           </QuickAskZoom>
         ) : (
@@ -441,7 +440,7 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
             {i18nT('pages.chat.browserLiveCard.waiting_for_first_frame')}
           </div>
         )}
-        {!viewOnly && !inControl && !scoped && turn.hasFrame && (
+        {!inControl && !quick.scoped && turn.hasFrame && canClaim && (
           // The hover cue. Pointer-events off: the click lands on the canvas.
           <div
             aria-hidden="true"
@@ -459,12 +458,12 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
             <span className="truncate">{step}</span>
           </div>
         )}
-        {!viewOnly && !inControl && quick.frameOverlay}
+        {!inControl && quick.frameOverlay}
       </div>
 
-      {!viewOnly && (!inControl || scoped) && quick.askSlot}
+      {(!inControl || quick.scoped) && quick.askSlot}
 
-      {!viewOnly && inControl && !scoped && (
+      {inControl && !quick.scoped && (
         <BrowserLiveHandbackBar sessionKey={turn.sessionKey} turnId={turn.turnId} offered={turn.handbackOptions} onHandBack={onRelease} />
       )}
 
@@ -490,11 +489,8 @@ export function BrowserLiveDoneRow({ turn, onScreen, canvasRef, onReplay, onOpen
   onScreen: boolean
   canvasRef: RefObject<BrowserLiveCanvasHandle>
   /** Open the big view on this turn's replay, from its first step. */
-  /** Open the big view on the replay; absent on a view-only card (the big view
-   *  can move on to the live turn, with its Take over). */
-  onReplay?: () => void
-  /** Bring the tab forward; absent on a view-only card. */
-  onOpenInBrowser?: () => void
+  onReplay: () => void
+  onOpenInBrowser: () => void
   /** The tab is still open and this is the session's newest card: "Open live" works. */
   canOpenLive: boolean
   onOpenLive: () => void
@@ -510,13 +506,14 @@ export function BrowserLiveDoneRow({ turn, onScreen, canvasRef, onReplay, onOpen
     browserLabel(turn.browser, turn.headless),
   ]
   if (turn.tab === 'closed') parts.push(i18nT('pages.chat.browserLiveCard.tab_closed'))
-  else if (turn.browser === 'user_chrome' || turn.browser === 'edge') parts.push(i18nT('pages.chat.browserLiveCard.tab_kept_open'))
+  // A read-only chat's tab is never handed over, so where it stays is not the person's concern.
+  else if (!turn.readOnly && (turn.browser === 'user_chrome' || turn.browser === 'edge')) parts.push(i18nT('pages.chat.browserLiveCard.tab_kept_open'))
   // The thumbnail is a shortcut to the first button: Open live when the tab is
   // still there, else Replay.
   // No frame in this page's memory (rebuilt after a reload or reconnect, or the
   // frames went to the recorder while no card showed): the recording's last one.
   const { url: recorded, failed: recordedFailed, retry: retryRecorded } = useRecordedThumb(turn.sessionKey, turn.turnId, !turn.hasFrame && onScreen)
-  const replayable = !!onReplay && (turn.hasFrame || !!recorded)
+  const replayable = turn.hasFrame || !!recorded
   const thumbAction = canOpenLive ? onOpenLive : replayable ? onReplay : undefined
   const thumbLabel = canOpenLive
     ? i18nT('pages.chat.browserLiveCard.open_live')
@@ -602,7 +599,7 @@ export function BrowserLiveDoneRow({ turn, onScreen, canvasRef, onReplay, onOpen
               {i18nT('pages.chat.browserLiveCard.replay_steps', { count })}
             </Btn>
           )}
-          {target && !canOpenLive && onOpenInBrowser && (
+          {target && !canOpenLive && (
             <Btn onClick={onOpenInBrowser} className="border-transparent">
               <ExternalLink size={13} aria-hidden="true" />
               {i18nT('pages.chat.browserLiveCard.open_in', { browser: target })}

@@ -73,6 +73,7 @@ from kiro_crew.slack.outbound import (
     settle_options_answer,
     take_options_several,
 )
+from kiro_crew.slack.reconnect import client_after_reconnect
 from kiro_crew.start_priority import StartPriority
 
 logger = logging.getLogger("kiro_crew.slack.interactions")
@@ -214,7 +215,9 @@ async def _shared_destination_refused(
     owner = sessions.get_session_for_thread(thread_ts) if (sessions and thread_ts) else None
     if isinstance(owner, str) and owner:
         keys.append(owner)
-    unbound = await shared_user_refused_unbound(getattr(_orch, "slack", None), channel)
+    unbound = await shared_user_refused_unbound(
+        await client_after_reconnect(_orch, user_id), channel
+    )
     for key in keys or [""]:
         if unbound or await shared_user_refused_for_session(user_id, key, thread_ts, channel):
             sel().log_tool_invocation(
@@ -229,6 +232,12 @@ async def _shared_destination_refused(
             await _tell_user(channel, user_id, thread_ts, SHARED_OWNER_ONLY_TEXT)
             return True
     return False
+
+
+def _linked_to_dashboard(thread_ts: str | None) -> bool:
+    """Whether *thread_ts* is linked to a dashboard slot, whose turn needs no Slack client."""
+    state = _orch.dashboard_state if _orch else None
+    return bool(state and thread_ts and state.get_linked_slot(thread_ts))
 
 
 async def _route_action_to_session(
@@ -253,7 +262,7 @@ async def _route_action_to_session(
     An empty *msg_ts* means the click came from no message (the Home tab): no
     message is edited, and a ``None`` *thread_ts* posts the label top-level.
     """
-    assert _orch and _orch.slack  # caller already checked  # noqa: S101
+    assert _orch  # caller already checked  # noqa: S101
 
     src_thread = thread_ts or ""
     if await _shared_answer_refused(channel, user_id, src_thread, label, context_tag):
@@ -269,16 +278,20 @@ async def _route_action_to_session(
     label, _ = redact_exfiltration_urls(label)
     label = redact_credentials(label)[0]
 
+    slack = await client_after_reconnect(_orch, user_id)
+    if not slack:
+        return
     # Update the message: replace clicked element with ✓ label
     if msg_ts:
         updated_blocks = _mark_button_clicked(blocks, action_id_value, label)
         try:
-            await _orch.slack.update_message(channel, msg_ts, text=label, blocks=updated_blocks)
+            await slack.update_message(channel, msg_ts, text=label, blocks=updated_blocks)
         except Exception:
             logger.debug("Failed to update action message", exc_info=True)
 
     # Post display text as visible user message
-    new_ts = await _orch.slack.post_message(channel, label, None if pinned_slot else thread_ts)
+    slack = await client_after_reconnect(_orch)
+    new_ts = slack and await slack.post_message(channel, label, None if pinned_slot else thread_ts)
     if not new_ts:
         logger.warning("Failed to post action label — aborting action routing")
         return
@@ -304,11 +317,15 @@ async def _route_action_to_session(
         "--- CONTEXT ENTRY END ---"
     )
 
+    slack = await client_after_reconnect(_orch, user_id)
+    if not slack and not (pinned_slot or _linked_to_dashboard(thread_ts)):
+        logger.warning("No Slack client for the answer in %s: its turn is not started", channel)
+        return
     # The thread's router task while it runs, so a message typed meanwhile is answered.
     _start_interaction_turn(
         _orch,
         handle_message(
-            _orch.slack,
+            slack,
             _orch.sessions,  # type: ignore[arg-type]
             channel,
             label,
@@ -383,7 +400,8 @@ async def _handle_home_tab_action(payload: dict, action: dict, user_id: str) -> 
         logger.info("slack Home tab action dropped: denied by channels governance policy")
         return
     try:
-        dm_id = await _orch.slack.open_dm(user_id)
+        slack = await client_after_reconnect(_orch)
+        dm_id = await slack.open_dm(user_id)
     except Exception:
         logger.exception("Home tab action: open_dm failed for user %s", user_id)
         return
@@ -436,7 +454,10 @@ def import_refusal(exc: Exception) -> tuple[str, str]:
 
 
 async def _import_thread_to_slot(slack: Any, ds: Any, channel: str, thread_ts: str) -> Any:
-    """Fetch a Slack thread, redact messages, and import into a new dashboard slot."""
+    """Fetch a Slack thread, redact messages, and import into a new dashboard slot.
+
+    With *slack* ``None`` the gateway's own client is read right before the fetch.
+    """
     from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
     from kiro_crew.mrkdwn_title import SLACK_TEXT_META_KEY
     from kiro_crew.slack.handler import (
@@ -485,7 +506,8 @@ async def _import_thread_to_slot(slack: Any, ds: Any, channel: str, thread_ts: s
     from kiro_crew.slack.code_channels.binding import check_anchor_handoff, load_store_for_links
 
     await load_store_for_links("slack.import_thread")
-    msgs = await slack.fetch_thread_replies(channel, thread_ts)
+    slack = slack or await client_after_reconnect(_orch)
+    msgs = slack and await slack.fetch_thread_replies(channel, thread_ts)
     if not msgs:
         return None
     bot_id = getattr(ds, "_self_bot_id", None) or ""
@@ -600,11 +622,10 @@ async def _refuse_stale_options(channel: str, msg_ts: str, payload: dict) -> Non
     message. Editing without the lock could overwrite that selection with a
     strike-through, destroying a legitimate answer to satisfy a stale one.
     """
-    if not (_orch and _orch.slack):
-        return
     blocks = (payload.get("message") or {}).get("blocks") or []
     async with options_edit_lock(channel, msg_ts):
-        if not claim_options_answer(channel, msg_ts):
+        slack = await client_after_reconnect(_orch)
+        if not slack or not claim_options_answer(channel, msg_ts):
             # An accepted click already holds the claim and has rendered its
             # selection. Leave the message exactly as that click left it.
             return
@@ -614,7 +635,7 @@ async def _refuse_stale_options(channel: str, msg_ts: str, payload: dict) -> Non
         # find the control unsettled and strike it.
         try:
             struck = await expire_options(
-                _orch.slack,
+                slack,
                 PostedOptions(
                     channel=channel,
                     ts=msg_ts,
@@ -640,10 +661,11 @@ _NOT_AUTHORIZED = "⛔ You are not authorized to use these buttons."
 
 async def _tell_user(channel: str, user_id: str, thread_ts: str, text: str) -> None:
     """A private note to *user_id* about their click. Best-effort."""
-    if not (_orch and _orch.slack and channel and user_id):
+    slack = await client_after_reconnect(_orch)
+    if not (slack and channel and user_id):
         return
     try:
-        await _orch.slack.post_ephemeral(channel, user_id, text, thread_ts=thread_ts)
+        await slack.post_ephemeral(channel, user_id, text, thread_ts=thread_ts)
     except Exception:
         logger.debug("Failed to send OPTIONS ephemeral", exc_info=True)
 
@@ -677,7 +699,7 @@ async def _answer_options(
     send. On success the card is edited in place: its buttons give way to a
     ``✅ <who> chose <choice> · <time>`` line.
     """
-    if not (_orch and _orch.slack):
+    if not (_orch and await client_after_reconnect(_orch, user_id)):
         return
     all_choices = _options_choices_from_payload(blocks)
     picked: list[int] = []
@@ -777,7 +799,10 @@ async def _answer_options(
         # render the answer again and dispatch a second turn -- a duplicate, or
         # once the first turn has moved on, a superseded one. Claimed under the
         # lock so the check and the claim cannot interleave, and BEFORE the edit
-        # so a loser touches nothing at all.
+        # so a loser touches nothing at all. No claim without a client to answer with.
+        slack = await client_after_reconnect(_orch, user_id)
+        if not slack:
+            return
         if not claim_options_answer(channel, msg_ts):
             logger.debug(
                 "%s: control %s/%s was already answered; dropping the duplicate click",
@@ -825,7 +850,7 @@ async def _answer_options(
         )
         try:
             try:
-                await _orch.slack.update_message(
+                await slack.update_message(
                     channel, msg_ts, text=combined_fallback, blocks=new_blocks
                 )
                 edited = True
@@ -837,7 +862,8 @@ async def _answer_options(
                 )
 
             if not edited:
-                posted_ts = await _orch.slack.post_blocks(
+                slack = await client_after_reconnect(_orch)
+                posted_ts = slack and await slack.post_blocks(
                     channel, answered_blocks, combined_fallback, thread_ts
                 )
                 if not posted_ts:
@@ -854,7 +880,8 @@ async def _answer_options(
                     return
                 new_ts = posted_ts
                 try:
-                    await _orch.slack.delete_message(channel, msg_ts)
+                    slack = await client_after_reconnect(_orch)
+                    await slack.delete_message(channel, msg_ts)
                 except Exception:
                     original_still_live = True
                     logger.warning(
@@ -892,11 +919,17 @@ async def _answer_options(
         "--- CONTEXT ENTRY END ---"
     )
 
+    slack = await client_after_reconnect(_orch, user_id)
+    if not slack and not (
+        _pinned_slot_name or (not _route_pinned and _linked_to_dashboard(thread_ts))
+    ):
+        logger.warning("No Slack client for the answer in %s: its turn is not started", channel)
+        return
     # The thread's router task while it runs, so a message typed meanwhile is answered.
     _start_interaction_turn(
         _orch,
         handle_message(
-            _orch.slack,
+            slack,
             _orch.sessions,  # type: ignore[arg-type]
             channel,
             combined,
@@ -1016,6 +1049,7 @@ async def _handle_options_several_submission(payload: dict) -> None:
         options_answer_permitted,
     )
 
+    await client_after_reconnect(_orch, user_id)
     # A code channel's activation (and its origin's) is re-read at the submit: a
     # card posted before the channel went to review/off must not run a turn.
     if not options_answer_permitted(channel, user_id):
@@ -1065,11 +1099,13 @@ async def _handle_options(payload: dict, action: dict, channel: str, msg_ts: str
     if not choice:
         choice = (action.get("selected_option") or {}).get("value", "")
     action_id = action.get("action_id", "")
-    if not ((choice or action_id.startswith(_ACTION_PREFIX)) and channel and _orch and _orch.slack):
+    if not (choice or action_id.startswith(_ACTION_PREFIX)) or not channel:
+        return
+    user_id = payload.get("user", {}).get("id", "")
+    if not await client_after_reconnect(_orch, user_id):
         return
 
     thread_ts = payload.get("message", {}).get("thread_ts") or msg_ts
-    user_id = payload.get("user", {}).get("id", "")
     team_id = (payload.get("team") or {}).get("id", "")
     from kiro_crew.slack.code_channels.routing import (
         action_answer_slot,

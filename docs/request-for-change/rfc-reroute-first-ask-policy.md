@@ -143,8 +143,10 @@ allowed path before `blocked` or `question`, and set `needs_human` only for
 
 ### 5.2 Where it is read
 
-Every CRITICAL RULES variant carries `ASK_CORE`. The four kinds carry it again
-at agent rank, so neither a lesson nor a session line can outrank it:
+Every CRITICAL RULES variant carries `ASK_CORE`, or points at the copy in the
+session's own agent prompt when the same build sends it there or the harness's
+record holds it. The four kinds carry it at agent rank, so neither a lesson nor
+a session line can outrank it:
 
 | kind | seam | text |
 |---|---|---|

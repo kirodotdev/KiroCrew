@@ -8,11 +8,8 @@
  1 _vendor/llama_cpp/llama_grammar.py
  1 acp/_frame_record.py
  2 acp/node_compile_cache.py
- 1 agent_capabilities.py
  5 agent_materialization/kiro_hooks.py
  1 appearance_packs/transfer.py
- 4 apps/builtins/auto_improvement/backend/clone_setup.py
- 1 apps/builtins/auto_improvement/profiles/github_repo/pr_recipe.py
  1 apps/manager_builtins.py
  1 apps/official_catalog.py
  2 apps/registry_pipeline/caches.py

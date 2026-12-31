@@ -884,3 +884,44 @@ def test_sharers_from_specs_hedges_only_the_entry_whose_own_url_cannot_be_keyed(
     result = ownership_mod._sharers_from_specs("notion", _NOTION["mcp_url"], specs, False)
     assert result.shared_with == ()
     assert result.census_incomplete is True
+
+
+# ── how the card is, or can be, connected ──
+
+
+@pytest.mark.asyncio
+async def test_every_row_says_how_it_signs_in_and_whether_a_token_is_offered(
+    isolated_status, monkeypatch
+):
+    from kiro_crew.connections import get_provider
+
+    github = get_provider("github")
+    assert github is not None
+    monkeypatch.setattr(status, "get_visible_providers", lambda: [dict(_NOTION), github])
+    rows = _by_slug(await status.collect_connection_statuses())
+    assert (rows["notion"]["authKind"], rows["notion"]["accessTokenSupported"]) == ("oauth", False)
+    assert (rows["github"]["authKind"], rows["github"]["accessTokenSupported"]) == ("oauth", True)
+
+
+@pytest.mark.asyncio
+async def test_a_token_row_carries_no_sign_in_field(isolated_status, monkeypatch):
+    # A grant from an earlier sign-in may still be on disk; the card uses the token.
+    from kiro_crew.connections import access_token
+
+    monkeypatch.setattr(access_token, "token_connections", lambda: {"linear": True})
+    _set_facts(
+        granted={_NOTION["mcp_url"], _LINEAR["mcp_url"]},
+        rows={"linear": {"state": "failed", "reason": "mint_no_url", "token": "t"}},
+    )
+    rows = _by_slug(await status.collect_connection_statuses())
+    row = dict(rows["linear"])
+    assert row.pop("connectedSince")
+    assert row == {
+        "slug": "linear",
+        "status": status.STATUS_CONNECTED,
+        "reason": "access_token",
+        "grantPresent": True,
+        "authKind": "token",
+        "accessTokenSupported": True,
+    }
+    assert rows["notion"]["authKind"] == "oauth"

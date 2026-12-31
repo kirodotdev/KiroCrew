@@ -21,6 +21,7 @@ import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 import { SettingsSelect } from '../../components/settings'
 import { Toggle } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import { segmentLine } from '../../components/ApprovalModePicker'
 import { claimAllChatsPress, releaseAllChatsPress, useAllChatsPressInFlight } from '../../components/allChatsPress'
 import { useCanSetApprovalModes } from '../../components/approvalModeGate'
 import { GuideTrustRootRegion } from '../../guide/trustRoot'
@@ -84,8 +85,9 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   // so it never stands for a mode it did not apply.
   const [onFor, setOnFor] = useState<StartMode | null>(null)
   const switchId = useId()
-  // The answer to the switch: how many chats it applied to, and whether the default
-  // was saved. A chat already on the mode counts; one a newer pick won does not.
+  // The answer to the switch: how many chats it applied to, the ones the start still brings
+  // back included, and whether the default was saved. A chat already on the mode counts;
+  // one a newer pick won does not.
   const [applied, setApplied] = useState<{ mode: StartMode; saved: boolean; count: number } | null>(null)
   const [applyFailed, setApplyFailed] = useState('')
   // The route refused the press because YOLO holds the whole gateway, which the
@@ -130,7 +132,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   const apply = useMutation({
     mutationFn: (m: StartMode) => api.chatAllChatsMode(m, '', shown),
     onSuccess: (reply, m) => {
-      setApplied({ mode: m, saved: reply?.saved !== false, count: typeof reply?.applied === 'number' ? reply.applied : 0 })
+      setApplied({ mode: m, saved: reply?.saved !== false, count: (reply?.applied ?? 0) + (reply?.later ?? 0) })
       // The press saved the default again: a confirmed save ends the unconfirmed one.
       if (reply?.saved !== false) setUnconfirmed(null)
       // Each chat's picker reads Approve for me from its own capabilities read.
@@ -151,6 +153,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
         setApplyFailed(i18nT('settings.chat.defaultApprovalMode.apply_changed'))
       }
       else if (code === 'mode_disabled_by_policy') setApplyFailed(i18nT('components.approvalModePicker.mode_disabled_by_policy'))
+      else if (code === 'session_loading') setApplyFailed(i18nT('components.approvalModePicker.chats_loading'))
       else if (code === 'gateway_yolo_on') setRefusedFrame(status)
       else setApplyFailed(saveFailureText(e, i18nT('settings.chat.defaultApprovalMode.apply_failed')))
     },
@@ -189,8 +192,8 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
 
   // The answer to the switch, while it is on.
   const done = applyOn && applied !== null && applied.mode === current
-  // The row shows only the field and the switch: the (i) says what each reaches. A
-  // note is left only for a stored mode the policy blocks.
+  // The row shows only the field and the switch: the (i) says what each reaches, and the
+  // open menu what each mode allows. A note is left only for a stored mode the policy blocks.
   const note = blocked ? i18nT('settings.chat.defaultApprovalMode.policy_fallback', { mode: modeLabel(current) }) : ''
 
   return (
@@ -204,6 +207,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
         value={value}
         options={options}
         optionLabels={options.map(modeLabel)}
+        optionSublines={options.map(segmentLine)}
         onChange={v => {
           if (refused(v as StartMode)) return
           // A new default never rides the switch: it goes back off, so open chats keep their mode.

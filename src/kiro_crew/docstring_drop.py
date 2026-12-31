@@ -2,11 +2,11 @@
 
 The gateway imports about 4,900 modules and keeps every one of them for its
 whole life. Their docstrings are part of the code objects, and nothing in the
-gateway reads them, so :func:`install` puts a finder at the front of
-``sys.meta_path`` that hands each ``kiro_crew`` source module to a loader which
-replaces its docstrings with ``None`` (functions) or ``""`` (modules and
-classes) after the code is read. The ``.pyc`` files on disk are not changed, so
-every other process, the CLI included, still sees the full text.
+gateway reads them, so :func:`install` puts a finder on ``sys.meta_path``, before
+the path finder, that hands each ``kiro_crew`` source module to a loader which
+replaces its docstrings with ``None`` (functions), ``""`` (modules) or
+:data:`CLASS_TEXT` (classes) after the code is read. The ``.pyc`` files on disk are
+not changed, so every other process, the CLI included, still sees the full text.
 
 A module that reads ``__doc__`` while it runs is listed in :data:`KEEP` and
 loads as it is. ``test_docstring_drop`` checks that the CLI help, the gateway
@@ -24,6 +24,9 @@ import dis
 import importlib.machinery
 import sys
 import types
+from typing import Any
+
+from kiro_crew import packed_modules
 
 #: Modules that pass their own docstring to ``argparse`` as the help text.
 KEEP = frozenset(
@@ -32,6 +35,10 @@ KEEP = frozenset(
         "kiro_crew.remote_session.worker",
     }
 )
+
+#: What a class docstring becomes. Not empty: ``dataclasses`` writes the signature of a
+#: class with no text into it, which costs more than making the class.
+CLASS_TEXT = "-"
 
 _SUPPORTED = sys.implementation.name == "cpython" and sys.version_info[:2] == (3, 12)
 _CO_NEWLOCALS = 0x2
@@ -100,17 +107,25 @@ def strip(co: types.CodeType) -> types.CodeType:
     else:
         k = _body_docstring(co)
         if k is not None:
-            consts[k] = ""
+            consts[k] = "" if co.co_name == "<module>" else CLASS_TEXT
             changed = True
     return co.replace(co_consts=tuple(consts)) if changed else co
 
 
 class _Loader(importlib.machinery.SourceFileLoader):
     def get_code(self, fullname: str) -> types.CodeType | None:
-        code = super().get_code(fullname)
-        if code is None or fullname in KEEP:
-            return code
-        return strip(code)
+        return _without_docstrings(fullname, super().get_code(fullname))
+
+
+class _PackedLoader(packed_modules.PackedLoader):
+    """The same for a module that lies in a desktop build's archive."""
+
+    def get_code(self, fullname: str) -> types.CodeType | None:
+        return _without_docstrings(fullname, super().get_code(fullname))
+
+
+def _without_docstrings(fullname: str, code: types.CodeType | None) -> types.CodeType | None:
+    return code if code is None or fullname in KEEP else strip(code)
 
 
 class _Finder:
@@ -121,8 +136,13 @@ class _Finder:
         if not name.startswith("kiro_crew."):
             return None
         spec = importlib.machinery.PathFinder.find_spec(name, path, target)
-        if spec is not None and type(spec.loader) is importlib.machinery.SourceFileLoader:
-            spec.loader = _Loader(spec.loader.name, spec.loader.path)
+        if spec is None:
+            return None
+        loader = spec.loader
+        if type(loader) is importlib.machinery.SourceFileLoader:
+            spec.loader = _Loader(loader.name, loader.path)
+        elif type(loader) is packed_modules.PackedLoader:
+            spec.loader = _PackedLoader(loader.name, loader.path, loader.archive, loader.row)
         return spec
 
     @classmethod
@@ -130,7 +150,14 @@ class _Finder:
         return None
 
 
+def insert_finder(finder: Any, before: Any = importlib.machinery.PathFinder) -> None:
+    """Put *finder* right before *before* on ``sys.meta_path``: a hook another tool put in
+    front of the path finder (a tracing agent's) still sees every module first."""
+    at = sys.meta_path.index(before) if before in sys.meta_path else 0
+    sys.meta_path.insert(at, finder)
+
+
 def install() -> None:
     """Load every ``kiro_crew`` module imported from now on without docstrings."""
     if _SUPPORTED and _Finder not in sys.meta_path:
-        sys.meta_path.insert(0, _Finder)
+        insert_finder(_Finder)

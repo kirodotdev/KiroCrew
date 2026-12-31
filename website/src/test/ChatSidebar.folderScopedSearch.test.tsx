@@ -209,6 +209,25 @@ describe('Search in this folder, in Older Sessions', () => {
     closed('dashboard_closed-b', 'walrus closed in beta', 'beta'),
   ]
 
+  it('searches the folder\'s older window, and a scope change drops it', async () => {
+    mocks.sessionsSearch.mockImplementation((_q: string, _limit?: number, folderId?: string, window = 0) => Promise.resolve(
+      window === 0
+        ? { sessions: [], scan: { start: 0, searched: 2000, total: 4500 } }
+        : { sessions: [{ key: 'dashboard_old-a', title: 'walrus in an older window', folder_id: folderId }], scan: { start: 2000, searched: 4000, total: 4500 } },
+    ))
+    renderSidebar({ history })
+    scopeToAlpha()
+    fireEvent.change(openOlderSessions(), { target: { value: 'walrus' } })
+    await waitFor(() => expect(mocks.sessionsSearch).toHaveBeenCalledWith('walrus', undefined, 'alpha'))
+    fireEvent.click(await screen.findByTestId('search-older-button'))
+    await screen.findByText('walrus in an older window')
+    expect(mocks.sessionsSearch).toHaveBeenLastCalledWith('walrus', undefined, 'alpha', 1)
+    expect(screen.getAllByTestId('search-older-window-divider').length).toBeGreaterThan(0)
+    act(() => { fireEvent.click(screen.getByTestId('history-search-scope-chip')) })
+    await waitFor(() => expect(screen.queryByTestId('search-older-window-divider')).toBeNull())
+    expect(screen.queryByText('walrus in an older window')).toBeNull()
+  })
+
   it('keeps the closed sessions of the folder subtree and shows the chip', async () => {
     mocks.sessionsSearch.mockResolvedValue({
       sessions: [{ key: 'dashboard_old-a', title: 'walrus from long ago', folder_id: 'alpha-sub' }],

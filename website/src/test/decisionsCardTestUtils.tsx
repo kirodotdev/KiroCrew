@@ -43,14 +43,14 @@ export const pointsOf = (
   judgeProvider = 'auto',
   nudgeEvidence = false,
   browser = true,
-  desktopText = false,
+  desktopAppText = false,
 ) => {
   const granted: Record<string, boolean> = {
     compaction,
     memory_text: memoryText,
     nudge_evidence: nudgeEvidence,
     browser,
-    desktop_text: desktopText,
+    desktop_app_text: desktopAppText,
   }
   const status = (scope: string | null) =>
     !enabled ? 'off' : scope && !granted[scope] ? 'needs_scope' : 'active'
@@ -84,8 +84,8 @@ export const pointsOf = (
     // The browser point. Its outline scope is the one the gateway reports granted when
     // the keystone does not mention it, so the fixture's default is `true`.
     { id: 'browser.step', needs_scope: 'browser', status: status('browser') },
-    // The desktop agent's addressee check, on its strict scope.
-    { id: 'voice.addressed', needs_scope: 'desktop_text', status: status('desktop_text') },
+    // Its fast runs, on a strict scope of their own.
+    { id: 'computer.task', needs_scope: 'desktop_app_text', status: status('desktop_app_text') },
   ]
 }
 
@@ -108,8 +108,8 @@ export const consentOf = (enabled: boolean, overrides: Partial<DecisionsConsentD
   memory_text: false,
   // The wake judge's evidence scope, false on the same terms.
   nudge_evidence: false,
-  // What is said near the desktop agent, false on the same terms.
-  desktop_text: false,
+  // The text of the window a fast desktop run works in, false on the same terms.
+  desktop_app_text: false,
   // The browser point's two scopes: both on by default once consent stands.
   browser: true,
   browser_images: true,
@@ -122,7 +122,7 @@ export const consentOf = (enabled: boolean, overrides: Partial<DecisionsConsentD
     overrides.nudge_evidence === true,
     false,
     overrides.browser !== false,
-    overrides.desktop_text === true,
+    overrides.desktop_app_text === true,
   ),
   ...overrides,
 })
@@ -150,8 +150,8 @@ export const SCOPE_SWITCH: Record<string, string> = {
   memory_text:
     'Also send snippets of recalled memories so the decision model can drop the ones that do not help',
   nudge_evidence: 'Also send what a loop reads from the session or pull request it watches',
-  desktop_text:
-    'Also send what Kiro Crew hears on the desktop so the decision model can tell whether it was meant for it',
+  desktop_app_text:
+    'Do short desktop tasks without asking at each step',
   browser: "Send outlines of the agent's browser tab",
   browser_images: "Also send screenshots of the agent's browser tab",
 }

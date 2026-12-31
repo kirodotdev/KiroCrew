@@ -145,20 +145,26 @@ def rebuild_from_projection(slot_key: str) -> dict[str, Any]:
         # rebuild rewrites the board from what it reads, so its reads never take the slot
         # index's unconfirmed map (``destination_reads``).
         # Hold one strict listing across discovery and the fold so they read the same
-        # complete store even while another reader rebuilds the slot index. A read
-        # under it that fails raises rather than folding that slot as empty, so the
-        # rebuild stops here, before any write. Only a listed unit that changed since
-        # (retention removed it) reads as "rebuild again"; a store that cannot be read
-        # at all reads as unreadable crew-log data: a retry would not clear it.
+        # complete store even while another reader rebuilds the slot index. Record only
+        # the conductor and worker slots the fold reads; discovery can open unrelated
+        # units, but those lazy records are dropped before the final retention check. A
+        # read under the listing that fails raises rather than folding that slot as
+        # empty, so the rebuild stops here, before any write. Only a listed unit that
+        # changed since (retention removed it) reads as "rebuild again"; a store that
+        # cannot be read at all reads as unreadable crew-log data: a retry would not
+        # clear it.
         try:
-            with destination_reads(), store.held_listing():
+            with destination_reads(), store.held_listing(record_units=(slot_key,)):
                 extra_slots = list(_bound_workers(slot_key))
+                store.record_held_listing_slots((slot_key, *extra_slots))
                 for other in work_slots_naming_board(slot_key):
                     if other not in extra_slots:
                         extra_slots.append(other)
+                store.record_held_listing_slots((slot_key, *extra_slots))
                 folded = read_slot_projection(
                     slot_key, WORK_FOLD_NAME, also_slots=extra_slots
                 ).value
+                store.refuse_lost_listed_units()
         except store.ListedUnitUnreadable as exc:
             raise WorkLedgerError(
                 f"the crew log changed while the rebuild read it ({exc}), so the fold "
@@ -1272,13 +1278,16 @@ from kiro_crew.work_ledger_store import (  # noqa: E402, F401
     undelivered_path,
 )
 from kiro_crew.work_ledger_undelivered import (  # noqa: E402, F401
+    NOT_STARTED,
     WORKER_TOOLS,
     _cleared_at,
     _order,
     _order_lock,
     _pending,
+    _read_record,
     _undelivered_stamp,
     clear_undelivered,
+    not_started_at,
     note_undelivered,
     read_undelivered,
     settle_undelivered,
@@ -1309,6 +1318,7 @@ from kiro_crew.work_ledger_writes import (  # noqa: E402, F401
     ensure_conductor,
     read_binding,
     read_work_brief,
+    worker_holds_open_item,
 )
 
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
@@ -1331,7 +1341,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # the project names this module imported that only its owners read
-    from kiro_crew import resource_status, work_preview  # noqa: F401
+    from kiro_crew import resource_status, work_preview, worker_ended  # noqa: F401
     from kiro_crew.atomic_write import read_bytes_with_retry  # noqa: F401
     from kiro_crew.conductor_patrol import PATROL_INTERVAL_SECS  # noqa: F401
     from kiro_crew.config.paths import data_home  # noqa: F401

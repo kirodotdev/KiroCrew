@@ -188,6 +188,8 @@ def _terminal_output_lines(*, source: str, command: str, output: Mapping[str, An
     code = output.get("exit_code")
     if output.get("closed"):
         status = crewmate_prompts.text("user_action.terminal_status_closed")
+    elif output.get("interrupted") and output.get("done") and isinstance(code, int):
+        status = crewmate_prompts.fill("user_action.terminal_status_answered_exit", code=str(code))
     elif output.get("interrupted") and output.get("done"):
         status = crewmate_prompts.text("user_action.terminal_status_answered")
     elif output.get("interrupted"):
@@ -296,10 +298,15 @@ def note_card(state: Any, rec: Mapping[str, Any], outcome: str | None, *, own_wa
             logger.debug("card %s answer told nobody: not a crewmate thread", rec.get("id"))
             return False
         line = card_line(outcome, rec)
+        from kiro_crew.dashboard.handlers.guide_turn_origin import queue_answered_card
         from kiro_crew.dashboard.mate_thread_wakes import queue_user_action
 
         # One pointer to the block covers every card it lists.
-        return queue_user_action(state, slot.key, line, once=True)
+        if not queue_user_action(state, slot.key, line, once=True):
+            return False
+        # The turn that tells it continues the card, so it may raise the next one.
+        queue_answered_card(state, slot.key, rec.get("id"))
+        return True
     except Exception:
         logger.debug("card %s answer note failed", rec.get("id"), exc_info=True)
         return False

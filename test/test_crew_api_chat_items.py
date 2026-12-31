@@ -19,12 +19,12 @@ from unittest.mock import Mock
 
 import pytest
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from jsonschema import Draft202012Validator
 from test_crew_api_chats import _grant, _row, _slot
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import chat_handlers, crew_api_auth
 from kiro_crew.dashboard import crew_api_chat_items as items_mod
@@ -42,8 +42,8 @@ OWNER = "U_HOST_OWNER"
 UNSAID = {name: None for name in FIELDS}
 ROUTE_KEY = ("GET", names.ITEMS_PATH)
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
-_PUBLIC = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
+_PUBLIC = load_yaml_file(_SPEC / "crew-public.yaml")
 _SECRET = b"s" * 32
 
 
@@ -172,7 +172,7 @@ def test_the_route_is_owner_only_in_every_table() -> None:
     assert route_access.ROUTES[ROUTE_KEY].action == items_mod.OPERATION
     op = _PUBLIC["paths"][names.ITEMS_PATH]["get"]
     assert op["operationId"] == names.ITEMS_OPERATION_ID
-    assert (op["x-crew-tier"], op["x-crew-available-to"]) == ("public", ["owner"])
+    assert (op["x-crew-tier"], op["x-crew-available-to"]) == ("public", ["owner", "teammate"])
 
 
 # ── what the owner reads ─────────────────────────────────────────────────────
@@ -229,6 +229,13 @@ async def test_an_item_id_stays_when_an_earlier_row_leaves_the_window(world) -> 
     world.slots["c1"].messages = world.slots["c1"].messages[1:]
     _, later = await _read(world, world.chat, "order=asc")
     assert [i["id"] for i in later["data"]] == [i["id"] for i in first["data"][1:]]
+
+
+def test_the_id_of_a_sent_message_is_not_its_items_id() -> None:
+    """Both read ``msg_`` and 32 hex digits, and the contract says that they differ."""
+    sent = "msg_" + "0" * 32  # what ``POST .../messages`` answers and stores as ``sendId``
+    (item,) = items_mod._items([_msg("user", "hello", "m-01", sendId=sent)], b"k", "h")
+    assert re.fullmatch(r"msg_[0-9a-f]{32}", item["id"]) and item["id"] != sent
 
 
 @pytest.mark.asyncio

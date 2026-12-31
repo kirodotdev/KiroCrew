@@ -36,7 +36,7 @@ Multi-session parallel chat with full Markdown rendering, syntax-highlighted cod
 - **Auto-titles**: sessions get auto-generated titles after a few turns.
 - **Rename a session**: choose **Title** → **Rename** from a sidebar row's `⋮` menu (or right-click the row), double-click the bold title in the row, or click the title in the session header. A name you set is kept: background title refreshes skip it, and only **Regenerate title** replaces it. The agent can also rename its own session when you ask it to, or when your own instructions say how sessions should be named; background refreshes skip that name too, and the agent never replaces a name you set yourself. **Regenerate title** sits on the session header (on hover) and under **Title** in a sidebar row's `⋮` menu, so a stale name can be refreshed without opening the session.
 - **Edit & resend**: edit and resend previous user messages with history preserved. From an empty composer, ⌘↑ (macOS) or Ctrl+↑ opens the last user message for editing.
-- **Fork session**: fork a session into a new tab with full context carried over. On a sidebar row, choose **Fork chat** from its `⋮` menu or its right-click menu, or click the fork button that shows when you hover the row. The original session shows a "Forked into" line under the message the fork was made at, linking to the new session.
+- **Fork session**: fork a session into a new tab with full context carried over. On a sidebar row, choose **Fork chat** from its `⋮` menu or its right-click menu, or click the fork button that shows when you hover the row. The original session shows a "Forked into" line under the message the fork was made at, linking to the new session. When the session runs on this computer and its project folder is the top folder of a git repository, a reply's **More** menu also offers **Fork into a new folder**: the new session opens in a fresh copy of the project, a git worktree in a new folder next to it, on a new branch made from the last commit, so the project needs at least one commit. Changes not yet committed stay in the original folder, and deleting the fork keeps the copy; remove it with `git worktree remove <folder>` when you are done.
 - **Show or hide the side panel from the list**: on a desktop layout, clicking the row of the chat that is already open shows or hides its side panel, the same as ⌘\ (macOS) or Ctrl+\. A double-click on the title still renames the chat, and in Split View the click does nothing extra.
 - **Regenerate replies**: regenerate assistant replies with variant history navigation.
 - **Mark one reply as unread**: a finished agent reply's More menu and right-click menu have **Mark unread from here**, right after **Pin message**. It puts an Unread mark under that reply and lights the chat's unread dot. When you come back to the chat from another chat, it opens at the marked reply and clears the mark. The mark stays in this browser tab, as its **Only in this tab** tip says; nothing is sent to the gateway.
@@ -46,6 +46,7 @@ Multi-session parallel chat with full Markdown rendering, syntax-highlighted cod
 - **Tool purpose pills**: tool call labels show purpose text, persisted across reloads.
 - **MCP servers still connecting**: while any of a chat's MCP servers is still connecting, a small pill above the message box shows a ring with one segment per server and "N / M MCP" beside it; a segment lights as its server connects. N is the connected servers and M the connected plus the connecting ones. Click the pill to list the servers still connecting. When every server it waited for has connected, the ring shows full for a moment and the pill goes away by itself; if one of them fails instead, the pill goes away without the full ring. Servers that are not loading (failed, waiting for a sign-in, switched off, left out by policy) are not in the pill; the MCP view of the chat's session options lists them with their errors. A server's tools appear in the chat as it connects. The pill is not shown in a Bot's chat, and it shows nothing on an agent harness that does not report which servers are connecting.
 - **Batch tool rejection**: reject multiple pending tool approvals at once.
+- **Keep a reject reason as a lesson**: when a tool-approval card's **Reject** menu has a box for a reason, it also has a **Remember this** tick, which starts unticked and can be ticked once you type a reason short enough for a lesson (the saved lesson, call name included, is at most 500 characters); tick it before you reject. Ticked, the reason is saved as a lesson after the rejection lands, naming the call by its command or tool (`@server/tool` for an MCP tool); a Bot's chat saves it to the Bot's lessons. An incognito or temporary chat, and a relayed pane, show no tick. A lesson that cannot be saved shows an error, and the rejection still stands.
 - **Cancel queued messages**: cancel button for messages waiting in the queue. With two or more queued, the collapsed stack also has a Discard all button that cancels every queued message that can still be cancelled after a confirm, without putting any of their text back in the composer. A message already in the conversation is left out and still runs, and a line above the stack says how many could not be discarded when a cancel fails.
 - **Edit queued messages**: edit a message waiting in the queue in place before it runs (order preserved); automatic recovery entries stay immutable so their delivery receipts remain bound to the original message.
 - **iOS-style queue stack**: queued messages displayed as a visual stack.
@@ -53,6 +54,7 @@ Multi-session parallel chat with full Markdown rendering, syntax-highlighted cod
 - **Weighted content search**: session content search with weighted ranking.
 - **Search all chats**: ⌘⇧F (macOS) or Ctrl+Shift+F searches every chat, with filters for the Bot, the speaker and a date range. Enter or a click opens the chat at that message. A hit's **Copy link** button copies the same link a message's **Copy link to message** gives, without opening the chat. Opening that link later when the chat is closed shows a notice whose **Resume** reopens the chat at the linked message.
 - **Memory mode**: per-session choice — persistent (default), incognito (blocks learn_add), or temporary (no memory consolidation).
+- **New chat with favorite**: the caret beside New lists your saved favorites under **New chat with favorite**, after **New temporary chat**: each starts a chat on its own agent or Bot, model, reasoning effort and memory mode (`dashboard.session_favorites`). The row appears once a favorite is saved, as **New chat in folder** does once a folder exists, and ends with **Manage favorites…**, which opens the editor in Settings → Chat → **Favorite sessions**. Save the first one there, or with **Save as favorite** in a session's `⋮` menu, which starts one from that session's setup.
 - **Merge queued messages**: optionally merge queued messages into a single prompt.
 - **Cooperative stop**: soft-stop sends cancel first, falls back to hard kill after budget (preserves session state).
 - **Turn time limit per session**: a turn stops when it reaches the turn time limit, **Turn Time Limit** under Settings → Chat → Advanced (4 hours by default). To give one session a different limit, open its session menu (the `⋮` on its sidebar row, or right-click the row) and pick a value under **Turn time limit**. The card a stopped turn leaves has the same choice under **Change turn time limit** → **This session**, beside the link to the Settings field for all sessions. The limit applies from the session's next turn, other sessions keep the Settings value, and **Same as all sessions** returns the session to it. The card says which limit stopped the turn and where to change it.
@@ -82,7 +84,464 @@ A board column's **Filter & manage tags** view lists the same tags. There you ca
 
 ### Settings (`/settings/*`)
 
-Settings uses tabbed panels for Kiro account, General (language, the top bar, the command bar, the desktop window, and Import / Export), Usage (sessions and messages; the WakaTime report opens here from Settings → Secrets), Agent Harness, Chat, Display, Voice, Notifications, Shortcuts, Skills, Memory, Messaging Channels, Browser, Computer Use, Webhooks, Remote Crew, People, Privacy, Security, Connections, Secrets, Session Environments, Developer, and About (which also holds the release notes). Kiro account shows when the build offers Kiro sign-in or has a credit reading; Webhooks and Session Environments show only with their feature preview on; People shows only while the gateway runs the Shared Crew preview. Display opens on Appearance (the theme, light or dark, Translucent panels, zoom and font), then Sidebar, Terminal and Remote editor. Session colors sit at the foot of Chat > Sessions, which the sessions list's ⋯ menu also opens. About starts with the gateway's health. `/overview` redirects to `/settings/about`, and the old Overview, Import / Export and Display page addresses forward to where those settings now are.
+Settings uses tabbed panels for Kiro account, General (language, the top bar, the command bar, the desktop window, and Import / Export), Usage (sessions and messages; the WakaTime report opens here from Settings → Secrets), Agent Harness, Chat, Display, Voice, Notifications, Shortcuts, Skills, Memory, Messaging Channels, Browser, Computer Use, Webhooks, Remote Crew, People, Privacy, Security, Connections, Secrets, Session Environments, Developer, and About (which also holds the release notes). Kiro account shows when the build offers Kiro sign-in or has a credit reading; Session Environments shows only with its feature preview on; People shows only while the gateway runs the Shared Crew preview. Display opens on Appearance (the theme, light or dark, Translucent panels, zoom and font), then Sidebar, Terminal and Remote editor. Session colors sit at the foot of Chat > Sessions, which the sessions list's ⋯ menu also opens. About starts with the gateway's health. `/overview` redirects to `/settings/about`, and the old Overview, Import / Export and Display page addresses forward to where those settings now are.
+
+#### What each setting does
+
+The pages show names and controls. This is what a name alone does not say.
+It describes the dashboard in a computer's browser or the desktop app. On a phone, in Split View,
+in a pop-out window or in a chat inside an app, some of it does not apply.
+
+##### General
+
+- **Show search in the top bar**: Show the search box in the middle of the top bar. When off,
+  the controls on either side get its space and the CPU, MEM and DSK readings stay visible in
+  narrower windows. The search shortcut still opens search. While keyboard shortcuts are off,
+  the box stays shown.
+- **Reopen where I left off**: Opening the installed web app from its icon returns to the last
+  page you had open on this device, such as one crewmate's chat, instead of Sessions. A link or
+  notification that names a page still opens that page.
+- **Reverse trackpad swipe**: Turn this on if a two-finger swipe moves the side panel the
+  opposite way to your fingers. This happens in Chrome and Firefox when macOS Natural scrolling
+  is off, because those browsers do not tell the page how it is set. Safari and the desktop app
+  detect it on their own. There, this switch changes nothing.
+- **Use Command Bar**: The search shortcut, Cmd+K or Ctrl+K unless you changed it, opens the
+  Command Bar to jump to an app, setting or session. Off, it opens the search palette.
+- **Start in Focus Mode**: Hides the top bar and nav rail until the pointer reaches the window
+  edge. The top bar's Focus mode button brings them back until the next reload. Applies from the
+  next load. Needs the desktop layout and a mouse or trackpad.
+- **Explore**: Show Explore in the top bar and a Try today card on a new chat, while there is
+  something left to try.
+- **Keep running in the background after closing the window**: Closing the main window hides
+  Kiro Crew and keeps your sessions and jobs running. Turn this off to make the close button
+  quit the app. A gateway this app started stops with it, and a gateway it only connects to
+  keeps running.
+- **Show tray icon**: Shows Kiro Crew in the system tray, or the menu bar on macOS. You can open
+  its window or quit from there. On Windows and Linux it stays on while closing the window keeps
+  the app running.
+- **Minimize to tray**: Minimizing the window hides it in the system tray instead of the
+  taskbar. Click the tray icon to open it again.
+- **Hide pets from screen capture**: Asks the system to keep Crew Companion and Mochi out of
+  screenshots, recordings and screen sharing. On a newer macOS, an app that captures the whole
+  display can still show them. Turn this off if a pet does not appear on your display.
+- **Export Configuration**: One zip with your settings, memory, workspace files, skills, crons
+  with their env values, hooks and lessons, copied as is. Skills Kiro Crew generated are left
+  out, and so are Kiro Crew's own credential files, the secrets vault and session secrets. Chats
+  keep anything pasted into them. With **Include agent templates** on, the values in a tool's
+  environment and headers, and its OAuth client secret, are blanked: fill them in after you
+  import. A key inside a command or a web address is copied as is.
+- **Import Configuration**: Restores from such a zip. Merge never overwrites: it adds the
+  memories you do not have yet, keeps the settings files and named memory stores you already
+  have, and does not add new skills. [Backup & Restore](snapshot-and-restore.md) says what each
+  choice brings back.
+
+##### Chat
+
+- **Default Model**: Which model new sessions start with when their agent pins none. Set a model
+  for a Bot under Customize → Bots and for a custom agent under Customize → Custom agents, or
+  pick one inside a session to override it there. Agents with their own configured model ignore
+  this setting. 'Default' uses the model from the agent configuration, or the system default
+  when none is configured. An open chat that follows the default uses the new model from its
+  next message; a chat with its own model keeps it.
+- **Selectable Models**: Choose which advertised models appear in Chat model pickers. Auto and
+  an active session model always remain visible.
+- **Background Model**: Writes chat titles, summarizes long histories and runs heartbeat checks.
+  Auto lets the provider pick, and does not follow your Default Model. A heartbeat is the
+  exception: on Auto it uses the Default Model you set, except on Claude Code.
+- **Background Effort**: Applies only on reasoning-capable models. 'Model default' applies no
+  override: this work does not inherit your Default Reasoning Effort.
+- **Subagent Model**: 'Auto' sets no model here: a subagent uses the model of its agent, or else
+  your Default Model. Pick a model to run this work on it. A model named for one run comes
+  first.
+- **Subagent Effort**: Applies only on reasoning-capable models. 'Model default' sets no effort
+  here, so your Default Reasoning Effort can apply. A set effort, and on some Agent Harnesses a
+  set model, runs each subagent in its own process, about 0.55 GB of memory each. On a computer
+  with 16 GB or less, this can make the computer slow.
+- **Fallback model**: Used when your model stays rate-limited after its retries. Auto tries the
+  provider's own Auto model, and Disabled turns this off. The chat announces the switch, and
+  each new message tries your own model first again. On a Kiro harness, the fallbacks you set on
+  app.kiro.dev run first, and these run only if the turn still fails.
+- **Content-filter fallback model**: If a content filter declines a message, the message is
+  retried once on this model. Auto uses the model the refusal names, and does not retry if it
+  names none. Disabled shows the refusal.
+- **Your Role**: Kiro matches vocabulary and examples to your professional background
+- **Describe your role**: Kiro uses this description to adapt vocabulary and examples to your
+  role.
+- **Technical Comfort**: Sets how deep explanations go: plain language vs. full technical detail
+- **Prevent sleep while running**: Keep the computer Kiro Crew runs on awake while a task is
+  running. On some Windows laptops (Modern Standby), locking the screen can still let it sleep.
+  Keep the screen on for long tasks.
+- **Turn Time Limit (seconds)**: Longest one turn may run: 300 to 86,400 s, default 14,400 s (4
+  h). A chat with its own limit uses that. A stopped turn keeps work already on disk; resume it
+  to continue.
+- **Auto-Compact Threshold**: Context usage % at which auto-compaction triggers. Lower = more
+  frequent compaction, longer sessions. Kiro Agent decides on its own when to compact, so there
+  this threshold does not start a compaction. A threshold set for one chat or by its agent does.
+  Compact long chats in the background also uses it, in Kiro Agent chats on the dashboard with a
+  threshold of 50 or more and a model window of 400K tokens or more: the summary starts 10
+  points below the threshold, counted from 80 when the threshold is higher. Incognito, Temporary
+  and scheduled chats get no such summary.
+- **Exact Threshold (%)**: any value from 5 to 90. It saves on Enter or when the field loses
+  focus.
+- **Compact long chats in the background**: Kiro Crew writes a summary of a long chat ahead of
+  time, so the chat pauses less often to shorten its history. Auto-Compact Threshold, above,
+  says which chats it covers. Each summary is one extra request on the chat's model, which uses
+  credits.
+- **Compaction Method**: What runs at the Auto-Compact Threshold. Soft makes no summary call and
+  runs in dashboard chats only. Elsewhere, and where Soft would free too little, Native runs. On
+  DeepSeek, Native restarts without a summary. Before Soft restarts the session, it holds new
+  messages and waits up to 10 minutes for sub-agents that share the chat's process, then stops
+  any still running.
+- **Compact Idle Chats Before Cache Expiry**: A chat's cache is a short-term copy of its history
+  that lasts 5 minutes to 1 hour, depending on the Agent Harness. This works only on a harness
+  whose cache time Kiro Crew knows, so not on Kiro Agent or DeepSeek. Just before it expires, an
+  idle chat that is at least Idle Compaction Minimum Context full is summarized once. Your next
+  message then sends the summary instead of the full history. The summary keeps less early
+  detail. If you return during a summary, you wait up to the Compaction Time Limit plus about 20
+  seconds. Summarizes a long idle chat so your next message costs less. Each summary costs about
+  one or two replies, even if you never return.
+- **Idle Compaction Minimum Context (%)**: idle chats that use less of their context than this
+  are not summarized.
+- **Compaction Time Limit (seconds)**: Longest a compaction may run: 0 for the default (300 s),
+  or 60 to 3,600 s. Past it, a compaction you started stops, and one that started on its own
+  restarts the session, except on harnesses that compact by themselves, such as Kiro Agent. Kiro
+  Agent gets a few minutes at the least.
+- **Completion Event Truncation**: Which part of a subagent's stream to keep when injecting its
+  completion event into the parent session. Head preserves the start (default). Tail keeps the
+  end, where the final summary is. Both keeps a slice from each end with a marker between them.
+- **Completion event characters**: the most characters kept after the truncation. 0 turns
+  truncation off.
+- **Send shortcut**: The key that sends a message. On a phone, Enter always starts a new line.
+  While Enter sends, Shift+Enter starts a new line; with the third choice, ⌘+Enter (Ctrl+Enter)
+  does too. While ⌘+Enter (Ctrl+Enter) sends, Enter starts a new line.
+- **What Enter does while the agent is working**: Steer adds your message to the running turn;
+  Queue waits for it to end. While Send shortcut is Enter, ⌘+Enter (Ctrl+Enter) uses the other
+  one for one message. Chats where you picked a mode keep it.
+- **Quick Send**: Click a suggested reply to send it instantly. Shift+Click picks it without
+  sending. A suggested command goes into the message input first.
+- **Send follow-ups with one click**: For follow-up suggestion cards only. When this is on,
+  Start becomes Run and sends the card's prompt to the new session at once. When it is off,
+  Start opens the new session with the prompt in its message box.
+- **Merge Queued Messages**: Combine follow-up messages into a single labeled prompt while the
+  agent is busy
+- **Recall Sent Messages with Arrow Keys**: In an empty message input, ↑ brings back a message
+  you sent in this chat and ↓ moves forward again. Turn it off to keep ↑ and ↓ for moving the
+  cursor.
+- **Spell Check Message Input**: Underline misspelled words in the message input with a red
+  squiggle. Turn it off to stop the red underlines while you type.
+- **Style Markdown While Typing**: Show bold, italic, strikethrough and inline code in the
+  message input as you type. Turning it on also switches the message input to a rich-text editor
+  that is still in beta; turn this off to go back to the plain input. The markdown markers stay
+  visible and the message you send is unchanged.
+- **Show Optimize Prompt**: Show “Optimize prompt” in the message input’s menu, and let
+  ⌘+Shift+Enter (Ctrl+Shift+Enter) optimize what you typed. Turn it off to hide it; Optimize
+  Before Sending then pauses too.
+- **Optimize Before Sending**: Send runs “Optimize prompt” first and leaves the rewrite in the
+  message input. Check or edit it, then press Send again to send it; ⌘+Z (Ctrl+Z) brings back
+  what you typed. Slash commands, messages sent by voice and messages sent while the agent is
+  working go out as typed. Each optimized message uses one extra model call.
+- **Optimize Prompt Model**: The model “Optimize prompt” runs on. Unset, it runs on the
+  model that Same as Background names in brackets. Pick a model to run only Optimize prompt on
+  it.
+- **Optimize Prompt Effort**: The reasoning effort “Optimize prompt” runs at. Unset, it uses the
+  Background Effort; if that is Model default, the model’s own effort applies, and your Default
+  Reasoning Effort is not used. Applies only on reasoning-capable models.
+- **Show Pasted Text in Full**: Keep a long paste as editable text in the message input instead
+  of folding it into a paste chip. When this is off, ⌘+Shift+V (Ctrl+Shift+V) keeps a single
+  paste as text. A very large paste can make the input slow.
+- **Paste Code as a Code Block**: When a paste of three lines or more is clearly code, it goes
+  into a code block tagged with its language and is sent and shown as code. While this is on,
+  ⌘+Shift+V (Ctrl+Shift+V) pastes once as plain text.
+- **Follow-Up Bar Layout**: Multiline wraps suggestions onto multiple rows. Single line keeps
+  them on one horizontally-scrollable row.
+- **Soft-stop budget (seconds)**: How long Stop waits for the agent before it force-ends the
+  session. A longer wait keeps the session state more often, but Stop is slower when a tool call
+  hangs.
+- **Interface**: Chat bubbles or CLI-style line-by-line output
+- **Text Streaming Style**: Immediate mode shows raw chunks as they arrive. Smooth mode buffers
+  and fades text in at a steady pace.
+- **Double-click to edit your messages**: When off, a double-click on your message selects a
+  word as in any text.
+- **Jump to the bottom when you send**: When off, a message you send while reading further up
+  leaves the transcript where it is.
+- **Copy on select**: Copy text to the clipboard as soon as you select it in a reply with the
+  mouse. The Quote, Ask about this and Copy row still opens.
+- **Content Width**: Compact is the original view. Comfortable and Full use more screen space.
+  Applies in the desktop layout.
+- **Message Font Size**: Font size for the conversation, in every session: message text, code,
+  tables, suggested replies and the message input. The Compact content width grows to match.
+  Sidebar, session list and the rest of the interface are unaffected.
+- **Minimap location**: When located on the right edge, the minimap replaces the scroll bar.
+- **Show Thinking Inline**: Show the steps of a turn one by one instead of folded into one
+  group. Reasoning is one row at the top of the turn.
+- **Show section markers**: Draw a labelled divider where the agent marks the end of one unit of
+  work.
+- **Show Context Percentage** and **Show Context Tokens**: Shown beside the context progress
+  bar: the share in use, and the used and total tokens.
+- **Pin the latest turn**: Keep the last message sent above what you see as a banner at the top
+  while you scroll.
+- **Simplified Tool Call Names**: When enabled, inline tool pills show what a call is for, where
+  the agent said so, instead of the exact command
+- **Tool calls start expanded**: Open tool call rows with their input or output showing, instead
+  of collapsed. Rows you open or close by hand keep your choice until you leave the chat.
+- **Reasoning starts expanded**: Open reasoning rows with their text showing, instead of
+  collapsed. Rows you open or close by hand keep your choice until you leave the chat.
+- **File Change Chips**: How the chips of changed files look below a reply.
+- **Plain diffs**: Show diffs as plain text, without syntax colours. Uses less memory on large
+  diffs.
+- **Split (side-by-side) diffs**: Show old and new code in two columns; off shows one unified
+  column. Changing it here or on any diff sets it everywhere.
+- **Link Previews**: Show a favicon and page title instead of the raw URL. The computer Kiro
+  Crew runs on then fetches the web links in your messages and in the replies, and each linked
+  site sees a request from that computer's IP address.
+- **Text Link Patterns**: Turn matching text such as ticket ids into links. In the URL template,
+  the placeholder receives the matched text, percent-encoded. Rendering only: code blocks and
+  existing links are skipped.
+- **Widget Density**: How aggressively the agent uses inline widgets for visual content
+- **Response Verbosity**: How terse the agent's prose is. Concise trims filler and narration.
+  Answer only gives just the answer in the plainest words, with detail when you ask. At every
+  level, code, commands and error strings stay verbatim, security warnings still appear, and
+  multi-step instructions stay complete.
+- **Preferred Reply Language**: Code, commit messages and PR text keep the project's own
+  language.
+- **Favorite sessions**: Saved ways to start a chat, listed under New chat with favorite in the
+  Sessions create menu. Each one starts with the agent or Bot, model, reasoning effort and
+  memory mode saved in it. What it leaves out follows your defaults.
+- **MCP Apps in Side Panel**: Render interactive MCP Apps (such as Excalidraw diagrams) in the
+  right side panel instead of inline in the chat. The panel opens automatically.
+- **Auto-Open Git in Side Panel**: Expand the side panel to the Git tab the first time a chat
+  uses a git project. The Git tab is created either way.
+- **Keep Side Panel Open**: Opens the side panel in every chat, including new chats and after a
+  reload. Closing it hides it until you switch chats. This setting does not apply on a phone.
+- **Swipe to Open and Close Side Panel**: On a desktop, a two-finger sideways trackpad swipe
+  over a chat or the Bots page opens and closes the side panel. Turn this off to stop it; the
+  panel button and keyboard shortcut still work. This setting does not apply on a phone.
+- **Click Active Session to Open and Close Side Panel**: On a desktop, a click on the session
+  that is already open in the session list opens and closes the side panel. Turn this off to
+  stop it; the panel button and keyboard shortcut still work.
+- **Pin Summary in Side Panel**: Shows Summary as the first side panel tab. Whenever the panel
+  opens, it shows Summary. Opening a file or another item still shows that item. Needs Session
+  summaries on.
+- **Auto-Open Board in Side Panel**: Opens the side panel on the Board the first time you open a
+  conductor mode chat. When this is off, the chat opens like any other chat. Turning on
+  conductor mode in a chat still opens the Board. This setting does not apply on a phone.
+- **Feature Tips**: Show occasional feature discovery tips above the composer while the agent is
+  working
+- **Split View (Session Grid)**: Opt-in: split the chat into resizable session panes (⌘ or
+  Ctrl+D). Experimental.
+- **Dim Inactive Panes**: In split view, fade every pane except the one you used last. When off,
+  all panes stay at full brightness and the accent border marks that one.
+- **Open Sessions in Their Own Tab**: A session you open from the sidebar, or a new chat, opens
+  in its own tab instead of replacing the active tab's session.
+- **Compact Empty Folders**: A folder with no chats or subfolders takes one row instead of two,
+  and its New chat button moves onto the folder's own row
+- **Hide Empty Folders**: In List view, folders with no open sessions stay hidden until a
+  session is created or moved into them, and show while you drag a session
+- **Include Subfolder Contents in Folder Counts**: A folder's count includes everything in its
+  subfolders. A collapsed folder shows how much it holds.
+- **Show Full Titles While Scrolling**: While you scroll the session list, cut-off titles show
+  in full
+- **Quick Reply Card on Hover**: Resting on a session that waits on you, or pressing → on it,
+  opens a card to reply without leaving this chat.
+- **Title-Only Session Cards**: Show only each session title and its status marks in the
+  sidebar. This hides metadata, activity previews, and linked source chips.
+- **Default Memory Mode**: Persistent uses what it knows and saves new memory. Incognito uses
+  what it knows but saves no new memory. Temporary uses no memory and saves none. Every chat
+  still appears in History. You can change the mode of a new chat before its first message.
+- **Start New Chats in conductor mode**: Conductor mode runs each task in its own chat and
+  reports on the Board. You can turn it off before the first message. Not for Incognito,
+  Temporary or other-agent chats.
+- **Use the Previous Chat's Working Directory for New Chats**: New opens in the working
+  directory of the chat you opened last, also with New Session Folders on. It skips chats with a
+  Bot, and chats an agent, app, schedule or channel started. A folder you pick that is linked to
+  a project keeps its project.
+- **New Session Folders**: Full path of an existing folder. Each new chat without a project gets
+  its own folder inside it, named by date. ~ is your home folder. Leave empty to turn this off.
+- **Tail-only Fork**: Fork keeps only the messages after the chosen point instead of those up to
+  it.
+- **Pin forks of pinned sessions**: A fork of a pinned session is pinned too.
+- **Restore Sessions**: When Kiro Crew starts, it also reopens the sessions that were active
+  within the Restore Window. Pinned sessions and sessions in a folder come back either way.
+- **Restore Window**: How recently a session was active to come back at the start. It also
+  limits which conversations from chat apps the session list shows.
+- **Session summaries**: Summarize each session by intent.
+- **Since you left briefs**: Posts a catch-up brief when you return to a conductor mode chat or
+  bot thread that has an open task, after 30 minutes away. Applies on your next return.
+- **Refresh auto titles**: Re-checks an auto-generated session title as the chat goes on and
+  renames the session when its topic has moved. Off keeps the title made from your first
+  message. A title that is only a link, a long number or the start of your first message still
+  gets one check early in the chat. A title you renamed yourself never changes.
+- **Auto-title refresh interval (turns)**: Default re-checks at turns 8 and 24. A number re-checks
+  every that many of your turns, 4 at the least. Each refresh uses tokens.
+- **Topic tags**: Tags each new session in the sidebar with up to two topics, like "debugging".
+  Uses one background-model call per new session.
+- **PR and Issue Chips on Session Cards**: Show chips on each session's sidebar card for the pull
+  requests, merge requests and issues mentioned in that session: up to three, pull requests
+  first, and the rest behind "+N". Turning it off also stops the periodic calls to the provider,
+  made with your account there, that keep the pull and merge request chips up to date.
+- **Show linked items expanded on session cards**: Each session card starts with its linked pull
+  requests and issues shown under it. Pressing the count on a card still folds or opens that
+  card.
+- **Title Lines on Session Cards**: How many lines a session title can use before it is cut off
+- **Show Agent Name on Session Cards**: Turn off to drop the agent name; where the rest of that
+  line fits, it moves up beside the title
+- **Preview Lines on Session Cards**: How many lines the latest-message preview can use before
+  it is cut off
+- **Highlight recent sessions**: Highlight the N most-recently-active sessions with a graded
+  accent stripe (0 = off). Saved to your Kiro Crew config.
+- **Palette**, **Intensity** and **Display Mode**: The colors of the sessions in the sidebar, how
+  strong the tint of a row is, and how the row shows the color.
+- **Color the thread header**: Tint the chat's title bar with the session color. Off keeps only
+  the color dot.
+- **Folder suggestions**: Offer to file a new session into a matching folder once it has a
+  title.
+- **Apply folder suggestions automatically**: File a new session into the matching folder
+  without asking. A card says where it went, with an undo.
+- **Project tags**: Tags each new session that has a project with the name of the project
+  folder, like "my-app".
+- **Default Approval Mode**: New chats start on this mode. Apply to open chats changes them all,
+  even ones you or other people set by hand. Chats of Bots, apps, schedules and chat channels
+  don't change, and neither does a chat that follows the chat that opened it. Chats that can't
+  use Approve for me get Normal.
+- **Default Sidebar Folder for New Chats**: The sidebar folder new chats are filed into when you
+  start one without choosing a folder. It groups chats in the sidebar; it is not a folder on
+  disk. The chat uses the folder's linked project and agent, as New chat in folder does, unless
+  you pick an agent yourself.
+- **Chats With Their Own Model**: Older chats can keep the model they first ran on and ignore a
+  new default. Chats that bots, apps, schedules or channels started keep their model. You see
+  how many will change and confirm before anything changes. Only chats a person started are
+  counted, which can include a teammate's.
+- **Optimize Prompt Instructions**: The rules and examples “Optimize prompt” follows when it
+  rewrites a draft. Edit them to change how it rewrites. The framing shown under See the full
+  prompt stays fixed: it tells the model to keep paste placeholders and @ mentions.
+- **Sessions per creator**: The most sessions one chat of a Bot or agent can keep open at once:
+  10 to 450, default 50. Chats you open yourself do not count. All sessions together stop at
+  500.
+- **Show every bot's sessions in Sessions**: Sessions your bots open for their work also show on
+  the Sessions page, each in its bot's folder.
+- **Move long commands to the background automatically**: Off: each long command stays in its
+  turn until you move it. Applies to Kiro Agent chats started or resumed after you change it.
+  Scheduled jobs and subagents can still move them.
+- **Default Reasoning Effort**: Higher is slower and costs more. Only available on
+  reasoning-capable models.
+- **Title Instructions**: How an auto title should read, for example “Start with the repo name,
+  then a verb”. A title is not used when it is a sentence or runs past 12 words (24 characters
+  in Chinese, Japanese or Thai, or 40 in Slack and Telegram), and it is cut at 80 characters.
+
+##### Display
+
+- **Contrast**: Normal keeps your chosen theme. Follow system paints the High Contrast theme
+  while your operating system asks for more contrast. Always high uses it all the time. Your
+  chosen theme comes back when you switch it off.
+- **Zoom Level**: In the desktop app, zooms the window from 50% to 300%, as ⌘ (Ctrl) with + or −
+  does, and is remembered across launches. On a phone or tablet it scales the page from 100% to
+  200%. In a desktop browser, use the browser's own zoom.
+- **Font Family**: UI font family for the dashboard. Code font follows the active theme, except
+  OpenDyslexic and Atkinson Hyperlegible, which supply their own.
+- **Custom font**: The font for the text of the dashboard, including chat, the composer, and
+  sidebar session and folder names. Pick one installed on the machine you view the dashboard
+  from, or type any font name: a Nerd Font renders its glyphs and a programming font shows its
+  ligatures when Enable ligatures is on. Code in messages keeps its own font.
+- **Enable ligatures**: Render programming ligatures (=>, !=, ->) when the custom font has them.
+  Code and diffs in messages are unaffected.
+- **Light from and Dark from (without a location)**: Sunrise and sunset decides here. This time
+  applies where no location is set, such as other browsers, and here when Fixed times is chosen.
+- **Light from**: Scheduled mode switches to light at this time, in this device's time zone.
+- **Dark from**: Scheduled mode switches to dark at this time, in this device's time zone.
+- **Translucent panels**: Content shows through the top bar and the message box, like frosted
+  glass.
+- **Bot status mark**: Moving dot circles the face while a Bot is on watch. Colored dot stays
+  still, and its color shows what the Bot is doing: working, needs you, failed or on watch.
+  Point at the dot to read its state. Saved on this browser only.
+- **Show Discover in the sidebar**: Off takes Discover off the left rail in this browser. Open
+  it with Discover apps on the Library page or from Search Everywhere. While it’s off, the count
+  of app updates shows on Library.
+- **Show Task Runner**: Off hides Task Runner and stops new task runs. Plans, past runs and
+  running ones are kept.
+- **Show Channels**: Off hides Channels from the rail and search. Channels and their agents keep
+  running.
+- **Font**: Font for the built-in terminal. Pick one installed on the machine you view the
+  dashboard from, or type any font name: a Nerd Font renders Powerline and prompt-theme glyphs.
+- **Font size**: Text size in the built-in terminal, in pixels.
+- **Cursor style**: Shape of the terminal cursor. Bar and underline leave the character under it
+  visible.
+- **Copy on select**: Copy text to the clipboard as soon as you select it in the terminal with
+  the mouse. The selection toolbar still opens.
+- **Ctrl+C and Ctrl+V copy and paste**: On Windows and Linux, Ctrl+C copies the selected text;
+  with nothing selected, it still stops the running command. Ctrl+V pastes instead of reaching
+  the shell.
+- **Default shell**: The shell the built-in terminal starts: an absolute path or a command on
+  PATH. Empty uses $SHELL on macOS and Linux, and Windows PowerShell on Windows.
+- **Command completion**: Show the completion popup while typing in the Terminal. Enter runs the
+  line you typed; to take a suggestion, press ↑/↓ then Enter, or Tab. Off hides the popup; your
+  shell's own Tab completion still works. Not available on a Windows gateway: the Terminal
+  cannot list commands or paths there.
+- **Reuse the current terminal**: Run in terminal copies the command and focuses your selected
+  terminal tab. Paste it there to run it with that tab's directory and sign-ins. It is never run
+  for you.
+- **External terminal app**: Adds an option to the Files tab’s ⋯ menu that opens this app in the
+  project’s folder. Lists only supported apps installed on this computer.
+- **Editor**: Adds a row to a side-panel file's ⋯ menu that opens it in this editor on the SSH
+  host below. Needs this editor with Remote-SSH on this computer.
+- **SSH host**: The Host name from ~/.ssh/config on the computer you use, like dev-box. Each
+  computer you use needs it.
+
+##### Notifications
+
+- **Sources**: Mute notification sources or override their priority. Muted notifications stay in
+  history but never badge, sound, or banner. Tool approvals cannot be muted.
+- **Smart notification**: The bell lists only what waits on you from every chat, such as
+  approvals, questions and choices. You can answer most of them there. What a scheduled job
+  itself sends to a chat app still arrives. Hides and silences what needs nothing from you and
+  is not critical, including failed scheduled jobs and failed tasks. Failures still show on the
+  Schedule and Task Runner pages, and turning this off shows the hidden notifications again.
+- **Include remote crews**: Each crew needs its own Smart notification on.
+- **Show a banner while this window is open**: A card slides in under the top bar when a
+  notification arrives, then tucks into the bell. A critical one stays until you deal with it.
+- **Notify when a background chat finishes**: Shows a system notification naming the chat that
+  finished, but only while you are in another tab, window or app.
+- **Only notify for longer turns**: Skips the notification for a turn that finishes faster than
+  this. A turn that stops to ask you something or fails still notifies.
+- **Mark sessions unread only when they need you**: A background session is marked unread when
+  its agent finishes or waits on your answer, instead of on every new message.
+- **Mute sounds**: Silences the dashboard's notification sounds for a while, then turns them
+  back on by itself. Notifications still arrive, and a push notification can still make a sound.
+- **Play sounds only during set hours**: Choose, for each day of the week, the hours the
+  dashboard may make a sound. Outside them, notifications still arrive, without sound.
+- **App sessions**: Sessions from an app you mute make no sound, toast or unread mark, and their
+  notifications arrive silenced. Tool approvals, questions and failed turns still reach you.
+- **Do not disturb**: Holds badges, banners, sounds, push and notifications sent on to chat
+  apps, on every device, for everyone on this install. Held notifications wait in the bell,
+  under Show muted. Critical notifications, approvals, and a chat that asks you something or
+  fails still come through.
+- **Custom sounds**: Make your own sound so you can tell your Kiro Crew apart from others
+  nearby. Each sound you save appears in every sound list under Per-category sounds. An audio
+  file stays in this browser and is never uploaded. When you build one from tones, each tone is
+  one note: a higher pitch sounds sharper, Start and Length are in seconds, and Volume goes up
+  to 1. The tones you see first are an example to change.
+- **Per-category sounds**: Default (all categories) plays where a category has no sound of its
+  own. Conversation handoffs plays when a chat finishes and hands control back to you. A turn
+  that stops on a question or an error plays Approvals and questions instead. Interrupted
+  dictation plays when dictation stops before you end it. Proactive agent messages are those an
+  agent sends you outside a chat. Cron, Heartbeat, Subagent and Tasks play when such a run
+  finishes, and Webhook when an outside service triggers one. A new skill that waits for your
+  approval makes no sound.
+- **Silence chats opened by Bots and scheduled jobs**: Chats that Bots and scheduled jobs open
+  make no sound and raise no desktop notification in this browser. They still show in the bell
+  and the in-app banner. A question, a failed turn or a tool approval from one still alerts you.
+  Push notifications are not affected.
+
+##### Skills
+
+- **Auto-generate skills from sessions**: Drafts a reusable skill when a finished session shows
+  a procedure worth repeating. The approval setting below decides when a draft can publish.
+- **Require approval before generated skills go live**: On: every generated skill waits in the
+  pending queue until you approve it. Off: new text-only skills can publish automatically. A new
+  skill with a script always waits. An update to an existing skill waits too. Automatic
+  refinement, when it is on, changes the text of generated skills without asking.
+- **Extra skill paths**: Folders to load extra skills from, one path per line. Spaces around a
+  path and blank lines are ignored. Skills found there are read-only, and a skill in your own
+  skills folder wins on a duplicate name. Changes apply without a restart.
 
 ### Customize (`/capabilities`)
 
@@ -178,7 +637,7 @@ and offers Reconnect for after you close another terminal. The dashboard sets no
 
 The scan runs where the output actually leaves your machine's screen: the selection hand-off above, and the Run in terminal report below, the two paths by which terminal output reaches the agent. That re-scan is unconditional, has no setting to disable it, and reads the whole contiguous selection rather than one 4096-byte read at a time, so a credential split across a read boundary cannot slip past it.
 
-**Run in terminal.** Running a command from a chat in a terminal (a Bot's shell block, a run-it-yourself card, or a `!` command typed in the message box) opens a new terminal tab and types the command you confirmed into it. Kiro Crew then watches that one tab until the command ends or the tab closes, for up to a day, and sends the chat what it printed (up to your first key if you type into the tab, so the answer to a prompt and what follows it are not sent): the last 200 lines and at most 16,384 characters of output from the command on, with escape sequences, the command's echo and the prompts dropped, credentials and exfiltration links scrubbed, and fenced as data. It names the exit code when the shell reports one (an OSC 133 mark) or the command exits the shell, and when the command ends the agent continues by itself, with no message from you. It waits for a running turn to finish, commands that end together share one turn, and a message you send first carries the output instead. The turn uses the chat's own approval mode, and nothing a command prints approves anything. A command still running after 120 seconds is noted for the chat's next turn, and the agent continues when it really ends. After you press Stop, at a usage limit, or when you close the tab before the command ends, no turn starts: the chat says the output goes with your next message. A Bot's own chat gets it as the note on what you did, once the chat is idle; there it comes once, when the command ends, after 120 seconds or at your first key. When that chat's queue for these reports is full, or the credential check refuses the report, nothing is queued and the chat shows a notice asking you to paste the output yourself if the agent needs it. On Windows or in a Session Environment tab, nothing is read: a Bot's own chat then gets only a note that a shell block or run-it-yourself card ran, and any other chat says the agent cannot see the output, as it does for a command that was copied or did not run.
+**Run in terminal.** Running a command from a chat in a terminal (a Bot's shell block, a run-it-yourself card, or a `!` command typed in the message box) opens a new terminal tab and types the command you confirmed into it. Kiro Crew then watches that one tab until the command ends or the tab closes, for up to a day, and sends the chat what it printed (up to your first key if you type into the tab, so the answer to a prompt and what follows it are not sent): the last 200 lines and at most 16,384 characters of output from the command on, with escape sequences, the command's echo and the prompts dropped, credentials and exfiltration links scrubbed, and fenced as data. It names the exit code when the shell reports one or the command exits the shell. The terminal's own Bash reports it for every command: Kiro Crew adds one line to that shell's `PROMPT_COMMAND`, in memory only, and changes none of your files. Any other shell does when it writes an OSC 133 mark. When the command ends the agent continues by itself, with no message from you. In Bash that holds for loops, `$(...)`, `read` and blocks of several lines too (in Bash older than 5.1, as on macOS, not for a loop spread over several lines). A command that leaves work behind (`cmd &`, `make > >(tee log)`) starts no turn by itself: its output goes with your next message. It waits for a running turn to finish, commands that end together share one turn, and a message you send first carries the output instead. The turn uses the chat's own approval mode, and nothing a command prints approves anything. A command still running after 120 seconds is noted for the chat's next turn, and the agent continues when it really ends. After you press Stop, at a usage limit, or when you close the tab before the command ends, no turn starts: the chat says the output goes with your next message. A Bot's own chat gets it as the note on what you did, once the chat is idle; there it comes once, when the command ends, after 120 seconds or at your first key. When that chat's queue for these reports is full, or the credential check refuses the report, nothing is queued and the chat shows a notice asking you to paste the output yourself if the agent needs it. On Windows or in a Session Environment tab, nothing is read: a Bot's own chat then gets only a note that a shell block or run-it-yourself card ran, and any other chat says the agent cannot see the output, as it does for a command that was copied or did not run.
 
 ## Focus Mode
 

@@ -29,6 +29,7 @@ from kiro_crew.cli_config_values import (
 )
 from kiro_crew.config import KiroCrewConfig, loader, loosening_provenance
 from kiro_crew.config.bot_loss import bot_loss_refusal, holdings
+from kiro_crew.config.config_put_back import ack_changed_values
 from kiro_crew.config.loader import (
     ConfigReadError,
     ConfigWriteRefused,
@@ -41,6 +42,7 @@ from kiro_crew.config.loader import (
 from kiro_crew.config.paths import config_dir
 from kiro_crew.config.resolution import (
     _SECTION_KEYS_EMITTED_ELSEWHERE,
+    _SECTION_KEYS_READ_FROM_THE_FILE,
     _deep_merge,
     drop_extra_section_keys,
     overlay_keys_not_in_effect,
@@ -71,7 +73,7 @@ from kiro_crew.config.superseded_defaults import (
 from kiro_crew.config.write_provenance import record_path
 from kiro_crew.hooks import safe_read_file
 from kiro_crew.sel import sel
-from kiro_crew.user_json import loads_user_json, strict_json_equal, strip_utf8_bom
+from kiro_crew.user_json import loads_user_json, strip_utf8_bom
 from kiro_crew.windows_programs import editor_launch
 
 if TYPE_CHECKING:
@@ -123,6 +125,46 @@ def _names_sealed_config(exc: OSError) -> bool:
     return False
 
 
+#: The Windows errors the publishing rename over a config file raises when another
+#: program holds it open: access denied (5), sharing violation (32), lock violation
+#: (33). An ACL that denies the change raises 5 too, so the message names both. A
+#: failure built from an errno alone carries no ``winerror``.
+_HELD_FILE_WINERRORS = frozenset({5, 32, 33})
+
+
+def _named_config_file(exc: OSError) -> str | None:
+    """The ``config.json`` or ``config.local.json`` path *exc* names, if it names one.
+
+    A failure in the ``config-provenance`` directory or on a temp names neither.
+    """
+    files = {os.path.realpath(p): p for p in (config_path(), config_local_path())}
+    for name in (exc.filename, exc.filename2):
+        if isinstance(name, (str, bytes, os.PathLike)):
+            named = files.get(os.path.realpath(os.fsdecode(name)))
+            if named is not None:
+                return str(named)
+    return None
+
+
+def _config_read_failure(exc: ConfigReadError, corrupt: str) -> str:
+    """What to print for *exc*: *corrupt*, unless the file was only refused to us.
+
+    On Windows a read of a file another program opened without read sharing fails
+    with ``EACCES`` and no ``winerror``, the same as an ACL that denies the read;
+    either way the file is not corrupt.
+    """
+    cause = exc.__cause__
+    if not platform_compat.IS_WINDOWS or not isinstance(cause, PermissionError):
+        return corrupt
+    named = _named_config_file(cause)
+    if named is None:
+        return corrupt
+    return (
+        f"❌ Could not read {named}: another program may have it open, or you may not "
+        f"have permission to read it. {exc}"
+    )
+
+
 def _sandboxed_config_write_hint(exc: OSError) -> str | None:
     """The operator-facing reason a config write failed inside the agent sandbox.
 
@@ -135,8 +177,17 @@ def _sandboxed_config_write_hint(exc: OSError) -> str | None:
     dispatch so an inherited value can never buy a sandbox bypass, which means it is
     never set by the time this runs. ``None`` for any other failure, so the caller's
     own error path still reports a genuinely read-only or full data home, or an editor
-    the sandbox would not exec.
+    the sandbox would not exec. A Windows denial (:data:`_HELD_FILE_WINERRORS`) that
+    names one of the two files is another program's hold or the file's own permissions,
+    and is reported as that.
     """
+    if isinstance(exc, PermissionError) and getattr(exc, "winerror", None) in _HELD_FILE_WINERRORS:
+        named = _named_config_file(exc)
+        if named is not None:
+            return (
+                f"❌ Could not write {named}: another program may have it open, or you may "
+                f"not have permission to change it. {exc}"
+            )
     if exc.errno not in _SEALED_CONFIG_ERRNOS:
         return None
     if not _names_sealed_config(exc):
@@ -173,22 +224,6 @@ def _refuse_missing_workspace_dirs(data: dict, current: dict) -> dict:
                 f"workspace {name!r}: dir {entry.dir!r} is not an existing directory"
             )
     return data
-
-
-def _ack_edited_values(prefix: str, old: object, new: object) -> None:
-    """Ack each value of *new* that differs from *old*, as ``config set`` acks what it writes.
-
-    Values the edit left as they were are not acked: they are not a choice made now.
-    """
-    if isinstance(old, dict) and isinstance(new, dict):
-        for child, child_value in new.items():
-            key = f"{prefix}.{child}" if prefix else child
-            if child in old:
-                _ack_edited_values(key, old[child], child_value)
-            else:
-                ack_explicit_write_tree(key, child_value)
-    elif not strict_json_equal(old, new):
-        ack_explicit_write_tree(prefix, new)
 
 
 def _warn_if_bot_name_altered(key: str, parsed: object) -> None:
@@ -434,7 +469,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 else:
                     try:
                         base = json.loads(read_endorsed_config_text(config_path()))
-                    except (OSError, ValueError):
+                    except (OSError, ValueError, RecursionError):
                         base = {}
                     if not isinstance(base, dict):
                         base = {}
@@ -704,7 +739,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     update_config_locked(config_path(), mutate=_mutate_base)
                 except ConfigReadError as e:
                     print(
-                        f"❌ Cannot set key in a corrupt config.json: {e}",
+                        _config_read_failure(e, f"❌ Cannot set key in a corrupt config.json: {e}"),
                         file=sys.stderr,
                     )
                     sys.exit(1)
@@ -757,8 +792,12 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
         from kiro_crew.cli_config_pending import pending_cmd
 
         pending_cmd(args)
+    elif action == "restore":
+        from kiro_crew.cli_config_restore import restore_cmd
+
+        restore_cmd(args)
     else:
-        print("Usage: kirocrew config {get,set,edit,defaults,pending}", file=sys.stderr)
+        print("Usage: kirocrew config {get,set,edit,defaults,pending,restore}", file=sys.stderr)
         sys.exit(1)
 
 
@@ -797,7 +836,7 @@ def _read_config_for_edit() -> str:
     window, so the edit's reads do too.
     """
     path = config_path()
-    return retry_read_sharing_window(lambda: read_endorsed_config_text(path), path)
+    return retry_read_sharing_window(lambda: read_endorsed_config_text(path, any_depth=True), path)
 
 
 def _edit_config_endorsed(editor: str) -> None:
@@ -827,7 +866,7 @@ def _edit_config_endorsed(editor: str) -> None:
     # A corrupt original (the repair path) counts as empty: every edited value is new.
     try:
         original_raw: object = json.loads(strip_utf8_bom(original_text))
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         original_raw = {}
     original_doc: dict = original_raw if isinstance(original_raw, dict) else {}
     parent = config_dir() / loosening_provenance.RECORD_DIR_LEAF
@@ -860,7 +899,7 @@ def _edit_config_endorsed(editor: str) -> None:
             return
         try:
             data = json.loads(strip_utf8_bom(edited.decode("utf-8")))
-        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        except (ValueError, RecursionError) as e:
             print(f"❌ Invalid JSON: {e}{kept}", file=sys.stderr)
             sys.exit(1)
         if not isinstance(data, dict):
@@ -885,7 +924,7 @@ def _edit_config_endorsed(editor: str) -> None:
                     "config.json changed while the editor was open, so this edit was not saved"
                 )
             # Under the lock and before the write, so the next load keeps the choice.
-            _ack_edited_values("", original_doc, data)
+            ack_changed_values("", original_doc, data)
             return data
 
         try:
@@ -957,7 +996,7 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
     except OSError as e:
         print(f"❌ Could not read {path}: {e}", file=sys.stderr)
         sys.exit(1)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         # ValueError covers both shapes of unreadable content without restating
         # them: json.JSONDecodeError and UnicodeDecodeError are both subclasses.
         print(f"❌ Could not read {path}: {e}", file=sys.stderr)
@@ -1075,7 +1114,10 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         try:
             update_config_locked(config_path(), mutate=_mutate)
         except ConfigReadError as e:
-            print(f"❌ Cannot edit a corrupt config.json: {e}", file=sys.stderr)
+            print(
+                _config_read_failure(e, f"❌ Cannot edit a corrupt config.json: {e}"),
+                file=sys.stderr,
+            )
             sys.exit(1)
         except ConfigWriteRefused as e:
             print(f"❌ {e}", file=sys.stderr)
@@ -1115,27 +1157,27 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
                 print(f"✅ {key} removed — the current default now applies")
         if not removed:
             print("Nothing removed — the stored values changed since they were listed.")
-        # The schema's restart=True mark is the one statement of which fields a
-        # running gateway cannot adopt, so the restart hint names exactly those keys
+        # The schema's restart=True and part marks are the one statement of what a
+        # running gateway restarts for a field, so the notice names exactly those keys
         # -- and only where the effective value moved: an overlay-shadowed key runs
         # the same value after the edit as before it.
-        # Imported here: the schema builds the full registry at import time, which
-        # the listing and --keep paths never need.
-        from kiro_crew.config.schema import requires_restart
+        from kiro_crew.cli_config_restart_hint import names_a_restart, restart_notice
 
-        restart_bound = [key for key in removed if key not in overridden and requires_restart(key)]
-        if restart_bound:
-            print(
-                "\nRestart the gateway for a running instance to pick up: "
-                + ", ".join(restart_bound)
-            )
+        moved = [key for key in removed if key not in overridden and names_a_restart(key)]
+        if moved:
+            print()
+        for line in restart_notice(moved, command=False):
+            print(line)
         return
 
     if keeping:
         try:
             recorded = record_acks(keys)
         except ConfigReadError as e:
-            print(f"❌ Cannot read a corrupt config.json: {e}", file=sys.stderr)
+            print(
+                _config_read_failure(e, f"❌ Cannot read a corrupt config.json: {e}"),
+                file=sys.stderr,
+            )
             sys.exit(1)
         except ConfigWriteRefused as e:
             print(f"❌ {e}", file=sys.stderr)
@@ -1210,7 +1252,7 @@ def _read_overlay() -> dict:
     # endorsed (or a deleted file with an endorsed copy) answers like the load.
     try:
         raw = json.loads(read_endorsed_config_text(config_local_path()))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         # ValueError covers malformed JSON and invalid UTF-8 alike; either way the
         # overlay is treated as carrying nothing.
         return {}
@@ -1221,7 +1263,7 @@ def _read_base() -> dict:
     """Return ``config.json`` as a dict, or ``{}`` when absent or unreadable."""
     try:
         raw = json.loads(read_endorsed_config_text(config_path()))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return raw if isinstance(raw, dict) else {}
 
@@ -1262,14 +1304,14 @@ def _written_leaf_paths(key: str, value: object) -> list[tuple[str, ...]]:
     """
     out: list[tuple[str, ...]] = []
 
-    def walk(path: tuple[str, ...], v: object) -> None:
-        if not isinstance(v, dict) or not v:
+    # No recursion: a restore can replace a file nested deeper than Python can recurse.
+    todo: list[tuple[tuple[str, ...], object]] = [(tuple(key.split(".")), value)]
+    while todo:
+        path, v = todo.pop()
+        if isinstance(v, dict) and v:
+            todo.extend((path + (str(child),), held) for child, held in reversed(v.items()))
+        else:
             out.append(path)
-            return
-        for child, child_value in v.items():
-            walk(path + (str(child),), child_value)
-
-    walk(tuple(key.split(".")), value)
     return out
 
 
@@ -1331,20 +1373,19 @@ def _print_restart_hint(
     moves: list[tuple[str, object, object]],
     base: bool = False,
 ) -> None:
-    """Say that a running gateway keeps the old value of the ``restart=True`` keys a set moved.
+    """Say what a running gateway restarts for the keys a set moved.
 
     *moves* holds one ``(key, before, after)`` per key the write replaced: one for a
-    keyed ``config set``, one per top-level key for a ``--file`` document. The config
-    watcher reloads such a key but no applier adopts it, so each leaf the
+    keyed ``config set``, one per top-level key for a ``--file`` document. A
+    ``restart=True`` key waits for a gateway restart and a key that restarts one part
+    alone restarts that part (``cli_config_restart_hint``), so each leaf the
     write set or dropped whose value moved and that the overlay does not shadow (a
     shadowed one never loads) is checked on its own, as ``config defaults --adopt``
     does per key. A leaf dropped from the overlay counts too: the base value it
     uncovers may differ. *base* marks a ``config.json`` write, whose leaves the
     overlay may shadow; each leaf, set or dropped, is checked against it on its own.
     """
-    # Imported here: the schema builds the full registry at import time, which
-    # the other config actions never need.
-    from kiro_crew.config.schema import requires_restart
+    from kiro_crew.cli_config_restart_hint import names_a_restart, restart_notice
 
     keys: list[str] = []
     for key, before, after in moves:
@@ -1360,14 +1401,10 @@ def _print_restart_hint(
             if _leaf_at(before, leaf[depth:]) == _leaf_at(after, leaf[depth:]):
                 continue
             dotted = _addressable_key(leaf)
-            if requires_restart(dotted) and dotted not in keys:
+            if names_a_restart(dotted) and dotted not in keys:
                 keys.append(dotted)
-    if keys:
-        print(
-            "Restart the gateway for a running instance to pick up: "
-            + ", ".join(keys)
-            + " (kirocrew restart)"
-        )
+    for line in restart_notice(keys):
+        print(line)
 
 
 def _loaded_at(key: str, overlay_value: object) -> object:
@@ -1378,7 +1415,7 @@ def _loaded_at(key: str, overlay_value: object) -> object:
     """
     try:
         raw = json.loads(read_endorsed_config_text(config_path()))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         raw = {}
     base_value = _dict_get(raw, key) if isinstance(raw, dict) else _MISSING
     if overlay_value is _MISSING:
@@ -1439,6 +1476,7 @@ def _refuse_unknown_key(key: str, parsed: object) -> None:
     accepted on both destinations: the loader reads it in that section, but
     ``to_dict()`` writes it from outside the section, so the loaded document may
     not show it. Its value is checked as on a first write, ``null`` included.
+    A key in ``_SECTION_KEYS_READ_FROM_THE_FILE`` exits 1 and names ``config edit``.
     The top-level registry row of such a field exits 1 and names the key the
     loader reads. A key under that row when it is an object
     (``slack_channels.<id>.activation``) exits 1 too, saying nothing reads it
@@ -1476,6 +1514,12 @@ def _refuse_unknown_key(key: str, parsed: object) -> None:
     if declared is None:
         if stored:
             return
+        if len(parts) == 2 and parts[1] in _SECTION_KEYS_READ_FROM_THE_FILE.get(parts[0], ()):
+            print(
+                f"❌ config set cannot change {key}. Change it with kirocrew config edit.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
         print(f"❌ Unknown key: {key}", file=sys.stderr)
         if preserved:
             print(
@@ -1850,8 +1894,9 @@ def _model_pin_error(key: str, value: object) -> str | None:
                 leaf = leaf.get(name) if isinstance(leaf, dict) else None
         if not isinstance(leaf, str):
             continue
-        # Deferred: it loads the whole dashboard handlers package, which only these keys pay for.
-        from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
+        # Deferred: the Settings rule table loads more than other keys need. It sits
+        # outside the dashboard handlers package, so this does not load that package.
+        from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG
 
         spec = _EDITABLE_CONFIG[pin]
         if len(leaf) > spec["max_len"]:

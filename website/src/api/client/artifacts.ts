@@ -130,7 +130,7 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
     createArtifact: (
       // `name` is required for a new artifact; a source_path re-promote omits it
       // so the dedup keeps the stored one.
-      body: { name?: string; content: string; kind?: string; source?: string; description?: string; tags?: string[]; slug?: string; source_path?: string; origin_session_key?: string; folder?: string; expected_token?: string },
+      body: { name?: string; content: string; kind?: string; source?: string; description?: string; tags?: string[]; slug?: string; source_path?: string; origin_session_key?: string; folder?: string; expected_token?: string; refuse_redacted?: boolean },
       // Pass the owning slot (as `dashboard:<slot>`) when the save is made on
       // behalf of a chat session, so the server's restricted-session gate sees the
       // real session instead of the shared placeholder.

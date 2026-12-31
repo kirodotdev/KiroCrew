@@ -227,7 +227,7 @@ describe('ChatPanel — default reasoning effort', () => {
     seed({ model: 'auto', reasoning_effort: '' })
     wrap(<ChatPanel />)
     await expectSelectInert('Default Reasoning Effort')
-    expect(screen.getAllByTitle(/reasoning-capable/).length).toBeGreaterThan(0)
+    expect(screen.getByTitle(/pick a specific model to set it/)).toBeInTheDocument()
     expect(patchConfigMock).not.toHaveBeenCalled()
   })
 
@@ -235,7 +235,7 @@ describe('ChatPanel — default reasoning effort', () => {
     seed({ model: 'claude-haiku-4.5', reasoning_effort: '' })
     wrap(<ChatPanel />)
     await expectSelectInert('Default Reasoning Effort')
-    expect(screen.getAllByTitle(/reasoning-capable/).length).toBeGreaterThan(0)
+    expect(screen.getByTitle(/model selected above does not support it/)).toBeInTheDocument()
   })
 
   it('surfaces an error banner when the write fails', async () => {

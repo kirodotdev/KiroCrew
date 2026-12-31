@@ -86,7 +86,7 @@ describe('NotificationDetailPanel -- "Fix with Crew"', () => {
     vi.mocked(api.cron).mockRejectedValue(new Error('404 Not Found'))
     const { rerender } = renderWithProviders(<NotificationDetailPanel n={cutNote} onClose={() => {}} />)
     const notice = await screen.findByTestId('notif-whole-result-error')
-    expect(notice).toHaveTextContent(/Fix with Crew sends the text shown here, which is cut short/)
+    expect(notice).toHaveTextContent(/Fix with Crew sends only the cut text shown here/)
     await userEvent.click(fixButton()!)
     expect(sendErrorToChat).toHaveBeenCalledTimes(1)
     const prompt = vi.mocked(sendErrorToChat).mock.calls[0][0] as string

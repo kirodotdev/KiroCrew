@@ -53,9 +53,9 @@ async def _end_orphan_process(
 
 
 def _is_pid_alive(pid: int) -> bool:
-    """Check if a PID is still running."""
+    """Check if a PID is still running: one that exited and waits to be reaped is not."""
     # os.kill(pid, 0) would terminate the process on Windows — probe instead.
-    return platform_compat.pid_exists(pid)
+    return platform_compat.pid_exists(pid) and platform_compat.pid_is_zombie(pid) is not True
 
 
 def _is_orphan_process(pid: int, spawned_at: float) -> bool:
@@ -65,6 +65,10 @@ def _is_orphan_process(pid: int, spawned_at: float) -> bool:
     against the recorded spawn time. Returns False if the process started after
     the agent was spawned (indicating PID reuse), and when the start time cannot
     be read: the process is gone, or there is no ``/proc`` (macOS, Windows).
+
+    A wall-clock step between the record and this call moves the answer, so
+    ``subagent_manager.pid_record.is_recorded_process`` asks it only for a
+    record that has no ``pid_incarnation`` field.
 
     The ``/proc/<pid>`` directory's own ``st_ctime`` is not a start time: procfs
     stamps it when it first builds that inode, at the first lookup of the pid or
@@ -192,6 +196,10 @@ def _note_tool_dispatch(
     call already held as a trusted wait (opencode's permission request, which
     carries no wire title) keeps that identity and the seconds already read.
     """
+    # A folder round is a question about a call already in flight, not a new call
+    # (``AcpEvent.folder_round``): the call stays the judged one.
+    if getattr(event, "folder_round", False) is True:
+        return
     server, tool_name = ToolCallState.identity_of(event, backend=backend, servers=servers)
     call_id = getattr(event, "tool_call_id", "") or ""
     prior = info._tool_tracker.active_calls.get(call_id) if call_id and not server else None

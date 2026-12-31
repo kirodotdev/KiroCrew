@@ -472,6 +472,11 @@ custom-rules:
       - A sentence that tells the user where to go to turn something on, when
         the button or link could sit there instead.
       - More than one visible sentence of optional detail on one row.
+      - On a Settings page, an info tip that explains what a control is or does.
+        A tip there is for a choice that costs something when it is wrong; the
+        rest goes in the guide (`src/kiro_crew/docs/`). A choice of modes that
+        changes protection shows one short line per option in the open menu, so
+        do not ask for that line on the page.
 
       Block only on the patterns above. Other added copy is at most a Notes
       bullet.
@@ -926,13 +931,13 @@ custom-rules:
       - "src/**/*.tsx"
     rule: |
       A Retry drawn beside a notice, outside it, goes in `HiddenWhileWaiting`
-      (`src/components/ErrorNotice.tsx`) with that notice's own `message`, or in
-      the notice's `actions`. Then it hides while the notice shows only the
-      wait line, and the connection banner's Retry is the one on screen.
+      (`src/components/ErrorNotice.tsx`) with that notice's own `message` and
+      `read`, or in the notice's `actions`. Then it hides whenever the notice
+      steps aside, and the connection banner's Retry is the one on screen.
 
-      Why: while the gateway cannot be reached, a notice built from the failed
-      read becomes "Waiting for your Crew to answer.", and a Retry left beside it
-      reads as a second, different Retry next to the banner's.
+      Why: while the gateway cannot be reached, a notice of a failed read draws
+      nothing (or only the wait line), and a Retry left beside it reads as a
+      second, different Retry next to the banner's.
       `ErrorNotice.siblingRetry.test.ts` lists the sites not moved yet.
 
       Bad:

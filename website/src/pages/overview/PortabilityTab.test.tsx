@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { api } from '../../api/client'
 import PortabilityTab, { IMPORT_RESULT_KEY, agentsFolderHeader, chatImportLines, importedItemCount, keptSettingsFiles, refusalText, settingsFileLabel, refusedItems, unbundledTemplates } from './PortabilityTab'
 import { __resetUiPrefsSyncForTests, resumeUiPrefsSync } from '../../lib/uiPrefs'
 import { i18nT } from '../../i18n/t'
@@ -110,6 +112,7 @@ describe('importedItemCount', () => {
     'ui-prefs (nothing to restore)',
     'ui-prefs (nothing to restore; 3 unstorable entries dropped)',
     'hooks (skipped, already exists)',
+    'skills (skipped: held back, not installed: helper, loose.sh)',
     'crons (skipped: unreadable or invalid cron store)',
     'memory_stores/work (kept the existing store; the archive\'s copy was not merged into it)',
   ])('does not count an item the import left alone: %s', (item) => {
@@ -126,6 +129,23 @@ describe('importedItemCount', () => {
       'notification-settings (restored)',
       'skills (merged, auto/ skipped)',
     ])).toBe(6)
+  })
+})
+
+describe('PortabilityTab for a teammate', () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it('turns the export and the import off, and still previews an archive', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(
+      { ok: true, manifest: { version: 1, created_at: 't', hostname: 'archive-host', user: 'u', contents: {} } },
+    ), { status: 200 })))
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(false)
+    render(<QueryClientProvider client={new QueryClient()}><PortabilityTab held /></QueryClientProvider>)
+    expect(await screen.findByTestId('owner-only-notice')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /download export/i })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText(/choose import file/i), { target: { files: [new File(['PK'], 'e.zip')] } })
+    await screen.findByText(/archive-host/)
+    expect(screen.getByRole('button', { name: /^import$/i })).toBeDisabled()
   })
 })
 
@@ -278,7 +298,7 @@ describe('PortabilityTab template warnings', () => {
     const lines = screen.getAllByTestId('portability-import-warning').map(w => w.textContent)
     expect(lines).toEqual([
       "These apps from the other machine aren't set up here: Notes. Install them again or turn them on; the archive doesn't include any app data.",
-      "Apps from the other machine that the archive doesn't list, so they weren't checked here: 1,234.",
+      "Apps on the other machine that the archive doesn't list: 1,234. They were not checked here.",
     ])
   })
 
@@ -450,6 +470,26 @@ describe('PortabilityTab restoring browser settings', () => {
     expect(sessionStorage.getItem(IMPORT_RESULT_KEY)).toBeNull()
   })
 
+  it('names the skills a Merge held back, with the overflow, on its own warning line', async () => {
+    await importWith({
+      items: ['config (merged)', 'skills (skipped: held back, not installed: helper, loose.sh +3 more)'],
+      skills_held: ['helper', 'loose.sh'],
+      skills_held_more: 3,
+    })
+
+    expect(screen.getByText(/Import complete \(1 item\)/)).toBeTruthy()
+    const line = screen.getByTestId('portability-import-warning').textContent ?? ''
+    expect(line).toContain('helper')
+    expect(line).toContain('loose.sh')
+    expect(line).toContain('3 more')
+    expect(line).toContain('Merge never installs')
+  })
+
+  it('shows no held-skills line when the summary names none', async () => {
+    await importWith({ items: ['config (merged)'] })
+    expect(screen.queryByTestId('portability-import-warning')).toBeNull()
+  })
+
   it('reloads after a clean restore and shows the success line after the reload', async () => {
     const view = await importWith({ items: ['ui-prefs (merged)', 'config (merged)'], ui_prefs_restored: true })
 
@@ -603,7 +643,7 @@ describe('PortabilityTab chat history', () => {
     const box = screen.getByRole('checkbox', { name: 'Include chat history' })
     // The privacy warning stays on screen, tied to the box.
     const hint = document.getElementById(box.getAttribute('aria-describedby') ?? '')
-    expect(hint?.textContent).toContain('keep this archive private')
+    expect(hint?.textContent).toContain('Keep this archive private')
     // What the box adds sits in the info button beside it.
     const tip = box.closest('div')?.querySelector('button[aria-label="More information"]')
     expect(tip?.getAttribute('title')).toContain('Adds every chat in your Sessions list.')
@@ -657,6 +697,26 @@ describe('PortabilityTab chat history', () => {
     await screen.findByText('manifest.json is missing')
     expect(screen.queryByTestId('portability-preview-checking')).toBeNull()
     expect(input.disabled).toBe(false)
+  })
+
+  it('says in the open Mode menu what Merge and Replace do, and shows the name alone when closed', async () => {
+    await preview({})
+    const mode = screen.getByRole('combobox', { name: 'Mode' })
+    expect(mode).toHaveTextContent(/^Merge$/)
+    fireEvent.keyDown(mode, { key: 'ArrowDown' })
+    expect(await screen.findByRole('option', { name: 'Merge Adds to what you have. Overwrites nothing.' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('option', { name: 'Replace Backs up this install, then overwrites its data.' }))
+    expect(mode).toHaveTextContent(/^Replace$/)
+    await waitForMenuFocusRestore()
+  })
+
+  it('marks the Skills row not imported under Merge, and not under Replace', async () => {
+    await preview({ skill_count: 2 })
+    expect(screen.getByTestId('portability-preview-skills-held').textContent).toBe(' (not imported)')
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Mode' }), { key: 'ArrowDown' })
+    fireEvent.click(await screen.findByRole('option', { name: /^Replace / }))
+    expect(screen.queryByTestId('portability-preview-skills-held')).toBeNull()
+    await waitForMenuFocusRestore()
   })
 
   it('says when the chosen archive has no chats', async () => {
@@ -739,7 +799,7 @@ describe('PortabilityTab replace-import confirmation', () => {
     const importButton = screen.getByRole('button', { name: /^import$/i })
     await waitFor(() => expect(importButton).toBeEnabled())
     fireEvent.keyDown(screen.getByRole('combobox', { name: 'Mode' }), { key: 'ArrowDown' })
-    fireEvent.click(await screen.findByRole('option', { name: 'Replace', exact: true }))
+    fireEvent.click(await screen.findByRole('option', { name: /^Replace / }))
     if (options.includeSettings) {
       fireEvent.click(await screen.findByRole('checkbox', { name: i18nT('pages.overview.portabilityTab.import_include_settings') }))
     }
@@ -772,7 +832,7 @@ describe('PortabilityTab replace-import confirmation', () => {
   it('imports with the mode and memory selection captured before confirmation', async () => {
     const { fetchMock } = await askToReplace()
     fireEvent.keyDown(screen.getByRole('combobox', { name: 'Mode' }), { key: 'ArrowDown' })
-    fireEvent.click(await screen.findByRole('option', { name: 'Merge', exact: true }))
+    fireEvent.click(await screen.findByRole('option', { name: /^Merge / }))
     const memoryOnly = screen.getByRole('checkbox', { name: i18nT('pages.overview.portabilityTab.import_memory_only') })
     await waitFor(() => expect(memoryOnly).toBeEnabled())
     fireEvent.click(memoryOnly)
@@ -793,7 +853,7 @@ describe('PortabilityTab replace-import confirmation', () => {
       const box = screen.getByRole('checkbox', { name: i18nT('pages.overview.portabilityTab.import_include_settings') })
       expect(box).not.toBeChecked()
       fireEvent.keyDown(screen.getByRole('combobox', { name: 'Mode' }), { key: 'ArrowDown' })
-      fireEvent.click(await screen.findByRole('option', { name: 'Merge', exact: true }))
+      fireEvent.click(await screen.findByRole('option', { name: /^Merge / }))
       expect(screen.queryByRole('checkbox', { name: i18nT('pages.overview.portabilityTab.import_include_settings') })).toBeNull()
       expect(fetchMock.mock.calls.some(([url]) => url.includes('/import'))).toBe(false)
       await waitForMenuFocusRestore()

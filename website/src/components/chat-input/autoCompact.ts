@@ -38,7 +38,7 @@ export function useAutoCompactThreshold({ activeSlot, ctxPopoverOpen, queryClien
   // mutation collapses a drag into one POST; the response re-syncs the cache.
   const autoCompactQuery = useQuery({
     queryKey: ['slot-autocompact', activeSlot ?? null],
-    queryFn: () => api.chatSlotAutocompact(activeSlot as string),
+    queryFn: ({ signal }) => api.chatSlotAutocompact(activeSlot as string, signal),
     enabled: ctxPopoverOpen && !!activeSlot,
     staleTime: 30_000,
   })

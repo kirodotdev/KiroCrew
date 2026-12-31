@@ -104,9 +104,20 @@ async def test_an_all_chats_press_in_flight_yields_to_a_card_pick(tmp_path) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_teammates_card_pick_is_not_the_chats_own_pick(tmp_path) -> None:
+@pytest.mark.parametrize(
+    ("bot", "revoked"),
+    [(False, False), (True, False), (False, True)],
+    ids=["session", "bot-chat", "revoked"],
+)
+async def test_a_teammates_card_pick_is_the_chats_own_pick_only_in_a_session(
+    tmp_path, bot: bool, revoked: bool
+) -> None:
+    """In a session a teammate's pick is the owner's own, while their access is live;
+    in a Bot's chat, or once their access is gone, it is not."""
     state = _make_state(tmp_path)
     slot = _ChatSlot(key="slot-1")
+    if bot:
+        slot.mode = "member"
     state._slots["slot-1"] = slot
     state.sessions.set_approval_policy = MagicMock()
     fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
@@ -119,13 +130,16 @@ async def test_a_teammates_card_pick_is_not_the_chats_own_pick(tmp_path) -> None
         "origin": "native",
         "request_mid": slot.approval_instance("req-1"),
     }
-    with patch("kiro_crew.dashboard.chat_handlers._shared_crew_teammate", return_value=True):
+    with (
+        patch("kiro_crew.dashboard.chat_handlers._shared_crew_teammate", return_value=True),
+        patch("kiro_crew.shared_crew.turn_sender.still_admitted", return_value=not revoked),
+    ):
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.post("/api/chat/slots/slot-1/approve", json=body)
             assert resp.status == 200, await resp.text()
+    owners = not bot and not revoked
     assert fut.result() == "approved" and slot._trust is True
-    assert slot._mode_own_pick is False and slot._trust_owner_set is False
-    assert slot in mode_scope.all_chats_targets(state)
+    assert slot._mode_own_pick is owners and slot._trust_owner_set is owners
 
 
 @pytest.mark.asyncio

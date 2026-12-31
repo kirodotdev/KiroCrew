@@ -655,6 +655,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _work_peer_report,
         _work_reason,
         _work_render,
+        _work_report_predates_bind,
         _work_reset_board,
         _work_set_round,
         _work_settle,
@@ -832,6 +833,8 @@ if TYPE_CHECKING:  # names it serves from outside the fold family, from their ho
     )
     from kiro_crew.crew_log.errors import (  # noqa: F401
         CODE_BAD_DATA,
+        CODE_BAD_HEADER,
+        CODE_NO_LEDGER,
         CrewLogError,
     )
     from kiro_crew.crew_log.otel_session_tree_fold import (  # noqa: F401
@@ -858,10 +861,14 @@ if TYPE_CHECKING:  # names it serves from outside the fold family, from their ho
         CrewLog,
         ReadCursor,
         ResumePoint,
+        _listed_segments,
+        _listed_unit_lost,
+        _recorded_no_segment,
         _unread_listed,
         crew_log_dir,
         listing_held,
         log_exception_text,
+        recorded_segment_paths,
         resolved_home_for_pass,
         segment_paths,
         session_units_by_slot,

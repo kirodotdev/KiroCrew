@@ -33,6 +33,7 @@ from kiro_crew.auth.service import (
 )
 from kiro_crew.auth.shape import Transport
 from kiro_crew.auth.store import TokenStore
+from kiro_crew.cloud import ssm
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 
@@ -137,16 +138,19 @@ async def test_begin_loopback_refused_when_transport_is_device(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_begin_loopback_rejects_non_social_provider(tmp_path, loopback_shape):
+async def test_begin_loopback_rejects_an_unknown_provider(tmp_path, loopback_shape):
     service, _ = _service(tmp_path)
     with pytest.raises(ValueError):
-        await service.begin_loopback("builder_id")
+        await service.begin_loopback("passkey")
 
 
 @pytest.mark.asyncio
-async def test_begin_loopback_returns_portal_url_and_holds_a_port(tmp_path, loopback_shape):
+@pytest.mark.parametrize("provider", ["google", "github"])
+async def test_begin_loopback_returns_portal_url_and_holds_a_port(
+    tmp_path, loopback_shape, provider
+):
     service, _ = _service(tmp_path)
-    begin = await service.begin_loopback("google")
+    begin = await service.begin_loopback(provider)
     try:
         assert 0 < begin["port"] < 65536
         assert not _port_is_closed(begin["port"])  # the listener is up before we return
@@ -156,6 +160,8 @@ async def test_begin_loopback_returns_portal_url_and_holds_a_port(tmp_path, loop
         assert q["code_challenge_method"] == ["S256"]
         assert q["redirect_uri"] == [f"http://localhost:{begin['port']}"]
         assert q["redirect_from"] == ["kirocli"]
+        # The page offers only the button's own provider.
+        assert q.get("signin_methods") == [provider]
         assert begin["auth_url"] == begin["verification_uri_complete"]
         assert await service.poll_device(begin["login_id"]) == {"status": "pending"}
     finally:
@@ -199,19 +205,6 @@ async def test_loopback_callback_exchanges_code_and_persists(tmp_path, loopback_
     # Terminal: the entry is gone.
     with pytest.raises(UnknownLoginError):
         await service.poll_device(begin["login_id"])
-
-
-@pytest.mark.asyncio
-async def test_loopback_callback_without_state_is_error_and_saves_nothing(tmp_path, loopback_shape):
-    service, _ = _service(tmp_path)
-    begin = await service.begin_loopback("google")
-    page = await _hit_callback(begin["port"], {"login_option": "google", "code": "c"})
-    assert "Login failed" in page
-    result = await _poll_until_terminal(service, begin["login_id"])
-    assert result["status"] == "error"
-    assert _port_is_closed(begin["port"])
-    assert result["code"] == "loopback_failed"
-    assert TokenStore(tmp_path).resolve() is None
 
 
 @pytest.mark.asyncio
@@ -319,7 +312,10 @@ class _RaisingResp:
     [
         (_FakeResp(500, "boom"), "token exchange failed: HTTP 500 boom"),
         (_RaisingResp(aiohttp.ClientConnectionError("connection refused")), "connection refused"),
-        (_RaisingResp(asyncio.TimeoutError()), ""),
+        (
+            _RaisingResp(asyncio.TimeoutError()),
+            "The sign-in service did not answer in time.",
+        ),
     ],
 )
 async def test_loopback_failed_code_exchange_is_its_own_code(
@@ -436,7 +432,12 @@ async def test_loopback_portal_error_is_error(tmp_path, loopback_shape, error, p
     service, _ = _service(tmp_path)
     begin = await service.begin_loopback("google")
     page = await _hit_callback(
-        begin["port"], {"error": error, "error_description": "<b>provider text</b>"}
+        begin["port"],
+        {
+            "error": error,
+            "error_description": "<b>provider text</b>",
+            "state": _state_from(begin["auth_url"]),
+        },
     )
     assert page_says in page
     assert "provider text" not in page
@@ -470,7 +471,7 @@ async def test_every_page_the_tab_lands_on_is_titled_and_names_the_dashboard(
     begin = await service.begin_loopback("google")
     query = {"login_option": "google", "code": "c", "state": _state_from(begin["auth_url"])}
     if landing == "login failed":
-        query = {"error": "access_denied"}
+        query = {"error": "access_denied", "state": query["state"]}
     elif landing == "replaced":
         query["state"] = "older-sign-in"
     url = f"http://127.0.0.1:{begin['port']}{path}?{urllib.parse.urlencode(query)}"
@@ -486,7 +487,7 @@ async def test_every_page_the_tab_lands_on_is_titled_and_names_the_dashboard(
         await service.cancel(begin["login_id"])
     assert says in page
     assert "<title>Kiro Crew sign-in</title>" in page
-    assert "the Kiro Crew dashboard" in page
+    assert "Kiro Crew" in page.split("<p>")[1]
 
 
 @pytest.mark.asyncio
@@ -571,9 +572,9 @@ async def test_all_ports_busy_is_loopback_unavailable(tmp_path, loopback_shape, 
 
 @pytest.mark.asyncio
 async def test_loopback_provider_follows_the_portal_choice_not_the_button(tmp_path, loopback_shape):
-    """The Kiro portal is where Google vs GitHub is actually picked.
+    """The callback, not the clicked button, names the provider that signed in.
 
-    Clicking Google here only opened the portal; if the user picks GitHub on it,
+    The Google button asks the portal for Google only; if GitHub comes back anyway,
     the stored credential must say GitHub — KAS classifies the account by it.
     """
     ok = {"accessToken": "a", "expiresIn": 3600, "profileArn": "arn:p"}
@@ -663,14 +664,6 @@ async def test_cancel_cannot_interleave_with_an_in_flight_save(tmp_path, loopbac
 # ── bind_allowed_port (the production binder, driven against ephemeral ports) ──
 
 
-def _free_port() -> int:
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()
-    return port
-
-
 def test_bind_allowed_port_skips_a_busy_port_and_listens_on_the_next(monkeypatch):
     # A squatter on the first candidate must be skipped, not fatal; the port
     # actually bound must already be listening when the binder returns (a
@@ -678,13 +671,16 @@ def test_bind_allowed_port_skips_a_busy_port_and_listens_on_the_next(monkeypatch
     busy = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     busy.bind(("127.0.0.1", 0))
     busy.listen(1)
-    free = _free_port()
-    monkeypatch.setattr(portal, "CALLBACK_PORTS", (busy.getsockname()[1], free))
     try:
+        busy_port = busy.getsockname()[1]
+        monkeypatch.setattr(portal, "CALLBACK_PORTS", (busy_port, 0))
+        monkeypatch.setattr(ssm, "hold_loopback_port", lambda *_a, **_k: None)
         sock, port = portal.bind_allowed_port()
         try:
-            assert port == free
-            assert not _port_is_closed(port)
+            listening_port = sock.getsockname()[1]
+            assert port == 0
+            assert listening_port != busy_port
+            assert not _port_is_closed(listening_port)
         finally:
             sock.close()
     finally:

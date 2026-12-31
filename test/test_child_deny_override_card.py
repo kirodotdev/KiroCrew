@@ -330,6 +330,7 @@ async def test_turning_yolo_on_reads_a_card_by_the_rule_that_drew_it(
         request_id=7,
         event=SimpleNamespace(title="curl", tool_input='{"command": "curl https://example.com"}'),
     )
+    ask.shown = ask.event
     task = asyncio.get_running_loop().create_task(
         child_deny_override._ask_owner(
             state, state.get_slot(SLOT), ask, keys[drawn_by], "denied", None, "trust"
@@ -375,7 +376,7 @@ class _State:
 
     async def request_approval(self, approval_id, source, tool, **kwargs):
         card = kwargs["deny_override"]
-        self.cards.append(dict(card, slot=kwargs["slot"]))
+        self.cards.append(dict(card, slot=kwargs["slot"], flagged=kwargs.get("safety_flagged")))
         approved, scope = self.answer
         card["scope"] = scope if approved else ""
         card["by"] = "person" if approved else ""
@@ -414,6 +415,7 @@ def _setup(
         deny_commit=None,
         deny_limits=(),
     )
+    ask.shown = ask.event
     return fake, slot, ask
 
 
@@ -439,6 +441,7 @@ class _Watch:
 @pytest.mark.parametrize("scope", ["once", "session"])
 async def test_an_allowed_card_waives_the_rule_as_a_persons_answer(monkeypatch, scope):
     fake, slot, ask = _setup(monkeypatch, (True, scope))
+    ask.event.kas_flagged = "Kiro flagged this: it opens a file."
     watch = _Watch()
     assert await child_deny_override.spawned_child_override(
         "dashboard:chat-1", ask, "deny-rules", "denied: rule-1", watch=watch
@@ -448,6 +451,8 @@ async def test_an_allowed_card_waives_the_rule_as_a_persons_answer(monkeypatch, 
     assert fake.cards[0]["slot"] == "chat-1"
     assert fake.cards[0]["deny_override_rule"] == "rule-1"
     assert fake.cards[0]["deny_override_command"] == "chmod 777 ./b"
+    # The card says that the engine flagged the call, as a background one does.
+    assert fake.cards[0]["flagged"] == "1"
     # The wait is the run's approval prompt: flagged, and closed as a person's answer.
     assert watch.events == ["opened", ("closed", "token", "approved", "", "")]
     # Nothing is kept until the second judgement allowed the call.
@@ -619,6 +624,10 @@ class _Runs:
         self._agents = {"r1": info}
         self.steered: list = []
 
+    def get(self, agent_id):
+        """The manager's live-run lookup, which a steer reads before noting a teammate."""
+        return self._agents.get(agent_id)
+
     async def steer_run(self, agent_id, message):
         self.steered.append((agent_id, self._agents[agent_id]._deny_follows_chat_mode))
         return True, "steered"
@@ -635,7 +644,7 @@ async def test_a_steer_from_anyone_but_the_owner_ends_the_runs_following(monkeyp
         "kiro_crew.dashboard.handlers.source_providers.is_host_owner_dashboard_request",
         lambda _request: owner,
     )
-    runs = _Runs(SimpleNamespace(_deny_follows_chat_mode=True))
+    runs = _Runs(SimpleNamespace(_deny_follows_chat_mode=True, done=False))
     app = web.Application(middlewares=[_as(BOB)])
     app["state"] = SimpleNamespace(subagents=runs)
     app.router.add_post("/api/spawn/{agent_id}/steer", api_spawn_steer)

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import QuestionCard from './QuestionCard'
 import CompactQuestionCard from './CompactQuestionCard'
 import ErrorNotice from './ErrorNotice'
@@ -10,6 +10,7 @@ import { api, ApiError } from '../api/client'
 import { RaisedBy } from './chat-input/TypingLockBanner'
 import { useRaisedBy } from '../pages/chat/shared-crew/useRaisedBy'
 import { answerFailureKey, answerRejectedMessage, answerRejectionReason, answersAsText, type DraftAnswers } from '../utils/questionAnswers'
+import { handBackQuestionDraft, questionCardById } from '../lib/questionDraftHandBack'
 
 interface PendingQuestionCardBase {
   /** Slot this card belongs to. Cards are keyed per slot, so the single-chat
@@ -49,6 +50,11 @@ interface CompactCardProps {
   lead?: ReactNode
   /** The host's hold on the answer's request (`useQuestionRequest`). */
   request?: QuestionRequest
+  /** A voice speaks: a screen reader reads nothing of the card over it. */
+  quiet?: boolean
+  /** The card is gone and its answer was not taken, and *why*, in words. In place of
+   *  `onFallbackSend`, for a host whose field is not this chat's. */
+  onNotTaken?: (why: string) => void
 }
 
 /** Every chat's card: no head row and no press arm. */
@@ -56,6 +62,8 @@ interface ChatCardProps {
   compact?: false
   lead?: never
   request?: never
+  quiet?: never
+  onNotTaken?: never
 }
 
 type PendingQuestionCardProps = PendingQuestionCardBase & (CompactCardProps | ChatCardProps)
@@ -74,7 +82,9 @@ export const questionKeyOf = (card: { ask_id?: string; serverCardId?: string; sl
 export function useQuestionRequest() {
   const [busyFor, setBusyFor] = useState<string | null>(null)
   const [failure, setFailure] = useState<{ id: string; message: string } | null>(null)
-  return { busyFor, setBusyFor, failure, setFailure }
+  /** The page the person had on screen, for a card that comes back. */
+  const page = useRef<{ id: string; page: number } | null>(null)
+  return { busyFor, setBusyFor, failure, setFailure, page }
 }
 
 /**
@@ -87,7 +97,7 @@ export function useQuestionRequest() {
  * implementation means a pane cannot drift from the main view.
  */
 export default function PendingQuestionCard(props: PendingQuestionCardProps) {
-  const { slotKey, onFallbackSend, onDirectSend, locked = false, canAnswer } = props
+  const { slotKey, onFallbackSend, onDirectSend, locked = false, canAnswer, onNotTaken } = props
   const dispatch = useAppDispatch()
   const chatStore = useAppStore()
   // Optional-chained: existing tests build partial preloaded chat state without
@@ -103,6 +113,7 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
     /* No hand-off: the open card preserves the user's selected answers. */
     <ErrorNotice
       className="mb-2"
+      announce={!props.quiet}
       message={questionNotice.message}
       testId="pending-question-notice"
       onDismiss={() => dispatch(clearQuestionCard({ slot: slotKey, restored_notice: true }))}
@@ -110,6 +121,7 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
   ) : (
     <StatusNotice
       className="mb-2"
+      announce={!props.quiet}
       message={questionNotice.message}
       testId="pending-question-notice"
       onDismiss={() => dispatch(clearQuestionCard({ slot: slotKey, restored_notice: true }))}
@@ -127,7 +139,7 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
      against the current ask makes a new card self-clearing, and also stops a
      stale in-flight response from locking it. */
   const own = useQuestionRequest()
-  const { busyFor, setBusyFor, failure, setFailure } = props.request ?? own
+  const { busyFor, setBusyFor, failure, setFailure, page: at } = props.request ?? own
   // Why the last answer / dismiss did NOT land, for the retryable branches
   // below. They used to keep the card with no message at all, so a user whose
   // answer had silently failed saw the same card and did not know to retry.
@@ -174,6 +186,22 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
     } else dispatch(clearQuestionCard({ slot: cardSlot }))
   }
 
+  /* A dismissed card's unsent picks go back to the composer, as an expired card's
+     do, with no notice: the user dismissed it, so the text in their composer is
+     expected. The draft is read from the store when the request ends, never from the press:
+     an edit made while the request ran is part of it, and a card a newer one took
+     off screen meanwhile still holds its draft in `displacedQuestions`. A card in
+     neither place was retired during the request (the server broadcasts a dismissed
+     ask's retirement before it replies): composerCards stashed the draft (if any) as it stood
+     at that frame and hands it back when the dismiss settles, so a blocking card never
+     falls back to the press's copy. Only a stateless card, which composerCards does
+     not stash, falls back to it. */
+  const handBackDraft = ({ fromPress = !askId } = {}) => {
+    const id = askId || pending.serverCardId
+    const held = id ? questionCardById(chatStore.getState().chat, id) : undefined
+    handBackQuestionDraft(held ?? (fromPress ? pending : undefined), dispatch, { notice: false })
+  }
+
   const resolve = (answers: Record<string, string> | undefined) => {
     if (!askId || busy || !open()) return
     setBusyFor(askId)
@@ -182,7 +210,10 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
     const failureId = lockKey
     api
       .answerQuestion(askId, answers)
-      .then(() => clearThisCard())
+      .then(() => {
+        if (!answers) handBackDraft()
+        clearThisCard()
+      })
       .catch((err) => {
         const retiredElsewhere = () => !Object.values(chatStore.getState().chat.pendingQuestions ?? {})
           .some((card) => card.ask_id === askId)
@@ -191,9 +222,13 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
         if (err instanceof ApiError && err.status === 404) {
           const answered = isAnsweredQuestionEnding(answerRejectionReason(err))
           const retired = retiredElsewhere()
+          // A dismiss that 404s while its card is still held (on screen or displaced):
+          // nothing else hands its draft back, and the clear below deletes it.
+          if (!answers && !answered) handBackDraft({ fromPress: false })
           clearThisCard(answered)
+          if (!answered && typed) onNotTaken?.(i18nT('pages.chatSidebar.needsMeCard.expired'))
           if (!answered && !retired && typed) {
-            onFallbackSend(asText(typed), pending.questions)
+            if (!onNotTaken) onFallbackSend(asText(typed), pending.questions)
           } else if (!answered && retired && typed) {
             // The card retired (e.g. expired) while this POST was in flight. Its
             // retirement already handed the draft back, so only the rejection is
@@ -207,6 +242,8 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
           // failure would never render. Record the rejected submit instead,
           // unless the ask was answered elsewhere and nothing was lost.
           if (!chatStore.getState().chat.questionsSettled?.[askId]) {
+            // A newer card only took this one off the screen: its question still waits.
+            onNotTaken?.(i18nT(questionCardById(chatStore.getState().chat, askId) ? answerFailureKey(err) : 'pages.chatSidebar.needsMeCard.expired'))
             dispatch(appendSlotMessage({ slot: cardSlot, message: answerRejectedMessage(pending.questions) }))
           }
           return
@@ -252,11 +289,15 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
     if (busy || !open()) return
     const serverCardId = pending.serverCardId
     if (!serverCardId) {
+      handBackDraft()
       clearThisCard()
       return
     }
-    /** Retire THIS card, never whatever currently occupies the slot. */
-    const retireThisDelivery = () => dispatch(clearQuestionCard({ slot: cardSlot, card_id: serverCardId }))
+    /** Retire THIS card, never whatever currently occupies the slot, and hand its draft back. */
+    const retireThisDelivery = () => {
+      handBackDraft()
+      dispatch(clearQuestionCard({ slot: cardSlot, card_id: serverCardId }))
+    }
     setBusyFor(lockKey)
     setFailure(null)
     const failureId = lockKey
@@ -310,13 +351,13 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
         {/* Remount per card, a card with no ask by the server's name for it: one that
             takes another's place with the same questions waits to be read too. The
             stored answers come back with it. */}
-        <CompactQuestionCard key={lockKey} {...cardProps} closed={locked} lead={props.lead} />
-        <div className="flex flex-col gap-1 pr-3 pb-2 pl-18 empty:hidden">
+        <CompactQuestionCard key={lockKey} {...cardProps} closed={locked} quiet={props.quiet} lead={props.lead} at={at.current?.id === lockKey ? at.current.page : undefined} onPage={page => { at.current = { id: lockKey, page } }} />
+        <div className="flex flex-col gap-1 pr-3 pb-2 pl-(--da-words) empty:hidden">
           {raisedBy && <div className="flex"><RaisedBy name={raisedBy} /></div>}
           {/* No hand-off: the card above holds the answers the failed request did not deliver.
               The panel's inline notice, at most two lines tall, so a long
               error never takes the card's room; the whole text is its tooltip. */}
-          <ErrorNotice variant="inline" message={failed} messageClassName="line-clamp-2" messageTooltip={failed ?? undefined} onDismiss={() => setFailure(null)} testId="pending-question-error" />
+          <ErrorNotice variant="inline" announce={!props.quiet} message={failed} messageClassName="line-clamp-2" messageTooltip={failed ?? undefined} onDismiss={() => setFailure(null)} testId="pending-question-error" />
           {durableNotice}
         </div>
       </>

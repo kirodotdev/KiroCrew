@@ -638,6 +638,7 @@ async def _fetch_git_blob(
                 "--branch",
                 ref,
                 "--single-branch",
+                "--",
                 git_url,
                 tmp_root,
             ]
@@ -659,6 +660,7 @@ async def _fetch_git_blob(
                 credential_target,
                 owner_designated=owner_designated,
                 forward_applied=forward_applied,
+                git_bin=git_bin,
             )
             # Owner-designated keeps the real HOME (credential store / .netrc);
             # an index-chosen sibling gets the empty HOME. Config is off either way.
@@ -1004,12 +1006,13 @@ async def handle_blob_proxy(request: web.Request) -> web.Response:
     # bytes come from a registry author's repo, and a top-level open of a scripted
     # `.svg` would otherwise run as a document on the dashboard's own origin. It
     # does not apply when the bytes load as an `<img>`, so store rendering is
-    # unchanged.
+    # unchanged. ``private``: the bytes may come from a registry cloned with the
+    # owner's credentials, so the browser keeps them a day and no shared cache does.
     return OpenedFileResponse(  # type: ignore[return-value]
         fobj,
         headers={
             "Content-Type": content_type,
-            "Cache-Control": f"public, max-age={24 * 60 * 60}",
+            "Cache-Control": f"private, max-age={24 * 60 * 60}",
             "Content-Security-Policy": "default-src 'none'; sandbox",
         },
     )

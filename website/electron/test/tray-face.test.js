@@ -61,6 +61,8 @@ test("each face names itself in the tooltip, after the app's name", () => {
   assert.equal(words.size, TRAY_FACES.length - 1, "no two faces say the same");
   assert.equal(trayFaceTooltip("Kiro Crew", "done"), "Kiro Crew: Done");
   assert.equal(trayFaceTooltip("Kiro Crew", "notdone"), "Kiro Crew: Not done");
+  assert.equal(trayFaceTooltip("Kiro Crew", "needs"), "Kiro Crew: Needs you");
+  assert.equal(trayFaceTooltip("Kiro Crew", "mic"), "Kiro Crew: Microphone on");
   assert.equal(trayFaceTooltip("Kiro Crew Nightly", "done"), "Kiro Crew Nightly: Done");
   assert.equal(trayFaceTooltip("Kiro Crew", "other"), "Kiro Crew");
 });

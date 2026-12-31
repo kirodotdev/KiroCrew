@@ -1,33 +1,40 @@
 """How configuration reaches a live ``SessionManager``.
 
-A ``config.json`` write the watcher observes, a compaction threshold another writer
-published, and the cold-start queue widths the gateway sizes from the host after it
-binds.
+A ``config.json`` write the watcher observes (the three start widths among it), a
+compaction threshold another writer published, the provider factory the gateway start
+hands over once its agent specs are settled, and the cold-start queue widths it sizes
+from the host after it binds.
 
 Each function here whose first parameter is ``self`` is a ``SessionManager``
 member: the class binds it by name (``kiro_crew.session``), so it reads and writes the
 manager's own state on the instance, and a patch of the member on the class or
 on an instance reaches every caller.
 
-Instance fields written: ``_adopted_autocompact_pct``, ``_cfg``.
+Instance fields written: ``_adopted_autocompact_pct``, ``_cfg``, ``_cold_start_agent``,
+``_provider_factory``.
 
-Instance fields read: ``_background_runtime``, ``_cold_start_agent``, ``_compaction``.
+Instance fields read: ``_background_runtime``, ``_compaction``.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX
 from kiro_crew.cold_start_sizing import cached_cold_start_concurrency, configure_runtime_spawn_width
 from kiro_crew.config import live
 from kiro_crew.config.loader import published_autocompact_pct
-from kiro_crew.session_allocation import widen_cold_start_semaphore
+from kiro_crew.config.resolution import degraded_now
+from kiro_crew.session_allocation import resize_cold_start_semaphore, widen_cold_start_semaphore
+from kiro_crew.session_parts.policy import BACKGROUND_AGENT, BACKGROUND_KEY, CONSOLIDATE_KEY
+from kiro_crew.session_start_sizing import host_capacity
 
 if TYPE_CHECKING:
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.config.live import ConfigChange
-    from kiro_crew.session import SessionManager
+    from kiro_crew.session import ProviderFactory, SessionManager
+    from kiro_crew.start_priority import PrioritySemaphore
 
 
 # The sections this manager subscribes to; a degraded one defers the apply.
@@ -99,11 +106,12 @@ async def _on_config_change(self: SessionManager, change: ConfigChange) -> None:
     ``refresh_defaults`` so live sessions keep running; a ``watchdog.*`` or
     per-crew ``watchdog_*`` change re-clamps every live handle.
 
-    Fails closed: a degraded watched section holds DEFAULTS, and adopting them
-    would rebuild the factory on the default model and drain the warm pool, so
-    the apply is deferred and the watcher retries each tick.
+    Fails closed: a watched section the change's own read discarded holds
+    DEFAULTS, and adopting them would rebuild the factory on the default model and
+    drain the warm pool, so the apply is deferred and the watcher retries each tick;
+    the load that repairs it applies (``degraded_now``).
     """
-    if change.new.degraded_sections.intersection(self._CONFIG_SECTIONS):
+    if degraded_now(change.new).intersection(self._CONFIG_SECTIONS):
         raise live.ConfigDeferred(change.changed)
     # A crewmate's harness pin (``agents.<name>.acp_backend``) is read by the
     # provider factory from the config it was built with, so editing it outside
@@ -126,9 +134,20 @@ async def _on_config_change(self: SessionManager, change: ConfigChange) -> None:
             await self._background_runtime.retire_for_spawn_change(
                 "agent.codex_external_sandbox changed", backend=ACP_BACKEND_CODEX
             )
+        if change.touched("agent.env", f"templates.{BACKGROUND_AGENT}.model"):
+            # So do the persistent background sessions, which also start on this
+            # pin when it is set (``background_session_model``): reset each once no
+            # turn holds it, once for both, so the next one spawns with both.
+            await self.reset_after_turns((BACKGROUND_KEY, CONSOLIDATE_KEY))
     else:
         async with self._lock:
             self._cfg = change.new
+    if change.touched(*_START_WIDTH_PATHS):
+        # An ``auto`` width sizes from the host reading; with none taken yet it would
+        # size to the floor and stay there, so take it first (disk I/O, off the loop).
+        await asyncio.to_thread(host_capacity)
+        self._cold_start_agent = getattr(change.new, "agent", None)
+        _resize_cold_start_queues(self._start_sem, self._cold_start_agent)
     if not getattr(getattr(change.new, "session", None), "idle_compaction", False):
         # Turning the setting off ends every pending idle stretch now, rather
         # than leaving each timer to decline when it fires.
@@ -180,6 +199,15 @@ async def reload_provider_factory(
     await self._lifecycle_boundary().reload_provider_factory(cfg=cfg, defer_busy=defer_busy)
 
 
+def install_provider_factory(self: SessionManager, provider_factory: ProviderFactory) -> None:
+    """Let sessions start: hand over the factory this manager was built without.
+
+    The gateway start builds the manager before its agent specs are settled and calls
+    this once they are. Until then every start path finds no factory and refuses.
+    """
+    self._provider_factory = provider_factory
+
+
 def widen_cold_start_queues(self: SessionManager) -> None:
     """Grow both cold-start queues to the widths the cached host reading gives.
 
@@ -189,11 +217,34 @@ def widen_cold_start_queues(self: SessionManager) -> None:
     widths without a probe here. An explicit integer is already at its
     width, so this is a no-op for it. Never shrinks a queue.
 
-    Sized from the settings the manager was built with, not from ``_cfg``: both
-    widths are restart settings and this runs again whenever a later host
-    reading raises the ``auto`` width (``start_gate_widening``), by which time
-    a config change may have replaced ``_cfg``.
+    Sized from ``_cold_start_agent``, the settings the queues were last sized
+    from: the manager was built with them, and :func:`_on_config_change` moves
+    them, and the queues, when one of the three start widths changes. This runs
+    again whenever a later host reading raises the ``auto`` width
+    (``start_gate_widening``).
     """
     agent = self._cold_start_agent
     configure_runtime_spawn_width(agent)
     widen_cold_start_semaphore(self._start_sem, cached_cold_start_concurrency(agent))
+
+
+#: The settings the cold-start queues are sized from: their own two widths and
+#: the ``session/new`` width their ``auto`` follows.
+_START_WIDTH_PATHS: tuple[str, ...] = (
+    "agent.session_start_concurrency",
+    "agent.cold_start_concurrency",
+    "agent.runtime_spawn_concurrency",
+)
+
+
+def _resize_cold_start_queues(start_sem: PrioritySemaphore, agent: object) -> None:
+    """Size both cold-start queues from *agent*, wider or narrower.
+
+    ``PrioritySemaphore.resize``: a narrower queue admits no new start until
+    fewer than its width hold a permit, and no start already in is cancelled.
+    *start_sem* is the manager's own queue; the runtime spawn admission takes
+    the published width on its next lookup. No I/O: ``"auto"`` is sized from
+    the cached host reading.
+    """
+    configure_runtime_spawn_width(agent)
+    resize_cold_start_semaphore(start_sem, cached_cold_start_concurrency(agent))

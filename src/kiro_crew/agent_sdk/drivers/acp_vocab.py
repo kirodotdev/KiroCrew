@@ -27,6 +27,8 @@ the import this module replaces.
 
 from __future__ import annotations
 
+from typing import Any
+
 from kiro_crew.acp._dispatch_parts.tool_call_provenance import InFlightIdSet
 from kiro_crew.acp.engine_fallback import (
     EngineFallbackWalk,
@@ -47,6 +49,7 @@ from kiro_crew.acp.harness_notices import (
     title_ends_sentence,
 )
 from kiro_crew.acp.install_removed import is_own_install_removed
+from kiro_crew.acp.kas_wait_notices import NOTICE_KIND_ENGINE_WAIT
 from kiro_crew.acp.liveness import InFlightToolTracker
 from kiro_crew.acp.raw_sdk_tasks import (
     END_COMPLETED,
@@ -93,6 +96,7 @@ from kiro_crew.acp.types import (
     EVENT_SUBAGENT_ACTIVITY,
     EVENT_SUBAGENT_LIST,
     LIMIT_STOP_REASONS,
+    MAX_STEERING_TEXT_CHARS,
     PROMPT_ANSWER_EVENTS,
     PROVIDER_LABEL_DEFAULT,
     PROVIDER_LABEL_KAS,
@@ -116,9 +120,11 @@ from kiro_crew.acp.types import (
     StructuredStatus,
     classify_stop_reason,
 )
+from kiro_crew.agent_sdk.drivers.acp import is_tool_interrupted_marker
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
     EVENT_ELICITATION_REQUEST,
+    EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
     EVENT_TODO_UPDATE,
@@ -131,6 +137,7 @@ from kiro_crew.providers.base import (
 __all__ = [
     "ACP_TOOL_STATUSES",
     "ToolCallFacts",
+    "ends_text",
     "is_runtime_death",
     "is_sandbox_init_failure",
     "is_user_worded_failure",
@@ -139,6 +146,7 @@ __all__ = [
     "EVENT_COMPLETE",
     "EVENT_ELICITATION_REQUEST",
     "EVENT_MODEL_FALLBACK",
+    "EVENT_PERMISSION_REQUEST",
     "EVENT_STRUCTURED_STATUS",
     "EVENT_SUBAGENT_ACTIVITY",
     "EVENT_SUBAGENT_LIST",
@@ -150,6 +158,7 @@ __all__ = [
     "EVENT_TOOL_CALL_UPDATE",
     "EVENT_TOOL_RESULT",
     "LIMIT_STOP_REASONS",
+    "MAX_STEERING_TEXT_CHARS",
     "NATIVE_CHILD_NOT_RESUMABLE",
     "NATIVE_CHILD_RUNNING_STATUSES",
     "PROMPT_ANSWER_EVENTS",
@@ -208,6 +217,8 @@ __all__ = [
     "NOTICE_KIND_ADAPTER",
     "NOTICE_KIND_MODE",
     "SEVERITY_WARNING",
+    # Kiro's engine waiting to send a limited request again (``acp/kas_wait_notices.py``).
+    "NOTICE_KIND_ENGINE_WAIT",
     "title_ends_sentence",
     # Claude Code's background work (``acp/raw_sdk_tasks.py``): the kinds of the two
     # notices it makes, how a task ended, the row types of an Agent's card (which also says
@@ -240,6 +251,23 @@ __all__ = [
 ]
 
 
+def ends_text(event: Any) -> bool:
+    """Whether the reply text before *event* is finished, so nothing after it completes it.
+
+    A model fallback is one such event: what a refused or lost model left half said
+    must not take in the answer of the model that replaces it. So is the text a backend
+    ends a turn with after interrupting its tool use.
+    """
+    if event.kind == EVENT_TEXT_CHUNK:
+        return is_tool_interrupted_marker(event.text)
+    return event.kind in (
+        EVENT_TOOL_CALL,
+        EVENT_PERMISSION_REQUEST,
+        EVENT_MODEL_FALLBACK,
+        EVENT_COMPLETE,
+    )
+
+
 def is_runtime_death(exc: BaseException) -> bool:
     """Whether *exc* is the runtime dying under a session's in-flight prompt.
 
@@ -269,11 +297,11 @@ def is_user_worded_failure(exc: BaseException) -> bool:
 
     True for an ``AcpError`` with ``user_worded`` set (a curated formatter
     branch, or a raise site with fixed recovery wording such as an unavailable
-    model or a signed-out harness) whose ``transient`` verdict is not True. An
-    ``AcpPromptBusy`` follows the same bit: its text is the formatter's busy
-    wording only when that curated branch matched, and the fallback's provider
-    text otherwise. A retryable failure keeps a chat surface's generic "try
-    again" reply.
+    model or a signed-out harness), a retryable one included: a throttle's text
+    says what happened and to wait or pick another model, which a chat surface's
+    generic "try again" reply does not. An ``AcpPromptBusy`` follows the same bit:
+    its text is the formatter's busy wording only when that curated branch matched,
+    and the fallback's provider text otherwise.
 
     ``transient`` alone is not the test: it is a retry verdict set on every
     error frame, including the formatter's fallback that passes the provider's
@@ -288,4 +316,4 @@ def is_user_worded_failure(exc: BaseException) -> bool:
         return True
     if not isinstance(exc, AcpError) or isinstance(exc, (AcpTimeoutError, AcpProcessDied)):
         return False
-    return exc.user_worded and exc.transient is not True
+    return exc.user_worded

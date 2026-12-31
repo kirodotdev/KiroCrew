@@ -11,7 +11,7 @@ import { navigateSpy, paneSearchOpen, resetSidePanelCase } from '../../test/Memb
 import { screen, fireEvent, waitFor, act, within, renderHook } from '@testing-library/react'
 import { QueryClient } from '@tanstack/react-query'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
-import { sseConnected, sseSlots } from '../../store/dashboardSlice'
+import { sseConnected, sseSlots, sseSlotsPartial } from '../../store/dashboardSlice'
 import { readPaneDraft } from '../../utils/chatPaneDrafts'
 import { api } from '../../api/client'
 import { ApiError } from '../../api/apiError'
@@ -611,12 +611,16 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     it("a key the server says is not one of the Bot's sessions leaves the tab on its list, with a notice", async () => {
       vi.mocked(api.crewWorkerRecap).mockRejectedValue(new ApiError(404, 'not a worker', JSON.stringify({ error: 'not a worker', code: 'not_a_worker' })))
       const { store } = await renderPage([row({ bound: true, slot_key: 'member-oncall' })], 'kirocrew', { route: '/members?member=oncall&session=chat-other' })
-      act(() => { store.dispatch(sseSlots(SLOTS as never)) })
+      act(() => {
+        store.dispatch(sseConnected())
+        store.dispatch(sseSlotsPartial(false))
+        store.dispatch(sseSlots(SLOTS as never))
+      })
       expect(await screen.findByTestId('bot-sessions-link-missed', undefined, PANE_READY)).toHaveTextContent("The linked session is not one of oncall's sessions.")
       expect(screen.getByTestId('bot-sessions-panel')).toHaveTextContent('Fix login bug')
       expect(screen.queryByTestId('bot-session-view')).toBeNull()
       expect(screen.getAllByTestId('chat-pane-stub').map((p) => p.firstChild?.textContent)).toEqual(['member-oncall'])
-      expect(api.crewWorkerRecap).toHaveBeenCalledWith('member-oncall', 'chat-other')
+      expect(api.crewWorkerRecap).toHaveBeenCalledWith('member-oncall', 'chat-other', expect.any(AbortSignal))
     })
 
     it("a link in one Bot's thread to another Bot's session opens it on that Bot's Sessions tab, in place", async () => {
@@ -1333,8 +1337,9 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     // Artifacts — pinned on the chat page, but this page's standing set is
     // Dashboard + Files —, Subagents, Workflows, Git and the diagnostics group
     // (Logs, Context, Crew log). Terminal, Preview, Side Chat and app tabs
-    // stay reachable from +.
-    expect([...MEMBERS_UNFED_VIEWS].sort()).toEqual(['changes', 'issues', 'links', 'pins', 'summary'])
+    // stay reachable from +. Pins is fed by this page itself (#63176).
+    expect([...MEMBERS_UNFED_VIEWS].sort()).toEqual(['changes', 'issues', 'links', 'summary'])
+    expect(MEMBERS_WITHHELD_VIEWS).not.toContain('pins')
     expect([...MEMBERS_WITHHELD_VIEWS].sort()).toEqual(
       [...MEMBERS_UNFED_VIEWS, 'command-center', 'artifacts', 'subagents', 'workflows', 'git', 'logs', 'context', 'crewlog'].sort(),
     )
@@ -1365,11 +1370,11 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       { button: 0, ctrlKey: false, pointerType: 'mouse' },
     )
     const menu = await screen.findByRole('menu')
-    for (const name of ['Side Chat', 'Terminal', 'Preview']) {
+    for (const name of ['Side Chat', 'Terminal', 'Preview', 'Pins']) {
       expect(within(menu).getByRole('menuitem', { name })).toBeInTheDocument()
     }
     for (const name of [
-      'Pins', 'Issues', 'Links', 'Summary', 'Artifacts', 'Changes', 'Command Center',
+      'Issues', 'Links', 'Summary', 'Artifacts', 'Changes', 'Command Center',
       'Subagents', 'Workflows', 'Git', 'Logs', 'Context breakdown', 'Crew log',
     ]) {
       expect(within(menu).queryByRole('menuitem', { name })).toBeNull()

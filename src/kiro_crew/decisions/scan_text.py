@@ -15,6 +15,7 @@ run of text that holds it, and the rest of the request is scanned and sent.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 from typing import Any
@@ -126,16 +127,20 @@ def redact_readings(text: str, redact: Callable[[str], str]) -> str:
     result is then that reading, with the key replaced. Otherwise it is ``redact(text)``.
     A run escaped too deep to read is left out first (:func:`without_unread`), after one
     pass over the text as written. Run it on the whole text, before any clip. Raises what
-    *redact* raises, and the caller then drops the text.
+    *redact* raises, and the caller then drops the text. *redact* reads each level as
+    written only (``redaction_structured.readings.escapes_as_written``), as the gate does.
     """
-    result = current = without_unread(redact(text))
-    for _level in range(MAX_LEVELS + 1):
-        inner = _inner(current)
-        if inner == current:
-            return result
-        current = redact(inner)
-        if current != inner:
-            result = current
+    from kiro_crew.security.redaction_structured.readings import escapes_as_written
+
+    with escapes_as_written():
+        result = current = without_unread(redact(text))
+        for _level in range(MAX_LEVELS + 1):
+            inner = _inner(current)
+            if inner == current:
+                return result
+            current = redact(inner)
+            if current != inner:
+                result = current
     raise UnreadDepthError("escaped deeper than the scan reads")
 
 
@@ -224,13 +229,48 @@ def scan_texts(
     for question in questions:
         beside.extend(question_texts(question))
     beside.append(unclipped)
-    yield SCAN_BREAK.join(parts + beside)
+    whole = SCAN_BREAK.join(parts + beside)
+    yield whole
     waiting = [readings(text) for text in strings + beside if "\\" in text]
     while waiting:
         level = [
             (text, reading) for reading in waiting if (text := next(reading, None)) is not None
         ]
         if not level:
-            return
+            break
         yield SCAN_BREAK.join(text for text, _reading in level)
+        # Each text on its own: the break between them holds a NUL, which would make
+        # every request look like wide text.
+        for text, _reading in level:
+            yield from wide_readings(text)
         waiting = [reading for _text, reading in level]
+    for text in dict.fromkeys(parts + strings + beside):
+        yield from wide_readings(text)
+
+
+#: Four printable ASCII characters at UTF-16 or UTF-32 spacing: the cheap test that
+#: bytes hold wide text at all.
+_WIDE_SHAPE = re.compile(
+    rb"(?:[\x20-\x7e]\x00){4}|(?:\x00[\x20-\x7e]){4}|(?:[\x20-\x7e]\x00\x00\x00){4}"
+)
+
+
+def wide_readings(text: str) -> Iterator[str]:
+    """*text* read as UTF-16/UTF-32, where it holds such text.
+
+    A key written as wide text sits one NUL apart, so no pattern matches it as written.
+    Only text whose bytes hold printable ASCII at a wide spacing (:data:`_WIDE_SHAPE`) is
+    read, so ordinary text never builds the wide readers' tables. Hex or base64 of wide
+    text is the redaction engine's encoded-run detector's to read, not this scan's.
+    """
+    from kiro_crew.dashboard.file_diff.wide_text import readings as wide
+
+    if "\x00" in text:
+        raw = text.encode("utf-8", "surrogatepass")
+        if _WIDE_SHAPE.search(raw):
+            for decoded in wide(raw):
+                yield decoded
+                # Escapes written inside the wide text (a JSON log's ``\n``) are read
+                # like any other: each level, with the same depth refusal.
+                if "\\" in decoded:
+                    yield from readings(decoded)

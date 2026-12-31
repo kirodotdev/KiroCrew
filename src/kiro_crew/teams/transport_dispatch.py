@@ -40,6 +40,7 @@ from kiro_crew.agent_switch_command import (
     LiveDefaultAgent,
     handle_channel_agent_command,
 )
+from kiro_crew.approval_mode_live import ApprovalModeSource, LiveApprovalMode
 from kiro_crew.config import live
 from kiro_crew.config.sections import _normalize_threshold_pair
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
@@ -216,6 +217,8 @@ class TeamsDispatcher:
     construction.
     """
 
+    approval_mode = LiveApprovalMode()
+
     def __init__(
         self,
         *,
@@ -224,7 +227,7 @@ class TeamsDispatcher:
         cfg: "KiroCrewConfig",
         agent: str | None = None,
         conv_log: "ConversationLog | None" = None,
-        approval_mode: str = APPROVAL_INTERACTIVE,
+        approval_mode: ApprovalModeSource = APPROVAL_INTERACTIVE,
         allowed_emails: "set[str] | None" = None,
     ) -> None:
         self.sessions = sessions
@@ -1051,14 +1054,19 @@ class TeamsDispatcher:
                 # identical whichever way the user asked. This is why the button
                 # needs no grant store of its own. Awaited BEFORE the card is
                 # settled, so the label cannot claim a grant that failed to arm.
+                from kiro_crew.dashboard.chat_yolo import chat_app_refusal
+
                 grant = await run_yolo_command(
                     "on",
                     source="teams_card",
                     caller=identity or "unknown",
                     caller_is_owner=self._is_owner(inbound),
                     phrasing=YOLO_PHRASING_MARKDOWN,
+                    settings_refusal=chat_app_refusal,
                 )
                 await self._reply(inbound, grant)
+                if not safety_override().is_active():
+                    outcome = "approved"  # this call alone: the grant did not arm
             renderer = self._active_renderers.get(session_key)
             if renderer is not None:
                 await renderer.settle_prompt(payload["rid"], outcome)
@@ -1452,12 +1460,15 @@ class TeamsDispatcher:
         all belong to the shared helper.
         """
         identity = self._identity(inbound)
+        from kiro_crew.dashboard.chat_yolo import chat_app_refusal
+
         reply = await run_yolo_command(
             arg,
             source="teams",
             caller=identity or "unknown",
             caller_is_owner=self._is_owner(inbound),
             phrasing=YOLO_PHRASING_MARKDOWN,
+            settings_refusal=chat_app_refusal,
         )
         await self._reply(inbound, reply)
 

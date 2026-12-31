@@ -4,7 +4,7 @@
  *  The desktop agent panel has its own "Speak replies" switch, so its chat is
  *  spoken through the same sentence-by-sentence path auto-speak uses
  *  (`hooks/websocket/voicePlayback.ts`) while that switch is on and the panel
- *  shows the chat. Counted, so a view that registers the same chat twice (a
+ *  shows the chat, and silent while it is off (`silent`), auto-speak or not. Counted, so a view that registers the same chat twice (a
  *  remount) keeps it spoken until both registrations end. */
 
 /** How a view asks for a chat's replies to be spoken. `clientFallback`: when
@@ -15,6 +15,8 @@
  *  the sentence that plays, for a view that compares it with what its
  *  microphone hears. */
 export interface SpokenReplies {
+  /** The view's own switch is off: its chat's replies are not spoken as they stream. */
+  silent?: boolean
   clientFallback?: boolean
   bySentence?: boolean
 }
@@ -35,7 +37,12 @@ export function speakRepliesOf(slot: string, opts: SpokenReplies = {}): () => vo
 
 /** Whether a view asked for *slot*'s replies to be spoken. */
 export function speaksRepliesOf(slot: string): boolean {
-  return registered.has(slot)
+  return (registered.get(slot) ?? []).some(entry => !entry.silent)
+}
+
+/** Whether every view that shows *slot* has its replies switched off. */
+export function silencesRepliesOf(slot: string): boolean {
+  return registered.has(slot) && !speaksRepliesOf(slot)
 }
 
 /** Whether a view that speaks *slot*'s replies has the webview speak them when

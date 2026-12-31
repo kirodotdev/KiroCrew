@@ -219,7 +219,11 @@ class LLMProvider(ABC):
 
     @property
     def native_context_documents(self) -> dict[str, str]:
-        """Exact documents supplied at native startup, empty without evidence."""
+        """Exact documents supplied at native startup, empty without evidence.
+
+        A restored Claude session adds what its replayed history shows of the agent
+        prompt (``session_head.note_replayed``).
+        """
         return {}
 
     @property
@@ -935,6 +939,12 @@ class LLMProvider(ABC):
         return False
 
     @property
+    def prompt_unanswered(self) -> bool:
+        """True when the last prompt of this conversation was sent and has no answer.
+        Default False."""
+        return False
+
+    @property
     def kas_auto_approved_capabilities(self) -> frozenset[str] | None:
         """The capabilities this session's registered agent batch auto-approves.
 
@@ -1007,6 +1017,11 @@ class LLMProvider(ABC):
         their live process was spawned with.
         """
         return None
+
+    @property
+    def sandbox_level(self) -> str:
+        """The live process's recorded applied tier, or empty when unmeasured (H14)."""
+        return ""
 
     @property
     def sandbox_mode(self) -> str | None:
@@ -1305,6 +1320,11 @@ class LLMProvider(ABC):
     def supports_effort(self) -> bool:
         """True when the current model accepts a reasoning-effort level. Default False."""
         return False
+
+    def harness_default_effort(self) -> str | None:
+        """The level Default runs when the harness chose it itself; ``None`` (the
+        default) when the session reports none."""
+        return None
 
     def ultracode_enabled(self) -> bool | None:
         """Whether the session's ultracode switch is on; ``None`` (the default) when

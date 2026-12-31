@@ -19,6 +19,7 @@ from kiro_crew.agent_discovery import warm_project_agent_names
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.executors import discovery_executor
 from kiro_crew.subagent import validate_cwd
+from kiro_crew.subagent_backend_guards import allowed_cwd_roots
 
 
 async def warm_project_agents_for_spawn(state: Any, cwd: str) -> None:
@@ -45,7 +46,7 @@ async def warm_project_agents_for_spawn(state: Any, cwd: str) -> None:
 
         def _validated_warm_dir() -> str:
             try:
-                allowed_roots = KiroCrewConfig.load().agent.subagent_cwd_allowed_roots
+                allowed_roots = allowed_cwd_roots(KiroCrewConfig.load())
             except Exception:
                 allowed_roots = []  # fail closed, mirroring spawn()
             resolved, _err = validate_cwd(cwd, allowed_roots)

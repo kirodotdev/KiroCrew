@@ -25,6 +25,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import os
@@ -249,32 +250,20 @@ def test_a_lineage_without_a_socket_carries_an_empty_marker(
     assert platform_compat.kept_for_reexec()[_MARKER] == ""
 
 
-def test_cli_records_before_the_platform_boots() -> None:
-    """``cli.main`` records the socket for ``gateway`` before ``boot_platform`` runs,
-    so no companion code can have repointed ``SSH_AUTH_SOCK`` yet."""
-    import kiro_crew.cli as cli_mod
+def test_a_gateway_start_records_before_the_platform_boots() -> None:
+    """``gateway_entry.start`` records the socket before ``boot_platform`` runs, so no
+    companion code can have repointed ``SSH_AUTH_SOCK`` yet. No other command starts
+    the gateway, so nothing else records it."""
+    from kiro_crew import gateway_entry
 
-    tree = ast.parse(Path(cli_mod.__file__).read_text(encoding="utf-8"))
-    main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
-    record_line = boot_line = None
-    guarded = False
-    for node in ast.walk(main):
-        if isinstance(node, ast.If) and "args.command == 'gateway'" in ast.unparse(node.test):
-            if any(
-                isinstance(n, ast.Call) and ast.unparse(n.func).endswith("record_boot_agent_socket")
-                for n in ast.walk(node)
-            ):
-                guarded = True
+    tree = ast.parse(inspect.getsource(gateway_entry.start))
+    first: dict[str, int] = {}
+    for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             name = ast.unparse(node.func)
-            if name.endswith("record_boot_agent_socket") and record_line is None:
-                record_line = node.lineno
-            if name == "boot_platform" and boot_line is None:
-                boot_line = node.lineno
-    # Control: both calls were found, so the ordering below is a real comparison.
-    assert record_line is not None and boot_line is not None
-    assert guarded
-    assert record_line < boot_line
+            first[name] = min(node.lineno, first.get(name, node.lineno))
+    # Subscripts, not get: both calls were found, so the ordering is a real comparison.
+    assert first["record_boot_agent_socket"] < first["boot_platform"]
 
 
 # --- path vetting --------------------------------------------------------------

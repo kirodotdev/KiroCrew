@@ -16,7 +16,7 @@ _DESCRIPTION = (
     "change MCP servers: the MCP config files (mcp.json) are not writable by you. "
     "To give the agent you run on a server it lacks, use action 'add' with source "
     "'gateway' for a server this Kiro Crew already runs (its name on the MCP page) "
-    "or source 'registry' with the official MCP registry id; Kiro Crew builds the "
+    "or source 'registry' with its id in an MCP registry; Kiro Crew builds the "
     "entry, and the card lists every agent and open session it reaches. To add a "
     "new server to the MCP page, use action 'add' with source 'custom' and the "
     "server's entry ({command, args?, env?} or {url, headers?}). To change one, use "
@@ -32,8 +32,9 @@ _DESCRIPTION = (
     "target 'project'; that is refused when this chat would not load the file. "
     "The card adds no tool approval. "
     "Use this instead of starting a server's program from the shell. Only "
-    "a message the user sent in the dashboard can raise the card: a schedule, a "
-    "subagent, a messaging channel or a patrol wake is refused with the reason. "
+    "the user's dashboard message or the owner's Slack or Discord message can raise "
+    "the card: a schedule, subagent, other message or patrol wake is refused with "
+    "the reason. "
     "Nothing changes when you call this; the outcome reaches you on your next turn."
 )
 
@@ -77,9 +78,10 @@ _HOOK_DESCRIPTION = (
     "at a script file. The card shows the command in full and offers where it runs: "
     "this bot and its tasks, or the folder of this chat's project; the user ticks "
     "which before pressing Create, and the outcome you get says the scope that was "
-    "created. You cannot create, edit or remove hooks any other way. Only a message "
-    "the user sent in the dashboard can raise the card; a task, schedule, subagent "
-    "or channel is refused with the reason. Nothing changes when you call this."
+    "created. You cannot create, edit or remove hooks any other way. Only "
+    "the user's dashboard message or the owner's Slack or Discord message can raise "
+    "the card; a task, schedule, subagent or other message is refused with the "
+    "reason. Nothing changes when you call this."
 )
 
 
@@ -119,7 +121,7 @@ def schemas() -> list[dict[str, Any]]:
                     "registry_id": {
                         "type": "string",
                         "maxLength": 200,
-                        "description": "The official MCP registry id (source 'registry').",
+                        "description": "The server's id in an MCP registry (source 'registry').",
                     },
                     "uses_chat_folder": {
                         "type": "boolean",

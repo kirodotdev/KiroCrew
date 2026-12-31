@@ -45,7 +45,8 @@ by default) are open at once; a window closes when its chat ends and after
 scheduled job's window closes once that run has ended, at the next browser step of
 any chat.
 
-**One sign-in per chat.** By default every chat shares the browser's sign-ins. Set
+**One sign-in per chat.** By default every chat shares the browser's sign-ins, except
+that a chat of a read-only app always starts signed out in a context of its own. Set
 "Browser isolation" on Settings → Browser to "Isolated browser per chat"
 (`browser.isolation: per_session`) and each chat browses with its own private
 cookies and site storage instead, so two chats can be signed in to two accounts
@@ -309,15 +310,24 @@ only needs the text of a public page may be answered without the browser at all.
 Driving it is for the cases that need interaction, a logged-in session, or a page
 whose content only exists once its scripts have run.
 
-## Local addresses are refused
+## Local addresses open when you name them
 
-The agent cannot navigate to `localhost`, a loopback address, or a literal
-private-network or link-local IP address. Those are where your own control
+Write or say the address in the chat, such as "open localhost:5173" or "look at
+10.0.0.1:8080", with its port, and the agent's browser opens it there. The exact host and port
+count, for that chat, until you close it or Kiro Crew restarts. What you write or paste counts, also in a code block
+or a quote. Only you, on your own computer, can name one. A page, a file, a scheduled job, a
+teammate, an app or the agent itself cannot do it for you: when
+the message field holds text you did not write, such as an option you clicked or a draft brought
+back, the agent asks you to write the address yourself. It asks too when you wrote the address while
+it was still working; answer once it has stopped.
+
+Otherwise the agent cannot navigate to `localhost`, a loopback address, or a literal
+private-network, link-local or cloud metadata IP address. Those are where your own control
 planes live, this dashboard among them, so driving one would let the agent reach
-an interface it is not supposed to operate. Only public HTTP(S) targets open,
-plus the exact `host:port` origins you list under **Settings → Browser → Local
-preview origins** (a dev server you want it to check, say). The dashboard's own
-port is refused even when listed, and so is every other non-loopback origin
+an interface it is not supposed to operate. Without your word only public HTTP(S) targets open,
+plus the exact `host:port` origins you list under **Local addresses for the Preview tab
+and Kiro’s browser** in **Settings → Browser → More** (a dev server you want it to check, say). The dashboard's own
+port is refused even when named or listed, and so is every other non-loopback origin
 (scheme, host and port) the gateway trusts as itself at the time, such as its
 `dashboard.url` (and that host on the dashboard's port), a connected tunnel, its
 tailnet name or a `KIROCREW_CORS_ORIGINS` entry. An address that reaches the
@@ -327,7 +337,8 @@ recognised.
 A host name is also looked up before it opens, and refused when an answer is
 loopback, unspecified (`0.0.0.0/8`, `::`), IPv4 link-local (`169.254.0.0/16`) or
 one of the cloud metadata addresses outside that range (`fd00:ec2::254`,
-`fd20:ce::254`, `100.100.100.200`), including the IPv4 address inside an
+`fd00:ec2::23`, `fd20:ce::254`, `100.100.100.200`, `168.63.129.16`,
+`192.0.0.192`), including the IPv4 address inside an
 IPv4-mapped or NAT64 answer. A listed local preview origin is not looked up.
 Other private, CGNAT, ULA, IPv6 link-local, `198.18.0.0/15` (fake-ip) and NAT64
 answers are admitted, so this is not an intranet fence, and a successful
@@ -403,9 +414,8 @@ the page and stays on unless set with `kirocrew config set`.
 The side panel keeps one browser surface of its own: the **Preview** tab, for a
 local dev server the agent started for you. It opens only the origins listed
 under **Local addresses for the Preview tab and Kiro’s browser** (Settings → Browser → More), and the agent does not drive it; an outside URL
-there answers "Open this in your Chrome, or ask Kiro". That list is also the only
-way the agent's `browser` tool may open a loopback address, so an origin listed for
-the tab is open to the agent's browser too. A dev name you list there, such as
+there answers "Open this in your Chrome, or ask Kiro". An origin listed for
+the tab is open to the agent's browser too, in every chat. A dev name you list there, such as
 `myapp.test:80`, is for the agent's browser alone; the tab frames the `localhost`,
 `127.0.0.1` and `[::1]` entries. Kiro's own Chromium is started with each listed
 name that resolves nowhere on this computer (one mapped only in the hosts file of the
@@ -430,10 +440,31 @@ code or a password you do not want in the chat.
 | Status card | which browser is connected and its state, Test, Disconnect |
 | Main rows | **Which browser** (Automatic, Your Chrome, Kiro's Chromium), **Browser isolation** (shared, or isolated per chat), **Show the live view in chat**, and **Use <provider> sign-in** when your edition has a sign-in provider |
 | **More** (collapsed) | **Quality**, **Max frame rate**, **Local addresses for the Preview tab and Kiro’s browser**, **Sign-in sites** (with a sign-in provider), **Engine** (versions, Download or Redownload), **Run with no window** |
-| Footer | nothing is uploaded; usage data and the cloud browser are off (not configurable) |
 
-The first visit walks through three steps (install the engine, connect your
-Chrome, try it); **Skip** uses Kiro's own Chromium instead.
+What the rows do not say on the page:
+
+- **Automatic** tries your Chrome, then Edge on Windows, then Kiro's Chromium. Picking
+  one skips that order. **Your Chrome** also falls back to Kiro's Chromium when Chrome is
+  not installed, when an organization's policy blocks remote debugging in it, and on a
+  computer with no display.
+- **Show the live view in chat** adds a live card to a turn that uses the browser. Click
+  the picture to take over. On a slow link, **Quality** on Auto lowers the frame rate
+  before the sharpness, and nothing is sent while the card is off screen.
+- **Run with no window** is for a machine with no display. Turning it off picks Kiro's
+  Chromium, which opens a window when the machine has a display, except in the headless
+  build some Linux machines get. On **Automatic** the switch reads off too, and Kiro's
+  Chromium can still run without a window.
+- **Use <provider> sign-in** signs in Kiro's own browser only, never your Chrome. The agent
+  may be able to read that sign-in's cookies there. **Sign-in sites** limits where it is
+  used when the browser starts; `example.com` covers its subdomains.
+- **Engine**: Browser Harness drives the browser, and Kiro's Chromium is used when no
+  browser of yours can be. Both stay in Kiro's own folder.
+- Chrome's Allow prompt never times out, and Chrome asks again after it restarts.
+- Browser Harness's usage data and cloud browser are off, and no setting turns them on.
+
+On a first visit the card at the top has the one next step, such as installing the engine or
+connecting your Chrome. To use Kiro's own Chromium instead, pick **Kiro's Chromium** under
+**Which browser**.
 
 ## Related docs
 

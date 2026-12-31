@@ -91,14 +91,8 @@ export const DECISIONS_NUDGE_WAKE_POINT = 'nudge.wake'
  */
 export const DECISIONS_BROWSER_STEP_POINT = 'browser.step'
 
-/**
- * The point that tells whether an utterance the desktop agent's hands-free session
- * heard was meant for it (`computer_use/desktop_agent/addressed.py`).
- *
- * Named here for the same cross-layer reason: the Decisions card lists it, so the
- * person can see that what is said near the agent may reach the decision model.
- */
-export const DECISIONS_VOICE_ADDRESSED_POINT = 'voice.addressed'
+/** The point that picks the next step of a short desktop task (Computer Use). */
+export const DECISIONS_COMPUTER_TASK_POINT = 'computer.task'
 
 /**
  * Config path of the sampling share. One of the six `decisions.*` values the config
@@ -208,6 +202,11 @@ export const POINT_ACTIVE = 'active'
 export const POINT_NEEDS_SCOPE = 'needs_scope'
 /** Everything is granted, but the selected model answers slower than this point waits. */
 export const POINT_TOO_SLOW = 'too_slow'
+/**
+ * Everything is granted, but the model last failed: its key was refused, its quota is used up,
+ * or it has no key or sign-in. Each goes once it answers.
+ */
+export const POINT_FAILURES = ['key_refused', 'quota_used', 'no_key'] as const
 /** Nothing is sent: no consent, a moved endpoint, or a governance pin. */
 export const POINT_OFF = 'off'
 /** The administrator's policy refuses every request of this point, whatever is granted. */
@@ -219,7 +218,7 @@ export interface DecisionPointRow {
   id: string
   /** The keystone scope this point needs beyond consent itself, or `null`. */
   needsScope: string | null
-  /** One of the four statuses above. An id this build does not know reads as `off`. */
+  /** One of the statuses above. An id this build does not know reads as `off`. */
   status: string
   /**
    * Which lane would answer, on the one point that has two. `null` on every other
@@ -358,11 +357,10 @@ export interface DecisionsView {
    */
   nudgeEvidence: boolean
   /**
-   * Whether the owner granted `voice.addressed` its scope: what is said near the
-   * desktop agent. An exact literal `true` again, so a keystone written before this
-   * scope existed reads false and the card draws the switch off.
+   * Whether the owner granted `computer.task` its scope: the text of the app window a
+   * fast desktop run works in. An exact literal `true`.
    */
-  desktopText: boolean
+  desktopAppText: boolean
   /**
    * The two `browser.step` scopes: the page OUTLINE of the agent's tab, and
    * SCREENSHOTS of it. Read as the server reports them: both are reported true when
@@ -422,7 +420,7 @@ const UNSUPPORTED: DecisionsView = {
   compaction: false,
   memoryText: false,
   nudgeEvidence: false,
-  desktopText: false,
+  desktopAppText: false,
   browser: false,
   browserImages: false,
   olderGateway: false,
@@ -483,7 +481,7 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
       compaction: false,
       memoryText: false,
       nudgeEvidence: false,
-      desktopText: false,
+      desktopAppText: false,
       browser: false,
       browserImages: false,
       olderGateway: false,
@@ -515,9 +513,7 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
   // `compaction` on purpose: that yes covered the owner's OWN transcript at their own
   // agent's compaction, and this one covers rows from sessions the loop watches.
   const nudgeEvidence = root.nudge_evidence === true
-  // An exact `true` on the same terms: what is said near the desktop agent may be
-  // talk between people, which no other yes covers.
-  const desktopText = root.desktop_text === true
+  const desktopAppText = root.desktop_app_text === true
   // Exact `true`s as well; an older gateway omits both and they read as off.
   const browser = root.browser === true
   const browserImages = root.browser_images === true
@@ -549,7 +545,7 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
     compaction,
     memoryText,
     nudgeEvidence,
-    desktopText,
+    desktopAppText,
     browser,
     browserImages,
     olderGateway,

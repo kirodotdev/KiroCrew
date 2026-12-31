@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from kiro_crew.messaging.driver import APPROVAL_AUTO, APPROVAL_INTERACTIVE
 from kiro_crew.telegram import gateway as gw
 from kiro_crew.telegram.client import TelegramAuthError
 
@@ -312,12 +313,12 @@ class TestApprovalMode:
     @pytest.mark.parametrize(
         ("override", "configured", "expected"),
         [
-            ("yolo", "interactive", gw.APPROVAL_AUTO),
-            ("auto", "interactive", gw.APPROVAL_AUTO),
-            ("interactive", "auto", gw.APPROVAL_INTERACTIVE),  # the CLI override wins
-            (None, "auto", gw.APPROVAL_AUTO),
-            (None, "interactive", gw.APPROVAL_INTERACTIVE),
-            (None, "anything-else", gw.APPROVAL_INTERACTIVE),  # deny-by-default
+            ("yolo", "interactive", APPROVAL_AUTO),
+            ("auto", "interactive", APPROVAL_AUTO),
+            ("interactive", "auto", APPROVAL_INTERACTIVE),  # the CLI override wins
+            (None, "auto", APPROVAL_AUTO),
+            (None, "interactive", APPROVAL_INTERACTIVE),
+            (None, "anything-else", APPROVAL_INTERACTIVE),  # deny-by-default
         ],
     )
     def test_resolution(self, override, configured, expected) -> None:
@@ -327,4 +328,4 @@ class TestApprovalMode:
     @pytest.mark.asyncio
     async def test_the_dispatcher_gets_the_resolved_mode(self, registry) -> None:
         await _start(_orch(_approval_mode="yolo"))
-        assert _Dispatcher.instances[0].kwargs["approval_mode"] == gw.APPROVAL_AUTO
+        assert _Dispatcher.instances[0].kwargs["approval_mode"]() == APPROVAL_AUTO

@@ -12,7 +12,7 @@
 #   curl -fsSL https://download.crew.kiro.dev/cli.sh | sh
 #
 # Usage (from a local clone):
-#   git clone https://github.com/kirodotdev/KiroCrew.git
+#   git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git
 #   cd KiroCrew  # brand-ok: the directory git clone creates
 #   bash install.sh
 #
@@ -212,9 +212,11 @@ node_supported() {
     [ "$_pat" -ge "$_fpat" ] 2>/dev/null
 }
 
-# Install a supported Node through ensure-node.sh (pinned, checksum-verified
-# mise or glibc-217 build; an existing nvm is reused), then put the node it
-# recorded on this shell's PATH. Never pipes a remote installer into a shell.
+# Install a supported Node through ensure-node.sh (a mise release checked
+# against the sha256 in scripts/lib/pinned-mise.sh, or on old-glibc x64 the
+# glibc-217 build checked against the sha256 in ensure-node.sh; an existing nvm
+# is reused), then put the node it recorded on this shell's PATH. Never pipes a
+# remote installer into a shell.
 install_node_via_ensure() {
     bash "$KIROCREW_APP_DIR/ensure-node.sh" || true
     if [ -s "$KIROCREW_DATA_DIR/node-bin-dir" ]; then
@@ -252,7 +254,7 @@ echo ""
 
 if [ ! -f "$KIROCREW_APP_DIR/pyproject.toml" ]; then
     die "Run this from inside a KiroCrew clone (pyproject.toml not found in $KIROCREW_APP_DIR).
-     git clone https://github.com/kirodotdev/KiroCrew.git && cd KiroCrew && bash install.sh"  # brand-ok: the directory git clone creates
+     git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git && cd KiroCrew && bash install.sh"  # brand-ok: the directory git clone creates
 fi
 
 source_lane_notice

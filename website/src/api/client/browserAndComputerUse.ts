@@ -6,36 +6,17 @@
 
 import type { ClientTransport } from './transport'
 import { TAB_ID } from '../tabId'
-import { withDeadline } from '../../lib/withDeadline'
-
-/** How many characters of the utterance and of the agent's last line the
- *  addressee check sends. The server keeps less (`computer_use.text_limit`) and
- *  sizes the route's body for this many (`ADDRESSED_TEXT_MAX_CHARS` in
- *  `dashboard/handlers/computer_use_desktop_agent.py`). */
-export const ADDRESSED_TEXT_MAX_CHARS = 2000
-
-/** How long the addressee check may take, its answer read included, before it
- *  reads as `none`. The decision model's own wait is `REALTIME_LATENCY_MS`
- *  (500 ms, `computer_use/desktop_agent/addressed.py`); the rest is room for the
- *  route's settings reads and the decision log's write around it. A check
- *  nothing answers in time is held for a press, as a none is. */
-export const ADDRESSED_DEADLINE_MS = 1500
-
-/** *text*'s first `ADDRESSED_TEXT_MAX_CHARS` characters, never half a pair. */
-function clipForAddressee(text: string): string {
-  if (text.length <= ADDRESSED_TEXT_MAX_CHARS) return text
-  const next = text.charCodeAt(ADDRESSED_TEXT_MAX_CHARS)
-  const halvesAPair = next >= 0xdc00 && next <= 0xdfff
-  return text.slice(0, halvesAPair ? ADDRESSED_TEXT_MAX_CHARS - 1 : ADDRESSED_TEXT_MAX_CHARS)
-}
 
 /** The app macOS holds responsible for the grants: a kind and a display name.
  * `kind` is one of `unknown`, `self`, `this_app`, `program`, `terminal` and
  * `other_app`; `self` names no holder (macOS answers it for a background service
- * and after the starting app quit alike), and its `name` is the app to reopen. */
+ * and after the starting app quit alike), and its `name` is the app to reopen.
+ * `app_started_gateway` is sent, as true, only on an `other_app` answer where the
+ * desktop app started this gateway: quitting that app ends the gateway too. */
 export interface ComputerUseResponsibleApp {
   kind: string
   name: string
+  app_started_gateway?: boolean
 }
 
 /** ADVISORY macOS permission rows. Never a gate — macOS attributes a TCC grant
@@ -127,12 +108,18 @@ export interface ComputerUseConfigSave {
 
 /** What the desktop agent's run is doing (`State.run`). `reason` says why it
  *  last stopped or paused: the person, their own input to the target app, Computer
- *  Use turning off, or the turn ending. `target_app` names the app of the last
- *  mutating step. */
+ *  Use turning off, its work ending, or nobody being able to tell whether its
+ *  sub-agents still work. `target_app` names the app of the last mutating step, or
+ *  the one a takeover took back. */
 export interface DesktopAgentRun {
   state: 'idle' | 'running' | 'paused' | 'stopped'
-  reason: '' | 'person' | 'takeover' | 'computer_use_off' | 'done'
+  reason: '' | 'person' | 'takeover' | 'computer_use_off' | 'done' | 'activity_unreadable'
   target_app: string
+  /** The chat's turn is over and sub-agents of the run, or their report, still work, or an
+   *  approval card of it is still open. */
+  helpers?: boolean
+  /** How many Stops the gateway has taken since it started. */
+  stops?: number
 }
 
 /** `GET /api/computer-use/desktop-agent`, and the `data` of each `desktop_agent_state` frame. */
@@ -144,20 +131,59 @@ export interface DesktopAgentState {
   speak_replies: boolean
   /** The gateway's answer for the Ask Kiro Crew feature preview. */
   preview: boolean
+  /** The duplex voice provider the owner picked, by name. Absent with none. */
+  duplex_voice?: string
+  /** The owner lets that provider's model talk by itself and start work. */
+  voice_converses?: boolean
+  /** Another number once the gateway forgot what was said to it: the panel then does too. */
+  voice_forgotten?: number
+  /** Another number once its AWS account was confirmed anew or withdrawn. A start sends the one seen
+   *  at the press, and the gateway starts nothing under another. */
+  voice_consent?: number
+  /** False while transcription is switched off, or who may listen could not be read. An older gateway does not say. */
+  voice_input?: boolean
   /** The current desktop chat, empty when there is none yet. */
   slot: string
   session_key: string
   run: DesktopAgentRun
+  /** How many requests wait for the run that goes on. Absent with none. */
+  waiting?: number
+  /** How many of them the last Stop ended, until the next request or run. Absent with none. */
+  cleared?: number
 }
 
-/** The answer to `POST /api/computer-use/desktop-agent/addressed`. */
-export type DesktopAgentAddressee = 'act' | 'reply' | 'none'
+/** What "this" can mean in the app a summon named: whether text is selected there, and
+ *  the name of the document or site, or ''. The texts stay with the gateway, under `id`. */
+export interface DesktopAgentContext {
+  id: string
+  selection: boolean
+  /** Only the start of the selected text fits. */
+  cut?: boolean
+  /** The text selected, or the one it lies in, is larger than goes along. */
+  too_long?: boolean
+  document: string
+  /** Which summon read it. */
+  read: number
+}
+
+/** The duplex voice providers this edition has (none in core), and the one the owner picked. */
+export interface DuplexVoiceChoice {
+  chosen: string
+  /** The owner also lets the chosen one's model talk by itself. */
+  converse?: boolean
+  /** The label of a recorded provider this edition lacks. Nothing hears the microphone for it. */
+  missing?: string
+  providers: unknown
+  /** How many choices were pressed so far, in every window. */
+  presses?: number
+}
 
 /** The answer to `POST /api/computer-use/desktop-agent/ask`: the slot the panel
- *  sends to, or the 409 `error` code (`desktop_agent_busy`, `computer_use_off`,
+ *  sends to (`waits`: the words start there once the requests before them are over), or
+ *  the 409 `error` code (`desktop_agent_busy`, `computer_use_off`,
  *  `desktop_agent_stopped`). */
 export type DesktopAgentAskResult =
-  | { ok: true; slot: string; session_key: string }
+  | { ok: true; slot: string; session_key: string; stops: number; waits?: true }
   | { ok: false; error: string }
 
 /** The answer to a live view visibility post. `session_key` is the gateway's own
@@ -181,8 +207,6 @@ export interface ComputerUseLiveRefusal {
 export type ComputerUseSetupState =
   | 'disabled'
   | 'not_configured'
-  | 'installing'
-  | 'install_failed'
   | 'validating'
   | 'ready'
   | 'temporarily_unavailable'
@@ -193,11 +217,8 @@ export type ComputerUseSetupState =
  *  on: that stays the keystone enable behind `PUT /api/computer-use/config`. The
  *  private desktop's Start and Stop write only its own keystone key. */
 export type ComputerUseSetupAction =
-  | 'install'
   | 'verify'
-  | 'restart_driver'
   | 'reset'
-  | 'use_builtin_driver'
   | 'start_private_desktop'
   | 'stop_private_desktop'
 
@@ -224,7 +245,7 @@ export interface ComputerUsePrivateDesktop {
 }
 
 export interface ComputerUseSetupStep {
-  id: 'install' | 'session' | 'verify' | 'ready'
+  id: 'verify' | 'ready'
   status: 'done' | 'current' | 'pending' | 'failed' | 'not_applicable'
 }
 
@@ -238,7 +259,7 @@ export type ComputerUseSessionCause = 'nobody_signed_in' | 'other_user_at_consol
 export interface ComputerUseSetupDoc {
   state: ComputerUseSetupState
   platform: 'macos' | 'windows' | 'linux' | 'unknown'
-  driver: { kind: 'upstream' | 'native' | 'none'; version: string; installed: boolean; healthy: boolean }
+  driver: { kind: 'native' | 'none'; installed: boolean }
   /** `cause` says why a session was refused, from a closed set ("" otherwise). */
   session: { kind: 'x11' | 'wayland' | 'windows_interactive' | 'session0' | 'aqua' | 'none'; detail: string; cause: ComputerUseSessionCause | '' }
   capabilities: {
@@ -253,17 +274,15 @@ export interface ComputerUseSetupDoc {
   steps: ComputerUseSetupStep[]
   /** One plain sentence saying what the user should do next, or empty. */
   user_action: string
-  progress: { last_step: string }
   /** What is wrong now (failure states only); null otherwise. Failure reasons
-   *  never travel in `limitations`, which holds standing platform limits. */
-  problem?: { code: string; message: string; recoverable: boolean } | null
-  /** How the system stopped the upstream driver at launch ("" when it did not). */
-  blocked?: string
+   *  never travel in `limitations`, which holds standing platform limits.
+   *  `no_window` is sent, as true, when the desktop check found no window to read. */
+  problem?: { code: string; message: string; recoverable: boolean; no_window?: boolean } | null
   /** Present only on a Linux gateway where the private desktop applies. */
   private_desktop?: ComputerUsePrivateDesktop
 }
 
-export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch: fetch, sessionKeyHeader: _sk }: ClientTransport) {
+export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: ClientTransport) {
   const hostAutomation = {
     // Computer use (desktop automation). The PUT returns the refreshed snapshot so
     // the panel re-renders from server truth rather than its optimistic guess.
@@ -295,18 +314,23 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     // and answers its slot; the panel then sends the words through the chat
     // send every composer uses. Its 409 is an answer, not a failure.
     getDesktopAgentState: () => get('/api/computer-use/desktop-agent').then(j) as Promise<DesktopAgentState>,
-    summonDesktopAgent: () =>
-      post('/api/computer-use/desktop-agent/summon', {}).then(j) as Promise<{ front_app: { name: string; bundle_id: string } | null }>,
-    askDesktopAgent: async (fresh: boolean): Promise<DesktopAgentAskResult> => {
-      const r = await post('/api/computer-use/desktop-agent/ask', { new: fresh === true })
+    summonDesktopAgent: (fresh = false) =>
+      post('/api/computer-use/desktop-agent/summon', { new: fresh }).then(j) as Promise<{ front_app: { name: string; bundle_id: string; context?: DesktopAgentContext } | null }>,
+    /** Drop what a summon found selected or open: the panel closed with no words. */
+    forgetDesktopAgentContext: (read: number) => post('/api/computer-use/desktop-agent/summon', { forget: read }).then(j) as Promise<unknown>,
+    /** `sendId`: the id the words go out under next. Their own turn starts the run. `clicked`:
+     *  the person did not say them, such as a card's answer, so no fast run takes them.
+     *  *context*: what the panel showed of the front app and the person left in. */
+    askDesktopAgent: async (fresh: boolean, sendId: string, clicked?: boolean, context?: DesktopAgentContext): Promise<DesktopAgentAskResult> => {
+      const r = await post('/api/computer-use/desktop-agent/ask', { new: fresh === true, send_id: sendId, clicked: clicked === true, waits: true, ...(context && { context: { id: context.id, selection: context.selection, document: context.document !== '' } }) })
       if (r.status === 409) {
         const body: unknown = await r.json().catch(() => null)
         const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined
         return { ok: false, error: typeof error === 'string' ? error : '' }
       }
-      const data = await j(r) as { slot?: unknown; session_key?: unknown }
+      const data = await j(r) as { slot?: unknown; session_key?: unknown; stops?: unknown; waits?: unknown }
       const slot = typeof data?.slot === 'string' ? data.slot : ''
-      return slot ? { ok: true, slot, session_key: typeof data.session_key === 'string' ? data.session_key : '' } : { ok: false, error: '' }
+      return slot ? { ok: true, slot, session_key: typeof data.session_key === 'string' ? data.session_key : '', stops: typeof data.stops === 'number' ? data.stops : 0, ...(data.waits === true ? { waits: true } : {}) } : { ok: false, error: '' }
     },
     stopDesktopAgent: () => post('/api/computer-use/desktop-agent/stop', {}).then(j) as Promise<DesktopAgentState>,
     pauseDesktopAgent: () => post('/api/computer-use/desktop-agent/pause', {}).then(j) as Promise<DesktopAgentState>,
@@ -317,31 +341,11 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     /** The panel's answer to a `desktop_agent_open` frame: whether the app showed it. */
     desktopAgentOpened: (id: string, opened: boolean) =>
       post('/api/computer-use/desktop-agent/opened', { id, opened }).then(j) as Promise<{ ok: true }>,
-    /** Whether an utterance the voice session heard was meant for the agent. Every
-     *  failure reads as `none`, a check past `ADDRESSED_DEADLINE_MS` included: an
-     *  utterance nobody judged is not taken. */
-    desktopAgentAddressed: async (text: string, lastLine: string, spokeRecently: boolean): Promise<DesktopAgentAddressee> => {
-      try {
-        return await withDeadline(ADDRESSED_DEADLINE_MS, undefined, async (signal): Promise<DesktopAgentAddressee> => {
-          const r = await fetch('/api/computer-use/desktop-agent/addressed', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ..._sk },
-            body: JSON.stringify({
-              text: clipForAddressee(text),
-              last_line: clipForAddressee(lastLine),
-              spoke_recently: spokeRecently,
-            }),
-            signal,
-          })
-          if (!r.ok) return 'none'
-          const body: unknown = await r.json().catch(() => null)
-          const answer = body && typeof body === 'object' ? (body as { answer?: unknown }).answer : undefined
-          return answer === 'act' || answer === 'reply' ? answer : 'none'
-        })
-      } catch {
-        return 'none'
-      }
-    },
+    getDuplexVoiceChoice: () => get('/api/computer-use/desktop-agent/voice-provider').then(j) as Promise<DuplexVoiceChoice>,
+    /** *over*: the `presses` this choice was made over. The gateway writes nothing once there are more,
+     *  and then answers with no `presses`. */
+    setDuplexVoiceChoice: (provider: string, converse = false, over?: number) =>
+      put('/api/computer-use/desktop-agent/voice-provider', { provider, ...(converse ? { converse } : {}), over }).then(j) as Promise<{ chosen: string; presses?: number }>,
   }
 
   return { hostAutomation }

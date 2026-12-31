@@ -20,8 +20,9 @@ such a card covers the one call: a plain approve from a surface that shows no sc
 saved Always allow, a Trust press, an app's or a relayed pane's.
 
 The kinds live on the slot (``_ChatSlot._session_approvals``), in memory only: they
-end with the slot or a gateway restart, and never touch a settings file. A sub-agent
-reads the chat its spawn tree started from.
+end with the slot or a gateway restart, and never touch a settings file. A planned
+restart alone carries them to the next process, in a signed record
+(``kept_session_yeses``). A sub-agent reads the chat its spawn tree started from.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from kiro_crew.late_approvals import answered_by_mode_note
 from kiro_crew.security import deny_scope, redact_credentials, redact_exfiltration_urls
 
 #: The approval card's field saying one yes covers its kinds for the session, each named
@@ -202,11 +204,13 @@ def covers(slot: Any, kind: str) -> bool:
 
 @dataclass(eq=False)
 class _Waiting:
-    """A card that waits in *slot*'s chat for a yes to *kinds*; *settle* answers it."""
+    """A card that waits in *slot*'s chat for a yes to *kinds*; *settle* answers it, and
+    *note* tells its waiter that the yes was to another card."""
 
     slot: Any
     kinds: frozenset[str]
     settle: Callable[[], Any]
+    note: Callable[[], None]
 
 
 _WAITING: list[_Waiting] = []  # process-cache-ok: each entry leaves with its own wait
@@ -217,6 +221,7 @@ def _settle(card: _Waiting) -> None:
 
     # The chat's Trust ended while the card waited: a kept yes counts for nothing there.
     if card in _WAITING and chat_trusts(card.slot, granted=True):
+        card.note()
         card.settle()
 
 
@@ -225,7 +230,7 @@ def answered_with(slot: Any, kinds: Iterable[str], settle: Callable[[], Any]) ->
     """Within it, a yes on another card that leaves every one of *kinds* allowed in *slot*'s
     session answers this card too, by *settle*: parallel sub-agents ask the same question
     at once. Never a card that names no kind."""
-    card = _Waiting(slot, frozenset(kinds), settle)
+    card = _Waiting(slot, frozenset(kinds), settle, answered_by_mode_note())
     _WAITING.append(card)
     if card.kinds and card.kinds <= kinds_of(slot):
         # That yes landed while this card was being drawn. Once its wait has begun.

@@ -23,9 +23,9 @@ export interface RelaySender {
   envelope?: Array<[number, number]>
 }
 
-/** The spans of a `meta.relay.envelope`, when every one is a well-formed,
+/** The spans of a `meta.relay.envelope` or `meta.wake.envelope`, when every one is a well-formed,
  *  ascending, non-overlapping `[start, end)` pair; else undefined. */
-function readEnvelope(value: unknown): Array<[number, number]> | undefined {
+export function readEnvelope(value: unknown): Array<[number, number]> | undefined {
   if (!Array.isArray(value) || value.length === 0) return undefined
   const spans: Array<[number, number]> = []
   let floor = 0
@@ -55,8 +55,11 @@ export function readRelay(meta: ChatMessage['meta']): RelaySender | null {
  *  records none or a span does not fit the text (the caller then shows the row
  *  as it would without the field). Removed by position only: the text is never
  *  searched for the envelope. */
-export function withoutRelayEnvelope(content: string, relay: RelaySender | null): string | null {
-  const spans = relay?.envelope
+export const withoutRelayEnvelope = (content: string, relay: RelaySender | null): string | null =>
+  withoutEnvelope(content, relay?.envelope)
+
+/** *content* with *spans* removed, or null as {@link withoutRelayEnvelope} answers. */
+export function withoutEnvelope(content: string, spans: Array<[number, number]> | undefined): string | null {
   if (!spans || spans[spans.length - 1][1] > content.length) return null
   let out = ''
   let cursor = 0

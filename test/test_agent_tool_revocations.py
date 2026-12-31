@@ -59,6 +59,11 @@ class TestToolBloatFixesRevocationsAndAliases:
             },
         }
         (kiro_dir / "kirocrew.json").write_text(json.dumps(existing))
+        # The Kiro global declares the missing server, so the spec is not its only copy
+        # and it is left out (an agent-only one is kept muted under a collision key).
+        (tmp_path / "fake_kiro_mcp.json").write_text(
+            json.dumps({"mcpServers": {"npm:@scope/pkg": {"command": "missing-tool"}}})
+        )
         monkeypatch.setattr(agent_mod, "_app_owned_mcp_keys", lambda: {})
         events: list[dict] = []
 

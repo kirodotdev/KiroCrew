@@ -18,6 +18,10 @@ import path from 'path'
 import {
   MERMAID_RUNTIME_PATH,
   MERMAID_RUNTIME_SRC,
+  D3_RUNTIME_PATH,
+  D3_RUNTIME_SRC,
+  PLOT_RUNTIME_PATH,
+  PLOT_RUNTIME_SRC,
   TAILWIND_RUNTIME_PATH,
   TAILWIND_RUNTIME_SRC,
 } from './src/lib/vendorPaths'
@@ -128,7 +132,7 @@ function appImportMapPlugin(): Plugin {
  * `/vendor/`. Each is copied from its tracked npm dependency at build time (NOT
  * a committed blob), satisfying software-supply-chain policy.
  *
- * Both entries exist for the same reason: a sandboxed null-origin iframe cannot
+ * Every entry exists for the same reason: a sandboxed null-origin iframe cannot
  * be allowed to reach a public CDN.
  *   - Tailwind v4 replaces cdn.tailwindcss.com, which restricted network
  *     environments block — crashing the whole page on artifact render.
@@ -136,6 +140,8 @@ function appImportMapPlugin(): Plugin {
  *     `connect-src 'none'`; same-origin is the only way that frame can draw a
  *     diagram, so the app renders offline and a prompt-injected document has no
  *     network egress to exfiltrate meeting content through.
+ *   - d3 and Observable Plot draw the widget kit's charts in the `<mcwidget>`
+ *     frame (lib/widgetKit.ts), whose CSP admits exactly these two paths.
  *
  * One table-driven plugin rather than one plugin per runtime: the dev-serve and
  * build-emit halves are identical apart from the paths.
@@ -144,6 +150,8 @@ function vendorRuntimePlugin(): Plugin {
   const RUNTIMES: ReadonlyArray<{ servePath: string; src: string }> = [
     { servePath: TAILWIND_RUNTIME_PATH, src: TAILWIND_RUNTIME_SRC },
     { servePath: MERMAID_RUNTIME_PATH, src: MERMAID_RUNTIME_SRC },
+    { servePath: D3_RUNTIME_PATH, src: D3_RUNTIME_SRC },
+    { servePath: PLOT_RUNTIME_PATH, src: PLOT_RUNTIME_SRC },
   ]
   return {
     name: 'kirocrew-vendor-runtimes',
@@ -154,13 +162,13 @@ function vendorRuntimePlugin(): Plugin {
         const hit = RUNTIMES.find((r) => r.servePath === url)
         if (!hit) return next()
         res.setHeader('Content-Type', 'text/javascript; charset=utf-8')
-        // The consumers of these two files are sandboxed srcdoc iframes — null
+        // The consumers of these files are sandboxed srcdoc iframes — null
         // origin — whose <script> tags load with crossorigin="anonymous", which
         // makes this header MANDATORY (without it the load hard-fails at the
         // CORS layer and dev-mode widgets/sketches render unstyled). Vite's own
         // cors default cannot supply it: since Vite 6.2 the default is a
         // localhost-origin allowlist that `Origin: null` does not match. Scoped
-        // to exactly these two public runtime files, mirroring the gateway's
+        // to exactly these public runtime files, mirroring the gateway's
         // /vendor/-only grant in production.
         res.setHeader('Access-Control-Allow-Origin', '*')
         res.end(readFileSync(hit.src))

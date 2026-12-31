@@ -44,6 +44,7 @@ from kiro_crew.messaging.tables import (
 )
 from kiro_crew.option_marker_scan import option_labels
 from kiro_crew.platform.context import redact_via_context
+from kiro_crew.row_cut import cut_text
 from kiro_crew.security.exfil import redact_exfiltration_urls
 from kiro_crew.security.redaction import redact_credentials
 from kiro_crew.slack.break_point import last_break
@@ -196,11 +197,13 @@ class ForwardedMessage:
     omitted_files: int = 0
 
 
-def _bounded_str(value: object) -> str:
-    return str(value or "")[:_MAX_FILE_FIELD_CHARS]
+def _bounded_str(value: object, limit: int = _MAX_FILE_FIELD_CHARS) -> str:
+    return cut_text(str(value or ""), limit)
 
 
-def forwarded_files_from_slack(raw_files: object) -> tuple[ForwardedFile, ...]:
+def forwarded_files_from_slack(
+    raw_files: object, *, name_max: int = _MAX_FILE_FIELD_CHARS
+) -> tuple[ForwardedFile, ...]:
     """Normalize a Slack ``files`` array into :class:`ForwardedFile` records.
 
     Accepts the file objects Slack attaches to messages (and the compact
@@ -208,8 +211,8 @@ def forwarded_files_from_slack(raw_files: object) -> tuple[ForwardedFile, ...]:
     uses the same keys). Tolerant of malformed entries: non-dict items and
     entries with no usable metadata are skipped. Keeps at most
     ``_MAX_FORWARDED_FILES`` entries and cuts each string field to
-    ``_MAX_FILE_FIELD_CHARS``; :func:`count_forwarded_files` gives the
-    uncapped count.
+    ``_MAX_FILE_FIELD_CHARS`` (the name to *name_max*);
+    :func:`count_forwarded_files` gives the uncapped count.
     """
     result: list[ForwardedFile] = []
     for entry in _usable_file_entries(raw_files):
@@ -221,7 +224,7 @@ def forwarded_files_from_slack(raw_files: object) -> tuple[ForwardedFile, ...]:
             size = 0
         result.append(
             ForwardedFile(
-                name=_bounded_str(entry.get("name") or entry.get("title")),
+                name=_bounded_str(entry.get("name") or entry.get("title"), name_max),
                 mimetype=_bounded_str(entry.get("mimetype")),
                 filetype=_bounded_str(entry.get("filetype")),
                 size=size,
@@ -842,11 +845,16 @@ def build_options_answered_blocks(user_id: str, chosen: list[str], when: float) 
     fallback = _time.strftime("%H:%M UTC", _time.gmtime(epoch))
     who = f"<@{user_id}>" if user_id else "Someone"
     stamp = f" · <!date^{epoch}^{{time}}|{fallback}>"
+    # The agent gets each choice in full, so the card shows it in full. When they
+    # do not all fit (escaped, plus "*", "*" and ", " each), all show as their
+    # buttons did.
+    if sum(len(escape_mrkdwn(choice)) + 4 for choice in chosen) > 2600:
+        chosen = [options_button_label(choice) for choice in chosen]
     # Whole names only, within Slack's ~3000-char context limit, and the time
     # stamp is never the part that gets cut.
     names = ""
     for i, choice in enumerate(chosen):
-        name = f"*{escape_mrkdwn(options_button_label(choice))}*"
+        name = f"*{escape_mrkdwn(choice)}*"
         joined = f"{names}, {name}" if names else name
         if len(joined) > 2600:
             names += f", …{len(chosen) - i} more"

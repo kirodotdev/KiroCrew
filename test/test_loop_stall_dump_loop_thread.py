@@ -15,13 +15,14 @@ import signal
 import subprocess
 import sys
 import textwrap
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from kiro_crew import platform_compat
-from kiro_crew.dashboard import crash_dump_store
+from kiro_crew.dashboard import crash_dump_store, loop_watchdog
 from kiro_crew.dashboard.crash_dump_store import (
     LOOP_THREAD_HEADER,
     LOOP_THREAD_MISSING_NOTE,
@@ -106,6 +107,44 @@ def test_a_stall_writes_the_loop_threads_stack_and_recovery_removes_it(
         # The next write lands right after the header, with no gap.
         os.write(dump_file.fileno(), b"Thread 0x1 (most recent call first):\n")
         assert _content(dump_file) == _HEADER + "Thread 0x1 (most recent call first):\n"
+    finally:
+        wd.stop()
+
+
+def test_the_saved_dump_carries_the_cpu_sample_until_recovery(
+    dump_file: DumpFile, monkeypatch
+) -> None:
+    cpu = "loop thread cpu: 98 of 100 ms; process working set 200 MB"
+    on_file: list[str] = []
+
+    def sample(_tid: int | None) -> list[str]:
+        on_file.append(_content(dump_file))
+        return [cpu]
+
+    monkeypatch.setattr(loop_watchdog, "loop_thread_cpu_line", sample)
+    clock = _Clock()
+    wd = _armed_watchdog(dump_file, clock)
+    try:
+        wd.beat()
+        clock.t += 16.0
+        wd.check()
+        # Sampled once, with the stack already saved: an exit mid-sample keeps it.
+        (before,) = on_file
+        assert LOOP_THREAD_HEADER in before
+        assert _content(dump_file) == f"{before}# {cpu}\n"
+        assert not any(cpu in frame for frame in dump_wedged_frames(dump_file.path))
+        # The alarm's own stack of the loop thread supersedes the block's frames.
+        end = os.lseek(dump_file.fileno(), 0, os.SEEK_CUR)
+        fatal = f"Thread 0x{threading.get_ident():016x} (most recent call first):\n  File fatal\n"
+        os.write(dump_file.fileno(), fatal.encode("utf-8"))
+        for lines in (dump_first_stack_lines(dump_file.path), dump_replay_lines(dump_file.path)[0]):
+            assert lines[1] == f"# {cpu}"
+            assert "File fatal" in lines[3]
+        os.ftruncate(dump_file.fileno(), end)
+
+        wd.beat()
+        wd.check()
+        assert _content(dump_file) == _HEADER
     finally:
         wd.stop()
 
@@ -380,5 +419,6 @@ def test_a_real_alarm_dump_with_more_than_100_threads_holds_the_loop_thread(
     assert proc.returncode == expected, (proc.returncode, proc.stderr, text[-3000:])
     assert text.rstrip().endswith("..."), text[-500:]  # faulthandler cut at 100
     lines = dump_first_stack_lines(dump, max_lines=4)
-    assert lines[1].startswith(LOOP_THREAD_HEADER), lines
+    # Windows has the CPU note between the ``#`` line and the header.
+    assert any(ln.startswith(LOOP_THREAD_HEADER) for ln in lines[1:3]), lines
     assert "wedged_loop_frame" in "\n".join(dump_wedged_frames(dump))

@@ -24,7 +24,7 @@ import functools
 import hashlib
 import logging
 import threading
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from kiro_crew import autonudge
 from kiro_crew.acp.client import AcpError
@@ -34,6 +34,7 @@ from kiro_crew.config import live
 from kiro_crew.llm_helpers import (
     ToolApprovalPolicy,
     acp_error_is_transient,
+    background_session_model,
     stream_and_collect,
 )
 from kiro_crew.member_memory_auth import private_memory_store_for_session
@@ -378,11 +379,13 @@ class WorkflowService:
         workflow_revision: int = 0,
         derived_from_workflow_id: str = "",
         derived_from_revision: int = 0,
+        before_start: Callable[[str], Awaitable[None]] | None = None,
     ) -> str:
         """Register work executed by a trusted host on the shared run substrate.
 
         Host runs publish lifecycle and progress only. Their driver keeps all
         product semantics, including planning, approvals, retries, and cleanup.
+        *before_start* is awaited with the id before the run is registered.
         """
         from kiro_crew.workflow_memory import capture_admission_execution
 
@@ -398,6 +401,8 @@ class WorkflowService:
             expected_store=expected_store,
             execution_context=captured_execution,
         )
+        if before_start is not None:
+            await before_start(run_id)
         handle = RunHandle(
             run_id=run_id,
             name=name or run_id,
@@ -565,9 +570,10 @@ class WorkflowService:
             )
         await self.registry.record_event_async(run_id, event)
 
-    async def pause(self, run_id: str) -> bool:
-        handle = self.registry.get(run_id)
-        if handle is not None:
+    async def pause(self, run_id: str, *, reopen_task_id: Optional[str] = None) -> bool:
+        if reopen_task_id is not None:  # a plan edit holds an ended run paused, no task bound
+            return await self.registry.reopen_host_run_paused_async(run_id, task_id=reopen_task_id)
+        if (handle := self.registry.get(run_id)) is not None:
             handle.task = None
         if not self.registry.set_status(run_id, STATUS_PAUSED, persist=False):
             return False
@@ -581,12 +587,12 @@ class WorkflowService:
         self._host_stream(run_id)
         return await self.bind_task(run_id, task, task_id=task_id)
 
-    async def finish(self, run_id: str, result: Any) -> None:
+    async def finish(self, run_id: str, result: Any, *, duration_s: float = 0.0) -> None:
         stream = self._terminal_stream(run_id)
         if stream is not None:
             await self.registry.record_event_async(
                 run_id,
-                stream.run_finished(self._now_fn(), result=result, duration_s=0.0),
+                stream.run_finished(self._now_fn(), result=result, duration_s=duration_s),
             )
         await self.registry.mark_terminal_async(run_id, STATUS_FINISHED, result=result)
 
@@ -623,9 +629,10 @@ class WorkflowService:
         message: str,
         max_cycles: int = 0,
         notify: Optional[Callable[[str], None]] = None,
+        launch: Any = None,
     ) -> None:
-        """Wire ``ctx.nudge`` → AutoNudge: arm a same-session monitoring loop on
-        the workflow's ORIGINATING session (dashboard slot / channel).
+        """Wire ``ctx.nudge`` → AutoNudge: arm a same-session monitoring loop on the
+        workflow's ORIGINATING session, with its start's right while it holds (``follows_now``).
 
         SECURITY: ``session_key`` is caller-influenced (workflow endpoints derive
         it from the ``X-Session-Key`` header), so this MUST NOT arm a loop
@@ -648,10 +655,8 @@ class WorkflowService:
         """
 
         def _say(msg: str) -> None:
-            if notify is None:
-                return
             try:
-                notify(msg)
+                notify(msg) if notify is not None else None
             except Exception:  # noqa: BLE001 - visibility must never break the run
                 logger.debug("ctx.nudge notify failed", exc_info=True)
 
@@ -669,6 +674,8 @@ class WorkflowService:
             )
             return
 
+        follows_now = lambda: getattr(launch, "follows_now", False) is True  # noqa: E731
+
         async def _arm() -> None:
             try:
                 error = await authorizer(
@@ -676,6 +683,7 @@ class WorkflowService:
                     message=message,
                     idle_secs=idle_secs,
                     max_cycles=max_cycles,
+                    **({"follows": True, "lends": follows_now} if follows_now() else {}),
                 )
             except asyncio.CancelledError:
                 # Drain timeout at run teardown cancelled this wrapper while the
@@ -820,12 +828,10 @@ class WorkflowService:
         # remove it). None → the service default.
         ceiling = clamp_run_timeout(timeout_secs, default=self._timeout_secs)
 
-        # Native ports wired for every run of this service. ``nudge`` bridges
-        # ``ctx.nudge`` to AutoNudge (the port is session-agnostic — the runner
-        # supplies each run's originating session_key at call time; the closure
-        # binds run_id so arms are tracked per run and drained at teardown).
+        # Ports of every run. ``nudge`` bridges ``ctx.nudge`` to AutoNudge with the run's
+        # session_key, its run_id (arms drain at teardown) and its start's right.
         def _nudge(**kw: Any) -> None:
-            self._nudge_port(run_id=run_id, **kw)
+            self._nudge_port(run_id=run_id, launch=launch, **kw)
 
         ports: dict[str, Any] = {"nudge": _nudge}
         session_port = self._session_port
@@ -984,7 +990,10 @@ class WorkflowService:
             try:
                 await memory_scope.prepare(self._context_builder, key)
                 provider, author_is_new, _resumed = await self._sessions.get_or_create(
-                    key, agent="kirocrew-lite", start_priority=start_priority
+                    key,
+                    agent="kirocrew-lite",
+                    model=await asyncio.to_thread(background_session_model),
+                    start_priority=start_priority,
                 )
             except Exception as exc:
                 try:
@@ -1247,12 +1256,14 @@ class WorkflowService:
         fallback_title: str = "",
         fallback_folder_id: str = "",
         launch: Any = None,
+        before_start: Callable[[str], Awaitable[None]] | None = None,
     ) -> dict:
         """Validate + launch a background run; return {run_id} or {error}.
 
         ``timeout_secs`` overrides the wall-clock ceiling for this run only (clamped
         into the runner's bounds). ``launch`` is one the caller read before its own
-        awaits (:meth:`_launch_of`).
+        awaits (:meth:`_launch_of`). ``before_start`` is awaited with the run's id
+        before anything of it runs; when it raises, the run does not start.
         """
         launch = launch or self._launch_of(session_key)
         vr = validate(source)
@@ -1279,6 +1290,8 @@ class WorkflowService:
         default_agent = await self._inherited_agent(memory_scope)
         if self._admission_closed():
             return {"error": "gateway admission is closed", "admission_closed": True}
+        if before_start is not None:
+            await before_start(run_id)
         started = await self._runner(
             run_id,
             timeout_secs=timeout_secs,
@@ -1652,12 +1665,14 @@ class WorkflowService:
         fallback_title: str = "",
         fallback_folder_id: str = "",
         apps_only: bool = False,
+        before_start: Callable[[str], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Run the exact current revision of a named saved workflow.
 
         With *apps_only* (a Crew API app's start) the run starts only when the owner
         allowed apps to run this very revision (:func:`apps_may_run`), judged on the
         same read that supplies the source, and any other workflow is not found.
+        *before_start* is :meth:`start`'s.
         """
         launch = self._launch_of(session_key)
         from kiro_crew.workflow_memory import capture_admission_execution
@@ -1692,6 +1707,7 @@ class WorkflowService:
                 author=author,
                 session_key=session_key or author,
                 execution_context=captured_execution,
+                before_start=before_start,
             )
             if "run_id" in started:
                 started.update(_run_provenance(definition))
@@ -1714,6 +1730,7 @@ class WorkflowService:
             fallback_title=fallback_title,
             fallback_folder_id=fallback_folder_id,
             launch=launch,
+            before_start=before_start,
         )
         if "run_id" in started:
             started.update(_run_provenance(definition))

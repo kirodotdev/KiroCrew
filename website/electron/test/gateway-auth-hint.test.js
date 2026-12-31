@@ -146,7 +146,7 @@ test("no shell module keys anything off the raw URL.port property", () => {
     // This module IS the normalizer, so the raw property is its input.
     "gateway-auth-hint.js",
     "data-home.js",
-    "mochi-session-token.js",
+    "gateway-session-token.js",
     path.join("mochi", "index.js"),
   ]);
 

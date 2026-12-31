@@ -4,11 +4,11 @@ Decomposing a spec, YAML or free text into steps, starting a saved workflow defi
 editing a planned project's steps, and the plan views the dashboard and chat read. A new
 way to build or edit a plan goes here.
 
-Instance fields written: ``_planning_runs``, ``_run_session_keys``, ``_runs``,
+Instance fields written: ``_edit_locks``, ``_planning_runs``, ``_run_session_keys``, ``_runs``,
 ``_start_ids_in_flight``.
 
-Instance fields read: ``_ctx``, ``_plan_task``, ``_sessions``, ``_start_lock``, ``_tasks``,
-``_work_dir``, ``_workspace_dir``.
+Instance fields read: ``_ctx``, ``_plan_task``, ``_sessions``, ``_start_lock``, ``_stop_settles``,
+``_tasks``, ``_work_dir``, ``_workspace_dir``.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from kiro_crew.context_assembly import inclusion
 from kiro_crew.execution_context import ExecutionContext, read_session_execution
@@ -98,6 +98,7 @@ async def plan(
     execution_context: ExecutionContext | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
     include_memory: bool = True,
+    before_start: Callable[[str], Awaitable[None]] | None = None,
 ) -> Project:
     execution = await capture_admission_execution(
         self._ctx,
@@ -237,7 +238,9 @@ async def plan(
         raise
     committed = False
     try:
-        await self._workflow_begin(run, source=workflow_source)
+        # *before_start* comes before the run or the project is kept anywhere: when it
+        # raises, the cleanup below has nothing on disk to take back.
+        await self._workflow_begin(run, source=workflow_source, before_start=before_start)
         await self._workflow_set_plan(
             run,
             pause=True,
@@ -295,8 +298,11 @@ async def start_workflow_definition(
     author: str = "",
     session_key: str = "",
     execution_context: ExecutionContext | None = None,
+    before_start: Callable[[str], Awaitable[None]] | None = None,
 ) -> dict[str, str | bool]:
-    """Execute one saved task-plan revision through the existing TaskRunner."""
+    """Execute one saved task-plan revision through the existing TaskRunner.
+
+    *before_start* is ``WorkflowService.start``'s."""
     del author  # reserved for a future TaskRunner attribution surface
     run = await self.plan(
         str(definition.get("source", "")),
@@ -308,10 +314,11 @@ async def start_workflow_definition(
         workflow_source=str(definition.get("source", "")),
         session_key=session_key,
         execution_context=execution_context,
+        before_start=before_start,
     )
     run.original_input = input_text
-    await self._apersist_runs()
     try:
+        await self._apersist_runs()
         await self.execute_plan(run.task_id)
     except ValueError as exc:
         # Planning owns a durable TaskRunner project and shared workflow run
@@ -322,6 +329,10 @@ async def start_workflow_definition(
         if self._admission_closed():
             return {"error": str(exc), "admission_closed": True}
         return {"error": str(exc)}
+    except Exception:
+        # Not started either, as on a full disk.
+        await self.delete_run(run.task_id)
+        raise
     return {"task_id": run.task_id, "run_id": run.workflow_run_id}
 
 
@@ -331,21 +342,33 @@ def cancel_plan(self: TaskRunner) -> None:
 
 
 async def update_plan(self: TaskRunner, task_id: str, tasks: list[dict]) -> Project:
-    self._require_workflow_ready()
-    run = self._runs.get(task_id)
-    if not run:
-        raise ValueError(f"Run {task_id} not found")
-    if run.status in ("running", "cancelling"):
-        raise ValueError(f"Cannot update plan while {run.status}")
-    previous_source = plan_to_yaml(run.tasks) if run.tasks else ""
-    result = update_plan_tasks(run, tasks)
-    await self._workflow_set_plan(
-        run,
-        pause=run.status == "planned",
-        modified=plan_to_yaml(run.tasks) != previous_source,
-    )
-    await self._apersist_runs()
-    return result
+    """Replace a run's steps; one edit at a time, so a reopen publishes the plan it saved."""
+    # The run's edit lock first, so a step edit sent after this one waits behind it.
+    async with self._edit_locks.setdefault(task_id, asyncio.Lock()), self._start_lock:
+        self._require_workflow_ready()
+        run = self._runs.get(task_id)
+        if not run:
+            raise ValueError(f"Run {task_id} not found")
+        busy = (self._tasks.get(task_id), self._stop_settles.get(task_id))
+        if task_id in self._start_ids_in_flight or any(t and not t.done() for t in busy):
+            raise ValueError("Cannot update plan while the run is starting, running or stopping")
+        if run.status in ("running", "cancelling"):
+            raise ValueError(f"Cannot update plan while {run.status}")
+        previous_source, before = plan_to_yaml(run.tasks) if run.tasks else "", dict(vars(run))
+        result = update_plan_tasks(run, tasks)
+        modified = plan_to_yaml(run.tasks) != previous_source or bool(run.derived_from_workflow_id)
+        if modified:
+            self._mark_workflow_adapted(run)
+        try:
+            await self._apersist_runs()  # plan and lineage (once adapted, always) saved, then published
+        except Exception:  # not a cancel: _apersist_runs raises it once its write has settled
+            vars(run).update(before)  # an edit that is not saved leaves the run as it was
+            raise
+        await self._workflow_set_plan(run, pause=run.status == "planned", modified=modified)
+        await self._workflow_reopen_ended(run)
+        if self._runs.get(task_id) is not run:  # deleted while the edit was being published
+            raise ValueError(f"Run {task_id} not found")
+        return result
 
 
 async def update_task(self: TaskRunner, task_id: str, index: int, updates: dict) -> dict:
@@ -389,16 +412,21 @@ async def update_task(self: TaskRunner, task_id: str, index: int, updates: dict)
         # workflow gate, not an access control mechanism. The gate re-triggers on resume
         # regardless, so removing it is an explicit user decision.
         changes["force_approval"] = approval_flag(updates["force_approval"])
-    previous_source = plan_to_yaml(run.tasks)
-    # Apply atomically
-    for key, value in changes.items():
-        setattr(task, key, value)
-    await self._workflow_set_plan(
-        run,
-        pause=run.status == "planned",
-        modified=plan_to_yaml(run.tasks) != previous_source,
-    )
-    await self._apersist_runs()
+    # Not between a plan edit's save and its reopen; another run's edit does not wait here.
+    async with self._edit_locks.setdefault(run.task_id, asyncio.Lock()):
+        stale = all(t is not task for t in run.tasks)  # a plan edit replaced the steps meanwhile
+        if self._runs.get(run.task_id) is not run or stale or task.status != TaskStatus.PENDING:
+            raise ValueError(f"Task {index} changed while the edit waited")
+        previous_source = plan_to_yaml(run.tasks)
+        # Apply atomically
+        for key, value in changes.items():
+            setattr(task, key, value)
+        await self._workflow_set_plan(
+            run,
+            pause=run.status == "planned",
+            modified=plan_to_yaml(run.tasks) != previous_source,
+        )
+        await self._apersist_runs()
     return {
         "index": task.index,
         "title": task.title,

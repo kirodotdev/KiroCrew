@@ -2,8 +2,7 @@
 
 // Where the desktop agent's panel goes on a display: the spot of the orb the
 // panel rests as, which is the window's top-left corner. Every face grows right
-// and down from it, so the orb, and Stop beside it, never move while a run is
-// live.
+// and down from it, so the orb never moves.
 //
 // - The left edge is the display's center minus half the orb, so the orb is
 //   centered on the display. The display's whole rectangle (`bounds`), not its
@@ -24,8 +23,9 @@
 // `internal`, `bounds`, `workArea`); one that names no bounds is taken as its
 // work area.
 
-/** The orb the panel rests as: as wide as it is tall. The panel's least size. */
-const PANEL_ORB_SIZE = 36;
+/** The orb the panel rests as: as wide as it is tall. The page's own number is
+ *  `--da-orb` (desktopAgentIsland.css). */
+const PANEL_ORB_SIZE = 112;
 /** The gap between the menu bar and the orb, and the least room between the
  *  orb and a side of the work area. */
 const PANEL_EDGE_GAP = 8;

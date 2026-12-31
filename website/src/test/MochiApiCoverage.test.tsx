@@ -658,28 +658,39 @@ describe('mochiApi capture handshake', () => {
 // ── reset ───────────────────────────────────────────────────────────────────
 
 describe('mochiApi reset', () => {
-  it('clears the chat slot BEFORE rewriting settings', async () => {
+  it('asks the app route first and deletes the chat after it answered', async () => {
     const order: string[] = []
-    panelCalls.deleteHistory.mockImplementationOnce(async () => {
-      order.push('history')
-    })
     const { calls } = stubFetch({ json: { ok: true } })
+    panelCalls.deleteHistory.mockImplementationOnce(async () => {
+      order.push(...calls.map(c => c.url), 'history')
+    })
     const seam = await loadSeam()
 
-    await seam.api.resetMochi()
+    expect(await seam.api.resetMochi()).toBe('done')
 
-    order.push(calls[0].url)
-    // History first: if it fails the user still has their settings, which is
-    // the recoverable half.
-    expect(order).toEqual(['history', '/api/apps/mochi/reset'])
+    expect(order).toEqual(['/api/apps/mochi/reset', 'history'])
     expect(calls[0].init?.method).toBe('POST')
   })
 
-  it('throws with the status when the reset route fails', async () => {
-    stubFetch({ ok: false, status: 503 })
+  it.each([
+    ['refused to a person who is not the owner', { ok: false, status: 403, json: { code: 'owner_only' } }],
+    ['failed', { ok: false, status: 503 }],
+  ])('keeps the chat when the reset is %s', async (_label, answer) => {
+    panelCalls.deleteHistory.mockClear()
+    stubFetch(answer)
     const seam = await loadSeam()
 
-    await expect(seam.api.resetMochi()).rejects.toThrow('reset failed: 503')
+    if (answer.status === 403) expect(await seam.api.resetMochi()).toBe('owner_only')
+    else await expect(seam.api.resetMochi()).rejects.toThrow('reset failed: 503')
+    expect(panelCalls.deleteHistory).not.toHaveBeenCalled()
+  })
+
+  it('says when only the chat could not be deleted', async () => {
+    stubFetch({ json: { ok: true } })
+    panelCalls.deleteHistory.mockRejectedValueOnce(new Error('deleteHistory failed: 500'))
+    const seam = await loadSeam()
+
+    expect(await seam.api.resetMochi()).toBe('history_kept')
   })
 })
 

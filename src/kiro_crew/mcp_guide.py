@@ -103,13 +103,14 @@ def _strict_session_key() -> tuple[str, str]:
 
 #: Gateway refusal codes that mean "this turn was not sent from the dashboard"
 #: (``dashboard.handlers.guide._resolve_agent_caller``): not open in a tab, a
-#: message from a messaging channel, a subagent, a scheduled run, an app, or no
-#: session key at all.
+#: message from a messaging channel (a teammate's included), a subagent, a
+#: scheduled run, an app, or no session key at all.
 _OFF_DASHBOARD_CODES = frozenset(
     {
         "no_live_slot",
         "no_dashboard_turn",
         "channel_caller",
+        "channel_teammate_use_dashboard",
         "subagent_caller",
         "unattended_caller",
         "app_caller",
@@ -479,14 +480,23 @@ def _offer_next(d: dict[str, Any], surface: str) -> str:
             "guide's state, repeat anything said before the card, describe the steps, "
             "recap, or offer a reply option that starts it."
         )
-    ack = (
-        " Applying needs the “I understand” box ticked first: say the change needs that "
-        "confirmation."
-        if d.get("widen") or d.get("risk") == "widen"
-        else ""
-    )
+    from kiro_crew.card_channel_words import channel_name
+
+    channel = channel_name(d)
+    if channel:
+        # The owner's own channel message asked and the card is posted there; an
+        # Apply pressed there needs no box, which only the dashboard's card draws.
+        shown, ack = f"Shown in this {channel} conversation above your reply", ""
+    else:
+        shown = "Shown above your reply"
+        ack = (
+            " Applying needs the “I understand” box ticked first: say the change needs that "
+            "confirmation."
+            if d.get("widen") or d.get("risk") == "widen"
+            else ""
+        )
     return (
-        "Shown above your reply, prepared but not applied. Finish any other offers, then "
+        shown + ", prepared but not applied. Finish any other offers, then "
         "write your one reply, in the language of the user's latest message: frame it "
         "briefly; for setup, also give the next step after it." + ack + " Never name or "
         "point at the card's buttons, and do not repeat anything said before the card, "
@@ -1162,10 +1172,30 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
 
     if name == "propose_change":
         body = {"kind": args.get("kind"), "params": args.get("params")}
-        if args.get("reason"):
-            body["reason"] = args["reason"]
+        for field in ("reason", "after_restart_note"):
+            if args.get(field):
+                body[field] = args[field]
         d = _post("/api/cards/agent/propose", body, session_key=sk)
-        return _error_for(name, d) or _render({**d, "next": _offer_next(d, "change")})
+        if d.get("transport_error"):
+            # The reply was lost after the request may have reached the gateway, so
+            # the card can be in the chat; a plain error would make the agent ask again.
+            return redact(
+                f"Error: {d.get('error')}. The outcome is unknown: the card may be in this "
+                "chat. Check it with get_change_status or look at this chat before you ask "
+                "again; if it is there, do not propose it again."
+            )
+        if d.get("error"):
+            from kiro_crew.change_card_asks import refusal_for
+
+            if no_person := refusal_for(d):
+                return no_person
+        if refused := _error_for(name, d):
+            return refused
+        # A joined restart card also holds other chats' changes: say so first, with
+        # this chat's own lines, so they are not read as changes nobody asked for.
+        shared = d.pop("shared_card", None)
+        lead = f"{shared} " if isinstance(shared, str) and shared else ""
+        return _render({**d, "next": lead + _offer_next(d, "change")})
 
     if name == "get_change_status":
         path = "/api/cards/agent/status"
@@ -1184,6 +1214,13 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         if args.get("intro") is not None:
             start_body["intro"] = args.get("intro")
         d = _post("/api/guide/agent/start", start_body, session_key=sk)
+        if d.get("transport_error"):
+            # As for propose_change: the guide can be in the chat after the reply was lost.
+            return redact(
+                f"Error: {d.get('error')}. The outcome is unknown: the guide may be in this "
+                "chat. Check it with guide_status or look at this chat before you ask "
+                "again; if it is there, do not start it again."
+            )
         refused = _error_for(name, d)
         if refused:
             # A refused offer leaves nothing in the chat; say so in the result

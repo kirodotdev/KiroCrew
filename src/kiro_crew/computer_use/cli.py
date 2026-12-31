@@ -95,6 +95,7 @@ from kiro_crew.computer_use.types import (
     TOOL_LIST_APPS,
 )
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.terminal_safe import strip_control_characters
 
 logger = logging.getLogger(__name__)
 
@@ -184,7 +185,7 @@ def _responsible_reading() -> dict[str, str]:
         logger.debug("doctor: gateway lock probe failed", exc_info=True)
     subject = SUBJECT_GATEWAY if gateway_pid else SUBJECT_COMMAND
     app = permissions.responsible_app(gateway_pid or os.getpid())
-    return {**app.as_dict(), KEY_SUBJECT: subject}
+    return {KEY_KIND: app.kind, KEY_NAME: app.name, KEY_SUBJECT: subject}
 
 
 # The report key ``doctor`` adds on a Linux computer where the private desktop applies:
@@ -231,10 +232,10 @@ Commands:
                    Use this on Windows (PowerShell, cmd.exe); the single-quoted
                    --calls form is for POSIX shells (bash, zsh)
   call ... --json  Emit the replies as a JSON array instead of prose
-  setup            Show Computer Use's setup state (driver, install, session,
-                   last check) as JSON. Read-only: installing the driver and
-                   running the check are done in Settings. The session is this
-                   shell's own, which can differ from the gateway's
+  setup            Show Computer Use's setup state (driver, session, last
+                   check) as JSON. Read-only: the check runs in Settings.
+                   The session is this shell's own, which can differ from
+                   the gateway's
 
 A key=value argument is parsed as JSON when it can be (element_index=3,
 screenshot=false, x=120.5) and kept as a plain string otherwise (app=Finder).
@@ -293,8 +294,8 @@ def _cmd_doctor(*, as_json: bool) -> None:
 
     print(f"Platform:      {report['platform']}")
     if report["supported"] and report["reason"]:
-        # Supported with a reason is a setup state (a session with no desktop, a
-        # driver not installed yet): every call refuses with that reason, so a bare
+        # Supported with a reason is a setup state (a session with no desktop, or
+        # one the driver cannot use): every call refuses with that reason, so a bare
         # "yes" would say the opposite of what the next call does.
         print(f"Supported:     yes, but no call runs until this is fixed: {report['reason']}")
     elif report["supported"]:
@@ -425,9 +426,8 @@ def build_doctor_report() -> dict:
 def _private_desktop_report(state: dict) -> "dict[str, Any] | None":
     """The private desktop's part of the report, or ``None`` where it does not apply.
 
-    Only on Linux, only where Settings would show it (never while the key is off under
-    the open-source driver), and only while the key is on or no desktop session the
-    native driver can use is found here: a real desktop always wins. Read from
+    Only on Linux, and only while the key is on or no desktop session the built-in
+    driver can use is found here: a real desktop always wins. Read from
     the host through this process's owner, which is never armed here, so nothing
     starts. ``None`` on any failure: this part is advice, and the probe it rides in must
     still answer.
@@ -437,8 +437,6 @@ def _private_desktop_report(state: dict) -> "dict[str, Any] | None":
     try:
         from kiro_crew.computer_use import private_desktop, private_desktop_setup
 
-        if private_desktop_setup.offer_withheld(state):
-            return None
         on = enable_state.virtual_desktop(state)
         checked = private_desktop_setup.host_check(private_desktop.get_shared(), on, fresh=False)
     except Exception:
@@ -498,6 +496,15 @@ def _state_path() -> object:
         return "(unresolved)"
 
 
+def _terminal_text(text: str) -> str:
+    """A tool reply as the terminal is given it: no control characters, no CR.
+
+    Window titles and accessibility text are the apps' own, so a code in one would
+    drive the terminal; newlines and tabs stay, so the rendered rows keep their shape.
+    """
+    return strip_control_characters(text).replace("\r", "")
+
+
 def _cmd_apps() -> None:
     """Print the on-screen application list, through the SAME gate as ``call``.
 
@@ -514,7 +521,7 @@ def _cmd_apps() -> None:
     the TCC state and the agent spec's backend projection, never the window list)
     is still the ungated way to find out why the feature is off.
     """
-    print(tools.dispatch_tool(TOOL_LIST_APPS, {}, session_key=_session_key()))
+    print(_terminal_text(tools.dispatch_tool(TOOL_LIST_APPS, {}, session_key=_session_key())))
 
 
 def _cmd_call(argv: list[str]) -> None:
@@ -568,7 +575,7 @@ def _cmd_call(argv: list[str]) -> None:
                 # Only label in a batch: a single call's reply should be pasteable
                 # as-is, and a header would corrupt a copy of the rendered tree.
                 print(f"── {position + 1}/{len(results)} {entry[_CALL_KEY_TOOL]} ──")
-            print(entry["text"])
+            print(_terminal_text(str(entry["text"])))
     if failed:
         sys.exit(_EXIT_PROBLEM)
 
@@ -695,7 +702,8 @@ def _parse_kv_args(tokens: list[str]) -> dict[str, Any]:
             raise ValueError(f"expected key=value, got {token!r}")
         if key in parsed:
             raise ValueError(f"{key} given twice")
-        parsed[key] = _coerce(raw)
+        # A text for an app stays as it is: a number would lose the line break after it.
+        parsed[key] = raw if key in (tools.ARG_TEXT, tools.ARG_VALUE) else _coerce(raw)
     return parsed
 
 

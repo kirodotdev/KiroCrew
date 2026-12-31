@@ -30,7 +30,6 @@ compatibility.
 
 from __future__ import annotations
 
-import copy
 import hashlib
 import logging
 import threading
@@ -39,6 +38,7 @@ from typing import Any, Iterable
 from kiro_crew.apps.builtin_host_grants import config_top_keys as _builtin_config_top_keys
 from kiro_crew.config import schema_check
 from kiro_crew.config.fields import _coerce_bool
+from kiro_crew.user_json import copy_json_document
 
 # Top-level config.json sections an app owns and reads from the file directly,
 # with no modelled field in this core. Installed apps and companion plugins add
@@ -79,7 +79,7 @@ _APP_OWNED_TOP_KEYS: frozenset = _builtin_config_top_keys()
 #     (``cfg.raw.get("voice_reply")``), and also by
 #     telegram/transport_dispatch.py (``raw.get("voice_reply")``). No
 #     SCHEMA_REGISTRY entry.
-#   * connections -- the Connections block. The Settings → Connections OAuth app form
+#   * connections -- the Connections block. The Settings → Connections & MCP OAuth app form
 #     writes ``connections.oauth_clients.<slug>.client_id``
 #     (dashboard/handlers/connections.py::_write_oauth_client), read back by
 #     connections/oauth_clients.py::_config_client_id; the
@@ -213,6 +213,12 @@ def _is_own_default(value: object, default: object) -> bool:
     flag's ``False`` is not read as a numeric ``0`` default or the reverse.
     """
     return isinstance(value, bool) == isinstance(default, bool) and value == default
+
+
+#: Deprecated fields no owner is told about: they change nothing, and Kiro Crew wrote them
+#: itself. Earlier builds saved ``agent.kas_bundle`` with an API key and from the engine
+#: switch; ``loader_builders._note_kas_bundle_ignored`` logs a saved one.
+_IGNORED_AND_SELF_WRITTEN = frozenset({"agent.kas_bundle"})
 
 
 def _get_help_text(schema: dict, dot_path: str) -> str:
@@ -352,9 +358,9 @@ def _actual_type_name(value: object) -> str:
 #:   never repaired to ``""``: the section builder passes it through and
 #:   ``RelaySettings.validate`` refuses it, naming the setting.
 #:
-#: * ``dashboard.feature_previews``: absent turns ``installed_app_crew_api`` on
-#:   (``FEATURE_PREVIEW_DEFAULT_ON``), so repairing a ``false`` written in place of the
-#:   map to absent would turn it ON. Preserved, the loader
+#: * ``dashboard.feature_previews``: absent turns the ``FEATURE_PREVIEW_DEFAULT_ON``
+#:   previews on, so repairing a ``false`` written in place of the map to absent would
+#:   turn them ON. Preserved, the loader
 #:   (``loader_builders._feature_previews``) reads a value that is not an object as
 #:   every default-on preview off.
 #:
@@ -531,7 +537,7 @@ class ConfigCache:
         """
         with self._lock:
             if self._entry is not None and self._entry[0] == fingerprint:
-                return copy.deepcopy(self._entry[1])
+                return copy_json_document(self._entry[1])
         return None
 
     def get_with_sidecar(self, fingerprint: tuple) -> tuple[dict, dict, str | None] | None:
@@ -559,8 +565,8 @@ class ConfigCache:
         with self._lock:
             if self._entry is not None and self._entry[0] == fingerprint:
                 return (
-                    copy.deepcopy(self._entry[1]),
-                    copy.deepcopy(self._entry[2]),
+                    copy_json_document(self._entry[1]),
+                    copy_json_document(self._entry[2]),
                     self._entry[3],
                 )
         return None
@@ -597,8 +603,8 @@ class ConfigCache:
                 return False
             self._entry = (
                 fingerprint,
-                copy.deepcopy(data),
-                copy.deepcopy(sidecar or {}),
+                copy_json_document(data),
+                copy_json_document(sidecar or {}),
                 content_digest,
             )
             return True
@@ -671,7 +677,9 @@ def prime_extension_config_keys() -> None:
     This is synchronous startup work. Callers invoke it before creating an
     asyncio event loop; validation itself remains an in-memory-only consumer.
     """
-    from kiro_crew.apps.manager import refresh_app_config_keys
+    # The owner, not the ``apps.manager`` facade: the scan needs only the records, and
+    # the facade's install and lifecycle owners would load in every MCP helper at start.
+    from kiro_crew.apps.manager_records import refresh_app_config_keys
     from kiro_crew.platform.discovery import refresh_installed_plugin_config_keys
 
     refresh_app_config_keys()
@@ -762,7 +770,7 @@ def validate_config_data(data: dict) -> dict:
     # writer serializes every field, so a config Kiro Crew has just created
     # already carries it, and the loader would warn about its own write.
     for entry in SCHEMA_REGISTRY:
-        if not entry.deprecated:
+        if not entry.deprecated or entry.path in _IGNORED_AND_SELF_WRITTEN:
             continue
         parts = entry.path.split(".")
         # Check if the deprecated key is present in data
@@ -942,6 +950,24 @@ def validate_config_data(data: dict) -> dict:
         from kiro_crew.config.sections_dashboard import ALL_CHATS_OFF
 
         dashboard["default_approval_mode"] = ALL_CHATS_OFF
+
+    # 3h. A start mode of Ask Kiro Crew nobody can read becomes the strictest one here: the
+    # enum check would drop it, and an absent one is the default, which is wider. So does a
+    # section that is no object: the type check would drop it with the mode it may have held.
+    if not isinstance(data.get("computer_use", {}), dict):
+        logger.warning("Config: computer_use is not a JSON object; using its defaults")
+        data["computer_use"] = {"desktop_agent": None}
+    computer_use = data.get("computer_use", {})
+    if not isinstance(computer_use.get("desktop_agent", {}), dict):
+        computer_use["desktop_agent"] = {"start_mode": None}
+    panel = computer_use.get("desktop_agent", {})
+    if "start_mode" in panel:
+        from kiro_crew.config.sections_computer_use import desktop_agent_start_mode
+
+        read = desktop_agent_start_mode(panel["start_mode"])
+        if read != panel["start_mode"]:
+            logger.warning("Config: unknown computer_use.desktop_agent.start_mode; using %s", read)
+            panel["start_mode"] = read
 
     # 4. Preserve numeric values written by older config writers.
     _coerce_legacy_numeric_values(data, JSON_SCHEMA)

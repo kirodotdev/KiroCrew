@@ -7,13 +7,51 @@
  * (`runtime/desktop-agent/panel-window.js`, `fitSize`); it never animates
  * itself, since the surface does.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import './desktopAgentIsland.css'
 
 /** The attribute on `<html>` that clears the document's background. index.html
  *  sets it, and holds the rule it selects, before the first paint. */
 export const ISLAND_DOCUMENT_ATTR = 'data-desktop-agent-island'
+
+/** The panel's window is a rectangle and its faces are round, so its corners are
+ *  clear, and macOS gives a click on them to this window all the same. While the
+ *  pointer is over one the app lets clicks through (`desktopAgentAPI.passClicks`),
+ *  and the moves still come here. Where the pointer is, the browser says: every
+ *  box from *frame* in has the face's round corners. It is asked again as the
+ *  face changes size under a pointer that rests. */
+export function useClearCorners(frame: RefObject<HTMLElement | null>, inView: boolean, passClicks: ((on: boolean) => void) | undefined): void {
+  useEffect(() => {
+    const el = frame.current
+    if (!el || !inView || !passClicks) return
+    let passing = false
+    let at: { x: number; y: number; held: boolean } | null = null
+    const tell = (on: boolean) => {
+      if (on === passing) return
+      passing = on
+      passClicks(on)
+    }
+    const move = (e: PointerEvent) => {
+      // What a button went down on has it until it comes up.
+      at = { x: e.clientX, y: e.clientY, held: e.buttons !== 0 }
+      if (!at.held) tell(!el.contains(e.target as Node))
+    }
+    const gone = () => { at = null; tell(false) }
+    const again = () => { if (at && !at.held) tell(!el.contains(document.elementFromPoint(at.x, at.y))) }
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(again)
+    sizes?.observe(el)
+    const heard = ['pointermove', 'pointerdown', 'pointerup', 'pointercancel'] as const
+    for (const type of heard) window.addEventListener(type, move, true)
+    document.documentElement.addEventListener('pointerleave', gone)
+    return () => {
+      sizes?.disconnect()
+      for (const type of heard) window.removeEventListener(type, move, true)
+      document.documentElement.removeEventListener('pointerleave', gone)
+      tell(false)
+    }
+  }, [frame, inView, passClicks])
+}
 
 /** Marks the document as the island's while the page is mounted, which
  *  index.html already did for the panel's own path. */
@@ -39,6 +77,52 @@ export const WINDOW_GROW_WAIT_MS = 2_000
  *  and height caps, the mark caption's width. */
 export const ROOM_WIDTH_VAR = '--da-room-w'
 export const ROOM_HEIGHT_VAR = '--da-room-h'
+
+/** The icon's size, as drawn, and the way to the pill beside it. */
+const iconSize = () => document.querySelector('[data-desktop-agent-icon]')?.getBoundingClientRect().width ?? 0
+const WAY = 8
+/** The widest pill, and the narrowest, in which Stop is whole and the rest scrolls. */
+const WIDEST_PILL = 352
+const LEAST_PILL = 88
+
+/** The room for a pill between the icon and the display's right edge, in CSS pixels, or null
+ *  where the widest pill fits, or not even Stop: a window without that room moves left for the
+ *  pill, and the icon with it. The window's places are points: the page's zoom apart. */
+function roomBeside(): number | null {
+  const zoom = window.outerWidth / window.innerWidth || 1
+  const { availLeft = 0, availWidth } = window.screen as Screen & { availLeft?: number }
+  const room = Math.floor((availLeft + availWidth - window.screenX) / zoom) - Math.ceil(iconSize()) - WAY
+  return room >= LEAST_PILL && room < WIDEST_PILL ? room : null
+}
+
+/** What the frame of a window that keeps its left edge (*stays*) tells its faces: that room, as
+ *  their width's limit, so on a small display or at a large zoom they wrap in it, at the height
+ *  that takes, and the icon does not move. Read again with each size, zoom and place the page
+ *  hears of. */
+export function useRoomBeside(stays: boolean): CSSProperties | undefined {
+  const [room, setRoom] = useState<number | null>(null)
+  useLayoutEffect(() => {
+    if (!stays) return
+    const read = () => setRoom(roomBeside())
+    read()
+    window.addEventListener('resize', read)
+    return () => window.removeEventListener('resize', read)
+  }, [stays])
+  return room === null ? undefined : { [ROOM_WIDTH_VAR]: `${room}px` } as CSSProperties
+}
+
+/** Tells the window the size of the icon with *pill* beside it (*set*), and answers with the room
+ *  that leaves the pill. A pill of 1 pt has drawn back: the window holds the icon alone. */
+export function besideIcon(pill: IslandSize, set: (size: IslandSize) => unknown): unknown {
+  const icon = Math.ceil(iconSize())
+  const beside = pill.width > 1 ? icon + WAY : 0
+  // A pill that keeps its top while its hint comes (`HideTip.top`) is not centered on the icon.
+  const top = Number.parseFloat(document.querySelector<HTMLElement>('[data-desktop-agent-beside]')?.style.paddingTop ?? '') || 0
+  return Promise.resolve(set({ width: beside + (beside ? pill.width : icon), height: Math.max(icon, Math.ceil(top + pill.height)) })).then(value => {
+    const room = roomIn(value)
+    return room ? { width: beside ? Math.max(1, room.width - beside) : 1, height: Math.max(1, room.height - top) } : value
+  })
+}
 
 /** Tells the window a size. Resolves once the window has taken it, when the
  *  bridge says so: `false` is a no (refused, or replaced by a newer size), a

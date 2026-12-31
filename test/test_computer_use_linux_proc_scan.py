@@ -19,6 +19,7 @@ import pytest
 
 from kiro_crew.computer_use import desktop_session
 from kiro_crew.computer_use import linux_session as ls
+from kiro_crew.computer_use import x11_discovery as xd
 
 
 def _proc(tmp_path: Path, *entries: tuple[str, bytes | None, bytes]) -> str:
@@ -193,3 +194,84 @@ def test_a_scan_that_did_not_finish_gives_no_route(
         ls.R_PROC_SCAN.format(display=":97"),
     )
     assert ls.capabilities(verdict) == dict(desktop_session.NO_CAPS)
+
+
+#: The uid the desktop's processes belong to below, and another user's.
+_ME, _OTHER = 4001, 4002
+
+
+@pytest.fixture
+def owners(monkeypatch: pytest.MonkeyPatch) -> dict[str, int | None]:
+    """The owner of each entry by pid; one not listed is another user's."""
+    by_pid: dict[str, int | None] = {}
+    monkeypatch.setattr(ls, "_process_uid", lambda entry: by_pid.get(entry.name, _OTHER))
+    return by_pid
+
+
+def _crowded(tmp_path: Path, server: bytes) -> str:
+    """This user's X *server* on ``:1`` beside three processes of another user."""
+    others = [(str(pid), b"sleep", b"sleep\0") for pid in (11, 12, 13)]
+    return _proc(tmp_path, *others, ("900", server, b"/usr/bin/" + server + b"\0:1\0"))
+
+
+def test_other_users_processes_do_not_use_up_the_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owners: dict[str, int | None]
+) -> None:
+    owners["900"] = _ME
+    root = _crowded(tmp_path, b"Xwayland")
+    monkeypatch.setattr(ls, "MAX_PROC_SCAN", 1)
+    assert ls.xwayland_names_display(1, proc_root=root, uid=_ME)
+    assert not ls.xwayland_names_display(2, proc_root=root, uid=_ME)
+    # An entry that ended before its owner was read is nobody's, so it does not count.
+    owners["13"] = None
+    assert not ls.xwayland_names_display(2, proc_root=root, uid=_ME)
+    # One more process of this user is past the cap.
+    owners["13"] = _ME
+    with pytest.raises(ls.ProcScanIncomplete):
+        ls.xwayland_names_display(2, proc_root=root, uid=_ME)
+
+
+def test_a_plain_x11_display_opens_on_a_host_full_of_other_users_processes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owners: dict[str, int | None]
+) -> None:
+    owners["900"] = _ME
+    root = _crowded(tmp_path, b"Xvnc")
+    monkeypatch.setattr(ls, "MAX_PROC_SCAN", 1)
+    found = xd.user_x_servers(
+        proc_root=root,
+        uid=_ME,
+        deadline=1e9,  # flake-ok: a deadline on the counting clock, never a real wait
+        clock=_Ticks(),
+    )
+    assert found == {1: ""}
+
+    class Opened(Exception):
+        pass
+
+    def opener(env: Any, **_kw: Any) -> Any:
+        raise Opened
+
+    with pytest.raises(Opened):
+        ls.connect(
+            {"DISPLAY": ":1"},
+            deadline=1e9,  # flake-ok: a deadline on the counting clock, never a real wait
+            clock=_Ticks(),
+            proc_root=root,
+            uid=_ME,
+            open_display=opener,
+        )
+
+
+def test_the_deadline_covers_other_users_processes(
+    tmp_path: Path, owners: dict[str, int | None]
+) -> None:
+    owners["900"] = _ME
+    root = _crowded(tmp_path, b"Xwayland")
+    with pytest.raises(ls.ProcScanIncomplete):
+        ls.xwayland_names_display(
+            2,
+            proc_root=root,
+            uid=_ME,
+            deadline=2.5,  # flake-ok: a deadline on the counting clock, never a real wait
+            clock=_Ticks(),
+        )

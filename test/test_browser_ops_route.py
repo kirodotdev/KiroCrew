@@ -41,7 +41,10 @@ def _fresh_hub() -> Any:
 
 
 def _request(body: dict[str, Any] | None, *, internal: bool = True) -> Any:
-    req = make_mocked_request("POST", "/api/browser/op")
+    # The browser tool sends its key in the header and the body alike (session_key_match).
+    key = body.get("session_key") if isinstance(body, dict) else None
+    headers = {"X-Session-Key": key} if isinstance(key, str) and key else {}
+    req = make_mocked_request("POST", "/api/browser/op", headers=headers)
     if internal:
         req["internal_auth"] = True
     if body is not None:
@@ -160,7 +163,7 @@ async def test_a_repair_it_starts_is_its_own_code_with_the_retry_hint(
     app = web.Application()
     state = object()
     app["state"] = state
-    req = make_mocked_request("POST", "/api/browser/op", app=app)
+    req = make_mocked_request("POST", "/api/browser/op", app=app, headers={"X-Session-Key": "k"})
     req["internal_auth"] = True
     req._read_bytes = json.dumps({"op": "snapshot", "session_key": "k"}).encode()
     body = json.loads((await mod.api_browser_op(req)).body)
@@ -191,7 +194,7 @@ async def test_an_op_while_an_install_job_runs_is_told_to_retry_not_to_install(
 
     app = web.Application()
     app["state"] = _State()
-    req = make_mocked_request("POST", "/api/browser/op", app=app)
+    req = make_mocked_request("POST", "/api/browser/op", app=app, headers={"X-Session-Key": "k"})
     req["internal_auth"] = True
     req._read_bytes = json.dumps({"op": "snapshot", "session_key": "k"}).encode()
     body = json.loads((await mod.api_browser_op(req)).body)
@@ -1639,7 +1642,9 @@ async def test_the_dashboard_under_a_name_the_gateway_trusts_is_never_requested(
     app["allowed_origins"] = own
 
     async def _op(op: str, args: dict[str, Any]) -> dict[str, Any]:
-        req = make_mocked_request("POST", "/api/browser/op", app=app)
+        req = make_mocked_request(
+            "POST", "/api/browser/op", app=app, headers={"X-Session-Key": "k"}
+        )
         req["internal_auth"] = True
         req._read_bytes = json.dumps({"op": op, "session_key": "k", "args": args}).encode()
         return json.loads((await mod.api_browser_op(req)).body)
@@ -1679,7 +1684,9 @@ async def test_a_host_name_that_resolves_inward_is_never_requested(
     _no_stream(monkeypatch)
 
     async def _op(op: str, args: dict[str, Any]) -> dict[str, Any]:
-        req = make_mocked_request("POST", "/api/browser/op", app=web.Application())
+        req = make_mocked_request(
+            "POST", "/api/browser/op", app=web.Application(), headers={"X-Session-Key": "k"}
+        )
         req["internal_auth"] = True
         req._read_bytes = json.dumps({"op": op, "session_key": "k", "args": args}).encode()
         return json.loads((await mod.api_browser_op(req)).body)
@@ -1729,3 +1736,28 @@ async def test_the_landing_reads_the_remote_address_of_the_tab_the_daemon_is_on(
     ctx = mod.build_context("k", _Sup(), hub)
     assert await ctx.landing_inward("http://nowhere.example/") is True
     assert asked == [("T-new", "nowhere.example")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [("act", "read_only"), ("read_only", "act"), ("act", "unknown"), ("read_only", "unknown")],
+)
+async def test_mode_changed_inside_window_lock_refuses_op(
+    monkeypatch: pytest.MonkeyPatch,
+    before: str,
+    after: str,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    monkeypatch.setattr(mod, "slot_app", lambda *_: "shop")
+    monkeypatch.setattr(mod, "app_browser_sites", lambda _: ())
+    monkeypatch.setattr(
+        mod.browser_sites,
+        "app_browser_mode",
+        lambda _: after if windows.window_lock("k").locked() else before,
+    )
+    resp = await mod.api_browser_op(_request({"op": "snapshot", "args": {}, "session_key": "k"}))
+    body = json.loads(resp.body)
+    assert body["code"] == "read_only_app" and "mode changed; try again" in body["error"]
+    assert not sup.calls

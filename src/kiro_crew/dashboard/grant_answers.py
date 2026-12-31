@@ -32,6 +32,9 @@ channel opened or steered, or on one that reads the end of a workflow run channe
 started. A card that may be answered neither way still shows: an organisation's web
 ``ask`` (``_no_auto_approve``).
 
+An **owner action** an app's tool asks for (``owner_actions``) is answered as an override
+card at the ``approve_for_me`` stop, through :func:`owner_action_answered_by`.
+
 Which mode answers an override card is the rule's own scope stop
 (:mod:`kiro_crew.security.deny_scope`): the rule applies, and its card shows, in
 every mode from Normal up to its stop; a mode above the stop answers it.
@@ -46,7 +49,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from kiro_crew.aws_vend import hold as aws_hold
+from kiro_crew import person_ask
 from kiro_crew.dashboard import answering_mode, session_approvals
 from kiro_crew.dashboard.deny_override import (
     call_is_agents_own,
@@ -156,10 +159,26 @@ def deny_rule_mode(state: Any, slot: Any, turn: Any) -> str:
 
     if not takes_answers(slot, turn):
         return deny_scope.STOP_NORMAL
+    from kiro_crew.cron_service import run_mode
+
     mode = effective_chat_mode(state, slot, turn).mode
+    if mode != ANSWERED_BY_YOLO and run_mode.routine_trusts(slot):
+        return ANSWERED_BY_TRUST
     if mode == ANSWERED_BY_APPROVE_FOR_ME and not turn_is_owners(slot):
         return deny_scope.STOP_NORMAL
     return mode
+
+
+def _person_only(turn: Any) -> bool:
+    """The turn's ``_no_auto_approve`` mark, ``False`` before its first permission request.
+
+    An owner action can be asked from a tool call before the turn ever raised a permission
+    request, when the running turn has not bound the mark yet (``turn_locals`` raises).
+    """
+    try:
+        return bool(getattr(turn, "_no_auto_approve", False))
+    except UnboundLocalError:
+        return False
 
 
 def override_answered_by(
@@ -175,7 +194,7 @@ def override_answered_by(
     call is also one only a person may approve (``_no_auto_approve``): one card then
     asks for both. A missing *stop* reads as YOLO, so no mode answers.
     """
-    if not key or not takes_answers(slot, turn) or getattr(turn, "_no_auto_approve", False):
+    if not key or not takes_answers(slot, turn) or _person_only(turn):
         return ""
     mode = deny_rule_mode(state, slot, turn)
     if not deny_scope.applies_in(stop, mode):
@@ -186,6 +205,27 @@ def override_answered_by(
     if kept and session_approvals.covers(slot, session_approvals.deny_kind(key)):
         return ANSWERED_BY_SESSION
     return ""
+
+
+#: The key an owner action is judged under in :func:`override_answered_by`: an ask that
+#: is no deny rule, so no rule's own stop or held set applies to it.
+OWNER_ACTION_KEY = "owner-action"
+#: Its stop: the card shows in Normal, Reads and "Approve for me", which answer no
+#: confirm-only ask either; "Trust all tools" and a live YOLO answer it.
+OWNER_ACTION_STOP = deny_scope.STOP_APPROVE_FOR_ME
+
+
+def owner_action_answered_by(state: Any, slot: Any, turn: Any, event: Any) -> str:
+    """The mode that answers an owner action an app's tool asked for, or ``""``.
+
+    The same answer :func:`override_answered_by` gives a refusal at
+    :data:`OWNER_ACTION_STOP`, through that one function: a live YOLO or the chat's own
+    owner-set "Trust all tools" for every call whose ask follows the chat's mode (a
+    sub-agent's and a background turn's too), and nothing on a card's turn, a Bot's job turn, a turn the owner did not send,
+    a chat no person drives or a turn reading a channel run's end. *event* says whose
+    call it is (``child_calls_marked``, ``sub_session_id``, ``native_child_call``).
+    """
+    return override_answered_by(state, slot, turn, OWNER_ACTION_KEY, event, stop=OWNER_ACTION_STOP)
 
 
 #: The card field marking a waiting card a live YOLO would not have drawn: a
@@ -254,7 +294,7 @@ def yolo_would_answer(slot: Any, turn: Any, *, override_card: bool) -> bool:
     if getattr(turn, "_card_origin", False):
         return False
     term = getattr(turn, "_web_ask", "x")
-    if term not in ("", soft_confirm.TERM, aws_hold.TERM):
+    if term not in ("", soft_confirm.TERM, *person_ask.MODE_TERMS):
         return False
     if override_card:
         return slot_takes_chat_mode(slot) and takes_answers(slot, turn)
@@ -265,9 +305,10 @@ def yolo_would_answer(slot: Any, turn: Any, *, override_card: bool) -> bool:
 
 def trust_would_answer(slot: Any, turn: Any) -> bool:
     """Whether Trust would have drawn no card for this person-only card: a first use of
-    an AWS identity under no held Bot limit, on a turn Trust answers."""
+    an AWS identity, or a call Kiro Agent's safety check flagged, under no held Bot limit,
+    on a turn Trust answers."""
     return (
-        getattr(turn, "_web_ask", "") == aws_hold.TERM
+        getattr(turn, "_web_ask", "") in person_ask.MODE_TERMS
         and not getattr(turn, "_bot_limit_held", True)
         and takes_answers(slot, turn)
     )

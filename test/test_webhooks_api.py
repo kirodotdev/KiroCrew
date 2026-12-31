@@ -100,6 +100,95 @@ class TestEveryStoreTouchingHandlerIsGuarded:
         ), "these handlers touch a store but lack @_store_failure_guard: " + ", ".join(unguarded)
 
 
+class TestARefusedSignedCallCanBeRetried:
+    """A signed call refused 409 or 429 started nothing, so its unchanged retry runs
+    once the reason is gone; a signed call that did start a run is still a replay."""
+
+    @staticmethod
+    def _signed(raw: str, secret: str, session_key: str, stamp: int):
+        return _req(
+            "POST",
+            "/api/hooks/agent",
+            {"message": "go", "sessionKey": session_key},
+            headers={"Authorization": f"Bearer {raw}"},
+            sign_with=secret,
+            timestamp=stamp,
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_retry_of_a_session_busy_call_is_accepted(self, wired, monkeypatch):
+        # The mocked run never returns its permit, so each test gets its own pool.
+        monkeypatch.setattr(H, "_hook_semaphore", asyncio.Semaphore(H._HOOK_MAX_CONCURRENT))
+        monkeypatch.setattr(H, "_run_hook_agent", AsyncMock(return_value=None))
+        raw, secret, _entry = webhooks.token_store().create("Review Bot")
+        session_key = f"{H._HOOK_SESSION_PREFIX}busy-retry"
+        stamp = int(time.time())
+        H._hook_inflight_sessions.add(session_key)
+        try:
+            refused = await H.api_hooks_agent(self._signed(raw, secret, session_key, stamp))
+        finally:
+            H._hook_inflight_sessions.discard(session_key)
+        assert refused.status == 409, "premise: the first call was refused session_busy"
+
+        retry = await H.api_hooks_agent(self._signed(raw, secret, session_key, stamp))
+        assert retry.status == 200
+
+    @pytest.mark.asyncio
+    async def test_the_retry_of_a_capacity_reached_call_is_accepted(self, wired, monkeypatch):
+        # The mocked run never returns its permit, so each test gets its own pool.
+        monkeypatch.setattr(H, "_hook_semaphore", asyncio.Semaphore(H._HOOK_MAX_CONCURRENT))
+        monkeypatch.setattr(H, "_run_hook_agent", AsyncMock(return_value=None))
+        raw, secret, _entry = webhooks.token_store().create("Review Bot")
+        session_key = f"{H._HOOK_SESSION_PREFIX}full-retry"
+        stamp = int(time.time())
+        full = MagicMock()
+        full.locked.return_value = True
+        with patch.object(H, "_hook_semaphore", full):
+            refused = await H.api_hooks_agent(self._signed(raw, secret, session_key, stamp))
+        assert refused.status == 429, "premise: the first call was refused capacity_reached"
+
+        retry = await H.api_hooks_agent(self._signed(raw, secret, session_key, stamp))
+        assert retry.status == 200
+
+    @pytest.mark.asyncio
+    async def test_the_retry_of_a_memory_unavailable_call_is_accepted(self, wired, monkeypatch):
+        # The mocked run never returns its permit, so each test gets its own pool.
+        monkeypatch.setattr(H, "_hook_semaphore", asyncio.Semaphore(H._HOOK_MAX_CONCURRENT))
+        monkeypatch.setattr(H, "_run_hook_agent", AsyncMock(return_value=None))
+        raw, secret, _entry = webhooks.token_store().create("Review Bot")
+        session_key = f"{H._HOOK_SESSION_PREFIX}memory-retry"
+        stamp = int(time.time())
+        real_load = H._load_hook_execution
+        calls = []
+
+        def load_once_failing(key):
+            calls.append(key)
+            if len(calls) == 1:
+                raise OSError("store busy")
+            return real_load(key)
+
+        monkeypatch.setattr(H, "_load_hook_execution", load_once_failing)
+        refused = await H.api_hooks_agent(self._signed(raw, secret, session_key, stamp))
+        assert refused.status == 503, "premise: the first call was refused memory_unavailable"
+
+        retry = await H.api_hooks_agent(self._signed(raw, secret, session_key, stamp))
+        assert retry.status == 200
+
+    @pytest.mark.asyncio
+    async def test_the_replay_of_a_call_that_started_a_run_is_refused(self, wired, monkeypatch):
+        # The mocked run never returns its permit, so each test gets its own pool.
+        monkeypatch.setattr(H, "_hook_semaphore", asyncio.Semaphore(H._HOOK_MAX_CONCURRENT))
+        monkeypatch.setattr(H, "_run_hook_agent", AsyncMock(return_value=None))
+        raw, secret, _entry = webhooks.token_store().create("Review Bot")
+        session_key = f"{H._HOOK_SESSION_PREFIX}ran-once"
+        stamp = int(time.time())
+        accepted = await H.api_hooks_agent(self._signed(raw, secret, session_key, stamp))
+        assert accepted.status == 200, "premise: the first call started a run"
+
+        replay = await H.api_hooks_agent(self._signed(raw, secret, session_key, stamp))
+        assert (replay.status, (await _payload(replay))["code"]) == (401, "signature_rejected")
+
+
 class TestOneTurnPerSessionKey:
     """A second concurrent call on the same sessionKey must be refused.
 

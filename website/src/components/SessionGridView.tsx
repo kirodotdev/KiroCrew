@@ -19,6 +19,7 @@ import { errMessage } from '../utils/thunkError'
 import { includesFolded } from '../utils/fuzzyMatch'
 import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
 import { useAppDispatch, useAppSelector } from '../store'
+import { selectAwaitsSocketList } from '../store/dashboardSlice'
 import { requestSlotFolderOpen } from '../store/chatSlice'
 import { crewModeView } from '../lib/crewMode'
 import { isSplitChord } from '../hooks/splitChord'
@@ -161,7 +162,9 @@ export default function SessionGridView({
   const slots: Slot[] = useAppSelector((s) => s.dashboard.slots)
   // A row the store holds before any whole list arrived (a resume or create), or a
   // list the gateway labels partial while it restores, names too few sessions to prune by.
-  const slotsComplete = useAppSelector((s) => s.dashboard.slotsLoaded && !s.dashboard.slotsListPartial)
+  // So may a list read over HTTP before this socket sent its own: it carries no label.
+  const slotsComplete = useAppSelector((s) =>
+    s.dashboard.slotsLoaded && !s.dashboard.slotsListPartial && !selectAwaitsSocketList(s) && !s.dashboard.slotsListUnconfirmed)
 
   // Once the slot list loads, heal a restored layout: drop panes whose session was
   // deleted/archived while away. Runs once (the first complete, non-empty list).
@@ -365,7 +368,7 @@ function PlaceholderPane({
     .filter((s) => !occupied.includes(s.key))
     .filter(
       (s) =>
-        !search.trim() || includesFolded((s.title || '') + s.key + (s.agent || ''), search),
+        !search.trim() || includesFolded((s.title || '') + s.key + (s.agent || ''), search.trim()),
     )
     .sort((a, b) => {
       if (!!a.pending_approval !== !!b.pending_approval) return a.pending_approval ? -1 : 1

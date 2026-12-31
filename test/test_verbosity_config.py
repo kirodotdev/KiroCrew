@@ -524,10 +524,11 @@ class TestSessionContextCarriesPreferences:
         )
         assert _folded(_RESPONSE_PREFERENCES_HEADER) in msg
 
-    def test_withheld_from_a_subagent_session(self, tmp_path):
+    @pytest.mark.parametrize("session_key", ("subagent:abc123", "wf:run-1:0", "wf-author:run-1:a1"))
+    def test_withheld_from_a_session_no_person_reads(self, tmp_path, session_key):
         _seed_verbosity("answer_only")
         msg, _ = _builder(tmp_path).build_message(
-            "first turn", is_new_session=True, session_key="subagent:abc123"
+            "first turn", is_new_session=True, session_key=session_key
         )
         assert _folded(_RESPONSE_PREFERENCES_HEADER) not in msg
 

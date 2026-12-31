@@ -18,6 +18,7 @@ from typing import Any
 
 from kiro_crew.dashboard.slot_queue_repository import (
     ATTACHMENT_META_KEYS,
+    CHANNEL_REPLIES_KEY,
     PUT_BACK_KEY,
     source_channels_of,
 )
@@ -483,6 +484,23 @@ MCP_APP_MESSAGE_KIND = "mcp_app_message"
 #: never be mirrored to a linked channel as the person's words.
 RESOURCE_WAKE_KIND = "resource_wake"
 
+#: Queue-entry meta key for the revision of the instruction a resource wake was
+#: rendered under (:func:`instruction_revision`), so ``queued_wake`` does not let
+#: an entry from before a same-id resubscribe stand in for an update after it.
+#: Absent on entries written before the key existed, which match by id alone.
+RESOURCE_INSTRUCTION_META_KEY = "resourceInstructionRev"
+
+
+def instruction_revision(instruction: str) -> str:
+    """An opaque revision of a subscription *instruction*, empty included.
+
+    Queue and row meta are not display-redacted, so the instruction itself, which
+    may hold a secret the wake text redacts, never rides them; only this digest does.
+    """
+    # surrogatepass: the store keeps any str the route accepts, a lone surrogate too.
+    return hashlib.sha256(instruction.encode("utf-8", errors="surrogatepass")).hexdigest()[:16]
+
+
 #: A runner notice re-routed into a crew member's own next turn — today the
 #: automation arm/revision/stop or person-only refusal (``session_directive_apply``). A member
 #: DM draws messages only and never replays a ``notice`` row to the model, so a
@@ -517,6 +535,31 @@ SUBAGENT_HEALTH_PROMPT_KIND = "subagent_health_prompt"
 #: (``injectKind: terminal_run``), never the person's bubble.
 TERMINAL_RUN_KIND = "terminal_run"
 
+#: The turn the gateway starts in the chat that asked for a change card once the
+#: person answered it (``card_continuation``), and in each chat that asked for a restart
+#: card once its restart ran or did not (``pending_restart``). The gateway's words, so
+#: an ``inject`` row (``injectKind: card_result``), never the person's bubble.
+CARD_RESULT_KIND = "card_result"
+#: Meta key on such a turn's row: the ids of the cards whose outcome it carries, read
+#: by admission to learn whether a person asked for them (``guide_turn_origin``).
+CARD_IDS_META_KEY = "cardIds"
+
+
+def card_ids_of(meta: Any) -> list[str]:
+    """The card ids *meta* names under :data:`CARD_IDS_META_KEY`; ``[]`` for anything else."""
+    ids = meta.get(CARD_IDS_META_KEY) if isinstance(meta, dict) else None
+    if not isinstance(ids, (list, tuple)):
+        return []
+    return [i for i in ids if isinstance(i, str) and i]
+
+
+#: A message on a webhook connection (``webhook_delivery``). A program's words framed
+#: by the gateway, so an ``inject`` row (``injectKind: webhook``) named by its
+#: ``webhookLabel``, never the person's bubble.
+WEBHOOK_MESSAGE_KIND = "webhook_message"
+#: Set on such an entry while its connection cannot be read (``webhook_queue.hold_unread``).
+WEBHOOK_UNREAD_KEY = "_webhook_unread"
+
 #: ``source`` of the pending-context entry holding what that command printed
 #: (``terminal_run_output``).
 TERMINAL_RUN_SOURCE = "terminal-run"
@@ -535,6 +578,11 @@ TERMINAL_RUN_FRAME_CONTRACT = (
 #: passed (``steer_queue._drop_stale_health_notices``).
 SUBAGENT_HEALTH_META = "subagentHealth"
 
+#: A person's answer to an approval card whose turn went on without it
+#: (``chat_turn/approval_defer.py``). A turn of its own: other requests can stand between
+#: it and the one that made the call, so its reply answers neither.
+APPROVAL_ANSWERED_PROMPT_KIND = "approval_answered_prompt"
+
 #: The gateway prompts ``_ChatSlot.enqueue_or_run_prompt`` can carry, each mapped
 #: to the ``injectKind`` of the row it writes on the run arm and drains to when
 #: queued, so both arms draw the same row.
@@ -543,6 +591,9 @@ GATEWAY_PROMPT_INJECT_KINDS = {
     HEARTBEAT_PROMPT_KIND: "heartbeat",
     SUBAGENT_HEALTH_PROMPT_KIND: "subagent_health",
     TERMINAL_RUN_KIND: "terminal_run",
+    CARD_RESULT_KIND: "card_result",
+    APPROVAL_ANSWERED_PROMPT_KIND: "approval_answered",
+    WEBHOOK_MESSAGE_KIND: "webhook",
 }
 
 #: Provenance banner wrapped around every app-originated message. Structural
@@ -716,8 +767,9 @@ def is_system_injection_item(item: dict) -> bool:
 
 
 #: Queue-entry meta key: a requeued steer whose RPC died ambiguously may already
-#: have been delivered. The drain prefixes the turn's model input with
-#: ``STEER_POSSIBLY_DELIVERED_NOTE``; the user's row keeps the text as typed.
+#: have been delivered. So may a failed prompt that a background job's turn ran before
+#: its retry (``agent_started._start_waiting_job_wake``). The drain prefixes the turn's model
+#: input with ``STEER_POSSIBLY_DELIVERED_NOTE``; the user's row keeps the text as typed.
 STEER_POSSIBLY_DELIVERED_META = "steer_possibly_delivered"
 #: Queue-entry meta key: the ``mid`` of the transcript row a requeued steer
 #: ALREADY has. A steer the RPC accepted is persisted as a row at once; when the
@@ -766,6 +818,42 @@ WIRE_AUTOMATION_META_KEY = "steerWireAutomation"
 #: trailing words as the person's. An edit drops it: the edited text is the
 #: editor's own.
 MENTION_TYPED_WORDS_META_KEY = "mentionTypedWords"
+#: The decision card a user row answered (``decision_cards.CARD_ID_META_KEY``). Kept
+#: here so the reserved-key list does not import the decision-card module at boot.
+DECISION_CARD_ID_META_KEY = "decisionCardId"
+#: Which open of that card the row answered (its ``open_id``): a card a Bot opened again
+#: under the same id is a new one, and an older answer must not settle it.
+DECISION_CARD_OPEN_META_KEY = "decisionCardOpen"
+#: That card as it was answered (``decision_cards.answered_face``), so the chat can draw
+#: it once the store has let it go. For drawing only: no turn's text reads it.
+DECISION_CARD_FACE_META_KEY = "decisionCardFace"
+
+
+def queue_card_meta(meta: object) -> dict[str, str]:
+    """The card a queue entry answers, for its ``queue_push`` frame and its listing: the
+    queue card offers no edit of it (``queue_edit_by_id`` refuses one)."""
+    card = meta.get(DECISION_CARD_ID_META_KEY) if isinstance(meta, dict) else None
+    return {DECISION_CARD_ID_META_KEY: card} if isinstance(card, str) and card else {}
+
+
+def card_answer_rewrite_refusal(row: object) -> Any:
+    """``409 user_message_card_answer`` for a decision card's answer row, else ``None``.
+
+    Its words are the gateway's, never the owner's, so no route replaces them or cuts the
+    chat there to send other words: that would give an answered card a second answer.
+    Every route that rewrites a user row asks this before any change; a route that runs
+    the same row again unchanged does not (``test_card_answer_rewrite_routes.py``).
+    """
+    meta = row.get("meta") if isinstance(row, dict) else None
+    if not (isinstance(meta, dict) and meta.get(DECISION_CARD_ID_META_KEY)):
+        return None
+    from aiohttp import web
+
+    return web.json_response(
+        {"error": "a decision card's answer cannot be edited", "code": "user_message_card_answer"},
+        status=409,
+    )
+
 
 #: Queue-entry and row meta key: the one user segment of a message its producer
 #: marked as partly context (an API request's last user message), as a string. A
@@ -920,8 +1008,10 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
     (see :func:`carries_attachments`), at a possibly-delivered steer
     (``STEER_POSSIBLY_DELIVERED_META``), at a requeued automation steer
     (:data:`AUTOMATION_STEER_META`), at a turn read from its whole text
-    (:data:`DRAINS_ALONE_META`), at an entry a decision steered
-    (``meta.decisions_strip``) and where the stamped turn actor
+    (:data:`DRAINS_ALONE_META`), at a request of the desktop panel
+    (``desktop_run.is_panel_request``), which starts a run of its own, at an entry a decision steered
+    (``meta.decisions_strip``), at a decision card's answer
+    (:data:`DECISION_CARD_ID_META_KEY`) and where the stamped turn actor
     changes, so an app's queued send never folds into the user's own words, and
     where the stamped source channels change, so a turn admission refuses for one
     channel never carries another message with it, and where the channel challenge
@@ -939,7 +1029,8 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
 
         # circular import: chat_delivery imports chat_utils, which loads this module.
         from kiro_crew.dashboard.chat_delivery import EXPANSIONS_OFF_META_KEY
-        from kiro_crew.slack.sender_label import label_of
+        from kiro_crew.dashboard.desktop_run import is_panel_request
+        from kiro_crew.slack.sender_label import channel_server_door, label_of
 
         to_merge: list[dict] = []
         for item in list(slot._queue):
@@ -953,8 +1044,11 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
                 or (item.get("meta") or {}).get(AUTOMATION_STEER_META)
                 # A marker the chat's turn matches whole; merged, no run starts.
                 or (item.get("meta") or {}).get(DRAINS_ALONE_META) is True
+                or is_panel_request(item)
                 # A decision's receipt names one message; a merged row has one meta.
                 or (item.get("meta") or {}).get("decisions_strip")
+                # A decision card's answer names its one card, which its own row settles.
+                or (item.get("meta") or {}).get(DECISION_CARD_ID_META_KEY)
             ):
                 break
             # A put-back group drains as the run it was, under its one row.
@@ -967,6 +1061,11 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
             # turn: a refusal of one channel's words must not take another's.
             if to_merge and source_channels_of(item) != source_channels_of(to_merge[0]):
                 break
+            # A turn answers one conversation in text without asking, so entries
+            # with different reply destinations (or one with none) never share one
+            # (``channel_host.reply_grant``).
+            if to_merge and item.get(CHANNEL_REPLIES_KEY) != to_merge[0].get(CHANNEL_REPLIES_KEY):
+                break
             # Words already in the linked thread skip its echo; typed words keep it.
             if to_merge and entry_prompt_on_channel(item) != entry_prompt_on_channel(to_merge[0]):
                 break
@@ -978,6 +1077,9 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
             # A turn tells the agent one Slack sender, so another person's words
             # start their own turn.
             if to_merge and label_of(item) != label_of(to_merge[0]):
+                break
+            # Nor do two whose channel host door differs: a merge would drop it.
+            if to_merge and channel_server_door(item) != channel_server_door(to_merge[0]):
                 break
             # Text the person did not type goes out as context; typed words keep
             # the pictures they name, so the two never share a turn.
@@ -1040,7 +1142,7 @@ def released_by_hold(item: dict, *, system_only: bool = False) -> bool:
         return False
     # A steer that fell back to the queue passes the user hold, but not
     # while the person has its card's editor open.
-    if edit_held(item):
+    if edit_held(item) or item.get(WEBHOOK_UNREAD_KEY):
         return False
     release = is_system_injection_item if system_only else releases_past_subagent_hold
     return release(item)

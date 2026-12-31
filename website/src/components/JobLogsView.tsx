@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
-import { Btn, Checkbox } from './ui'
+import { JobApprovalLink, JobApprovalsError, useJobApproval } from './JobApproval'
+import { Badge, Btn, Checkbox } from './ui'
 import ErrorNotice from './ErrorNotice'
 import LogEntry, { type LogEntryData } from './LogEntry'
 import { usePagerFocus } from '../hooks/usePagerFocus'
@@ -39,6 +40,7 @@ export default function JobLogsView({ jobId, jobName, isRunning, runningSince, w
     return () => clearInterval(id)
   }, [isRunning, runningSince, waitingUntil])
 
+  const request = useJobApproval(jobId, !!isRunning)
   const entries = data?.entries ?? []
   const total = data?.total ?? 0
   const idleHidden = data?.idleHidden ?? 0
@@ -53,7 +55,7 @@ export default function JobLogsView({ jobId, jobName, isRunning, runningSince, w
           tint once it executes, so the same element stays in place across the two. */}
       {isRunning && (
         <div
-          className={cn('flex items-center gap-2 px-3 py-2 rounded-lg border', waitingUntil ? 'bg-bg-hover border-border' : 'bg-ok-subtle border-ok/20')}
+          className={cn('flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border', waitingUntil ? 'bg-bg-hover border-border' : 'bg-ok-subtle border-ok/20')}
           data-testid={waitingUntil ? 'job-logs-waiting' : 'job-logs-running'}
           title={waitingUntil ? i18nT('pages.schedulePage.waiting_to_start_hint') : undefined}
         >
@@ -61,6 +63,7 @@ export default function JobLogsView({ jobId, jobName, isRunning, runningSince, w
           <span className={cn('text-[13px] font-medium', waitingUntil ? 'text-muted' : 'text-ok')}>
             {waitingUntil ? i18nT('pages.schedulePage.waiting_starts_by', { time: fmtTime(waitingUntil) }) : i18nT('components.jobLogsView.currently_running')}
           </span>
+          {!waitingUntil && request && <><Badge variant="warn" className="max-w-full whitespace-normal">{i18nT('pages.chat.backgroundTasks.waiting_for_approval')}</Badge><JobApprovalLink to={request} /></>}
           <span className="ml-auto flex items-center gap-2">
             {!waitingUntil && elapsed > 0 && <span className="text-[12px] text-muted">{elapsed}{i18nT('components.jobLogsView.s_elapsed')}</span>}
             {/* The stock Btn is transparent, so on a tinted banner it has no edge until hovered. */}
@@ -68,6 +71,7 @@ export default function JobLogsView({ jobId, jobName, isRunning, runningSince, w
           </span>
         </div>
       )}
+      <JobApprovalsError running={!!isRunning && !waitingUntil} />
       {/* A cancel failure sets panelError in the parent; on the Logs tab that
           error had no DOM anchor (it only rendered in the Details branch), so a
           failed Cancel showed no feedback. Render it here too. */}

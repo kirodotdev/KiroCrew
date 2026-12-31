@@ -158,8 +158,8 @@ def test_a_save_keeps_the_harness_pick_the_file_holds_under_the_lock(monkeypatch
     real_lock = loader._config_write_lock
 
     @contextlib.contextmanager
-    def picked_first(path: Path) -> Iterator[None]:
-        with real_lock(path):
+    def picked_first(path: Path, **kwargs: bool) -> Iterator[None]:
+        with real_lock(path, **kwargs):
             current = json.loads(config_path().read_bytes())
             current["agent"]["acp_backend"] = "kiro"
             write_config_atomically(config_path(), current)

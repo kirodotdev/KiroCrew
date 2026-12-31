@@ -38,7 +38,7 @@ do that it needs two things the shell can also reach today.
 The one credential is two authorities. `X-Internal-Secret` admits the internal
 routes (`internal_path_matches` in `dashboard/token_auth.py`), and
 `X-Local-Secret` on `/api/token/local` mints an owner dashboard token
-(`dashboard/handlers/core_local_token.py`). Both compare against the same
+(`dashboard/local_secret_routes.py`). Both compare against the same
 `app["local_secret"]`. Issue #9175 records the consequence: a sandboxed shell
 that reads either file can mint an owner token.
 

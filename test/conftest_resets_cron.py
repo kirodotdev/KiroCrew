@@ -34,6 +34,9 @@ def _forget_cron_turn_agents():
         if module is not None:
             module._RUNS.clear()
             getattr(module, "_JOBS", {}).clear()
+            getattr(module, "_ROUTINES", {}).clear()
+            getattr(module, "_LENT", {}).clear()
+            getattr(module, "_OWN", {}).clear()
 
     clear()
     try:
@@ -57,6 +60,29 @@ def _drop_held_cron_output_pipes():
     def drop():
         module = sys.modules.get("kiro_crew.cron_script_procs")
         held = getattr(module, "_HELD_PIPES", None)
+        if held:
+            held.clear()
+
+    drop()
+    try:
+        yield
+    finally:
+        drop()
+
+
+@per_test_guard
+def _forget_pending_cron_effort_restores():
+    """Start and end every test with no reopened cron chat's effort restore held.
+
+    ``cron_inject._PENDING_EFFORT_RESTORES`` keeps each shielded effort restore until it
+    finishes, fails or is cancelled. A test that ends while one waits on its marker read
+    would leave it there for the next test on the worker. Only the reference is dropped:
+    the restore itself finishes on its own read.
+    """
+
+    def drop():
+        module = sys.modules.get("kiro_crew.dashboard.cron_inject")
+        held = getattr(module, "_PENDING_EFFORT_RESTORES", None)
         if held:
             held.clear()
 

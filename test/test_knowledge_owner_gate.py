@@ -55,6 +55,7 @@ READ_ONLY_POST_ROUTES = {
 # internal secret, the owner's own dashboard included, before it reads anything.
 AGENT_ONLY_POST_ROUTES = {
     ("POST", "/api/knowledge/agent-remove-source"),
+    ("POST", "/api/knowledge/agent-search"),
 }
 
 
@@ -77,6 +78,11 @@ def _make_app(store, identity: dict, seen: list, pipeline=None):
     state = MagicMock()
     state.knowledge_store = store
     state.owner_id = OWNER
+    # Real session maps: a mock slot reads as private whatever the key.
+    state._slots = {}
+    state._restricted_keys = set()
+    state.context_builder._session_memory_modes = {}
+    state.subagents.running = []
     app["state"] = state
     app["knowledge_pipeline"] = pipeline if pipeline is not None else MagicMock()
     app["knowledge_llm_pool"] = MagicMock(shutdown=AsyncMock())
@@ -114,13 +120,21 @@ def test_route_list_covers_every_mutating_registration():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("user", [OWNER, NON_OWNER], ids=["owner", "non-owner"])
-async def test_the_agent_only_route_refuses_every_dashboard_caller(user):
+@pytest.mark.parametrize(
+    ("path", "handler", "body"),
+    [
+        ("/api/knowledge/agent-remove-source", kh.agent_remove_source, {"source_id": "x"}),
+        ("/api/knowledge/agent-search", kh.agent_search, {"query": "x"}),
+    ],
+    ids=["remove-source", "search"],
+)
+async def test_the_agent_only_route_refuses_every_dashboard_caller(user, path, handler, body):
     store = MagicMock()
     app = web.Application(middlewares=[_caller_middleware({"user": user, "app": ""}, [])])
     app["state"] = MagicMock(knowledge_store=store)
-    app.router.add_post("/api/knowledge/agent-remove-source", kh.agent_remove_source)
+    app.router.add_post(path, handler)
     async with TestClient(TestServer(app)) as client:
-        resp = await client.post("/api/knowledge/agent-remove-source", json={"source_id": "x"})
+        resp = await client.post(path, json=body)
         body = await resp.json()
     assert resp.status == 403
     assert body.get("code") == "internal_only"
@@ -177,6 +191,7 @@ async def test_internal_secret_caller_keeps_agent_document(monkeypatch):
         resp = await client.post(
             "/api/knowledge/agent-document",
             json={"title": "t", "content": "c", "source_uri": "u"},
+            headers={"X-Session-Key": "cli_chat"},
         )
     assert "app" not in seen[0]
     assert resp.status == 200
@@ -242,6 +257,7 @@ async def test_a_bot_adds_to_its_own_library_with_the_switch_off(monkeypatch, sc
         resp = await client.post(
             "/api/knowledge/agent-document",
             json={"title": "t", "content": "c", "source_uri": "sop/t"},
+            headers={"X-Session-Key": "chat-1"},
         )
         body = await resp.json()
     assert resp.status == status, body
@@ -258,16 +274,16 @@ async def test_a_bot_adds_to_its_own_library_with_the_switch_off(monkeypatch, sc
     [
         ("member-a", {"dashboard:x"}, 403, "restricted_session"),
         ("member-a", set(), 200, None),
-        (None, {"dashboard:x"}, 200, None),
+        (None, {"dashboard:x"}, 403, "restricted_session"),
+        (None, set(), 200, None),
     ],
-    ids=["bot", "persistent-bot", "plain-chat"],
+    ids=["bot", "persistent-bot", "plain-chat", "persistent-plain-chat"],
 )
 async def test_a_live_incognito_chat_with_the_switch_on(
     monkeypatch, member, restricted, status, code
 ):
-    """A bot chat the dashboard tracks as incognito adds nothing, also when its
-    execution record does not say so; a persistent bot chat adds. A plain chat is
-    under the switch alone."""
+    """A chat the dashboard tracks as incognito adds nothing, a bot's or a plain
+    one, also when its execution record does not say so; a persistent chat adds."""
 
     async def scope_of(_request):
         return _member_scope("dashboard:x", True, member)

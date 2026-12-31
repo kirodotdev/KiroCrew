@@ -25,6 +25,8 @@ vi.mock('../../api/client', async () => ({
     tailnetStatus: vi.fn(),
     safetySwitches: vi.fn(),
     setSafetySwitch: vi.fn(),
+    viewerOwnerOk: vi.fn(),
+    viewerOwnerOnlyActions: vi.fn(),
   },
 }))
 
@@ -54,6 +56,8 @@ describe('SecurityPanel - safety switches', () => {
   beforeEach(() => {
     cleanup()
     vi.clearAllMocks()
+    mock(api.viewerOwnerOk).mockResolvedValue(true)
+    mock(api.viewerOwnerOnlyActions).mockResolvedValue(null)
     mock(api.deniedCommands).mockResolvedValue({ builtins: [], user_added: [], disable_all: false, effective_count: 0, governance_locked: false })
     mock(api.securityPosture).mockResolvedValue({ controls: [], counts: {} })
     mock(api.governancePolicy).mockResolvedValue({ version: null, has_policy: false, profile: null, unavailable: false, scopes: [] })
@@ -101,21 +105,31 @@ describe('SecurityPanel - safety switches', () => {
     await waitFor(() => expect(honourSwitch()).toHaveAttribute('aria-checked', 'true'))
   })
 
-  it('the ask row always says it applies after a restart; the protect row does not', async () => {
+  it('neither row says a change waits for a restart: both switches apply while Kiro Crew runs', async () => {
     mock(api.safetySwitches).mockResolvedValue(state(true, true))
     mock(api.setSafetySwitch).mockResolvedValue(state(false, true))
     render()
     await screen.findByTestId('safety-switches-rows')
-    const askRow = screen.getByTestId('safety-switch-honour')
-    expect(within(askRow).getByTestId('safety-switch-restart-note')).toBeTruthy()
-    // An info icon, not a reload arrow: the line is a fact, not an action.
-    expect(within(askRow).getByTestId('safety-switch-restart-note').querySelector('svg.lucide-info')).not.toBeNull()
-    expect(within(screen.getByTestId('safety-switch-protect')).queryByTestId('safety-switch-restart-note')).toBeNull()
-    // Not tied to the last change: flipping the OTHER switch keeps it.
+    for (const row of [screen.getByTestId('safety-switch-honour'), screen.getByTestId('safety-switch-protect')]) {
+      expect(within(row).queryByTestId('safety-switch-restart-note')).toBeNull()
+    }
     mock(api.safetySwitches).mockResolvedValue(state(false, true))
     fireEvent.click(protectSwitch())
     await waitFor(() => expect(protectSwitch()).toHaveAttribute('aria-checked', 'false'))
-    expect(within(screen.getByTestId('safety-switch-honour')).getByTestId('safety-switch-restart-note')).toBeTruthy()
+    expect(within(screen.getByTestId('safety-switch-honour')).queryByTestId('safety-switch-restart-note')).toBeNull()
+  })
+
+  it('a teammate whose read succeeds still gets both toggles disabled, under one notice', async () => {
+    mock(api.viewerOwnerOk).mockResolvedValue(false)
+    mock(api.viewerOwnerOnlyActions).mockResolvedValue(['security_policy.write'])
+    mock(api.safetySwitches).mockResolvedValue(state(true, false))
+    render()
+    await screen.findByTestId('owner-only-notice')
+    expect(protectSwitch()).toHaveAttribute('aria-disabled', 'true')
+    expect(honourSwitch()).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByTestId('safety-switches-owner-only')).toBeNull()
+    fireEvent.click(protectSwitch())
+    expect(api.setSafetySwitch).not.toHaveBeenCalled()
   })
 
   it('a non-owner sees both toggles disabled, from the config they can read, with the owner-only notice', async () => {

@@ -74,7 +74,7 @@ export default function InitialPromptSubmenu({ slotKey, mode, onStarted }: {
   const isPhone = isTouch || isNarrow
   const { data: prompt = '', isPending, isError, isFetching, refetch } = useQuery<string>({
     queryKey: ['initial-prompt', slotKey],
-    queryFn: () => loadInitialPrompt(slotKey, (key, limit, before) => api.chatSlotDetail(key, limit, before)),
+    queryFn: ({ signal }) => loadInitialPrompt(slotKey, (key, limit, before) => api.chatSlotDetail(key, limit, before, signal)),
     enabled: open,
     // Re-read on every open. The shared client never marks data stale, so an
     // empty answer cached before the first send would otherwise keep saying

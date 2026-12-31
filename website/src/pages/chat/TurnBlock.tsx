@@ -35,6 +35,7 @@ import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
 import { isProjectHooksNotice } from './projectHooksNoticeMatch'
 import WakeTurnDivider from './backgroundTasks/WakeTurnDivider'
 import { CronForkHint, CronForkHintInFoldContext } from './CronForkHint'
+import { isRebuildableAppRow } from '../../lib/mcpAppRebuild'
 
 /**
  * Where a turn's live card goes: the live-browser card for its `browser` calls,
@@ -81,10 +82,14 @@ const isSubagentCompletionItem = (it: TurnItem) =>
 // tool calls like workflow_run / spawn_run cards: first-class, always visible.
 // ``appToolCallIds`` is the set of tool_call_ids with a live render payload
 // in chat.mcpApps for this slot (computed once per turn render).
+// A row whose app has no live payload but names its spool record
+// (`meta.mcp_app_ref`, written on the lead row) is one too: ToolCallLine
+// rebuilds the frame from POST /api/mcp-apps/rebuild after a reload, a
+// reopened chat or an unattended turn, and folded it would rebuild unseen.
 const isMcpAppItem = (it: TurnItem, appToolCallIds: ReadonlySet<string>) =>
   it.kind === 'single' && it.msg.role === 'tool' &&
-  typeof it.msg.meta?.tool_call_id === 'string' &&
-  appToolCallIds.has(it.msg.meta.tool_call_id)
+  (isRebuildableAppRow(it.msg) ||
+    (typeof it.msg.meta?.tool_call_id === 'string' && appToolCallIds.has(it.msg.meta.tool_call_id)))
 // An edit-tool row promoting an inline diff presentation (ToolCallLine
 // renders a DiffBlock card or summary chip below the pill). It stays out of
 // BOTH folds — a file change is a result, not a working step: the same class
@@ -145,6 +150,10 @@ const isConclusion = (it: TurnItem) => it.kind === 'single' && (it.msg.role === 
  * whether the folder's hooks run (or, blocked, why every tool call is refused),
  * so it is never folded with the steps.
  * section_marker: a boundary between units of work; folded away, it marks nothing.
+ * background_job_stop: Kiro Crew stopped a background job, could not stop it, or lost
+ * it. The turn the job's end starts would fold it once the agent replied. Its other
+ * background-job rows (`background_tasks`) fold. memory_guard is the same stop made by
+ * the host memory guard: that row's kind is `compaction`, so its notice id is read.
  */
 const isAlwaysVisible = (it: TurnItem) => it.kind === 'single' && (
   it.msg.role === 'mcp_oauth' || it.msg.role === 'error' || it.msg.role === 'card' ||
@@ -155,8 +164,9 @@ const isAlwaysVisible = (it: TurnItem) => it.kind === 'single' && (
   it.msg.meta?.kind === 'mcp_sign_in_unsupported' || it.msg.meta?.kind === 'mcp_servers_left_out' ||
   it.msg.meta?.kind === 'mcp_client_secret_needed' || it.msg.meta?.kind === 'mcp_organization_sign_in_needed' ||
   it.msg.meta?.kind === 'tools_withheld' ||
+  it.msg.meta?.kind === 'background_job_stop' || it.msg.meta?.notice === 'memory_guard' ||
   isProjectHooksNotice(it.msg) ||
-  (it.msg.role === 'inject' && it.msg.meta?.injectKind === 'mcp_app')
+  (it.msg.role === 'inject' && (it.msg.meta?.injectKind === 'mcp_app' || it.msg.meta?.injectKind === 'webhook'))
 )
 
 /**
@@ -452,13 +462,23 @@ function findResumedReplyRows(items: TurnItem[]): ReadonlySet<TurnItem> {
   return rows
 }
 
+/** A reply the agent had finished when its turn read a notice about work that
+ *  runs beside it and went on (`ANSWER_BEFORE_NOTICE_META_KEY` in the gateway):
+ *  a workflow's step or end, a background job's end. */
+const isAnswerBeforeNotice = (it: TurnItem): boolean =>
+  it.kind === 'single' && it.msg.role === 'assistant' && it.msg.meta?.answer_before_notice === true
+
 /** The rows a turn pins out of the collapse-all fold on top of `isVisibleInline`:
- *  an answer and the tool-refusal card that followed it, and a reply cut short
+ *  an answer and the tool-refusal card that followed it, a reply cut short
  *  and resumed with the recovery row that resumed it and the synthesis row
- *  that led it. */
+ *  that led it, and the answer a notice followed. Of several such answers only
+ *  the first is for the person; each later one is about the notice before it,
+ *  and folds. */
 function findPinnedRows(items: TurnItem[]): ReadonlySet<TurnItem> {
   const rows = new Set<TurnItem>(findAnsweredRefusalRows(items))
   for (const it of findResumedReplyRows(items)) rows.add(it)
+  const answer = items.find(isAnswerBeforeNotice)
+  if (answer) rows.add(answer)
   return rows
 }
 

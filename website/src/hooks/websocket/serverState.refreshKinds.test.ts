@@ -62,6 +62,22 @@ describe('invalidateRefreshQueries', () => {
     expect(refetched(fetches)).toEqual(['agent-templates', 'cron-history-all', 'cron-jobs', 'crons/crew-wake/ada'])
   })
 
+  it('refetches the launches and the crew list for a cloud_launches frame', async () => {
+    const fetches = await observeAll()
+    const reads: string[] = []
+    for (const queryKey of [['cloud', 'launches'], ['cloud', 'launch', 'j1'], ['instances']]) {
+      unsubscribe.push(new QueryObserver(qc, {
+        queryKey, queryFn: async () => { reads.push(queryKey.join('/')); return 1 },
+      }).subscribe(() => {}))
+    }
+    await settle()
+    reads.length = 0
+    invalidateRefreshQueries(qc, ['cloud_launches'])
+    await settle()
+    expect(reads.sort()).toEqual(['cloud/launch/j1', 'cloud/launches', 'instances'])
+    expect(refetched(fetches)).toEqual([])
+  })
+
   it('refetches only the voice config for a voice frame', async () => {
     const fetches = await observeAll()
     let voiceReads = 0
@@ -95,6 +111,20 @@ describe('invalidateRefreshQueries', () => {
     invalidateRefreshQueries(qc, ['turn_end'])
     await settle()
     expect(reads).toEqual({ decisionsConsent: 1, decisionsProvider: 1 })
+  })
+
+  it('re-reads only the points for a decision model that starts or stops failing', async () => {
+    const fetches = await observeAll()
+    const reads = { decisionsConsent: 0, decisionsProvider: 0 }
+    for (const key of ['decisionsConsent', 'decisionsProvider'] as const) {
+      unsubscribe.push(new QueryObserver(qc, { queryKey: [key], queryFn: async () => ({ n: ++reads[key] }) }).subscribe(() => {}))
+    }
+    await settle()
+    Object.assign(reads, { decisionsConsent: 0, decisionsProvider: 0 })
+    invalidateRefreshQueries(qc, ['decisions_failure'])
+    await settle()
+    expect(reads).toEqual({ decisionsConsent: 1, decisionsProvider: 0 })
+    expect(refetched(fetches)).toEqual([])
   })
 
   it.each(['decisionsConsent', 'kirocrewConfig'])('re-reads the first %s answer when a decisions frame overtook it', async key => {
@@ -150,6 +180,29 @@ describe('invalidateRefreshQueries', () => {
     await settle()
     expect(logReads).toBe(1)
   })
+
+  it.each([['at rest', false, false], ['still out', true, false], ['at rest and the frame was missed', false, true]])(
+    'reads the open detail of a run again when its first read is %s', async (_name, out, missed) => {
+      await observeAll()
+      let answer: () => void = () => {}
+      let filed = 'Failed'
+      const detail = new QueryObserver(qc, {
+        queryKey: ['cron-trace', 'job-1', 'run-1'],
+        queryFn: async () => {
+          const read = filed
+          if (out && read === 'Failed') await new Promise<void>(resolve => { answer = resolve })
+          return read
+        },
+      })
+      unsubscribe.push(detail.subscribe(() => {}))
+      await settle()
+      filed = 'Success'
+      if (missed) refreshServerStateAfterReconnect(qc)
+      else invalidateRefreshQueries(qc, ['cron_history'])
+      answer()
+      await settle()
+      expect(detail.getCurrentResult().data).toBe('Success')
+    })
 
   it.each([
     ['a rare kind', ['agents']],

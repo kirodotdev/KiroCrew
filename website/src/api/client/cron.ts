@@ -5,6 +5,7 @@
  */
 
 import type { CronJob } from '../../types'
+import { whileSessionLoads } from '../sessionLoading'
 import type { ClientTransport } from './transport'
 
 /**
@@ -96,7 +97,7 @@ export function createCronEndpoints({ post, put, del, j, jfetch: fetch, sessionK
     cronDenyRule: (id: string, action: 'allow' | 'remove' | 'once', rule: string, work?: string) =>
       put('/api/crons/' + id + '/deny-rules', { [action]: rule, ...(work === undefined ? {} : { work }) }).then(j),
     cancelCron: (id: string) => post('/api/crons/' + id + '/cancel').then(j),
-    cronToChat: (id: string) => post('/api/crons/' + id + '/to-chat').then(j),
+    cronToChat: (id: string) => whileSessionLoads(() => post('/api/crons/' + id + '/to-chat').then(j)),
     toggleCron: (id: string, enabled: boolean) => post('/api/crons/' + id + '/enable', { enabled }).then(j),
     /** `hideIdle` leaves out scheduled Skip() runs and counts them in `idle_hidden`. */
     cronHistory: (jobId: string, offset?: number, limit?: number, hideIdle?: boolean) => {

@@ -52,9 +52,21 @@ from functools import partial
 from typing import Callable, Iterator
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import app_identity, effect, floors, focus_guard
+from kiro_crew.computer_use import (
+    app_identity,
+    effect,
+    floors,
+    focus_guard,
+)
 from kiro_crew.computer_use import index as snapshot_index
-from kiro_crew.computer_use import live_source, lookup_drift, policy, render
+from kiro_crew.computer_use import (
+    live_source,
+    lookup_drift,
+    policy,
+    render,
+    walk_stop,
+    what_changed,
+)
 from kiro_crew.computer_use.backend import (
     AlreadyRunning,
     ComputerUseBackend,
@@ -175,6 +187,12 @@ class ActionDetail(str):
         detail.cause = cause
         return detail
 
+    def with_effect(self, effect_line: str) -> "ActionDetail":
+        """This text with *effect_line* in place of its own."""
+        return ActionDetail(
+            self.head, effect_line=effect_line, focus_take=self.focus_take, cause=self.cause
+        )
+
 
 class ActionRefused(ComputerUseError):
     """A mutation's refusal, and the keyboard focus take it reports.
@@ -260,8 +278,7 @@ class ComputerUseService:
         asks :meth:`live_block`, which makes no owner either. On a Linux gateway with no
         desktop session the native driver can use, while the keystone *state* (read here
         when omitted) leaves the private desktop off, that is the offer to start one
-        (``private_desktop.offer_refusal``). Otherwise, and always under the open-source
-        driver, it is the backend's own read
+        (``private_desktop.offer_refusal``). Otherwise it is the backend's own read
         (``backend.session_refusal``).
         """
         from kiro_crew.computer_use import private_desktop
@@ -323,10 +340,17 @@ class ComputerUseService:
         if refusal:
             raise ComputerUseError(refusal)
 
-    def app_windows(self, app: AppRef) -> "tuple[AppRef, ...] | None":
+    def app_windows(
+        self, app: AppRef, *, max_secs: "float | None" = None
+    ) -> "tuple[AppRef, ...] | None":
         """*app*'s windows on screen from the backend, front to back, or ``None`` if unknown."""
-        result = self.backend.app_windows(app)
+        result = self.backend.app_windows(app, max_secs=max_secs)
         return result.apps if result.ok else None
+
+    def window_names(self, app: AppRef) -> "dict[int, str]":
+        """What names each window of *app* in ``app``, by window id, as in the list."""
+        windows = self.backend.with_windows((replace(app, named=""),))
+        return {ref.window_id: ref.named for ref in windows if ref.named}
 
     def blocking_window(self, app: AppRef) -> "AppRef | None":
         """The dialog holding *app*'s input from the backend, or ``None`` if none or unknown."""
@@ -339,10 +363,9 @@ class ComputerUseService:
         point: "tuple[float, float]",
         *,
         origin: "tuple[float, float, float, float]",
-        text_limit: int,
     ) -> "PointHit | str":
         """The control the backend's live hit test finds at *point*, or its refusal."""
-        return self.backend.point_target(app, point, origin=origin, text_limit=text_limit)
+        return self.backend.point_target(app, point, origin=origin)
 
     def probe_permissions(self) -> PermissionProbe:
         """ADVISORY permission hints. Never a gate — see :class:`PermissionProbe`."""
@@ -367,17 +390,20 @@ class ComputerUseService:
         has exactly one failure shape to render regardless of whether the driver
         returned ``ok=False`` or the platform has no driver at all.
         """
-        return self.list_apps_noted()[0]
+        result = self.backend.list_apps()
+        self._require_ok(result)
+        return result.apps
 
     def list_apps_noted(self) -> tuple[tuple[AppRef, ...], str]:
-        """:meth:`list_apps`, and the note the driver gave with it.
+        """:meth:`list_apps` for the tool: each app followed by its windows where it has
+        several (:meth:`ComputerUseBackend.with_windows`), and the note the driver gave.
 
         The note says the listing could not read every app in full, so an app it
         leaves out may still be open; it is empty otherwise.
         """
         result = self.backend.list_apps()
         self._require_ok(result)
-        return result.apps, result.text
+        return self.backend.with_windows(result.apps), result.text
 
     def resolve_app(self, query: str) -> AppRef:
         """Resolve *query* (display name or bundle id) to one application."""
@@ -434,7 +460,14 @@ class ComputerUseService:
             return ActionDetail(text, focus_take=True, cause=focus_guard.CAUSE_LAUNCH), launched
         return result.text, launched
 
-    def snapshot(self, app: AppRef, req: SnapshotRequest, *, session_key: str) -> Snapshot:
+    def snapshot(
+        self,
+        app: AppRef,
+        req: SnapshotRequest,
+        *,
+        session_key: str,
+        watch: "what_changed.Watch | None" = None,
+    ) -> Snapshot:
         """Walk *app*'s focused window, persist any pixels, and cache the result.
 
         The cache write is what makes element indices usable by a subsequent
@@ -445,12 +478,37 @@ class ComputerUseService:
         defaulted: an omitted key would silently pool one surface's indices with
         every other's, which is the cross-session mix-up this parameter exists to
         prevent, and a default would make that omission invisible at the call site.
+
+        With *watch* the window is walked until that has settled. Only the last walk is
+        cached: nobody is shown the others, so no index may name a row of one. When the time
+        ends in a walk that was made again, the whole one before it is kept. A window that is
+        gone by then is refused as in any walk.
         """
-        result = self.backend.snapshot(app, req)
-        self._require_ok(result)
-        snap = result.snapshot
-        if snap is None:
-            raise ComputerUseError(f"the driver returned no state for '{app.label}'")
+        snap: "Snapshot | None"
+        whole: "Snapshot | None" = None
+        while True:
+            began = time.monotonic()
+            walk = req
+            if watch is not None and whole is not None:
+                walk = replace(req, max_secs=watch.left())
+            result = self.backend.snapshot(app, walk)
+            self._require_ok(result)
+            snap = result.snapshot
+            if snap is None:
+                raise ComputerUseError(f"the driver returned no state for '{app.label}'")
+            if watch is None:
+                break
+            if whole is not None and snap.walk_stop == walk_stop.TIME:
+                if watch.left() > what_changed.POLL_SECS:
+                    self._wait(what_changed.POLL_SECS)  # a page that is loading, say
+                    continue
+                snap, watch.cut = whole, True
+                break
+            snap = render.cleaned(floors.harden_snapshot(snap))
+            if watch.settled(snap, time.monotonic() - began):
+                break
+            whole = snap
+            self._wait(what_changed.POLL_SECS)
         # The always-on floors, whatever backend produced the walk: secure values
         # dropped, ``has_secure`` recomputed, and pixels withheld from a window
         # holding a secure field or walked incompletely. Before the spool, so a
@@ -475,8 +533,13 @@ class ComputerUseService:
         # Stamp the budget this walk actually used, so the drift-verification
         # re-walk can reproduce the SAME tree rather than the config default. See
         # ``Snapshot.walk_budget`` and :meth:`verify_fingerprint`.
-        snap = replace(snap, walk_budget=req)
+        # With the rows this walk read of a list, or none: *req* can be that of a walk before.
+        snap = render.cleaned(replace(snap, walk_budget=replace(req, rows=snap.rows)))
         turn = active_turn()
+        # Expired or not: its numbers are what the model was shown last.
+        before = self.index.held(snap.key, session_key=session_key, turn=turn)
+        was = what_changed.menu_was(before, snap, acted=watch is not None)
+        snap = replace(snap, menu_was=was)
         put = partial(self.index.put, snap, session_key=session_key, turn=turn)
         if turn:
             # The model never saw a walk its turn did not live to get: no later index names it.
@@ -551,6 +614,7 @@ class ComputerUseService:
         fresh = result.snapshot
         if fresh is None:
             raise ComputerUseError(f"the driver returned no state for '{app.label}'")
+        fresh = render.cleaned(fresh)
         before = render.fingerprint(rec)
         try:
             now_rec = self.index.resolve(fresh, rec.index)
@@ -580,8 +644,12 @@ class ComputerUseService:
             if rec is None:
                 raise
             now = exc.fact.now
-            described = None if now is None else render.describe_record(now)
-            raise self._drifted(app, rec, described, session_key=session_key) from None
+            # By its role: it was read alone, with nothing around it that would tell a
+            # credential, and the tree under the refusal shows it.
+            seen = None
+            if now is not None:
+                seen = f"another {render.describe_record(replace(now, title=''))}"
+            raise self._drifted(app, rec, seen, session_key=session_key) from None
 
     def _drifted(
         self, app: AppRef, rec: ElementRec, now: "str | None", *, session_key: str

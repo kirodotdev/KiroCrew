@@ -8,12 +8,16 @@ validation modules.
 from __future__ import annotations
 
 import difflib
+import errno
 import hashlib
 import logging
 import typing
 from collections.abc import Callable
 from dataclasses import fields, is_dataclass
 from pathlib import Path
+
+from kiro_crew.config.fields import _declared_fields
+from kiro_crew.user_json import wide_encoding
 
 logger = logging.getLogger("kiro_crew.config.loader")
 
@@ -135,6 +139,13 @@ _SECTION_KEYS_EMITTED_ELSEWHERE: dict = {
     ),
 }
 
+# Keys this version reads from the raw ``config.json`` and no section field declares, so
+# the loaded config carries them only as preserved extra keys. ``config set`` refuses them
+# like any undeclared key and says to edit the file, instead of that nothing reads them.
+_SECTION_KEYS_READ_FROM_THE_FILE: dict = {
+    "agent": frozenset({"kiro_hooks", "kiro_hooks_autoimport", "kiro_hooks_dir"}),
+}
+
 # Section keys this build deliberately does NOT round-trip. Capture must skip
 # them, because preserving them defeats the decision that removed them.
 #
@@ -221,8 +232,18 @@ _MAP_ENTRIES_RETIRED: dict = {
     # RETIRED: kas_background_jobs graduated; KAS background jobs are always on.
     # RETIRED: dashboard_stale_fields; the out-of-date mark and the wake are always on
     # outside the LTS edition (dashboard_agentic.stale_fields_enabled).
+    # RETIRED: webhooks graduated; Settings > Webhooks is always there.
+    # RETIRED: background_compaction left Feature previews for session.background_compaction
+    # (on by default); a stored preview switch is not carried over.
     ("dashboard", "feature_previews"): frozenset(
-        {"layout_harness", "dashboard_stale_wake", "kas_background_jobs", "dashboard_stale_fields"}
+        {
+            "layout_harness",
+            "dashboard_stale_wake",
+            "kas_background_jobs",
+            "dashboard_stale_fields",
+            "webhooks",
+            "background_compaction",
+        }
     ),
 }
 _SECTION_KEYS_DELIBERATELY_DROPPED: dict = {
@@ -285,8 +306,13 @@ _logged_extra_key_sets: set[bytes] = set()
 
 
 def _unknown_keys_of(raw: dict, obj: object, recognized_extra: frozenset) -> dict:
-    recognized = {f.name for f in fields(obj)} | recognized_extra  # type: ignore[arg-type]
-    return {k: v for k, v in raw.items() if k not in recognized and not k.startswith("_")}
+    dto: typing.Any = obj if isinstance(obj, type) else type(obj)
+    declared = _declared_fields(dto)
+    return {
+        k: v
+        for k, v in raw.items()
+        if k not in declared and k not in recognized_extra and not k.startswith("_")
+    }
 
 
 def capture_extra_section_keys(data: dict, cfg: object) -> dict:
@@ -869,8 +895,15 @@ def tailnet_effective_allowed_logins(
 #: process could still act on that value.
 #:
 #: The operator's fix is to correct the file and restart the gateway, which is
-#: the same ceremony every other boot-time config decision already requires.
+#: the same ceremony every other boot-time config decision already requires. A read
+#: the host was too short of descriptors or memory to make is kept apart, in
+#: :data:`_OBSERVED_SHORTAGES`.
 _OBSERVED_DEGRADED_SECTIONS: set[str] = set()
+
+#: Whole-file marks of reads that failed on a host shortage (:func:`_mark_file_degraded`).
+#: Such a read degrades only its own load, so no later load consults this. It is part of
+#: :func:`observed_degraded_sections`, whose callers hold values without their flags.
+_OBSERVED_SHORTAGES: set[str] = set()
 
 
 def observed_degraded_sections() -> frozenset[str]:
@@ -880,7 +913,56 @@ def observed_degraded_sections() -> frozenset[str]:
     ``degraded_sections`` along (a live reload that copies fields onto a cached
     config): the sticky record is the one answer every path agrees on.
     """
-    return frozenset(_OBSERVED_DEGRADED_SECTIONS)
+    return frozenset(_OBSERVED_DEGRADED_SECTIONS | _OBSERVED_SHORTAGES)
+
+
+def degraded_now(cfg: object) -> frozenset[str]:
+    """The sections the read that built *cfg* discarded: what a live applier waits on.
+
+    ``degraded_sections`` adds every section this process has EVER seen malformed,
+    which keeps a gate closed (see above) but, keyed on by an applier, would hold every
+    later change of a section repaired since until a restart, with nothing saying so.
+    The loader writes nothing back over a load that degraded a section, so a section
+    this read finds whole is what the owner wrote, the value a restart would load. A
+    config built without a read (a test's, a hand-made snapshot) carries no per-read
+    record and answers with ``degraded_sections``. On the watcher's snapshot a section
+    a read discarded whole is named only while the snapshot holds it as defaults (the
+    watcher keeps the last section a read parsed), and one a read dropped a part of is
+    named with what loaded; :func:`held_as_defaults` tells them apart.
+    """
+    read = getattr(cfg, "_read_degraded_sections", None)
+    if isinstance(read, frozenset):
+        return read
+    return frozenset(getattr(cfg, "degraded_sections", None) or ())
+
+
+def whole_discards(data: dict, names: typing.Iterable[str]) -> frozenset[str]:
+    """Which of *names*, the sections a read discarded, it discarded whole.
+
+    Read from the merged document *data* the build read: a name is whole when its
+    value there is not an object, an absent one included, since validation removes a
+    value it repairs to the default. A section the read named for a dropped part (a
+    row, an entry, a list item) is still an object there.
+    """
+    whole = set()
+    for name in names:
+        node: typing.Any = data
+        for part in name.split("."):
+            node = node.get(part) if isinstance(node, dict) else None
+        if not isinstance(node, dict):
+            whole.add(name)
+    return frozenset(whole)
+
+
+def held_as_defaults(cfg: object) -> frozenset[str]:
+    """The sections of ``degraded_now(cfg)`` whose values are defaults, not what loaded.
+
+    A config built without a read carries no record of which were whole, and answers
+    with every name it carries.
+    """
+    now = degraded_now(cfg)
+    whole = getattr(cfg, "_read_whole_discards", None)
+    return now & whole if isinstance(whole, frozenset) else now
 
 
 def reset_degraded_observations() -> None:
@@ -893,6 +975,7 @@ def reset_degraded_observations() -> None:
     which is the same ceremony every other boot-time config decision requires.
     """
     _OBSERVED_DEGRADED_SECTIONS.clear()
+    _OBSERVED_SHORTAGES.clear()
     _LOGGED_NOT_UTF8.clear()
 
 
@@ -908,14 +991,22 @@ _LOGGED_NOT_UTF8: set[str] = set()
 class ConfigNotUtf8Error(UnicodeDecodeError):
     """A config file that does not decode, named by its path, line and column.
 
-    The text quotes nothing from the file: the line can hold a credential.
+    The text quotes nothing from the file: the line can hold a credential. A file
+    saved as UTF-16 or UTF-32 (Windows PowerShell 5.1's ``>``, Notepad's "Unicode")
+    is named as such, from its first byte: no single character in it is wrong.
     """
 
     def __init__(self, path: Path, error: UnicodeDecodeError) -> None:
         super().__init__(error.encoding, error.object, error.start, error.end, error.reason)
+        self.path = path
+        #: ``"UTF-16"`` or ``"UTF-32"`` when the whole file is in that encoding, else None.
+        self.wide_encoding = wide_encoding(bytes(error.object))
+        if self.wide_encoding is not None:
+            self.line, self.column = 1, 1
+            self.fix = "open the file in a text editor and choose UTF-8 as the encoding"
+            return
         before = error.object[: error.start].decode("utf-8", "replace").removeprefix("\ufeff")
         lines = before.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-        self.path = path
         self.line = len(lines)
         self.column = len(lines[-1]) + 1
         self.fix = (
@@ -924,7 +1015,10 @@ class ConfigNotUtf8Error(UnicodeDecodeError):
         )
 
     def summary(self) -> str:
-        return f"{self.path} {NOT_UTF8_AT} {self.line}, column {self.column}."
+        at = f"{self.path} {NOT_UTF8_AT} {self.line}, column {self.column}"
+        if self.wide_encoding is not None:
+            return f"{at}: it is saved as {self.wide_encoding}."
+        return f"{at}."
 
     def __str__(self) -> str:
         return f"{self.summary()} To fix it: {self.fix}, then save it."
@@ -940,14 +1034,32 @@ def log_unread_config(log: logging.Logger, message: str, error: Exception) -> No
         log.warning(text, error, extra={NOT_UTF8_NOTICE: True})
 
 
-def _mark_file_degraded(path: Path) -> None:
-    """Record that a whole config FILE could not be read as a JSON object.
+#: The host was short of descriptors or memory, which says nothing about the file.
+#: ``EIO`` and ``EACCES`` are absent on purpose: there the file itself is unreadable.
+_HOST_SHORTAGE_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM})
 
-    Adds both the generic marker (so a gate can ask one question) and the file's
-    name (so the refusal can tell the operator which file to go and fix).
+
+def whole_file_marks(name: str) -> frozenset[str]:
+    """The ``degraded_sections`` keys for config file *name* not read as a JSON object.
+
+    The generic marker (so a gate can ask one question) and the file's name (so the
+    refusal can tell the operator which file to go and fix).
     """
-    _OBSERVED_DEGRADED_SECTIONS.add(DEGRADED_WHOLE_CONFIG)
-    _OBSERVED_DEGRADED_SECTIONS.add(f"{DEGRADED_WHOLE_CONFIG}{path.name}")
+    return frozenset({DEGRADED_WHOLE_CONFIG, f"{DEGRADED_WHOLE_CONFIG}{name}"})
+
+
+def _mark_file_degraded(path: Path, error: Exception | None = None) -> bool:
+    """Remember that a whole config FILE could not be read; True for a host shortage.
+
+    A host shortage (*error*) is remembered apart and closes no later load: that read
+    saw none of the file, so no write-back can have hidden damage in it, and the next
+    whole read is the truth. The load it failed in is still degraded
+    (``ConfigDocument.unread_marks``).
+    """
+    shortage = isinstance(error, OSError) and error.errno in _HOST_SHORTAGE_ERRNOS
+    record = _OBSERVED_SHORTAGES if shortage else _OBSERVED_DEGRADED_SECTIONS
+    record.update(whole_file_marks(path.name))
+    return shortage
 
 
 def degraded_config_files(sections: frozenset[str]) -> list[str]:

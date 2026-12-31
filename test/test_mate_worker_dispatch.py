@@ -129,6 +129,24 @@ def _create(state, caller, **kwargs):
     )
 
 
+def test_a_remote_credentials_turn_opens_and_reaches_no_session(crewmate):
+    """A worker runs on after a revoke, in its Bot's mode, ``trust`` when none is set."""
+    state, caller, _execution = crewmate
+    worker = state.get_slot(_create(state, caller)["target"])  # the control: the Bot's own chat
+    assert worker._trust
+    remote = state.get_or_create_slot("resp-r-" + "1" * 32)
+    remote.workspace, remote.agent = caller.workspace, caller.agent
+    before = set(state._slots)
+    with pytest.raises(sc.SessionControlError) as created:
+        _create(state, remote)
+    with pytest.raises(sc.SessionControlError) as sent:
+        sc.authorize_target(
+            state, caller_session_key=slot_history_key(remote), target=worker.key, operation="send"
+        )
+    assert {created.value.code, sent.value.code} == {"remote_credential_caller"}
+    assert set(state._slots) == before
+
+
 def test_the_crewmates_own_chat_runs_on_the_conductor(crewmate):
     _state, _caller, execution = crewmate
     assert execution.template_id == MATE_CONDUCTOR_AGENT

@@ -58,6 +58,7 @@ from typing import TYPE_CHECKING, Callable, FrozenSet, Literal, Optional, get_ar
 from aiohttp import web
 
 from kiro_crew.metrics.provider import get_recorder
+from kiro_crew.metrics.recorder_peek import recorder_if_built
 
 if TYPE_CHECKING:  # annotation-only; avoids any import-time coupling
     from collections.abc import Awaitable
@@ -274,7 +275,9 @@ def make_route_latency_middleware(
                     path = request.get(_SESSION_CONTROL_PATH_KEY)
                     if path in _SESSION_CONTROL_PATHS:
                         attrs["path"] = path
-                    get_recorder().histogram(
+                    # The response waits for this line, so it never builds the recorder:
+                    # the first requests of a start are missing from the histogram.
+                    recorder_if_built().histogram(
                         REQUEST_METRIC,
                         elapsed_ms,
                         unit="ms",

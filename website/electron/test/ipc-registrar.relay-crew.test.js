@@ -90,6 +90,8 @@ function harness({ opener, gatewayLocal = true, portOwner = "kirocrew", main = n
     paneInactive: handlers.get("relay-crew:pane-inactive"),
     paneClose: handlers.get("relay-crew:pane-close"),
     openRequests: handlers.get("relay-crew:open-requests"),
+    inbox: handlers.get("relay-crew:inbox"),
+    paneDnd: handlers.get("relay-crew:pane-dnd"),
     probes,
     raised,
     built,
@@ -175,11 +177,13 @@ function paneOpener(dashboard) {
     setOverlay: (v) => steer.push(["overlay", v]),
     setInactive: (v) => steer.push(["inactive", v]),
     close: () => steer.push(["close"]),
+    setHostDnd: (dnd) => steer.push(["dnd", dnd]),
   };
   return {
     calls,
     steer,
     open: async (id, pane) => { calls.push([id, pane]); return { ok: true }; },
+    inbox: async (id, request) => { calls.push([id, request]); return { status: 200, body: {} }; },
     paneFor: (id) => (dashboard && id === ID ? { handle, dashboard } : null),
   };
 }
@@ -307,6 +311,47 @@ test("pane bounds, overlay, inactive and close steer the pane only from the dash
   const never = harness({ opener: null, main });
   assert.equal(await never.paneClose(from(wc), ID), undefined);
   assert.deepEqual(never.built, [], "steering never builds an opener");
+});
+
+test("a pane's inbox and Do Not Disturb take only the dashboard view that opened it", async () => {
+  const main = mainWindow();
+  const wc = main._mcView.webContents;
+  const PATH = "api/notifications/inbox";
+  const o = paneOpener(main._mcView);
+  const h = harness({ opener: o, main });
+  // What the opener read reaches the page only as this gateway redacted it.
+  const asked = [];
+  wc.session = { fetch: async (url) => { asked.push(url); return new Response('{"reply":{"enabled":true}}'); } };
+  assert.deepEqual(await h.inbox(from(wc), ID, "GET", PATH), { status: 200, body: { enabled: true } });
+  assert.deepEqual(asked, ["http://localhost:5476/api/relay-viewer/redact"]);
+  assert.deepEqual(o.calls, [[ID, { method: "GET", path: PATH, body: undefined }]]);
+  await h.paneDnd(from(wc), ID, 5, false);
+  await h.paneDnd(from(wc), ID, "5; alert(1)", "true");
+  assert.deepEqual(o.steer, [["dnd", { until: 5, manual: false }], ["dnd", { until: null, manual: false }]],
+    "a number and a boolean, nothing else, reach the page");
+
+  const remote = mainWindow({ url: "https://remote.example/chat" });
+  const refusals = [
+    ["a local dashboard window that is not the main window", {}, main, main._mcView, from(otherWindow()), 503],
+    ["a subframe of the main window", {}, main, main._mcView, from(wc, { url: DASHBOARD_URL }), 503],
+    ["the relay view", {}, main, main._mcView, from(relayView()), 403],
+    ["the main window on another origin", {}, remote, remote._mcView, from(remote._mcView.webContents), 403],
+    ["a pane opened from another dashboard view", {}, main, { webContents: { id: "gone" } }, from(wc), 503],
+    ["no pane open", {}, main, null, from(wc), 503],
+  ];
+  for (const [label, options, win, dashboard, ev, status] of refusals) {
+    const b = paneOpener(dashboard);
+    const r = harness({ ...options, opener: b, main: win });
+    assert.equal((await r.inbox(ev, ID, "GET", PATH)).status, status, label);
+    await r.paneDnd(ev, ID, null, true);
+    assert.deepEqual([b.calls, b.steer], [[], []], label);
+  }
+  for (const [label, options] of [["remote window", { gatewayLocal: false }], ["foreign port owner", { portOwner: "foreign" }]]) {
+    const b = paneOpener(main._mcView);
+    const r = harness({ ...options, opener: b, main });
+    assert.equal((await r.inbox(from(wc), ID, "GET", PATH)).status, 403, label);
+    assert.deepEqual(b.calls, [], label);
+  }
 });
 
 test("relay-crew:open-pane from another local dashboard window hands only the ID to the listening main dashboard, raised in that call", async () => {

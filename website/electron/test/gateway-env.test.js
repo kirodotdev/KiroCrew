@@ -8,6 +8,7 @@ const path = require("node:path");
 
 const {
   buildGatewayEnvironment,
+  withoutAppImageMount,
   bundledKasEnvironment,
   staysWithinStagedTree,
   gatewayBytecodeEnvironment,
@@ -54,6 +55,47 @@ for (const [platform, inheritedEncoding] of [
     assert.equal(inherited.PYTHONIOENCODING, inheritedEncoding);
   });
 }
+
+test("the gateway env drops AppRun's mount entries and keeps the user's own", () => {
+  const inherited = {
+    APPIMAGE: "/opt/apps/KiroCrew.AppImage",
+    APPDIR: "/tmp/.mount_KiroAb12",
+    PATH: "/tmp/.mount_KiroAb12:/tmp/.mount_KiroAb12/usr/sbin:/opt/tools:/usr/bin",
+    LD_LIBRARY_PATH: "/tmp/.mount_KiroAb12/usr/lib",
+    XDG_DATA_DIRS: "/tmp/.mount_KiroAb12/usr/share:/tmp/.mount_KiroAb12-other:/usr/share",
+    GSETTINGS_SCHEMA_DIR: "/tmp/.mount_KiroAb12/usr/share/glib-2.0/schemas",
+  };
+  const before = { ...inherited };
+  assert.deepStrictEqual(buildGatewayEnvironment(inherited), {
+    ...GATEWAY_UTF8_ENV,
+    APPIMAGE: inherited.APPIMAGE,
+    APPDIR: inherited.APPDIR,
+    PATH: "/opt/tools:/usr/bin",
+    XDG_DATA_DIRS: "/tmp/.mount_KiroAb12-other:/usr/share",
+  });
+  assert.deepStrictEqual(inherited, before, "must not mutate Electron's environment");
+
+  const own = { ...inherited, LD_LIBRARY_PATH: "/tmp/.mount_KiroAb12/usr/lib:/opt/cuda/lib" };
+  assert.equal(withoutAppImageMount(own).LD_LIBRARY_PATH, "/opt/cuda/lib");
+  assert.equal(
+    withoutAppImageMount({ ...own, APPDIR: "/tmp/.mount_KiroAb12/" }).LD_LIBRARY_PATH,
+    "/opt/cuda/lib",
+    "a trailing slash on APPDIR names the same mount",
+  );
+});
+
+test("search paths are untouched outside an AppImage", () => {
+  const paths = { PATH: "/srv/app/bin:/usr/bin", LD_LIBRARY_PATH: "/srv/app/lib:" };
+  for (const markers of [
+    {},
+    { APPDIR: "/srv/app" },
+    { APPIMAGE: "/opt/apps/KiroCrew.AppImage" },
+    { APPIMAGE: "/opt/apps/KiroCrew.AppImage", APPDIR: "/" },
+  ]) {
+    const env = { ...markers, ...paths };
+    assert.deepStrictEqual(withoutAppImageMount(env), env);
+  }
+});
 
 test("the gateway UTF-8 contract is explicit and stable", () => {
   assert.deepStrictEqual(GATEWAY_UTF8_ENV, {

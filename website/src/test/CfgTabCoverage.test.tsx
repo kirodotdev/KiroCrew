@@ -22,6 +22,8 @@ vi.mock('../api/client')
 beforeEach(() => {
   vi.mocked(api.updateWorkspace).mockReset()
   vi.mocked(api.deleteWorkspace).mockReset()
+  vi.mocked(api.viewerOwnerOk).mockReset()
+  vi.mocked(api.viewerOwnerOnlyActions).mockReset()
 })
 
 // The tab stakes a leave guard with its SidePanelLayout host; this suite renders
@@ -387,6 +389,15 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     })
   })
 
+  it.each([['off', 1], ['auto', 0], ['strict', 0]])('with the sandbox %s, says what an agent can do %i times', async (sandbox, times) => {
+    const cfg = clone()
+    cfg.agent.sandbox = sandbox
+    seed(cfg)
+    await renderTab()
+    expect(optionIn('Sandbox', sandbox)).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryAllByTestId('sandbox-off-warning')).toHaveLength(times)
+  })
+
   it('offers the strict tier beside auto and off, with auto still the shipped selection', async () => {
     const updated = clone()
     updated.agent.sandbox = 'strict'
@@ -400,6 +411,16 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     await waitFor(() => {
       expect(vi.mocked(api).patchConfig).toHaveBeenCalledWith('agent.sandbox', 'strict')
     })
+  })
+
+  it('holds the Sandbox row for the owner, and leaves the rest to a teammate', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue(['config.security'])
+    seed()
+    await renderTab()
+    expect(await screen.findByTestId('owner-only-notice')).toBeInTheDocument()
+    fireEvent.click(optionIn('Sandbox', 'off'))
+    expect(vi.mocked(api).patchConfig).not.toHaveBeenCalledWith('agent.sandbox', 'off')
   })
 
   it('anchors the Sandbox row for the deep link Session Environments sends under strict', async () => {

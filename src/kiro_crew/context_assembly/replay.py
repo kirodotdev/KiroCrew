@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict, deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from collections.abc import Set as AbstractSet
 
 from kiro_crew.context_assembly import budget as _budgets
@@ -120,14 +120,15 @@ _CONTINUING_INJECT_KINDS = frozenset({"recovery", "user_replay"})
 
 def _is_steer_row(row: dict) -> bool:
     """Whether *row* is a mid-turn steer: a ``user`` row whose ``meta.steer`` is True,
-    or a ``nudge`` row with it (a monitor loop's wake steered into the turn).
+    or a wake row with it (a monitor loop's wake or a sub-agent's result steered
+    into the turn, :func:`is_steered_wake`).
 
     A steer is delivered into a turn that is already running, so it never opens a
     turn even though its role is one that otherwise does.
     """
     meta = row.get("meta")
     return (
-        row.get("role") in ("user", "nudge")
+        row.get("role") in ("user", *_WAKE_ROLES)
         and isinstance(meta, dict)
         and meta.get("steer") is True
     )
@@ -141,6 +142,18 @@ def _opens_wake_turn(row: dict) -> bool:
     replay, the session summary, regenerate and transfer all read openers here.
     """
     return row.get("role") in _WAKE_ROLES and not is_steered_wake(row)
+
+
+def is_conversation_row(row: dict) -> bool:
+    """Whether *row* takes a slot of the replay's conversation quota."""
+    from kiro_crew.session_compaction_methods import is_rotation_notice
+
+    if _is_steer_row(row) and row["meta"].get("steerState") == _STEER_STATE_RETRACTED:
+        return False
+    if is_rotation_notice(row):
+        return False
+    role = row.get("role")
+    return role != "inject" and (role in RECALL_ROLES or _opens_wake_turn(row))
 
 
 def is_steered_wake(row: dict) -> bool:
@@ -165,6 +178,7 @@ def _interrupted_opener_kind(row: dict) -> str:
         "cron": "a scheduled job",
         "mcp_app": "an app message",
         "resource": "a resource subscription wake",
+        "webhook": "a webhook message",
         "synthesis": "a sub-agent synthesis",
     }.get(kind if isinstance(kind, str) else "", "an automated message")
 
@@ -174,8 +188,13 @@ def _partial_turn_output(rows: list[dict], *, user_cap: int, assist_cap: int) ->
 
     *rows* are the rows after the one that opened the turn, in order. Both
     restores (Resume and Stop) read the partial output through this one rule, so
-    the cap and a requeued steer are handled the same way in each.
+    the cap and a requeued steer are handled the same way in each. A system notice
+    the gateway wrote into the turn (``system_notice_kinds.is_system_notice``) has
+    the ``assistant`` role but is not the model's text: it is left out and spends
+    none of the cap.
     """
+    from kiro_crew.system_notice_kinds import is_system_notice
+
     # *assist_cap* bounds the assistant text alone, measured as if its chunks were
     # joined on their own, so a turn with no steer is cut exactly where it always
     # was. A steer line never spends that budget: a redirect the user sent after a
@@ -189,7 +208,12 @@ def _partial_turn_output(rows: list[dict], *, user_cap: int, assist_cap: int) ->
         if not text:
             continue
         if m.get("role") == "assistant":
-            if assist_full:
+            meta = m.get("meta")
+            kind = meta.get("kind") if isinstance(meta, dict) else None
+            # Only a string kind names a notice. The transcript is a file anyone can
+            # hand-edit, and a kind of another type (a list, a dict) cannot be hashed
+            # for the lookup: such a row is the turn's own text, not a failed restore.
+            if assist_full or (isinstance(kind, str) and is_system_notice(m.get("role"), meta)):
                 continue
             start = assist_used + (1 if last_assist >= 0 else 0)
             if start + len(text) <= assist_cap:
@@ -214,6 +238,14 @@ def _partial_turn_output(rows: list[dict], *, user_cap: int, assist_cap: int) ->
                 text = text[:user_cap] + "… [truncated]"
             assistant_parts.append(f"{_STEER_LABEL} {text}")
     return "\n".join(assistant_parts)
+
+
+def opens_turn(row: dict, opener_inject_kinds: AbstractSet[str]) -> bool:
+    """Whether *row* opened a turn: a request, or an automated delivery of one of the kinds."""
+    if row.get("role") == "inject":
+        meta = row.get("meta")
+        return isinstance(meta, dict) and meta.get("injectKind") in opener_inject_kinds
+    return row.get("role") in _TURN_OPENER_ROLES and not _is_steer_row(row)
 
 
 def build_interrupted_turn_preamble(
@@ -256,13 +288,7 @@ def build_interrupted_turn_preamble(
                 break
     opener_idx = -1
     for i in range(end - 1, -1, -1):
-        role = messages[i].get("role")
-        meta = messages[i].get("meta")
-        if (role in _TURN_OPENER_ROLES and not _is_steer_row(messages[i])) or (
-            role == "inject"
-            and isinstance(meta, dict)
-            and meta.get("injectKind") in opener_inject_kinds
-        ):
+        if opens_turn(messages[i], opener_inject_kinds):
             opener_idx = i
             break
     if opener_idx < 0:
@@ -425,10 +451,12 @@ def _merge_candidates(
     *,
     conv_max: int,
     inject_max: int,
+    newest_first: bool = False,
+    session_key: str = "",
 ) -> list[dict]:
     """The disk rows, oldest first, that decide a replay merged with the live window.
 
-    *rows* are the disk rows oldest first; *live* is every row the merge matches
+    *rows* are the disk rows oldest first (*newest_first*: the other way round); *live* is every row the merge matches
     them against (the window, the current message, the excluded rows). The replay's
     merge, filters, ``/clear`` cut and quotas give the same rows over this subset as
     over all of *rows*, while only a few hundred rows are held. The subset keeps,
@@ -443,7 +471,7 @@ def _merge_candidates(
     import heapq
     import itertools
 
-    from kiro_crew.clear_command import is_clear_command_row
+    from kiro_crew.clear_command import is_conversation_reset_row, is_replay_boundary_row
     from kiro_crew.history import transcript_sort_key
     from kiro_crew.session_compaction_methods import is_rotation_notice
     from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
@@ -458,7 +486,14 @@ def _merge_candidates(
     clear_by_ts: tuple | None = None
     clear_by_pos: tuple | None = None
     untimed = False
-    for pos, row in enumerate(rows):
+    for count, row in enumerate(rows):
+        pos = -count if newest_first else count
+        if (
+            row.get("role") not in REPLAY_ROLES
+            and row.get("ts")
+            and not is_conversation_reset_row(row, session_key)
+        ):
+            continue  # no replay carries it, and it settles no order
         if _replay_identity(row) in live_ids:
             keep[pos] = row
             continue
@@ -469,8 +504,9 @@ def _merge_candidates(
         if is_warm_task_brief_message(row) or is_context_cap_notice(row):
             continue
         order = (transcript_sort_key(ts), pos, row) if ts else None
-        if is_clear_command_row(row):
-            clear_by_pos = (None, pos, row)
+        if is_replay_boundary_row(row, session_key):
+            if clear_by_pos is None or not newest_first:
+                clear_by_pos = (None, pos, row)
             if order is not None and (clear_by_ts is None or order[:2] > clear_by_ts[:2]):
                 clear_by_ts = order
             continue
@@ -487,7 +523,8 @@ def _merge_candidates(
             continue
         if not limits[kind]:
             continue
-        newest_by_pos[kind].append((None, pos, row))
+        if not newest_first or len(newest_by_pos[kind]) < limits[kind]:
+            newest_by_pos[kind].append((None, pos, row))
         if order is not None:
             heap = newest_by_ts[kind]
             if len(heap) < limits[kind]:
@@ -520,6 +557,52 @@ def _quota_tail(
         inject_max=inject_max,
         skip_rotation_notices=skip_rotation_notices,
     )
+
+
+#: What a replay still reads once its conversation quota is full: notes, and the
+#: person's rows, one of which may be the ``/clear`` it ends at.
+_NOTE_ROLES = frozenset({"inject", "user"})
+
+#: The roles a replay read parses: its own, and the ``notice`` row a landed
+#: ``reset_conversation`` leaves, which it ends at but never carries.
+BOUNDARY_READ_ROLES: frozenset[str] = REPLAY_ROLES | {"notice"}
+
+
+class _ReplayRoles:
+    """The roles a quota read can still use, as it walks a chat newest first.
+
+    :meth:`skip` lets the archive reader pass over the other lines unparsed, so a
+    quota a chat never fills does not cost a parse of its whole archive.
+    """
+
+    def __init__(self, conv_max: int, *, reset_boundary: bool = False) -> None:
+        # Imported here: that module imports this one.
+        from kiro_crew.history_archive_tail import other_role
+
+        self._other_role = other_role
+        self._conv_max = conv_max
+        self._wanted: AbstractSet[str] = frozenset()
+        # A replay ends at a landed reset's ``notice`` row, so it reads that role too.
+        extra = frozenset({"notice"}) if reset_boundary else frozenset()
+        self._open_roles = REPLAY_ROLES | extra
+        self._note_roles = _NOTE_ROLES | extra
+
+    def over(self, rows: Iterator[dict]) -> Iterator[dict]:
+        self._wanted = frozenset()  # a reader may start over
+        roles = REPLAY_ROLES
+        left = self._conv_max
+        for row in rows:
+            # The role is tested here first: most rows are tool steps.
+            if row.get("role") in roles and is_conversation_row(row):
+                left -= 1
+            self._wanted = self._open_roles if left > 0 else self._note_roles
+            yield row
+            if left <= 0:
+                break
+        yield from rows  # the quota is full: nothing is left to count
+
+    def skip(self, raw: bytes) -> bool:
+        return bool(self._wanted) and self._other_role(raw, self._wanted)
 
 
 def _quota_tail_newest_first(

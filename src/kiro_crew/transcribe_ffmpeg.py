@@ -1025,7 +1025,12 @@ async def _create_ffmpeg_subprocess(
     validated local file and writes a local temp file, a null sink, or a pipe,
     so nothing legitimate needs a network protocol; the pin applies to nested
     opens (playlist segments) as well as the top-level input.
+
+    The child's stdin is empty unless the caller names one: FFmpeg reads an
+    inherited stdin as its keyboard, where a ``q`` ends the run early with
+    exit 0, so a truncated output would pass for the whole recording.
     """
+    kwargs.setdefault("stdin", asyncio.subprocess.DEVNULL)
     guarded = ("-protocol_whitelist", "file,pipe", *args)  # wokeignore:rule=whitelist
     if not platform_compat.IS_WINDOWS:
         # A descriptor-path input (``/dev/fd/N``) is only readable by the child

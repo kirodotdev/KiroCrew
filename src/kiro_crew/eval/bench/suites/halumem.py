@@ -20,6 +20,19 @@ from ..datasets import SUITE_SPECS, load_text
 from ..item_corpus import BenchItem, ItemCorpus, ItemQuery, ItemUnit, ReplaySession, unit_id_of
 from . import SuiteInfo
 
+#: HaluMem's question types (the spellings its question-generation config writes) ->
+#: the report category each feeds. ``Generalization & Application`` has no report
+#: dimension that fits, and a ``Memory Boundary`` question with evidence is judged on
+#: its answer, so its verdict is no abstention: both are left out, and a type not named
+#: here is listed in the corpus notes with its question count rather than counted under
+#: the wrong dimension. A question with no evidence is an abstention whatever its type.
+QUESTION_CATEGORIES = {
+    "Basic Fact Recall": "single_hop",
+    "Multi-hop Inference": "multi_hop",
+    "Dynamic Update": "knowledge_update",
+    "Memory Conflict": "contradiction_resolution",
+}
+
 
 def _at(raw: object) -> float | None:
     if not isinstance(raw, str):
@@ -53,11 +66,12 @@ def parse_user(record: Any) -> ItemUnit:
             if p.get("memory_content")
         ]
         for q, question in enumerate(session.get("questions") or []):
+            kind = str(question.get("question_type") or "qa")
             queries.append(
                 ItemQuery(
                     query_id=f"{unit_id}:{n}:{q}",
                     text=str(question.get("question") or ""),
-                    category=str(question.get("question_type") or "qa"),
+                    category=QUESTION_CATEGORIES.get(kind, kind),
                     gold_answer=str(question.get("answer") or ""),
                     unanswerable=not question.get("evidence"),
                 )
@@ -81,7 +95,26 @@ def load(
             break
         if line.strip():
             units.append(parse_user(json.loads(line)))
-    return ItemCorpus("halumem", variant, tuple(units))
+    return ItemCorpus("halumem", variant, tuple(units), notes=unplaced_notes(units))
+
+
+def unplaced_notes(units: list[ItemUnit]) -> tuple[str, ...]:
+    """One note per question type with no report dimension, with its answerable count.
+
+    Such a question's row keeps its verdict under no dimension, so no score or paired
+    delta counts it, and the run's plan names it instead.
+    """
+    placed = set(QUESTION_CATEGORIES.values()) | {"extraction"}
+    counts: dict[str, int] = {}
+    for unit in units:
+        for query in unit.queries:
+            if query.category not in placed and not query.unanswerable:
+                counts[query.category] = counts.get(query.category, 0) + 1
+    return tuple(
+        f"HaluMem question type {kind!r} has no report dimension: no dimension's "
+        f"score counts its {count} question(s)."
+        for kind, count in sorted(counts.items())
+    )
 
 
 SUITE = SuiteInfo(
@@ -90,7 +123,7 @@ SUITE = SuiteInfo(
     variants=("medium",),
     license="CC BY-NC-ND 4.0",
     license_note="Non-commercial, no derivatives: converted in memory at run time only.",
-    dims=("M9", "M4"),
+    dims=("M9", "M1", "M2", "M4", "M5"),
     ingest_modes=("replay",),
     scorer="extraction",
     needs_reader=True,

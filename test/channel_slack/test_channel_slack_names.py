@@ -16,7 +16,7 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.web import WebClient
 
 from kiro_crew.channel_host import deliver
-from kirocrew_channel_slack.inbox import Inbox, _hears
+from kirocrew_channel_kit.inbox import Inbox, _hears
 from kirocrew_channel_slack.names import ERROR_TTL_S, NAME_TTL_S, Names
 from kirocrew_channel_slack.socket_feed import SocketFeed, message_update
 

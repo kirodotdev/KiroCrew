@@ -20,6 +20,7 @@ import pytest
 from kiro_crew import agent
 from kiro_crew.agent_files import AGENT_FILENAME, HEARTBEAT_AGENT_FILENAME
 from kiro_crew.agent_materialization import worker_agent
+from kiro_crew.slack.gateway_runtime.tool_policy import _HEARTBEAT_SAFE_CORE_MCP_TOOLS
 
 HEARTBEAT = "kirocrew-heartbeat"
 
@@ -65,6 +66,11 @@ def agents_dir(tmp_path, monkeypatch) -> Path:
     agent._install_heartbeat_agent()
     assert _heartbeat_auto_approve(agents) == ["learn_add", "cron_add"]
     return agents
+
+
+def _core_refs(*more: str) -> list[str]:
+    """The core reads the gateway approves in a heartbeat, and *more*, as spec entries."""
+    return sorted(f"@kirocrew-core/{tool}" for tool in {*_HEARTBEAT_SAFE_CORE_MCP_TOOLS, *more})
 
 
 def _drop_cron_add_without_rederiving(agents_dir: Path) -> None:
@@ -185,7 +191,7 @@ def test_a_copy_edited_outside_the_installer_is_re_derived(agents_dir, edit) -> 
     assert _heartbeat_auto_approve(agents_dir) == ["learn_add", "cron_add"]
     assert set(_read(path)["mcpServers"]) == {"kirocrew-core"}
     assert "allowedTools" not in _read(path)
-    assert _read(path)["tools"] == ["@kirocrew-core"]
+    assert _read(path)["tools"] == _core_refs("learn_add", "cron_add")
 
 
 def test_a_current_copy_passes_without_any_recorded_bookkeeping(agents_dir, monkeypatch) -> None:
@@ -318,9 +324,28 @@ def test_an_edition_server_is_copied_verbatim_minus_auto_approve(agents_dir, edi
         "args": ["--include-tools", "read_x", "--exclude-tools", "write_y"],
     }
     assert written["mcpServers"]["kirocrew-core"]["autoApprove"] == ["learn_add"]
-    assert written["tools"] == ["@kirocrew-core", "@other"]
+    assert written["tools"] == [*_core_refs("learn_add"), "@other"]
     # The spawn gate derives the same map and accepts the copy as current.
     assert agent.require_fresh_derived_spec(HEARTBEAT, None) is not None
+
+
+def test_the_spec_names_only_the_core_tools_a_heartbeat_can_call(agents_dir, edition) -> None:
+    """The gateway refuses every other core tool, so its definition is dead weight: KAS loads
+    what a spec without ``tool_search`` grants, and a whole server is about 90 tools."""
+    from kiro_crew.agent_sdk.tool_search import kas_never_defer_ids
+
+    # Three ways a core call can run: an approved read, an edition's pin, and a literal
+    # ``autoApprove`` name, which never asks. A glob there names no tool and grants nothing.
+    _write(agents_dir / AGENT_FILENAME, _default_spec(["learn_add", "cron_*"]))
+    edition(_Gate({"@kirocrew-core/memory_recall"}))
+    agent._install_heartbeat_agent()
+    written = _read(agents_dir / HEARTBEAT_AGENT_FILENAME)
+    assert written["tools"] == _core_refs("learn_add", "memory_recall")
+
+    served = [*_HEARTBEAT_SAFE_CORE_MCP_TOOLS, "learn_add", "memory_recall", "spawn_run", "cron_x"]
+    loaded = kas_never_defer_ids(written, {"kirocrew-core": served}.get)
+    assert "kirocrew-core::memory_recall" in loaded
+    assert not {"kirocrew-core::spawn_run", "kirocrew-core::cron_x"} & set(loaded)
 
 
 def test_a_pin_on_a_server_the_default_spec_does_not_mount_is_skipped(agents_dir, edition) -> None:

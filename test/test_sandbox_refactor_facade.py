@@ -83,6 +83,7 @@ from kiro_crew import (
     sandbox_staging,
     sandbox_tiers,
     sandbox_unavailable,
+    sandbox_use_checks,
     sandbox_workspace,
     sandbox_wrap,
 )
@@ -105,6 +106,7 @@ _CARVED: dict[str, ModuleType] = {
         sandbox_tiers,
         sandbox_precreate,
         sandbox_seals,
+        sandbox_use_checks,
         sandbox_aliases,
         sandbox_staging,
         sandbox_workspace,
@@ -197,7 +199,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _CREW_NOFOLLOW_READONLY_FILE_LEAVES _DELEGATED_OVERLAP_LEAF_REASONS
         _CREW_PRECREATE_READONLY_FILE_LEAVES _CREW_PRECREATE_HIDDEN_DIR_LEAVES
         _MD_NOTEBOOK_PRECREATE_CONTENT _LIVE_TARGET_PRECREATE_CONTENT _EMPTY_CEILING_DOCUMENT
-        _CEILING_TEMP_PREFIX
+        _CEILING_TEMP_PREFIX _move_into_place _CREW_MASKED_PLACEHOLDER_LEAVES
+        _ceiling_document _created_documents _make_nested_ceiling_parent
         """.split()),
     "kiro_crew.sandbox_seals": tuple("""
         _sealable_absent_ceilings SandboxCeilingUnsealable _warn_unsealed_ceiling
@@ -207,14 +210,16 @@ _MOVED: dict[str, tuple[str, ...]] = {
         require_real_model_path _require_real_dir_nofollow _require_real_file_nofollow
         _publish_empty_ceiling _materialize_sealable_parent_dirs _note_established
         _mint_gateway_id_before_seal _materialize_sealable_ceilings _warn_aliased_strict_leaves
-        require_unaliased_cloud_config _delete_file_command require_unaliased_launch_state
-        require_unaliased_model_file _resolved_kiro_mcp_registry_targets
-        _resolved_kiro_internal_settings_targets
+        _resolved_kiro_mcp_registry_targets _resolved_kiro_internal_settings_targets
         _EMPTY_KIRO_MCP_REGISTRY _materialize_kiro_mcp_registry _materialize_mate_ledger
         _MAX_REGISTRY_LINK_HOPS _registry_chain_end
         _default_kiro_hooks_dirs _resolved_kiro_hooks_targets _materialize_kiro_hooks_dirs
         _linked_kiro_hook_files _LINK_WARNED _LINK_WARNED_MAX _warn_link_once
-        _broken_hook_link_seals
+        _broken_hook_link_seals _configured_kiro_hooks_dirs _materialize_configured_kiro_hooks_dir
+        """.split()),
+    "kiro_crew.sandbox_use_checks": tuple("""
+        require_unaliased_cloud_config _delete_file_command require_unaliased_launch_state
+        require_unaliased_model_file
         """.split()),
     "kiro_crew.sandbox_aliases": tuple("""
         _CREW_ALIAS_TOLERATED_LEAVES _CREW_ALIAS_CHAIN_DEGRADE_LEAVES _CREW_HARDLINK_REFUSED_LEAVES
@@ -224,6 +229,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _masked_leaf_multilink_detail _masked_leaf_alias_search_hint masked_credential_leaf_aliases
         _app_declared_leaves _hidden_leaves _hardlink_refused_leaves
         _app_declared_readonly_leaves _establish_app_readonly_dirs _app_data_dir_settled
+        credential_alias_refused _name_check_targets _same_entry _tree_holds
+        _may_have_another_name _ALIAS_SCAN_SLOTS _ALIAS_SCAN_DEADLINE_SECS _bounded_alias_scan
+        _alias_scan AliasCheckUnavailable
         """.split()),
     "kiro_crew.sandbox_staging": tuple("""
         _materialize_maskable_dirs _materialize_declared_mask_dirs _materialize_live_target_mask_target
@@ -273,7 +281,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.sandbox_argv": tuple("""
         _resolve_agent_executable _ssh_supports_accept_new
         _LAUNCHER_INTERPRETER_FLAGS _launcher_script_of _log_refusals
-        _carveout_probes _plan_cwd _live_plan_host _spawn_plan _build_launcher_script
+        _carveout_candidates _carveout_probes _plan_cwd _live_plan_host _spawn_plan
+        _build_launcher_script
         _build_seatbelt_profile namespace_argv _pinned_env_bin sandbox_exec_argv
         _sandbox_env_scrub_keys _sandbox_env_unset_args
         _ENV_BINARY_CANDIDATES _unset_env_argv _operator_layer_probes
@@ -296,8 +305,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _PROBE_MULTITHREADED_REASON _probe_reason_is_multithreaded_collapse
         _PROBE_CHILD_GONE_ERRNOS _PROBE_HANDSHAKE_TIMEOUT_SECS
         _SANDBOX_BACKEND_PROBE_TIMEOUT_SECS REMEDY_APPARMOR_USERNS
-        REMEDY_MAX_USER_NAMESPACES REMEDY_NO_USER_NS REMEDY_USERNS_DENIED
+        REMEDY_MAX_USER_NAMESPACES REMEDY_NO_USER_NS REMEDY_WSL_NO_USER_NS REMEDY_USERNS_DENIED
         REMEDY_MOUNT_DENIED _remedy_for_step _LINUX_REMEDY_GUIDANCE _linux_remedy_guidance
+        _WSL_DISTRO_NAME_RE _WSL_NAME_HINT wsl_distro_name
         _close_probe_fds _PROBE_CHILD_FD_SWEEP_CAP _fd_sweep_ranges _close_fd_ranges
         _probe_failure _probe_harness_failure _probe_child_unshare _probe_child_make_private
         _probe_bind_libc _probe_child_thread_count _probe_write_identity_maps
@@ -316,7 +326,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _SSH_VISIBLE_TIERS _ssh_dir_masked _tier_lists_ssh _forward_ssh_auth_sock
         _forward_for_effective_tier _forwards_without_consent ssh_auth_sock_consent_notice
         unsandboxed_exec_permitted_by _bundled_cli_invocation
-        _apparmor_userns_restricted _no_backend_guidance _classify_unavailable _config_not_read _platform_allows_unsandboxed
+        _apparmor_userns_restricted _no_backend_guidance _classify_unavailable _config_not_read _config_unread_cause _platform_allows_unsandboxed
         CONFIG_MISSING CONFIG_UNREADABLE
         agent_confinement_evidence agent_confinement_is_kirocrew_own _warn_mode_off_unconfined
         _warn_first_party_unconfined_once _first_party_no_backend_passthrough
@@ -334,7 +344,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _background_warm _kick_background_warm
         prewarm_backend warm_backend _probe_unshare userns_available _backend
         unavailable_kind _warn_no_isolation detect_backend reset_backend wrap_argv
-        remedy_recovery
+        remedy_recovery _unsealed_spawn _note_unsealed_spawn sealed_since _seal_record
+        _seal_began _UNSEALED_HELD _record_unsealed_spawn held_unsealed_note UnsealedLaunch
+        held_wrap
         """.split()),
     "kiro_crew.sandbox_cgroup": tuple("""
         _CGROUP_DEFAULT_MAX_PROCESSES _CGROUP_DEFAULT_CPU_WEIGHT _CGROUP_MEMORY_FRACTION
@@ -394,14 +406,14 @@ _MOVED: dict[str, tuple[str, ...]] = {
         RLIMIT_PROFILE_SESSION_HOST RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST RLIMIT_PROFILE_EXTRACTOR _EXTRACTOR_MAX_AS_BYTES
         _EXTRACTOR_MAX_CPU_SECS _EXTRACTOR_MAX_NOFILE RLIMIT_PROFILE_NONE _PROFILE_OOM_BIAS
         _SHIM_ARGV_SEPARATOR _SHIM_CHDIR_FD_FLAG _SHIM_CTTY_FD_FLAG _SHIM_ARGV_CACHE
-        _SHIM_GROUP_ANCHOR_FD_FLAG
+        _SHIM_GROUP_ANCHOR_FD_FLAG _SHIM_START_FD_FLAG
         _SHIM_UNAVAILABLE_LOGGED _rlimit_spec spawn_shim_argv _shim_prefix_entering_fd
         _pass_fds_including _preexec_for_profile _resolve_spawn_target _pinned_spawn_path
         _needs_path_search create_subprocess_limited _prepare_limited_spawn run_limited
         _INTERPRETER_ENOENT_DELAYS _is_transient_interpreter_enoent
         _fail_as_a_removed_interpreter _retry_interpreter_enoent popen_limited
         _FORK_FREE_SPAWN _FORK_ONLY_SPAWN_KWARGS fork_free_spawns _fork_free_spawn_plan
-        _SHIM_SETSID_FLAG _SHIM_CHDIR_FLAG _SHIM_CLOSE_FDS_FLAG
+        _SHIM_SETSID_FLAG _SHIM_CHDIR_FLAG _SHIM_CLOSE_FDS_FLAG _SHIM_UNSEALED_MARKER_FLAG
         _PROFILE_NICE _SHIM_NICE_FLAG _UNBOUNDED_SESSION_HOST_NICE
         RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST
         """.split()),
@@ -432,6 +444,9 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
     "kiro_crew.sandbox_seals": frozenset(
         {"kiro_crew.sandbox_precreate", "kiro_crew.sandbox_tiers"}
     ),
+    "kiro_crew.sandbox_use_checks": frozenset(
+        {"kiro_crew.sandbox_precreate", "kiro_crew.sandbox_seals"}
+    ),
     "kiro_crew.sandbox_aliases": frozenset({"kiro_crew.sandbox_leaves", "kiro_crew.sandbox_seals"}),
     "kiro_crew.sandbox_staging": frozenset(
         {
@@ -448,6 +463,7 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
             "kiro_crew.sandbox_aliases",
             "kiro_crew.sandbox_launcher",
             "kiro_crew.sandbox_leaves",
+            "kiro_crew.sandbox_precreate",
             "kiro_crew.sandbox_run_dir",
             "kiro_crew.sandbox_seals",
             "kiro_crew.sandbox_seatbelt",

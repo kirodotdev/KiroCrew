@@ -340,7 +340,6 @@ def test_a_start_with_computer_use_off_keeps_the_switch_on_and_stoppable(
     from kiro_crew.computer_use import desktop_session
     from kiro_crew.computer_use import private_desktop_setup as pds
     from kiro_crew.computer_use import setup
-    from kiro_crew.computer_use.driver_runtime import install as install_mod
 
     saved: list[dict] = []
     monkeypatch.setattr(enable_state, "save_state", lambda state: saved.append(dict(state)))
@@ -356,13 +355,9 @@ def test_a_start_with_computer_use_off_keeps_the_switch_on_and_stoppable(
         assert found is not None and found.on
         doc = setup.build_status(
             platform=PLATFORM_LINUX,
-            choice="native",
             keystone_enabled=enabled,
             locked=False,
-            install_state=install_mod.InstallState(installed=False, detail="not installed"),
-            install_progress={},
             session=desktop_session.SessionInfo(desktop_session.KIND_NONE, "", False),
-            progress={},
             private=found,
         )
         return found.block, doc
@@ -945,9 +940,7 @@ def _sandbox_subscriptions() -> list[Any]:
 
 
 def test_register_adds_no_private_desktop_hook_off_linux(monkeypatch) -> None:
-    from kiro_crew.computer_use.driver_runtime import lifecycle
-
-    monkeypatch.setattr(lifecycle, "register", lambda _app: None)
+    monkeypatch.setattr(lifecycle_hooks, "_register_display_hold", lambda _app: None)
     monkeypatch.setattr(backend_mod, "platform_id_for_current_os", lambda: PLATFORM_MACOS)
     app = _App()
     lifecycle_hooks.register(app)
@@ -956,9 +949,7 @@ def test_register_adds_no_private_desktop_hook_off_linux(monkeypatch) -> None:
 
 def test_the_gateway_startup_does_no_private_desktop_work(world, monkeypatch) -> None:
     """Startup is in-memory wiring: no import of the owner's module, no folder, no thread."""
-    from kiro_crew.computer_use.driver_runtime import lifecycle
-
-    monkeypatch.setattr(lifecycle, "register", lambda _app: None)
+    monkeypatch.setattr(lifecycle_hooks, "_register_display_hold", lambda _app: None)
     monkeypatch.setattr(backend_mod, "platform_id_for_current_os", lambda: PLATFORM_LINUX)
     monkeypatch.setattr(host, "leaf_path", lambda: world.leaf)
     monkeypatch.delitem(sys.modules, lifecycle_hooks.PRIVATE_DESKTOP_MODULE)
@@ -986,9 +977,7 @@ def test_the_gateway_startup_does_no_private_desktop_work(world, monkeypatch) ->
 def test_the_gateway_owner_starts_on_first_use_and_stops_before_a_restart_and_at_cleanup(
     world, monkeypatch
 ) -> None:
-    from kiro_crew.computer_use.driver_runtime import lifecycle
-
-    monkeypatch.setattr(lifecycle, "register", lambda _app: None)
+    monkeypatch.setattr(lifecycle_hooks, "_register_display_hold", lambda _app: None)
     monkeypatch.setattr(backend_mod, "platform_id_for_current_os", lambda: PLATFORM_LINUX)
     ports = world.ports()
     ports.gateway = lifecycle_hooks.in_gateway
@@ -1128,21 +1117,20 @@ def test_the_test_floor_puts_back_the_gateway_mark_and_the_owner(world) -> None:
 
 
 def test_both_entrypoints_register_computer_use_through_one_seam(monkeypatch) -> None:
-    from kiro_crew.computer_use.driver_runtime import lifecycle
-
     called: list[str] = []
     monkeypatch.setattr(backend_mod, "platform_id_for_current_os", lambda: PLATFORM_LINUX)
-    monkeypatch.setattr(lifecycle, "register", lambda _app: called.append("driver"))
+    monkeypatch.setattr(
+        lifecycle_hooks, "_register_display_hold", lambda _app: called.append("display")
+    )
     monkeypatch.setattr(
         lifecycle_hooks, "_register_private_desktop", lambda _app: called.append("desktop")
     )
     lifecycle_hooks.register(_App())
-    assert called == ["driver", "desktop"]
+    assert called == ["display", "desktop"]
     root = Path(pd.__file__).resolve().parents[1] / "dashboard"
     for path in (root / "server.py", root / "server_runtime" / "api_entrypoint.py"):
         text = path.read_text(encoding="utf-8")
         assert text.count("_cu_lifecycle_hooks.register(app)") == 1, path
-        assert "driver_runtime import lifecycle" not in text, path
 
 
 # The keystone's save listeners.

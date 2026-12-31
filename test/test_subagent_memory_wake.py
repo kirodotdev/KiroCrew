@@ -77,6 +77,8 @@ _ADMIT = 30.0
 # with 3.0 GiB fits exactly one.
 _NEAR_FLOOR = 2.5
 _SAMPLER_SECS = "kiro_crew.subagent_manager.admission.memory_wake.MEMORY_SAMPLER_SECS"
+# How the terminal of a start the share held past the max wait opens.
+_SHARE_TERMINAL = "never started: waiting for its turn"
 
 
 def _cfg(*, bound: int = 1800, weights: dict[str, int] | None = None) -> KiroCrewConfig:
@@ -585,6 +587,9 @@ class TestTheMaxWaitStillEndsAHeldStart:
             for _ in range(3):
                 h.clock.advance(_ADMIT)
                 await h.pump()
+            # b1's wait reaches the bound first, so the re-check that ends a3
+            # finds no other lane waiting and the host still short: the floor
+            # holds it then, and its terminal names memory, as b1's does.
             for row in (a3, b1):
                 assert h.mgr._taskq.state_of(row.id) == taskq.FAILED
                 reports = [extra for aid, extra in h.done if aid == row.id]
@@ -911,3 +916,99 @@ class TestWhatAWaitWrites:
         ]
         # Read once in the wait, where it settles, and once for the result.
         assert len(gets) == 2, len(gets)
+
+
+# ── a share hold reads as its turn on the chip and in its terminal ──────────
+
+
+def _assert_expiry_warning_names_the_share(caplog: Any, agent_id: str) -> None:
+    """The one WARNING that ends *agent_id* at the max wait quotes the share's
+    terminal and claims no memory wait: no reading held the start."""
+    (line,) = [
+        r.getMessage()
+        for r in caplog.records
+        if agent_id in r.getMessage() and "ending it" in r.getMessage()
+    ]
+    assert _SHARE_TERMINAL in line and "memory" not in line, line
+
+
+class TestAShareHoldNamesItsTurn:
+    @pytest.mark.asyncio
+    async def test_the_queued_label_carries_the_share_cause_and_a_floor_wait_its_figures(
+        self, monkeypatch
+    ) -> None:
+        """The chip words the wait from the ``subagent_queued`` label alone, so the
+        share hold's label names its cause; the floor wait beside it keeps its
+        figures and names none."""
+        async with _host(monkeypatch) as h:
+            await _wave_near_the_floor(h)
+            await h.spawn(_B, "b1")
+            await h.spawn(_A, "a3")
+            held, floor = h.queued[_A][-1], h.queued[_B][-1]
+            assert held["reason"] == QUEUED_REASON_LOW_MEMORY and held.get("cause") == "lane_share"
+            assert "available_gb" not in held and "required_gb" not in held, held
+            assert floor["reason"] == QUEUED_REASON_LOW_MEMORY and "cause" not in floor, floor
+            assert floor["available_gb"] == pytest.approx(_NEAR_FLOOR) and floor["required_gb"] > 0
+
+    @pytest.mark.asyncio
+    async def test_a_durable_start_the_share_holds_to_the_bound_expires_naming_its_turn(
+        self, monkeypatch, caplog
+    ) -> None:
+        """Lane B's wait has no durable row, so the store clock never ends it and
+        the share holds a3 at every re-check: the store row, the report and the
+        sweep's WARNING all name the share."""
+        caplog.set_level(logging.WARNING)
+        async with _host(monkeypatch, cfg=_cfg(bound=60)) as h:
+            h.mgr._subagent_queue_max_wait_secs = 60
+            await _wave_near_the_floor(h)
+            b1 = await h.mgr.spawn_async("b1", parent_session_key=_B, _memory_mode="temporary")
+            assert b1 is not None and b1.queued and not b1.done, b1
+            a3 = await h.spawn(_A, "a3")
+            for _ in range(3):
+                h.clock.advance(_ADMIT)
+                await h.pump()
+            assert h.mgr._taskq.state_of(a3.id) == taskq.FAILED
+            (report,) = [extra for aid, extra in h.done if aid == a3.id]
+            assert report["error"].startswith(_SHARE_TERMINAL) and "memory" not in report["error"]
+            terminal = [e for e in h.mgr._taskq.events(a3.id) if e.kind == "transition"][-1]
+            assert terminal.data.get("error") == report["error"]
+            assert all(
+                e.data.get("reason", "").startswith("waiting for its turn")
+                for e in h.mgr._taskq.events(a3.id)
+                if e.kind == "deferred"
+            )
+            assert not h.running(b1) and b1.id in h.mgr._memory_waits
+            _assert_expiry_warning_names_the_share(caplog, a3.id)
+
+    @pytest.mark.asyncio
+    async def test_a_share_held_start_with_no_row_expires_naming_its_turn(
+        self, monkeypatch, caplog
+    ) -> None:
+        """A start with no durable row is bounded by the gate's own parked clock; on
+        a host with room, the share alone holds it, and its terminal and the gate's
+        WARNING say so."""
+        caplog.set_level(logging.WARNING)
+        async with _host(monkeypatch, cfg=_cfg(bound=60)) as h:
+            h.mgr._subagent_queue_max_wait_secs = 60
+            await _wave_near_the_floor(h)
+            await h.spawn(_B, "b1")
+            h.free["gb"] = 64.0
+            a3 = await h.mgr.spawn_async("a3", parent_session_key=_A, _memory_mode="temporary")
+            assert a3 is not None and a3.queued and not a3.done, a3
+            for _ in range(4):
+                if any(d.id == a3.id for d in h.delivered):
+                    break
+                # The current park has run its whole admit wait: move its clock
+                # back by that much, make the entry eligible, and re-check it.
+                closed, since, end = h.mgr._floor_waits[a3.id]
+                span = end - since
+                h.mgr._floor_waits[a3.id] = (closed, since - span, end - span)
+                for params in h.mgr._queue:
+                    params[MEMORY_WAIT_UNTIL_KEY] = 0.0
+                await h.pump()
+            (ended,) = [d for d in h.delivered if d.id == a3.id]
+            assert (
+                ended.error.startswith(_SHARE_TERMINAL) and "memory" not in ended.error
+            ), ended.error
+            assert not h.running(a3)
+            _assert_expiry_warning_names_the_share(caplog, a3.id)

@@ -1,6 +1,6 @@
 ---
 name: theme-pack-authoring
-description: Build, validate, and install Kiro Crew theme packs -- pack anatomy, the 61-variable palette, role-tagged fonts, the overrides.css allowlist (what installs vs what actually renders), and the install-verify cycle. Use when the user wants to create or edit a theme pack.
+description: "Use when the user wants to create or edit a theme pack: build, validate and install Kiro Crew theme packs (anatomy, 61-variable palette, role-tagged fonts, overrides.css allowlist, install-verify)."
 triggers: theme pack, custom theme, theme.json, variables.json, overrides.css, install theme, theme font, dashboard theme, build a theme
 ---
 
@@ -230,7 +230,11 @@ of `persona.md`. A `branding.botName` (Level 1) is truncated to 48 characters.
 (local folder path or a `github.com` repo URL). A refusal message names exactly
 what to change; re-install overwrites, which is the update path. Iterate by
 editing the pack source and re-installing — do not hand-edit the installed copy
-under the data directory, which bypasses validation.
+under the data directory, which bypasses validation. Once a pack is installed
+from a folder or a GitHub repo, the **Refresh** button on its row in the
+Custom & Installed Themes list re-installs it from that same source (the same
+validation, no re-typing); a pack uploaded as a `.zip` has no source to refresh
+from and is re-installed by uploading again.
 
 In a Kiro Crew dev checkout, `_validate_theme_dir(pack_dir, installing=True)`
 from `kiro_crew.dashboard.theme_validate` runs the same check programmatically.

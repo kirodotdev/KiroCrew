@@ -51,6 +51,7 @@ from kiro_crew.dashboard.handlers.work_ledger_recording import (
     _refuse_unrecorded,
 )
 from kiro_crew.dashboard.handlers.work_ledger_refusals import (
+    CODE_NOT_BOUND,
     _audit,
     _drop_nulls,
     _json_object,
@@ -72,7 +73,7 @@ from kiro_crew.validation import (
     validate_tool_args,
 )
 from kiro_crew.work_ledger import WorkLedgerError
-from kiro_crew.work_vocab import merge_deliverables
+from kiro_crew.work_vocab import APPROVAL_ANSWERED_TEXT, merge_deliverables
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 
@@ -105,7 +106,22 @@ async def api_work_brief(request: web.Request) -> web.Response:
         dirty = await _refuse_if_dirty(conductor_key, key, "work_brief")
         if dirty is not None:
             return dirty
-        brief = await asyncio.to_thread(work_ledger.read_work_brief, conductor_key, item_id)
+        try:
+            brief = await asyncio.to_thread(
+                work_ledger.read_work_brief, conductor_key, item_id, worker_session_key=key
+            )
+        except WorkLedgerError as exc:
+            if exc.field != "worker_session_key":
+                raise
+            # A stale binding (the item names someone else) is answered as no binding.
+            _audit(key, "work_brief", "denied", error=CODE_NOT_BOUND)
+            return _refuse_403(
+                CODE_NOT_BOUND,
+                "This session is not bound to a work item, so it has no brief to read "
+                "or report against: the message you were given is your whole task. A "
+                "conductor binds an item to a worker session; only that session can use "
+                "the worker tools.",
+            )
     if why := _contained_channel_caller(request, request.headers.get("X-Session-Key", "")):
         # Re-checked AFTER the await, immediately before the data would be
         # returned. An outbound mirror can be added or retargeted at any moment,
@@ -243,6 +259,32 @@ async def _work_report(request: web.Request) -> web.Response:
     if dirty is not None:
         return dirty
 
+    def _names_another(worker: str) -> bool:
+        # BLOCKING. Whether the bound item names someone else: another worker, a peer
+        # crew's session or nobody. Never on a dirty board, whose cache cannot say.
+        try:
+            work_ledger.read_work_brief(conductor_key, item_id, worker_session_key=worker)
+        except (WorkLedgerError, OSError) as exc:
+            stale = getattr(exc, "field", None) == "worker_session_key"
+            return stale and not work_ledger.cache_dirty(conductor_key)
+        return False
+
+    def _not_named(worker: str) -> web.Response:
+        _audit(worker, "work_report", "denied", error=CODE_NOT_BOUND)
+        return _refuse_403(
+            CODE_NOT_BOUND,
+            "This session is not bound to a work item, so it has no brief to read "
+            "or report against. A conductor binds an item to a worker session; "
+            "only that session can use the worker tools.",
+        )
+
+    # Under the board lock, before any other answer: a bind or release whose record
+    # fails is undone under it, so a read outside can miss a name about to come back.
+    async with _board_lock(conductor_key):
+        stale = await asyncio.to_thread(_names_another, key)
+    if stale:
+        return _not_named(key)
+
     state: DashboardState = request.app["state"]
     unit, urefusal = await asyncio.to_thread(
         _acting_unit, state, key, "work_report", item_id, conductor_key
@@ -339,6 +381,7 @@ async def _work_report(request: web.Request) -> web.Response:
         or None,
         pr=work_ledger.MAX_PR,
         last_report_at=_WIDEST_STAMP,
+        last_report_status=cleaned.get("status"),
         event=_WIDEST_EVENT_TEXT,
         event_kind="report",
         event_id=_WIDEST_HEX_ID,
@@ -385,6 +428,9 @@ async def _work_report(request: web.Request) -> web.Response:
         dirty = await _refuse_if_dirty(conductor_key, caller, "work_report")
         if dirty is not None:
             return dirty
+        # Again in the write's own hold: the item may have moved on since the first check.
+        if await asyncio.to_thread(_names_another, caller):
+            return _not_named(caller)
         # Under the lock, so a close that is still landing (or rolling back) has settled.
         done = cleaned.get("status") == "done"
         closed = ""
@@ -429,8 +475,11 @@ async def _work_report(request: web.Request) -> web.Response:
                     cleaned.get("wake_at"),
                     discussion,
                     new_deliverables,
+                    worker_session_key=caller,
                 )
             except WorkLedgerError as exc:
+                if exc.field == "worker_session_key":
+                    return _not_named(caller)
                 if exc.code == work_ledger.CODE_ITEM_CLOSED and _in_job_wake_turn(state, caller):
                     return _dropped(caller, item_id, "closed")
                 _audit(caller, "work_report", "denied", resources=item_id, error=exc.code)
@@ -598,6 +647,7 @@ _WORKER_REPORT_FIELDS: tuple[str, ...] = (
     "pr",
     "round",
     "last_report_at",
+    "last_report_status",
 )
 
 
@@ -612,6 +662,7 @@ def _report(
     wake_at: Any = None,
     discussion: Any = None,
     deliverables: Any = None,
+    worker_session_key: str | None = None,
 ) -> dict[str, Any]:
     return work_ledger.apply_worker_report(
         conductor_key,
@@ -624,6 +675,7 @@ def _report(
         wake_at=wake_at,
         discussion=discussion,
         deliverables=deliverables,
+        worker_session_key=worker_session_key,
     )
 
 
@@ -839,12 +891,6 @@ async def record_person_steer_result(
 
 
 # ── the person's answer to a worker's approval ask ───────────────────────
-
-
-#: The ``steer`` text written when a person answers a tool approval in the chat of a
-#: worker whose last report waits on an approval. Fixed words, never the tool's title
-#: or command, so nothing from the tool call reaches the ledger.
-APPROVAL_ANSWERED_TEXT = "The person answered a tool approval in this crew member's chat."
 
 
 def _last_report_id(events: list[dict[str, Any]]) -> str:

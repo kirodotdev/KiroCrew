@@ -110,7 +110,12 @@ jobs:
       docs_only: ${{ steps.docs-only.outputs.docs_only }}
       linux_packaging: ${{ steps.filter.outputs.linux_packaging }}
       wheel_closure: ${{ steps.filter.outputs.wheel_closure }}
+      crew_sdk_drift: ${{ steps.filter.outputs.crew_sdk_drift }}
       render_bench: ${{ steps.filter.outputs.render_bench }}
+      # 'true' when a pull request touches the pod runtime or its scenario suite;
+      # `pod-boot-windows` then runs the full scenario suite as if it carried
+      # the `ci:pod-scenarios` label.
+      pod_scenarios: ${{ steps.filter.outputs.pod_scenarios }}
       leaf_tests: ${{ steps.leaf.outputs.leaf_tests }}
       leaf_targets: ${{ steps.leaf.outputs.leaf_targets }}
       leaf_gates: ${{ steps.leaf.outputs.leaf_gates }}
@@ -174,24 +179,45 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
+      # `pull_request.base.sha` can be older than the base the merge commit was
+      # built on: GitHub does not move it on every push. A diff from it then
+      # charges main's own commits to the PR, so a backend-only PR reads as
+      # frontend too and runs the full frontend suite. The merge commit's first
+      # parent IS the base it was built on. Used only when HEAD's second parent
+      # is the PR head; anything else leaves the output empty and the filter
+      # falls back to `base.sha`. A SHA, not `HEAD^1`: the action tries to
+      # fetch any other revision spelling from origin.
+      - name: Resolve the base the merge commit was built on
+        id: diff-base
+        if: github.event_name == 'pull_request'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          sha=""
+          if [ "$(git rev-parse --verify --quiet 'HEAD^2' || true)" = "$HEAD_SHA" ]; then
+            sha="$(git rev-parse --verify --quiet 'HEAD^1' || true)"
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Diff base: ${sha:-pull_request.base.sha}"
+
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
           # An empty token switches the action to LOCAL git change detection on
           # pull_request events (documented on the `token` input; the default is
           # the shared installation token). The pinned v4.0.3 build then runs
-          # getChanges(pull_request.base.sha, HEAD): a plain two-dot
+          # getChanges(base, HEAD): a plain two-dot
           # `git diff` -- the checkout above already has the base commit
           # (fetch-depth: 0), so no fetch and no API call happen. This matters
           # because the REST list-files call spends the per-hour installation
           # quota shared by EVERY workflow in this repo, and at dozens of
           # ci.yml runs per hour it exhausted the quota and failed this job
-          # repo-wide (#10434). With an empty token the `base` input stays
-          # empty on purpose: the action falls back to the PR base SHA from
-          # the event payload. Both diff endpoints are frozen when the run is
-          # created (base.sha from the payload, HEAD at the event's merge
-          # commit), so a base-branch move after that changes nothing. The
-          # result is the NET change the merge introduces relative to base.sha:
+          # repo-wide (#10434). `base` is the merge commit's first parent (the
+          # step above); empty, the action uses the PR base SHA from the event
+          # payload. Both diff endpoints are frozen when the run is created
+          # (HEAD is the event's merge commit), so a base-branch move after
+          # that changes nothing. The result is the NET change the merge
+          # introduces relative to that base:
           # a PR-listed file whose identical change already landed in base
           # drops out, which is correct for surface detection -- that surface
           # is unchanged relative to base -- and any wider change set still
@@ -202,6 +228,7 @@ jobs:
           # and diffs them with local git, so the group is measured against the
           # main it will land on -- no token, no API call, same as a PR.
           token: ''
+          base: ${{ steps.diff-base.outputs.sha }}
           # 'some-with-excludes': a file matches a filter when it matches at
           # least one pattern AND none of the negated ones. That lets `backend`
           # be a true CATCH-ALL ("every changed file that is not frontend, not
@@ -250,6 +277,8 @@ jobs:
               - 'website/electron/gateway-socket.js'
               # Loaded by the feed lane: a Restart now is a relaunch, not a Quit.
               - 'website/electron/relaunch-intent.js'
+              # Loaded by the feed lane: how the Mac app comes back after a quit.
+              - 'website/electron/opened-behind.js'
               # gateway-stop.js loads it to pick the shutdown secret.
               - 'website/electron/local-token.js'
               - 'website/electron/bundle-location.js'
@@ -259,6 +288,13 @@ jobs:
               - 'website/electron/sandbox-profile.js'
               # Loaded by the managed update path: resolves the Windows system root.
               - 'website/electron/find-bin.js'
+              # The afterPack hook and its steps. A fault in any of them stops the package
+              # build, and one of them gives the rpm its scripts at an update.
+              - 'website/electron/scripts/after-pack.js'
+              - 'website/electron/scripts/universal-backend-dist.js'
+              - 'website/electron/scripts/mac-executable-uuid.js'
+              - 'website/electron/scripts/payload-files.js'
+              - 'website/electron/scripts/rpm-update-scripts.js'
               - 'packaging/build-desktop.sh'
               # Sourced by build-desktop.sh; its coverage gate runs on Linux too.
               - 'packaging/desktop-bytecode.sh'
@@ -310,6 +346,19 @@ jobs:
               - 'setup.cfg'
               - 'pyproject.toml'
               - 'scripts/ci/install_requires_closure.py'
+            # Independent of the buckets above: what the Crew API clients are
+            # generated from (the OpenAPI and the generators) and what is
+            # generated (the bundled spec and the three clients' code).
+            # test_crew_sdk_spec.py reads the same paths out of the generators'
+            # own scripts and fails when this list misses one.
+            crew_sdk_drift:
+              - 'docs/request-for-change/assets/crew-api/**'
+              - 'packages/crew-sdk/tools/**'
+              - 'packages/crew-sdk/spec/crew-api.openapi.json'
+              - 'packages/crew-sdk/typescript/src/generated/**'
+              - 'packages/crew-sdk/rust/src/generated/**'
+              - 'packages/kirocrew-client-py/kirocrew_client/_generated/**'
+              - '.github/workflows/ci.yml'
             # Independent of the buckets above: the files that can change what
             # the render benchmark counts (the SPA source, the store seam it
             # hooks into, its own scripts, budgets and build config).
@@ -322,6 +371,13 @@ jobs:
               - 'website/perf-budgets.json'
               - 'website/package-lock.json'
               - '.github/workflows/ci.yml'
+            # Independent of the buckets above: the pod runtime and its scenario
+            # suite. A hit opts `pod-boot-windows` into the 55-test scenario
+            # suite, the same run the `ci:pod-scenarios` label buys, so a pod
+            # change cannot reach main without hosted-Windows scenario evidence.
+            pod_scenarios:
+              - 'src/kiro_crew/pod/**'
+              - 'test/e2e/scenarios/**'
 
       - name: Decide surface
         id: decide
@@ -823,6 +879,41 @@ jobs:
             --python-version 3.12 --implementation cp --abi cp312 --abi abi3 --abi none \
             -d "$RUNNER_TEMP/closure" -r "$RUNNER_TEMP/install_requires.txt"
 
+  # The Crew API clients (TypeScript and Rust in packages/crew-sdk, Python in
+  # packages/kirocrew-client-py) are generated from the OpenAPI in
+  # docs/request-for-change/assets/crew-api/. This job regenerates all three with
+  # the pinned generators and fails when the checked-in code differs: the spec
+  # changed and nobody regenerated, or generated code was edited by hand. It is
+  # in this workflow because PR Readiness reads CI and not crew-sdk.yml, which
+  # tests the clients.
+  crew-sdk-drift:
+    name: Crew SDK Drift
+    needs: [changes, await-fast-gate, lint-gate]
+    if: ${{ !cancelled() && needs.lint-gate.result == 'success' && needs.changes.outputs.crew_sdk_drift == 'true' }}
+    runs-on: ${{ startsWith(needs.changes.outputs.linux_runner, 'codebuild-') && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || needs.changes.outputs.linux_runner || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/seed-node-tool-cache
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - uses: ./.github/actions/seed-python-tool-cache
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      # cargo installs the pinned cargo-typify, which writes the Rust types and
+      # formats them with rustfmt. Same toolchain action and pin as the
+      # kc_native lane below.
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # default-branch tip 2026-10-16
+        with:
+          toolchain: stable
+          components: rustfmt
+      - name: Generated code matches the OpenAPI
+        run: packages/crew-sdk/tools/regenerate.sh --check
+
   # ── Fast gate barrier (see .github/workflows/fast-gate.yml) ──────────
   # The eleven cheap gates live in their own workflow so the fork reviewers can
   # key on them, which means ci.yml cannot reach them with `needs:` -- a needs
@@ -1105,6 +1196,88 @@ jobs:
             exit 1
           fi
           echo "Releasing the heavy jobs."
+
+  # The first test verdict of a held head. The hold saves the matrix on a commit
+  # that will be replaced, but without this job it also hides that commit's test
+  # failures: the author fixes the review finding, pushes, and only then learns
+  # that a test is red. This is the related set a developer runs before a push
+  # (scripts/local-gate.py), on one runner and inside a CPU budget, so the next
+  # push can fix both.
+  #
+  # It runs only on a hold and it releases nothing. `lint-gate` has failed by
+  # then, so the run is red whatever this job says, and Coverage Gate still fails
+  # closed on the skipped shards.
+  held-head-tests:
+    name: Related tests of a held head
+    needs: [changes, await-fast-gate, lint-gate]
+    if: ${{ !cancelled() && needs.await-fast-gate.result == 'success' && needs.lint-gate.outputs.hold == 'true' }}
+    runs-on: ${{ startsWith(needs.changes.outputs.linux_runner_large, 'codebuild-') && format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:large', github.run_id, github.run_attempt) || needs.changes.outputs.linux_runner_large || 'ubuntu-latest' }}
+    # Memory backs 2 or 3 workers here (xdist_budget.py), so 40 CPU minutes take 13 to
+    # 20. The rest is install, collection and the error of a predicted time.
+    timeout-minutes: 45
+    # Tests run unprivileged through ci-shell, as in backend-test. The steps
+    # before the hand-over name bash themselves.
+    defaults:
+      run:
+        shell: /usr/local/bin/ci-shell {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The history the selection diffs against, without old blobs (see
+          # new-test-stability).
+          fetch-depth: 0
+          filter: blob:none
+
+      - uses: ./.github/actions/seed-python-tool-cache
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            setup.cfg
+
+      - name: Install dependencies
+        shell: bash
+        run: uv pip install --system -e ".[voice,desktop]" --group dev
+
+      # A backend-only diff leaves the website uninstalled: the gate then says
+      # that it did not run the cross-surface specs, and runs the rest.
+      - uses: ./.github/actions/seed-node-tool-cache
+        if: needs.changes.outputs.only_backend != 'true'
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: needs.changes.outputs.only_backend != 'true'
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install website dependencies
+        if: needs.changes.outputs.only_backend != 'true'
+        shell: bash
+        working-directory: website
+        run: npm ci --no-audit --no-fund
+
+      - uses: ./.github/actions/run-as-runner
+
+      - name: Run the tests this change is most likely to break
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          CI_MAIN_RED_SKIP: ${{ needs.changes.outputs.main_red_skip }}
+        # The checkout is the merge commit, so its first parent is the base it was
+        # merged onto. The event's base sha can be older, and a diff against it
+        # would count main's own commits as this change. The pytest options are the
+        # shards' own: no IPv6 on the fleet, no real venv, and nothing already red on
+        # main (scripts/ci_main_red_skip.py).
+        run: |
+          echo "::remove-matcher owner=python::"
+          I18N_BASE_REF="$(git rev-parse HEAD^1)" \
+            python scripts/local-gate.py --base HEAD^1 --tree-scans --budget-minutes 40 \
+            --pytest-args '-p scripts.ci_main_red_skip -m "not ipv6_required and not real_venv"'
 
   backend-lint:
     name: Backend Lint & Type Check
@@ -2203,11 +2376,9 @@ jobs:
             --cov-report= 2>&1 | tee "$COVERAGE_LOG"
           python scripts/ci/coverage_core.py check "$COVERAGE_LOG"
         # The shard union plus backend-test-ipv6 retains the full test population.
-        # The eleven sandbox files -- the two sandbox suites, the two ops git/gh
-        # suites, and the seven auto_improvement suites --
-        # each carry `skipif(not userns_available())` on the tests that need a namespace
-        # sandbox, so on this runner (`unshare(CLONE_NEWNS)` -> EPERM) those skip with a
-        # named reason and the other ~523 run. See the note above the `jobs:` key.
+        # The sandbox suites each carry `skipif(not userns_available())` on the tests
+        # that need a namespace sandbox, so on this runner (`unshare(CLONE_NEWNS)` -> EPERM) those skip with a
+        # named reason and the others run. See the note above the `jobs:` key.
 
       # The step above deselects the tests red on main, so a file only they
       # reach would read low in the coverage Coverage Gate judges. Shard 1 runs
@@ -2355,8 +2526,15 @@ jobs:
     if: ${{ !cancelled() && needs.lint-gate.result == 'success' && needs.changes.outputs.windows_tests != 'false' }}
     # All eight shards share the actor-gated large label; absent output is hosted.
     runs-on: ${{ startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && format('codebuild-kirocrew-gha-windows-{0}-{1} instance-size:large', github.run_id, github.run_attempt) || needs.changes.outputs.windows_runner || 'windows-latest' }}
-    # Retain the existing Windows budget and coverage-free run.
-    timeout-minutes: 60
+    # Per-shard wall-clock budget, picked by runner like backend-test's. On
+    # CodeBuild (admitted runs) eight workers finish a shard in ~25-32 min, and
+    # the CodeBuild project ends a build at 60 anyway. A run not admitted to the
+    # fleet (a fork pull request) resolves windows_runner to
+    # 'kirocrew-windows-4-core': four workers, and a shard there takes 45-60
+    # min, the slowest on an AMD EPYC 7763 host (#60202). 70 lets those shards
+    # finish while still bounding a hung job. Same predicate as max-parallel:
+    # every non-fleet value keeps the longer budget.
+    timeout-minutes: ${{ startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && 60 || 70 }}
     strategy:
       # 4 protects the pool this run is NOT on CodeBuild for; the CodeBuild label has
       # its own account quota. startsWith(..., 'codebuild-') is true only on
@@ -2371,6 +2549,12 @@ jobs:
     env:
       SHARD_COUNT: 8
       KIROCREW_TMP_RESIDUE_STRICT: "1"
+      # The C locale. On the CodeBuild Windows container every Git for Windows
+      # start spends ~85 ms in setlocale(LC_CTYPE, "") and ~430 ms when seven
+      # xdist workers start git at once; under C it takes ~8 ms. A full shard
+      # runs 26-32% faster with it (shard 7 1,872 -> 1,277 s, shard 4 1,840 ->
+      # 1,368 s, probe PR #63099). C.UTF-8 still costs ~23 ms.
+      LANG: C
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -2621,12 +2805,14 @@ jobs:
           # 16,111 MiB; at 6 it peaked at 9,858-11,234 MiB (runs 44434126975,
           # 44440752272). At 8, shard 7 on an AWS c6i.2xlarge (8 vCPU,
           # 16 GiB, the fleet runner's size) ran in a median 846 s against
-          # 921 s at 6, 5 rounds each, at a 12,109 MiB median peak. So one
-          # worker per 1.5 GiB after 2 GiB for the host, capped at the core
-          # count: 8 on the 16 GiB fleet runner, 4 on a 4-core hosted runner.
+          # 921 s at 6, 5 rounds each, at a 12,109 MiB median peak. At 8 the
+          # current suite peaks at 14,112-15,543 of 16,095 MiB on every shard,
+          # where git and thread starts fail. So one
+          # worker per 1.75 GiB after 2 GiB for the host, capped at the core
+          # count: 7 on the 16 GiB fleet runner, 4 on a 4-core hosted runner.
           # The step prints its peak memory after the run.
           mem_mib=$(python -c "from kiro_crew.platform_compat import host_total_mib; print(host_total_mib(), end='')")
-          by_mem=$(( (mem_mib - 2048) / 1536 ))
+          by_mem=$(( (mem_mib - 2048) / 1792 ))
           WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
@@ -2989,6 +3175,10 @@ jobs:
   # the task and the process tree. Every one of those is faked in the sharded
   # test_pod_windows.py, which is what makes this job worth its minutes.
   #
+  # PATH OPT-IN: a pull request touching src/kiro_crew/pod/** or
+  # test/e2e/scenarios/** (`changes.outputs.pod_scenarios`) runs the suite below
+  # exactly as the label does, with no label needed.
+  #
   # LABEL OPT-IN: a pull request carrying the `ci:pod-scenarios` label ALSO runs
   # the full 55-test pod scenario suite (test/e2e/scenarios/) here, against a
   # real Vite-built SPA, with the same invocation and count pin as nightly.yml's
@@ -3003,7 +3193,7 @@ jobs:
   # test/test_pod_scenario_matrix.py pins both shapes.
   pod-boot-windows:
     name: Pod Boot Canary (Windows)
-    needs: [await-fast-gate, lint-gate]
+    needs: [changes, await-fast-gate, lint-gate]
     if: ${{ !cancelled() && needs.lint-gate.result == 'success' }}
     # Off the CodeBuild fleet, and that exclusion is specific to the fleet: the
     # Windows fleet is a CONTAINER (`ContainerAdministrator`), where
@@ -3025,9 +3215,11 @@ jobs:
     # build on a hosted runner, well inside the same ceiling.
     timeout-minutes: 30
     env:
-      # `true` only for a pull_request event whose labels include the opt-in;
-      # anything else (push to main, an unlabelled PR) is the string `false`.
-      POD_SCENARIOS: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:pod-scenarios') }}
+      # `true` only for a pull_request event whose labels include the opt-in,
+      # or whose diff touches the pod runtime or scenario suite
+      # (`changes.outputs.pod_scenarios`); anything else (push to main, any
+      # other unlabelled PR) is the string `false`.
+      POD_SCENARIOS: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:pod-scenarios') || needs.changes.outputs.pod_scenarios == 'true') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -3477,23 +3669,16 @@ jobs:
   # Without this job the ~/.kiro/crew sensitive-path keystone has no CI coverage at all,
   # even though branch protection treats breaking it as a blocking offence.
   #
-  # The shards COLLECT all eleven of these files (nothing is deselected any more), but the
-  # `skipif(not userns_available())` tests inside SIX of them skip there -- so this job is
-  # the only place those 85 assertions execute, the ~/.kiro/crew sensitive-path keystone
-  # among them. The other five carry no such guard and run fully in the shards too; they
-  # are listed here because running them against a REAL sandbox is a different test than
-  # running them against a stubbed one, and this is the only lane that can.
+  # The shards COLLECT every one of these files (nothing is deselected any more), but the
+  # `skipif(not userns_available())` tests inside them skip there -- so this job is
+  # the only place those assertions execute, the ~/.kiro/crew sensitive-path keystone
+  # among them. A listed file without that guard runs fully in the shards too; it
+  # is listed here because running it against a REAL sandbox is a different test than
+  # running it against a stubbed one, and this is the only lane that can.
   #
   # The list is hand-maintained, so `test_coverage_omit_contract.py` asserts that every
-  # file carrying the guard appears on the argv below. Without that, a twelfth guarded
-  # file would skip in every shard, join no lane, and be silently green -- which is
-  # exactly how these nine came to execute nowhere.
-  #
-  # The nine ops/auto_improvement suites were rejected from this job once, as "~6 minutes
-  # against a real git" and "a poor fit for a 20-minute job". That cost was the launcher's
-  # pre-exec hardlink scan arming on every spawn (1.5s per sandboxed spawn), since fixed.
-  # MEASURED afterwards under this job's own environment -- real sandbox, no gh token, no
-  # user session bus -- all eleven: 694 passed, 1 skipped, 38s.
+  # file carrying the guard appears on the argv below. Without that, a new guarded
+  # file would skip in every shard, join no lane, and be silently green.
 
   backend-test-sandbox:
     name: Backend Tests (namespace sandbox)
@@ -3540,6 +3725,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends bubblewrap
           bwrap --version
 
+      - name: Install ripgrep for the content search's rg engine
+        # The Linux and Windows shard images have no `rg`, so every rg case of
+        # test_file_grep.py skips there. `rg --version` fails the step by name if the
+        # package ever brings none.
+        run: |
+          sudo apt-get install -y --no-install-recommends ripgrep
+          rg --version
+
       - name: Enable unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
@@ -3578,11 +3771,14 @@ jobs:
             test/test_snapshot_read_only_real_view.py \
             test/test_cron_store_sandbox_seal.py \
             test/test_app_sources_seal_real_sandbox.py \
+            test/test_app_tree_seal_real_sandbox.py \
             test/test_pinned_order_real_sandbox.py \
             test/test_update_approval_real_sandbox.py \
             test/test_channel_host_state_real_sandbox.py \
+            test/test_deployed_hosts_real_sandbox.py \
             test/test_md_notebook_real_sandbox.py \
             test/test_app_backend_secret_files_real_sandbox.py \
+            test/test_policy_files_real_sandbox.py \
             test/test_app_backend_spawns_real_sandbox_secret_files.py \
             test/test_sandbox_hidden_leaf_parent_pins.py \
             test/test_app_credential_mask_dirs.py \
@@ -3596,26 +3792,16 @@ jobs:
             test/test_connected_computers_real_sandbox.py \
             test/test_sandbox_git_control_real_sandbox.py \
             test/test_sandbox_kiro_hook_links_real_sandbox.py \
+            test/test_sandbox_kiro_hooks_real_sandbox.py \
             test/test_sandbox_permission_rules_seal.py \
+            test/test_sandbox_project_root_writable_real_sandbox.py \
             test/test_scratch_root_seal_real_sandbox.py \
             test/test_scratch_root_seal_locked_flags_real_sandbox.py \
             test/test_sandbox_launcher_ssh_includes_real_sandbox.py \
             test/test_sandbox_session_bus_real_sandbox.py \
             test/test_desktop_peer_real_userns.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_clone.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_commit.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_credentials.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_publish.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_run_lifecycle.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_tool_gate.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_tracks.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_pr_watchers.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_lint_findings.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_github_profile.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_profile_capture.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_runner.py \
-            src/kiro_crew/apps/builtins/auto_improvement/tests/test_perf_track_propose.py
+            test/test_mcp_sent_file_real_sandbox.py \
+            test/test_file_grep.py
 
       - name: Require real V1 vector acceleration regressions
         timeout-minutes: 5
@@ -4125,6 +4311,38 @@ jobs:
                   )
           print(f"{len(cases)} real-adapter contract tests executed, none skipped: {names}")
           PY
+
+  # Crew against the REAL pinned KAS engine (test/test_kas_real_engine.py): the
+  # engine from its published, sha-pinned bundle, a placeholder sign-in, and a
+  # loopback fake for every service it calls, inside a network namespace that has
+  # only loopback. No account, no secret. Every backend pull request runs it, for
+  # the reason real-adapter-contract gives (any projection change can move what the
+  # engine does), and a pin bump always does, since it changes kas_pin.py. The steps
+  # live in .github/actions/kas-real-engine, shared with the nightly run.
+  kas-real-engine:
+    name: KAS Real Engine
+    needs: [changes, await-fast-gate, lint-gate]
+    if: ${{ !cancelled() && needs.lint-gate.result == 'success' && needs.changes.outputs.only_frontend != 'true' }}
+    # Hosted is the requirement, as for e2e-private-namespace: the network block is
+    # an unprivileged user namespace, which the CodeBuild container refuses.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            setup.cfg
+      - name: Install dependencies
+        run: uv pip install --system -e "." --group dev
+      - uses: ./.github/actions/kas-real-engine
 
   coverage-combine:
     name: Coverage Combine
@@ -5136,6 +5354,8 @@ jobs:
   # gateway-stop.test.js holds the Windows-only check that a SIGTERM-ignoring
   # gateway child is gone once stopGatewayGracefully resolves; no other job
   # runs that case.
+  # pyspy-dump.test.js pins the Windows branch of the py-spy lookup (bare PATH
+  # name, no folder probed); it needs only the stdlib.
   electron-test-windows:
     name: Electron Shell Tests (Windows port identity)
     needs: [changes, await-fast-gate, lint-gate]
@@ -5157,7 +5377,7 @@ jobs:
 
       - name: Windows port-identity tests
         working-directory: website/electron
-        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js test/gateway-stop.test.js
+        run: node --test test/windows-port.test.js test/windows-port-junction.test.js test/windows-port-real-junction.test.js test/find-bin-real-ssh.test.js test/managed-exec-real-tree.test.js test/gateway-stop.test.js test/pyspy-dump.test.js
 
   frontend-test:
     name: Frontend Tests
@@ -5697,7 +5917,7 @@ jobs:
           printf 'I18N_BASE_REF=%s\n' "$I18N_BASE_REF" >> "$GITHUB_ENV"
 
       - name: Render every surface under en-XA, head vs base
-        # The same command the `kirocrew-prepare-pr` profile runs locally.
+        # CI only: 9 minutes and 3.5 GB (gate_map.json, `ci_only`).
         # It builds its OWN DEV bundle (website/dist-dev) and a temporary base
         # tree; it reads no production build.
         working-directory: website

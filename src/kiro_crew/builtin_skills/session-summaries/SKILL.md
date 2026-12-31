@@ -1,6 +1,6 @@
 ---
 name: session-summaries
-description: What the chat right-panel session summary shows, what it costs, and how to make a session summarize well. Load when the user asks about the session summary panel, why a summary looks wrong or empty, or how to turn it on.
+description: "Load when the user asks about the chat right-panel session summary: what it shows and costs, why it looks wrong or empty, how to turn it on, how to make a session summarize well."
 triggers: session summary, summary panel, summarize this session, session summaries setting, summary is wrong, no summary yet
 ---
 

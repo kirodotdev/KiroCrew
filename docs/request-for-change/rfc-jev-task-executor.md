@@ -41,14 +41,11 @@ The model is picking one line out of a list the harness already wrote.
 Kiro Crew already has a cheap model for that kind of question. The decisions
 seam (`src/kiro_crew/decisions/`, spec
 [`decisions.md`](../system-specs/modules/decisions.md)) sends Jev a closed menu
-and gets back one pick with a calibrated probability. Eight points use it today
+and gets back one pick with a calibrated probability. Seven points use it today
 (`skills.select`, `message.steer`, `model.route`, `compaction.keep`,
-`memory.recall`, `nudge.wake`, `browser.step`, `voice.addressed`;
-`decisions/gate.DECISION_POINT_NAMES`). Each point answers one bounded question. Most sit
-inside a turn; `voice.addressed` runs before one, when a hands-free utterance is
-ambiguous (`useHandsFreeSession` calls `/api/computer-use/desktop-agent/addressed`),
-and the utterance reaches the provider only when the gate allows it (`desktop_text`
-consent granted), even when its answer starts no chat turn. None of them runs a
+`memory.recall`, `nudge.wake`, `browser.step`;
+`decisions/gate.DECISION_POINT_NAMES`, which has gained `computer.task` since).
+Each point answers one bounded question. None of them runs a
 loop of twenty steps that observes, acts, checks the result and undoes a wrong
 move.
 
