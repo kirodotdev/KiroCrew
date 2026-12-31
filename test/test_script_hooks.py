@@ -706,14 +706,17 @@ class TestRunScriptHook:
         # A real hook starts pwsh 7, which expands the machine PSModulePath's
         # %ProgramFiles% entry from the hook's own environment. With the four names
         # kept, the hook sees the parent's values, no %ProgramFiles% entry is left
-        # unexpanded, and the Program Files module folder is there exactly when it
-        # is for the same pwsh started directly. That reference drops PSModulePath,
-        # which the hook does not get either, so both build it from the registry.
+        # unexpanded, and the Program Files module folder is there exactly when the
+        # machine PSModulePath in the registry lists it. The hook gets no
+        # PSModulePath, so pwsh builds it from that registry value. Only the hook
+        # starts an interpreter; the reference is read here, in-process.
         # The probe goes as -EncodedCommand: no script file for a signing policy to
-        # refuse, and no character that cmd.exe would read.
+        # refuse, and no character that cmd.exe would read. It writes UTF-8, so a
+        # non-ASCII account name reads back as it was sent on any console code page.
         import base64
+        import re
         import shutil
-        import subprocess
+        import winreg
 
         from kiro_crew.testing.wait import default_timeout
 
@@ -728,7 +731,26 @@ class TestRunScriptHook:
         }
         for name, value in seeded.items():
             monkeypatch.setenv(name, value)
+        environment = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, environment) as key:
+            try:
+                machine_path = str(winreg.QueryValueEx(key, "PSModulePath")[0])
+            except FileNotFoundError:
+                machine_path = ""
+        want = os.path.normcase(
+            os.path.join(seeded["PROGRAMFILES"], "WindowsPowerShell", "Modules")
+        )
+        listed = any(
+            os.path.normcase(
+                re.sub(
+                    "%programfiles%", lambda _: seeded["PROGRAMFILES"], entry, flags=re.I
+                ).rstrip("\\")
+            )
+            == want
+            for entry in machine_path.split(";")
+        )
         probe = (
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
             "$p = $env:PSModulePath -split ';'\n"
             "'vars=[{0}] [{1}] [{2}] [{3}]' -f $env:ProgramFiles, $env:ProgramData,"
             " $env:windir, $env:USERNAME\n"
@@ -738,25 +760,13 @@ class TestRunScriptHook:
         )
         encoded = base64.b64encode(probe.encode("utf-16-le")).decode("ascii")
         flags = ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
-        direct_env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
-        # Neither run may send PowerShell's startup telemetry, whatever the host set.
-        direct_env["POWERSHELL_TELEMETRY_OPTOUT"] = "1"
-        direct = subprocess.run(
-            [pwsh, *flags],
-            cwd=tmp_path,
-            env=direct_env,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=default_timeout(),
-            check=True,
-        )
         hook = ScriptHook(
             id="pwsh-env",
             name="pwsh-env",
             event=HOOK_EVENT_USER_PROMPT_SUBMIT,
             # pwsh's path double-quoted, so no character of it reaches cmd.exe. The
-            # hook's env leaves the opt-out out, so the command sets it.
+            # hook's env leaves the opt-out out, so the command sets it: the run may
+            # not send PowerShell's startup telemetry, whatever the host set.
             command='set "POWERSHELL_TELEMETRY_OPTOUT=1" && ' + f'"{pwsh}" ' + " ".join(flags),
             timeout=int(default_timeout()),  # flake-ok: ScriptHook.timeout is whole seconds
         )
@@ -768,8 +778,7 @@ class TestRunScriptHook:
         for name, value in seeded.items():
             assert f"[{value}]" in result.stdout, (name, result.stdout)
         assert "unexpanded_programfiles=0" in seen, result.stdout
-        entry = [w for w in direct.stdout.split() if w.startswith("programfiles_entry=")]
-        assert entry and entry[0] in seen, (result.stdout, direct.stdout)
+        assert f"programfiles_entry={listed}" in seen, (result.stdout, machine_path)
 
     def test_subprocess_env_caps_context_on_all_events(self):
         from kiro_crew.hooks import _hook_subprocess_env
