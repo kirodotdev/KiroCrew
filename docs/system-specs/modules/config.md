@@ -1767,7 +1767,12 @@ A renamed key (`agent.dangerously_skip_permissions`, read also as
 `dangerouslySkipPermissions` and `yolo`; `knowledge.auto_add_documents`, read
 also as `auto_ingest_doc_links`) is matched under its current name on both sides
 (`resolution._canonical_renamed_keys`), with the spelling and value conversion
-its reader uses. When the overlay owns it and `config.json` stores it only
+its reader uses. The load does the same to the overlay before merging it
+(`resolution._overlay_under_current_names`), so the overlay wins whichever
+spelling either file uses, and `overlay_pins` counts an older spelling as setting
+the current name. One exception: an older spelling never turns
+`agent.dangerously_skip_permissions` on over what `config.json` holds, so it only
+pins auto-approve off. When the overlay owns it and `config.json` stores it only
 under an older spelling, `save()` keeps that older spelling and value
 (`resolution._restore_stored_renamed_spellings`) instead of migrating it to the
 current name: the current name would outrank the overlay's older spelling and

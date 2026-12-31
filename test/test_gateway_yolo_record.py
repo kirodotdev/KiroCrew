@@ -73,12 +73,14 @@ class TestTheSeam:
         grant = so.safety_override()
         real = kept_yolo.commit_grant
 
-        def _spy(source, *, permanent, ttl, at, install):
+        def _spy(source, *, permanent, ttl, at, install, current):
             def _install() -> bool:
                 seen.append(_record())
                 return install()
 
-            return real(source, permanent=permanent, ttl=ttl, at=at, install=_install)
+            return real(
+                source, permanent=permanent, ttl=ttl, at=at, install=_install, current=current
+            )
 
         monkeypatch.setattr(kept_yolo, "commit_grant", _spy)
         assert grant.activate("dashboard").active
@@ -145,9 +147,11 @@ class TestTheSeam:
         seen: list[float] = []
         real = kept_yolo.commit_grant
 
-        def _spy(source, *, permanent, ttl, at, install):
+        def _spy(source, *, permanent, ttl, at, install, current):
             seen.append(at)
-            return real(source, permanent=permanent, ttl=ttl, at=at, install=install)
+            return real(
+                source, permanent=permanent, ttl=ttl, at=at, install=install, current=current
+            )
 
         monkeypatch.setattr(kept_yolo, "commit_grant", _spy)
         result = so.safety_override().activate("dashboard")
