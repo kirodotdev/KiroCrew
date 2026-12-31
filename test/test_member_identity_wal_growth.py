@@ -13,6 +13,9 @@ from __future__ import annotations
 import ast
 import os
 import shutil
+import struct
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -277,6 +280,112 @@ def test_a_damaged_database_still_fails_after_wal_growth(store, checks):
     for _ in range(2):
         with pytest.raises((ValueError, sqlite3.DatabaseError)):
             read_member_database_identity(path)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """A fake ``_now()``: tests move ``clock["t"]`` by hand."""
+    now = {"t": 1000.0}
+    monkeypatch.setattr(member_db, "_now", lambda: now["t"], raising=False)
+    return now
+
+
+def _garble_wal_frames(path: Path, writer) -> None:
+    """Overwrite, in place, the WAL frames of ``memory_meta``'s root page."""
+    root = writer.execute("SELECT rootpage FROM sqlite_schema WHERE name='memory_meta'").fetchone()
+    data = bytearray(_wal(path).read_bytes())
+    page_size = struct.unpack(">I", data[8:12])[0]
+    offset, hit = 32, 0
+    while offset + 24 + page_size <= len(data):
+        if struct.unpack(">I", data[offset : offset + 4])[0] == root[0]:
+            data[offset + 24 : offset + 32] = b"\x2a" * 8
+            hit += 1
+        offset += 24 + page_size
+    assert hit
+    with open(_wal(path), "r+b") as handle:
+        handle.write(bytes(data))
+    _bump(_wal(path))
+
+
+def test_a_kept_pass_takes_the_shortcut_for_59_seconds_and_checks_again_at_61(store, checks, clock):
+    path, writer = store
+    _commit(writer, "a")
+    read_member_database_identity(path)
+
+    clock["t"] += 59
+    _commit(writer, "b")
+    assert read_member_database_identity(path) == _IDENTITY
+    assert read_member_database_identity(path) == _IDENTITY
+    assert checks["checks"] == 1, "a shortcut moved the time of the last full check"
+
+    clock["t"] += 2
+    assert read_member_database_identity(path) == _IDENTITY
+    assert checks["checks"] == 2, "a pass older than 60 s ran no full check"
+    assert read_member_database_identity(path) == _IDENTITY
+    assert checks["checks"] == 2
+
+
+def test_wal_frames_rewritten_in_place_are_found_at_the_first_lookup_after_60_s(
+    store, checks, clock
+):
+    path, writer = store
+    for n in range(50):
+        _commit(writer, f"a{n}")
+    read_member_database_identity(path)
+    _commit(writer, "b")
+    _garble_wal_frames(path, writer)
+
+    clock["t"] += 30
+    assert read_member_database_identity(path) == _IDENTITY  # the shortcut, as built
+
+    clock["t"] += 31
+    with pytest.raises((ValueError, sqlite3.DatabaseError)):
+        read_member_database_identity(path)
+
+
+def test_twenty_lookups_at_expiry_run_one_full_check(store, checks, clock):
+    path, writer = store
+    _commit(writer, "a")
+    read_member_database_identity(path)
+    _commit(writer, "b")
+    clock["t"] += 61
+    checks["during"] = lambda: time.sleep(0.5)
+    start = threading.Barrier(20)
+    results: list = []
+
+    def lookup() -> None:
+        start.wait()
+        results.append(read_member_database_identity(path))
+
+    threads = [threading.Thread(target=lookup) for _ in range(20)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert results == [_IDENTITY] * 20
+    assert checks["checks"] == 2, "20 lookups at expiry did not run exactly one full check"
+    assert not member_db._CLAIMS
+
+
+def test_a_failing_check_at_expiry_raises_for_the_next_lookup_and_frees_the_claim(
+    store, checks, clock
+):
+    path, writer = store
+    _commit(writer, "a")
+    read_member_database_identity(path)
+    clock["t"] += 61
+
+    def fail() -> None:
+        raise ValueError("Member memory database integrity check failed")
+
+    checks["during"] = fail
+    for _ in range(2):
+        with pytest.raises(ValueError):
+            read_member_database_identity(path)
+        assert not member_db._CLAIMS, "a check that raised kept the claim"
+    assert checks["checks"] == 3
+    assert path.resolve() not in member_db._IDENTITY_CACHE
 
 
 # Every caller of read_member_database_identity, and whether it judges a copy, a
