@@ -355,6 +355,29 @@ def test_the_inbox_offers_a_steps_choices_only_beside_the_whole_call(
 
 
 @pytest.mark.asyncio
+async def test_a_card_that_ran_out_is_offered_again_and_one_a_fresh_card_replaced_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install(monkeypatch, _Supervisor())
+    _no_stream(monkeypatch)
+    state = _State()
+    hub = hub_mod.get_live_hub()
+    hub.turn_started("chat-1", "t1")
+    sess = hub.get("chat-1")
+    assert sess is not None
+    sess.goes_on = lambda: True
+    first = (await _run(state, _CDP))["ask_id"]
+    state._agent_asks[first]["deadline"] = time.monotonic() + 1  # too little left to join
+    hub.ask_ran_out("chat-1", "older", "otp")
+    second = (await _run(state, _CDP))["ask_id"]
+    await asyncio.sleep(0)
+    assert second != first and sess.ask_lapsed is None
+    state.resolve_question(second, None, reason="expired")
+    await asyncio.sleep(0)
+    assert sess.ask_lapsed == {"id": second, "kind": "cdp"}
+
+
+@pytest.mark.asyncio
 async def test_on_the_default_spec_an_upload_waits_on_its_card(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -11470,6 +11470,9 @@
         "what_happened": "Was ist passiert?"
       },
       "quickAsk": {
+        "ran_out": "{{what}}: nicht rechtzeitig beantwortet.",
+        "ask_again": "Noch einmal fragen",
+        "limit_reached": "Dein Nutzungslimit ist erreicht. Versuch es nach dem Zurücksetzen noch einmal.",
         "title_credentials": "Bei {{host}} anmelden",
         "title_text": "{{what}} eingeben",
         "title_otp": "{{n}}-stelligen Code eingeben",

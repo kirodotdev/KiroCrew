@@ -22,7 +22,7 @@ from aiohttp import web
 from kiro_crew import pinned_memory
 from kiro_crew._facade_bindings import own_methods
 from kiro_crew.config.loader import DASHBOARD_PORT, config_dir
-from kiro_crew.dashboard import pinned_memory_notices, pinned_session_order
+from kiro_crew.dashboard import browser_continue, pinned_memory_notices, pinned_session_order
 from kiro_crew.dashboard.folder_repository import FOLDERS_FILE
 from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator, QuestionCoordinator
 from kiro_crew.dashboard.repeated_failures_notice import RepeatedFailuresNotifier
@@ -709,6 +709,9 @@ class DashboardState:
                 waits_on_person=True,
             )
         )
+        # Registered here for the same reason: a person's message in any channel calls off
+        # the turn that their chat would start by itself.
+        turn_ceiling.set_person_message_sink(browser_continue.channel_message)
         # A pinned-memory send runs on a prompt-build thread; its notices go through
         # the chat's live window, so they render at once and are saved with it.
         pinned_memory.set_notice_sink(pinned_memory_notices.sink_for(self))
