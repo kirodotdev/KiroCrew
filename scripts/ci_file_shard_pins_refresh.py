@@ -8,8 +8,10 @@ watches needs:
 
 Input
     The newest ``RUNS`` green first-attempt ``CI`` runs of same-repository pull
-    requests in which all eight of the platform's backend shards ran the full
-    suite on a fleet runner. Only the full suite reads the pin file, and its
+    requests in which every one of the platform's backend shards ran the full
+    suite on a fleet runner. The shard count is the one the platform's
+    checked-in pin file names in its ``# shards: N`` header, so each platform
+    keeps its own. Only the full suite reads the pin file, and its
     ``Prewarm assertion rewrites`` step runs in no other scope, so that step is
     the test: a frontend-only or leaf-scope run measures a few hundred files,
     and one such run among five moved a plan (5,450 worker-seconds against
@@ -25,23 +27,25 @@ Hold-out
     its list of heavy files. Then the checked-in pins and the new ones are
     replayed on each held-out run: the run's own per-file seconds summed on the
     shard a pin names, an unpinned file on its hash shard, and the heaviest
-    shard divided by the mean of the eight.
+    shard divided by the mean of all shards.
 Bar
     The pin file and the weights file are rewritten only when the median of
     that figure is over ``BAR`` under the checked-in pins and ``BAR`` or under
     with the new ones. A real run sits about 0.1 above its replay, from runner
-    variation the replay does not see, so the bar is judged on the replay. New
+    variation the replay does not see, so the bar is judged on the replay.
+    ``BAR`` is 1.04: on run 49237465009 (2026-12-14) the checked-in pins replayed
+    at 1.078 on Linux and 1.083 on Windows, and new pins at 1.021 and 1.024. New
     pins that miss the bar are not written, and the script exits 1 so a person
     looks. The weights file holds the measured seconds of the same plan, which
     ``scripts/ci_file_shards.py`` spreads a ``--file-shard-targets`` list by.
 
 Every call goes through ``gh api`` with the caller's token, and a run for one
-platform makes at most ``1 + 2 * 100 + 8 * RUNS``: the run list (one page of 100
-runs), one job list for each candidate, an artifact list for each full-suite
-candidate and eight downloads for each run read. An artifact download answers a
-server error now and then, so a failed call is tried twice more, 20 seconds
-apart. Each artifact is read in memory; one Linux run's eight unpack to about
-450 MB.
+platform makes at most ``1 + 2 * 100 + shards * RUNS``: the run list (one page of
+100 runs), one job list for each candidate, an artifact list for each full-suite
+candidate and one download per shard for each run read. An artifact download
+answers a server error now and then, so a failed call is tried twice more, 20
+seconds apart. Each artifact is read in memory; one Linux run's eight unpack to
+about 450 MB.
 """
 
 from __future__ import annotations
@@ -77,10 +81,9 @@ from scripts.ci_file_shard_pins import (  # noqa: E402
 )
 from scripts.ci_file_shards import DEFAULT_WEIGHTS, hash_shard, read_pins  # noqa: E402
 
-SHARDS = 8
 RUNS = 20
 HELD_OUT = 5
-BAR = 1.10
+BAR = 1.04
 # The step names a platform's shard job runs: the tests, and the full-suite-only step.
 STEPS = {
     "linux": ("Run tests (shard ", "Prewarm assertion rewrites (shard "),
@@ -107,11 +110,20 @@ def gh_api(
     raise SystemExit(f"gh api {path} failed three times")
 
 
-def full_suite_on_fleet(jobs: list[dict[str, Any]], platform: str) -> bool:
-    """True when each of the platform's eight shard jobs ran the full suite on a fleet runner."""
+def pinned_shards(path: Path) -> int:
+    """The shard count a pin file's ``# shards: N`` header names; ``read_pins`` checks the rest."""
+    for line in path.read_text(encoding="utf-8").splitlines():
+        key, _, value = line.removeprefix("#").partition(":")
+        if line.startswith("#") and key.strip() == "shards":
+            return int(value)
+    raise SystemExit(f"{path} has no '# shards: N' line")
+
+
+def full_suite_on_fleet(jobs: list[dict[str, Any]], platform: str, count: int) -> bool:
+    """True when the platform's ``count`` shard jobs all ran the full suite on a fleet runner."""
     run_step, full_suite_step = STEPS[platform]
     shards = [job for job in jobs if any(s["name"].startswith(run_step) for s in job["steps"])]
-    return len(shards) == SHARDS and all(
+    return len(shards) == count and all(
         any(label.startswith("codebuild-") for label in job["labels"])
         and any(
             s["name"].startswith(full_suite_step) and s["conclusion"] == "success"
@@ -121,11 +133,13 @@ def full_suite_on_fleet(jobs: list[dict[str, Any]], platform: str) -> bool:
     )
 
 
-def run_seconds(fetch: Fetch, repo: str, run_id: int, platform: str) -> dict[str, float] | None:
-    """One run's per-file test seconds from its eight progress artifacts, or None."""
+def run_seconds(
+    fetch: Fetch, repo: str, run_id: int, platform: str, shards: int
+) -> dict[str, float] | None:
+    """One run's per-file test seconds from its per-shard progress artifacts, or None."""
     listing = json.loads(fetch(f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100"))
     ids = {item["name"]: item["id"] for item in listing["artifacts"] if not item["expired"]}
-    names = [f"{platform}-pytest-progress-{shard}" for shard in range(1, SHARDS + 1)]
+    names = [f"{platform}-pytest-progress-{shard}" for shard in range(1, shards + 1)]
     if any(name not in ids for name in names):
         return None
     seconds: defaultdict[str, float] = defaultdict(float)
@@ -137,7 +151,9 @@ def run_seconds(fetch: Fetch, repo: str, run_id: int, platform: str) -> dict[str
     return seconds
 
 
-def select(fetch: Fetch, repo: str, platform: str) -> list[tuple[int, dict[str, float]]]:
+def select(
+    fetch: Fetch, repo: str, platform: str, shards: int
+) -> list[tuple[int, dict[str, float]]]:
     """The newest ``RUNS`` qualifying runs, newest first, with their per-file seconds."""
     path = f"repos/{repo}/actions/workflows/ci.yml/runs?event=pull_request&status=success"
     chosen: list[tuple[int, dict[str, float]]] = []
@@ -149,18 +165,18 @@ def select(fetch: Fetch, repo: str, platform: str) -> list[tuple[int, dict[str, 
         if not same_repo or run["run_attempt"] != 1:
             continue
         jobs = fetch(f"repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest&per_page=100")
-        if not full_suite_on_fleet(json.loads(jobs)["jobs"], platform):
+        if not full_suite_on_fleet(json.loads(jobs)["jobs"], platform, shards):
             continue
-        seconds = run_seconds(fetch, repo, run["id"], platform)
+        seconds = run_seconds(fetch, repo, run["id"], platform, shards)
         if seconds is not None:
             chosen.append((run["id"], seconds))
     return chosen
 
 
-def heaviest_over_mean(seconds: dict[str, float], owners: dict[str, int]) -> float:
-    load = [0.0] * SHARDS
+def heaviest_over_mean(seconds: dict[str, float], owners: dict[str, int], shards: int) -> float:
+    load = [0.0] * shards
     for name, value in seconds.items():
-        load[owners.get(name, hash_shard(name, SHARDS)) - 1] += value
+        load[owners.get(name, hash_shard(name, shards)) - 1] += value
     return max(load) / statistics.mean(load)
 
 
@@ -182,7 +198,8 @@ def main(argv: list[str] | None = None, fetch: Fetch = gh_api) -> int:
         calls += 1
         return fetch(path)
 
-    runs = select(counted, args.repo, args.platform)
+    shards = pinned_shards(pins)
+    runs = select(counted, args.repo, args.platform, shards)
     if args.platform == "linux":
         sysmon = switches("pull_request", os.environ.get(SWITCH_VARIABLE, ""))
         core = "sysmon" if sysmon else "C tracer"
@@ -207,10 +224,14 @@ def main(argv: list[str] | None = None, fetch: Fetch = gh_api) -> int:
             count = sum(value > 0 for value in weight.values())
         else:
             count = WINDOWS_PINS
-        owners = place(weight, SHARDS, count)
-        checked_in = read_pins(pins, SHARDS)
+        owners = place(weight, shards, count)
+        checked_in = read_pins(pins, shards)
         rows = [
-            (run_id, heaviest_over_mean(s, checked_in), heaviest_over_mean(s, owners))
+            (
+                run_id,
+                heaviest_over_mean(s, checked_in, shards),
+                heaviest_over_mean(s, owners, shards),
+            )
             for run_id, s in held
         ]
         before = statistics.median(row[1] for row in rows)
@@ -219,7 +240,7 @@ def main(argv: list[str] | None = None, fetch: Fetch = gh_api) -> int:
             f"New pins are planned from the {len(fit)} older runs ("
             + ", ".join(str(run_id) for run_id, _ in fit)
             + f") and replayed, as the checked-in pins are, on the {len(held)} newest. Each"
-            " figure is the heaviest shard's test seconds over the mean of the eight.",
+            f" figure is the heaviest shard's test seconds over the mean of the {shards}.",
             "",
             "| Held-out run | Checked-in pins | New pins |",
             "|---|---|---|",
@@ -233,7 +254,7 @@ def main(argv: list[str] | None = None, fetch: Fetch = gh_api) -> int:
             lines.append(f"Neither pin file is within the bar ({BAR:.2f}): no refresh.")
             status = 1
         else:
-            text = "\n".join(pin_lines(owners, len(fit), SHARDS)) + "\n"
+            text = "\n".join(pin_lines(owners, len(fit), shards)) + "\n"
             pins.write_text(text, encoding="utf-8")
             text = "\n".join(weight_lines(weight, len(fit))) + "\n"
             weights_file.write_text(text, encoding="utf-8")

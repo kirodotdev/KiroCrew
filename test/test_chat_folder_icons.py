@@ -27,6 +27,8 @@ from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
 PERSON = "fldr00000001"
 FOREIGN = "fldr00000002"
+#: The subject of the dashboard session the requests below are sent on.
+OWNER = "U0OWNER"
 
 
 def _folders() -> list[dict[str, Any]]:
@@ -38,6 +40,7 @@ def _folders() -> list[dict[str, Any]]:
 
 def _state(*slots: _ChatSlot, folders: list[dict[str, Any]] | None = None) -> DashboardState:
     state = MagicMock(spec=DashboardState)
+    state.owner_id = OWNER
     state._folders = _folders() if folders is None else folders
     state._slots = {s.key: s for s in slots}
     state.push_slots_update = MagicMock()
@@ -62,7 +65,10 @@ def _make_app(state: DashboardState) -> web.Application:
 
     @web.middleware
     async def _publish_app(request: web.Request, handler: Any) -> Any:
+        # The owner's own dashboard session: the folder delete refuses a
+        # dashboard session with any other subject.
         request["app"] = ""
+        request["user"] = OWNER
         return await handler(request)
 
     app.middlewares.append(_publish_app)

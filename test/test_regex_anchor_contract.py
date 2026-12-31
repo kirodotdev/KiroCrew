@@ -41,11 +41,6 @@ from types import ModuleType
 import pytest
 
 from kiro_crew import cloud, crew_log, skill_providers
-from kiro_crew.apps.builtins.aws_control import backend as aws_control_backend
-from kiro_crew.apps.builtins.aws_control.backend import storage as aws_control_storage
-from kiro_crew.apps.builtins.aws_control.backend.backup_parts import (
-    identity as aws_control_identity,
-)
 from kiro_crew.cloud import config as cloud_config
 from kiro_crew.cloud import ec2, fargate_engine, login_target, ssm
 from kiro_crew.cloud.fargate import identity, runtask, taskdef
@@ -61,7 +56,6 @@ _REQUEST_PATH_PACKAGES = (
     cloud,
     skill_providers,
     crew_log,
-    aws_control_backend,
 )
 
 #: (pattern, canonical valid input) for every request-path validator. The
@@ -102,10 +96,6 @@ _VALIDATORS = (
     pytest.param(skill_provider_github._SEGMENT_RE, "SKILL.md", id="skill-provider-path-segment"),
     pytest.param(skill_provider_github._REF_RE, "release/1.2", id="skill-provider-ref"),
     pytest.param(crew_log_schema._SEGMENT_RE, "activity", id="crew-log-name-segment"),
-    pytest.param(
-        aws_control_storage._KEY_SEGMENT_RE, "photos 2026", id="aws-control-drive-key-segment"
-    ),
-    pytest.param(aws_control_identity._INSTALL_ID_RE, "0" * 32, id="aws-control-install-id"),
     # The dashboard artifact handler's two raw ``.match`` validators.
     # Behavioral half only: the handlers package is not in
     # ``_REQUEST_PATH_PACKAGES``, since other modules in it still carry the
@@ -182,7 +172,6 @@ class TestTrailingNewlineContract:
         vacuously -- so assert the walk still reaches the known validator
         modules."""
         walked = {m.__name__ for p in _REQUEST_PATH_PACKAGES for m in _package_modules(p)}
-        assert aws_control_storage.__name__ in walked
         assert ec2.__name__ in walked
         assert identity.__name__ in walked
         assert skill_provider_github.__name__ in walked

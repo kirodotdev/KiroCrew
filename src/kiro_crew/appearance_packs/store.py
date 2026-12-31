@@ -624,15 +624,17 @@ class AppearanceStore:
         # deleted the backup — and the pack then vanished from the gallery:
         # data loss reported as success. Refusing here keeps the existing
         # pack intact.
-        manifest_text = json.dumps(manifest, indent=2)
-        if len(manifest_text.encode("utf-8")) > MAX_FILE_BYTES:
+        # Written as these bytes, so the size checked is the size stored: text mode
+        # on Windows would add a byte per newline and push a file over the cap.
+        manifest_bytes = json.dumps(manifest, indent=2).encode("utf-8")
+        if len(manifest_bytes) > MAX_FILE_BYTES:
             logger.warning("appearance-packs: pack manifest too large: %s", ident)
             return False
         try:
             if staging.exists():
                 shutil.rmtree(staging)
             staging.mkdir(parents=True)
-            (staging / "manifest.json").write_text(manifest_text, "utf-8")
+            (staging / "manifest.json").write_bytes(manifest_bytes)
             seen_keys: set[str] = set()
             for name, content in files.items():
                 safe = _safe_filename(name)
@@ -670,11 +672,12 @@ class AppearanceStore:
                     logger.warning("appearance-packs: reserved pack filename: %r", name)
                     shutil.rmtree(staging, ignore_errors=True)
                     return False
-                if len(content.encode("utf-8")) > MAX_FILE_BYTES:
+                data = content.encode("utf-8")
+                if len(data) > MAX_FILE_BYTES:
                     logger.warning("appearance-packs: pack file too large: %s", safe)
                     shutil.rmtree(staging, ignore_errors=True)
                     return False
-                (staging / safe).write_text(content, "utf-8")
+                (staging / safe).write_bytes(data)
             # Move the old pack ASIDE, don't delete it, until the new one is in
             # place. `rmtree` then `os.replace` leaves a window where the pack does
             # not exist at all: if the rename fails or the gateway exits between the

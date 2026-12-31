@@ -9,13 +9,16 @@ values. The minimal valid manifest lives in ``app_manifest_helpers.py``.
 
 from __future__ import annotations
 
+import itertools
 import json
+import re
 
 import pytest
 from app_manifest_helpers import (
     _valid_manifest,
 )
 
+from kiro_crew.apps import manifest_contributes
 from kiro_crew.apps.manifest import ARGUMENT_TOKEN, AppManifest, CommandArgument
 
 
@@ -1077,6 +1080,43 @@ class TestLinkPreviewTextPatterns:
         )
         errors = m.contributes.validate()
         assert any(fragment in e for e in errors), errors
+
+
+#: The flags pattern as it stood before the length guard, kept as the oracle.
+_OLD_FLAGS_RE = re.compile(r"^(?!.*(.).*\1)[giu]*$")
+_FLAGS_ERROR = "contributes.linkPreviews[cards]: textPatterns[0] flags must be a subset of 'giu'"
+
+
+def _flags_errors(flags: str) -> list[str]:
+    patterns = [dict(_TICKET_PATTERN, flags=flags)]
+    preview = manifest_contributes.LinkPreviewConfig.from_dict(_link_preview(textPatterns=patterns))
+    return preview.validate()
+
+
+def test_every_short_flags_value_gets_the_verdict_of_the_pattern_alone():
+    """Lengths 0 to 4 over ``g i u y`` and newline (781 values): the guard changes none."""
+    values = ["".join(c) for n in range(5) for c in itertools.product("giuy\n", repeat=n)]
+    assert len(values) == 781
+    for flags in values:
+        expected = [] if _OLD_FLAGS_RE.fullmatch(flags) else [_FLAGS_ERROR]
+        assert _flags_errors(flags) == expected, repr(flags)
+
+
+def test_a_long_flags_value_is_refused_before_the_pattern_runs(monkeypatch):
+    """The no-repeat lookahead is quadratic, so it never sees a value over three characters."""
+    ran: list[str] = []
+
+    class _Recording:
+        def fullmatch(self, value: str):
+            ran.append(value)
+            return _OLD_FLAGS_RE.fullmatch(value)
+
+    monkeypatch.setattr(manifest_contributes, "_TEXT_PATTERN_FLAGS_RE", _Recording())
+    distinct = "".join(map(chr, range(0x4E00, 0x4E00 + 20_000)))
+    assert _flags_errors("uig") == []
+    for flags in ("giug", "giu\n", distinct, "g" * 20_000):
+        assert _flags_errors(flags) == [_FLAGS_ERROR], flags[:8]
+    assert ran == ["uig"]
 
 
 def test_a_text_pattern_keeps_its_own_flags_and_switch():

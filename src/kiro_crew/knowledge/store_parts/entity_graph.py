@@ -27,6 +27,15 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from kiro_crew import _sqlite_compat
+from kiro_crew.knowledge.audience import (
+    EVERYTHING,
+    Scope,
+    entity_mention_sql,
+    entity_text_sql,
+    text_writer_audiences,
+)
+
 if TYPE_CHECKING:
     from kiro_crew.knowledge.store import KnowledgeStore
 
@@ -295,7 +304,23 @@ def reload_graph(self: KnowledgeStore) -> None:
     self.mark_graph_stale()
 
 
-def add_entity(self: KnowledgeStore, name, entity_type, description=None, aliases=None) -> str:
+def record_text_writer(db, entity_id: str, item_id: str | None) -> None:
+    """Record whose document *item_id* is, as a writer of *entity_id*'s description or aliases.
+
+    ``knowledge/audience.py`` shows that text to a bot or an app only when it may
+    read every recorded audience. Called in the same transaction as the text.
+    """
+    if item_id:
+        for writer in text_writer_audiences(db, item_id):
+            db.execute(
+                "INSERT OR IGNORE INTO entity_text_writers (entity_id, audience) VALUES (?, ?)",
+                (entity_id, writer),
+            )
+
+
+def add_entity(
+    self: KnowledgeStore, name, entity_type, description=None, aliases=None, item_id=None
+) -> str:
     eid = str(uuid4())
     now = datetime.now().isoformat()
     # The entity row and its alias rows land together or not at all: an entity
@@ -309,9 +334,15 @@ def add_entity(self: KnowledgeStore, name, entity_type, description=None, aliase
             (eid, name, entity_type, description, json.dumps(aliases or []), now, now),
         )
         index_entity_aliases(self.db, eid, aliases or [], replace=False)
+        if description or aliases:
+            record_text_writer(self.db, eid, item_id)
     except BaseException:
-        self.db.execute("ROLLBACK TO add_entity")
-        self.db.execute("RELEASE add_entity")
+        # On a full disk or an I/O error SQLite may have ended the transaction
+        # itself, and the savepoint with it: undoing it then would raise "no such
+        # savepoint" in place of the error that names the cause.
+        if self.db.in_transaction:
+            self.db.execute("ROLLBACK TO add_entity")
+            self.db.execute("RELEASE add_entity")
         raise
     # Hold ``_graph_lock`` across BOTH the commit and the in-memory add, as one
     # critical section. ``_load_graph`` and ``mark_graph_stale`` -- which the
@@ -350,7 +381,9 @@ def _stored_aliases(entity_id: str, text: object) -> list[str]:
     return parsed
 
 
-def add_entity_aliases(self: KnowledgeStore, entity_id: str, new_aliases: list[str]) -> None:
+def add_entity_aliases(
+    self: KnowledgeStore, entity_id: str, new_aliases: list[str], item_id: str | None = None
+) -> None:
     """Add alias spellings to an existing entity, in one write transaction.
 
     Callers (ingestion's ``_store_entities``) pass a list already stripped,
@@ -412,9 +445,10 @@ def add_entity_aliases(self: KnowledgeStore, entity_id: str, new_aliases: list[s
                 (json.dumps(persisted + accepted), datetime.now().isoformat(), entity_id),
             )
             index_entity_aliases(self.db, entity_id, persisted + accepted)
+            record_text_writer(self.db, entity_id, item_id)
         self.db.execute("COMMIT")
     except BaseException:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
 
 
@@ -434,25 +468,45 @@ def entity_alias_index_ready(self: KnowledgeStore) -> bool:
     )
 
 
-def find_entity(self: KnowledgeStore, name):
-    row = self.db.execute("SELECT * FROM entities WHERE name = ?", (name,)).fetchone()
-    if row:
-        return dict(row)
-    row = self.db.execute("SELECT * FROM entities WHERE LOWER(name) = LOWER(?)", (name,)).fetchone()
-    if row:
-        return dict(row)
-    # The alias leg. Graph search calls this for every word, word pair and CJK
-    # sub-run of a query, and ingestion for every alias of every new entity, so
+def find_entity(self: KnowledgeStore, name, *, scope: Scope = EVERYTHING):
+    """Resolve an entity; scoped searches need only its readable identity fields."""
+
+    def gate(*, alias=False):
+        if not scope.boundary:
+            return "", []
+        hidden, source_params = scope.sources_sql()
+        visible, mention_params = entity_mention_sql(scope, alias=alias)
+        # The uncorrelated branch skips mention reads when no source is hidden.
+        # Keep it in the lookup statement so a new private source cannot race it.
+        gated = f" AND (NOT EXISTS ({hidden}) OR ({visible}))"
+        if not alias:
+            return gated, [*source_params, *mention_params]
+        # An alias is the entity's own text: outside the branch above, since its
+        # writer may be a deleted source's document when no source is hidden now.
+        text, text_params = entity_text_sql(self.db, scope)
+        return f"{gated} AND {text}", [*source_params, *mention_params, *text_params]
+
+    fields = "e.id, e.name, e.entity_type" if scope.boundary else "e.*"
+    condition, params = gate()
+    for predicate in ("name = ?", "LOWER(name) = LOWER(?)"):
+        row = self.db.execute(
+            f"SELECT {fields} FROM entities e WHERE {predicate}{condition} LIMIT 1",  # noqa: S608
+            [name, *params],
+        ).fetchone()
+        if row:
+            return dict(row)
+    # Graph search calls this for every word, word pair and CJK sub-run, so
     # once the alias index is built this is one indexed probe. The key is
     # ``str.casefold()``, so an alias matches across Unicode case (``MÜNCHEN``,
     # ``Straße``/``STRASSE``) as the scan below does; every alias writer keeps
     # it current through ``index_entity_aliases``.
     name_cf = name.casefold()
+    condition, params = gate(alias=True)
     if self.entity_alias_index_ready():
         row = self.db.execute(
-            "SELECT e.* FROM entity_aliases a JOIN entities e ON e.id = a.entity_id "
-            "WHERE a.alias_key = ? ORDER BY e.rowid LIMIT 1",
-            (name_cf,),
+            f"SELECT {fields} FROM entity_aliases a JOIN entities e ON e.id = a.entity_id "  # noqa: S608
+            f"WHERE a.alias_key = ?{condition} ORDER BY e.rowid LIMIT 1",
+            [name_cf, *params],
         ).fetchone()
         return dict(row) if row else None
     # Until the post-bind build has run on a library that predates the index:
@@ -467,8 +521,9 @@ def find_entity(self: KnowledgeStore, name):
     # raise, are the ones the scan met first.
     candidates = sorted(
         self.db.execute(
-            "SELECT rowid, aliases FROM entities "
-            "WHERE aliases IS NOT NULL AND aliases NOT IN ('', '[]')"
+            "SELECT e.rowid, e.aliases FROM entities e "  # noqa: S608
+            f"WHERE aliases IS NOT NULL AND aliases NOT IN ('', '[]'){condition}",
+            params,
         ).fetchall(),
         key=lambda row: row[0],
     )
@@ -480,7 +535,8 @@ def find_entity(self: KnowledgeStore, name):
             # entity. Re-reading by rowid AND the aliases just matched returns
             # only the row that carries them; a replaced row is skipped.
             row = self.db.execute(
-                "SELECT * FROM entities WHERE rowid = ? AND aliases = ?", (rowid, raw)
+                f"SELECT {fields} FROM entities e WHERE e.rowid = ? AND aliases = ?{condition}",  # noqa: S608
+                [rowid, raw, *params],
             ).fetchone()
             if row:
                 return dict(row)
@@ -633,10 +689,16 @@ def merge_entities(self: KnowledgeStore, keep_id, merge_id):
         self.db.execute(
             "UPDATE mentions SET entity_id = ? WHERE entity_id = ?", (keep_id, merge_id)
         )
+        # The kept row now carries the merged row's description: its writers too.
+        self.db.execute(
+            "INSERT OR IGNORE INTO entity_text_writers (entity_id, audience) "
+            "SELECT ?, audience FROM entity_text_writers WHERE entity_id = ?",
+            (keep_id, merge_id),
+        )
         self.db.execute("DELETE FROM entities WHERE id = ?", (merge_id,))
         self.db.execute("COMMIT")
     except BaseException:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
     self.mark_graph_stale()
 

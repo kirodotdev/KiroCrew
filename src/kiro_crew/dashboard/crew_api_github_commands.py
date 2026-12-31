@@ -19,18 +19,22 @@ pull request write, the App's branch prefix, runs ``gh`` through the one spawn
 chokepoint, and audits every refusal and every run with the source ``crew_api``.
 
 The answer carries the exit code and the redacted output, each stream cut to
-:data:`MAX_STREAM_BYTES` after redaction, never a token. Once ``gh`` may have started,
-the answer is 200 even when it did not finish (``error`` says why): a write may have
-reached GitHub, and a client that retries a 5xx on its own would send it again.
+:data:`MAX_STREAM_BYTES` after redaction, never a token. An App whose right to run the
+command is gone when it ends gets the exit code and neither stream (``GithubCliSDK._refusal_since``).
+Once ``gh`` may have started, the answer is 200 even when it did not finish (``error``
+says why): a write may have reached GitHub, and a client that retries a 5xx on its own
+would send it again.
 ``Idempotency-Key`` is not read.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import math
+from collections.abc import Callable
 from typing import Any, Final
 
 from aiohttp import web
@@ -74,6 +78,12 @@ class _BadRequest(Exception):
 def _audit(request: web.Request, error: str) -> None:
     """The denial row of a caller refused here; token auth audits an app credential's
     own decision, and the gh code audits the command."""
+    from kiro_crew.dashboard.crew_api_owner import denied_row
+
+    denied_row(request, functools.partial(_write_row, request, error))
+
+
+def _write_row(request: web.Request, error: str) -> None:
     try:
         from kiro_crew.sel import sel
 
@@ -181,7 +191,11 @@ def _cut(text: str) -> tuple[str, bool]:
     return data[:MAX_STREAM_BYTES].decode("utf-8", errors="ignore"), True
 
 
-def _answer_result(result: Any, command_id: str, request_id: str) -> web.Response:
+def _answer_result(
+    result: Any, command_id: str, request_id: str, *, shown: bool = True
+) -> web.Response:
+    """*shown* is false for an App that may not read what the command printed: it is
+    told the command ran and how it ended, with its output cut to nothing."""
     from kiro_crew.apps import github_cli_sdk as sdk
 
     if result.refused == sdk.INVALID_ARGUMENTS:
@@ -208,21 +222,32 @@ def _answer_result(result: Any, command_id: str, request_id: str) -> web.Respons
             "object": "crew.github.command_result",
             "command_id": command_id,
             "exit_code": None if result.error else result.returncode,
-            "stdout": stdout,
-            "stderr": stderr,
-            "truncated": cut_out or cut_err,
+            "stdout": stdout if shown else "",
+            "stderr": stderr if shown else "",
+            "truncated": cut_out or cut_err or not shown,
             "error": result.error or None,
         }
     )
 
 
-async def _answer(request: web.Request, request_id: str) -> web.Response:
+async def _answer(request: web.Request, request_id: str) -> web.StreamResponse:
     from kiro_crew import edition_locks
+    from kiro_crew.apps import github_cli_sdk as sdk
     from kiro_crew.apps.crew_api_grant import PREVIEW_NAME
     from kiro_crew.apps.github_cli_commands import COMMANDS
-    from kiro_crew.apps.github_cli_sdk import GithubCliSDK
-    from kiro_crew.dashboard.crew_api_auth import app_owner_only_routes, recheck_app_credential
-    from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, require_scope
+    from kiro_crew.apps.github_cli_sdk import NOT_ENABLED, GithubCliResult, GithubCliSDK
+    from kiro_crew.dashboard.crew_api_auth import (
+        app_owner_only_routes,
+        credential_holds,
+        recheck_app_credential,
+        route_refusal_now,
+    )
+    from kiro_crew.dashboard.crew_api_owner import denied_row, judged_answer
+    from kiro_crew.dashboard.crew_api_response_background import (
+        held_once_settled,
+        told_once_settled,
+    )
+    from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, LAST_CHECK_KEY, require_scope
     from kiro_crew.dashboard.local_authorization import KIND_INSTALLED
 
     if not edition_locks.preview_on(PREVIEW_NAME):
@@ -256,12 +281,66 @@ async def _answer(request: web.Request, request_id: str) -> web.Response:
         return contract_error(401, "invalid_token", "The access token is not valid.", request_id)
     if fresh.kind != KIND_INSTALLED or fresh.app != credential.app:
         return _not_installed(request, request_id)
-    runner = GithubCliSDK(fresh.app, audit_source="crew_api")
-    result = await asyncio.to_thread(lambda: runner.run(command_id=command_id, **fields))
-    return _answer_result(result, command_id, request_id)
+
+    def _ask_again(why: Callable[[], str]) -> str:
+        # What *why* says and whether the credential holds, once an update of the App in
+        # flight is done: it reads as nothing approved and takes nothing away. What cannot
+        # be told is a refusal.
+        reason = NOT_ENABLED
+
+        def holds() -> bool:
+            nonlocal reason
+            let_in = credential_holds(request, (SCOPE,), (ENTITLEMENT,))
+            reason = why() if let_in else NOT_ENABLED
+            return not reason
+
+        try:
+            held = held_once_settled(lambda: told_once_settled(holds, fresh.grant_id))
+        except Exception as exc:  # noqa: BLE001 - what cannot be judged is not allowed
+            logger.warning("Crew API gh command not judged again: %s", type(exc).__name__)
+            return NOT_ENABLED
+        return "" if held else reason
+
+    runner = GithubCliSDK(
+        fresh.app,
+        audit_source="crew_api",
+        ask_again=_ask_again,
+        on_denied=functools.partial(denied_row, request),
+    )
+    asked = {**fields, "command_id": command_id}
+    result = await asyncio.to_thread(lambda: runner.run(**asked))
+
+    async def refusal_since() -> str:
+        return await asyncio.to_thread(_ask_again, lambda: runner._refusal_since(result, **asked))
+
+    if result.refused:
+        # The App's command did not run. The reason tells what the owner approved for the
+        # App, or what the gateway's own read of the pull request found: an App whose
+        # command was taken away during that read is told that alone.
+        async def taken_away() -> web.Response | None:
+            reason = await refusal_since()
+            if reason in ("", result.refused):
+                return None
+            _audit(request, reason)
+            return _answer_result(GithubCliResult(refused=reason), command_id, request_id)
+
+        request[LAST_CHECK_KEY] = taken_away
+        return await judged_answer(
+            request, ROUTE_KEY, _answer_result(result, command_id, request_id)
+        )
+    # The command may run for as long as its time limit, and what it did stays done.
+    # ``route_refusal_now`` writes the ``denied`` row of its own refusal.
+    if result.error in (sdk.GH_UNAVAILABLE, sdk.AUDIT_UNAVAILABLE):
+        # Nothing ran: that 503 stands, with its one row.
+        return _answer_result(result, command_id, request_id)
+    shown = await route_refusal_now(request, ROUTE_KEY, expired_ok=True) is None
+    if shown and (reason := await refusal_since()):
+        _audit(request, reason)
+        shown = False
+    return _answer_result(result, command_id, request_id, shown=shown)
 
 
-async def api_github_command(request: web.Request) -> web.Response:
+async def api_github_command(request: web.Request) -> web.StreamResponse:
     """Run one approved ``gh`` command for the installed App the credential belongs to."""
     request_id = request_id_for(request)
     response = await _answer(request, request_id)

@@ -72,6 +72,7 @@ _SYM_COPY_ASCII_CAPABLE = "TISCopyCurrentASCIICapableKeyboardLayoutInputSource"
 _SYM_GET_PROPERTY = "TISGetInputSourceProperty"
 _SYM_KBD_TYPE = "LMGetKbdType"
 _SYM_TRANSLATE = "UCKeyTranslate"
+_SYM_SECURE_ENTRY = "IsSecureEventInputEnabled"
 _KEY_SOURCE_ID = "kTISPropertyInputSourceID"
 _KEY_LAYOUT_DATA = "kTISPropertyUnicodeKeyLayoutData"
 
@@ -84,6 +85,7 @@ CARBON_FN_SPECS: tuple[tuple[str, Any, list[Any]], ...] = (
     # Get rule: the value belongs to the source.
     (_SYM_GET_PROPERTY, c_void_p, [c_void_p, c_void_p]),
     (_SYM_KBD_TYPE, c_uint8, []),
+    (_SYM_SECURE_ENTRY, c_uint8, []),
     (
         _SYM_TRANSLATE,
         c_int32,
@@ -185,6 +187,7 @@ class _Carbon:
     copy_ascii_capable: Any
     get_property: Any
     kbd_type: Any
+    secure_entry: Any
     translate: _Translate
     key_source_id: int
     key_layout_data: int
@@ -296,6 +299,7 @@ def _bind_carbon() -> "_Carbon | None":
         copy_ascii_capable=bound[_SYM_COPY_ASCII_CAPABLE],
         get_property=bound[_SYM_GET_PROPERTY],
         kbd_type=bound[_SYM_KBD_TYPE],
+        secure_entry=bound[_SYM_SECURE_ENTRY],
         translate=bound[_SYM_TRANSLATE],
         key_source_id=key_source_id,
         key_layout_data=key_layout_data,
@@ -358,6 +362,17 @@ def current_table() -> "LayoutTable | None":
     except Exception:
         logger.debug("keyboard layout: the current layout could not be read", exc_info=True)
         return None
+
+
+def secure_entry() -> bool:
+    """Whether secure keyboard entry is on: a password field has the focus in some app, or a
+    program such as a terminal keeps it on. Reads one flag, and needs no permission. Raises
+    :class:`ComputerUseError` when it cannot be read."""
+    with _lock:
+        carbon = _bind_carbon()
+    if carbon is None:
+        raise ComputerUseError("whether secure keyboard entry is on could not be read")
+    return bool(carbon.secure_entry())
 
 
 def table_from_layout_data(data: bytes, kbd_type: int, source_id: str) -> "LayoutTable | None":
@@ -452,6 +467,7 @@ __all__ = [
     "current_table",
     "parse_key",
     "reset",
+    "secure_entry",
     "shortcut_key",
     "table_for",
     "table_from_layout_data",

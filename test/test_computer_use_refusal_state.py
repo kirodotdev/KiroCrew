@@ -55,7 +55,6 @@ from kiro_crew.testing.fake_computer_use import (
     FakeNode,
 )
 from kiro_crew.testing.synthetic_credentials import github_classic
-from kiro_crew.validation_parts.input_bounds import MAX_RESPONSE_LEN
 
 _SESSION = "dashboard:main"
 _OTHER = "dashboard:other"
@@ -167,7 +166,7 @@ class TestADriftShowsTheWindowNow:
         line, _, tree = out.partition(_HEADER)
         assert "\n" not in line
         assert len(line) < render.RESPONSE_RESERVE
-        assert len(out) <= MAX_RESPONSE_LEN
+        assert render.reply_length(out) <= render.REPLY_LIMIT
         assert '"Close"' in tree
         assert _clicks(files) == []
 

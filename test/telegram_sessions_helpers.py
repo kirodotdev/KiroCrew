@@ -56,6 +56,7 @@ class _Client(FakeClient):
         parse_mode: Any = None,
         reply_markup: Any = None,
         retry_plain: bool = True,
+        max_retry_after: float = 5.0,
     ) -> bool:
         self.edits.append((message_id, text, reply_markup))
         return not self.edit_fails

@@ -119,7 +119,8 @@ The message:
    each id or number of an old recording that its new one replaces. Change a line about
    this harness that states the tested or pinned release, or such a value. Leave a line
    that says what an older release did, and a measurement you did not take again.
-7. **Tests.** `python3 scripts/local-gate.py`, and the lane once more on the final tree.
+7. **Tests.** The [gate before you commit](../../AGENTS.md#the-gate-before-you-commit),
+   which runs the related tests, and the lane once more on the final tree.
    Run the lane's fixture-pin step (`test/test_real_adapter_fixture_pins.py`) here,
    after the recordings are re-taken: it is red until then.
    The frontend half is not needed: an upgrade changes no file under `website/`.

@@ -59,6 +59,12 @@ export interface SimpleSelectProps {
    *  only. The native list appends it after " — ". It joins the row's text, so
    *  a screen reader reads it after the label, once. */
   optionSublines?: (string | undefined)[]
+  /** Rows shown but not pickable (same order as `options`), e.g. a mode this
+   *  field cannot hold; say why in that row's `optionSublines` entry. */
+  optionDisabled?: boolean[]
+  /** Let each `optionSublines` line wrap instead of cutting it with an ellipsis,
+   *  for descriptions a narrow list must still show whole. */
+  wrapSublines?: boolean
   value: string
   onChange: (value: string) => void
   /** Optional action at top of dropdown (e.g. "+ New workspace…"). Fires onSelect instead of onChange. */
@@ -78,8 +84,9 @@ export interface SimpleSelectProps {
    *  label (a short name where the list row spells out more). Pointer path only:
    *  a native select always shows its option text. */
   triggerContent?: React.ReactNode
-  /** `title`: a borderless control that reads as a page title. */
-  variant?: 'title'
+  /** `title`: a borderless control that reads as a page title. `dense`: no vertical
+   *  padding, for a caller whose `className` sets a small height. */
+  variant?: 'title' | 'dense'
   /** Keep every plain-text row of the open list on one line: a label that does
    *  not fit is cut with an ellipsis and shows in full on hover (`title`). The
    *  full text stays in the DOM, so a screen reader still reads all of it. Radix
@@ -134,6 +141,10 @@ export interface SimpleSelectProps {
    *  does not say why is itself the defect, so the reason must reach a screen
    *  reader, not just sighted users. */
   'aria-describedby'?: string
+  /** Runs as the open list closes, before the focus goes back to the trigger; for a
+   *  pick that opens a dialog (`useMenuOpensDialog`). Radix path only: a native list
+   *  never takes the focus from its select. */
+  onCloseAutoFocus?: (event: Event) => void
   /** Full trigger text for controls whose visible label may be ellipsized. */
   title?: string
   /** A find_ui marker (`{...uiLocation(id)}` at the call site), forwarded to
@@ -142,7 +153,7 @@ export interface SimpleSelectProps {
   'data-ui-location'?: string
 }
 
-const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, optionIcons, optionNotes, optionSublines, value, onChange, action, clearLabel, triggerFallback, labelsInListOnly, triggerContent, variant, truncateLabels, optionBadges, disabled, busy, style, id, className, contentClassName, 'aria-label': ariaLabel, 'aria-describedby': ariaDescribedBy, title, 'data-ui-location': uiLocationId }: SimpleSelectProps, forwardedRef: ForwardedRef<HTMLElement>) {
+const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, optionIcons, optionNotes, optionSublines, optionDisabled, wrapSublines, value, onChange, action, clearLabel, triggerFallback, labelsInListOnly, triggerContent, variant, truncateLabels, optionBadges, disabled, busy, style, id, className, contentClassName, 'aria-label': ariaLabel, 'aria-describedby': ariaDescribedBy, title, onCloseAutoFocus, 'data-ui-location': uiLocationId }: SimpleSelectProps, forwardedRef: ForwardedRef<HTMLElement>) {
   const isTouch = useIsTouchDevice()
   // While busy the control refuses picks but stays focusable, so native
   // `disabled` is dropped; the refusal is carried by the `aria-*` attributes and
@@ -222,14 +233,15 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
           <NativeSelectOption value={EMPTY_VALUE_SENTINEL}>{clearLabel}</NativeSelectOption>
         )}
         {options.map((opt, i) => (
-          <NativeSelectOption key={opt} value={toRadix(opt)}>{optionSublines?.[i] ? `${label(opt, i)} — ${optionSublines[i]}` : label(opt, i)}</NativeSelectOption>
+          <NativeSelectOption key={opt} value={toRadix(opt)} disabled={optionDisabled?.[i] || undefined}>{optionSublines?.[i] ? `${label(opt, i)} — ${optionSublines[i]}` : label(opt, i)}</NativeSelectOption>
         ))}
       </NativeSelect>
     )
     // A native select can only show its option text, so the caller's trigger content
     // is drawn under a transparent select that still takes the tap and opens the OS list.
     if (overlay) {
-      return <div style={style} className="relative min-w-0">
+      // The select is see-through here, so the face shows its keyboard focus.
+      return <div style={style} className="relative min-w-0 rounded-md has-[select:focus-visible]:outline-solid has-[select:focus-visible]:outline-2 has-[select:focus-visible]:outline-accent/50">
         <div aria-hidden="true" className="pointer-events-none flex min-w-0 items-center gap-1 px-1 text-[15px] font-semibold leading-5">{triggerContent}<ChevronDown className="lucide-inline shrink-0 text-muted" /></div>
         <div data-testid="simple-select-overlay" className="absolute inset-0 opacity-0">{control}</div>
       </div>
@@ -258,7 +270,7 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
         </SelectTrigger>
         {/* eslint-disable-next-line shadcn/require-static-classes -- forwards the caller's
             `contentClassName` prop unchanged; the lint reads the classes at each call site. */}
-        <SelectContent className={contentClassName}>
+        <SelectContent className={contentClassName} onCloseAutoFocus={onCloseAutoFocus}>
           {action && (
             <SelectItem value={ACTION_SENTINEL} className="text-accent data-[state=checked]:bg-transparent">
               {action.label}
@@ -273,7 +285,7 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
             return (
               // `[&>span]:min-w-0` lets the item's text slot (Radix ItemText, which
               // takes no className) shrink to the row, so the label can truncate.
-              <SelectItem key={opt} value={toRadix(opt)} textValue={label(opt, i)} className={truncateLabels ? '[&>span]:min-w-0' : undefined}>
+              <SelectItem key={opt} value={toRadix(opt)} disabled={optionDisabled?.[i] || undefined} textValue={label(opt, i)} className={truncateLabels ? '[&>span]:min-w-0' : undefined}>
                 {badge ? (
                   // `min-w-0 max-w-full` so the row can SHRINK inside a panel the
                   // viewport clamped below the caller's floor: the note truncates and
@@ -305,7 +317,7 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
                       <span className="min-w-0">
                         <span className="block truncate" title={label(opt, i)}>{optionNotes?.[i] ? <>{optionLabels?.[i] ?? opt} <span className="text-muted">{optionNotes[i]}</span></> : label(opt, i)}</span>
                         {/* The space keeps the label and the line two words in the row's accessible name. */}
-                        {' '}<span data-option-subline className="block truncate text-[11px] leading-4 text-muted">{optionSublines[i]}</span>
+                        {' '}<span data-option-subline className={cn('block text-[11px] leading-4 text-muted', wrapSublines ? 'whitespace-normal' : 'truncate')}>{optionSublines[i]}</span>
                       </span>
                     ) : (
                       <span className="min-w-0 truncate" title={label(opt, i)}>{optionNotes?.[i] ? <>{optionLabels?.[i] ?? opt} <span className="text-muted">{optionNotes[i]}</span></> : label(opt, i)}</span>

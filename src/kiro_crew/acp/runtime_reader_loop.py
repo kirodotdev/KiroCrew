@@ -31,10 +31,18 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import kas_registry_loopback
-from kiro_crew.acp import kas_agent_config_error, kas_background_jobs
+from kiro_crew.acp import (
+    kas_agent_config_error,
+    kas_background_jobs,
+)
 from kiro_crew.acp import kas_mcp_apps as _kas_mcp_apps
 from kiro_crew.acp import kas_mcp_lazy_sign_in as _lazy_sign_in
-from kiro_crew.acp import kas_secret_storage, kas_shared_model_picker
+from kiro_crew.acp import (
+    kas_secret_storage,
+    kas_shared_model_picker,
+    kas_wait_notices,
+    tool_commands,
+)
 from kiro_crew.acp._frame_record import record_frame
 from kiro_crew.acp.client import _loggable_request_id
 from kiro_crew.acp.elicitation import is_elicitation_request
@@ -71,8 +79,6 @@ from kiro_crew.agent_spec_format import NATIVE_SKILL_ALIAS_PREFIX
 from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.dashboard.side_readonly_spec import _home_relative
 from kiro_crew.json_line import parse_json_object_line
-from kiro_crew.kas_workflows.asks import user_input_no_answer
-from kiro_crew.kas_workflows.router_answers import log_id as kas_log_id
 from kiro_crew.metrics.events import CHILD_PERMISSION_ROUTED, emit_counter
 
 if TYPE_CHECKING:
@@ -418,6 +424,9 @@ async def _answer_unread_user_input(runtime: AcpRuntime, request_id: int | str) 
     Off the reader loop, like ``_answer_ownerless_request``: a stalled stdin drain
     must not block stdout demux. A dead runtime has nobody left to answer.
     """
+    # Here, not at module top: only a workflow sink's step question reaches this.
+    from kiro_crew.kas_workflows.asks import user_input_no_answer
+
     try:
         await runtime.send_response(request_id, user_input_no_answer(person=False))
     except AcpRuntimeDead:
@@ -608,6 +617,8 @@ async def _reader_loop(self: AcpRuntime) -> None:
             if self._launch_cwd_roots:
                 self._map_launch_cwd_paths(data)
             msg = JsonRpcMessage.from_dict(data)
+            if tool_commands.is_tool_call_frame(data):
+                tool_commands.note_tool_call(self)
 
             # Route responses
             if msg.id is not None and (msg.result is not None or msg.error is not None):
@@ -694,7 +705,7 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 if not await self._wait_for_answer_capacity(msg, request_kind="KAS auth"):
                     continue
                 _auth_task = asyncio.ensure_future(
-                    self._answer_host_request(msg.id, msg.method or "")
+                    self._answer_host_request(msg.id, msg.method or "", msg.params)
                 )
                 self._answer_tasks.add(_auth_task)
                 _auth_task.add_done_callback(self._answer_tasks.discard)
@@ -813,6 +824,8 @@ async def _reader_loop(self: AcpRuntime) -> None:
                     # Kept here: these arrive before the session they name is
                     # registered, and its start reads them if its servers fail.
                     kas_registry_loopback.note_sandbox_frame(msg.method, msg.params)
+            # Counted here, once a frame: it names no session, so each session gets it.
+            kas_wait_notices.count_wait(msg)
             if msg.id is None and msg.method == METHOD_KAS_CUSTOM_AGENT_CONFIG_ERROR:
                 # An agent file kiro-cli skipped. It arrives before the
                 # session/new response, while the session it names is not
@@ -1010,7 +1023,9 @@ async def _reader_loop(self: AcpRuntime) -> None:
                             # as yes. Recorded first, as a child's declined
                             # question is (``_decline_child_question``).
                             # Its id in the safe shape every step row uses.
-                            _row = dataclasses.replace(msg, id=kas_log_id(msg.id))
+                            from kiro_crew.kas_workflows import router_answers
+
+                            _row = dataclasses.replace(msg, id=router_answers.log_id(msg.id))
                             _audit_child_question_declined(
                                 self, _row, "", session_id, "workflow_sink_error"
                             )

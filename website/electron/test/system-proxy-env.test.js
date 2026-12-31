@@ -4,7 +4,9 @@ const test = require("node:test");
 const assert = require("node:assert");
 
 const {
+  INTERNET_SETTINGS_KEY,
   readSystemProxyEnvironment,
+  proxyEnvFromRegQueryOutput,
   proxyEnvFromScutilOutput,
   SCUTIL,
 } = require("../system-proxy-env");
@@ -327,14 +329,107 @@ test("the scutil read is bounded, local, and macOS-only", () => {
   assert.deepStrictEqual(calls[0].options.stdio, ["ignore", "pipe", "ignore"]);
 });
 
-test("off macOS, a missing scutil, or a wedged read, discover nothing", () => {
+test("another platform, a missing reader, or a wedged read, discover nothing", () => {
   const execFileSync = () => {
-    throw new Error("scutil is gone");
+    throw new Error("the reader is gone");
   };
   assert.equal(readSystemProxyEnvironment({ execFileSync, platform: "darwin" }), null);
-  assert.equal(readSystemProxyEnvironment({ execFileSync, platform: "win32" }), null);
+  assert.equal(
+    readSystemProxyEnvironment({ execFileSync, platform: "win32", fsModule: kernelRoot("C:\\Windows") }),
+    null,
+  );
 
-  const untouchable = () => assert.fail("non-darwin must not shell out");
+  const untouchable = () => assert.fail("linux must not shell out");
   assert.equal(readSystemProxyEnvironment({ execFileSync: untouchable, platform: "linux" }), null);
   assert.equal(readSystemProxyEnvironment({ platform: "darwin" }), null);
+});
+
+// `reg query` of the Internet Settings key, as reg.exe prints it: CRLF lines,
+// the key's own values indented, then its subkeys by name only.
+const regDump = (...values) =>
+  [
+    "",
+    "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
+    "    CertificateRevocation    REG_DWORD    0x1",
+    "    User Agent    REG_SZ    Mozilla/4.0 (compatible; MSIE 8.0; Win32)",
+    ...values.map((value) => `    ${value}`),
+    "",
+    "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\5.0",
+    "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\Connections",
+    "",
+  ].join("\r\n");
+
+// An fs whose kernel `\SystemRoot` link resolves to `root` (find-bin.js).
+function kernelRoot(root) {
+  return { realpathSync: { native: () => `\\\\?\\${root}` } };
+}
+
+const PROXY_ON = "ProxyEnable    REG_DWORD    0x1";
+const SERVER = "ProxyServer    REG_SZ    proxy.example:8080";
+
+test("a Windows manual proxy becomes the standard proxy environment", () => {
+  const calls = [];
+  const execFileSync = (file, args, options) => {
+    calls.push({ file, args, options });
+    return regDump(PROXY_ON, SERVER, "ProxyOverride    REG_SZ    *.corp.example;corp.example;localhost;10.1.2.3");
+  };
+
+  const env = readSystemProxyEnvironment({ execFileSync, platform: "win32", fsModule: kernelRoot("D:\\Windows") });
+
+  assert.deepStrictEqual(env, {
+    HTTP_PROXY: "http://proxy.example:8080",
+    HTTPS_PROXY: "http://proxy.example:8080",
+    NO_PROXY: ".corp.example,corp.example,localhost,10.1.2.3,127.0.0.1,::1",
+  });
+  assert.equal(calls.length, 1);
+  // reg.exe under the Windows directory the kernel names, never PATH or
+  // %SystemRoot%.
+  assert.equal(calls[0].file, "D:\\Windows\\System32\\reg.exe");
+  assert.deepStrictEqual(calls[0].args, ["query", INTERNET_SETTINGS_KEY]);
+  assert.ok(calls[0].options.timeout > 0, "the read is bounded");
+  assert.ok(calls[0].options.maxBuffer > 0, "the read is size-bounded");
+  assert.deepStrictEqual(calls[0].options.stdio, ["ignore", "pipe", "ignore"]);
+  assert.equal(calls[0].options.windowsHide, true);
+});
+
+test("a per-protocol Windows ProxyServer maps each protocol it names", () => {
+  const env = proxyEnvFromRegQueryOutput(
+    regDump(PROXY_ON, "ProxyServer    REG_SZ    http=10.0.0.1:3128;https=http://10.0.0.2:3129;socks=10.0.0.3:1080"),
+  );
+  assert.equal(env.HTTP_PROXY, "http://10.0.0.1:3128");
+  assert.equal(env.HTTPS_PROXY, "http://10.0.0.2:3129", "a typed http:// names the same proxy");
+
+  const httpOnly = proxyEnvFromRegQueryOutput(regDump(PROXY_ON, "ProxyServer    REG_SZ    http=10.0.0.1:3128"));
+  assert.equal(httpOnly.HTTP_PROXY, "http://10.0.0.1:3128");
+  assert.ok(!("HTTPS_PROXY" in httpOnly), "a protocol the setting leaves out goes direct");
+});
+
+test("Windows proxy settings NO_PROXY or these clients cannot follow discover nothing", () => {
+  for (const [why, dump] of [
+    ["proxy switched off", regDump("ProxyEnable    REG_DWORD    0x0", SERVER)],
+    ["setup script only", regDump("ProxyEnable    REG_DWORD    0x0", "AutoConfigURL    REG_SZ    http://wpad.example/proxy.pac")],
+    ["no proxy address", regDump(PROXY_ON)],
+    ["SOCKS only", regDump(PROXY_ON, "ProxyServer    REG_SZ    socks=10.0.0.3:1080")],
+    ["no port", regDump(PROXY_ON, "ProxyServer    REG_SZ    proxy.example")],
+    ["local addresses bypassed", regDump(PROXY_ON, SERVER, "ProxyOverride    REG_SZ    *.corp.example;<local>")],
+    ["every host bypassed", regDump(PROXY_ON, SERVER, "ProxyOverride    REG_SZ    *")],
+    ["an inner wildcard", regDump(PROXY_ON, SERVER, "ProxyOverride    REG_SZ    10.*")],
+    ["a name without its subdomains", regDump(PROXY_ON, SERVER, "ProxyOverride    REG_SZ    intranet.example")],
+    ["subdomains without the name", regDump(PROXY_ON, SERVER, "ProxyOverride    REG_SZ    *.corp.example")],
+    ["an empty dump", ""],
+  ]) {
+    assert.equal(proxyEnvFromRegQueryOutput(dump), null, why);
+  }
+});
+
+test("on Windows nothing runs unless the kernel names the Windows directory", () => {
+  const untouchable = () => assert.fail("reg.exe must not run from a guessed path");
+  const unresolved = {
+    realpathSync: {
+      native: () => {
+        throw new Error("ENOENT");
+      },
+    },
+  };
+  assert.equal(readSystemProxyEnvironment({ execFileSync: untouchable, platform: "win32", fsModule: unresolved }), null);
 });

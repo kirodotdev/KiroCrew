@@ -64,7 +64,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Callable, Iterator, Optional
 
-from kiro_crew import platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew.dashboard.crash_dump_store import dump_replay_lines, newest_dump_with_stacks
 from kiro_crew.kiro_prerequisite import FAKE_ACP_TEST_MODE_ENV
 from kiro_crew.testing import fake_acp_backend
@@ -819,23 +819,24 @@ def _sigkill_if_identity_matches(pid: int, token: str) -> None:
 def _pidfd_sigkill_if_identity_matches(pid: int, token: str) -> bool:
     """Pinned half of :func:`_sigkill_if_identity_matches`; False if no pidfd.
 
-    False means this host cannot pin (no wrapper, an old kernel answering
+    False means this host cannot pin (not Linux, an old kernel answering
     ENOSYS, a sandbox answering EPERM) and the caller falls back. True means the
-    pid was handled here: signalled, spared on a mismatch, or already gone.
+    pid was handled here: signalled, spared on a mismatch, or already gone. Once
+    the pidfd opens, a refused send raises: a kill by number is not pinned.
     """
-    pidfd_open = getattr(os, "pidfd_open", None)
-    pidfd_send_signal = getattr(signal, "pidfd_send_signal", None)
-    if pidfd_open is None or pidfd_send_signal is None:
+    if not platform_compat.IS_LINUX:
         return False
     try:
-        fd = pidfd_open(pid)
+        fd = _process_group_supervisor._pidfd_open(pid)
     except ProcessLookupError:
         return True
     except OSError:
         return False
     try:
         if platform_compat.process_start_time(pid) == token:
-            pidfd_send_signal(fd, platform_compat.SIGKILL)
+            _process_group_supervisor._pidfd_send_signal(fd, platform_compat.SIGKILL)
+    except ProcessLookupError:
+        return True
     finally:
         os.close(fd)
     return True
@@ -937,6 +938,15 @@ def harness_workspace_root(home: Path) -> Path:
     return home.with_name(f"{home.name}-workspace")
 
 
+def harness_fake_kas_engine_dir(home: Path) -> Path:
+    """Where a harness gateway's fake KAS engine root lives: beside its home.
+
+    Not inside it: ``kirocrew gateway --seed`` refuses a home that is not empty.
+    Removed with the home.
+    """
+    return home.with_name(home.name + "-kas-engine")
+
+
 def harness_environment(
     home: Path, src: Path, *, skip_model_download: bool = True
 ) -> dict[str, str]:
@@ -1021,6 +1031,8 @@ def spawn_feature_gateway(
     kiro_bin: Optional[str | Path] = None,
     before_spawn: Optional[Callable[[dict[str, str], Path], None]] = None,
     skip_model_download: bool = True,
+    fake_kas_engine: bool = True,
+    kas_backend: Optional[str | Path] = None,
 ) -> Iterator[GatewayHandle]:
     """Spin up an isolated gateway from the current workspace checkout.
 
@@ -1060,6 +1072,14 @@ def spawn_feature_gateway(
             ``KIROCREW_SKIP_MODEL_DOWNLOAD=1`` so no harness gateway fetches
             the 610MB embedding model. ``False`` arms the download for THIS
             gateway only; see :func:`harness_environment`.
+        fake_kas_engine: ``True`` (default) points the gateway at a fake KAS
+            engine root that runs the packaged fake ACP backend
+            (``testing.fake_kas_engine``), so no KAS chat downloads or runs the
+            real engine. A real-service run passes ``False`` and gets the
+            gateway's own engine resolution.
+        kas_backend: The program the fake engine's launcher starts instead of
+            the packaged fake ACP backend, for a test whose turns need that
+            backend wrapped. Requires ``fake_kas_engine=True``.
 
     Yields:
         ``GatewayHandle`` once the gateway has bound its dashboard port
@@ -1084,7 +1104,17 @@ def spawn_feature_gateway(
             env_timeout = os.environ.get("KIROCREW_HARNESS_READY_TIMEOUT")
             timeout = float(env_timeout) if env_timeout else DEFAULT_READY_TIMEOUT
 
+        if kas_backend is not None and not fake_kas_engine:
+            raise ValueError("kas_backend needs fake_kas_engine=True")
         env = harness_environment(home, src, skip_model_download=skip_model_download)
+        # Every KAS chat runs Kiro Crew's own engine; this one is the packaged fake
+        # ACP backend behind the engine's install record, so no chat downloads or
+        # runs the real engine (``testing.fake_kas_engine``).
+        if fake_kas_engine:
+            from kiro_crew.testing.fake_kas_engine import fake_kas_engine_env
+
+            backend = None if kas_backend is None else Path(kas_backend)
+            env.update(fake_kas_engine_env(harness_fake_kas_engine_dir(home), backend))
         if kiro_bin is not None:
             env["KIROCREW_KIRO_BIN"] = str(kiro_bin)
             from kiro_crew.agent import _resolve_kirocrew_bin
@@ -1283,6 +1313,7 @@ def spawn_feature_gateway(
         if exited:
             shutil.rmtree(home, ignore_errors=True)
             shutil.rmtree(harness_workspace_root(home), ignore_errors=True)
+            shutil.rmtree(harness_fake_kas_engine_dir(home), ignore_errors=True)
         else:
             _LOGGER.error(
                 "gateway pid %d did not exit within %ss of teardown; leaving its "

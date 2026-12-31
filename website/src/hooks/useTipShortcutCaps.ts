@@ -5,7 +5,7 @@ import { usePanelToggleShortcuts } from './usePanelToggleShortcuts'
 import { useQuickSearchShortcut } from './useQuickSearchShortcut'
 import { isMac } from '../utils/platform'
 import { chordReachable, formatChordKeys, formatQuickSearchKeys } from '../lib/quickSearchShortcut'
-import { chordCode } from '../lib/shortcutRegistry'
+import { chordCode, type LayoutMap } from '../lib/shortcutRegistry'
 
 /**
  * Tip `shortcut` names that are not rebindable registry actions. Any other name
@@ -31,6 +31,14 @@ export function useTipShortcutCaps(action: string | undefined): string[] | null 
   return caps && isMac ? [caps.join('')] : caps
 }
 
+/**
+ * Whether a key of `layout` types `letter`. `isSplitChord` and `isModKEvent` match the typed
+ * letter (`e.key`), not the key's position. As in `layoutReaches`, a letter whose own key the
+ * map does not report counts as typed: headless Chromium reports an empty map.
+ */
+export const typesLetter = (layout: LayoutMap | null, letter: string) =>
+  !layout?.get(chordCode(letter, '')) || [...layout.values()].includes(letter)
+
 function useChordCaps(action: string | undefined): string[] | null {
   const layout = useKeyboardLayout()
   const enabled = useShortcutsEnabled()
@@ -38,18 +46,13 @@ function useChordCaps(action: string | undefined): string[] | null {
   const { bindings: panel } = usePanelToggleShortcuts()
   const { config } = useQuickSearchShortcut()
   if (!action || !enabled) return null
-  // `isSplitChord` and `isModKEvent` match the typed letter (`e.key`), not the key's position.
-  // As in `layoutReaches`, a letter whose own key the map does not report counts as
-  // typed: headless Chromium reports an empty map.
-  const typesLetter = (letter: string) =>
-    !layout?.get(chordCode(letter, '')) || [...layout.values()].includes(letter)
-  if (action === 'split-view') return typesLetter('d') ? formatChordCaps({ key: 'd', mod: true }, action) : null
+  if (action === 'split-view') return typesLetter(layout, 'd') ? formatChordCaps({ key: 'd', mod: true }, action) : null
   if (action === 'toggle-terminal') {
     const chord = panel.terminal
     return chord && chordReachable(chord) ? formatChordKeys(chord) : null
   }
   if (action === 'open-command-bar') {
-    if (config.mode === 'double-shift' || (config.mode === 'mod-k' && !typesLetter('k'))) return null
+    if (config.mode === 'double-shift' || (config.mode === 'mod-k' && !typesLetter(layout, 'k'))) return null
     const keys = formatQuickSearchKeys(config)
     return keys.length > 0 ? keys : null
   }

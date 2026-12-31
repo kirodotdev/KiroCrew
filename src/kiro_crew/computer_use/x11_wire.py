@@ -30,8 +30,9 @@ import struct
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 from kiro_crew import platform_compat
 from kiro_crew.bounded_read import bounded_read
@@ -132,6 +133,7 @@ FAKE_INPUT_TYPES = frozenset({KEY_PRESS, KEY_RELEASE, BUTTON_PRESS, BUTTON_RELEA
 # Predefined atoms.
 ATOM_ATOM = 4
 ATOM_CARDINAL = 6
+ATOM_INTEGER = 19
 ATOM_STRING = 31
 ATOM_WINDOW = 33
 ATOM_WM_CLIENT_MACHINE = 36
@@ -1069,6 +1071,16 @@ class X11Connection:
 
     def __exit__(self, *_exc: object) -> None:
         self.close()
+
+    @contextmanager
+    def until(self, deadline: float) -> Iterator[None]:
+        """Requests made inside also end by *deadline*, when the dispatch's own is later."""
+        whole = self._deadline
+        self._deadline = min(whole, deadline)
+        try:
+            yield
+        finally:
+            self._deadline = whole
 
     # Request and reply plumbing.
 

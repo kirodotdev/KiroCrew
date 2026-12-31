@@ -1,0 +1,68 @@
+name: Crew UI
+
+# The UI kit @aws/kiro-crew-ui in packages/crew-ui: React hooks for apps that
+# use a Kiro Crew through the Crew API client @aws/kiro-crew. This run
+# type-checks the kit, runs its offline tests and builds it. Path-scoped: a
+# change that touches neither the package nor this file cannot change its
+# result. Nothing here publishes the package.
+
+on:
+  pull_request:
+    paths:
+      - "packages/crew-ui/**"
+      - ".github/workflows/crew-ui.yml"
+  push:
+    branches: [main]
+    paths:
+      - "packages/crew-ui/**"
+      - ".github/workflows/crew-ui.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crew-ui-${{ github.event.pull_request.number || github.ref }}
+  # A pull request's superseded revision is cancelled; a push to main is not.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  typescript:
+    name: crew-ui (TypeScript)
+    # The CodeBuild fleet on ci.yml's actor, event and fork policy, else hosted.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: packages/crew-ui/typescript
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/seed-node-tool-cache
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - name: Install
+        run: npm ci --no-audit --no-fund --ignore-scripts
+      # The fleet's container is root, and one test skips itself for root, so the
+      # checks run unprivileged. The hand-over needs a Python that user can start;
+      # the image's own is under root's home.
+      - uses: ./.github/actions/seed-python-tool-cache
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: ./.github/actions/run-as-runner
+      - name: Type-check
+        shell: /usr/local/bin/ci-shell {0}
+        run: npm run typecheck
+      - name: Offline tests
+        shell: /usr/local/bin/ci-shell {0}
+        # vitest appends to the job summary. The unprivileged user cannot write that
+        # file on the fleet, and vitest then prints an EACCES trace in a green log.
+        run: |
+          [ -w "$GITHUB_STEP_SUMMARY" ] || unset GITHUB_STEP_SUMMARY
+          npm test
+      - name: Build
+        shell: /usr/local/bin/ci-shell {0}
+        run: npm run build

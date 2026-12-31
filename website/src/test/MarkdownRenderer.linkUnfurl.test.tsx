@@ -93,6 +93,14 @@ describe('MarkdownRenderer link unfurl — card vs chip', () => {
     await waitFor(() => expect(cardShown()).toBe(true))
   })
 
+  it('titles a standalone card with the whole link name, formatted words included, when the page has none', async () => {
+    fetchMock.mockImplementation(async () => ok(wire({ title: '' })))
+    render(<MarkdownRenderer content={`[Launch **plan**](${HREF})`} linkPreviews />)
+    await waitFor(() => expect(cardShown()).toBe(true))
+    expect(screen.getByText('Launch plan')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Copy URL of Launch plan' })).toBeTruthy()
+  })
+
   it('renders a link inside a sentence as an inline chip, keeping the paragraph', async () => {
     const { container } = render(
       <MarkdownRenderer content={`Read the [docs](${HREF}) carefully.`} linkPreviews />

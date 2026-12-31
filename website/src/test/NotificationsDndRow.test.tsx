@@ -172,7 +172,7 @@ describe('DoNotDisturbRow', () => {
   it('says the state is unknown and offers no choice when the read fails', async () => {
     vi.mocked(api.notificationDnd).mockRejectedValueOnce(new Error('500'))
     renderRow()
-    expect(await screen.findByText(/Couldn't read Do not disturb/)).toBeTruthy()
+    expect(await screen.findByText(/Couldn't read whether Do not disturb is on/)).toBeTruthy()
     expect(select().hasAttribute('data-disabled')).toBe(true)
     expect(select().textContent).toBe('Unknown')
   })
@@ -189,7 +189,7 @@ describe('DoNotDisturbRow', () => {
     vi.mocked(api.notificationDnd).mockRejectedValueOnce(new Error('500'))
     await act(async () => { await qc.invalidateQueries({ queryKey: NOTIFICATION_DND_KEY }) })
 
-    expect(await screen.findByText(/Couldn't read Do not disturb/)).toBeTruthy()
+    expect(await screen.findByText(/Couldn't read whether Do not disturb is on/)).toBeTruthy()
     expect(select().hasAttribute('data-disabled')).toBe(true)
     expect(select().textContent).toBe('Unknown')
     expect(qc.getQueryData(NOTIFICATION_DND_KEY)).toEqual({ until: null, manual: false })

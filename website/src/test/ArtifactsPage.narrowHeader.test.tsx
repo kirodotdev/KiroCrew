@@ -13,7 +13,7 @@
  *     here: it measures its parent, and that parent hugs this control's width.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, waitFor, cleanup, fireEvent, within } from '@testing-library/react'
+import { act, screen, waitFor, cleanup, fireEvent, within } from '@testing-library/react'
 import ArtifactsPage from '../pages/ArtifactsPage'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
@@ -69,6 +69,17 @@ describe('ArtifactsPage header row at phone width', () => {
     // also proves the menu is reachable without a pointer.
     fireEvent.keyDown(trigger, { key: 'Enter' })
     await waitFor(() => expect(screen.getByRole('menuitem', { name: /new folder/i })).toBeTruthy())
+  })
+
+  it('New folder in that menu opens its name field with the focus still there', async () => {
+    renderWithProviders(<ArtifactsPage />)
+    fireEvent.keyDown(await screen.findByRole('button', { name: /more actions/i }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /new folder/i }))
+    const field = await screen.findByRole('textbox', { name: /folder name/i })
+    // The menu gives the focus back one task after it is gone.
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    await act(() => new Promise(done => setTimeout(done, 0)))
+    expect(field).toHaveFocus()
   })
 
   it('gives a desktop Doc and Canvas tiles and a more-ways-to-add menu instead of the split button', async () => {

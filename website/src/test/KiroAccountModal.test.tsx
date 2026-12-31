@@ -206,7 +206,7 @@ describe('KiroAccountModal', () => {
       expect(await screen.findByTestId('kiro-credit-forecast')).toBeInTheDocument()
       kiroUsageMock.mockImplementation(async () => { throw new Error('boom') })
       await queryClient.refetchQueries({ queryKey: ['provider-usage'] })
-      expect(await screen.findByText("Could not load recent usage, so the run-out date can't be shown.")).toBeInTheDocument()
+      expect(await screen.findByText('Could not load recent usage.')).toBeInTheDocument()
       expect(screen.queryByTestId('kiro-credit-forecast')).toBeNull()
     })
 
@@ -216,7 +216,7 @@ describe('KiroAccountModal', () => {
       renderWithProviders(
         <KiroAccountModal open onClose={vi.fn()} usage={{ ...BASE_USAGE, used: 1_300, limit: 3_000, resets: '2026-11-01' }} />,
       )
-      expect(await screen.findByText("Could not load recent usage, so the run-out date can't be shown.")).toBeInTheDocument()
+      expect(await screen.findByText('Could not load recent usage.')).toBeInTheDocument()
       kiroUsageMock.mockImplementation(async () => KIRO_USAGE_EMPTY)
       fireEvent.click(screen.getByRole('button', { name: /^Refresh$/ }))
       expect(await screen.findByTestId('kiro-credit-forecast')).toBeInTheDocument()
@@ -229,7 +229,7 @@ describe('KiroAccountModal', () => {
         <KiroAccountModal open onClose={onClose} usage={{ ...BASE_USAGE, used: 1_300, limit: 3_000, resets: '2026-11-01' }} />,
       )
       expect(await screen.findByText(
-        "Could not load recent usage, so the run-out date can't be shown.",
+        'Could not load recent usage.',
         {}, { timeout: 10_000 },
       )).toBeInTheDocument()
       expect(screen.queryByTestId('kiro-credit-forecast')).toBeNull()
@@ -395,13 +395,15 @@ describe('KiroAccountModal', () => {
   // account, so the balance the login would show is not what the chats spend.
   // The modal says whose credits are used and offers no Refresh, which would
   // answer the same until the key is removed.
-  it('explains that credits are spent on the API key, with no Refresh and no alert', async () => {
-    const usage = parseKiroUsagePayload({ usage: { available: false, reason: 'api_key' } })
-    expect(usage).toBe('api-key')
+  it.each([
+    ['api_key', 'api-key', 'components.kiroAccountModal.credit_usage_api_key'],
+    ['api_key_no_credits', 'api-key-no-credits', 'components.kiroAccountModal.credit_usage_api_key_no_credits'],
+  ] as const)('explains the API key state %s, with no Refresh and no alert', async (reason, state, key) => {
+    const usage = parseKiroUsagePayload({ usage: { available: false, reason } })
+    expect(usage).toBe(state)
     renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
 
-    const notice = i18nT('components.kiroAccountModal.credit_usage_api_key')
-    expect(notice).toContain('KIRO_API_KEY')
+    const notice = i18nT(key)
     expect(await screen.findByText(notice)).toBeInTheDocument()
     expect(screen.queryByText('Could not read your balance.')).not.toBeInTheDocument()
     expect(screen.queryByText('No balance reading is available for this account yet.')).not.toBeInTheDocument()
@@ -438,6 +440,88 @@ describe('KiroAccountModal', () => {
     expect(screen.queryByText('No balance reading is available for this account yet.')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Refresh/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  // A shared credit pool's user with no personal limit: the Kiro CLI and IDE show
+  // the credits used and the purchased packs, with no bar and no balance.
+  it('shows the credits used and the purchased credits of a shared pool with no personal limit', async () => {
+    const usage = parseKiroUsagePayload({
+      usage: {
+        credits_used: 1234,
+        credits_no_limit: true,
+        resets: '2027-01-01',
+        add_on_credits: { left: 1100, total: 1500 },
+      },
+    })
+    expect(usage).toMatchObject({ used: 1234, limit: 0, noLimit: true })
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
+
+    const pool = await screen.findByTestId('kiro-credits-shared-pool')
+    expect(within(pool).getByText('1,234')).toBeInTheDocument()
+    expect(within(pool).getByText(i18nT('components.kiroAccountModal.shared_pool_note'))).toBeInTheDocument()
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+    expect(within(screen.getByTestId('kiro-credits-add-on')).getByText(
+      i18nT('components.kiroAccountModal.additional_credits_value', { left: '1,100', total: '1,500' }),
+    )).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('shows the organization pool beside the credits the user used', async () => {
+    const usage = parseKiroUsagePayload({
+      usage: { credits_used: 12, credits_no_limit: true, credit_pool: { used: 90000, total: 100200 } },
+    })
+    expect(usage).toMatchObject({ used: 12, noLimit: true, creditPool: { used: 90000, total: 100200 } })
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
+
+    expect(within(await screen.findByTestId('kiro-credits-shared-pool')).getByText('12')).toBeInTheDocument()
+    const org = screen.getByTestId('kiro-credits-organization-pool')
+    expect(within(org).getByText(
+      i18nT('components.kiroAccountModal.organization_pool_value', { used: '90,000', total: '100,200' }),
+    )).toBeInTheDocument()
+    expect(within(org).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '90000')
+  })
+
+  it('shows the organization pool used amount alone when it has no limit', async () => {
+    const usage = parseKiroUsagePayload({
+      usage: { credits_used: 12, credits_no_limit: true, credit_pool: { used: 900 } },
+    })
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
+    const org = await screen.findByTestId('kiro-credits-organization-pool')
+    expect(within(org).getByText(
+      i18nT('components.kiroAccountModal.organization_pool_used', { used: '900' }),
+    )).toBeInTheDocument()
+    expect(within(org).queryByRole('progressbar')).not.toBeInTheDocument()
+  })
+
+  it('keeps a purchased-credit sum above one billion', () => {
+    const usage = parseKiroUsagePayload({
+      usage: { credits_used: 1, credits_no_limit: true, add_on_credits: { left: 1_020_000_000, total: 1_020_000_000 } },
+    })
+    expect((usage as KiroCreditUsage).addOnCredits).toEqual({ left: 1_020_000_000, total: 1_020_000_000 })
+  })
+
+  it('keeps a shared-pool used amount under one credit', () => {
+    const usage = parseKiroUsagePayload({ usage: { credits_used: 0.4, credits_no_limit: true } })
+    expect(usage).toMatchObject({ used: 0.4, noLimit: true })
+  })
+
+  it('drops a malformed organization pool', () => {
+    const usage = parseKiroUsagePayload({
+      usage: { credits_used: 5, credits_no_limit: true, credit_pool: { used: -1, total: 10 } },
+    })
+    expect((usage as KiroCreditUsage).creditPool).toBeUndefined()
+  })
+
+  it('drops a malformed purchased-credit sum and keeps the shared-pool reading', () => {
+    const usage = parseKiroUsagePayload({
+      usage: {
+        credits_used: 5,
+        credits_no_limit: true,
+        add_on_credits: { left: -1, total: 0 },
+      },
+    })
+    expect(usage).toMatchObject({ used: 5, noLimit: true })
+    expect((usage as KiroCreditUsage).addOnCredits).toBeUndefined()
   })
 
   it('renders independent identity and usage failure states', async () => {
@@ -615,7 +699,7 @@ describe('KiroAccountModal refresh', () => {
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['kirocrewConfig'] }))
     const dialog = screen.getByRole('dialog', { name: 'Kiro Account' })
     const alert = within(dialog).getByRole('status')
-    expect(alert).toHaveTextContent('Could not load settings, so your balance can’t be shown.')
+    expect(alert).toHaveTextContent('Could not load settings. Press Refresh to try again.')
     expect(within(alert).getByRole('button', { name: /Ask the agent/i })).toBeInTheDocument()
     expect(within(dialog).queryByRole('progressbar')).not.toBeInTheDocument()
 

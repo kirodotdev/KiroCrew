@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from browser_upload_helpers import packed, run_upload
 from test_browser_harness_ops import FakeBrowser
 
 from kiro_crew.browser_harness import helper_worker, ops, upload
@@ -40,7 +41,7 @@ def audits(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any, str]]:
 
 def _upload(fake: FakeBrowser, args: dict[str, Any]) -> dict[str, Any]:
     ctx = dataclasses.replace(fake.ctx(), upload_dir=fake.tmp / "uploads")
-    return asyncio.run(ops.run_op("upload", {"ref": "e4", **args}, ctx))
+    return asyncio.run(run_upload(ctx, {"ref": "e4", **args}))
 
 
 def _tree(tmp_path: Path) -> Path:
@@ -282,6 +283,7 @@ class _Cdp:
     hit_frame = "TOP"
     hits: list[str] = []
     landed = 2
+    scrolled = [0, 0]
     drop_frame = "TOP"
 
     def cdp(self, method: str, **params: Any) -> Any:
@@ -293,6 +295,8 @@ class _Cdp:
         if method == "DOM.resolveNode":
             return {"object": {"objectId": "OBJ"}}
         if method == "Runtime.evaluate":
+            if params["expression"] == helper_worker._VIEW_JS:
+                return {"result": {"value": [*self.scrolled, 800, 600]}}
             return {"result": {"subtype": "node", "objectId": "OBJ"}}
         if method == "DOM.getNodeForLocation" and self.hits:
             return {"backendNodeId": 5, "frameId": self.hits.pop(0)}
@@ -470,6 +474,67 @@ def test_the_drop_helper_drops_files_without_pressing() -> None:
     assert "Input.dispatchMouseEvent" not in [m for m, _ in cdp.sent]
 
 
+def test_the_drop_check_adds_how_far_the_page_is_scrolled() -> None:
+    # The hit test counts from the top of the document, the drop from the view.
+    cdp = _Cdp([])
+    cdp.scrolled = [10, 800]
+    assert helper_worker._local_drop_files(cdp, 3, 4, ["/s/a"]) == {"ok": True}
+    hits = [(p["x"], p["y"]) for m, p in cdp.sent if m == "DOM.getNodeForLocation"]
+    drops = [(p["x"], p["y"]) for m, p in cdp.sent if m == "Input.dispatchDragEvent"]
+    assert (set(hits), set(drops)) == ({(13, 804)}, {(3, 4)})
+
+
+def test_a_point_is_asked_again_when_the_page_scrolled_under_the_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(helper_worker, "_POLL_S", 0.0)
+
+    class Scrolls(_Cdp):
+        """A smooth scroll: each look at the view finds it further down, up to *rest*."""
+
+        rest = 30
+
+        def cdp(self, method: str, **params: Any) -> Any:
+            out = super().cdp(method, **params)
+            if method == "Runtime.evaluate":
+                self.scrolled = [0, min(self.scrolled[1] + 10, self.rest)]
+            return out
+
+    cdp = Scrolls([])
+    frame, *_rest = helper_worker._hit(cdp, None, "TOP", 3, 4)
+    hits = [p["y"] for m, p in cdp.sent if m == "DOM.getNodeForLocation"]
+    assert frame == "TOP" and hits[-1] == 34 and len(hits) > 1
+    # One that never rests is not judged at all.
+    cdp = Scrolls([])
+    cdp.rest = 10**6
+    assert helper_worker._hit(cdp, None, "TOP", 3, 4)[0] == ""
+
+
+def test_a_point_is_asked_again_while_nothing_is_drawn_there_yet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(helper_worker, "_POLL_S", 0.0)
+
+    class Late(_Cdp):
+        misses = 0
+
+        def cdp(self, method: str, **params: Any) -> Any:
+            if method == "DOM.getNodeForLocation" and self.misses:
+                self.misses -= 1
+                raise RuntimeError("No node found at given location")
+            return super().cdp(method, **params)
+
+    cdp = Late([])
+    cdp.misses = helper_worker._HIT_TRIES - 1
+    assert helper_worker._local_drop_files(cdp, 3, 4, ["/s/a"]) == {"ok": True}
+    # Never drawn: nothing is dropped.
+    cdp = Late([])
+    cdp.misses = helper_worker._HIT_TRIES
+    out = helper_worker._local_drop_files(cdp, 3, 4, ["/s/a"])
+    assert out == {"ok": False, "code": "frame_refused"}
+    assert "Input.dispatchDragEvent" not in [m for m, _ in cdp.sent]
+
+
 @pytest.mark.parametrize(
     ("tag", "frame"),
     [("IFRAME", "TOP"), ("FRAME", "TOP"), ("OBJECT", "TOP"), ("EMBED", "TOP"), ("DIV", "SAME")],
@@ -560,7 +625,7 @@ def test_with_no_card_the_strict_hidden_folders_are_refused(
     # trust or YOLO); it is the one flag this fence reads.
     ctx = dataclasses.replace(fake.ctx(), upload_dir=fake.tmp / "uploads", upload_strict=True)
     for path in (str(gh / "hosts.yml"), str(gh), str(gh / "*.yml")):
-        out = asyncio.run(ops.run_op("upload", {"ref": "e4", "path": path, "via": "drop"}, ctx))
+        out = asyncio.run(run_upload(ctx, {"ref": "e4", "path": path, "via": "drop"}))
         # Named before any copy, by the folder rule, not by the copy's own fence: the
         # op route turns this answer into the person's card.
         assert out["code"] == upload.NEEDS_CARD and "sandbox hides" in out["error"], path
@@ -648,30 +713,29 @@ def test_with_no_card_gh_and_gcloud_windows_folders_go_to_the_card(
     assert upload._check_path(str(note), strict=True) == str(note)
 
 
-def test_a_parent_swapped_for_a_link_after_the_walk_is_refused_at_the_copy(
+def test_an_allowed_hidden_folder_swapped_for_a_link_is_refused_at_the_copy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from kiro_crew.testing.links import make_dir_link
 
     home = tmp_path / "home"
-    gh = home / ".config" / "gh"
+    gh = home / ".config" / "gh" / "work"
     gh.mkdir(parents=True)
     (gh / "hosts.yml").write_bytes(b"oauth_token: x")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    work = tmp_path / "work" / "x"
-    work.mkdir(parents=True)
-    (work / "hosts.yml").write_bytes(b"plain")
-    groups, _skipped = upload.expand([str(work / "hosts.yml")], strict=True)
-    # The agent swaps the checked folder for a link to the hidden one.
-    work.rename(tmp_path / "work" / "gone")
-    make_dir_link(work, gh)
+    allowed, _skipped = upload.expand([str(gh / "hosts.yml")])
+    assert upload.stage(allowed, tmp_path / "uploads").files[0][1].read_bytes() == b"oauth_token: x"
+    # The allowed folder becomes a link to one that no card named.
+    other = tmp_path / "work"
+    other.mkdir()
+    (other / "hosts.yml").write_bytes(b"another file")
+    gh.rename(tmp_path / "gone")  # rename-ok: another program swaps the folder
+    make_dir_link(gh, other)
     with pytest.raises(upload._PathRefused) as refused:
-        upload.stage(groups, tmp_path / "uploads", strict=True)
-    assert refused.value.code == upload.NEEDS_CARD
-    # On the person's card the same copy goes, as before.
-    made = upload.stage(groups, tmp_path / "uploads2")
-    assert made.files[0][1].read_bytes() == b"oauth_token: x"
+        upload.stage(allowed, tmp_path / "uploads2")
+    assert refused.value.code == "path_refused"
+    assert not any(path.is_file() for path in (tmp_path / "uploads2").rglob("*"))
 
 
 def test_a_home_that_is_a_link_is_covered_both_ways(
@@ -773,11 +837,11 @@ def test_with_no_card_the_tab_is_read_again_right_before_the_files_go(
     ctx = dataclasses.replace(
         fake.ctx(),
         upload_dir=fake.tmp / "uploads",
-        upload_grant_host="example.com",
+        approved_host="example.com",
         upload_strict=True,
     )
     args = {"ref": "e4", "path": str(_tree(tmp_path) / "a.png"), "via": "drop"}
-    out = asyncio.run(ops.run_op("upload", args, ctx))
+    out = asyncio.run(run_upload(ctx, args))
     assert out["code"] == "trust_scope_changed" and _calls(fake, "drop_files") == []
     assert not any(p.is_file() for p in (fake.tmp / "uploads").rglob("*"))
 
@@ -826,34 +890,44 @@ def test_with_no_card_the_kernel_views_go_to_the_card(
     ctx = dataclasses.replace(
         fake.ctx(),
         upload_dir=fake.tmp / "uploads",
-        upload_grant_host="example.com",
+        approved_host="example.com",
         upload_strict=True,
     )
     for path in ("/proc/self/environ", "/proc/[0-9]*/environ"):
         args = {"ref": "e4", "path": path, "via": "drop"}
-        out = asyncio.run(ops.run_op("upload", args, ctx))
+        out = asyncio.run(run_upload(ctx, args))
         assert out["code"] in (upload.NEEDS_CARD, "path_refused"), path
     assert _calls(fake, "drop_files") == []
     assert upload._strict_hidden("/proc/self/environ")
 
 
 def test_a_folder_deeper_than_the_stack_is_refused_not_crashed(
-    fake: FakeBrowser, audits: list, tmp_path: Path
+    fake: FakeBrowser, audits: list, tmp_path: Path, request: pytest.FixtureRequest
 ) -> None:
     import sys
 
     top = tmp_path / "work" / "deep"
     top.mkdir(parents=True)
-    leaf = top
+    made = [top]
+
+    def dismantle() -> None:
+        # Bottom up, one folder at a time: ``shutil.rmtree`` recurses once per level on
+        # Python 3.12.3, so pytest could not delete this ``tmp_path`` there.
+        for folder in reversed(made):
+            folder.rmdir()
+
+    request.addfinalizer(dismantle)
     # Deeper than Python's own stack would allow for a recursive walk (made one level
     # at a time: ``mkdir(parents=True)`` itself recurses per level).
     try:
         for _ in range(sys.getrecursionlimit() + 50):
-            leaf = leaf / "d"
+            leaf = made[-1] / "d"
             leaf.mkdir()
+            made.append(leaf)
     except OSError:
         pytest.skip("this file system caps the path length")
     (leaf / "x.txt").write_bytes(b"x")
+    request.addfinalizer((leaf / "x.txt").unlink)
     out = _upload(fake, {"path": str(top), "via": "drop"})
     # Refused by name, not a crash, and nothing staged.
     assert out["code"] == "too_deep" and _calls(fake, "drop_files") == []
@@ -898,7 +972,7 @@ def test_files_a_folder_holds_are_asked_of_governance(
     ctx = dataclasses.replace(
         fake.ctx(), upload_dir=fake.tmp / "uploads", read_allowed=_read_allowed
     )
-    out = asyncio.run(ops.run_op("upload", {"ref": "e4", "path": str(top), "via": "drop"}, ctx))
+    out = asyncio.run(run_upload(ctx, {"ref": "e4", "path": str(top), "via": "drop"}))
     assert out["code"] == "path_refused" and "b.png" not in out["error"]
     # The denied folder is asked before it is listed, so its files are never reached.
     assert str(top / "sub") in asked and str(top / "sub" / "b.png") not in asked
@@ -981,7 +1055,7 @@ def test_a_denied_file_is_refused_before_any_check_that_would_name_it(
         upload_dir=fake.tmp / "uploads",
         read_allowed=lambda path: not path.endswith("big-secret.bin"),
     )
-    out = asyncio.run(ops.run_op("upload", {"ref": "e4", "path": str(top), "via": "drop"}, ctx))
+    out = asyncio.run(run_upload(ctx, {"ref": "e4", "path": str(top), "via": "drop"}))
     assert out["code"] == "path_refused" and "big-secret" not in out["error"]
     assert _calls(fake, "drop_files") == []
 
@@ -992,10 +1066,10 @@ def test_the_op_sends_the_list_the_card_allowed_without_expanding_again(
     top = tmp_path / "work" / "shots"
     top.mkdir(parents=True)
     (top / "a.png").write_bytes(b"a")
-    allowed = upload.expand([str(top / "*.png")])
-    (top / "late.png").write_bytes(b"late")
-    ctx = dataclasses.replace(fake.ctx(), upload_dir=fake.tmp / "uploads", upload_groups=allowed)
     args = {"ref": "e4", "path": str(top / "*.png"), "via": "drop"}
+    ctx = packed(dataclasses.replace(fake.ctx(), upload_dir=fake.tmp / "uploads"), args)
+    ctx.upload_groups = upload.card_preview(args, ctx)
+    (top / "late.png").write_bytes(b"late")
     out = asyncio.run(ops.run_op("upload", args, ctx))
     assert out["ok"] is True, out
     (call,) = _calls(fake, "drop_files")
@@ -1016,7 +1090,7 @@ def test_a_file_the_policy_denies_after_the_card_is_not_sent(
         read_allowed=lambda path: not path.endswith("a.png"),
     )
     args = {"ref": "e4", "path": str(top / "*.png"), "via": "drop"}
-    out = asyncio.run(ops.run_op("upload", args, ctx))
+    out = asyncio.run(run_upload(ctx, args))
     assert out["code"] == "path_refused" and "a.png" not in out["error"]
     assert _calls(fake, "drop_files") == []
 

@@ -84,7 +84,7 @@ CREW_CONTAINER_NAME = "crew"
 #: worker's environment.
 MODEL_CREDENTIAL_ENV = "KIRO_IDENTITY"
 
-#: kiro-cli's API-key credential. Nothing delivers it, and it is named here so a
+#: The Kiro API-key credential. Nothing delivers it, and it is named here so a
 #: ``RunTask`` request cannot introduce it: the container withholds it from the
 #: backend, and ``verify_sandbox`` refuses an unsandboxed start if it appears anyway.
 API_KEY_ENV = "KIRO_API_KEY"

@@ -20,6 +20,13 @@ from kiro_crew.service import common, gateway_identity, linux, macos
 MINE = {4242, 4241}
 
 
+@pytest.fixture(autouse=True)
+def _no_pid_is_the_toolbox_launcher(_floor_monkeypatch):
+    """The pids here are made up, so the host's own processes must not be read."""
+    compat = gateway_identity.platform_compat
+    _floor_monkeypatch.setattr(compat, "process_executable_path", lambda _pid: "/bin/sh")
+
+
 @pytest.mark.parametrize(
     ("pids", "verdict"),
     [
@@ -66,6 +73,63 @@ def test_a_system_unit_whose_main_pid_is_this_gateway_is_the_service(monkeypatch
 def test_a_unit_running_another_process_is_other(monkeypatch):
     _systemd(monkeypatch, {False: _shown("999"), True: _shown("0", load="not-found")})
     assert gateway_identity.service_identity() == "other"
+
+
+def test_a_unit_whose_wrapper_stays_the_parent_is_the_service(monkeypatch):
+    """Whatever the wrapper is: only Make live is stricter (``is_this_gateway``), as one
+    wrapper can start two gateways."""
+    wrapper = _shown("4241") | {"ActiveState": ["active"]}
+    _systemd(monkeypatch, {False: wrapper, True: {}})
+    monkeypatch.setattr(gateway_identity.os, "getppid", lambda: 4241)
+    assert gateway_identity.service_identity() == "service"
+    assert gateway_identity.restart_hits_another_gateway() is True
+
+
+@pytest.mark.parametrize(
+    ("system", "hits_other"),
+    [
+        (_shown("4242") | {"ActiveState": ["active"]}, False),
+        (_shown("4242", load="masked") | {"ActiveState": ["active"]}, False),
+        (_shown("999") | {"ActiveState": ["active"]}, True),
+        (_shown("0") | {"ActiveState": ["active"]}, True),  # a forking unit, main pid unknown
+        (_shown("0", load="not-found") | {"ActiveState": ["activating"]}, True),
+        (_shown("0") | {"ActiveState": ["inactive"]}, False),
+        (_shown("999", unit="other-app.service") | {"ActiveState": ["active"]}, False),
+        (subprocess.TimeoutExpired(["systemctl"], 3.0), True),
+        (gateway_restart._Inconclusive("no systemctl"), True),
+    ],
+)
+def test_a_selected_unit_not_shown_to_be_this_gateway_is_anothers(monkeypatch, system, hits_other):
+    """``kirocrew restart`` selects a unit by its state, whatever its main pid says."""
+    absent = _shown("0", load="not-found") | {"ActiveState": ["inactive"]}
+    _systemd(monkeypatch, {False: system, True: absent})
+    assert gateway_identity.restart_hits_another_gateway() is hits_other
+
+
+@pytest.mark.parametrize(
+    ("system_state", "sudo_shell", "managers", "hits_other"),
+    [
+        ("inactive", False, {"system", "7/systemd"}, True),
+        ("active", False, {"system", "7/systemd"}, True),  # ours, but the restart does both
+        ("active", True, {"system"}, True),  # root cannot see the owner's user scope
+        ("active", False, {"system"}, False),  # no user manager runs, so no user unit
+        (None, False, {"system"}, True),
+        (None, False, set(), False),  # a container without systemd
+    ],
+)
+def test_an_unreachable_scope_may_hold_another_gateway(
+    monkeypatch, tmp_path, system_state, sudo_shell, managers, hits_other
+):
+    """A failed ``systemctl show`` prints no property: it does not say "no unit"."""
+    for name in managers:
+        (tmp_path / name).mkdir(parents=True)
+    system = _shown("4242") | {"ActiveState": [system_state]} if system_state else {}
+    _systemd(monkeypatch, {False: system, True: {}}, user_reachable=not sudo_shell)
+    monkeypatch.setattr(linux, "_SYSTEMD_BOOTED_DIR", tmp_path / "system")
+    monkeypatch.setattr(gateway_identity, "_USER_RUNTIME_ROOT", tmp_path)
+    monkeypatch.setattr(gateway_identity.platform_compat, "effective_uid", lambda: 7)
+    assert gateway_identity.restart_hits_another_gateway() is hits_other
+    assert gateway_identity.service_identity() == ("service" if system_state else "unknown")
 
 
 def test_another_running_scope_makes_a_match_other(monkeypatch):
@@ -177,6 +241,21 @@ def test_a_launchd_agent_whose_pid_is_this_gateway_is_the_service(monkeypatch, t
 def test_a_launchd_agent_running_another_process_is_other(monkeypatch, tmp_path):
     _launchd(monkeypatch, {"gui": _printed("999"), "user": _printed(None, 113)}, tmp_path)
     assert gateway_identity.service_identity() == "other"
+
+
+@pytest.mark.parametrize(
+    ("gui", "hits_other"),
+    [
+        (_printed("4242"), False),
+        (_printed(None), True),  # loaded, no process: the restart still kickstarts it
+        (_printed(None, 5), True),
+        (subprocess.TimeoutExpired(["launchctl"], 3.0), True),
+        (_printed(None, 113), False),
+    ],
+)
+def test_an_agent_not_shown_to_be_this_gateway_is_anothers(monkeypatch, tmp_path, gui, hits_other):
+    _launchd(monkeypatch, {"gui": gui, "user": _printed(None, 113)}, tmp_path)
+    assert gateway_identity.restart_hits_another_gateway() is hits_other
 
 
 def test_only_the_domain_the_restart_kickstarts_counts(monkeypatch, tmp_path):

@@ -247,8 +247,8 @@ async def _status(port: int, path: str, query: dict[str, str]) -> int:
 
 
 @pytest.mark.asyncio
-async def test_after_the_hand_off_a_suffixed_portal_state_replays_or_fails_as_a_plain_one():
-    """The replay gets the same 302; a code on the portal state fails the sign-in."""
+async def test_after_the_hand_off_a_suffixed_portal_state_replays_or_is_ignored_as_a_plain_one():
+    """The replay gets the same 302; a code on the portal state changes nothing."""
     listener = _Listener()
     task = await _org_listener(listener)
     leg = {"login_option": "external_idp", "state": listener.state}
@@ -262,8 +262,7 @@ async def test_after_the_hand_off_a_suffixed_portal_state_replays_or_fails_as_a_
             "/oauth/callback",
             {"code": "c", "state": f"{listener.state}.{_ENCODED}"},
         )
-        with pytest.raises(portal.PortalAuthError, match="state mismatch"):
-            await task
+        assert not task.done()
         assert listener.callbacks == []
     finally:
         await _settle(task)

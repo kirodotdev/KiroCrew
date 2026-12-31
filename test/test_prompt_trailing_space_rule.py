@@ -1,4 +1,4 @@
-"""The shipped system prompts must keep the trailing-space-before-tool rule.
+"""The shipped system prompts must keep the pre-tool text rules.
 
 ``StreamRedactor`` withholds the maximal trailing run of ``_CRED_CLASS``
 characters until a terminator arrives, so assistant text ending flush on ``.``
@@ -26,4 +26,15 @@ PROMPTS = ("prompt.md",)
 @pytest.mark.parametrize("name", PROMPTS)
 def test_prompt_requires_trailing_space_before_tool_calls(name: str) -> None:
     text = (CONFIG_DIR / name).read_text(encoding="utf-8")
-    assert "trailing space before you invoke a tool" in text
+    assert "end it with a trailing space" in text
+
+
+@pytest.mark.parametrize("name", PROMPTS)
+def test_prompt_says_pre_tool_text_is_shown_to_the_person(name: str) -> None:
+    # The dashboard closes the open text item before each tool call's item,
+    # and Slack folds it into the call's step, so text written before a tool
+    # reaches the person. Without this line a background turn streams
+    # self-notes.
+    text = (CONFIG_DIR / name).read_text(encoding="utf-8")
+    assert "before or between tool calls is shown to the person" in text
+    assert "write none there unless they need it" in text

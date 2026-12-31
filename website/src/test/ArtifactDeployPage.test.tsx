@@ -18,6 +18,8 @@ function mockFetch(webapps: unknown[], opts?: {
   /** HTTP status for the onDeploy reply (default 200) — lets a test drive the
    *  409/400 refusal affordances. */
   deployStatus?: number
+  /** What `/api/auth/me` says of the viewer; the owner when absent. */
+  viewer?: Record<string, unknown>
 }) {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const u = String(url)
@@ -26,6 +28,9 @@ function mockFetch(webapps: unknown[], opts?: {
       const body = opts.onDeploy(parsed)
       const status = opts.deployStatus ?? 200
       return { ok: status < 400, status, json: async () => body } as unknown as Response
+    }
+    if (u.endsWith('/api/auth/me')) {
+      return { ok: true, status: 200, json: async () => opts?.viewer ?? { owner_ok: true } } as unknown as Response
     }
     const body = u.includes('/api/artifacts')
       ? { artifacts: webapps }
@@ -148,6 +153,16 @@ describe('ArtifactDeployPage (Artifact Deploy console)', () => {
     expect(screen.getByText('unverified')).toBeInTheDocument()
     expect(screen.getByLabelText('my-deploy is the default profile')).toBeInTheDocument()
     expect(screen.getByLabelText('Make my-sandbox the default profile')).toBeInTheDocument()
+  })
+
+  it('lets a teammate read the profiles and change none', async () => {
+    mockFetch([], { viewer: { owner_ok: false, owner_only_actions: ['saved_credentials.write'] } })
+    renderPage(<ArtifactDeployPage />)
+    const makeDefault = await screen.findByLabelText('Make my-sandbox the default profile')
+    await waitFor(() => expect(makeDefault).toBeDisabled())
+    expect(screen.getByRole('button', { name: /other-sso/ })).toBeDisabled()
+    for (const verify of screen.getAllByRole('button', { name: /^Verify/ })) expect(verify).toBeEnabled()
+    expect(screen.getByText('acct 123456789012')).toBeInTheDocument()
   })
 
   it('offers one-click registration for profiles discovered in the AWS config', async () => {

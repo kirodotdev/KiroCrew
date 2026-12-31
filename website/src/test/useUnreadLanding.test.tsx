@@ -21,7 +21,7 @@
 // sleep, so every assertion reads a state the test itself advanced to.
 import { renderHook, act } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MARKER_WALK_MAX_PAGES, UNREAD_LANDING_PAD_PX, displayIndexOfMessage, useUnreadLanding } from '../components/chat/useUnreadLanding'
+import { MARKER_WALK_MAX_PAGES, OWNER_WAIT_MS, UNREAD_LANDING_PAD_PX, deliveredByOthers, displayIndexOfMessage, useUnreadLanding } from '../components/chat/useUnreadLanding'
 import { UNREAD_DIVIDER_ATTR } from '../app-sdk/NewMessagesDivider'
 import { loadSeenTail, saveSeenTail } from '../chat-core/transcript/caughtUpMarker'
 import { ANCHOR_KEY_PREFIX } from '../hooks/virtualizer/ScrollAnchorCache'
@@ -81,6 +81,7 @@ beforeEach(() => {
   globalThis.cancelAnimationFrame = ((id: number) => { frames = frames.filter(f => f.id !== id) }) as typeof cancelAnimationFrame
 })
 afterEach(() => {
+  vi.useRealTimers()
   globalThis.requestAnimationFrame = originalRaf
   globalThis.cancelAnimationFrame = originalCancelRaf
   document.body.replaceChildren()
@@ -100,6 +101,8 @@ function renderLanding(scroller: ReturnType<typeof makeScroller>, init: {
   shown?: boolean
   older?: { hasMore: boolean; loading: boolean; load: (() => void) | null }
   slotKey?: string
+  ownRow?: (m: ChatMessage) => boolean
+  ownHeld?: (m: ChatMessage) => boolean
 } = {}) {
   const slot = init.slotKey ?? SLOT
   const props = {
@@ -115,6 +118,8 @@ function renderLanding(scroller: ReturnType<typeof makeScroller>, init: {
     getDisplayItems: init.getDisplayItems ?? noRows,
     mountIndex: init.mountIndex ?? (() => {}),
     restoreOwned: init.restoreOwned ?? (() => false),
+    ownRow: init.ownRow ?? ((m: ChatMessage) => m.meta?.author == null),
+    ownHeld: init.ownHeld,
   }
   const hook = renderHook((p: typeof props) => useUnreadLanding(p), { initialProps: props })
   return { ...hook, props }
@@ -126,6 +131,54 @@ describe('useUnreadLanding', () => {
     const { result } = renderLanding(makeScroller(-900))
     expect(result.current.unreadRun).toEqual({ startId: T[2], count: 2 })
     expect(result.current.unreadCount).toBe(2)
+  })
+
+  it('waits for a held own send without counting messages appended during the wait', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    saveSeenTail(SLOT, T[1])
+    const scroller = makeScroller(-900)
+    const messages = [...SEEN, msg(T[2], 'user'), msg(T[3])]
+    const { result, rerender, props } = renderLanding(scroller, {
+      messages,
+      ownRow: () => false,
+      ownHeld: (m) => m.ts === T[2],
+    })
+    expect(result.current.unreadRun).toBeNull()
+    expect(scroller.scrollTopNow()).toBe(scroller.max)
+    expect(loadSeenTail(SLOT)).toBe(T[1])
+
+    const withLive = [...messages, msg(T[4])]
+    rerender({ ...props, messages: withLive })
+    expect(result.current.unreadRun).toBeNull()
+    expect(scroller.scrollTopNow()).toBe(scroller.max)
+
+    rerender({ ...props, messages: withLive, ownRow: (m) => m.ts === T[2], ownHeld: () => false })
+    expect(result.current.unreadRun).toEqual({ startId: T[3], count: 1 })
+    expect(scroller.scrollTopNow()).toBe(scroller.max - 900 - UNREAD_LANDING_PAD_PX)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps a held row and the unseen rows above it in the run when the sender wait expires', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    saveSeenTail(SLOT, T[1])
+    const messages = [...SEEN, msg(T[2]), msg(T[3], 'user'), msg(T[4])]
+    const { result } = renderLanding(makeScroller(-900), {
+      messages,
+      ownRow: () => false,
+      ownHeld: (m) => m.ts === T[3],
+    })
+    expect(result.current.unreadRun).toBeNull()
+    act(() => { vi.advanceTimersByTime(OWNER_WAIT_MS + 1) })
+    expect(result.current.unreadRun).toEqual({ startId: T[2], count: 3 })
+  })
+
+  it('latches immediately when a held row is already above the marker', () => {
+    saveSeenTail(SLOT, T[1])
+    const { result } = renderLanding(makeScroller(-900), {
+      ownRow: () => false,
+      ownHeld: (m) => m.ts === T[0],
+    })
+    expect(result.current.unreadRun).toEqual({ startId: T[2], count: 2 })
   })
 
   it('lands the divider below the scroller padding, once, and settles on the next frame', () => {
@@ -433,6 +486,40 @@ describe('useUnreadLanding', () => {
     expect(loadSeenTail(SLOT)).toBe(T[1])
   })
 
+  it('sends made at the bottom count as seen: re-entry lands after the last one, never above it', () => {
+    // Visit 1: caught up at the bottom, so the marker is the last reply.
+    const away = makeScroller(null)
+    const first = renderLanding(away, { messages: SEEN, isAtBottom: true })
+    expect(loadSeenTail(SLOT)).toBe(T[1])
+    // The reader sends one message, then a second that queues behind the
+    // running turn, and leaves before either has a server identity.
+    const sent = { ...msg('u1', 'user'), meta: { optimistic: true, sendId: 's1' } } as ChatMessage
+    const queued = { ...msg('u2', 'user'), meta: { queuedBubble: true, queueId: 'q1' } } as ChatMessage
+    first.rerender({ ...first.props, messages: [...SEEN, sent, queued] })
+    first.unmount()
+    expect(loadSeenTail(SLOT)).toBe(T[1])
+    // Away, both sends land on the server and the crewmate answers each.
+    const back = [...SEEN, msg('u1', 'user'), msg('a1'), msg('u2', 'user'), msg('a2')]
+    const { result } = renderLanding(makeScroller(-200), { messages: back })
+    expect(result.current.unreadRun).toEqual({ startId: 'a2', count: 1 })
+  })
+
+  it("a teammate's message is unseen like a reply: it never moves the boundary", () => {
+    saveSeenTail(SLOT, T[1])
+    const teammate = { ...msg('u1', 'user'), meta: { author: { id: 'p-teammate' } } } as ChatMessage
+    const { result } = renderLanding(makeScroller(-200), { messages: [...SEEN, msg('a1'), teammate, msg('a2')] })
+    expect(result.current.unreadRun).toEqual({ startId: 'a1', count: 3 })
+  })
+
+  it('sends with no reply since: re-entry opens at the bottom, with no divider', () => {
+    saveSeenTail(SLOT, T[1])
+    const scroller = makeScroller(-200)
+    const { result } = renderLanding(scroller, { messages: [...SEEN, msg('u1', 'user'), msg('a1'), msg('u2', 'user')] })
+    expect(result.current.unreadRun).toBeNull()
+    act(runFrame)
+    expect(scroller.scrollTopNow()).toBe(scroller.max)
+  })
+
   it("re-arms for the next slot: a switch reads that slot's own marker", () => {
     saveSeenTail(SLOT, T[1])
     saveSeenTail('member-scout', T[2])
@@ -464,6 +551,26 @@ describe('useUnreadLanding', () => {
     rerender({ ...props, slotKey: SLOT, anchorSessionId: ANCHOR_SESSION, messages: [...WITH_NEW, msg(T[4])] })
     expect(result.current.unreadRun).toEqual({ startId: T[4], count: 1 })
     expect(result.current.unreadCount).toBe(1)
+  })
+})
+
+describe('deliveredByOthers', () => {
+  it('recognizes a cross-session relay', () => {
+    expect(deliveredByOthers({ ...msg('relay', 'user'), meta: { relay: { senderKey: 'chat-1', via: 'session_send' } } })).toBe(true)
+  })
+
+  it('recognizes an app send', () => {
+    expect(deliveredByOthers({ ...msg('app', 'user'), meta: { turnActor: 'app', appLabel: 'radar' } })).toBe(true)
+  })
+
+  it('does not classify a plain user row as a delivery', () => {
+    expect(deliveredByOthers(msg('typed', 'user'))).toBe(false)
+  })
+
+  it('recognizes a seed line only when the row is not marked human', () => {
+    const row = { ...msg('seed', 'user'), content: '[sent by session chat-1 via session_send]\n\nSeed body' }
+    expect(deliveredByOthers(row)).toBe(true)
+    expect(deliveredByOthers({ ...row, meta: { human: true } })).toBe(false)
   })
 })
 

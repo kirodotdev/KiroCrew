@@ -82,6 +82,9 @@ def test_grant_artifact_paths_share_the_presence_layout(tmp_path: Path):
         ("https://mcp.example.com/mcp", "https://mcp.example.com:443/mcp"),
         ("https://mcp.example.com", "https://mcp.example.com/"),
         ("https://bücher.example/mcp", "https://xn--bcher-kva.example/mcp"),
+        ("http://mcp.example.com/mcp", "http://mcp.example.com:80/mcp"),
+        ("http://[::1]/mcp", "http://[::1]:80/mcp"),
+        ("wss://mcp.example.com/mcp", "wss://mcp.example.com:443/mcp"),
     ],
 )
 def test_the_grant_key_normalizes_the_way_the_runtime_does(left: str, right: str):
@@ -96,6 +99,16 @@ def test_the_grant_key_keeps_ipv6_origin_brackets():
 
 def test_the_grant_key_separates_distinct_endpoints():
     assert mcp_grant.grant_key(_URL) != mcp_grant.grant_key("https://mcp.example.com/other")
+
+
+def test_the_grant_key_keeps_a_port_that_is_not_the_schemes_default():
+    # The default port is per scheme: 443 is significant on http, 80 on https.
+    assert mcp_grant.grant_key("http://mcp.example.com:443/mcp") != mcp_grant.grant_key(
+        "http://mcp.example.com/mcp"
+    )
+    assert mcp_grant.grant_key("https://mcp.example.com:80/mcp") != mcp_grant.grant_key(
+        "https://mcp.example.com/mcp"
+    )
 
 
 # ── the grant read stays off the event loop ──
@@ -704,6 +717,20 @@ def test_a_relative_row_is_never_unlinked():
     assert mint._is_reapable_spec("kirocrew-mint-notion-4242-abcdef01.json") is False
 
 
+def test_a_trailing_newline_mint_spec_name_is_never_unlinked(tmp_path, monkeypatch):
+    # On POSIX a newline is a valid filename byte, so is_link_or_junction
+    # returns False and only _MINT_NAME_RE governs the trailing-newline check.
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir(exist_ok=True)
+    monkeypatch.setattr(mint._agent, "kiro_agents_dir_path", lambda: agents_dir)
+    monkeypatch.setattr(mint.platform_compat, "is_link_or_junction", lambda _p: False)
+
+    clean = agents_dir / "kirocrew-mint-notion-4242-abcdef01.json"
+    trailing_nl = agents_dir / "kirocrew-mint-notion-4242-abcdef01.json\n"
+    assert mint._is_reapable_spec(str(clean)) is True
+    assert mint._is_reapable_spec(str(trailing_nl)) is False
+
+
 def test_a_junction_at_a_mint_spec_name_is_never_unlinked(tmp_path, monkeypatch):
     # A directory JUNCTION is the only directory link an unprivileged Windows
     # writer can plant, and it answers is_symlink() False while is_dir() True, so
@@ -856,7 +883,7 @@ async def test_a_preregistered_provider_that_asks_no_sign_in_is_not_granted(monk
         mint, "_write_mint_agent_spec", lambda slug, pinned=None: ("agent", "/tmp/spec.json")
     )
     monkeypatch.setattr(mint, "_agent_spec_entry_missing", lambda slug: False)
-    monkeypatch.setattr(mint_kas, "kas_sign_in_entry", lambda slug, pinned=None: None)
+    monkeypatch.setattr(mint_kas, "kas_connect_entry", lambda slug, pinned=None: None)
     logged: list[str] = []
     monkeypatch.setattr(
         mint,

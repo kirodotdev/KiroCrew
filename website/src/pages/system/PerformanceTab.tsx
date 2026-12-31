@@ -7,7 +7,7 @@
  */
 import { type CSSProperties, type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useSearchParams } from 'react-router-dom'
+import { useLocation, useSearchParams } from 'react-router-dom'
 import { Trans } from 'react-i18next'
 import { ChevronRight } from 'lucide-react'
 import { api } from '../../api/client'
@@ -104,14 +104,16 @@ export default function PerformanceTab({ planeStateRef }: { planeStateRef: Mutab
   // the same reason the plane itself does.
   const [params, setParams] = useSearchParams()
   const showStorage = params.get('view') === 'storage'
+  // The replace keeps the entry's state, as SystemPage's plane write does.
+  const entryState: unknown = useLocation().state
   const setStorageView = useCallback((on: boolean) => {
     setParams(prev => {
       const next = new URLSearchParams(prev)
       if (on) next.set('view', 'storage')
       else next.delete('view')
       return next
-    }, { replace: true })
-  }, [setParams])
+    }, { replace: true, state: entryState })
+  }, [setParams, entryState])
   const openStorage = useCallback(() => setStorageView(true), [setStorageView])
   const closeStorage = useCallback(() => setStorageView(false), [setStorageView])
   // Restored, not zeroed: see PerformancePlaneState.lastSampleAt.

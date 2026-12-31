@@ -370,6 +370,32 @@ describe('TrustDropdown', () => {
   })
 })
 
+// The always-allow grant has no end of its own, so its row says where it is
+// turned off. A refused row grants nothing and a lone button would read the
+// line as part of its name, so neither shows it.
+describe('TrustDropdown always-allow undo hint', () => {
+  const undo = 'Turn it off in MCP Servers.'
+
+  it.each([false, true])('says where to turn the grant off in the menu row (timedGrants=%s)', timedGrants => {
+    render(<TrustDropdown fullCommand="ls /tmp" baseCommand="ls" isShell timedGrants={timedGrants} alwaysAllowTool="@slack/post_message" className={btnClass} onAction={() => {}} />)
+    fireEvent.click(screen.getByText('Trust'))
+    const row = screen.getByTestId('trust-always-ref').closest('[role="menuitem"]')!
+    expect(row).toHaveTextContent(undo)
+  })
+
+  it('shows no hint on a refused row', () => {
+    render(<TrustDropdown fullCommand="ls /tmp" baseCommand="ls" isShell alwaysAllowRefusal="Asks every time" className={btnClass} onAction={() => {}} />)
+    fireEvent.click(screen.getByText('Trust'))
+    expect(screen.getByText('Asks every time')).toBeInTheDocument()
+    expect(screen.queryByText(undo)).not.toBeInTheDocument()
+  })
+
+  it.each([false, true])('keeps the hint out of a lone always-allow button (timedGrants=%s)', timedGrants => {
+    render(<TrustDropdown fullCommand="x" baseCommand="x" isShell={false} hasCommand={false} showTrustAll={false} timedGrants={timedGrants} alwaysAllowTool="@slack/post_message" className={btnClass} onAction={() => {}} />)
+    expect(screen.getByRole('button')).not.toHaveTextContent(undo)
+  })
+})
+
 describe('TrustDropdown without a command (hasCommand=false)', () => {
   // The channels surface titles its approval with an agent ROLE, not a
   // command, and its backend accepts only approved/rejected/trust — so the
@@ -389,6 +415,17 @@ describe('TrustDropdown without a command (hasCommand=false)', () => {
     const only = screen.getByRole('button')
     expect(only.textContent).not.toContain('commands')
     expect(only.textContent).toContain('Trust all tools for this session')
+  })
+
+  it.each([false, true])('keeps the base tier alone when only it can be granted (timedGrants=%s)', timedGrants => {
+    const onAction = vi.fn()
+    render(<TrustDropdown fullCommand="git status && ./b.sh" baseCommand="git" isShell hasCommand={false} hasBase timedGrants={timedGrants} className={btnClass} onAction={onAction} />)
+    fireEvent.click(screen.getByText('Trust'))
+    const rows = screen.getAllByRole('menuitem')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toHaveTextContent('git')
+    fireEvent.click(rows[0])
+    expect(onAction).toHaveBeenCalledWith('trust_base', 'git *')
   })
 
   it('emits the plain trust decision with no pattern', () => {
@@ -517,7 +554,7 @@ describe('TrustDropdown timed grants', () => {
     expect(screen.getByText('How long')).toBeInTheDocument()
     expect(durations().map(b => b.textContent)).toEqual(['1 hour', 'Today', 'This chat'])
     const ends = screen.getByTestId('trust-duration-ends')
-    expect(ends.textContent).toBe('Until you close this chat')
+    expect(ends.textContent).toBe('Until you close this chat, or until Kiro Crew restarts')
     expect(rowTexts()).toEqual(['This exact command', 'Any find or head command', 'Read-only commands', 'All tools'])
     // Each name in mono, the "or" in prose.
     expect([...screen.getByTestId('trust-base-scope').querySelectorAll('.font-mono')].map(n => n.textContent)).toEqual(['find', 'head'])
@@ -552,12 +589,12 @@ describe('TrustDropdown timed grants', () => {
     render(timed())
     fireEvent.click(screen.getByText('Trust'))
     // The caption names when the chosen lifetime ends, for every choice.
-    expect(screen.getByTestId('trust-duration-ends').textContent).toBe('Until you close this chat')
+    expect(screen.getByTestId('trust-duration-ends').textContent).toBe('Until you close this chat, or until Kiro Crew restarts')
     choose('Today')
-    expect(screen.getByTestId('trust-duration-ends').textContent).toBe('Until midnight')
+    expect(screen.getByTestId('trust-duration-ends').textContent).toBe('Until midnight, or until Kiro Crew restarts')
     choose('1 hour')
     const ends = screen.getByTestId('trust-duration-ends')
-    expect(ends.textContent).toBe(`Until ${fmtTime(new Date(2026, 0, 15, 23, 30, 0))}`)
+    expect(ends.textContent).toBe(`Until ${fmtTime(new Date(2026, 0, 15, 23, 30, 0))}, or until Kiro Crew restarts`)
     // In no segment (the track itself is checked against the real Radix
     // group in ToolApprovalCard.touchModal.test.tsx).
     for (const segment of durations()) expect(segment.contains(ends)).toBe(false)
@@ -649,7 +686,7 @@ describe('TrustDropdown timed grants', () => {
     render(timed({ onAction }))
     fireEvent.click(screen.getByText('Trust'))
     choose('1 hour')
-    expect(screen.getByTestId('trust-duration-ends').textContent).toBe(`Until ${fmtTime(new Date(2026, 0, 15, 23, 30, 0))}`)
+    expect(screen.getByTestId('trust-duration-ends').textContent).toBe(`Until ${fmtTime(new Date(2026, 0, 15, 23, 30, 0))}, or until Kiro Crew restarts`)
     // Twenty minutes reading the command: the grant still ends at 23:30.
     vi.setSystemTime(new Date(2026, 0, 15, 22, 50, 0))
     clickRow('This exact command')
@@ -668,7 +705,7 @@ describe('TrustDropdown timed grants', () => {
       render(timed({ onAction }))
       fireEvent.click(screen.getByText('Trust'))
       choose('Today')
-      expect(screen.getByTestId('trust-duration-ends').textContent).toBe(`Until ${fmtTime(new Date(2026, 10, 1, 23, 30, 0))}`)
+      expect(screen.getByTestId('trust-duration-ends').textContent).toBe(`Until ${fmtTime(new Date(2026, 10, 1, 23, 30, 0))}, or until Kiro Crew restarts`)
       clickRow('This exact command')
       expect(onAction).toHaveBeenCalledWith('trust_command', 'ls /tmp', 24 * 60 * 60)
     } finally {

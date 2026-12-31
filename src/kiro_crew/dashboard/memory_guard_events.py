@@ -36,6 +36,20 @@ def _publish_guard_inputs(sessions: Any, status: Any) -> None:
     session_memory_guard_hold.publish(inputs, lines=lines)
 
 
+def notice_tab(state: Any, key: str) -> Any:
+    """The open tab a notice of Kiro Crew's own stop goes to for session *key*, or None.
+
+    The tab showing the session, which the key folded does not name for a result tab. A
+    channel chat is read on its channel unless its own tab is open.
+    """
+    if not is_channel_session_key(key):
+        return _displaying_slot(state, key)
+    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+
+    slot_key = dashboard_slot_key(key)
+    return state.get_slot(slot_key) if slot_key else None
+
+
 def wire_memory_guard(self: DashboardState) -> None:
     """Connect the notifier's guard trigger and the guard's notice seam."""
     sessions = self.sessions
@@ -57,8 +71,16 @@ def wire_memory_guard(self: DashboardState) -> None:
         task.add_done_callback(tasks.discard)
 
     async def _notify_channel(key: str, message: str) -> None:
+        from kiro_crew.dashboard.background_thread_stop import thread_ready
+
         try:
-            await deliver_channel_text(self, key, message, tool_name="chat.memory_guard_notice")
+            await deliver_channel_text(
+                self,
+                key,
+                message,
+                tool_name="chat.memory_guard_notice",
+                ready=thread_ready(self, key),
+            )
         except Exception:
             logger.exception("Failed to deliver memory-guard notice to channel chat %s", key)
 
@@ -68,14 +90,9 @@ def wire_memory_guard(self: DashboardState) -> None:
         from kiro_crew import session_ledger
         from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 
-        # The ledger is keyed by the session. The notice goes to the tab showing it,
-        # which the key folded does not name for a result tab; a channel chat is
-        # read on its channel unless its own tab is open.
+        # The ledger is keyed by the session, the notice by the tab showing it.
         slot_key = dashboard_slot_key(key)
-        if is_channel_session_key(key):
-            slot = self.get_slot(slot_key) if slot_key else None
-        else:
-            slot = _displaying_slot(self, key)
+        slot = notice_tab(self, key)
         if slot is not None:
             try:
                 # Same delivery as the leftover-memory notice: a turn may be
@@ -112,5 +129,15 @@ def wire_memory_guard(self: DashboardState) -> None:
 
         return bound_item(session_ledger.ledger_key(dashboard_slot_key(key) or key))
 
+    def _chat(key: str) -> str:
+        from kiro_crew.dashboard.background_stop_notices import chat_key  # it imports this module
+
+        try:
+            return chat_key(self, key)
+        except Exception:  # noqa: BLE001 -- the guard's pass goes on, and its stop is logged
+            logger.warning("Memory guard: no chat could be looked up for %s", key, exc_info=True)
+            return ""
+
     sessions.on_memory_guard_stop = _on_memory_guard_stop
     sessions.memory_guard_binding = _binding
+    sessions.memory_guard_chat = _chat

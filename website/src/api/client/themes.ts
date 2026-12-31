@@ -5,6 +5,7 @@
  */
 
 import type { ClientTransport } from './transport'
+import { asFirstScreenRead } from '../readGate'
 import type { TranslucentPanelsStored } from '../../utils/liquidGlass'
 
 export function createThemesEndpoints({ post, put, del, j, jfetch: fetch, sessionKeyHeader: _sk }: ClientTransport) {
@@ -51,10 +52,12 @@ export function createThemesEndpoints({ post, put, del, j, jfetch: fetch, sessio
     themeBoot: () => {
       const w = window as { __mcThemeBoot?: Promise<Response> }
       const early = w.__mcThemeBoot
-      if (!early) return fetch('/api/theme/boot').then(j)
+      // The page's look is part of its first screen.
+      const ask = () => asFirstScreenRead(() => fetch('/api/theme/boot'))
+      if (!early) return ask().then(j)
       w.__mcThemeBoot = undefined
       return early
-        .then(r => (r.ok ? r : fetch('/api/theme/boot')), () => fetch('/api/theme/boot'))
+        .then(r => (r.ok ? r : ask()), ask)
         .then(j)
     },
     updateThemeConfig: (body: {

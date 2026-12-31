@@ -26,6 +26,7 @@ PREFIX = "dashboard.shared_crew."
 KNOBS = {
     "admission_enabled": "bool",
     "tailnet_direct": "bool",
+    "tailnet_direct_https_port": "int",
     "ssm": "bool",
     "ssm_port": "int",
     "principal_concurrency": "int",

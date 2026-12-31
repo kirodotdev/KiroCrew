@@ -17,6 +17,8 @@ import { useRestartRefusal } from '../../hooks/useRestartRefusal'
 import { setUpdateProgress } from '../../store/dashboardSlice'
 import { api, ApiError } from '../../api/client'
 import { copyToClipboard } from '../../utils/clipboard'
+import { usePaneOnline } from '../../lib/offlineReading'
+import { offlineProps } from '../../utils/offline'
 import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
 import { selectUpdateInstalling } from '../../components/UpdatePill'
@@ -166,10 +168,12 @@ export function RestartGatewayButton({
   }, [armed])
 
   const busy = pending || restarting
+  // An embedded pane offline cannot reach the gateway it would restart.
+  const paneOnline = usePaneOnline()
   // A hold that lands mid-confirm drops the armed step, so the button never
   // comes back already one click from restarting (state adjusted in render,
   // React's pattern for a prop change; it settles in one pass).
-  if (disabled && armed) setArmed(false)
+  if ((disabled || !paneOnline) && armed) setArmed(false)
   const live = armed && !disabled
   const showNote = live && !!armedNote
   return (
@@ -180,12 +184,13 @@ export function RestartGatewayButton({
         disabled={busy || disabled}
         aria-describedby={showNote ? noteId : describedBy}
         data-testid={testId}
+        {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.restart_gateway')))}
         // No static aria-label: the visible text IS the accessible name, and it is
         // what changes to announce the armed step. Pinning the label to "Restart
         // gateway" made a screen reader say the same thing on both clicks, hiding
         // the confirm from exactly the users who cannot see the colour change.
         onClick={() => {
-          if (busy || disabled) return
+          if (busy || disabled || !paneOnline) return
           if (!live) { setArmed(true); return }
           setArmed(false)
           onConfirm()

@@ -366,6 +366,7 @@ class TestFollowupEndpoint:
                 json={"items": [_item(branch="-rf")]},
             )
             assert resp.status == 400
+            assert (await resp.json())["code"] == "validation_error"
         state.deliver_ws_owners.assert_not_called()
 
     @pytest.mark.asyncio

@@ -54,6 +54,8 @@ def _open_card(h: lh.LiveHub, key: str) -> None:
 async def _settled(h: lh.LiveHub) -> None:
     while h._tasks:
         await asyncio.gather(*list(h._tasks), return_exceptions=True)
+        # A gather of done tasks does not yield; let their discard callbacks run.
+        await asyncio.sleep(0)
 
 
 def _exit(

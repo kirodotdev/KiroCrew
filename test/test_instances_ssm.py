@@ -1240,6 +1240,13 @@ class TestSsmMintOutputRedaction:
     top of ``redact()``; a weaker SSM copy would leak those shapes.
     """
 
+    @pytest.fixture(autouse=True)
+    def _no_forward(self, _floor_monkeypatch):
+        """The hand-over's forward never opens here: the faked command prints any token."""
+        from kiro_crew.cloud import ssm_handout
+
+        _floor_monkeypatch.setattr(ssm_handout, "take", lambda *a, **k: "")
+
     # SYNTHETIC, never a real token: the two-segment `payload.signature` shape
     # `dashboard/token_auth.generate_token` mints (one dot), with a deliberately
     # short payload and signature so it clears neither of the bounds
@@ -1340,7 +1347,7 @@ class TestSsmMintOutputRedaction:
         async def _times_out(*a, **k):
             raise asyncio.TimeoutError
 
-        monkeypatch.setattr(sm, "_send_over_ssm", _times_out)
+        monkeypatch.setattr(sm, "_handout_over_ssm", _times_out)
         with pytest.raises(sm.TokenMintError) as excinfo:
             await sm.mint_remote_token_ssm("i-0123456789abcdef0", ttl="20h", timeout_secs=budget)
         msg = str(excinfo.value)

@@ -21,9 +21,9 @@ click found it still running), so setup can tell a check that waits on macOS fro
 one that failed.
 
 The record is one JSON file, :data:`RECORD_FILE`, in the directory the caller names:
-setup passes the ``computer-use`` data-home leaf, beside ``setup-state.json``. That
-leaf is READONLY inside the agent's sandbox, so the agent can read the record and
-cannot write a pass. The file is written atomically (a temp file, then a replace)
+setup passes :func:`leaf_dir`, the data home's :data:`LEAF`. That leaf is READONLY
+inside the agent's sandbox, so the agent can read the record and cannot write a pass.
+Setup's ``reset`` removes the file (:func:`forget`). The file is written atomically (a temp file, then a replace)
 and read through :func:`~kiro_crew.bounded_read.bounded_read`. A missing,
 unreadable, corrupt or oversized file reads as no record, and so does any entry
 that is not well formed.
@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,6 +47,8 @@ from kiro_crew.bounded_read import bounded_read
 
 logger = logging.getLogger(__name__)
 
+#: The data-home leaf that holds the record. The sandbox seals it READONLY.
+LEAF = "computer-use"
 RECORD_FILE = "desktop-check.json"
 #: Desktops and versions remembered at once; a new one drops the oldest past this.
 MAX_ENTRIES = 8
@@ -145,6 +148,11 @@ def _parsed(raw: object) -> CheckEntry | None:
     )
 
 
+def leaf_dir(home: "str | os.PathLike[str]") -> Path:
+    """The directory under *home* (the data home) that holds the record."""
+    return Path(home) / LEAF
+
+
 def record_path(directory: Path) -> Path:
     return directory / RECORD_FILE
 
@@ -242,6 +250,20 @@ def record(
     return entry
 
 
+def forget(directory: Path) -> bool:
+    """Remove the record in *directory*; whether there was one.
+
+    A link at the record's name is removed, never followed. Raises ``OSError`` when
+    the file is there and cannot be removed.
+    """
+    with _lock:
+        try:
+            record_path(directory).unlink()
+        except FileNotFoundError:
+            return False
+    return True
+
+
 __all__ = [
     "CUT_MARK",
     "MAX_DETAIL_CHARS",
@@ -251,6 +273,9 @@ __all__ = [
     "RECORD_FILE",
     "CheckEntry",
     "Identity",
+    "LEAF",
+    "forget",
+    "leaf_dir",
     "lookup",
     "read_entries",
     "record",

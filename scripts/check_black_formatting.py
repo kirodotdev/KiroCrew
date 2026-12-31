@@ -71,7 +71,8 @@ own tests and by the whole-tree audit on ``main``.
 ``--update-baseline`` only ever DELETES lines: entries that are now clean, and
 entries whose file is gone. It never adds a path, so a new offender can never be
 silenced by running the refresh -- that is the one rule which keeps the gate from
-being a formality. There is deliberately no operation that adds one.
+being a formality. There is deliberately no operation that adds one. Because it
+only deletes, it runs black on the listed files alone, not on the whole tree.
 """
 
 from __future__ import annotations
@@ -154,13 +155,13 @@ def _unformatted(targets: tuple[str, ...]) -> set[str]:
         match = WOULD_REFORMAT.match(line.strip())
         if not match:
             continue
-        # black reports ABSOLUTE paths even for relative arguments, and an
-        # absolute path in a committed baseline matches nothing on any other
-        # checkout -- CI included -- so the gate would silently flag every
-        # baselined file as a new offender. Store repo-relative paths only.
+        # black reports a file found under a directory argument as an absolute
+        # path, and a file named on the command line as given, relative to its
+        # own cwd (ROOT), not this process's. Resolve against ROOT and store
+        # repo-relative paths, so baseline entries match in every checkout.
         raw = Path(match.group(1))
         try:
-            relative = raw.resolve().relative_to(ROOT)
+            relative = (ROOT / raw).resolve().relative_to(ROOT)
         except ValueError:
             raise SystemExit(f"black reported a path outside the repository: {raw}")
         found.add(relative.as_posix())
@@ -297,7 +298,12 @@ def main(argv: list[str] | None = None) -> int:
     baseline = set(_read_baseline(args.baseline))
 
     if args.update_baseline:
-        unformatted = _unformatted(DEFAULT_TARGETS)
+        if not any((ROOT / target).exists() for target in DEFAULT_TARGETS):
+            raise SystemExit(f"none of the targets {DEFAULT_TARGETS} exist under {ROOT}")
+        # A prune can only drop entries, so only the listed files can change its
+        # answer: black over the whole tree took minutes to say the same thing.
+        listed = tuple(sorted(entry for entry in baseline if (ROOT / entry).is_file()))
+        unformatted = _unformatted(listed) if listed else set()
         survivors = baseline & unformatted
         pruned = len(baseline) - len(survivors)
         _write_baseline(args.baseline, survivors)

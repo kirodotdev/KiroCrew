@@ -1,0 +1,201 @@
+{
+  "about": "What an App row says of the tools its own Bots may use unasked, for every state of the owner's approval. test/test_app_own_bots_states.py pins that the gateway sends these rows what each press then stores, and its audit outcome (null: no row is written); website/src/test/ownBotsStates.test.tsx pins what the page shows and sends for each.",
+  "declared": [
+    "responses:write",
+    "turns.unattended:fs_read"
+  ],
+  "declared_after_update": [
+    "responses:write",
+    "turns.unattended:fs_read",
+    "turns.unattended:fs_write"
+  ],
+  "cases": [
+    {
+      "read": "readable",
+      "bots_part": "never",
+      "new_tool": "none",
+      "row": {
+        "approved": [
+          "responses:write",
+          "turns.unattended:fs_read"
+        ],
+        "staged": [
+          "turns.unattended.bots:fs_read"
+        ]
+      },
+      "audit": {
+        "approve_waiting": "success"
+      }
+    },
+    {
+      "read": "readable",
+      "bots_part": "never",
+      "new_tool": "waiting",
+      "row": {
+        "approved": [
+          "responses:write",
+          "turns.unattended:fs_read"
+        ],
+        "staged": [
+          "turns.unattended:fs_write",
+          "turns.unattended.bots:fs_read",
+          "turns.unattended.bots:fs_write"
+        ]
+      },
+      "audit": {
+        "approve_waiting": "success"
+      }
+    },
+    {
+      "read": "readable",
+      "bots_part": "never",
+      "new_tool": "chats_only",
+      "row": {
+        "approved": [
+          "responses:write",
+          "turns.unattended:fs_read",
+          "turns.unattended:fs_write"
+        ],
+        "staged": [
+          "turns.unattended.bots:fs_read",
+          "turns.unattended.bots:fs_write"
+        ]
+      },
+      "audit": {
+        "approve_waiting": "success"
+      }
+    },
+    {
+      "read": "readable",
+      "bots_part": "approved",
+      "new_tool": "none",
+      "row": {
+        "approved": [
+          "responses:write",
+          "turns.unattended:fs_read",
+          "turns.unattended.bots:fs_read"
+        ],
+        "staged": []
+      },
+      "audit": {
+        "approve_waiting": "success"
+      }
+    },
+    {
+      "read": "readable",
+      "bots_part": "approved",
+      "new_tool": "waiting",
+      "row": {
+        "approved": [
+          "responses:write",
+          "turns.unattended:fs_read",
+          "turns.unattended.bots:fs_read"
+        ],
+        "staged": [
+          "turns.unattended:fs_write",
+          "turns.unattended.bots:fs_write"
+        ]
+      },
+      "audit": {
+        "approve_waiting": "success"
+      }
+    },
+    {
+      "read": "readable",
+      "bots_part": "approved",
+      "new_tool": "chats_only",
+      "row": {
+        "approved": [
+          "responses:write",
+          "turns.unattended:fs_read",
+          "turns.unattended:fs_write",
+          "turns.unattended.bots:fs_read"
+        ],
+        "staged": [
+          "turns.unattended.bots:fs_write"
+        ]
+      },
+      "audit": {
+        "approve_waiting": "success"
+      }
+    },
+    {
+      "read": "approvals_unreadable",
+      "bots_part": "never",
+      "new_tool": "none",
+      "row": {
+        "approved": [],
+        "staged": [],
+        "unknown": true
+      },
+      "audit": {
+        "approve_waiting": null
+      }
+    },
+    {
+      "read": "approvals_unreadable",
+      "bots_part": "never",
+      "new_tool": "waiting",
+      "row": {
+        "approved": [],
+        "staged": [],
+        "unknown": true
+      },
+      "audit": {
+        "approve_waiting": null
+      }
+    },
+    {
+      "read": "approvals_unreadable",
+      "bots_part": "never",
+      "new_tool": "chats_only",
+      "row": {
+        "approved": [],
+        "staged": [],
+        "unknown": true
+      },
+      "audit": {
+        "approve_waiting": null
+      }
+    },
+    {
+      "read": "approvals_unreadable",
+      "bots_part": "approved",
+      "new_tool": "none",
+      "row": {
+        "approved": [],
+        "staged": [],
+        "unknown": true
+      },
+      "audit": {
+        "approve_waiting": null
+      }
+    },
+    {
+      "read": "approvals_unreadable",
+      "bots_part": "approved",
+      "new_tool": "waiting",
+      "row": {
+        "approved": [],
+        "staged": [],
+        "unknown": true
+      },
+      "audit": {
+        "approve_waiting": null
+      }
+    },
+    {
+      "read": "approvals_unreadable",
+      "bots_part": "approved",
+      "new_tool": "chats_only",
+      "row": {
+        "approved": [],
+        "staged": [],
+        "unknown": true
+      },
+      "audit": {
+        "approve_waiting": null
+      }
+    }
+  ]
+}

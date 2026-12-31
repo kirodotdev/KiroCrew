@@ -118,11 +118,12 @@ async def _handle_busy(
     assert self.client is not None
     channel_id = msg.conversation_id
     mode = override_mode or str(self._live_cfg().messaging.queue_mode)
-    if msg.thread_id and not self._is_owner(msg.user_id):
-        # A thread's running turn may be the owner's, which carries the owner's
-        # auto-approve grants; another member's words must not steer it. Queued,
-        # the message runs later as that sender's own turn, without them. A DM
-        # channel has one writer, so a turn it is running is the sender's own.
+    if not self._is_owner(msg.user_id):
+        # The running turn may be the owner's, which carries the owner's
+        # auto-approve grants: a shared thread's, or a DM session's driven from a
+        # dashboard tab bound to it. Another sender's words, an explicit `!steer`
+        # included, must not steer it. Queued, the message runs later as that
+        # sender's own turn, without them (as on Telegram, Teams and Webex).
         mode = "queue"
     if mode != "queue" and not msg.attachments:
         provider = self.sessions.get_provider(session_key)
@@ -143,11 +144,23 @@ async def _handle_busy(
             own_turn = turn_channel[0] == channel_id
         else:
             own_turn = channel_namespace_of(session_key) != DM_SCOPE_UNIFIED
+        # In a DM a message the person queued earlier (a file, which never steers, or
+        # a `!queue`) runs first: steered past it, these words would be answered in the
+        # running turn without it, and it later as a turn of its own. So they queue
+        # behind it, as `slack/midturn.py`'s ``steer_if_busy`` keeps the order; an
+        # explicit `!steer` still steers. A thread's or a unified key's queue can hold
+        # other people's messages, so there the steer is decided as before.
         steered = bool(
             live
             and own_turn
             and getattr(provider, "supports_steer", False)
             and steer is not None
+            and not (
+                override_mode is None
+                and not msg.thread_id
+                and channel_namespace_of(session_key) != DM_SCOPE_UNIFIED
+                and self.sessions.has_queued(session_key)
+            )
             and await steer(text)
         )
         if steered:

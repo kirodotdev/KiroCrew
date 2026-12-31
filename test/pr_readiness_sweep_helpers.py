@@ -399,6 +399,7 @@ class Runner:
             "MAX_DISPATCH": "10",
             "RATE_RESERVE_PERCENT": "20",
             "DISPATCH_COST": "25",
+            "EARLY_DISPATCH": "40",
             "GITHUB_OUTPUT": str(self.work / "github-output"),
         }
 

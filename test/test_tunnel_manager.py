@@ -966,7 +966,7 @@ def _cleanup_registration_order() -> list[str]:
     # The registrations the one-module file made inline now sit in the boot phases
     # it calls in server_runtime owners; each phase's source replaces its call.
     for phase in (
-        server._start_app_backends,
+        server._settle_apps,
         server._register_watchdog_shutdown,
         server._register_diag_recorder_shutdown,
         server._register_kiro_service_shutdown,

@@ -55,17 +55,16 @@ _READINGS_AS_BEFORE = [
 
 @pytest.mark.parametrize(
     ("source", "expected"),
-    [pytest.param(source, expected, id=name) for name, source, expected in _SPLITTER_READINGS],
+    [
+        pytest.param(source, expected, id=f"{test}-{name}")
+        for test, readings in (
+            ("test_a_block_reads_as_the_splitter_reads_it", _SPLITTER_READINGS),
+            ("test_three_backtick_blocks_and_spans_read_as_before", _READINGS_AS_BEFORE),
+        )
+        for name, source, expected in readings
+    ],
 )
-def test_a_block_reads_as_the_splitter_reads_it(source: str, expected: str) -> None:
-    assert _md_to_telegram_html(source) == expected
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [pytest.param(source, expected, id=name) for name, source, expected in _READINGS_AS_BEFORE],
-)
-def test_three_backtick_blocks_and_spans_read_as_before(source: str, expected: str) -> None:
+def test_each_fence_and_span_renders_as_expected(source: str, expected: str) -> None:
     assert _md_to_telegram_html(source) == expected
 
 

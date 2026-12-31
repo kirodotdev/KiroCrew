@@ -127,8 +127,8 @@ async def _cleanup_run_sessions(self: TaskRunner, run: Project) -> None:
                 len(failed_keys),
                 run.task_id,
             )
-        # Kill the run's shared AcpRuntime after its per-step sessions are torn
-        # down (one kiro-cli process for the whole run).
+        # Kill the run's shared AcpRuntime (the one process its steps run on,
+        # when they share one) after its per-step sessions are torn down.
         await self._release_run_runtime(run)
     finally:
         if _CLEANUPS_IN_FLIGHT.get(in_flight) is cleanup:
@@ -143,13 +143,13 @@ async def _grant_run_trust(self: TaskRunner, run: Project, enabled: bool) -> Non
 
     Async, and both halves are offloaded: each writes a SEL event, and arming
     additionally consults the ``approval_modes`` policy. Both callers are async
-    methods, so running either inline put that filesystem work on the gateway's
-    event loop.
+    methods, so running either inline would put that filesystem work on the
+    gateway's event loop.
 
     The flag is set FROM the activation result, never ahead of it. Arming can
-    now be refused -- an ``approval_modes`` deny of ``yolo`` disables scoped
-    grants too -- and assigning the flag first meant a refused arm still
-    persisted and reported ``auto_approve: True`` with no authoritative grant
+    be refused -- an ``approval_modes`` deny of ``yolo`` disables scoped grants
+    too -- and a flag assigned first would persist and report
+    ``auto_approve: True`` for a refused arm, with no authoritative grant
     behind it. That is the exact divergence this function exists to prevent,
     so the refusal has to reach the flag.
     """
@@ -230,14 +230,19 @@ def release_run_runtime_after(
     driver.add_done_callback(_release)
 
 
-async def _bound_history_key(self: TaskRunner, run: Project, legacy_key: str) -> str:
-    runtime_key = f"{_SESSION_PREFIX}:{run.task_id}:runtime"
-    await self._bind_run_execution(run, runtime_key)
-    execution = run.execution_context
-    history_key = (
-        f"taskrunner:run:{run.task_id}"
-        if execution and (execution.member_id or execution.memory_mode != "persistent")
-        else legacy_key
-    )
+async def _bound_history_key(self: TaskRunner, run: Project) -> str:
+    """Bind *run*'s execution to its runtime and history keys; returns the history key.
+
+    The key is the run's own. A key holds one execution, and each chat has its own, so a
+    key shared by every spec of one file name refuses the second chat that uses the name.
+    """
+    await self._bind_run_execution(run, f"{_SESSION_PREFIX}:{run.task_id}:runtime")
+    history_key = f"taskrunner:run:{run.task_id}"
     await self._bind_run_execution(run, history_key)
     return history_key
+
+
+def is_saved_run(run: Project) -> bool:
+    """Whether the registry holds *run*: never a cron run, nor one that keeps no memory."""
+    context = run.execution_context
+    return run.source != "cron" and not (context and context.memory_mode != "persistent")

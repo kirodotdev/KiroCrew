@@ -26,14 +26,16 @@ _VALID = json.dumps(
     }
 ).encode()
 
-#: Store bytes ``json.load`` cannot read, each with words its parse error carries.
+#: Store bytes ``json.load`` cannot read, each with words its parse error carries. For
+#: deep nesting CPython up to 3.13 names the recursion depth and 3.14 the C stack.
+_TOO_DEEP_WORDS = "Stack overflow" if sys.version_info >= (3, 14) else "recursion"
 _UNPARSED = {
     "empty": (b"", "Expecting value"),
     "whitespace_only": (b" \n\t\n", "Expecting value"),
     "cut_short": (_VALID[:25], "Expecting value"),
     "invalid_utf8_byte": (_VALID.replace(b'"go"', b'"g\xffo"'), "can't decode byte 0xff"),
     "bom_before_a_valid_store": (b"\xef\xbb\xbf" + _VALID, "Unexpected UTF-8 BOM"),
-    "deep_nesting": (b'{"loops": ' + b"[" * 100_000 + b"]" * 100_000 + b"}", "recursion"),
+    "deep_nesting": (b'{"loops": ' + b"[" * 100_000 + b"]" * 100_000 + b"}", _TOO_DEEP_WORDS),
     "digit_run_past_the_int_limit": (b'{"version": ' + b"1" * 5_000 + b"}", "Exceeds the limit"),
 }
 

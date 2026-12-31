@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from dashboard_owner_helpers import owner_claims
 
+from kiro_crew.apps.bridges import RegistrationResult
 from kiro_crew.apps.dependency_ledger import canonical_dep_key
 
 
@@ -26,7 +27,7 @@ class TestCanonicalDepKeyRobustness:
 
 @pytest.mark.asyncio
 class TestUninstallKeepSpecificParsing:
-    async def _run(self, body: object) -> MagicMock:
+    async def _run(self, body: object, removable=()) -> MagicMock:
         """Drive handle_uninstall_app with *body* and return the deps mock."""
         fake_app = {
             "name": "test-app",
@@ -53,14 +54,15 @@ class TestUninstallKeepSpecificParsing:
             patch("kiro_crew.apps.routes.uninstall_app", return_value=MagicMock(
                 ok=True, to_dict=lambda: {"ok": True})),
             patch("kiro_crew.apps.routes.stop_app_backend", return_value=None),
-            patch("kiro_crew.apps.routes.deregister_app", return_value=None),
+            patch("kiro_crew.apps.routes.deregister_app", return_value=RegistrationResult()),
             patch("kiro_crew.apps.teardown.on_app_disable", new_callable=AsyncMock,
                   return_value=None),
             patch("kiro_crew.apps.routes.sel", return_value=MagicMock()),
             patch("kiro_crew.apps.routes.classify_and_clean_for_uninstall",
-                  return_value={"removable": [], "shared": [], "userInstalled": []}) as m,
+                  return_value={
+                      "removable": list(removable), "shared": [], "userInstalled": []}) as m,
             patch("kiro_crew.apps.routes.clean_dependencies", new_callable=AsyncMock,
-                  return_value=[]),
+                  return_value=[]) as self.clean,
         ):
             from kiro_crew.apps.routes import handle_uninstall_app
 
@@ -85,3 +87,9 @@ class TestUninstallKeepSpecificParsing:
         """Sanitizing must not break the legacy-id normalization it wraps."""
         m = await self._run({"keep_specific": ["aim/mcp/a"]})
         assert m.call_args.kwargs["keep_specific"] == ["capability/mcp/a"]
+
+    async def test_a_keep_counts_in_any_case(self):
+        """An app may declare two spellings of one server; keeping either keeps it."""
+        srv, other = ({"id": f"capability/mcp/{i}", "type": "capability.mcp"} for i in ("a", "b"))
+        await self._run({"keep_specific": ["capability/mcp/A"]}, removable=[srv, other])
+        assert self.clean.call_args.args[1] == [other]

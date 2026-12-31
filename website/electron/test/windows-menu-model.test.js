@@ -433,7 +433,7 @@ test("LOCAL_ONLY sets pin the exact membership", () => {
   assert.deepStrictEqual([...LOCAL_ONLY_ITEM_IDS].sort(), [
     "about", "devtools-toggle", "focus-mode-toggle", "font-size-large",
     "font-size-medium", "font-size-small",
-    "force-reload", "keep-on-top", "reload", "settings", "window-zoom",
+    "force-reload", "keep-on-top", "quit", "reload", "settings", "window-zoom",
     "zoom-actual", "zoom-in", "zoom-out",
   ]);
 });

@@ -176,6 +176,10 @@ class UpdatePins:
         exists: an admin's pin must not be satisfied by "we could not tell". So
         does a ``.``/``..`` component — ``*`` spans separators, so
         ``/srv/approved/../evil.git`` would otherwise match ``/srv/approved/*``.
+        A ``scheme://`` URL's components are read after percent-decoding, as git
+        reads it, so ``%2e%2e`` and ``%2f`` count as ``..`` and ``/``. A local or
+        SCP-style path is read as written: git does not decode it, so ``%2e``
+        there is a literal folder name.
 
         ``fnmatchcase``, not ``fnmatch``: the latter normcases via
         ``os.path.normcase``, a no-op on POSIX but lowercasing on Windows — the
@@ -184,12 +188,9 @@ class UpdatePins:
         if not self.source:
             return True
         candidate = url.strip()
-        if not candidate or any(
-            part in (".", "..")
-            for part in candidate.replace("\\", "/").split(
-                "/",
-            )
-        ):
+        as_git_reads = urllib.parse.unquote(candidate) if "://" in candidate else candidate
+        parts = re.split(r"[\\/]", as_git_reads)
+        if not candidate or any(part in (".", "..") for part in parts):
             return False
         return fnmatch.fnmatchcase(candidate, self.source.strip())
 
@@ -779,6 +780,11 @@ class GovernanceCeiling:
     # this key. Read through ``context_assembly.budget.skill_allowances``.
     skill_index_budget_chars: int = 0
     skill_project_always_budget_chars: int = 0
+    # Policy-only minimum deny-rule stop (top-level ``deny_rule_min_stop``): a
+    # built-in rule id, or ``*`` for every rule, to the lowest stop a rule that is
+    # on may sit at. Empty = no minimum. A profile cannot carry this key. Read
+    # through ``security.deny_scope.policy_min_stop``.
+    deny_rule_min_stop: Mapping[str, str] = field(default_factory=dict)
     # Which precedence tier produced this ceiling (one of the ``TIER_*`` names, or
     # "" for a ceiling parsed outside the loader).  Its one consumer is the tier
     # audit in ``compose_tier_ladder``, which names authority and subordinate in the

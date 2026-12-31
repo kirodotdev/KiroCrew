@@ -12,10 +12,12 @@ family that holds the name.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 
 from kiro_crew import platform_compat
+from kiro_crew.executors import discovery_executor
 from kiro_crew.sandbox import without_python_env
 
 
@@ -117,7 +119,7 @@ def _is_unc(path: str) -> bool:
     return p.startswith("\\\\") and not p.startswith(("\\\\?\\", "\\\\.\\"))
 
 
-def _windows_shell_argv(shell: str, cwd: str) -> list[str]:
+def _windows_shell_argv(shell: str, cwd: str, ready_token: str | None = None) -> list[str]:
     """The ConPTY argv for *shell* started in *cwd* on Windows.
 
     cmd.exe refuses a UNC working directory: it prints "UNC paths are not
@@ -125,19 +127,71 @@ def _windows_shell_argv(shell: str, cwd: str) -> list[str]:
     adds ``/k echo <notice>`` so the terminal also says what to do; the notice holds
     true where cmd's UNC check is turned off too. The notice is fixed text with none
     of cmd's special characters, never the path.
+
+    With *ready_token*, PowerShell (5.1 or 7) runs ``-NoExit -Command`` that writes the
+    ready marker. ``-Command`` runs after the profile, so the marker means the profile
+    has returned; ConPTY's own start-up bytes come before it.
     """
-    if "powershell" in shell.lower():
-        return [shell, "-NoLogo"]
-    name = shell.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    if name not in {"cmd", "cmd.exe"} or not _is_unc(cwd):
+    if _is_powershell(shell):
+        argv = [shell, "-NoLogo"] if _is_windows_powershell(shell) else [shell]
+        if ready_token is None:
+            return argv
+        # Write-Host, not a .NET method call, so Constrained Language Mode allows it.
+        # One word per argument: no argument holds a space, so none is quoted.
+        osc = f"([char]27+']697;KiroCrewReady;{ready_token}'+[char]7)"
+        return [
+            *argv,
+            "-NoExit",
+            "-Command",
+            "Microsoft.PowerShell.Utility\\Write-Host",
+            "-NoNewline",
+            osc,
+        ]
+    if not _is_cmd_shell(shell) or not _is_unc(cwd):
         return [shell]
     return [shell, "/k", "echo", *_CMD_UNC_NOTICE.split()]
+
+
+async def _cmd_cwd(shell: str, cwd: str) -> str:
+    """*cwd* spelled so cmd.exe can start in it.
+
+    For cmd on a UNC *cwd*: the same folder under a drive letter of this logon session
+    linked to a folder that contains it (``Z:\\proj`` for ``\\\\host\\share\\proj`` with
+    ``Z:`` on ``\\\\host\\share``). Nothing is mapped here; with no such letter *cwd* is
+    returned and :func:`_windows_shell_argv` adds the notice. Any other shell or folder
+    is returned as given. The drive table is read off the event loop.
+    """
+    if not _is_cmd_shell(shell) or not _is_unc(cwd):
+        return cwd
+    # Imported here so this owner binds no name the terminal facade would serve.
+    from kiro_crew.dashboard.chat_folders_paths import _drive_spelling
+
+    loop = asyncio.get_running_loop()
+    spelled = await loop.run_in_executor(discovery_executor(), _drive_spelling, cwd)
+    return spelled or cwd
+
+
+def _is_cmd_shell(shell: str) -> bool:
+    """Whether *shell* is cmd.exe."""
+    name = shell.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name in {"cmd", "cmd.exe"}
 
 
 def _is_bash_shell(shell: str) -> bool:
     """Whether *shell* supports the injected post-profile readiness marker."""
     name = shell.replace("\\", "/").rsplit("/", 1)[-1].lower()
     return name in {"bash", "bash.exe"}
+
+
+def _is_powershell(shell: str) -> bool:
+    """Whether *shell* is PowerShell: Windows PowerShell 5.1 or PowerShell 7 (``pwsh``)."""
+    name = shell.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return _is_windows_powershell(shell) or name in {
+        "pwsh",
+        "pwsh.exe",
+        "pwsh-preview",
+        "pwsh-preview.exe",
+    }
 
 
 def _is_windows_powershell(shell: str) -> bool:

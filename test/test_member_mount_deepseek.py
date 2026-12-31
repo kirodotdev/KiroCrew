@@ -15,6 +15,7 @@ import pytest
 import kiro_crew.validation  # noqa: F401 - break the legacy import cycle first
 from kiro_crew import acp_tool_gate
 from kiro_crew.acp.client import AcpClient
+from kiro_crew.acp.mcp_tool_relay import RELAY_OPTIONS_ENV, relayed_command
 from kiro_crew.acp.types import (
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_PI,
@@ -141,8 +142,9 @@ class TestDeepseekSessionArray:
             MEMBER_PANEL_SERVER,
         ]
 
-    def test_a_switched_off_dashboard_tool_withholds_the_whole_mount(self, agents_dir, tmp_path):
-        """The mirror has no per-tool deny channel, so the narrowed server stays off."""
+    def test_a_switched_off_dashboard_tool_is_hidden_from_the_mount(self, agents_dir, tmp_path):
+        """The mount starts through the relay with the one tool hidden; Crew's own servers
+        get no stand-in, so the control plane starts as it is."""
         (tmp_path / "settings-mcp.json").write_text(
             json.dumps(
                 {"mcpServers": {MEMBER_DISPATCH_SERVER: {"disabledTools": ["session_stop"]}}}
@@ -150,10 +152,13 @@ class TestDeepseekSessionArray:
             encoding="utf-8",
         )
         client = _client(tmp_path, MEMBER_KEY)
-        assert _names(client._resolve_session_mcp_servers()) == [
-            CONTROL_PLANE_SERVER,
-            MEMBER_PANEL_SERVER,
-        ]
+        out = {e["name"]: e for e in client._resolve_session_mcp_servers()}
+        assert set(out) == {CONTROL_PLANE_SERVER, MEMBER_DISPATCH_SERVER, MEMBER_PANEL_SERVER}
+        relayed = {name for name, element in out.items() if relayed_command(element)}
+        assert relayed == {MEMBER_DISPATCH_SERVER}
+        env = {pair["name"]: pair["value"] for pair in out[MEMBER_DISPATCH_SERVER]["env"]}
+        options = json.loads(env[RELAY_OPTIONS_ENV])
+        assert options == {"server": MEMBER_DISPATCH_SERVER, "hide": ["session_stop"]}
 
     def test_the_panel_switch_withholds_only_the_panel(self, agents_dir, tmp_path, monkeypatch):
         import kiro_crew.members as members_mod

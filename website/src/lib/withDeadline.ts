@@ -10,7 +10,8 @@
  * consumers that render the raw message, and the long-poll endpoints and the streaming reader
  * must stay unbounded. A read opts in through `withDeadline` or the transport's
  * `withJournaledDeadline` (which also journals the expiry), with its budget justified where it
- * is declared; the file reads' budgets are in `api/client/files.ts`. Every bound MUST reject
+ * is declared; the file reads' budgets are in `api/client/files.ts`, the file peek's beside its
+ * read in `components/markdown/filePeekRead.ts`. Every bound MUST reject
  * with a `TimeoutError`-named `Error`: `isDeadlineError` and `searchErrorCause` key on that
  * name, so any other shape degrades every cause-keyed notice to the generic "failed" copy.
  *
@@ -18,6 +19,8 @@
  * re-enters the bound and doubles it, while the @-menu search alone keeps the shared throttle
  * ladder so a 429 recovers instead of reading as an absence of matches.
  */
+
+import { ApiError } from '../api/apiError'
 
 /** An `Error` and not a `DOMException`, which the abort reason would otherwise be:
  *  the i18n gate exempts `Error` as a diagnostic callee, `DOMException` it reports. */
@@ -27,11 +30,24 @@ function timeoutReason(): Error {
   return e
 }
 
-/** The count of one running deadline: `hold` stops it, `restart` starts it over at the full `ms`. */
-export interface DeadlineClock { hold(): void; restart(): void }
-/** The clocks of the deadlines a caller can hold and restart together. `held` set
- *  means a deadline that starts now starts held. */
-export type DeadlineClocks = Set<DeadlineClock> & { held?: boolean }
+/** What stops and starts a running deadline, by the signal it aborts. */
+const deadlines = new WeakMap<AbortSignal, { stop: () => void; start: () => void }>()
+
+/** Stop the deadline behind *signal*, if there is one, for a read that is kept back
+ *  (`api/readGate`): a deadline measures a request that is out. The answer starts it, whole. */
+export function holdDeadline(signal: AbortSignal | null | undefined): () => void {
+  const deadline = signal ? deadlines.get(signal) : undefined
+  deadline?.stop()
+  return () => deadline?.start()
+}
+
+/** What a bound may keep of the attempt's own rejection. */
+export interface DeadlineOptions {
+  /** A non-2xx the server already answered stays that refusal (an `ApiError`) when
+   *  the deadline cuts only its body: the status is the verdict, the body its
+   *  explanation. Off by default, where a caller names the timeout's own cause. */
+  keepRefusal?: boolean
+}
 
 /** Run `attempt` under a deadline, rejecting with TimeoutError if it has not
  *  settled in `ms`. Relays `outer` (react-query's unmount/cancel signal) and
@@ -39,29 +55,30 @@ export type DeadlineClocks = Set<DeadlineClock> & { held?: boolean }
  *
  *  Not `AbortSignal.timeout` + `AbortSignal.any`: the former exposes no handle
  *  so its timer cannot be released, and the latter's browser floor sits well
- *  above the rest of this codebase's. See the CR description.
- *
- *  `clocks`, when given, holds this deadline's clock while the attempt runs, so a
- *  caller can hold the count and start it over (an older page waits out a socket
- *  outage, then gets its full `ms` once the read is sent again). */
+ *  above the rest of this codebase's. See the CR description. */
 export function withDeadline<T>(
   ms: number,
   outer: AbortSignal | undefined,
   attempt: (signal: AbortSignal) => Promise<T>,
-  clocks?: DeadlineClocks,
+  { keepRefusal = false }: DeadlineOptions = {},
 ): Promise<T> {
   const ac = new AbortController()
+  // Set when the deadline fires. The rejection is decided by this, not by the
+  // error the attempt throws: a browser aborting a body read that has started
+  // rejects with a plain AbortError and drops the reason, which a caller would
+  // read as a cancellation.
+  let expired: Error | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
-  const clock: DeadlineClock = {
-    hold: () => clearTimeout(timer),
-    restart: () => {
-      clearTimeout(timer)
-      timer = setTimeout(() => ac.abort(timeoutReason()), ms)
-    },
+  const start = () => {
+    timer = setTimeout(() => {
+      // A request the caller already cancelled stays a cancellation.
+      if (ac.signal.aborted) return
+      expired = timeoutReason()
+      ac.abort(expired)
+    }, ms)
   }
-  clocks?.add(clock)
-  if (clocks?.held) clock.hold()
-  else clock.restart()
+  start()
+  deadlines.set(ac.signal, { stop: () => clearTimeout(timer), start })
   const relay = () => ac.abort(outer?.reason)
   // A listener added to an already-aborted signal never fires, so we would
   // otherwise sit out the full deadline on an abandoned request.
@@ -70,13 +87,15 @@ export function withDeadline<T>(
 
   const release = () => {
     clearTimeout(timer)
-    clocks?.delete(clock)
     outer?.removeEventListener('abort', relay)
   }
   try {
-    return attempt(ac.signal).finally(release)
+    return attempt(ac.signal).then(
+      (value) => { release(); return value },
+      (e: unknown) => { release(); throw expired && !(keepRefusal && e instanceof ApiError) ? expired : e },
+    )
   } catch (e) {
-    release()   // a synchronous throw never reaches the `finally` above
+    release()   // a synchronous throw never reaches the handlers above
     throw e
   }
 }

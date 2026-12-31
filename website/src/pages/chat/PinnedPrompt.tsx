@@ -110,6 +110,9 @@ interface PinnedPromptProps {
    * re-runs on a change of this key and reports what it reads.
    */
   promptKey?: string
+  /** The page's older-messages spinner (`OlderMessagesSpinner`) while it lives
+   *  in this card: on the first line, before the chevron, no taller than it. */
+  spinner?: ReactNode
 }
 
 /**
@@ -307,7 +310,7 @@ export default function PinnedPrompt({ meta, slotKey, ...card }: PinnedPromptPro
  * takes the outline with no name, as the held row does.
  */
 function PinnedPromptCard({
-  text, fullText, images, bodyBeyondPreview, pushUp, liveH, maxH, bannerH, expanded, onToggleExpanded, onJump, cardRef, onCollapsedHeight, scrollTranscriptBy, onReaderInput, promptKey, other, held, byline,
+  text, fullText, images, bodyBeyondPreview, pushUp, liveH, maxH, bannerH, expanded, onToggleExpanded, onJump, cardRef, onCollapsedHeight, scrollTranscriptBy, onReaderInput, promptKey, other, held, byline, spinner,
 }: Omit<PinnedPromptProps, 'meta' | 'slotKey'> & { other: boolean; held: boolean; byline: ReactNode }) {
   const textRef = useRef<HTMLParagraphElement | null>(null)
   const boxRef = useRef<HTMLDivElement | null>(null)
@@ -807,7 +810,7 @@ function PinnedPromptCard({
 
   return (
     <div
-      className={`relative px-4 py-1 mx-auto w-full pointer-events-none flex items-start ${other ? 'justify-start' : 'justify-end'}`}
+      className={`relative pl-rail-offset-4 pr-rail-offset-4 py-1 mx-auto w-full pointer-events-none flex items-start ${other ? 'justify-start' : 'justify-end'}`}
       // The whole band (card, mask fill, fade): what a browser takeover sets aside
       // (`browserLiveClearance.holdPinnedPromptAside`).
       data-pinned-prompt-band=""
@@ -1049,6 +1052,7 @@ function PinnedPromptCard({
               {expanded || folding ? fullText : text}
             </p>
           </button>
+          {spinner}
           {showChevron && (
             <button
               type="button"

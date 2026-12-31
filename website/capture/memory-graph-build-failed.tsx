@@ -9,6 +9,7 @@
  * i18n catalog, with the network seam stubbed.
  *
  * Theme comes from the query string: ?theme=dark|light
+ * ?scene=store-unreadable shows the notice of a Global memory that could not be read.
  */
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -18,10 +19,16 @@ import { MemoryRouter } from 'react-router-dom'
 import { initI18n } from '../src/i18n/all'
 import { store } from '../src/store'
 import MemoryGraphTab from '../src/pages/overview/MemoryGraphTab'
+import { MemoryStoreNotices } from '../src/pages/overview/MemoryStoreCard'
 import '../src/index.css'
 
 const params = new URLSearchParams(location.search)
 const theme = params.get('theme') || 'dark'
+const storeUnreadable = params.get('scene') === 'store-unreadable'
+const STORES = JSON.stringify(storeUnreadable ? {
+  active: 'default',
+  stores: [{ name: 'default', is_default: true, exists: false, unavailable_reason: 'file is not a database' }],
+} : { stores: [], active: 'capture-store' })
 
 document.documentElement.setAttribute('data-theme', theme === 'light' ? 'kiro-light' : 'kiro-dark')
 
@@ -30,7 +37,7 @@ const realFetch = globalThis.fetch.bind(globalThis)
 globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
   if (url.includes('/api/memory/stores')) {
-    return Promise.resolve(new Response('{"stores":[],"active":"capture-store"}', { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    return Promise.resolve(new Response(STORES, { status: 200, headers: { 'Content-Type': 'application/json' } }))
   }
   if (url.includes('/api/memory/graph')) {
     return Promise.resolve(new Response('{"status":"failed","nodes":[],"cursor":null}', { status: 200, headers: { 'Content-Type': 'application/json' } }))
@@ -49,7 +56,7 @@ createRoot(document.getElementById('root')!).render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
         <div data-capture-root style={{ width: 720, minHeight: '100vh', padding: 12, background: 'var(--bg)' }}>
-          <MemoryGraphTab store="capture-store" />
+          {storeUnreadable ? <MemoryStoreNotices store="" /> : <MemoryGraphTab store="capture-store" />}
         </div>
       </MemoryRouter>
     </QueryClientProvider>

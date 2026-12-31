@@ -31,7 +31,7 @@ export const MAX_POLLING_SECTIONS = 3
 export default function GitReposPanel({ slotKey, onFileOpen }: GitReposPanelProps) {
   const { data, error, isLoading, isFetching, refetch } = useQuery({
     queryKey: ['git-repos', slotKey],
-    queryFn: () => api.projectGitRepos(slotKey),
+    queryFn: ({ signal }) => api.projectGitRepos(slotKey, signal),
     enabled: !!slotKey,
     // A repository joins the list mid-turn, as soon as the agent touches it.
     refetchInterval: 10_000,

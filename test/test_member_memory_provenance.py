@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -28,7 +29,7 @@ def provenance(tmp_path, monkeypatch):
     namespaces = {100: "host", 42: "runtime", 45: "runtime"}
     # The owner belongs to the synthetic process tree, independent of pytest's PID.
     monkeypatch.setattr(auth, "os", SimpleNamespace(**{**vars(os), "getpid": lambda: 100}))
-    monkeypatch.setattr(auth, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(auth, "sys", SimpleNamespace(platform="linux", modules=sys.modules))
     monkeypatch.setattr(auth, "_request_peer_pid", lambda request: 45)
     monkeypatch.setattr(pc, "get_ppid", lambda pid: parent.get(pid, 1))
     monkeypatch.setattr(pc, "get_process_start_id", lambda pid: f"start-{pid}")

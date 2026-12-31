@@ -1,72 +1,59 @@
 """Fake usage-limit bodies, kept in one place for every test and the dev switches.
 
-Each body is built from ``kiro_crew.usage_limit_contract``, so a change to an
-assumed field name there changes every fake here with it. Two kinds:
+Each body is built from ``kiro_crew.usage_limit_contract``, so a change to a field
+name there changes every fake here with it. Two kinds:
 
 - a spent limit: the JSON-RPC ``error`` object the Kiro engine (KAS) sends for an
-  HTTP 402, in today's shape (:func:`kas_402_error`) and in the assumed new
-  shape that names its window and reset (:func:`new_shape_402_error`);
-- a usage answer: a GetUsageLimits body in today's shape (:func:`usage_today`)
-  and in the assumed new shape (:func:`usage_new_shape`), with or without the
-  credit amount.
+  HTTP 402 (:func:`kas_402_error`). It names no window and no reset. A frame that
+  also carries the service's reason for a spent window
+  (:func:`window_402_error`, :data:`WINDOW_LIMIT_REASON`) reads the same: KAS does
+  not forward that reason today, and nothing reads it;
+- a usage answer: a GetUsageLimits body without windows (:func:`usage_today`), with
+  the plan pool's windows (:func:`usage_new_shape`), and with windows and money
+  amounts (:func:`usage_with_amounts`).
 
 ``python test/usage_limit_fakes.py write DIR`` writes one JSON file per fake into
 DIR: each 402 as a reply script for the packaged fake ACP backend
 (``KIROCREW_FAKE_ACP_SCRIPT``), which fails the first chat turn of every session
-with it; each usage body for ``kiro_crew.usage_limit_dev_fakes``; and ``kiro-cli``: the
-packaged fake ACP backend behind a launcher whose ``whoami`` names a fake signed-in
-account, so the credit refresh publishes the fake usage answer with no real
-sign-in (recipe: ``docs/guides/worktree-verification-recipes.md``). POSIX only.
+with it; each usage body for ``kiro_crew.usage_limit_dev_fakes``; and ``engine``: a
+fake KAS engine root (``kiro_crew.testing.fake_kas_engine``) that runs the packaged
+fake ACP backend, for ``KIROCREW_BUNDLED_KAS_DIR`` (recipe:
+``docs/guides/worktree-verification-recipes.md``).
 """
 
 from __future__ import annotations
 
 import json
-import shlex
 import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.usage_limit_contract import (
-    LIMIT_REASON_KEY,
-    LIMIT_RESET_KEY,
-    USAGE_WINDOW_PERCENT_KEY,
-    USAGE_WINDOW_RESET_KEY,
-    USAGE_WINDOW_TYPE_KEY,
-    USAGE_WINDOWS_KEY,
-    WIRE_WINDOWS,
-    UsageWindow,
-)
+from kiro_crew import usage_limit_contract as contract
 
-#: The ``data.errorType`` KAS sends for an HTTP 402 today.
+#: The ``data.errorType`` KAS sends for a quota refusal whose reason it knows.
 KAS_LIMIT_ERROR_TYPE = "UsageLimitReachedError"
+#: The service's reason for a spent window. KAS does not forward it; a frame that
+#: carries it must read like one that does not.
+WINDOW_LIMIT_REASON = "WINDOW_LIMIT_EXCEEDED"
 
-#: ASSUMED: the sentence KAS would send for a spent 5-hour window. Today's KAS has
-#: no 5-hour reason, so this text is a guess; it carries no "resets" clause, like
-#: every KAS limit sentence today.
-FIVE_HOUR_MESSAGE = "You've reached your 5-hour usage limit."
-#: The request id every fake carries.
-REQUEST_ID = "dev-fake-request"
-#: What the fake ``kiro-cli whoami --format json`` prints: an account with an e-mail,
-#: which the credit refresh needs before it publishes a reading.
+#: A KAS limit sentence. Like every KAS limit sentence, it carries no "resets" clause.
+LIMIT_MESSAGE = "You've reached your usage limit."
+#: The request id every fake carries, in the service's UUID form, which the chat
+#: card shows once.
+REQUEST_ID = "00000000-0000-4000-8000-000000000402"
+#: The account the fake usage body names: an account with an e-mail, which the
+#: credit refresh needs before it publishes a reading.
 FAKE_WHOAMI = {"accountType": "BuilderId", "email": "dev-fake@example.com"}
 #: The user id the fake usage body names, the one the account panel offers to copy.
 FAKE_USER_ID = "d-0000000000.00000000-0000-0000-0000-dev0fake0000"
 
-
-def wire_reason(window: UsageWindow) -> str:
-    """The first wire reason the contract maps to *window*."""
-    return next(name for name, w in WIRE_WINDOWS.items() if w is window)
+#: The windows :func:`usage_new_shape` reports: name, percent used, seconds to reset.
+FAKE_WINDOWS = (("5-hour limit", 100.0, 2 * 3600), ("Weekly limit", 62.5, 3 * 86400))
 
 
-def _iso(at: float) -> str:
-    return datetime.fromtimestamp(at, tz=timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def kas_402_error(message: str = FIVE_HOUR_MESSAGE) -> dict[str, Any]:
-    """Today's KAS 402 ``error`` object: the type, and no window or reset field."""
+def kas_402_error(message: str = LIMIT_MESSAGE) -> dict[str, Any]:
+    """The KAS 402 ``error`` object: the type, and no window or reset field."""
     return {
         "code": -32000,
         "message": f"{message} (Request ID: {REQUEST_ID})",
@@ -79,20 +66,15 @@ def kas_402_error(message: str = FIVE_HOUR_MESSAGE) -> dict[str, Any]:
     }
 
 
-def new_shape_402_error(
-    reset_at: float,
-    window: UsageWindow = UsageWindow.FIVE_HOUR,
-    message: str = FIVE_HOUR_MESSAGE,
-) -> dict[str, Any]:
-    """The assumed new 402 ``error`` object: today's, plus the window and its reset."""
+def window_402_error(message: str = LIMIT_MESSAGE) -> dict[str, Any]:
+    """:func:`kas_402_error` that also carries the service's spent-window reason."""
     error = kas_402_error(message)
-    error["data"][LIMIT_REASON_KEY] = wire_reason(window)
-    error["data"][LIMIT_RESET_KEY] = _iso(reset_at)
+    error["data"]["reason"] = WINDOW_LIMIT_REASON
     return error
 
 
 def usage_today(used: float = 120.5, plan: float = 1000.0) -> dict[str, Any]:
-    """Today's GetUsageLimits body: one credit pool with its amount."""
+    """A GetUsageLimits body with no windows: one credit pool with its amount."""
     return {
         "usageBreakdownList": [
             {
@@ -107,23 +89,45 @@ def usage_today(used: float = 120.5, plan: float = 1000.0) -> dict[str, Any]:
     }
 
 
-def usage_new_shape(now: float, *, with_credits: bool = True) -> dict[str, Any]:
-    """The assumed new GetUsageLimits body: one entry per window under the contract key.
+def usage_new_shape(now: float) -> dict[str, Any]:
+    """A GetUsageLimits body whose plan pool carries :data:`FAKE_WINDOWS`.
 
-    *with_credits* False drops the credit amount (``usageLimit``) and keeps only
-    the used figure, the case where the service shows percentages only.
+    The 5-hour window is spent and resets two hours after *now* (epoch seconds);
+    the weekly one is at 62.5% and resets three days after *now*.
     """
     body = usage_today()
-    if not with_credits:
-        del body["usageBreakdownList"][0]["usageLimitWithPrecision"]
-    windows = ((UsageWindow.FIVE_HOUR, 100.0, 2 * 3600), (UsageWindow.WEEKLY, 62.5, 3 * 86400))
-    body[USAGE_WINDOWS_KEY] = [
+    body["usageBreakdownList"][0][contract.USAGE_WINDOWS_KEY] = [
         {
-            USAGE_WINDOW_TYPE_KEY: wire_reason(window),
-            USAGE_WINDOW_PERCENT_KEY: percent,
-            USAGE_WINDOW_RESET_KEY: _iso(now + ahead),
+            contract.WINDOW_NAME_KEY: name,
+            contract.WINDOW_PERCENT_KEY: percent,
+            contract.WINDOW_RESET_KEY: int(now + ahead),
         }
-        for window, percent, ahead in windows
+        for name, percent, ahead in FAKE_WINDOWS
+    ]
+    return body
+
+
+def usage_with_amounts(now: float) -> dict[str, Any]:
+    """:func:`usage_new_shape` with money: USD, add-on totals and amounts, a bonus with amounts."""
+    body = usage_new_shape(now)
+    pool = body["usageBreakdownList"][0]
+    pool[contract.CURRENCY_KEY] = "USD"
+    pool[contract.ADD_ON_METADATA_KEY] = {
+        contract.ADD_ON_TOTAL_USED_KEY: 150.0,
+        contract.ADD_ON_TOTAL_LIMIT_KEY: 500.0,
+        contract.ADD_ON_TOTAL_USED_AMOUNT_KEY: 6.0,
+        contract.ADD_ON_TOTAL_LIMIT_AMOUNT_KEY: 20.0,
+    }
+    pool["bonuses"] = [
+        {
+            "bonusCode": "WELCOME",
+            "displayName": "Welcome bonus",
+            "currentUsage": 25.0,
+            "usageLimit": 100.0,
+            "status": "ACTIVE",
+            contract.USED_AMOUNT_KEY: 1.0,
+            contract.LIMIT_AMOUNT_KEY: 4.0,
+        }
     ]
     return body
 
@@ -137,10 +141,10 @@ def write(directory: Path, now: float) -> dict[str, Path]:
     """Write every fake into *directory*; returns the files by name."""
     fakes = {
         "kas-402-script.json": reply_script(kas_402_error()),
-        "new-402-script.json": reply_script(new_shape_402_error(now + 2 * 3600)),
+        "window-402-script.json": reply_script(window_402_error()),
         "usage-today.json": usage_today(),
-        "usage-new.json": usage_new_shape(now),
-        "usage-new-percent-only.json": usage_new_shape(now, with_credits=False),
+        "usage-windows.json": usage_new_shape(now),
+        "usage-amounts.json": usage_with_amounts(now),
     }
     directory.mkdir(parents=True, exist_ok=True)
     paths = {}
@@ -148,17 +152,9 @@ def write(directory: Path, now: float) -> dict[str, Path]:
         path = directory / name
         path.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
         paths[name] = path
-    from kiro_crew.testing import fake_acp_backend
+    from kiro_crew.testing.fake_kas_engine import fake_kas_engine_root
 
-    launcher = directory / "kiro-cli"
-    launcher.write_text(
-        "#!/bin/sh\n"
-        f'if [ "$1" = whoami ]; then echo {shlex.quote(json.dumps(FAKE_WHOAMI))}; exit 0; fi\n'
-        f'exec {shlex.quote(sys.executable)} {shlex.quote(fake_acp_backend.__file__)} "$@"\n',
-        encoding="utf-8",
-    )
-    launcher.chmod(0o755)
-    paths["kiro-cli"] = launcher
+    paths["engine"] = fake_kas_engine_root(directory / "engine")
     return paths
 
 

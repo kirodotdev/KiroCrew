@@ -93,7 +93,7 @@ def _provision(tmp_path: Path, extra_env: dict[str, str]) -> tuple[str, list[str
         f'_py_usable() {{ [ "$1" = {_MANAGED_PY} ]; }}\n'
         'PY=""\n'
         f"{function.group(0)}"
-        'if _provision_python_via_uv; then echo "PY=$PY"; else echo "provision failed"; fi\n'
+        'if _provision_python_via_uv; then echo "PY=$PY why=$_uv_why"; else echo "provision failed: $_uv_why"; fi\n'
     )
     attempts = tmp_path / "attempts"
     env = {
@@ -115,7 +115,7 @@ def test_a_certificate_refusal_is_retried_on_the_system_store(tmp_path: Path) ->
 
     assert attempts == ["native=", "native=1"], output
     assert "Retrying the Python download with the system certificate store" in output
-    assert f"PY={_MANAGED_PY}" in output
+    assert f"PY={_MANAGED_PY} why=\n" in output
 
 
 def test_every_install_attempt_skips_the_bin_link(tmp_path: Path) -> None:
@@ -131,4 +131,6 @@ def test_a_user_set_uv_native_tls_is_not_overridden(tmp_path: Path) -> None:
     output, attempts = _provision(tmp_path, {"UV_NATIVE_TLS": "0"})
 
     assert attempts == ["native=0"], output
-    assert "provision failed" in output
+    # The caller's last line gets the step that failed and the mirror setting for it.
+    assert "provision failed: uv could not download and install Python" in output
+    assert "set UV_PYTHON_INSTALL_MIRROR to a mirror" in output

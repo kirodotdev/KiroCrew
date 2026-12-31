@@ -1,9 +1,11 @@
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { MoreHorizontal, Pencil, Plug, Trash2 } from 'lucide-react'
 
 import { api } from '../../api/client'
-import type { StrandsProviderTestResult } from '../../api/client'
+import type { StrandsProviderModelsResult, StrandsProviderTestResult } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
 import { SecretField } from '../../components/SecretField'
@@ -22,6 +24,7 @@ import {
 import {
   readStrandsProviderEntries,
   STRANDS_MAX_HEADERS,
+  STRANDS_MAX_MODELS,
   STRANDS_PROVIDERS_KEY,
   STRANDS_WIRES,
   strandsEntryIdProblem,
@@ -83,6 +86,39 @@ export function strandsTestRemedy(result: StrandsProviderTestResult, wire: Stran
     default:
       return i18nT('pages.developer.strandsProviders.code_vendor_error', { status: String(result.status ?? '') })
   }
+}
+
+/** The remedy for a failed Fetch models, by the gateway's reason code. */
+export function strandsModelsRemedy(result: StrandsProviderModelsResult): string {
+  switch (result.code) {
+    case 'unknown_entry': return i18nT('pages.developer.strandsProviders.code_unknown_entry')
+    case 'no_key': return i18nT('pages.developer.strandsProviders.fetch_code_no_key')
+    case 'header_unusable': return i18nT('pages.developer.strandsProviders.code_header_unusable')
+    case 'url_refused': return i18nT('pages.developer.strandsProviders.code_url_refused')
+    case 'redirect': return i18nT('pages.developer.strandsProviders.code_redirect')
+    case 'auth': return i18nT('pages.developer.strandsProviders.code_auth')
+    case 'not_listed': return i18nT('pages.developer.strandsProviders.fetch_code_not_listed')
+    case 'bad_reply': return i18nT('pages.developer.strandsProviders.fetch_code_bad_reply')
+    case 'no_models': return i18nT('pages.developer.strandsProviders.fetch_code_no_models')
+    case 'timeout': return i18nT('pages.developer.strandsProviders.code_timeout')
+    case 'unreachable': return i18nT('pages.developer.strandsProviders.code_unreachable')
+    default:
+      return i18nT('pages.developer.strandsProviders.code_vendor_error', { status: String(result.status ?? '') })
+  }
+}
+
+/**
+ * *current* (one id per line) with every id of *fetched* it lacks appended, in
+ * order, up to the `STRANDS_MAX_MODELS` a saved entry holds. Ids already typed
+ * stay first and are never dropped. `added`: any id was appended; `full`: some
+ * fetched id was left out because the list is full.
+ */
+export function mergeFetchedModels(current: string, fetched: readonly string[]): { text: string; added: boolean; full: boolean } {
+  const have = current.split('\n').map(m => m.trim()).filter(Boolean)
+  const fresh = [...new Set(fetched)].filter(m => !have.includes(m))
+  const room = Math.max(0, STRANDS_MAX_MODELS - have.length)
+  const added = fresh.slice(0, room)
+  return { text: [...have, ...added].join('\n'), added: added.length > 0, full: fresh.length > room }
 }
 
 function idProblemText(problem: ReturnType<typeof strandsEntryIdProblem>, id: string): string {
@@ -266,7 +302,32 @@ function EntryEditor({
       qc.resetQueries({ queryKey: MODELS_QUERY_KEY }),
     ]),
   })
-  const busy = saveMut.isPending
+  // Fetch models asks the SAVED entry's base URL with its saved key: the gateway
+  // never takes a host or a key from the page. So it is offered only on a saved
+  // entry whose wire, base URL, key and headers the form has not changed.
+  const fetchable = entry !== null && wireTakesBaseUrl(entry.wire)
+  const fetchMatchesSaved = fetchable
+    && wire === entry.wire
+    && baseUrl.trim() === entry.base_url
+    && !keyDraft.trim()
+    && !keyCleared
+    // The saved headers go on the request too: any header edit must be saved first.
+    && headerRows.length === Object.keys(entry.headers).length
+    && headerRows.every(row => !!row.ref && entry.headers[row.name] === row.ref && !row.draft)
+  const [fetchAdded, setFetchAdded] = useState<{ added: boolean; full: boolean } | null>(null)
+  const fetchMut = useMutation({
+    mutationFn: () => api.strandsProviderModels(entry?.id ?? ''),
+    onSuccess: result => {
+      if (!result.ok || !result.models) return
+      const merged = mergeFetchedModels(models, result.models)
+      setFetchAdded({ added: merged.added, full: merged.full })
+      setModels(merged.text)
+    },
+  })
+  const fetchResult = fetchMut.data
+  // The draft is locked while a fetch runs too: its answer belongs to the saved
+  // wire, base URL and key, so none of them may change before it lands.
+  const busy = saveMut.isPending || fetchMut.isPending
   const canSave = !busy && !!trimmedId && !idProblem && !headersBlocked
 
   return (
@@ -420,9 +481,60 @@ function EntryEditor({
         label={i18nT('pages.developer.strandsProviders.models_label')}
         description={i18nT('pages.developer.strandsProviders.models_desc')}
         value={models}
-        onChange={setModels}
+        // A hand edit makes a Fetch models status about the list stale.
+        onChange={v => { setModels(v); setFetchAdded(null) }}
         multiline
         disabled={busy}
+        after={fetchable ? (
+          <div className="flex flex-col gap-1" data-testid="strands-provider-fetch-models">
+            <div className="flex flex-wrap items-center gap-2">
+              <Btn
+                disabled={saveMut.isPending || !fetchMatchesSaved}
+                aria-disabled={fetchMut.isPending || undefined}
+                className="aria-disabled:opacity-30 aria-disabled:cursor-default"
+                onClick={() => { if (!fetchMut.isPending) { setFetchAdded(null); fetchMut.mutate() } }}
+              >
+                {fetchMut.isPending
+                  ? i18nT('pages.developer.strandsProviders.fetching_models')
+                  : i18nT('pages.developer.strandsProviders.fetch_models')}
+              </Btn>
+              {!fetchMatchesSaved && (
+                <span className="text-[12px] text-muted">
+                  {i18nT('pages.developer.strandsProviders.fetch_models_save_first')}
+                </span>
+              )}
+            </div>
+            {fetchResult?.ok && fetchAdded && (fetchAdded.added || !fetchAdded.full) && fetchMatchesSaved && (
+              <p className="m-0 text-[12px] text-ok" role="status">
+                {fetchAdded.added
+                  ? i18nT('pages.developer.strandsProviders.fetch_models_added')
+                  : i18nT('pages.developer.strandsProviders.fetch_models_none_new')}
+              </p>
+            )}
+            {fetchResult?.ok && fetchAdded?.full && fetchMatchesSaved && (
+              <p className="m-0 text-[12px] text-warn" role="status">
+                {i18nT('pages.developer.strandsProviders.fetch_models_full', { max: String(STRANDS_MAX_MODELS) })}
+              </p>
+            )}
+            {/* No hand-off: the form holds an unsaved draft, maybe a typed key. */}
+            {fetchResult && !fetchResult.ok && (
+              <ErrorNotice
+                title={i18nT('pages.developer.strandsProviders.fetch_models_failed')}
+                message={strandsModelsRemedy(fetchResult)}
+                variant="inline"
+                onDismiss={() => fetchMut.reset()}
+              />
+            )}
+            {/* No hand-off: the form holds an unsaved draft, maybe a typed key. */}
+            {fetchMut.isError && (
+              <ErrorNotice
+                {...failureNotice(fetchMut.error, i18nT('pages.developer.strandsProviders.fetch_models_failed'))}
+                variant="inline"
+                onDismiss={() => fetchMut.reset()}
+              />
+            )}
+          </div>
+        ) : undefined}
       />
       <div className="flex items-center gap-2">
         {/* `aria-disabled` plus the guard while saving, so the pressed Save keeps focus. */}
@@ -704,6 +816,7 @@ export function StrandsProvidersCard({ serial }: { serial: Serial }) {
   // The removed entry's id, the vault names it read and which one held its key, for the delete offer.
   const [orphan, setOrphan] = useState<{ id: string; names: string[]; keyName: string | null } | null>(null)
   const title = i18nT('pages.developer.strandsProviders.title')
+  const held = useOwnerOnlyAction('config.security')
   const editingEntry = entries.find(e => e.id === editing) ?? null
 
   return (
@@ -712,6 +825,7 @@ export function StrandsProvidersCard({ serial }: { serial: Serial }) {
         <Plug className="lucide-inline" aria-hidden="true" />
         {title}
       </h3>
+      {held && <OwnerOnlyNotice />}
       {/* No hand-off: an open editor may hold an unsaved draft. */}
       {(configQ.isError || secretsQ.isError) && (
         <ErrorNotice message={i18nT('pages.developer.strandsProviders.read_failed')} variant="inline" />
@@ -741,16 +855,16 @@ export function StrandsProvidersCard({ serial }: { serial: Serial }) {
             key={entry.id}
             entry={entry}
             serial={serial}
-            locked={editing !== null}
+            locked={held || editing !== null}
             onEdit={() => setEditing(entry.id)}
             onRemoved={names => {
               const holder = (mapped: string) => [mapped, mapped.split('#')[0]].find(name => vaultNames.includes(name))
-              const held = [...new Set(names
+              const inVault = [...new Set(names
                 .map(holder)
                 .filter((name): name is string => name !== undefined))]
               const keyRef = referencedVaultName(entry.key)
               const keyName = keyRef === null ? null : (holder(keyRef) ?? null)
-              setOrphan(held.length > 0 ? { id: entry.id, names: held, keyName } : null)
+              setOrphan(inVault.length > 0 ? { id: entry.id, names: inVault, keyName } : null)
             }}
           />
         ))}
@@ -765,7 +879,7 @@ export function StrandsProvidersCard({ serial }: { serial: Serial }) {
           onDone={() => setEditing(null)}
         />
       ) : (
-        <Btn disabled={!configQ.isSuccess || editing !== null} onClick={() => setEditing('')}>
+        <Btn disabled={held || !configQ.isSuccess || editing !== null} onClick={() => setEditing('')}>
           {i18nT('pages.developer.strandsProviders.add')}
         </Btn>
       )}

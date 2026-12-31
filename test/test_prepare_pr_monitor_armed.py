@@ -21,6 +21,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MONITOR_ARMED = str(
@@ -157,3 +158,76 @@ class TestTheOutputCarriesNoLoopPayload:
         assert rc == 20
         assert CANARY not in out
         assert json.loads(out) == {"armed": False, "active_loops": 1}
+
+
+def _load_script():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("monitor_armed_under_test", MONITOR_ARMED)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TestABrieflyHeldStore:
+    """On Windows a sharing or lock violation is waited out, not read as NOT armed."""
+
+    def _refusing_open(self, module, refusals: int):
+        real_open = open
+        calls = {"n": 0}
+
+        def fake_open(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] <= refusals:
+                raise PermissionError(13, "Permission denied")
+            return real_open(*args, **kwargs)
+
+        return fake_open, calls
+
+    def test_a_windows_open_refused_for_a_moment_is_retried(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        _write_store(tmp_path, _store())
+        module = _load_script()
+        fake_open, calls = self._refusing_open(module, refusals=2)
+        monkeypatch.setattr(module, "open", fake_open, raising=False)
+        monkeypatch.setattr(module, "_WINDOWS", True)
+        monkeypatch.setattr(module, "time", SimpleNamespace(sleep=lambda _secs: None))
+
+        loops = module.load_loops(tmp_path / "autonudge.json")
+
+        assert calls["n"] == 3
+        assert [lp["id"] for lp in loops] == ["loop-1", "loop-2"]
+
+    def test_a_store_held_past_the_budget_still_raises(self, tmp_path: Path, monkeypatch) -> None:
+        _write_store(tmp_path, _store())
+        module = _load_script()
+        fake_open, calls = self._refusing_open(module, refusals=10**6)
+        monkeypatch.setattr(module, "open", fake_open, raising=False)
+        monkeypatch.setattr(module, "_WINDOWS", True)
+        monkeypatch.setattr(module, "time", SimpleNamespace(sleep=lambda _secs: None))
+
+        try:
+            module.load_loops(tmp_path / "autonudge.json")
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("a store held past the budget must still be unreadable")
+        assert calls["n"] == module._READ_ATTEMPTS
+
+    def test_off_windows_a_permission_error_is_not_retried(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        _write_store(tmp_path, _store())
+        module = _load_script()
+        fake_open, calls = self._refusing_open(module, refusals=1)
+        monkeypatch.setattr(module, "open", fake_open, raising=False)
+        monkeypatch.setattr(module, "_WINDOWS", False)
+
+        try:
+            module.load_loops(tmp_path / "autonudge.json")
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("POSIX: a permission error is a real access fault")
+        assert calls["n"] == 1

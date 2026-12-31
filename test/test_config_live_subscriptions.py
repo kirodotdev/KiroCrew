@@ -6,6 +6,7 @@ registered after a reload had already been dispatched.
 from __future__ import annotations
 
 import gc
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from config_live_helpers import (  # noqa: F401 -- fixtures are used by name
 
 from kiro_crew.config.live import ConfigChange, ConfigWatch
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # ── subscription lifecycle ────────────────────────────────────────────────
 
@@ -200,7 +202,7 @@ class TestOwnedAppliers:
         class Manager:
             def __init__(self) -> None:
                 self.cfgs: list[Any] = []
-                self._sub = w.watch_object(self, "agent.subagent_max_turns", "subagent")
+                self._sub = w.watch_object(self, "agent.subagent_max_credits", "subagent")
 
             def reconfigure(self, cfg: Any) -> None:
                 self.cfgs.append(cfg)
@@ -209,7 +211,7 @@ class TestOwnedAppliers:
         for degraded in ({"agent"}, {"subagent"}):
             cfg = replace(KiroCrewConfig(), _degraded_sections=frozenset(degraded))
             with caplog.at_level("WARNING", logger="kiro_crew.config.live"):
-                await w._dispatch(self._change(cfg, "agent.subagent_max_turns"))
+                await w._dispatch(self._change(cfg, "agent.subagent_max_credits"))
             assert "degraded" in caplog.text
         assert m.cfgs == []
         # A section it does not read from does not gate it, and neither does the
@@ -218,7 +220,7 @@ class TestOwnedAppliers:
         # process-long memory of a tear that has since been repaired.
         for degraded in ({"slack"}, {"*", "*config.json"}):
             cfg = replace(KiroCrewConfig(), _degraded_sections=frozenset(degraded))
-            await w._dispatch(self._change(cfg, "agent.subagent_max_turns"))
+            await w._dispatch(self._change(cfg, "agent.subagent_max_credits"))
             assert m.cfgs[-1] is cfg
         assert len(m.cfgs) == 2
 
@@ -304,9 +306,11 @@ class TestReplayOnRegistration:
     @staticmethod
     def _write_settled(path: Path, doc: dict) -> None:
         """Write *doc* and let the loader's migration write-back land now, so the
-        file's fingerprint afterwards is the one the watcher records."""
+        file's fingerprint afterwards is the one the watcher records. In a thread:
+        a load on the loop writes nothing."""
         _write(path, doc)
-        KiroCrewConfig.load()
+        with ThreadPoolExecutor(1) as pool:
+            pool.submit(KiroCrewConfig.load).result(FALLBACK_TIMEOUT_SECS)
 
     @pytest.mark.asyncio
     async def test_a_reload_that_missed_the_registration_is_replayed(self, cfg_file: Path) -> None:

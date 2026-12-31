@@ -14,7 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -22,7 +22,7 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 
 def load_workflow(name: str) -> dict[str, Any]:
     """One workflow document, parsed from source."""
-    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+    return load_yaml_file(WORKFLOWS / name)
 
 
 def verdict_script() -> str:

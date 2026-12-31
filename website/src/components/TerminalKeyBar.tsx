@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import { ClipboardPaste, Copy, TextSelect } from 'lucide-react'
-import { SOFT_KEYS, pressTerminalKey } from '../utils/terminalKeys'
+import { CTRL_KEY, SOFT_KEYS, pressTerminalKey, type TermKey } from '../utils/terminalKeys'
+import { latchTerminalCtrl } from '../utils/terminalRegistry'
 import { logicalLineBounds, logicalLineTop } from '../utils/terminalLogicalLine'
 import { copyWithOutcome, type CopyOutcome } from '../utils/clipboard'
 import { isTouchDevice } from '../utils/isTouchDevice'
 import { i18nT } from '../i18n/t'
+import { Btn } from './ui'
 
 /**
- * A row of soft keys for the keys a touch keyboard omits (Tab, Escape, arrows,
- * ^C). Rendered only on touch devices by the caller.
+ * A row of soft keys for the keys a touch keyboard omits (a sticky Ctrl, Tab,
+ * Escape, arrows, ^C). Rendered only on touch devices by the caller.
  *
  * This bar is also what keeps the right-swipe Tab gesture compliant: WCAG 2.5.1
  * requires every path-based gesture to have a single-pointer alternative, so the
@@ -149,6 +151,43 @@ export default function TerminalKeyBar({ term }: { term: Terminal }) {
     if (next) barTimer.current = setTimeout(() => setBarStatus(null), 4000)
   }
   const aliveRef = useRef(true)
+  // The sticky Ctrl: latched until the next key spends it (the data path calls
+  // back) or a second tap cancels it.
+  const [ctrlLatched, setCtrlLatched] = useState(false)
+  useEffect(() => {
+    // A paste is text, not a keypress. Capturing at the document spends the
+    // latch before xterm's own handler on the terminal turns the paste into data.
+    const onPaste = (e: ClipboardEvent) => {
+      if (!term.element?.contains(e.target as Node | null)) return
+      latchTerminalCtrl(term, null)
+      setCtrlLatched(false)
+    }
+    document.addEventListener('paste', onPaste, true)
+    return () => {
+      document.removeEventListener('paste', onPaste, true)
+      latchTerminalCtrl(term, null)
+    }
+  }, [term])
+  const toggleCtrl = () => {
+    // Before xterm opens, typing goes through a stand-in field, not its data path.
+    if (!term.textarea) return
+    // A keyboard press keeps focus on this button, where the next key would miss xterm.
+    if (!ctrlLatched) term.textarea.focus()
+    latchTerminalCtrl(term, ctrlLatched ? null : () => setCtrlLatched(false))
+    setCtrlLatched(!ctrlLatched)
+  }
+  // A bar key that sends input spends the latch itself: an arrow's Ctrl form is
+  // several bytes, which the data path leaves alone, a key an open completion
+  // menu claims sends nothing at all, and a one-letter paste is not a keypress.
+  const spendCtrl = () => {
+    latchTerminalCtrl(term, null)
+    setCtrlLatched(false)
+  }
+  const pressKey = (k: TermKey) => {
+    const withCtrl = ctrlLatched && k.key.startsWith('Arrow')
+    spendCtrl()
+    pressTerminalKey(term, withCtrl ? { ...k, ctrl: true } : k)
+  }
   // In-flight guard: a second tap while the clipboard read is pending would
   // issue a second read and a duplicate delivery into the PTY; a late success
   // could also clear a failure state the user has not read yet.
@@ -205,6 +244,7 @@ export default function TerminalKeyBar({ term }: { term: Terminal }) {
 
   const handlePaste = () => {
     if (busyRef.current) return
+    spendCtrl()
     // A denied permission, a non-secure context, and an empty clipboard must
     // all be VISIBLE: silently doing nothing reads as a broken key on exactly
     // the devices this bar exists for. The failed state reverts after a beat
@@ -242,6 +282,8 @@ export default function TerminalKeyBar({ term }: { term: Terminal }) {
         if (!text) { fail('paste_clipboard_empty'); return }
         busyRef.current = false
         showBar(null)
+        // Ctrl tapped while the read was pending must not turn the text into a chord.
+        spendCtrl()
         // term.paste routes through the same onData → PTY socket pipeline as
         // typing, converts newlines to carriage returns, and wraps the payload
         // in bracketed-paste markers whenever the running application enabled
@@ -543,12 +585,30 @@ export default function TerminalKeyBar({ term }: { term: Terminal }) {
       aria-label={i18nT('components.terminalKeyBar.terminal_keys')}
       className="flex shrink-0 items-center gap-1 border-t border-border py-1"
     >
-      {/* The key caps scroll in their OWN region (flex-1 min-w-0) so the
+      {/* The key caps scroll in their OWN region (flex-1) so the
           clipboard region stays pinned on-screen: at real phone widths
           (375–393px) the caps + Copy/Paste exceed the viewport, and a toolbar
           that scrolls as a whole hides the clipboard keys in the horizontal
-          overflow with no scroll affordance. */}
-      <div data-testid="terminal-key-caps" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+          overflow with no scroll affordance. The width floor fits the Ctrl key
+          and its divider, so both stay in view at 320px; the Select, Copy and
+          Paste labels truncate instead. */}
+      <div data-testid="terminal-key-caps" className="flex min-w-[4.5rem] flex-1 items-center gap-1 overflow-x-auto">
+      {/* The sticky Ctrl leads the caps as its own group, behind a divider: it
+          takes no width from the clipboard region at any phone width. */}
+      <div className="flex shrink-0 items-center border-r border-border pr-1">
+        {/* One width for both labels (6ch fits `ctrl +`), so latching moves nothing. */}
+        <Btn
+          type="button"
+          aria-label={CTRL_KEY.aria}
+          aria-pressed={ctrlLatched}
+          title={CTRL_KEY.aria}
+          onPointerDown={e => e.preventDefault()}
+          onClick={toggleCtrl}
+          className={`box-content flex w-[6ch] justify-center whitespace-nowrap px-2 py-1.5 font-mono ${ctrlLatched ? 'border-accent bg-accent/20 text-accent' : 'bg-bg-elevated active:bg-bg-hover'}`}
+        >
+          {CTRL_KEY.label}{ctrlLatched && ' +'}
+        </Btn>
+      </div>
       {SOFT_KEYS.map(k => {
         const Icon = k.icon
         return (
@@ -561,7 +621,7 @@ export default function TerminalKeyBar({ term }: { term: Terminal }) {
             // the on-screen keyboard, so tapping Tab would dismiss the very
             // keyboard the user is typing on.
             onPointerDown={e => e.preventDefault()}
-            onClick={() => pressTerminalKey(term, k)}
+            onClick={() => pressKey(k)}
             className="flex min-w-[2.25rem] shrink-0 items-center justify-center whitespace-nowrap rounded-md border border-border bg-bg-elevated px-2 py-1.5 font-mono text-[13px] text-text active:bg-bg-hover"
           >
             {Icon ? <Icon className="h-4 w-4" aria-hidden="true" /> : k.label}

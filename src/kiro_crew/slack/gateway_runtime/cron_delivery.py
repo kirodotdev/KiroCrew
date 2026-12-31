@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         LLMProvider,
         build_cron_ack_block,
         ensure_cron_slot,
+        escape_mrkdwn,
         inject_cron_result_to_dashboard,
         logger,
         prefetch_cron_history,
@@ -65,23 +66,40 @@ async def _deliver_cron_agent_result(
     *quiet_end* is the run's quiet end (``_cron_quiet_end``): it ended on
     ``nothing_to_do`` and wrote no reply, so it reports to no Bot thread. Every
     other leg delivers it as before.
+
+    A run reported to its Bot's thread is delivered by that report: only a
+    destination the job pinned still gets a post.
     """
-    if rh != job.last_posted_hash and self.dashboard_state:
-        # A changed result of a crewmate's scheduled turn reaches that crewmate's
-        # thread as one of its worker reports; an identical one, or a quiet end,
-        # wakes nobody.
+    from kiro_crew.cron_service.execution import runs_once
+    from kiro_crew.slack.retry import post_answer
+
+    # No later run tells the person a one-shot's result, so its notes wait on them, as a
+    # reminder does. A failed run only reports.
+    last_word = runs_once(job) and job.last_status != "error"
+    # One that is removed after such a run offers Done on them: an Acknowledge has no
+    # later run to apply to. A failed one is kept.
+    one_shot = {"one_shot": True} if job.delete_after_run and job.last_status != "error" else {}
+
+    async def _report_to_bot(text: str) -> bool:
+        # A crewmate's scheduled turn reaches that crewmate's thread as one of its
+        # worker reports; a quiet end, or a cron that is no crewmate's, wakes nobody.
         # The session's own MCP report rides along, so the report names a server
         # of the crewmate's that this scheduled turn could not use.
+        if not self.dashboard_state:
+            return False
         from kiro_crew.dashboard.mate_thread_wakes import note_cron_result, provider_mcp_payload
 
-        await note_cron_result(
+        return await note_cron_result(
             self.dashboard_state,
             job,
             session_key,
-            result_text,
+            text,
             mcp_report=provider_mcp_payload(client) if mcp_report is None else mcp_report,
             quiet_end=quiet_end,
         )
+
+    # Only a changed result reports; an identical one wakes nobody.
+    reported = rh != job.last_posted_hash and await _report_to_bot(result_text)
     # A silent job posts nothing, so it has no repeat to hold back and no reminder to send.
     if rh == job.last_posted_hash and not job.silent:
         job.consecutive_dupes += 1
@@ -94,6 +112,8 @@ async def _deliver_cron_agent_result(
                 f"Warning: Cron '{job.name}' has produced the same result"
                 f" {job.consecutive_dupes} times in a row:\n\n{result_text}"
             )
+            # The reminder goes where the result went: a crewmate's thread.
+            reported = await _report_to_bot(result_text)
         else:
             logger.info(
                 "Cron '%s': duplicate result #%d — suppressing delivery",
@@ -111,6 +131,7 @@ async def _deliver_cron_agent_result(
                     title,
                     redacted_for_dash,
                     meta={"job_id": job.id, "result_ts": job.last_result_ts},
+                    waits_on_person=last_word,
                 )
 
             sel().log_tool_invocation(
@@ -163,13 +184,23 @@ async def _deliver_cron_agent_result(
         # Delivered nowhere, but the next run's changed-result check above reads
         # this hash. No post time goes with it: should the job stop being silent,
         # a repeat of this unposted result is posted as a reminder, never held back.
-        job.last_posted_hash = rh
-        job.last_posted_at = 0.0
+        # An early run of a one-time job leaves no hash (_record_cron_delivery).
+        if not job.run_before_due:
+            job.last_posted_hash = rh
+            job.last_posted_at = 0.0
         return result_text
 
-    # A one-shot is removed after a run that did not fail, so its notes offer Done:
-    # an Acknowledge has no later run to apply to. A failed one is kept.
-    one_shot = {"one_shot": True} if job.delete_after_run and job.last_status != "error" else {}
+    # A crewmate reads its own scheduled turn's report and decides what to tell
+    # its owner, so that report is the delivery: the scheduling conversation and
+    # the owner's DM stand down, as after any confirmed delivery. A destination
+    # the job pinned (``channel``, or ``channel_type`` with ``target_id``) still
+    # gets its post, so a crewmate's job that should also post sets one. The
+    # owner's DM is never a pinned destination's fallback here: the report
+    # already reached the crewmate. A pinned destination advances the hash only
+    # after its own delivery succeeds, so a failed post is retried next run.
+    chat_pinned = bool(job.channel_type and job.target_id)
+    if reported and not (job.channel or chat_pinned):
+        self._record_cron_delivery(job, rh)
     if self.dashboard_state:
         # The line of a tab closed mid-run, whose folder and marks a re-mint restores.
         from kiro_crew.dashboard.cron_inject import stored_cron_line
@@ -288,6 +319,7 @@ async def _deliver_cron_agent_result(
             f"Cron: {safe_name}",
             redacted_for_dash,
             meta=notify_meta,
+            waits_on_person=last_word,
         )
     # The job's own caption replaces the default one on both chat legs ("" = none).
     caption = job.header if isinstance(job.header, str) else None
@@ -303,7 +335,7 @@ async def _deliver_cron_agent_result(
     # both. Every job that exists today has no channel origin, so
     # this is inert for current installs.
     channel_delivered = False
-    if not job.channel:
+    if not job.channel and (not reported or chat_pinned):
         channel_caption = f"Cron: {job.name}" if caption is None else caption
         try:
             channel_delivered = await self._deliver_cron_to_channel(
@@ -340,10 +372,12 @@ async def _deliver_cron_agent_result(
         # channel needs a ``cron:{id}`` -> creating-key edge instead,
         # which is its own change; half of it here would look like
         # parity without being it.
-    if self.slack and not channel_delivered:
+    if self.slack and not channel_delivered and (not reported or job.channel):
         try:
             # Retry only open_dm (transient Slack API errors).
-            # Delivery (post_blocks/post_message) is NOT retried to avoid duplicates.
+            # Delivery (post_blocks/post_message) is sent again only after a 429,
+            # which posted nothing; any other failure is NOT retried, to avoid
+            # duplicates.
             channel = job.channel
             dm_user = self._cron_dm_user(job)
             if not channel and dm_user:
@@ -395,7 +429,19 @@ async def _deliver_cron_agent_result(
                 # A table here stays bullets, on purpose, unlike an
                 # uncaptioned reply (post_reply_text): the mrkdwn caption
                 # and the ack button share the first part's section.
-                default_header = f"⏰ *Cron: {job.name}*\n\n"
+                #
+                # The name is redacted raw, then escaped: a tag-delimited
+                # credential pattern matches ``<``/``>``, never their entities.
+                # The sink's ``@`` defang breaks a bare ``@here``, which Slack
+                # parses in a mrkdwn section.
+                from kiro_crew.messaging.renderer import display_safe_for
+                from kiro_crew.platform.context import redact_via_context
+                from kiro_crew.slack.transport import SLACK_CAPABILITIES
+
+                shown_name = display_safe_for(
+                    job.name, SLACK_CAPABILITIES, redactor=redact_via_context
+                )
+                default_header = f"⏰ *Cron: {escape_mrkdwn(shown_name)}*\n\n"
                 if caption is None:
                     slack_header = default_header
                 else:
@@ -412,7 +458,10 @@ async def _deliver_cron_agent_result(
                         "text": {"type": "mrkdwn", "text": parts[0]},
                     },
                 ] + build_cron_ack_block(job.id)
-                parent_ts = await self.slack.post_blocks(channel, blocks, parts[0], job.thread_ts)
+                slack = self.slack
+                parent_ts = await post_answer(
+                    lambda: slack.post_blocks(channel, blocks, parts[0], job.thread_ts)
+                )
                 thread_root = job.thread_ts or parent_ts
                 # Store the thread so subagents can route replies here
                 # -- but CLAIM the thread for inbound routing only when
@@ -451,7 +500,7 @@ async def _deliver_cron_agent_result(
                     await self.sessions.set_channel(session_key, channel)
                 # Overflow parts as threaded follow-up messages
                 for part in parts[1:]:
-                    await self.slack.post_message(channel, part, thread_root)
+                    await post_answer(lambda: slack.post_message(channel, part, thread_root))
                 # Upload any extracted local images natively into the
                 # same thread (bytes travel, not the path — every gate
                 # in outbound_files was already applied). The reporting
@@ -487,6 +536,7 @@ async def _deliver_cron_agent_result(
                     f"Cron: {job.name}",
                     f"Warning: Job completed but Slack delivery failed: {exc_msg}",
                     meta={"job_id": job.id, **one_shot},
+                    waits_on_person=last_word,
                 )
     return result_text
 
@@ -500,6 +550,8 @@ async def _deliver_cron_reminder(self: GatewayOrchestrator, job: CronJob) -> str
     no channel leg delivered, or no leg at all, records a failed run, so a
     one-shot reminder is kept for its retry instead of consumed unseen.
     """
+    from kiro_crew.slack.retry import post_answer
+
     text, _ = redact_exfiltration_urls(job.message)
     text, _ = redact_credentials(text)
     job.set_run_result(text)
@@ -535,7 +587,8 @@ async def _deliver_cron_reminder(self: GatewayOrchestrator, job: CronJob) -> str
         meta: dict[str, str | bool] = {"job_id": job.id}
         if job.delete_after_run:
             meta["one_shot"] = True
-        self.dashboard_state.notify("cron", title, text, meta=meta)
+        # A reminder is what the person asked to be told, one-time or recurring.
+        self.dashboard_state.notify("cron", title, text, meta=meta, waits_on_person=True)
         bell = True
     delivered = False
     if not job.channel:
@@ -557,12 +610,24 @@ async def _deliver_cron_reminder(self: GatewayOrchestrator, job: CronJob) -> str
                 channel = await self._open_dm_with_retry(dm_user, job.name)
             if channel:
                 # A table stays bullets here too: the mrkdwn caption leads the post.
-                parts = render_for_slack(
-                    text, limit=_CRON_MSG_LIMIT, header=f"⏰ *Reminder: {job.name}*\n\n"
+                # The name is redacted raw, then escaped, as the result caption.
+                from kiro_crew.messaging.renderer import display_safe_for
+                from kiro_crew.platform.context import redact_via_context
+                from kiro_crew.slack.transport import SLACK_CAPABILITIES
+
+                shown_name = display_safe_for(
+                    job.name, SLACK_CAPABILITIES, redactor=redact_via_context
                 )
-                root = await self.slack.post_message(channel, parts[0], job.thread_ts)
+                header = f"⏰ *Reminder: {escape_mrkdwn(shown_name)}*\n\n"
+                parts = render_for_slack(text, limit=_CRON_MSG_LIMIT, header=header)
+                slack = self.slack
+                root = await post_answer(
+                    lambda: slack.post_message(channel, parts[0], job.thread_ts)
+                )
                 for part in parts[1:]:
-                    await self.slack.post_message(channel, part, job.thread_ts or root)
+                    await post_answer(
+                        lambda: slack.post_message(channel, part, job.thread_ts or root)
+                    )
                 delivered = True
         except Exception:
             slack_failed = True

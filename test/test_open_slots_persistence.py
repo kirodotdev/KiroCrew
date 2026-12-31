@@ -834,7 +834,7 @@ def test_pre_restore_transient_seed_read_failure_preserves_seed(tmp_path, monkey
 
     monkeypatch.setattr(
         _persistence_for(state),
-        "_read_persisted_open_slot_keys",
+        "_read_persisted_open_slots",
         lambda path: None,
     )
 

@@ -320,7 +320,8 @@ def _rewrite_first_credit(path) -> None:
     path.write_bytes(data[:index] + b'"credits":0.7' + data[index + len(b'"credits":0.5') :])
     # A distinct mtime, set explicitly: a same-size write inside one coarse timestamp tick
     # would otherwise leave the file's fingerprint unchanged.
-    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+    # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
 
 
 def test_a_legacy_unit_edited_deep_then_appended_is_detected(work):

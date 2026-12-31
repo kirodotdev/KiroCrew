@@ -21,6 +21,7 @@ import NoticeCard from '../NoticeCard'
 import { isProjectHooksNotice } from '../projectHooksNoticeMatch'
 import { formatTs, quoteMessageFor, renderAssistantBubble, type MessageRenderer } from '../../../app-sdk/messageRenderers'
 import UserMessage from '../UserMessage'
+import { resolveWakeCard } from '../RecoveryCard'
 import { renderUserContent } from '../ChatPageMessageContent'
 import { fmtMessageTimeFull } from '../messageTime'
 import { createTranscriptRenderers } from '../transcriptRenderers'
@@ -54,9 +55,9 @@ export function createCrewWindowRenderers(o: {
   name: string
   key: string
   canRewind: (m: ChatMessage) => boolean
-  /** Edit & Resend on a user row: rewind the peer's session to `ts`. */
+  /** Edit & Resend on a user row: rewind the peer's session to `ts`, or to the row's id `mid` when the chat has archived rows. */
   /** `false`: not taken now (the peer is busy); the bubble keeps its editor open. */
-  onRewind: (ts: string, content: string) => boolean
+  onRewind: (ts: string, content: string, mid?: string) => boolean
   /** The reply that offers Regenerate (the newest, on an idle turn), or null. */
   regenerateRow: ChatMessage | null
   onRegenerate: () => void
@@ -75,6 +76,7 @@ export function createCrewWindowRenderers(o: {
     {
       id: 'user',
       roles: ['user'],
+      match: m => resolveWakeCard(m) === null,
       // The local chat's bubble and hover row (Quote, Copy, and Edit & Resend
       // while it can rewind; More only for app actions). No copy link or pin:
       // each names a session or record on THIS machine.
@@ -84,13 +86,13 @@ export function createCrewWindowRenderers(o: {
           meta={m.meta}
           timestamp={formatTs(m.ts)}
           timestampTitle={fmtMessageTimeFull(m.ts)}
-          renderContent={(c, mt) => renderUserContent({ content: c, meta: mt })}
+          renderContent={(c, mt) => renderUserContent({ content: c, meta: mt, remoteFiles: true })}
           canEdit={o.canRewind(m)}
           slotRunning={ctx.running}
           messageIndex={ctx.index}
           continuesRun={continuesAuthorRun(ctx.messages, ctx.index)}
           messageTs={m.ts || ''}
-          onEditResend={(_i, ts, content) => o.onRewind(ts, content)}
+          onEditResend={(_i, ts, content) => o.onRewind(ts, content, typeof m.meta?.mid === 'string' ? m.meta.mid : undefined)}
           onQuoteMessage={quoteMessageFor(m, ctx, 'user')}
           onJumpToQuote={ctx.onJumpToQuote}
           onJumpToQuotedText={ctx.onJumpToQuotedText}
