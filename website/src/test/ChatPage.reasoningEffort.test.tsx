@@ -19,6 +19,7 @@ vi.mock('../hooks/useVoiceInput', () => ({ useVoiceInput: () => ({ recording: fa
 
 import ChatInput, { REASONING_EFFORT_PROVIDERS, EFFORT_LABEL_KEY, modelSupportsEffort } from '../components/ChatInput'
 import ReasoningEffortDropdown from '../components/ReasoningEffortDropdown'
+import { supportsEffort } from '../providers/modelRegistry'
 import { pendingSlotSwitchTarget, performSlotSwitch, SWITCH_CONFIRM_TIMEOUT_MS } from '../lib/slotSwitch'
 
 beforeEach(() => { vi.clearAllMocks() })
@@ -95,7 +96,7 @@ describe('ChatInput reasoning effort on the model chip', () => {
     const chip = screen.getByTestId('composer-model-chip')
     expect(chip).toHaveTextContent(/^claude-opus-4\.7·High$/)
     expect(chip).toHaveAccessibleName(
-      'This session runs on the default model (claude-opus-4.7). It has no model of its own, so it changes if the default does. Click to pin one. · Reasoning effort: Default · High',
+      'This session runs on the default model (claude-opus-4.7) and changes when the default does. Click to pin one. · Reasoning effort: Default · High',
     )
   })
 
@@ -171,8 +172,9 @@ describe('ChatInput reasoning effort on the model chip', () => {
     expect(modelSupportsEffort('glm-5')).toBe(false)
   })
 
-  it('modelSupportsEffort offers Ergo, which no registry row lists', () => {
-    expect(modelSupportsEffort('amazon-ergo')).toBe(true)
+  it('modelSupportsEffort offers no level for Ergo, which reasons at one fixed effort', () => {
+    expect(modelSupportsEffort('amazon-ergo')).toBe(false)
+    expect(supportsEffort('amazon-ergo')).toBe(false)
   })
 
   it('modelSupportsEffort offers Haiku 5.5 and later, never older Haiku (#26173)', () => {

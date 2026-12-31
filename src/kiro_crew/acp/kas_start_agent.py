@@ -76,6 +76,15 @@ def _start_agent() -> dict[str, Any]:
     }
 
 
+def is_start_agent(entry: Any) -> bool:
+    """Whether *entry* is the start agent this module appends.
+
+    By its whole content: an entry that only carries the id (a sub-agent target the
+    user named that way) declares what its author gave it, servers included.
+    """
+    return bool(entry == _start_agent())
+
+
 def with_start_agent(batch: list[Any]) -> list[Any] | None:
     """*batch* with the start agent appended, or ``None`` to start in the own agent.
 
@@ -130,7 +139,7 @@ def parking_load(params: dict[str, Any]) -> dict[str, Any] | None:
     batch = kiro.get("customAgents")
     if not isinstance(batch, list) or len(batch) < 2 or not isinstance(batch[0], dict):
         return None
-    if batch[-1] != _start_agent():
+    if not is_start_agent(batch[-1]):
         return None
     own = {key: value for key, value in batch[0].items() if key != "mcpServers"}
     own["includeMcpJson"] = False

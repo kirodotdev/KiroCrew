@@ -25,6 +25,15 @@ describe('noteTerminalRun', () => {
     expect(JSON.parse(fetchMock.mock.calls[0][1].body).reason).toBe('')
   })
 
+  it('names the terminal tab when one is given', () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+    noteTerminalRun('chat-main', { command: 'ls', outcome: 'ran', source: 'composer', sessionId: 't-1' })
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      command: 'ls', outcome: 'ran', reason: '', source: 'composer', session_id: 't-1',
+    })
+  })
+
   it('sends nothing without a slot or a command', () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)

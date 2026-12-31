@@ -1,4 +1,4 @@
-"""Restart keeps --headless: it reads the live gateway's argv with the gateway parser."""
+"""Restart keeps the gateway's flags: it reads the live one's argv with the gateway parser."""
 
 import argparse
 import os
@@ -158,7 +158,12 @@ _WIN_PY = '"C:\\Program Files\\Python312\\python.exe"'
         ["/usr/bin/python3", "-P", "-m", "kiro_crew", "gateway", "--port", "7000", "--headless"],
         ["/opt/kc/.venv/bin/python3", "/opt/kc/.venv/bin/kirocrew", "gateway", "--headless"],
         ["/home/a b/.kiro/crew/launcher", "gateway", "--headless"],
-        [_WIN_PY, '"C:\\Users\\a b\\kc\\Scripts\\kirocrew.exe"', "gateway", "--headless"],
+        [
+            "C:\\Program Files\\Python312\\python.exe",
+            "C:\\a b\\kirocrew.exe",
+            "gateway",
+            "--headless",
+        ],
         # A `gateway` element after the subcommand is a value, not the subcommand.
         ["kirocrew", "gateway", "--seed", "gateway", "--headless"],
         # Another build's arguments, which this parser does not know.
@@ -200,6 +205,25 @@ def test_an_ordinary_holder_is_restarted_ordinary(restart, holder, argv):
 
 
 @pytest.mark.parametrize(
+    ("given", "kept"),
+    [
+        (["--no-open"], ["--no-open"]),
+        (["--no-tunnel", "--no-open"], ["--no-open", "--no-tunnel"]),
+        (["--no-crons", "--headless"], ["--no-crons", "--headless"]),
+        (["--no-op", "--seed", "x --no-crons"], ["--no-open"]),
+        # A launch grant is given by hand at each start.
+        (["--approval", "yolo", "--no-open"], ["--no-open"]),
+        ([], []),
+    ],
+)
+def test_what_the_gateway_was_started_without_stays_off(restart, holder, given, kept):
+    """A restart that lost --no-open opened a browser tab on every restart."""
+    holder.argv = ["kirocrew", "gateway", "--port", "7000", *given]
+    argv = replacement_argv(restart)
+    assert argv[argv.index("gateway") + 1 :] == ["--port", "7000", *kept]
+
+
+@pytest.mark.parametrize(
     "argv",
     [
         None,  # the read failed
@@ -214,24 +238,14 @@ def test_an_unreadable_holder_is_restarted_ordinary_with_a_warning(restart, hold
     assert holder.reads == [UNALLOCATABLE_PID]  # read once, no retry
 
 
-@pytest.mark.parametrize(
-    "argv",
-    [
-        # The PowerShell read failed, timed out, or gave a line that does not split
-        # (``test_process_argv_splits_the_windows_command_line``).
-        None,
-        # A quote after ``gateway`` in a Windows split.
-        ["kirocrew.exe", "gateway", "--seed", '"a', 'b"', "--headless"],
-    ],
-)
 def test_a_windows_gateway_whose_command_line_is_unreadable_still_restarts(
-    restart, holder, monkeypatch, capsys, argv
+    restart, holder, monkeypatch, capsys
 ):
     """Windows: the lock hides the stamp, the run record names the pid, the read fails."""
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
     holder.holder = _HELD_UNNAMED
     holder.record = UNALLOCATABLE_PID + 5
-    holder.argv = argv
+    holder.argv = None
     assert_warned_and_restarted_ordinary(restart, capsys)
     assert holder.reads == [UNALLOCATABLE_PID + 5]
 
@@ -241,17 +255,12 @@ def test_a_readable_ordinary_gateway_restarts_without_a_warning(restart, holder,
     assert capsys.readouterr().err == ""
 
 
-@pytest.mark.parametrize("windows", [True, False])
-def test_a_quote_is_unreadable_only_in_a_windows_split(monkeypatch, windows):
-    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+def test_a_quote_is_an_ordinary_character_of_a_value():
     quoted = cli_restart_headless.argv_headless(["kirocrew", "gateway", "--seed", '"x --headless"'])
     headless = cli_restart_headless.argv_headless(
         ["kirocrew", "gateway", "--seed", 'a"b', "--headless"]
     )
-    if windows:
-        assert (quoted, headless) == (None, None)
-    else:
-        assert (quoted, headless) == (False, True)
+    assert (quoted, headless) == (False, True)
 
 
 def test_no_live_holder_restarts_as_before(restart, holder):
@@ -372,6 +381,7 @@ def test_the_home_lock_is_held_for_the_whole_gateway_run(monkeypatch, run_fails)
     lock_cls = MagicMock()
     held = MagicMock()
     held.release.side_effect = lambda: order.append("release")
+    failure = RuntimeError("gateway run failed")
 
     def acquire():
         order.append("acquire")
@@ -380,7 +390,7 @@ def test_the_home_lock_is_held_for_the_whole_gateway_run(monkeypatch, run_fails)
     def run(*args, **kwargs):
         order.append("run")
         if run_fails:
-            raise RuntimeError("gateway run failed")
+            raise failure
 
     lock_cls.return_value.acquire.side_effect = acquire
     monkeypatch.setattr(sys, "argv", ["kirocrew", "gateway"])
@@ -394,12 +404,43 @@ def test_the_home_lock_is_held_for_the_whole_gateway_run(monkeypatch, run_fails)
 
         try:
             main()
-        except (SystemExit, RuntimeError):
-            pass
+        except RuntimeError as exc:
+            # Only the fake run's own failure, by identity. Any other error, a
+            # SystemExit or a RuntimeError before the lock included, fails the test
+            # as itself instead of as an empty ``order``.
+            if exc is not failure:
+                raise
         finally:
             _stop_log_queue_listener()
 
     assert order == ["acquire", "run", "release"]
+
+
+@pytest.mark.parametrize(
+    ("step", "error", "run_fails"),
+    [
+        ("_install_child_watcher", SystemExit(0), True),
+        ("_install_child_watcher", SystemExit("refused before the lock"), True),
+        ("_install_child_watcher", RuntimeError("gateway run failed"), True),
+        ("_sign_in_after_refusal", RuntimeError("failed after the release"), False),
+    ],
+    ids=["exit-0", "exit-with-a-message", "the-run-failure-text", "after-the-release"],
+)
+def test_any_other_error_fails_the_home_lock_check_as_itself(monkeypatch, step, error, run_fails):
+    """Positive control: only the fake run's own failure is absorbed by the check above.
+
+    ``_install_child_watcher`` is the last step before the lock is taken and
+    ``_sign_in_after_refusal`` the first after it is released, so a start that never
+    reached the lock, or failed after it, is reported by its own error.
+    """
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(cli, step, fail)
+    with pytest.raises(type(error)) as raised:
+        test_the_home_lock_is_held_for_the_whole_gateway_run(monkeypatch, run_fails)
+    assert raised.value is error
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
@@ -434,9 +475,13 @@ def test_process_argv_reads_the_darwin_vector(monkeypatch, argv):
         ("", None),
         (
             f"{_WIN_PY} -P -m kiro_crew gateway --headless",
-            [_WIN_PY, "-P", "-m", "kiro_crew", "gateway", "--headless"],
+            [_WIN_PY.strip('"'), "-P", "-m", "kiro_crew", "gateway", "--headless"],
         ),
-        ('kirocrew.exe gateway --seed "x', None),
+        # The update helper quotes every argument of the gateway it starts.
+        (
+            f'{_WIN_PY} "-m" "kiro_crew" "gateway" "--seed" "a b" "--no-open"',
+            [_WIN_PY.strip('"'), "-m", "kiro_crew", "gateway", "--seed", "a b", "--no-open"],
+        ),
     ],
 )
 def test_process_argv_splits_the_windows_command_line(monkeypatch, line, argv):

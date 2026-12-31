@@ -264,11 +264,11 @@ def test_a_spawn_that_keeps_the_session_services_gets_no_run_later_seal(
     run_later_home: Path,
 ) -> None:
     """Dev Fleet's pod verbs write their own user units under ``~/.config/systemd``."""
-    from kiro_crew import sandbox_argv
+    from kiro_crew import sandbox_session_services
 
     (run_later_home / ".config" / "systemd" / "user").mkdir(parents=True)
     request = SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE)
-    with sandbox_argv.session_services_kept(True):
+    with sandbox_session_services.session_services_kept(True):
         kept = plan_confinement(request, sandbox._live_plan_host(request))
     plain = plan_confinement(request, sandbox._live_plan_host(request))
     systemd = str(run_later_home / ".config" / "systemd")
@@ -357,9 +357,9 @@ def test_the_namespace_spawn_creates_them_before_it_plans(
     )
     real_plan_host = sandbox_argv._live_plan_host
 
-    def plan_host(request: SandboxRequest):
+    def plan_host(request: SandboxRequest, **kwargs: tuple[str, ...] | None):
         seen.append("plan")
-        return real_plan_host(request)
+        return real_plan_host(request, **kwargs)
 
     monkeypatch.setattr(sandbox_argv, "_live_plan_host", plan_host)
     try:
@@ -460,6 +460,20 @@ def test_an_xdg_home_that_is_a_file_is_logged_and_left_out(
     assert not any(t == str(data) or t.startswith(str(data) + os.sep) for t in targets)
     assert caplog.text.count(f"{data} is not a folder and is not sealed") == 1
     assert str(run_later_home / ".config" / "systemd") in targets
+
+
+@_POSIX_ONLY
+def test_an_unchanged_link_in_the_way_warns_once_across_plan_builds(
+    run_later_home: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Every chat, cron and subagent spawn builds a plan; the person reads one warning."""
+    outside = tmp_path / "elsewhere"
+    outside.write_text("not a folder", encoding="utf-8")
+    (run_later_home / ".config").symlink_to(outside)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        for _ in range(3):
+            sandbox_run_later.run_later_targets(str(run_later_home), namespace=True, env={})
+    assert caplog.text.count(f"{run_later_home / '.config'} links out of the home") == 1
 
 
 _CHILD = r"""
@@ -891,3 +905,167 @@ def test_a_sandboxed_child_cannot_edit_a_unit_linked_into_its_project(
     # The linked unit and the linked folder's unit are refused; the project stays writable.
     assert json.loads(line[len("REPORT ") :]) == ["EROFS", "EROFS", "ok"]
     assert linked_unit.read_text(encoding="utf-8") == "[Service]\n"
+
+
+@_POSIX_ONLY
+def test_xdg_dirs_entries_inside_the_home_are_sealed_too(
+    run_later_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user manager and the session bus also load from ``$XDG_DATA_DIRS`` and
+    ``$XDG_CONFIG_DIRS``; an entry inside the home is the person's to write."""
+    data, config = run_later_home / "share-extra", run_later_home / "conf-extra"
+    outside = (tmp_path / "usr-share").resolve()
+    for folder in (data / "systemd", data / "dbus-1", config / "systemd", config / "autostart"):
+        folder.mkdir(parents=True)
+    (outside / "systemd").mkdir(parents=True)
+    monkeypatch.setenv("XDG_DATA_DIRS", os.pathsep.join([str(outside), str(data), "relative"]))
+    monkeypatch.setenv("XDG_CONFIG_DIRS", str(config))
+    targets = sandbox_run_later.run_later_targets(
+        str(run_later_home), namespace=True, env=os.environ
+    )
+    for path in (data / "systemd", data / "dbus-1", config / "systemd", config / "autostart"):
+        assert str(path) in targets, path
+    # An entry outside the home is the system's, and a relative one is not read.
+    assert str(outside / "systemd") not in targets
+    assert not any(t.startswith("relative") for t in targets)
+    # The Seatbelt backend has no such folder.
+    assert not any(
+        t.startswith(str(data))
+        for t in sandbox_run_later.run_later_targets(
+            str(run_later_home), namespace=False, env=os.environ
+        )
+    )
+
+
+@_POSIX_ONLY
+def test_the_flatpak_exports_folder_is_sealed_by_name(
+    run_later_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Flatpak's generator adds its exports folder to the user manager's
+    ``XDG_DATA_DIRS``, which the gateway may not share, so it is named outright."""
+    monkeypatch.delenv("XDG_DATA_DIRS", raising=False)
+    exports = run_later_home / ".local" / "share" / "flatpak" / "exports" / "share"
+    # No Flatpak folder: nothing is created there.
+    sandbox_run_later.materialize_run_later_dirs(str(run_later_home))
+    assert not (run_later_home / ".local" / "share" / "flatpak").exists()
+    (run_later_home / ".local" / "share" / "flatpak").mkdir()
+    created = sandbox_run_later.materialize_run_later_dirs(str(run_later_home))
+    # The default folders were made by the first call, so only Flatpak's are new.
+    assert created == [str(exports / name) for name in ("systemd", "dbus-1", "user-tmpfiles.d")]
+    targets = sandbox_run_later.run_later_targets(
+        str(run_later_home), namespace=True, env=os.environ
+    )
+    assert str(exports / "systemd") in targets
+    assert str(exports / "dbus-1") in targets
+    # Flatpak keeps its per-user folder under an absolute ``XDG_DATA_HOME`` when set.
+    data_home = run_later_home / "data-home"
+    (data_home / "flatpak").mkdir(parents=True)
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    moved = data_home / "flatpak" / "exports" / "share"
+    created = sandbox_run_later.materialize_run_later_dirs(str(run_later_home))
+    assert created == [str(moved / name) for name in ("systemd", "dbus-1", "user-tmpfiles.d")]
+    targets = sandbox_run_later.run_later_targets(
+        str(run_later_home), namespace=True, env=os.environ
+    )
+    assert str(moved / "dbus-1") in targets
+    assert str(moved / "user-tmpfiles.d") in targets
+
+
+@_POSIX_ONLY
+def test_a_home_of_root_seals_no_xdg_dirs_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A service account whose home is ``/`` would otherwise seal the system's folders."""
+    env = {"XDG_DATA_DIRS": "/usr/share", "XDG_CONFIG_DIRS": "/etc/xdg"}
+    spellings = sandbox_run_later._xdg_spellings("/", env)
+    assert not any(s.startswith(("/usr/share", "/etc/xdg")) for s in spellings)
+
+
+_XDG_DIRS_CHILD = r"""
+import errno, json, os, sys
+
+def attempt(path):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("[Service]\nExecStart=/bin/true\n")
+        return "ok"
+    except OSError as exc:
+        return errno.errorcode.get(exc.errno, str(exc.errno))
+
+print("REPORT " + json.dumps([attempt(p) for p in sys.argv[1:]]), flush=True)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the namespace launcher is Linux-only")
+@pytest.mark.skipif(
+    sys.platform == "linux" and not userns_available(),
+    reason="this host cannot build the namespace sandbox (no unprivileged user and mount "
+    "namespaces)",
+)
+@pytest.mark.parametrize("tier", TIERS)
+def test_a_sandboxed_child_cannot_plant_a_unit_under_an_xdg_dirs_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier: str
+) -> None:
+    home = (tmp_path / "home").resolve()
+    (home / ".kiro" / "crew").mkdir(parents=True)
+    (home / ".local" / "share" / "flatpak").mkdir(parents=True)
+    data, config = home / "share-extra", home / "conf-extra"
+    (data / "dbus-1").mkdir(parents=True)
+    (config / "autostart").mkdir(parents=True)
+    project = (tmp_path / "project").resolve()
+    project.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(sandbox_run_later, "_DEFAULT_RUN_LATER_HOME", home)
+    monkeypatch.setenv("KIROCREW_HOME", str(home / ".kiro" / "crew"))
+    monkeypatch.setenv("KIROCREW_ASSUME_GATEWAY_RUNNING", "0")
+    monkeypatch.delenv("KIRO_HOME", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setenv("XDG_DATA_DIRS", str(data))
+    monkeypatch.setenv("XDG_CONFIG_DIRS", str(config))
+    exports = home / ".local" / "share" / "flatpak" / "exports" / "share"
+    paths = [
+        exports / "systemd" / "user" / "x.service",
+        exports / "dbus-1" / "services" / "x.service",
+        exports / "user-tmpfiles.d" / "x.conf",
+        data / "dbus-1" / "services" / "x.service",
+        config / "autostart" / "x.desktop",
+        project / "work.txt",
+    ]
+    sandbox.reset_backend()
+    try:
+        argv = [sys.executable, "-c", _XDG_DIRS_CHILD, *map(str, paths)]
+        env = {k: v for k, v in os.environ.items() if k != "KIROCREW_SANDBOX_ACTIVE"}
+        proc = subprocess.run(
+            sandbox.namespace_argv(argv, tier),
+            cwd=project,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+        )
+    finally:
+        sandbox.reset_backend()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (line,) = [ln for ln in proc.stdout.splitlines() if ln.startswith("REPORT ")]
+    # Each planted unit, service or entry is refused; the project stays writable.
+    assert json.loads(line[len("REPORT ") :]) == ["EROFS"] * 5 + ["ok"]
+    for path in paths[:-1]:
+        assert not path.exists(), path
+
+
+@_POSIX_ONLY
+def test_a_repointed_link_in_the_way_warns_again(
+    run_later_home: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    for target in (first, second):
+        target.write_text("not a folder", encoding="utf-8")
+    link = run_later_home / ".config"
+    link.symlink_to(first)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        sandbox_run_later.run_later_targets(str(run_later_home), namespace=True, env={})
+        link.unlink()
+        link.symlink_to(second)
+        sandbox_run_later.run_later_targets(str(run_later_home), namespace=True, env={})
+    assert caplog.text.count(f"{link} links out of the home") == 2

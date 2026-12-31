@@ -3,8 +3,9 @@
 Three subcommands:
 
 * ``doctor [--json]`` — platform support, the keystone primary enable, and the
-  ADVISORY macOS permission probe. ``--json`` is the machine form the dashboard
-  shells out for its Settings permission rows, which is how the native
+  ADVISORY macOS permission probe, plus on a Linux computer with no desktop session
+  the private desktop's setting and missing programs. ``--json`` is the machine form
+  the dashboard shells out for its Settings permission rows, which is how the native
   accessibility probe stays OUT of the gateway process: a ctypes fault in a
   short-lived subprocess costs one diagnostic, while the same fault in-gateway
   would take down every session, the cron scheduler, the Slack socket and every
@@ -88,11 +89,13 @@ from kiro_crew.computer_use.responsible import (
 from kiro_crew.computer_use.types import (
     ERROR_PREFIX,
     PERMISSION_UNKNOWN,
+    PLATFORM_LINUX,
     PLATFORM_MACOS,
     STATE_KEY_ENABLED,
     TOOL_LIST_APPS,
 )
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.terminal_safe import strip_control_characters
 
 logger = logging.getLogger(__name__)
 
@@ -182,7 +185,14 @@ def _responsible_reading() -> dict[str, str]:
         logger.debug("doctor: gateway lock probe failed", exc_info=True)
     subject = SUBJECT_GATEWAY if gateway_pid else SUBJECT_COMMAND
     app = permissions.responsible_app(gateway_pid or os.getpid())
-    return {**app.as_dict(), KEY_SUBJECT: subject}
+    return {KEY_KIND: app.kind, KEY_NAME: app.name, KEY_SUBJECT: subject}
+
+
+# The report key ``doctor`` adds on a Linux computer where the private desktop applies:
+# its keystone setting, the programs it needs that are missing, and how to install them.
+# This process never owns the desktop, so its running state is shown only in Settings.
+REPORT_KEY_PRIVATE_DESKTOP = "private_desktop"
+TEXT_GATEWAY_OWNS = "The gateway owns the private desktop; its state is in Settings > Computer Use."
 
 
 def _session_key() -> str:
@@ -207,8 +217,9 @@ _CALL_KEYS: frozenset[str] = frozenset({_CALL_KEY_TOOL, _CALL_KEY_ARGS})
 _USAGE = """kirocrew computer — desktop automation (computer use) diagnostics
 
 Commands:
-  doctor           Show platform support, whether computer use is enabled, and
-                   the macOS Accessibility / Screen Recording permission hints
+  doctor           Show platform support, whether computer use is enabled, the
+                   macOS Accessibility / Screen Recording permission hints, and on
+                   Linux with no desktop session the private desktop's setting
   doctor --json    The same report as JSON
   apps             List applications with an on-screen window
   call <tool> [key=value ...]
@@ -221,10 +232,10 @@ Commands:
                    Use this on Windows (PowerShell, cmd.exe); the single-quoted
                    --calls form is for POSIX shells (bash, zsh)
   call ... --json  Emit the replies as a JSON array instead of prose
-  setup            Show Computer Use's setup state (driver, install, session,
-                   last check) as JSON. Read-only: installing the driver and
-                   running the check are done in Settings. The session is this
-                   shell's own, which can differ from the gateway's
+  setup            Show Computer Use's setup state (driver, session, last
+                   check) as JSON. Read-only: the check runs in Settings.
+                   The session is this shell's own, which can differ from
+                   the gateway's
 
 A key=value argument is parsed as JSON when it can be (element_index=3,
 screenshot=false, x=120.5) and kept as a plain string otherwise (app=Finder).
@@ -283,8 +294,8 @@ def _cmd_doctor(*, as_json: bool) -> None:
 
     print(f"Platform:      {report['platform']}")
     if report["supported"] and report["reason"]:
-        # Supported with a reason is a setup state (a session with no desktop, a
-        # driver not installed yet): every call refuses with that reason, so a bare
+        # Supported with a reason is a setup state (a session with no desktop, or
+        # one the driver cannot use): every call refuses with that reason, so a bare
         # "yes" would say the opposite of what the next call does.
         print(f"Supported:     yes, but no call runs until this is fixed: {report['reason']}")
     elif report["supported"]:
@@ -300,6 +311,15 @@ def _cmd_doctor(*, as_json: bool) -> None:
             else "Use the Kiro CLI backend."
         )
         print(f"Chat backend:  {withheld_on} chats do not load these tools. {remedy}")
+    private = report.get(REPORT_KEY_PRIVATE_DESKTOP)
+    if private:
+        print()
+        print(f"Private desktop: {'on' if private['on'] else 'off'}")
+        if private["missing"]:
+            print(f"  Missing programs: {', '.join(private['missing'])}")
+        if private["install_hint"]:
+            print(f"  {private['install_hint']}")
+        print(f"  {TEXT_GATEWAY_OWNS}")
 
     perms = report["permissions"]
     if report["platform"] == "macos":
@@ -347,6 +367,7 @@ def build_doctor_report() -> dict:
     platform_id = platform_id_for_current_os()
 
     enabled = False
+    state: dict = {}
     try:
         # One read: ``is_enabled`` fails soft to off, so a present file it could not use
         # is named here from the same read the enable comes from.
@@ -396,7 +417,35 @@ def build_doctor_report() -> dict:
     withheld_on = _backend_withholding_tools() if enabled else None
     if withheld_on:
         report[REPORT_KEY_WITHHELD_ON_BACKEND] = withheld_on
+    private = _private_desktop_report(state)
+    if private is not None:
+        report[REPORT_KEY_PRIVATE_DESKTOP] = private
     return report
+
+
+def _private_desktop_report(state: dict) -> "dict[str, Any] | None":
+    """The private desktop's part of the report, or ``None`` where it does not apply.
+
+    Only on Linux, and only while the key is on or no desktop session the built-in
+    driver can use is found here: a real desktop always wins. Read from
+    the host through this process's owner, which is never armed here, so nothing
+    starts. ``None`` on any failure: this part is advice, and the probe it rides in must
+    still answer.
+    """
+    if platform_id_for_current_os() != PLATFORM_LINUX:
+        return None
+    try:
+        from kiro_crew.computer_use import private_desktop, private_desktop_setup
+
+        on = enable_state.virtual_desktop(state)
+        checked = private_desktop_setup.host_check(private_desktop.get_shared(), on, fresh=False)
+    except Exception:
+        logger.debug("computer doctor: private desktop check unreadable", exc_info=True)
+        return None
+    if checked is None:
+        return None
+    found, _offered = checked
+    return {"on": on, "missing": list(found.missing), "install_hint": found.install_hint}
 
 
 def _backend_withholding_tools() -> str | None:
@@ -447,6 +496,15 @@ def _state_path() -> object:
         return "(unresolved)"
 
 
+def _terminal_text(text: str) -> str:
+    """A tool reply as the terminal is given it: no control characters, no CR.
+
+    Window titles and accessibility text are the apps' own, so a code in one would
+    drive the terminal; newlines and tabs stay, so the rendered rows keep their shape.
+    """
+    return strip_control_characters(text).replace("\r", "")
+
+
 def _cmd_apps() -> None:
     """Print the on-screen application list, through the SAME gate as ``call``.
 
@@ -463,7 +521,7 @@ def _cmd_apps() -> None:
     the TCC state and the agent spec's backend projection, never the window list)
     is still the ungated way to find out why the feature is off.
     """
-    print(tools.dispatch_tool(TOOL_LIST_APPS, {}, session_key=_session_key()))
+    print(_terminal_text(tools.dispatch_tool(TOOL_LIST_APPS, {}, session_key=_session_key())))
 
 
 def _cmd_call(argv: list[str]) -> None:
@@ -517,7 +575,7 @@ def _cmd_call(argv: list[str]) -> None:
                 # Only label in a batch: a single call's reply should be pasteable
                 # as-is, and a header would corrupt a copy of the rendered tree.
                 print(f"── {position + 1}/{len(results)} {entry[_CALL_KEY_TOOL]} ──")
-            print(entry["text"])
+            print(_terminal_text(str(entry["text"])))
     if failed:
         sys.exit(_EXIT_PROBLEM)
 

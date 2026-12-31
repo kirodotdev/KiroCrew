@@ -12,30 +12,39 @@
  * switcher tab does, and then that bot's own page inside it (#41490): the pane
  * gets the bot's name once it is ready (lib/crewDeepLink.ts), and a crew on an
  * older build, which ignores that message, shows the page its tab would.
- * A crew that could not be read, or whose tunnel failed, gets a notice, and one
- * that is otherwise not connected its tab's state, instead of being left out;
- * the local read failing is one notice for the whole section.
+ * A crew that could not be read, or whose tunnel failed, gets one short
+ * "Couldn't reach this crew" notice with no raw cause on screen (#61357); its
+ * ask-agent hand-off carries the crew and the cause. One that is otherwise not
+ * connected gets its tab's state,
+ * instead of being left out; the local read failing is one notice for the
+ * whole section.
  *
  * Renders nothing in an embedded crew pane (its gateway's crews are not this
  * window's) and nothing with no crew tab, so a single-machine Bots page is
  * unchanged. The query key sits under `['instances']`, so the invalidation every
  * connect, disconnect and edit issues re-reads it.
  */
-import { Fragment, useMemo } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUpRight, Bot, Server } from 'lucide-react'
+import { ArrowUpRight, Bot, ChevronRight, Server } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { cn } from '../../lib/utils'
+import { fmtNumber } from '../../i18n/format'
 import { isEmbeddedPane } from '../../lib/embedded'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { setPendingPaneSlot, type WarmConn } from '../../store/instancesSlice'
+import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { useSelectInstance } from '../../hooks/useSelectInstance'
 import { visibleInstanceTabs } from '../../components/InstanceTabBar'
 import { ROW_BOX_CLS, ROW_IDLE_CLS, ROW_STATUS_CLS } from '../../components/listShell'
 import ErrorNotice from '../../components/ErrorNotice'
+import { Btn } from '../../components/ui'
 import { crewBadge } from '../../hooks/useInstanceSessions'
 import { matchesSearch, rowLabel } from './rosterFilter'
+
+/** localStorage key for the section's fold; absent means folded. */
+const OTHER_CREWS_OPEN_KEY = 'mc-members-other-crews-open'
 
 const OTHER_CREWS_BOTS_KEY = ['instances', 'bots'] as const
 
@@ -65,9 +74,15 @@ export default function OtherCrewsBots({ search }: { search: string }) {
     staleTime: BOTS_STALE_MS,
     retry: false,
   })
+  const [userOpen, setUserOpen] = usePersistedBool(OTHER_CREWS_OPEN_KEY, false)
+  const needle = search.trim().toLowerCase()
+  // A click with a search typed folds or opens the rows for that search only;
+  // the saved choice is the one made with no search. Any change to the search,
+  // clearing it too, drops that click, so a search typed again opens as new.
+  const [searchFold, setSearchFold] = useState<{ needle: string; open: boolean } | null>(null)
+  if (searchFold && searchFold.needle !== needle) setSearchFold(null)
   const { selectInstance } = useSelectInstance(instances)
   const dispatch = useAppDispatch()
-  const needle = search.trim().toLowerCase()
   const openBot = (crewId: string, name: string) => {
     const w = warm[crewId]
     const reloads = selectInstance(crewId)
@@ -98,15 +113,46 @@ export default function OtherCrewsBots({ search }: { search: string }) {
     return [{ crew, read, bots, status, tunnelError }]
   })
   if (!botsQuery.isError && groups.length === 0) return null
+  // Folded by default. A search that leaves any group here, or whose read
+  // failed, opens it, so neither a hit nor the failure is hidden; that open is
+  // not remembered.
+  const autoOpen = needle !== '' && (groups.length > 0 || botsQuery.isError)
+  const open = needle === '' ? userOpen
+    : searchFold ? searchFold.open
+    : userOpen || autoOpen
+  const toggle = () => (needle === '' ? setUserOpen(!open) : setSearchFold({ needle, open: !open }))
+  // With a search typed, the count is the matches shown. Without one it is the
+  // whole roster, past the row cap too, and a crew not read leaves it unknown.
+  const unknown = needle === '' && groups.some(g => !g.read || g.read.error || g.tunnelError)
+  const botCount = groups.reduce((n, g) => n + g.bots.length + (needle === '' ? g.read?.omitted ?? 0 : 0), 0)
+  const bodyId = 'other-crews-bots-body'
   return (
     <>
       <li
-        className="mt-4 px-3.5 pt-3 border-t border-border text-[11.5px] font-semibold text-muted"
+        className="mt-4 border-t border-border"
         data-testid="other-crews-bots"
       >
-        {t('pages.membersPage.other_crews_heading')}
+        <Btn
+          type="button"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={toggle}
+          className="w-full flex justify-start gap-1.5 rounded-none border-0 bg-transparent hover:bg-transparent active:scale-100 px-3.5 pt-3 pb-1 text-left text-[11.5px] font-semibold text-muted select-none"
+        >
+          <ChevronRight
+            size={13}
+            className={cn('lucide-inline shrink-0 transition-transform duration-150 motion-reduce:transition-none', open && 'rotate-90')}
+            aria-hidden="true"
+          />
+          <span className="truncate min-w-0">{t('pages.membersPage.other_crews_heading')}</span>
+          {!botsQuery.isError && !botsQuery.isPending && !unknown && (
+            <span className="shrink-0 font-normal" data-testid="other-crews-count">{fmtNumber(botCount)}</span>
+          )}
+        </Btn>
       </li>
-      {botsQuery.isError && (
+      {/* The rows are siblings in the page's flat list, so the toggle points at this empty marker. */}
+      <li id={bodyId} hidden aria-hidden="true" />
+      {open && botsQuery.isError && (
         <li className="px-3.5 py-1">
           <ErrorNotice
             variant="inline"
@@ -117,9 +163,10 @@ export default function OtherCrewsBots({ search }: { search: string }) {
           />
         </li>
       )}
-      {groups.map(({ crew, read, bots, status, tunnelError }) => {
-        const open = t('pages.membersPage.other_crews_open', { crew: crew.name })
+      {open && groups.map(({ crew, read, bots, status, tunnelError }) => {
+        const openLabel = t('pages.membersPage.other_crews_open', { crew: crew.name })
         const unreachable = t('pages.membersPage.other_crews_unreachable')
+        const failed = !!read?.error || tunnelError
         const why = read?.error || (tunnelError && crew.status?.error) || ''
         return (
           <Fragment key={crew.id}>
@@ -128,18 +175,29 @@ export default function OtherCrewsBots({ search }: { search: string }) {
               <span className="text-[11.5px] font-semibold text-muted truncate min-w-0">{crew.name}</span>
               <span className="flex-1 min-w-0 h-px bg-border" />
             </li>
-            {/* A failed read or tunnel: its cause is the message, as in the
-                Sessions list's crew groups, so the hand-off carries it. A list
-                read holds no draft, so the hand-off is on. */}
-            {(read?.error || tunnelError) && (
+            {/* A failed read or tunnel is one short line with no raw cause on
+                screen; the hand-off carries the crew and the cause, so the
+                agent can say why. A list read holds no draft, so it is on. */}
+            {failed && (
               <li className="pl-8 pr-3 py-1">
                 <ErrorNotice
                   variant="inline"
                   impact="partial"
-                  title={why ? unreachable : undefined}
-                  message={why || unreachable}
-                  messagePlacement="below"
+                  message={unreachable}
+                  report={{
+                    id: `other-crew-unreachable-${crew.id}`,
+                    at: 0,
+                    source: 'system',
+                    message: unreachable,
+                    code: read?.error || undefined,
+                    route: window.location.pathname,
+                    detail: why ? `${crew.name}: ${why}` : crew.name,
+                  }}
                   askAgent
+                  askAgentTone="neutral"
+                  // The roster column is narrow: the hand-off wraps under
+                  // the words, and a long translation wraps too.
+                  className="flex-wrap"
                   testId="other-crew-error"
                 />
               </li>
@@ -165,7 +223,7 @@ export default function OtherCrewsBots({ search }: { search: string }) {
                     className="flex-1 min-w-4 inline-flex justify-end items-center gap-1 text-[11px] text-muted opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 group-focus-visible:opacity-100 transition-opacity"
                     data-testid="other-crew-bot-open"
                   >
-                    <span className="truncate">{open}</span>
+                    <span className="truncate">{openLabel}</span>
                     <ArrowUpRight size={12} className="lucide-inline shrink-0" aria-hidden="true" />
                   </span>
                 </button>

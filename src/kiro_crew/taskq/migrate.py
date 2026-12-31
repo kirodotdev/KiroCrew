@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from kiro_crew import _sqlite_compat
+
 from .model import (
     KIND_SUBAGENT,
     KIND_TASKRUNNER_STEP,
@@ -51,7 +53,8 @@ WORK_SCHEMA = (
       accepted_at REAL NOT NULL,
       updated_at REAL NOT NULL,
       record_json TEXT NOT NULL,
-      payload_json TEXT
+      payload_json TEXT,
+      request_bytes INTEGER NOT NULL DEFAULT 0
     )
     """,
     "CREATE UNIQUE INDEX IF NOT EXISTS accepted_work_scope ON accepted_work(scope)",
@@ -66,6 +69,25 @@ WORK_SCHEMA = (
     )
     """,
 )
+
+#: Covers the per-person sum every admission reads (``store_work.storage_bytes``).
+_WORK_BYTES_INDEX = (
+    "CREATE INDEX IF NOT EXISTS accepted_work_bytes ON accepted_work(budget_key, request_bytes)"
+)
+
+
+def _ensure_request_bytes(conn: sqlite3.Connection) -> None:
+    """Add ``accepted_work.request_bytes`` to a table made before it, and its index.
+
+    Additive, so the version stays: an older build's INSERT names its columns and
+    leaves this one at its default.
+    """
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(accepted_work)")}
+    if "request_bytes" not in columns:
+        conn.execute(
+            "ALTER TABLE accepted_work ADD COLUMN request_bytes INTEGER NOT NULL DEFAULT 0"
+        )
+    conn.execute(_WORK_BYTES_INDEX)
 
 
 #: The one shape any build has written. The first real upgrade bumps this and
@@ -170,6 +192,7 @@ def apply_schema(conn: sqlite3.Connection) -> int:
     try:
         for statement in _SCHEMA:
             conn.execute(statement)
+        _ensure_request_bytes(conn)
         # Upgrade steps (``if current < N: ...``) land here, in order, once the
         # shape changes; ``current`` is what an old store reports.
         conn.execute(
@@ -179,7 +202,7 @@ def apply_schema(conn: sqlite3.Connection) -> int:
         )
         conn.execute("COMMIT")
     except BaseException:
-        conn.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(conn)
         raise
     return SCHEMA_VERSION
 
@@ -213,13 +236,18 @@ def _read_json_object(path: Path) -> dict[str, Any] | None:
 #: Words a hand-edited ``state.json`` uses for "no turn cap".
 _NO_CAP_WORDS = frozenset({"unlimited", "infinite", "inf", "no limit", "none"})
 
+#: What a "no cap" word imports as: the largest per-run limit the runner allowed when
+#: such records were written. A per-run value, so it outranks a lower configured default
+#: as it always did; ``0`` would mean "not set" and take that default instead.
+LEGACY_NO_CAP_MAX_TURNS = 1000
+
 
 def _legacy_max_turns(raw: Any, agent_id: str) -> int:
     """A legacy ``max_turns`` as the runner reads it, without ever raising.
 
     ``0`` is "not set" to the runner (it falls back to the configured default),
-    so a "no cap" word maps to the largest cap the product allows instead.
-    shortcut: the runner has no uncapped value; map to it if one is added.
+    so a "no cap" word maps to :data:`LEGACY_NO_CAP_MAX_TURNS` instead.
+    shortcut: a run has no per-run "no limit" value; map to it if one is added.
     Anything else ``int()`` cannot read keeps the default, with a warning,
     so one bad folder never costs the others their rows.
     """
@@ -228,9 +256,7 @@ def _legacy_max_turns(raw: Any, agent_id: str) -> int:
     no_cap = isinstance(raw, str) and raw.strip().lower() in _NO_CAP_WORDS
     # JSON ``Infinity`` loads as a float: the same "no cap", spelled as a number.
     if no_cap or (isinstance(raw, float) and raw == float("inf")):
-        from kiro_crew.config.sections_limits import SUBAGENT_MAX_TURNS_CEILING
-
-        return SUBAGENT_MAX_TURNS_CEILING
+        return LEGACY_NO_CAP_MAX_TURNS
     try:
         return int(raw)
     except (TypeError, ValueError, OverflowError):

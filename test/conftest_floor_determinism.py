@@ -1,4 +1,4 @@
-"""The Determinism contract's opt-in fixtures (``manual_clock``,
+"""The Determinism contract's opt-in fixtures (``manual_clock``, ``frozen_prompt_clock``,
 ``seeded_rng``, ``local_tz``) and the detectors behind the report-only floors: zone,
 shared-pool and package-graph snapshots, and the network and process-kill audit.
 
@@ -16,7 +16,10 @@ import importlib._bootstrap
 import operator
 import os
 import sys
+import threading
 import time
+from concurrent.futures import Future
+from concurrent.futures import wait as futures_wait
 
 import pytest
 
@@ -33,6 +36,22 @@ def manual_clock():
     from kiro_crew.testing.clock import ManualClock
 
     return ManualClock()
+
+
+@pytest.fixture
+def frozen_prompt_clock(manual_clock, monkeypatch):
+    """``manual_clock``, installed on the ``datetime`` that ``build_message`` reads.
+
+    Every built message carries a ``[CURRENT DATE]`` line at minute resolution, so
+    two builds compared whole differ when a minute ends between them. With this
+    fixture both builds read one instant; ``frozen_prompt_clock.advance(...)`` moves it.
+    ``test/test_prompt_clock_compare_ratchet.py`` asks for it on a test that compares
+    two built messages for equality.
+    """
+    from kiro_crew import context
+
+    manual_clock.install(monkeypatch, context, time=False, datetime=True)
+    return manual_clock
 
 
 @pytest.fixture
@@ -185,19 +204,100 @@ def _pool_activity() -> dict[str, tuple[int, int]]:
     from concurrent.futures import ThreadPoolExecutor
 
     active: dict[str, tuple[int, int]] = {}
+    frames = sys._current_frames()
     for name, pool in list(vars(executors).items()):
         if not isinstance(pool, ThreadPoolExecutor) or name == "_crew_log_pool":
             continue
         try:
             if pool._shutdown:
                 continue  # its queue holds the wake-up sentinels, not work
-            busy = len(pool._threads) - pool._idle_semaphore._value
+            busy = sum(_runs_a_call(worker, frames) for worker in list(pool._threads))
             queued = pool._work_queue.qsize()
         except Exception:  # noqa: BLE001 - CPython internals; skip a pool that changed shape
             continue
         if busy > 0 or queued > 0:
-            active[name] = (max(busy, 0), queued)
+            active[name] = (busy, queued)
     return active
+
+
+#: How long one teardown waits for the work its test left on the shared pools. Such work
+#: measured 20-30 ms past the test's end locally; a wedged write costs one slow teardown.
+_POOL_JOIN_SECS = 5.0
+
+#: The clock as it was at import: a test may have patched ``time.monotonic`` by teardown.
+_monotonic = time.monotonic
+
+#: Every call the shared pools took since the current test started (``_track_pool_calls``).
+_POOL_CALLS: list[Future] = []
+
+
+def _track_pool_calls() -> None:
+    """Start the test with no recorded pool call, and record each one it hands a pool.
+
+    Wraps ``EnqueueOnlyThreadPoolExecutor.submit`` once its module is loaded (the floor
+    never imports it), so the teardown waits on each call's own future: a reading of a
+    pool's threads and queue can miss a call a worker has taken and not yet entered.
+    """
+    _POOL_CALLS.clear()
+    module = sys.modules.get("kiro_crew.enqueue_only_pool")
+    pool_class = getattr(module, "EnqueueOnlyThreadPoolExecutor", None)
+    if pool_class is None or getattr(pool_class.submit, "_floor_records", False):
+        return
+    submit = pool_class.submit
+
+    def recorded(self, fn, /, *args, **kwargs):
+        future = submit(self, fn, *args, **kwargs)
+        _POOL_CALLS.append(future)
+        return future
+
+    recorded._floor_records = True  # type: ignore[attr-defined]
+    pool_class.submit = recorded
+
+
+def _join_shared_pool_work() -> None:
+    """Wait, bounded, for the calls this test handed a shared pool, while its pins hold.
+
+    The loop join before this (``_join_test_loop_executor``) cancels the test's pending
+    tasks, and a task that waited on pool work through ``asyncio.shield``
+    (``crew_api_stream_pool.stream_write``) lets go of it while its thread runs on. Left
+    alone, that work ends in the next test on the worker, on this test's data home
+    (``run_with_data_home``) and after its ``tmp_path`` was removed, and rebinds the
+    gateway singletons it builds (``crew_api_instance_events.gateway_instance_log``)
+    under the next test's. Repeats until no call is left, since a call can hand the pool
+    another (``submit_crew_stream`` builds a cold pool from a call that then submits the
+    work), all within one bound. Reads the clock bound at import and waits on the futures,
+    never through ``time``, which a test may still have patched here; a call still running
+    at the bound is reported by ``_check_pool_leftovers`` as before.
+    """
+    deadline = _monotonic() + _POOL_JOIN_SECS
+    while _POOL_CALLS:
+        pending = []
+        while _POOL_CALLS:  # ``pop`` is atomic: a call recorded meanwhile is kept
+            call = _POOL_CALLS.pop()
+            if not call.done():
+                pending.append(call)
+        left = deadline - _monotonic()
+        if left <= 0:
+            return
+        if pending:
+            futures_wait(pending, timeout=left)  # flake-ok: a teardown cap, no verdict
+
+
+def _runs_a_call(worker: threading.Thread, frames: dict) -> bool:
+    """Whether a pool *worker* is inside a submitted call rather than waiting for one.
+
+    Read from the worker's stack, not from the pool's idle semaphore. The semaphore is
+    a hint for growing the pool, not a count: an ``EnqueueOnlyThreadPoolExecutor``
+    submit takes an idle token even when a busy worker then picks the call up itself,
+    so a parked worker can hold none, and ``threads - tokens`` then names a pool whose
+    every worker waits as running a call. A worker waiting for work blocks in the
+    queue's C ``get`` straight from its loop, so its innermost Python frame is that loop.
+    shortcut: a submitted C callable with no Python frame (``time.sleep`` itself) reads
+    as idle; read the futures instead if a pool ever runs one bare.
+    """
+    frame = frames.get(worker.ident)
+    loop = getattr(getattr(worker, "_target", None), "__code__", None)
+    return frame is not None and loop is not None and frame.f_code is not loop
 
 
 # ``kiro_crew`` package attributes. ``monkeypatch.setattr("kiro_crew.mod.name", ...)``

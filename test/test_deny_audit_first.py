@@ -369,7 +369,8 @@ class TestEveryDenySiteAuditsBeforeTheWire:
     BOUNDARY = re.compile(r"^\s*(?:await client\.approve_tool\(|%s|async def )" % WIRE)
     #: The chokepoint's own reject: it audits nothing because each caller does.
     CHOKEPOINT = "async def _reject_attributed("
-    AUDIT = "log_tool_invocation("
+    #: The second spelling calls what ``approval_defer._decision_log`` binds for a card.
+    AUDIT = ("log_tool_invocation(", "_decision_log(turn, event)(")
 
     def _lines(self) -> list[str]:
         return "\n".join(
@@ -406,7 +407,7 @@ class TestEveryDenySiteAuditsBeforeTheWire:
         for site in self._reject_sites(lines):
             audited = False
             for j in range(site - 1, -1, -1):
-                if self.AUDIT in lines[j]:
+                if any(audit in lines[j] for audit in self.AUDIT):
                     audited = True
                     break
                 if self.BOUNDARY.match(lines[j]):

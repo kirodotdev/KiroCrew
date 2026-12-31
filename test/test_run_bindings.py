@@ -390,7 +390,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     ),
     "_sharing_plan_impl": (
         "function",
-        "(self, info: 'SubagentInfo', *, cfg: 'Any' = None, child_aws_profile: 'ResolvedAwsProfile | None' = None) -> '_SharingPlan'",
+        "(self, info: 'SubagentInfo', *, cfg: 'Any', child_aws_profile: 'ResolvedAwsProfile | None' = None, start_backend: 'str | None' = None, effort_dropped: 'bool' = False) -> '_SharingPlan'",
         "run_start",
     ),
     "_aws_profile_split_possible": (
@@ -401,6 +401,11 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "_aws_profile_rules_out_sharing": (
         "function",
         "(self, info: 'SubagentInfo', child_aws_profile: 'ResolvedAwsProfile | None') -> 'bool'",
+        "run_start",
+    ),
+    "_masked_host_refusal": (
+        "function",
+        "(self, info: 'SubagentInfo', host: 'Any') -> 'str'",
         "run_start",
     ),
     "_kas_shared_slot_taken": (

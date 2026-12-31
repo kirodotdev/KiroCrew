@@ -46,14 +46,21 @@
 // query tokens) and must keep capture across that.
 "use strict";
 
-/** webContents this app created to host its own documents -> that document's origin. */
+/**
+ * webContents this app created to host its own documents ->
+ * `{ origin, once, popoutOf }`. `once` marks a surface that may be granted a
+ * single capture (the Mochi crop window): its entry is dropped by the grant
+ * itself. `popoutOf` (the dashboard URL) marks a pop-out window: it is granted
+ * only while its document is still a pop-out page.
+ */
 const captureSurfaces = new WeakMap();
 
 /**
  * Note a webContents as one of the app's own capture surfaces.
  *
  * Call this at every creation site whose renderer may call getDisplayMedia:
- * the dashboard view and the Mochi panel/crop windows. An unregistered
+ * the dashboard view, its same-origin route pop-outs, and the Mochi panel/crop
+ * windows. An unregistered
  * webContents is refused, so a NEW surface that forgets this call loses screen
  * capture — a visible, testable failure, rather than a silent grant to
  * something nobody authorized.
@@ -61,11 +68,21 @@ const captureSurfaces = new WeakMap();
  * A URL that will not parse is NOT registered: without a trustworthy origin
  * there is nothing to compare a later request against.
  *
+ * `once` is for a surface whose page makes exactly one request right after it
+ * opens. The first granted request unregisters it, so a page that stays open
+ * (hidden, say) cannot keep taking whole-screen frames after that one.
+ *
+ * `popout` is for a window the dashboard opened on one of its `/popout/` pages.
+ * Same-origin navigation is allowed in it, so each request also checks that
+ * the requesting document is still a pop-out page (`isPopoutUrl`): one that
+ * navigated to an agent-written or app document is refused.
+ *
  * @param {object} wc - the webContents being created
  * @param {string} appUrl - the app URL loaded into it (only its origin is kept)
+ * @param {{ once?: boolean, popout?: boolean }} [opts]
  * @returns {boolean} true when the surface was registered
  */
-function registerCaptureSurface(wc, appUrl) {
+function registerCaptureSurface(wc, appUrl, { once = false, popout = false } = {}) {
   if (!wc || typeof wc !== "object") return false;
   if (typeof appUrl !== "string" || !appUrl) return false;
   let origin;
@@ -77,14 +94,49 @@ function registerCaptureSurface(wc, appUrl) {
   // "null" is what URL reports for an opaque origin (data:, some file: forms).
   // Registering it would make two unrelated opaque documents compare equal.
   if (!origin || origin === "null") return false;
-  captureSurfaces.set(wc, origin);
+  captureSurfaces.set(wc, { origin, once: once === true, popoutOf: popout === true ? appUrl : undefined });
   return true;
+}
+
+// Every window the dashboard pops out is a route under this prefix
+// (chatPopout.ts, artifactPopout.ts, appPopoutRoute.ts, terminalPopout.ts,
+// filePopout.ts, desktopWindowTarget.ts, crewPopout.ts). An allow-list, so a
+// new same-origin content route the server adds is refused until it is one.
+const POPOUT_PREFIX = "/popout/";
+
+/**
+ * Is `url` one of the dashboard's own pop-out pages for the app served at
+ * `appUrl`: http(s), the same origin, and a path under `/popout/` (after the
+ * mount, if any)? Anything unparseable is refused.
+ *
+ * WHATWG URL has already removed dot segments, `%2e%2e` included. An encoded
+ * slash, backslash or dot is refused as well: the server decodes the path, so
+ * `/popout/x%2f..%2fartifact-app/` could reach a document that is not a pop-out.
+ *
+ * @param {string} url - the window's URL
+ * @param {string} appUrl - the dashboard URL (its path is the mount, if any)
+ * @returns {boolean}
+ */
+function isPopoutUrl(url, appUrl) {
+  let target;
+  let app;
+  try {
+    target = new URL(url);
+    app = new URL(appUrl);
+  } catch {
+    return false;
+  }
+  if (!/^https?:$/.test(target.protocol) || target.origin !== app.origin) return false;
+  const path = target.pathname;
+  if (/%(?:2f|5c|2e)|\\/i.test(path)) return false;
+  const mount = app.pathname.replace(/\/+$/, "");
+  return path.startsWith(`${mount}${POPOUT_PREFIX}`);
 }
 
 /** Test seam: is this webContents registered, and as which origin? */
 function registeredOrigin(wc) {
   if (!wc || typeof wc !== "object") return undefined;
-  return captureSurfaces.get(wc);
+  return captureSurfaces.get(wc)?.origin;
 }
 
 /**
@@ -126,8 +178,8 @@ function createCaptureTrust(deps) {
     } catch {
       return false;
     }
-    const expected = registeredOrigin(wc);
-    if (!expected) return false; // leg 1: not a surface this app registered
+    const entry = wc && typeof wc === "object" ? captureSurfaces.get(wc) : undefined;
+    if (!entry) return false; // leg 1: not a surface this app registered
 
     let main;
     try {
@@ -151,12 +203,20 @@ function createCaptureTrust(deps) {
       return false;
     }
     // leg 3: still the document this surface was registered for, port included
-    return actual === expected;
+    if (actual !== entry.origin) return false;
+    // A pop-out window: only while it still shows a pop-out page.
+    if (entry.popoutOf !== undefined && !isPopoutUrl(url, entry.popoutOf)) return false;
+    // A one-shot surface has now had its capture. The grant is used here, before
+    // display-media.js's OS permission and source checks; harmless, since the crop
+    // page closes on any refused capture and never retries.
+    if (entry.once) captureSurfaces.delete(wc);
+    return true;
   };
 }
 
 module.exports = {
   registerCaptureSurface,
   registeredOrigin,
+  isPopoutUrl,
   createCaptureTrust,
 };

@@ -34,7 +34,7 @@ from kiro_crew.dashboard.listener_guard import (
     listener_guard_exit_code,
     probe_target,
 )
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -124,6 +124,27 @@ async def test_http_probe_true_for_serving_and_false_for_dead_port() -> None:
         assert await http_probe("127.0.0.1", served.port, timeout=2.0) is True
     # The runner is cleaned up: the port refuses connections now.
     assert await http_probe("127.0.0.1", served.port, timeout=2.0) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("address", "named"), [("127.0.0.1", "127.0.0.1"), ("::1", "[::1]")])
+async def test_http_probe_names_the_listener_as_a_client_does(address: str, named: str) -> None:
+    """With its port: a gateway that still starts answers no other name (``first_stage``)."""
+    asked: list[bytes] = []
+
+    async def _answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        asked.append(await reader.readuntil(b"\r\n\r\n"))
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        writer.close()
+
+    try:
+        server = await asyncio.start_server(_answer, address, 0)
+    except OSError:
+        pytest.skip(f"this host has no {address}")
+    port = server.sockets[0].getsockname()[1]
+    async with server:
+        assert await http_probe(address, port, timeout=FALLBACK_TIMEOUT_SECS) is True
+    assert f"\r\nHost: {named}:{port}\r\n".encode() in asked[0]
 
 
 @pytest.mark.asyncio
@@ -633,7 +654,8 @@ def test_gateway_shutdown_consults_listener_guard_exit_code() -> None:
     assert (shutdown_exit_code(None) or listener_guard_exit_code(guard)) == (
         LISTENER_LOST_EXIT_CODE
     )
-    # A stale-asset shutdown keeps its own code; the guard never masks it.
+    # The watchdog term's reserved code, were it ever non-zero, is not
+    # masked by the guard.
     assert (STALE_ASSET_EXIT_CODE or listener_guard_exit_code(guard)) == STALE_ASSET_EXIT_CODE
     # A healthy guard contributes nothing, so a clean shutdown still exits 0.
     assert (shutdown_exit_code(None) or listener_guard_exit_code(None)) == 0

@@ -54,6 +54,7 @@ from kiro_crew.hooks import (
     HookManager,
     hooks_config_from_config_dict,
     mcp_identity_ref,
+    names_subagent_tool,
     target_paths,
 )
 from kiro_crew.llm_helpers import (
@@ -70,6 +71,7 @@ from kiro_crew.permission_floor import (
     OUTCOME_REJECTED_TRANSPORT_FLOOR,
 )
 from kiro_crew.platform.context import redact_via_context
+from kiro_crew.platform_compat import stdout_renders_escapes
 from kiro_crew.providers.base import (
     EVENT_AGENT_SWITCHED,
     EVENT_COMPLETE,
@@ -87,7 +89,7 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.shell_audit_log import rotate_shell_audit_log
 from kiro_crew.start_priority import StartPriority
-from kiro_crew.terminal_safe import safe_terminal_line, streamed_terminal_text
+from kiro_crew.terminal_safe import hidden_as_markers, safe_terminal_line, streamed_terminal_text
 
 if TYPE_CHECKING:
     from kiro_crew.cli_chat_context import CliSessionContext
@@ -110,9 +112,13 @@ REFUSAL_KEPT_NOTE = "↪ No other model answered; the text above is the reply."
 
 
 def _restream(result: ChatResult, text: str) -> QuotedDirectiveFilter:
-    """Set ``--json``'s collected text to *text*; the filter left as if it had streamed it."""
+    """Set ``--json``'s collected text to *text*; the filter left as if it had streamed it.
+
+    *text* ends at the turn's last tool call (a refusal hop's cut) or at its end (a
+    refusal terminal's put-back), so its last line is ended, as the call ended it.
+    """
     quoted = QuotedDirectiveFilter()
-    result.parts[:] = [quoted.feed(text)]
+    result.parts[:] = [quoted.feed(text) + quoted.flush()]
     return quoted
 
 
@@ -261,18 +267,14 @@ _PROMPT_TERMINAL_RESET = "\x18\x1b[0m\x1b[?25h"
 
 
 def _terminal_reset() -> str:
-    """The reset to emit before the permission prompt, or ``""`` when not a TTY.
+    """The reset to emit before the permission prompt, or ``""`` off a terminal.
 
     Escape sequences written to a pipe or a redirected file are literal bytes in
-    someone's log, so the reset is emitted only when stdout is a terminal that
-    can act on it.
+    someone's log, and a Windows console without VT processing shows them as
+    characters, so the reset is emitted only when stdout is a terminal that can
+    act on it.
     """
-    try:
-        return _PROMPT_TERMINAL_RESET if sys.stdout.isatty() else ""
-    except (ValueError, OSError):
-        # A detached or closed stream cannot be interrogated; treat it as not a
-        # terminal rather than letting the check itself break the prompt.
-        return ""
+    return _PROMPT_TERMINAL_RESET if stdout_renders_escapes() else ""
 
 
 def _for_consent(text: str, *, stream: object | None = None) -> str:
@@ -289,15 +291,19 @@ def _for_consent(text: str, *, stream: object | None = None) -> str:
     Each control or lone surrogate becomes a space, then whitespace collapses,
     so the result is always a single line: a prompt is a question, and a title
     that spans lines can push it off screen just as an escape sequence can redraw
-    it. The final text is round-tripped through the destination stream's codec
-    with ``backslashreplace``. That preserves ordinary Unicode on UTF-8 terminals
+    it. Each format or default-ignorable character, such as a bidi override or a
+    zero-width space, becomes a visible ``[U+XXXX]`` marker after redaction, so
+    none of them can reorder or hide part of the line unseen. The final text is
+    round-tripped through the destination stream's codec with
+    ``backslashreplace``. That preserves ordinary Unicode on UTF-8 terminals
     and renders unrepresentable characters as inert ASCII escapes on cp1252 and
     other legacy Windows codepages, even when the stream itself is strict.
 
     This is the authorization surface only. ``_send_and_print`` prints streamed
     model output through ``streamed_terminal_text``, which keeps its lines and colour.
     """
-    rendered = " ".join(_TERMINAL_CONTROLS_RE.sub(" ", _redacted(text)).split())
+    shown = hidden_as_markers(_TERMINAL_CONTROLS_RE.sub(" ", _redacted(text)))
+    rendered = " ".join(shown.split())
     destination = stream if stream is not None else sys.stdout
     try:
         encoding_value = getattr(destination, "encoding", None)
@@ -390,12 +396,6 @@ async def _chat(
     result: ChatResult | None = None,
 ) -> None:
     """Run a single message or interactive chat session; :class:`ChatRun` documents *run*."""
-    # A stored Kiro CLI pick runs on KAS where kiro-cli offers v3; this process
-    # never ran the gateway's KAS floor, so establish that evidence here, before
-    # the config load below reads the pick. Probe-once, off the event loop.
-    from kiro_crew.agent_sdk.backends import ensure_kiro_cli_kas_verdict
-
-    await asyncio.to_thread(ensure_kiro_cli_kas_verdict)
     cfg = KiroCrewConfig.load()
     # Chat records local metrics too, so it tells a terminal-only user once,
     # like `gateway` and `run`.
@@ -424,6 +424,7 @@ async def _chat(
                 raise result.fail(BACKEND, str(exc)) from None
             sys.exit(1)
     session_key = run_session_key(crew_agent, memory_store)
+    work_dir = str(_session_work_dir(_CLI_SESSION_KEY))
     provider: LLMProvider = build_provider_factory(cfg)(
         session_key,
         agent=kiro_agent,
@@ -431,7 +432,7 @@ async def _chat(
         channel_id=channel_id,
         # Named, not derived from the key: a Bot run's own key would otherwise move
         # the chat into a new directory per run. Every run shares this one.
-        cwd=str(_session_work_dir(_CLI_SESSION_KEY)),
+        cwd=work_dir,
         # A member's session takes ``--model`` first, then the member's pin, as a
         # dashboard session does; a plain kiro agent keeps the global model path.
         model_override=(model or member_model or None) if crew_agent else None,
@@ -525,7 +526,17 @@ async def _chat(
             )
             await note_turn(run, provider, message)
         else:
-            await _interactive(provider, cfg, gate=gate, agent=agent_name, context=context, run=run)
+            await _interactive(
+                provider,
+                cfg,
+                gate=gate,
+                agent=agent_name,
+                context=context,
+                run=run,
+                # The started agent's own answer: resolving the workspace again could
+                # name another root, such as a volume mounted during the start.
+                work_dir=str(provider.cwd or work_dir),
+            )
     finally:
         try:
             await provider.shutdown()
@@ -1294,14 +1305,17 @@ async def _answer_permission(
             mcp_tool_name=event.tool_name,
             mcp_identity_trusted=event.mcp_identity_trusted,
             spawn_target=event.spawn_target,
+            subagent_tool=names_subagent_tool(event),
             # The KAS spec's own deny-all-but restrictions. Only refusals, so
             # they travel here although the spec's grants do not: dropping them
             # would let an answered prompt run what the spec refuses.
             spec_shell_allowlist=getattr(event, "spec_shell_allowlist", None),
             spec_write_allowlist=getattr(event, "spec_write_allowlist", None),
             spec_write_cwd=getattr(event, "spec_write_cwd", "") or "",
+            session_cwd=getattr(event, "session_cwd", "") or "",
             # Puts a claude NotebookEdit before that write allowlist.
             stated_file_write=is_claude_file_write(getattr(event, "harness_tool_id", "") or ""),
+            scratch_binding=getattr(event, "scratch_binding", "") or "",
             # Lifts the shell allowlist only for a read-only command, as above.
             spec_shell_readonly=getattr(event, "spec_shell_readonly", False) is True,
             # A Bot worker's denies nobody judges: a refusal too.
@@ -1639,8 +1653,13 @@ async def _send_and_print(
                 emit(quoted.feed(event.text))
             elif event.kind == EVENT_AGENT_SWITCHED and hooks is not None:
                 hooks = await switched(provider, hooks, event)
-            elif event.kind == EVENT_TOOL_CALL and hooks is not None:
-                await hooks.on_tool_call(event)
+            elif event.kind == EVENT_TOOL_CALL:
+                # The call ends the line the quoted-marker filter holds, as in the
+                # channel driver: a marker quoted just before it is dropped, not run
+                # into the text after the call, where it does not read as a marker.
+                emit(quoted.flush())
+                if hooks is not None:
+                    await hooks.on_tool_call(event)
             elif event.kind == EVENT_TOOL_RESULT and hooks is not None:
                 await hooks.on_tool_result(event)
             elif event.kind == EVENT_SUBAGENT_ACTIVITY and hooks is not None:
@@ -1722,8 +1741,11 @@ async def _interactive(
     agent: str = "",
     context: CliSessionContext | None = None,
     run: ChatRun | None = None,
+    work_dir: str = "",
 ) -> None:
     """REPL loop — read user input, stream responses, auto-compact at configured threshold.
+
+    *work_dir* is the folder the agent works in, which the start text names.
 
     The threshold is the one the run's crew declares (``agents.<name>.autocompact_pct``),
     resolved from *agent* by the same rule the provider factory keys the run on,
@@ -1737,6 +1759,11 @@ async def _interactive(
     print(BANNER)
     print()
 
+    if work_dir:
+        # An escape, not the "?" an ASCII-only stdout prints, still says which folder it is.
+        encoding = sys.stdout.encoding or "utf-8"
+        shown = safe_terminal_line(work_dir).encode(encoding, "backslashreplace").decode(encoding)
+        print(f"Working directory: {shown}")
     print("Type your message (Ctrl+D or 'exit' to quit)\n")
 
     # ``provider.context_incarnation`` after the last turn that carried the

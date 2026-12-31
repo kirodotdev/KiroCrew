@@ -1,7 +1,7 @@
-"""Conductor worker guidance and conductor rules, behind a default-off Feature Preview.
+"""Conductor worker guidance and conductor rules.
 
-``docs/request-for-change/rfc-conductor-worker-profiles.md`` (v0). While
-``dashboard.feature_previews.conductor_worker_guidance`` is on:
+``docs/request-for-change/rfc-conductor-worker-profiles.md`` (v0). In every build
+but LTS (:func:`enabled`):
 
 * A **worker guidance** file is ``<layer>/workers/<name>.md``: frontmatter ``name``
   and ``description``, then a body. The global layer is the data home
@@ -20,7 +20,8 @@
 * **Conductor rules** are ``<layer>/conductor.md``, global then project, appended
   after a shipped conductor's prompt under a heading naming each path.
 
-Off, nothing here reads a file and every caller behaves as on ``main``.
+In the LTS edition, which does not offer conductor mode, nothing here reads a file
+and ``work_dispatch(guidance=)`` is refused with :data:`CODE_LTS_OFF`.
 
 Repo files are untrusted text. They only ever add prompt text, under a heading that
 names their path, with structural markers neutralized; nothing read here can grant a
@@ -39,11 +40,8 @@ from typing import Any, Final
 
 logger = logging.getLogger(__name__)
 
-#: The preview's name under ``dashboard.feature_previews``.
-PREVIEW: Final[str] = "conductor_worker_guidance"
-
 #: Refusal codes of the dispatch route.
-CODE_PREVIEW_OFF: Final[str] = "guidance_preview_off"
+CODE_LTS_OFF: Final[str] = "guidance_off_in_lts"
 CODE_UNRESOLVED: Final[str] = "guidance_unresolved"
 CODE_WRONG_AGENT: Final[str] = "guidance_wrong_agent"
 
@@ -59,17 +57,20 @@ MAX_DESCRIPTION_CHARS: Final[int] = 300
 #: Most guidance files read per layer.
 MAX_FILES_PER_LAYER: Final[int] = 50
 
-_PREVIEW_OFF_MESSAGE: Final[str] = (
-    "guidance is not taken: the 'Worker guidance for conductor chats' feature preview "
-    "is off (Settings > Developer > Feature previews). Omit guidance to dispatch as before."
+_LTS_OFF_MESSAGE: Final[str] = (
+    "guidance is not taken: worker guidance is turned off in the LTS edition. "
+    "Omit guidance to dispatch as before."
 )
 
 
-def enabled(cfg: Any = None) -> bool:
-    """Whether the preview is on. ``False`` on any read failure and in an LTS build."""
-    from kiro_crew.edition_locks import preview_on
+def enabled() -> bool:
+    """Whether this build offers worker guidance: every build but LTS.
 
-    return preview_on(PREVIEW, cfg)
+    The same edition lock as conductor mode (``slack.features.conductor_mode_offered``).
+    """
+    from kiro_crew.edition_locks import local_enable_locked
+
+    return not local_enable_locked("feature_previews")
 
 
 # ── files ─────────────────────────────────────────────────────────────────
@@ -340,7 +341,7 @@ def worker_section(path: str, body: str) -> str:
 def conductor_rules_section(agent: str | None, workspace: str | Path | None) -> str:
     """The rules appended after a shipped conductor's prompt, or ``""``.
 
-    Only a conductor mode conductor, only while the preview is on.
+    Only a conductor mode conductor, never in the LTS edition.
     """
     from kiro_crew.crew_mode import CONDUCTOR_TEMPLATES
 
@@ -388,7 +389,7 @@ def worker_guidance_for_session(session_key: str) -> str:
     """The guidance section *session_key*'s worker contract carries, or ``""``.
 
     Read through the session's binding to its item, so a worker re-bound to another
-    item follows that item's guidance. ``""`` while the preview is off.
+    item follows that item's guidance. ``""`` in the LTS edition.
     """
     if not session_key or not enabled():
         return ""
@@ -432,13 +433,13 @@ def resolve_for_dispatch(
     """The guidance a ``work_dispatch`` create runs with, or ``None``.
 
     *requested* is the call's ``guidance``; omitted (``None`` or empty), the item
-    runs with none. Raises :class:`GuidanceRefused`: the preview is off, the agent
+    runs with none. Raises :class:`GuidanceRefused`: an LTS build, the agent
     is not the stock worker, or no usable file of *workspace*'s two layers has
     that name.
     """
     if not enabled():
         if requested is not None:
-            raise GuidanceRefused(CODE_PREVIEW_OFF, _PREVIEW_OFF_MESSAGE)
+            raise GuidanceRefused(CODE_LTS_OFF, _LTS_OFF_MESSAGE)
         return None
     if not requested:
         return None
@@ -471,10 +472,10 @@ def offered(workspace: str | Path | None) -> list[GuidanceFile]:
 
 
 def mcp_refusal(args: dict[str, Any]) -> str | None:
-    """The MCP reply refusing *args*' ``guidance`` while the preview is off, else ``None``."""
+    """The MCP reply refusing *args*' ``guidance`` in an LTS build, else ``None``."""
     if args.get("guidance") is None or enabled():
         return None
-    return f"Error: {_PREVIEW_OFF_MESSAGE} (code `{CODE_PREVIEW_OFF}`); nothing was created."
+    return f"Error: {_LTS_OFF_MESSAGE} (code `{CODE_LTS_OFF}`); nothing was created."
 
 
 def with_guidance_schema(tools: list[dict[str, Any]], on: bool) -> list[dict[str, Any]]:

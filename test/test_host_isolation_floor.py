@@ -1748,7 +1748,6 @@ class TestGitAutoMaintenanceIsOff:
             "ai_review_git",
             "ai_review_shallow_fetch_env",
             "apps_registry_init",
-            "dev_fleet_allowlisted_env",
             "file_line_cap_git",
             "macos_gate_git_env",
         ],
@@ -1814,12 +1813,6 @@ class TestGitAutoMaintenanceIsOff:
         module._init_registry_fixture_repo(run)
         return run
 
-    def _drive_dev_fleet_allowlisted_env(self, repo, tmp_path):
-        module = importlib.import_module("test_dev_fleet_app")
-        run = self._run_git(repo, module._allowlisted_fixture_git_env())
-        run("init", "-q")
-        return run
-
     def _drive_file_line_cap_git(self, repo, tmp_path):
         module = importlib.import_module("test_file_line_cap")
         module._git(repo, "init", "-q")
@@ -1867,7 +1860,6 @@ class TestGitAutoMaintenanceIsOff:
             "ai_review_git",
             "ai_review_shallow_fetch_env",
             "apps_registry_init",
-            "dev_fleet_allowlisted_env",
             "file_line_cap_git",
             "macos_gate_git_env",
         ],

@@ -44,7 +44,7 @@ describe('TrustResetNoticeCard', () => {
   it('says the restart turned Trust off and sends no pick by itself', () => {
     renderCard('trust')
     const text = screen.getByTestId('trust-reset-notice-text').textContent ?? ''
-    expect(text).toMatch(/Trust was turned off because .* restarted/)
+    expect(text).toMatch(/restart turned Trust off/)
     expect(text).not.toMatch(/trustResetNotice/)
     expect(screen.getByTestId('trust-reset-notice-again').textContent).toBe('Turn Trust back on')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()

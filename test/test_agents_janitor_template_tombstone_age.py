@@ -125,7 +125,9 @@ async def test_a_spec_whose_stamp_is_refused_is_still_retired_untouched(
     real, spec = os.utime, []
 
     def refused(path, *args, **kwargs):
-        named = isinstance(path, (str, os.PathLike)) and os.path.basename(path) == "reviewer.json"
+        named = isinstance(path, (str, os.PathLike)) and os.path.basename(path).startswith(
+            "reviewer.json.bak."
+        )
         if named and not (args or kwargs):
             spec.append(os.lstat(path))
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))

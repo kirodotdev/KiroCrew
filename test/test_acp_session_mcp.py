@@ -1180,11 +1180,12 @@ class TestLocalSettingsSeed:
         assert "model" not in data
         assert folded in data["availableModels"]
 
-    def test_no_permission_mode_leaves_the_adapter_default(self, tmp_path):
+    def test_no_permission_mode_seeds_the_asking_mode(self, tmp_path):
+        """claude-agent-acp 0.101.0 and later start in ``auto`` when no file names a mode."""
         client = self._client(tmp_path)
         client._write_claude_local_settings()
         data = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
-        assert "defaultMode" not in data["permissions"]
+        assert data["permissions"]["defaultMode"] == "default"
 
     def test_permission_mode_is_written_when_requested(self, tmp_path):
         client = self._client(tmp_path, permission_mode="default")
@@ -1230,6 +1231,16 @@ class TestLocalSettingsSeed:
         # disabledTools cannot ride along in the mcpServers array, so dropping it
         # while still forwarding the server would widen the tool surface.
         assert "mcp__srv__danger" in data["permissions"]["deny"]
+
+    def test_a_claude_builtin_in_excluded_tools_reaches_the_deny_list(self, tmp_path, agents_dir):
+        excluded = ["@builtin/Workflow", "@builtin/shell", "@builtin/use_aws", "@builtin/*"]
+        excluded += ["@builtin/Web*", "@builtin/Bash(rm:*)"]
+        spec = {"name": "kirocrew", "excludedTools": excluded}
+        (agents_dir / "kirocrew.json").write_text(json.dumps(spec), encoding="utf-8")
+        self._client(tmp_path, agent="kirocrew")._write_claude_local_settings()
+        data = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
+        # Only the plain Claude Code name is a rule; kiro-cli names, globs and forms add none.
+        assert data["permissions"].get("deny") == ["Workflow"]
 
     def test_a_file_crew_created_is_removed_on_reset(self, tmp_path):
         client = self._client(tmp_path)

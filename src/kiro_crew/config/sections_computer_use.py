@@ -2,7 +2,9 @@
 
 The switch that turns computer use on is not a field here; the class docstring says
 why. ``computer_use.live`` is the owner's live view of the driven window, a display
-preference read like ``browser.live``. An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the
+preference read like ``browser.live``. ``computer_use.desktop_agent`` holds the desktop
+agent panel's preferences; the desktop agent's screenshot switch is a keystone leaf, not
+a field here. An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the
 facade. ``config.integration_sections`` re-exports ``ComputerUseConfig``, so code that
 imports it from there keeps the same class.
 """
@@ -11,14 +13,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from kiro_crew.computer_use.types import DEFAULT_ATTACH_SCREENSHOT as _CU_DEFAULT_ATTACH_SCREENSHOT
-from kiro_crew.computer_use.types import DEFAULT_MAX_TREE_DEPTH as _CU_DEFAULT_MAX_TREE_DEPTH
-from kiro_crew.computer_use.types import DEFAULT_MAX_TREE_NODES as _CU_DEFAULT_MAX_TREE_NODES
-from kiro_crew.computer_use.types import (
+from kiro_crew.computer_use.types_screenshot import (
+    DEFAULT_ATTACH_SCREENSHOT as _CU_DEFAULT_ATTACH_SCREENSHOT,
+)
+from kiro_crew.computer_use.types_screenshot import (
     DEFAULT_SCREENSHOT_JPEG_QUALITY as _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
 )
-from kiro_crew.computer_use.types import DEFAULT_SCREENSHOT_MAX_PX as _CU_DEFAULT_SCREENSHOT_MAX_PX
-from kiro_crew.computer_use.types import DEFAULT_TEXT_LIMIT as _CU_DEFAULT_TEXT_LIMIT
+from kiro_crew.computer_use.types_screenshot import (
+    DEFAULT_SCREENSHOT_MAX_PX as _CU_DEFAULT_SCREENSHOT_MAX_PX,
+)
+from kiro_crew.computer_use.types_tools import DEFAULT_MAX_TREE_DEPTH as _CU_DEFAULT_MAX_TREE_DEPTH
+from kiro_crew.computer_use.types_tools import DEFAULT_MAX_TREE_NODES as _CU_DEFAULT_MAX_TREE_NODES
+from kiro_crew.computer_use.types_tools import DEFAULT_TEXT_LIMIT as _CU_DEFAULT_TEXT_LIMIT
 from kiro_crew.config.fields import _meta, _safe_bool
 
 #: Frame-rate ceilings ``computer_use.live.max_fps`` accepts. The stream's duty cap
@@ -87,6 +93,32 @@ class ComputerUseLiveConfig:
             enabled=_safe_bool(section.get("enabled"), False),
             max_fps=computer_use_live_max_fps_resolution(section.get("max_fps")),
         )
+
+
+@dataclass
+class ComputerUseDesktopAgentConfig:
+    """``computer_use.desktop_agent``: the desktop agent panel's preferences.
+
+    A preference, not an enable or a scope: it grants no capability. Whether the
+    desktop agent's results carry screenshots is the keystone
+    ``desktop_agent_screenshots`` leaf, never a field here, for the same reason
+    :class:`ComputerUseConfig` holds no ``enabled``. It applies live.
+    """
+
+    speak_replies: bool = field(
+        default=False,
+        metadata=_meta("Speak replies", "Read the desktop agent's replies aloud."),
+    )
+
+    @classmethod
+    def from_raw(cls, section: object) -> "ComputerUseDesktopAgentConfig":
+        """Build from a raw ``computer_use.desktop_agent`` dict; a non-dict builds the defaults.
+
+        A value that is not a real ``true`` reads as off.
+        """
+        if not isinstance(section, dict):
+            return cls()
+        return cls(speak_replies=_safe_bool(section.get("speak_replies"), False))
 
 
 @dataclass
@@ -170,5 +202,12 @@ class ComputerUseConfig:
         metadata=_meta(
             "Live view",
             "The owner's live view of the window the agent drives.",
+        ),
+    )
+    desktop_agent: ComputerUseDesktopAgentConfig = field(
+        default_factory=ComputerUseDesktopAgentConfig,
+        metadata=_meta(
+            "Desktop agent",
+            "The desktop agent panel's preferences.",
         ),
     )

@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { EyeOff, Loader, Pen, Pin, Sparkles, Undo2, VenetianMask } from 'lucide-react'
 import { useImeGuard } from '../../hooks/useImeGuard'
-import { useConnected } from '../../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import { OfflineReasonRow } from '../../components/OfflineMenuReason'
 import useHeldWindow from '../../hooks/useHeldWindow'
@@ -110,6 +111,7 @@ export default function SessionTitleControl({
    */
   onAttempt?: () => void
 }) {
+  const paneOnline = usePaneOnline()
   const dispatch = useAppDispatch()
   const store = useAppStore()
   const queryClient = useQueryClient()
@@ -124,6 +126,7 @@ export default function SessionTitleControl({
   // (ChatPane, ChatTitleOverlay, MobileTopBar) and an optional prop would let
   // any of them mount it ungated.
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   // An offline refusal is not a failure: nothing was sent, so it is neutral and
   // sits where `onError`'s danger notice would, not in it.
   const [offlineRefused, setOfflineRefused] = useState(false)
@@ -448,7 +451,7 @@ export default function SessionTitleControl({
     <OfflineReasonRow
       testId="session-title-offline"
       className={editing ? 'basis-full min-w-0 whitespace-normal' : 'min-w-0 whitespace-normal'}
-      message={i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.rename_sessions') })}
+      message={connecting ? i18nT('app.gateway_connecting') : i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.rename_sessions') })}
     />
   )
 
@@ -514,7 +517,7 @@ export default function SessionTitleControl({
           list of split-view panes reads as titles, not as N identical verbs.
           The memory-mode text follows, so the glyph's meaning survives the
           label and a click on the glyph still opens the editor. */}
-      <Clickable className="group/title flex min-w-0 items-center gap-1" aria-label={triggerLabel} {...uiLocation('chat.session-title', titleTriggerRef)} {...offlineProps(connected, i18nT('utils.offline.rename_sessions'), triggerLabel)} onClick={(e) => {
+      <Clickable className="group/title flex min-w-0 items-center gap-1" data-offline-readable="" aria-label={triggerLabel} {...uiLocation('chat.session-title', titleTriggerRef)} {...offlineProps(connected, i18nT('utils.offline.rename_sessions'), triggerLabel, connecting)} onClick={(e) => {
         // An auto-repeat keydown from the Enter still held since the commit is
         // not a request to rename again (Clickable passes the keyboard event
         // through; a pointer click has no `repeat`).
@@ -527,13 +530,15 @@ export default function SessionTitleControl({
       }}>
         {pinIcon && <span aria-hidden="true" title={pinnedText} data-testid="session-pinned-glyph">{pinIcon}</span>}
         {glyphIcon && <span aria-hidden="true" title={modeText} data-testid="memory-mode-glyph">{glyphIcon}</span>}
-        <TypewriterText
-          text={shownTitle}
-          placeholder={untitled}
-          className={compact
-            ? 'text-[13px] font-semibold text-text-strong font-body truncate min-w-0'
-            : 'session-header-title text-sm font-semibold text-muted font-body truncate min-w-0 md:max-w-[50vw]'}
-        />
+        <bdi dir="auto" className={compact ? 'min-w-0 truncate' : 'min-w-0 truncate md:max-w-[50vw]'}>
+          <TypewriterText
+            text={shownTitle}
+            placeholder={untitled}
+            className={compact
+              ? 'text-[13px] font-semibold text-text-strong font-body truncate min-w-0'
+              : 'session-header-title text-sm font-semibold text-muted font-body truncate min-w-0 md:max-w-[50vw]'}
+          />
+        </bdi>
         <Pen size={compact ? 12 : 13} className={`shrink-0 text-muted opacity-0 group-hover/header:opacity-60 group-focus-visible/title:opacity-60 transition-opacity${compact ? ' @max-[20rem]/panehead:hidden' : ''}`} />
       </Clickable>
       {undo
@@ -573,6 +578,7 @@ export default function SessionTitleControl({
           <Btn
             aria-label={i18nT('pages.chatPage.regenerate_title_with_llm')}
             title={i18nT('pages.chatPage.regenerate_title_with_llm')}
+            {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.rename_sessions')))}
             // In a narrow split pane (below 20rem of the pane's title row,
             // `@container/panehead` in ChatPane) the button would squeeze the
             // title to a letter and run into the pane's own buttons, so it
@@ -635,6 +641,7 @@ function TitleEditor({ initial, className, inputRef, onCommit, onClose }: {
   return (
     <>
     <Input
+      dir="auto" style={{ unicodeBidi: 'isolate' }}
       ref={inputRef}
       className={className}
       aria-label={i18nT('pages.chatPage.rename_session_title', { title: seed })}

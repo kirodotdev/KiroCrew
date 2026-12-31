@@ -132,9 +132,14 @@ async def _team_of(client: Any) -> str:
 
 async def probe_workspace(bot_token: str) -> str:
     """The ``team_id`` *bot_token* authenticates to. Raises on any failure."""
-    from kiro_crew.slack.web_api import async_web_client
+    from kiro_crew.slack.web_api import async_web_client, system_proxy_off_loop
 
-    return await _team_of(async_web_client(bot_token, timeout=int(_WORKSPACE_PROBE_TIMEOUT_SECS)))
+    client = async_web_client(
+        bot_token,
+        timeout=int(_WORKSPACE_PROBE_TIMEOUT_SECS),
+        proxy=await system_proxy_off_loop(),
+    )
+    return await _team_of(client)
 
 
 #: Slack errors that say a bot token never authenticated to any workspace. A
@@ -234,6 +239,22 @@ async def wait_for_reconnect(orch: Any) -> None:
         raise
     except Exception:
         logger.debug("Slack reconnect failed while a message waited for it", exc_info=True)
+
+
+async def client_after_reconnect(orch: Any, user_id: str = "") -> Any:
+    """The gateway's Slack client once no reconnect runs, or ``None`` when there is none.
+
+    For a send after a wait. A client read before that wait may be retired, and the
+    reconnect that retired it may have been refused the workspace it posts to. A
+    reconnect also forgets which shared users Slack confirmed, so before a check of
+    *user_id*, or a turn for them, pass it: they are asked about again.
+    """
+    await wait_for_reconnect(orch)
+    if user_id:
+        from kiro_crew.slack.shared_access import prime_shared_user
+
+        await prime_shared_user(user_id, orch)
+    return getattr(orch, "slack", None)
 
 
 def pin_boot_workspace(orch: GatewayOrchestrator) -> asyncio.Task[None] | None:
@@ -369,9 +390,15 @@ async def _read_credentials() -> dict[str, str]:
 
 async def _close_socket(orch: GatewayOrchestrator) -> None:
     """Retire the current socket client and its published Web API client."""
+    from kiro_crew.slack.enterprise import note_workspace_connected
+
     old = orch._socket_client
     orch._socket_client = None
     orch.slack = None
+    # A channel server's owner check matches against the connected workspace: a
+    # closed connection, and a reconnect that fails before it connects again,
+    # names none.
+    note_workspace_connected(False)
     state = orch.dashboard_state
     if state is not None:
         state.slack_client = None
@@ -594,16 +621,23 @@ async def _bring_up(
     # The Web API client stays unpublished (orch.slack is None since the
     # close) until the workspace gate and the transport policy both admit
     # it, so no sender can reach a workspace the gate has not checked.
-    client = RealSlackClient(orch._bot_token)
+    from kiro_crew.slack.web_api import system_proxy_off_loop
+
+    client = RealSlackClient(orch._bot_token, proxy=await system_proxy_off_loop())
     # circular import: dashboard.handlers imports the gateway at module load
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
 
     # Under the config lock every dashboard config writer takes: the enterprise
     # re-validation inside reads the allowlist, and must not read a save's
     # intermediate file that the save then rolls back. Lock order stays config
-    # lock, then ``enterprise._state_lock``; nothing in here awaits this lock.
+    # lock, then ``enterprise._state_lock``. Nothing in here may await this lock,
+    # so the start-up's stale shared-agent mark retirement, a config write that
+    # takes it, is skipped there and runs once the lock is released.
     async with _get_config_lock():
         await init_socket_mode(orch, orch._slack_seen, declared_yolo=False)
+    from kiro_crew.slack.shared_channel_agent import retire_stale_marks_on_reload
+
+    await retire_stale_marks_on_reload()
     if orch._socket_client is None:
         orch.slack = None
         return _record(orch, False, ENTERPRISE_VALIDATION_FAILED)

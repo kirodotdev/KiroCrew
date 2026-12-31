@@ -10,9 +10,9 @@ const STUCK_GATEWAY_STOP_TIMEOUT_MS = 30_000;
 /**
  * This data folder's `gateway.lock`, the fact that ties a running gateway to
  * this app's own home: whether a given pid holds it, which single port holder
- * does, the CLI's pid-pinned stop of that holder, the CLI's port stop of an
- * orphaned gateway, and the CLI's socket-independent probe of who holds the
- * lock at all.
+ * does, the CLI's pid-pinned stop of that holder, the CLI's stop of a gateway
+ * nothing restarts (a macOS orphan, or this home's older lock holder), and the
+ * CLI's socket-independent probe of who holds the lock at all.
  *
  * Every CLI call runs the backend binary the launch would spawn, under the same
  * scrubbed environment, and never inherits KIROCREW_PORT.
@@ -64,6 +64,31 @@ function createHomeLock({
     return await holdsHomeGatewayLock(pids[0]) ? pids[0] : 0;
   }
 
+  // The pid this data folder's gateway.lock records, when that process is
+  // alive and still has the lock open (`holdsHomeGatewayLock`), else 0. It
+  // answers with the port free: a gateway that is shutting down releases its
+  // listener before the kernel releases its lock, so a start that reads only
+  // the port spawns into a lock that is still held. POSIX only.
+  async function drainingLockHolderPid() {
+    if (IS_WIN) return 0;
+    const lockFile = path.join(KIROCREW_HOME, "gateway.lock");
+    let recorded = NaN;
+    try {
+      // A synchronous read of a FIFO or device blocks this main process, so
+      // only a regular file is read; the gateway reports any other kind itself.
+      // lstat, not stat: a symlink here could name another home's live lock,
+      // and the gateway refuses a linked lock path anyway.
+      if (!fs.lstatSync(lockFile).isFile()) return 0;
+      recorded = parseInt(String(fs.readFileSync(lockFile, "utf8")).trim(), 10);
+    } catch {
+      return 0;
+    }
+    if (!Number.isInteger(recorded) || recorded <= 1 || recorded === processObj.pid) return 0;
+    try { processObj.kill(recorded, 0); }
+    catch (error) { if (!error || error.code !== "EPERM") return 0; }
+    return await holdsHomeGatewayLock(recorded) ? recorded : 0;
+  }
+
   // Run `kirocrew stop --port PORT` with `extraArgs` and resolve whether it
   // exited 0. The stop runs the same bundled binary the launch path spawns, so
   // it must inherit the same scrubbed environment: a bundled Python left with
@@ -99,18 +124,25 @@ function createHomeLock({
     return runCliStop(["--expect-pid", String(pid)], "stuck gateway");
   }
 
-  // Run the very command the stale and orphan dialogs name for PORT, for a
-  // gateway nothing restarts: a macOS orphan, or this home's lock holder with
-  // no service behind it. No --expect-pid, for two reasons: it pins its signal
-  // with a pidfd, which macOS lacks, and the CLI treats it as the owning app's
-  // stop, so it would skip the refusal of a gateway that another running
-  // desktop app supervises. The CLI still signals only a Kiro Crew listener on
-  // PORT and refuses one the desktop app runs. The caller re-proves the holder
-  // right before it calls this.
+  // Stop `judgedPid`, a gateway nothing restarts: a macOS orphan, or this
+  // home's lock holder with no service behind it. The caller re-proves the
+  // holder right before it calls this.
+  // On Linux the stop is pinned to `judgedPid` (`--expect-pid`): with
+  // `--keeps-grants` as well, the CLI ends that pid only while it is still the
+  // port's sole listener and this home's lock holder, through a pidfd or else
+  // the authenticated shutdown, and refuses a gateway that replaced it. The
+  // pair keeps the port stop's refusals: this home's gateway while a desktop
+  // app runs it, and a removal or a cutover in progress.
+  // Elsewhere it is the very command the stale and orphan dialogs name for
+  // PORT, with no --expect-pid: off Linux there is no pidfd to pin it, and the
+  // pinned stop's shutdown arm has not been run there. The CLI still signals
+  // only a Kiro Crew listener on PORT and refuses this home's gateway when a
+  // desktop app runs it.
   // It is a "Stop and restart", so the gateway's kept YOLO and chat trust are
   // kept (`--keeps-grants`): only a Quit or Stop the user chose ends them.
-  function runPortStop() {
-    return runCliStop(["--keeps-grants"], "orphaned gateway");
+  function runPortStop(judgedPid) {
+    const pin = processObj.platform === "linux" ? ["--expect-pid", String(judgedPid)] : [];
+    return runCliStop([...pin, "--keeps-grants"], "orphaned gateway");
   }
 
   /**
@@ -217,6 +249,7 @@ function createHomeLock({
 
   return {
     holdsHomeGatewayLock,
+    drainingLockHolderPid,
     sameHomeGatewayPid,
     runGatewayStop,
     runPortStop,

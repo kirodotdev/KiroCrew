@@ -160,6 +160,7 @@ def deliver_notice(state: Any) -> None:
             url=NOTE_URL,
             channel=NOTE_CHANNEL,
             i18n={"id": NOTE_COPY_ID},
+            waits_on_person=True,
         )
     except Exception:
         logger.warning("could not deliver the repeated-failures note", exc_info=True)

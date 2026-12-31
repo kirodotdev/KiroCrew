@@ -30,6 +30,7 @@ from kiro_crew.config.sections_slack import (
     CODE_CHANNEL_APPROVAL_MODES,
     CODE_CHANNEL_DEFAULT_MAX,
 )
+from kiro_crew.dashboard.channel_config_read import run_channel_read
 from kiro_crew.effort import is_valid_effort
 from kiro_crew.slack import features as slack_features
 from kiro_crew.slack import scope_probe
@@ -340,7 +341,7 @@ async def code_settings_view(cfg: Any, state: Any) -> dict[str, Any]:
     conductor_agent = slack_features.code_channel_conductor_agent(cfg)
     # One read of ``config.local.json`` answers every overlay field below: the
     # Channels list polls this view.
-    overlay = await asyncio.to_thread(_overlay_doc)
+    overlay = await run_channel_read(_overlay_doc)
     dispatch_overlay = _overlay_lookup(overlay, "slack", DISPATCH_KEY)[0]
     conductor_overlay = _overlay_lookup(overlay, "slack", CONDUCTOR_MODE_KEY)[0]
     if conductor_agent and conductor_overlay == "unreadable":
@@ -348,7 +349,7 @@ async def code_settings_view(cfg: Any, state: Any) -> dict[str, Any]:
         conductor_agent = None
     # ``agent.default_agent`` as a new code channel resolves it (a removed spec
     # falls back to the managed default), so the preview names what will run.
-    slack_agent = await asyncio.to_thread(resolved_default_agent, cfg)
+    slack_agent = await run_channel_read(lambda: resolved_default_agent(cfg))
     folders = _folders(state)
     resolved = slack_features.resolve_code_channel_session(
         defaults, folders, slack_agent=slack_agent or None, conductor_agent=conductor_agent
@@ -404,7 +405,9 @@ async def code_settings_view(cfg: Any, state: Any) -> dict[str, Any]:
         DISPATCH_KEY: getattr(getattr(cfg, "slack", None), DISPATCH_KEY, False) is True,
         # Turning Code channels on now would also turn helper agents on (nothing
         # stored, no overlay), so the card can show that before the save.
-        f"{DISPATCH_KEY}_on_enable": await asyncio.to_thread(_dispatch_on_enable, dispatch_overlay),
+        f"{DISPATCH_KEY}_on_enable": await run_channel_read(
+            lambda: _dispatch_on_enable(dispatch_overlay)
+        ),
         # ``config.local.json`` sets it: a save writes the base file, which the
         # overlay wins over, so the card disables the toggle and the PUT refuses.
         f"{DISPATCH_KEY}_overlay": dispatch_overlay != "absent",
@@ -780,7 +783,11 @@ async def manifest_status(cfg: Any, bot_token: str, *, refresh: bool = False) ->
     else:
         from slack_sdk.web.async_client import AsyncWebClient
 
-        client = AsyncWebClient(token=bot_token, timeout=10)
+        from kiro_crew.slack.web_api import proxy_kwargs
+
+        # Reading the OS proxy settings blocks, so it runs off the loop.
+        proxy = await asyncio.to_thread(proxy_kwargs)
+        client = AsyncWebClient(token=bot_token, timeout=10, **proxy)
         if refresh:
             # Check again re-probes like a reconnect: a workspace an admin has
             # since enabled must read as such, so a runtime "feature_disabled"
@@ -793,6 +800,9 @@ async def manifest_status(cfg: Any, bot_token: str, *, refresh: bool = False) ->
             # feature off): lift that latch too.
             slack_features.clear_private_latches()
         known = _known_scopes() - slack_manifest.OPTIONAL_BOT_SCOPES
+        # An install that holds it reads its private channels with it, code
+        # channels or not: no leftover.
+        known -= {slack_manifest.PRIVATE_HISTORY_SCOPE}
         if getattr(getattr(cfg, "slack", None), "thread_conductor", False) is True:
             # Conductor threads keep their channel's work in a canvas with it (the
             # manifest's opt-in line): held without code channels, it is no leftover.

@@ -26,6 +26,7 @@ from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Callable
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.memory_graph_files import is_graph_layout_file
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 from kiro_crew.snapshot_components import (
@@ -40,7 +41,8 @@ from kiro_crew.snapshot_components import (
 )
 from kiro_crew.sqlite_uri import read_only_uri
 
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+#: The last range is what Python reads a name that is not valid UTF-8 as: no terminal takes it.
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 
 
 def _escape_one(ch: str) -> str:
@@ -74,6 +76,54 @@ def _safe_name(value: object, default: str = "unknown", limit: int = 300) -> str
     return cleaned
 
 
+#: Characters Win32 refuses in a file name. On NTFS ``a:b`` is also a stream of the file
+#: ``a``, so its bytes would land where no directory listing shows them.
+_WINDOWS_UNWRITABLE_CHARS = frozenset('<>:"|?*') | frozenset(map(chr, range(32)))
+
+
+def _ntfs_case_key(name: str) -> str:
+    """*name* as NTFS matches names: each UTF-16 unit replaced by the capital NTFS gives it.
+
+    That is the letter's one-letter upper (or title) case where both lower to the same
+    letter. NTFS leaves alone ``ß`` (whose capital is ``SS``) and the dotless ``ı``, long
+    ``ſ`` and final ``ς`` (whose capitals are ``I``, ``S`` and ``Σ``), so it keeps
+    ``Maße.md`` and ``Masse.md``, or ``dış.md`` and ``diş.md``, apart. A character beyond
+    the BMP is two units NTFS leaves as they are, and so is the Kelvin sign (U+212A), already
+    a capital. Case pairs newer than the NTFS table (Georgian, Cherokee) join here too, which
+    only refuses more.
+    """
+    key = []
+    for ch in name:
+        capital = next((up for up in (ch.upper(), ch.title()) if len(up) == 1), ch)
+        if ch > "\uffff" or capital.lower() != ch.lower():
+            capital = ch
+        key.append(capital)
+    return "".join(key)
+
+
+def _windows_cannot_write(
+    parts: tuple[str, ...], is_file: bool, files_seen: dict[str, str]
+) -> bool:
+    """True when Windows would not write the member *parts* under its own name.
+
+    A part holding a character Win32 refuses, ending in a dot or a space (Windows drops
+    it) or naming a device; or a file whose path differs from an earlier one only in
+    case, which NTFS writes over that same file. *files_seen* maps each file path's
+    `_ntfs_case_key` to its first spelling.
+    """
+    for part in parts:
+        if (
+            any(ch in _WINDOWS_UNWRITABLE_CHARS for ch in part)
+            or part[-1] in ". "
+            or part.split(".", 1)[0].rstrip(" ").casefold() in WINDOWS_DEVICE_STEMS
+        ):
+            return True
+    if not is_file:
+        return False
+    spelled = "/".join(parts)
+    return files_seen.setdefault(_ntfs_case_key(spelled), spelled) != spelled
+
+
 def _rejection_recording_filter(
     rejected: list[str],
     rejected_named: list[str] | None = None,
@@ -95,12 +145,24 @@ def _rejection_recording_filter(
     A drop under a top-level ``workspace-<name>/`` goes to *rejected_named* instead: that
     tree is replaced only when the manifest declares ``named-workspaces``, which extraction
     cannot know yet, so the caller decides once it has read the manifest.
+
+    On Windows an entry Windows would not write under its own name
+    (`_windows_cannot_write`) is dropped and goes to *rejected* wherever it sits: written,
+    it would come back empty, renamed or over another file.
     """
     cleared_trees = _tree_roots_replace_clears()
     cleared_folded = {t.casefold() for t in cleared_trees}
+    files_seen: dict[str, str] = {}
 
     def _f(info: tarfile.TarInfo, dest: str = "") -> tarfile.TarInfo | None:
         kept = _data_filter(info, dest)
+        if kept is not None and platform_compat.IS_WINDOWS:
+            parts = PureWindowsPath(info.name).parts
+            if _windows_cannot_write(parts, info.isreg(), files_seen):
+                name = _safe_name(info.name)
+                print(f"⚠️  Rejecting a name Windows cannot write as given: {name}")
+                rejected.append(name)
+                return None
         if kept is None and not _never_ships(info.name):
             # Entries are `<bundle-root>/<tree>/...`; the tree is what decides. Split the
             # way extraction will write it: Windows honours `\` as a separator too, so a
@@ -1246,6 +1308,14 @@ def _records_omission_of(skips: frozenset[PurePath] | None, rel: str) -> bool:
     return any(path == skip or skip in path.parents for skip in skips)
 
 
+def _could_not_carry(snap: Path, rel: str) -> bool:
+    """Whether the EXTRACTED bundle *snap* lacks the file *rel* and lists it as skipped.
+
+    A replace keeps the live document then: the absence says nothing about it.
+    """
+    return not (snap / rel).is_file() and _records_omission_of(_recorded_skips(snap), rel)
+
+
 def _bundle_lacks_all(bundle: Path, paths: list[str]) -> bool:
     """Whether the published *bundle* is known to hold nothing at or under any of *paths*.
 
@@ -1328,6 +1398,29 @@ def _bundle_carries_named_stores(snap: Path) -> bool:
     return version >= _FIRST_VERSION_WITH_NAMED_STORES
 
 
+def _count_bundle_trees(root: Path) -> dict[str, int]:
+    """Count the files and folders *root*, a bundle's own tree, actually holds.
+
+    The export writes these counts into the manifest and the restore printout shows
+    them, so both use this one rule: a hand-built or edited bundle shows what it holds,
+    never what its manifest claims.
+    """
+
+    def files(tree: str) -> int:
+        return sum(1 for p in (root / tree).rglob("*") if p.is_file())
+
+    def folders(tree: str) -> int:
+        d = root / tree
+        return sum(1 for p in d.iterdir() if p.is_dir()) if d.is_dir() else 0
+
+    return {
+        "workspace_files": files("workspace"),
+        "plan_memory_files": files("plan_memory"),
+        "skill_count": folders("skills"),
+        "memory_store_count": folders(MEMORY_STORES_DIR_NAME),
+    }
+
+
 def _print_manifest(snap: Path) -> None:
     mf = snap / "MANIFEST.json"
     if not mf.is_file():
@@ -1355,12 +1448,15 @@ def _print_manifest(snap: Path) -> None:
             print(f"  Components: {rendered}")
         print(f"  Memory DB: {c.get('memory_db', 0) // 1024} KB")
         print(f"  Crons: {c.get('crons_json', 0) // 1024} KB")
-        print(f"  Workspace files: {c.get('workspace_files', 0)}")
-        print(f"  Skills: {c.get('skill_count', 0)}")
+        # Counted from the extracted bundle, not read from `c`: a hand-built or edited
+        # manifest can claim any number, and these are what a restore has to write.
+        held = _count_bundle_trees(snap)
+        print(f"  Workspace files: {held['workspace_files']}")
+        print(f"  Skills: {held['skill_count']}")
         print(f"  Notifications: {c.get('notifications_jsonl', 0) // 1024} KB")
-        print(f"  Plan memory files: {c.get('plan_memory_files', 0)}")
-        if "memory_store_count" in c:
-            print(f"  Named memory stores: {c.get('memory_store_count', 0)}")
+        print(f"  Plan memory files: {held['plan_memory_files']}")
+        if "memory_store_count" in c or held["memory_store_count"]:
+            print(f"  Named memory stores: {held['memory_store_count']}")
         # Both of these are the record that makes an incomplete or weaker archive
         # visible. A value written but never displayed is only findable by untarring
         # the archive by hand, which is not a reader -- so they are shown here, where

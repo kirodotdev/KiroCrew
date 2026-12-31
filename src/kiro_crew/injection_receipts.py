@@ -84,18 +84,19 @@ logger = logging.getLogger(__name__)
 
 LESSONS: Final = "lessons"
 FINDINGS: Final = "findings"
-#: The per-message lessons ``memory.inject_lessons_per_turn`` adds to a follow-up.
+#: The per-message lessons ``memory.inject_lessons_per_turn`` adds to a message.
 TURN_LESSONS: Final = "turn_lessons"
 #: ``memory.rule_authority_order``: the rule-block ids its order would add or drop.
 RULE_AUTHORITY_ORDER: Final = "rule_authority_order"
 #: ``memory.lesson_fold``: the rule-block ids it would fold, as ``[leader, folded]`` pairs.
 LESSON_FOLD: Final = "lesson_fold"
 #: ``memory.inject_lessons_per_turn`` under ``shadow``: the per-message lessons
-#: ``enforce`` would add to a follow-up (``would_add``), the block's ``chars`` and
-#: each lesson's ``tier``, ``source`` and ``created_at`` (``lessons``).
+#: ``enforce`` would add to a message, the first included (``would_add``), the
+#: block's ``chars`` and each lesson's ``tier``, ``source`` and ``created_at``
+#: (``lessons``).
 INJECT_LESSONS_PER_TURN: Final = "inject_lessons_per_turn"
 #: Bump when what an :data:`INJECT_LESSONS_PER_TURN` field means changes.
-INJECT_LESSONS_PER_TURN_POLICY: Final = 1
+INJECT_LESSONS_PER_TURN_POLICY: Final = 2
 #: ``memory.lesson_topic_index`` under ``shadow``: the index ``enforce`` would add
 #: after the rule block, as its ``chars`` and its ``topics`` (each topic's ``id``,
 #: rule ``count`` and hashed ``members``, :func:`kiro_crew.memory_lesson_topic_index.member_tag`).

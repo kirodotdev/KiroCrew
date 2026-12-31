@@ -32,7 +32,6 @@ order, are unchanged under every mode. Render only: no row is written.
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import math
 from collections.abc import Sequence
@@ -40,6 +39,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from kiro_crew.config.memory_sections import lesson_topic_index_mode_from
+from kiro_crew.lesson_value_decode import decode_lesson_value
 from kiro_crew.memory_item_identity import unit_vector
 
 _np: Any
@@ -119,18 +119,22 @@ def _terms(text: str) -> set[str]:
     from kiro_crew import memory_v2
     from kiro_crew.vector_memory_runtime.text_scoring import _is_selective_keyword
 
+    # shortcut: a label is cut as lesson recall cuts its query, the alphanumeric split, so
+    # a Hindi topic is labelled by letter runs; cut both whole once lesson ranking reads
+    # whole Indic words.
     return {
         t
-        for t in memory_v2.terms(text)
+        for t in memory_v2.terms(text, marked_words=False)
         if _is_selective_keyword(t) and t not in _RULE_WORDS and not any(c.isdigit() for c in t)
     }
 
 
 def _category(row: object) -> str:
     try:
-        value = json.loads(row["value_json"])  # type: ignore[index]
-    except (KeyError, TypeError, ValueError):
+        stored = row["value_json"]  # type: ignore[index]
+    except (KeyError, TypeError):
         return ""
+    value = decode_lesson_value(stored)
     category = value.get("category") if isinstance(value, dict) else None
     return category if isinstance(category, str) else ""
 

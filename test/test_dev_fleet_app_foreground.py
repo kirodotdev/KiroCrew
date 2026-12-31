@@ -1,4 +1,4 @@
-"""Dev Fleet foreground last-resort restart and the cutover lock's artifact checks.
+"""The gateway's foreground last-resort restart and the cutover lock's artifact checks.
 
 Covers the foreground backend, make-live's foreground fallback, and the artifact
 and pointer probes the cutover runs inside its lock and off the event loop.
@@ -16,11 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import gateway_cutover_facade as cutover_mod
 import pytest
-from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _POSIX_ONLY
-from dev_fleet_cutover_helpers import _cutover_targets_the_fleet  # noqa: F401 - fixture
+from dev_fleet_cutover_helpers import _cutover_targets_the_stubbed_worktree  # noqa: F401 - fixture
 from dev_fleet_cutover_helpers import _reset_make_live_committed_latch  # noqa: F401 - fixture
 from dev_fleet_cutover_helpers import (
     _mk_make_live_wt,
@@ -28,7 +24,13 @@ from dev_fleet_cutover_helpers import (
     simulate_live_platform,
 )
 
-from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
+from kiro_crew.gateway_cutover import host_tools
+
+_POSIX_ONLY = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX-only make-live semantics",
+)
+
 
 # Foreground last-resort restart
 
@@ -301,6 +303,34 @@ async def test_make_live_foreground_spawn_failure_keeps_advisory(monkeypatch, tm
 
 
 @pytest.mark.asyncio
+@_POSIX_ONLY
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("launcher", ["none", "works", "spawn fails"])
+async def test_make_live_beside_a_system_wide_gateway_never_names_its_restart(
+    monkeypatch, tmp_path, launcher, dry_run
+):
+    """``kirocrew restart`` would restart the system-wide service, so a second gateway
+    finishes the cutover through its own port or is refused with nothing staged."""
+    wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
+    _stub_make_live(monkeypatch, wt, unit_status="no_user_unit", pointer_dir=tmp_path / "ptr")
+    identity = cutover_mod.gateway_identity
+    monkeypatch.setattr(identity, "restart_hits_another_gateway", lambda: True)
+    spawn = MagicMock(side_effect=OSError("refused") if launcher == "spawn fails" else None)
+    kc = None if launcher == "none" else str(_mk_kcbin(tmp_path))
+    fg, _ = _fg(tmp_path, launcher=kc, spawn=spawn)
+    monkeypatch.setattr(cutover_mod, "_foreground_backend", lambda: fg)
+
+    res = await cutover_mod.make_live(str(wt), dry_run=dry_run)
+
+    refused = launcher == "none" or (launcher == "spawn fails" and not dry_run)
+    assert (res["ok"], res.get("code")) == (not refused, "not_live_gateway" if refused else None)
+    assert "manual_restart" not in json.dumps(res)
+    staged = cutover_mod.live_target.read_target()
+    assert (staged is not None) is (launcher == "works" and not dry_run)
+    assert spawn.called is (launcher != "none" and not dry_run)
+
+
+@pytest.mark.asyncio
 async def test_make_live_foreground_unavailable_keeps_advisory(monkeypatch, tmp_path):
     """Eligible codes without a usable foreground gateway (no/ambiguous marker,
     unresolvable binary, confined backend, a service-launched gateway) keep the
@@ -439,7 +469,7 @@ async def test_make_live_artifact_changed_before_lock_is_revalidated(monkeypatch
 @_POSIX_ONLY
 async def test_make_live_artifact_checks_are_executor_offloaded(monkeypatch, tmp_path):
     """The artifact checks (``is_file`` / ``os.access``) go through
-    ``loop.run_in_executor`` so a slow filesystem cannot stall all Dev Fleet
+    ``loop.run_in_executor`` so a slow filesystem cannot stall the gateway's
     requests: ``_validate_artifacts_sync`` is submitted for the early probe and
     again for the in-lock re-validation.
     """
@@ -541,7 +571,7 @@ async def test_gateway_pointer_flows_call_no_filesystem_primitive_on_the_loop_th
 
     simulate_live_platform(monkeypatch, "linux")
     monkeypatch.setattr(cutover_mod, "shutil", MagicMock(which=_which))
-    monkeypatch.setattr(runtime_mod, "_run_cmd", fake_run_cmd)
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     monkeypatch.setattr(cutover_mod, "_POINTER_PROVIDER", None, raising=False)
     monkeypatch.setattr(cutover_mod, "_LIVE_CHECK_AT", 0.0, raising=False)
     monkeypatch.setattr(cutover_mod, "_LIVE_WORKTREE", None, raising=False)

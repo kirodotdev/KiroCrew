@@ -84,6 +84,8 @@ import sys as _sys
 import threading
 import time
 import weakref
+from concurrent.futures import Future
+from concurrent.futures import wait as futures_wait
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Optional
@@ -123,6 +125,10 @@ logger = logging.getLogger("kiro_crew.crew_log.session_tree_projection")
 #: instance is not the only one that arms a write, so cancelling just that one would
 #: leave a directly-constructed projection's worker sleeping with a write still owed.
 _LIVE_PROJECTIONS: "weakref.WeakSet[SessionTreeProjection]" = weakref.WeakSet()
+
+#: How long :func:`reset_for_tests` waits for cancelled checkpoint writes to return. A
+#: cancelled write returns at once; the bound only covers one already saving its file.
+_RESET_WRITE_WAIT_SECS: Final[float] = 5.0
 
 
 @dataclass(frozen=True)
@@ -243,6 +249,9 @@ class SessionTreeProjection:
         #: they differ, which is how a discarded projection stops writing without
         #: anyone waiting for its thread.
         self._cancel_epoch = 0
+        #: Notified when ``_cancel_epoch`` moves, so a worker waiting out its debounce
+        #: returns at once instead of holding a maintenance-pool thread for the rest of it.
+        self._cancelled = threading.Condition(self._lock)
         #: True while a seed's scan is running OFF the lock.
         self._seeding = False
         #: Serializes SEEDS, which ``_lock`` cannot: the scan deliberately runs off
@@ -259,6 +268,9 @@ class SessionTreeProjection:
         #: that is still empty, so without this record the install would put the
         #: removed unit back and it would stay until the process restarts.
         self._forgotten_while_seeding: set[str] = set()
+        #: The last debounced write handed to the maintenance pool, so
+        #: :func:`reset_for_tests` can wait for a cancelled one to return.
+        self._pending_write: Future[None] | None = None
         _LIVE_PROJECTIONS.add(self)
 
     # ── reads ──────────────────────────────────────────────────────────────
@@ -1163,12 +1175,18 @@ def reset_for_tests() -> None:
     constructs a projection directly arms writes on an instance this function never held
     a reference to, which is why the weak registry is consulted rather than the
     singleton alone.
+
+    Then waits, bounded, for each cancelled write to return, so no maintenance-pool
+    thread is still inside one when the next test starts.
     """
     global _projection
     with _projection_lock:
         _projection = None
-    for proj in list(_LIVE_PROJECTIONS):
+    projections = list(_LIVE_PROJECTIONS)
+    for proj in projections:
         proj.cancel_pending_checkpoint()
+    pending = [proj._pending_write for proj in projections if proj._pending_write is not None]
+    futures_wait(pending, timeout=_RESET_WRITE_WAIT_SECS)
 
 
 def inherited_parent(slot: str, head_sid: str) -> str:

@@ -40,6 +40,22 @@ export function decodeLocalPath(src: string): string {
   return decoded
 }
 
+/** One percent-encoded character: an ASCII byte, or a whole UTF-8 sequence
+ *  whose lead byte fixes how many continuation bytes follow. */
+const ENCODED_CHAR_RE = /%[0-7][0-9A-F]|%[CD][0-9A-F]%[89AB][0-9A-F]|%E[0-9A-F](?:%[89AB][0-9A-F]){2}|%F[0-9A-F](?:%[89AB][0-9A-F]){3}/gi
+
+/** Recover the on-disk path from an UNWRAPPED destination's `src`.
+ *
+ *  micromark encodes a non-ASCII character (and `[`, `{`, a bare `%`, ...) but
+ *  leaves a `%XX` the author typed. So a sequence that `written`, the markdown
+ *  text, spells out is part of the file's name and stays; any other one is
+ *  micromark's and is decoded. An encoded backslash always stays: decoded, it
+ *  could turn a path into a UNC one (see WINDOWS_ABS_PATH_RE). */
+export function decodeUnwrappedPath(src: string, written: string): string {
+  return src.replace(ENCODED_CHAR_RE, (seq) =>
+    written.includes(seq) || /^%5C$/i.test(seq) ? seq : decodeLocalPath(seq))
+}
+
 export function urlTransform(url: string, key?: string): string {
   // A local image on Windows is an absolute drive path (`C:/…/uploads/x.png`).
   // `defaultUrlTransform` parses the drive letter as an unknown `c:` scheme and

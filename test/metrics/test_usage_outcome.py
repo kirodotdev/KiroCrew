@@ -22,17 +22,23 @@ from aiohttp.test_utils import make_mocked_request
 from kiro_crew.dashboard.chat_utils import slot_transcript_key
 from kiro_crew.dashboard.handlers import telemetry as h
 from kiro_crew.dashboard.handlers import usage_outcome as uo
+from kiro_crew.dashboard.handlers import usage_store
 from kiro_crew.dashboard.handlers.usage_store import TimeWindow
 from kiro_crew.dashboard.source_providers import chip_status
 from kiro_crew.history import ConversationLog
 from kiro_crew.history_derivation import TranscriptWithheld
 from kiro_crew.history_files import transcript_lock_stems
+from kiro_crew.testing.clock import ManualClock
 
 PR_URL = "https://github.com/acme/widgets/pull/41"
 OTHER_URL = "https://github.com/acme/widgets/pull/42"
 T0 = "2026-11-10T12:00:00+00:00"
 T1 = "2026-11-11T12:00:00+00:00"
 EPOCH0 = 1794312000.0  # 2026-11-10T12:00:00Z
+#: "Now" for the routes that clamp a ``since``/``until`` range to the last
+#: ``MAX_WINDOW_DAYS``: two days after the stamps, so the range around EPOCH0
+#: stays inside the clamp whatever day the suite runs.
+ROUTE_NOW = EPOCH0 + 2 * 86400
 
 
 @pytest.fixture(autouse=True)
@@ -1076,6 +1082,7 @@ class TestRoute:
             owner_id="",
             get_slot=lambda key: SimpleNamespace(display_title="Billing audit"),
         )
+        ManualClock(ROUTE_NOW).install(_floor_monkeypatch, usage_store)
         query = f"since={EPOCH0 - 86400}&until={EPOCH0 + 86400}"
         request = make_mocked_request("GET", f"/api/telemetry/startup?{query}", app=app)
         response = await h.api_telemetry_startup(request)
@@ -1126,6 +1133,7 @@ class TestPublicationRevalidation:
             owner_id="",
             get_slot=lambda key: SimpleNamespace(display_title="Billing audit"),
         )
+        ManualClock(ROUTE_NOW).install(_floor_monkeypatch, usage_store)
         query = f"since={EPOCH0 - 86400}&until={EPOCH0 + 86400}"
         return make_mocked_request("GET", f"/api/telemetry/startup?{query}", app=app)
 

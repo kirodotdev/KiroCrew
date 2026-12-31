@@ -1,0 +1,26 @@
+{
+  "github": {
+    "createPage": "https://github.com/settings/developers",
+    "tokenPage": "https://github.com/settings/personal-access-tokens/new?name=Kiro+Crew&metadata=read&contents=write&issues=write&pull_requests=write",
+    "tokenListPages": [
+      { "name": "Fine-grained tokens", "url": "https://github.com/settings/personal-access-tokens" },
+      { "name": "Tokens (classic)", "url": "https://github.com/settings/tokens" }
+    ],
+    "tokenPick": "Repository access",
+    "tokenExample": "github_pat_…",
+    "homepage": "https://github.com/kirodotdev/KiroCrew"
+  },
+  "asana": {
+    "createPage": "https://app.asana.com/0/my-apps",
+    "appType": "MCP app"
+  },
+  "slack": {
+    "createPage": "https://api.slack.com/apps"
+  },
+  "google": {
+    "createPage": "https://console.cloud.google.com/auth/clients/create",
+    "appType": "Web application",
+    "redirectField": "Authorized redirect URIs",
+    "agentOption": "Use this client for an AI-powered agent"
+  }
+}

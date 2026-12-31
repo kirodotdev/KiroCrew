@@ -15,9 +15,11 @@ import io
 import json
 import socket
 import socketserver
+import ssl
 import sys
 import threading
 import types
+import urllib.request
 from typing import Any
 
 import pytest
@@ -461,6 +463,10 @@ class _Site(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == "/host":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write("|".join(self.headers.get_all("Host") or []).encode())
         else:
             self.send_response(200)
             self.end_headers()
@@ -530,18 +536,21 @@ def test_http_get_with_no_approved_address_dials_no_inward_answer_of_its_own(sit
 
 
 class _Net:
-    """``probe.example`` answers *answer* (the lookups are counted), and every dial at
+    """*name* answers *answer* (the lookups are counted), and every dial at
     the site's port is recorded, then lands on the test site, so no real address is
-    ever reached; any other dial in the process passes through untouched."""
+    ever reached; any other dial in the process passes through untouched. No proxy
+    is read, from the environment or the system, so the dials are the worker's own."""
 
-    def __init__(self, monkeypatch: Any, site: str, answer: str) -> None:
+    def __init__(
+        self, monkeypatch: Any, site: str, answer: str, name: str = "probe.example"
+    ) -> None:
         self.asked: list[str] = []
         self.dialed: list[tuple[str, int]] = []
         real_lookup, real_dial = socket.getaddrinfo, socket.create_connection
         port = int(site.rsplit(":", 1)[1])
 
         def lookup(host: Any, *args: Any, **kwargs: Any) -> Any:
-            if host != "probe.example":
+            if host != name:
                 return real_lookup(host, *args, **kwargs)
             self.asked.append(host)
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (answer, 0))]
@@ -552,6 +561,7 @@ class _Net:
             self.dialed.append((address[0], int(address[1])))
             return real_dial(("127.0.0.1", port), *args, **kwargs)
 
+        monkeypatch.setattr(urllib.request, "getproxies", dict)
         monkeypatch.setattr(socket, "getaddrinfo", lookup)
         monkeypatch.setattr(socket, "create_connection", dial)
 
@@ -601,6 +611,46 @@ def test_http_get_dials_only_the_answer_the_worker_checked_after_the_gateway_loo
     assert net.dialed == [("198.18.0.7", port)] and net.asked == ["probe.example"]
 
 
+@pytest.mark.parametrize(
+    ("host", "judged"),
+    [("93.184.215.14.", "93.184.215.14"), ("1572395022.", "93.184.216.14")],
+)
+def test_http_get_dials_only_the_address_the_gate_judged_a_literal_host_as(
+    site: str, monkeypatch: Any, host: str, judged: str
+) -> None:
+    """The OS resolver reads these spellings as names; here the name answers loopback."""
+    net = _Net(monkeypatch, site, "127.0.0.1", name=host)
+    port = int(site.rsplit(":", 1)[1])
+    out = _op_http_get(monkeypatch, f"http://{host}:{port}/")
+    assert out == {"ok": True, "result": "<title>Example</title>"}
+    assert net.dialed == [(judged, port)] and net.asked == []
+
+
+@pytest.mark.parametrize("host", ["93.184.215.14..", "1572395022.."])
+def test_http_get_looks_up_a_literal_with_two_trailing_dots_as_a_name(
+    site: str, monkeypatch: Any, host: str
+) -> None:
+    """A browser reads these as names, so no address is pinned; here the name answers loopback."""
+    net = _Net(monkeypatch, site, "127.0.0.1", name=host)
+    out = _op_http_get(monkeypatch, f"http://{host}:{site.rsplit(':', 1)[1]}/")
+    assert out.get("code") == "url_blocked" and net.dialed == [], out
+    assert net.asked == [host]
+
+
+@pytest.mark.parametrize(
+    "host", ["1_572_395_022", "0b1011101101110001101011100001110", "+1572395022"]
+)
+def test_http_get_judges_a_host_a_browser_reads_as_a_name_by_its_answers(
+    site: str, monkeypatch: Any, host: str
+) -> None:
+    """Python's ``int(part, 0)`` folds these to public addresses; a browser and the OS
+    resolver look them up as names, so they are judged as names: here one answers loopback."""
+    net = _Net(monkeypatch, site, "127.0.0.1", name=host)
+    out = _op_http_get(monkeypatch, f"http://{host}:{site.rsplit(':', 1)[1]}/")
+    assert out.get("code") == "url_blocked" and net.dialed == [], out
+    assert net.asked == [host]
+
+
 def test_http_get_through_a_proxy_is_not_pinned(site: str, monkeypatch: Any) -> None:
     """A proxy reaches the host, so the pin does not redirect the proxy's own socket."""
     for name in ("no_proxy", "NO_PROXY", "all_proxy", "ALL_PROXY"):
@@ -609,3 +659,87 @@ def test_http_get_through_a_proxy_is_not_pinned(site: str, monkeypatch: Any) -> 
     monkeypatch.setenv("HTTP_PROXY", site)
     reply = _pinned_get("http://pinned.invalid/", [])
     assert reply["ok"] is True and reply["result"] == "<title>Example</title>"
+
+
+_PINNED = "93.184.215.14"
+
+
+def _dials_to_site(monkeypatch: Any, site: str) -> list[tuple[str, int]]:
+    """Each dial to :data:`_PINNED`, at any port, is recorded and lands on the test site;
+    any other dial passes through. No proxy is read, from the environment or the system,
+    so the pin is what dials."""
+    monkeypatch.setattr(urllib.request, "getproxies", dict)
+    dialed: list[tuple[str, int]] = []
+    real_dial = socket.create_connection
+    port = int(site.rsplit(":", 1)[1])
+
+    def dial(address: tuple[str, int], *args: Any, **kwargs: Any) -> socket.socket:
+        if address[0] != _PINNED:
+            return real_dial(address, *args, **kwargs)
+        dialed.append((address[0], int(address[1])))
+        return real_dial(("127.0.0.1", port), *args, **kwargs)
+
+    monkeypatch.setattr(socket, "create_connection", dial)
+    return dialed
+
+
+@pytest.mark.parametrize(
+    ("authority", "host", "port"),
+    [
+        ("u:p@93.184.215.14", "93.184.215.14", 80),
+        ("u:p@93.184.215.14:8080", "93.184.215.14:8080", 8080),
+        ("u:p@probe.example", "probe.example", 80),
+        ("u:p@probe.example:8080", "probe.example:8080", 8080),
+    ],
+)
+def test_http_get_sends_only_the_host_and_port_of_a_url_with_userinfo_in_host(
+    site: str, monkeypatch: Any, authority: str, host: str, port: int
+) -> None:
+    """The site answers every ``Host`` it got, so a duplicate fails too."""
+    dialed = _dials_to_site(monkeypatch, site)
+    reply = _pinned_get(f"http://{authority}/host", [_PINNED])
+    assert reply == {"id": 1, "ok": True, "result": host}
+    assert dialed == [(_PINNED, port)]
+
+
+@pytest.mark.parametrize(
+    ("authority", "server_name"),
+    [
+        ("u:p@93.184.215.14", "93.184.215.14"),
+        ("u:p@93.184.215.14:8443", "93.184.215.14"),
+        ("u:p@probe.example", "probe.example"),
+        ("u:p@probe.example:8443", "probe.example"),
+    ],
+)
+def test_http_get_names_only_the_host_of_a_url_with_userinfo_in_the_tls_handshake(
+    site: str, monkeypatch: Any, authority: str, server_name: str
+) -> None:
+    """The handshake is refused before it runs, so only its server name is seen."""
+    _dials_to_site(monkeypatch, site)
+    names: list[str | None] = []
+
+    def wrap(
+        _ctx: Any, sock: socket.socket, *_args: Any, server_hostname: str | None = None, **_kw: Any
+    ) -> Any:
+        names.append(server_hostname)
+        sock.close()
+        raise ssl.SSLError("no handshake in this test")
+
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", wrap)
+    reply = _pinned_get(f"https://{authority}/", [_PINNED])
+    assert names == [server_name] and reply["ok"] is False, reply
+
+
+def test_http_get_keeps_the_host_header_the_caller_set_on_a_url_with_userinfo(
+    site: str, monkeypatch: Any
+) -> None:
+    """A caller's own ``Host`` is the one sent, and only once."""
+    _dials_to_site(monkeypatch, site)
+    kwargs = {
+        "url": f"http://u:p@{_PINNED}/host",
+        "timeout": 5.0,
+        "addresses": [_PINNED],
+        "headers": {"Host": "own.example"},
+    }
+    reply = helper_worker._handle(object(), {"id": 1, "helper": "http_get", "kwargs": kwargs})
+    assert reply == {"id": 1, "ok": True, "result": "own.example"}

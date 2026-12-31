@@ -109,6 +109,7 @@ class WorkStore:
         payload: Mapping[str, Any] | None = None,
         extra: Mapping[str, Any] | None = None,
         work_id: str | None = None,
+        request_bytes: int = 0,
     ) -> tuple[AcceptedWork, bool]:
         """Store new work, or return the record an earlier submission of its scope made."""
         now = self._clock()
@@ -146,6 +147,7 @@ class WorkStore:
             updated_at=now,
             record_json=_encode(work),
             payload_json=payload_json,
+            request_bytes=request_bytes,
         )
         stored, inserted = self._tasks.work_insert_or_get(row)
         current = _decode(stored)
@@ -162,6 +164,7 @@ class WorkStore:
         payload: Mapping[str, Any] | None = None,
         extra: Mapping[str, Any] | None = None,
         work_id: str | None = None,
+        request_bytes: int = 0,
     ) -> tuple[AcceptedWork, bool]:
         result: tuple[AcceptedWork, bool] = await self._tasks.run(
             self.accept_sync,
@@ -171,6 +174,7 @@ class WorkStore:
             payload=payload,
             extra=extra,
             work_id=work_id,
+            request_bytes=request_bytes,
         )
         if result[1]:
             _changed(result[0])

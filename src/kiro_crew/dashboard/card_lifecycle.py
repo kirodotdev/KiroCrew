@@ -44,6 +44,7 @@ from kiro_crew.dashboard.dynamic_cards import (
 from kiro_crew.dashboard.slot_projection import summary_rows
 from kiro_crew.dashboard_templates.parity import filled_fields
 from kiro_crew.history import TranscriptBusy, TranscriptWithheld, is_incognito_transcript
+from kiro_crew.history_archive_tail import ArchivedRowsUnreadable
 from kiro_crew.llm_helpers import _extract_json_of_type, run_bg_oneliner
 from kiro_crew.reply_language import CODE_SPANS
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -1237,10 +1238,13 @@ class CardLifecycle:
                 source = validate_source()
                 # The persisted transcript, not a possibly stale UI message
                 # cache after a rewrite, owns the evidence for derived content.
-                return (
-                    log.derive_recent(key, max_messages=_EVIDENCE_ROWS, roles=_EVIDENCE_ROLES),
-                    source,
-                )
+                try:
+                    rows = log.derive_recent(
+                        key, max_messages=_EVIDENCE_ROWS, roles=_EVIDENCE_ROLES
+                    )
+                except ArchivedRowsUnreadable as exc:
+                    rows = exc.rows
+                return rows, source
 
         messages, source = await asyncio.to_thread(source_snapshot)
         if entry.published_source is not None and entry.published_source != source:

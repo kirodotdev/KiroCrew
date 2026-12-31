@@ -19,7 +19,7 @@ import { ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubCo
 import { muteFlagErrorKey } from '../store/dashboardSlice'
 import { useAppSelector } from '../store'
 import { selectSlotSubagentsActive } from '../store/chatSlice'
-import { useConnected } from '../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 import { offlineMenuRow } from '../utils/offline'
 import { useTagPopover } from '../hooks/useTagPopover'
 import { useNewFolderMove } from '../hooks/useNewFolderMove'
@@ -30,7 +30,10 @@ import { useChatPopouts } from '../hooks/useChatPopouts'
 import { SessionRefStageContext } from './sessionRefStage'
 
 import { uiLocation } from '../uiLocations/uiLocation'
+import SaveAsFavoriteItem from './SaveAsFavoriteItem'
+import { useInRouterContext } from 'react-router-dom'
 import { i18nT } from '../i18n/t'
+import { isHostedDesktopWindow } from '../desktopWindow/desktopWindowTarget'
 import { slotRowByKey } from '../store/slotIndex'
 import { isMateManaged } from '../utils/mateFolders'
 export interface SessionActionsMenuProps {
@@ -203,6 +206,9 @@ export default function SessionActionsMenu({
   const { open: openTagPopover } = useTagPopover()
   const newFolderMove = useNewFolderMove()
   const canStageSessionRef = React.useContext(SessionRefStageContext)
+  // "Save as favorite" navigates to Settings, which needs a router; a host
+  // without one (an embedded pane) leaves the row out.
+  const inRouter = useInRouterContext()
 
   // Store-derived per-slot state: the canonical live source, matching exactly
   // what the action handlers read at call time (so a label never drifts from
@@ -210,6 +216,7 @@ export default function SessionActionsMenu({
   // toggleRead reads — and pin/folder/colour from the slot itself.
   const isUnread = useAppSelector(s => s.dashboard.unreadSlots.includes(slotKey))
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   const slot = useAppSelector(s => slotRowByKey(s.dashboard.slots, slotKey))
   const isPinned = !!slot?.pinned
   const isMutesOpened = !!slot?.mutes_opened
@@ -305,7 +312,7 @@ export default function SessionActionsMenu({
     infoSlots ?? [],
     // Organizing: where the row sits in the sidebar and how it is found.
     [
-      <Item key="pin" {...offlineMenuRow(connected, i18nT('utils.offline.change_pin'), isPinned ? i18nT('components.sessionActionsMenu.unpin') : i18nT('components.sessionActionsMenu.pin'), () => togglePin(slotKey))} {...uiLocation('sessions.row-menu.pin')}>
+      <Item key="pin" {...offlineMenuRow(connected, i18nT('utils.offline.change_pin'), isPinned ? i18nT('components.sessionActionsMenu.unpin') : i18nT('components.sessionActionsMenu.pin'), () => togglePin(slotKey), connecting)} {...uiLocation('sessions.row-menu.pin')}>
         <Pin size={13} className="shrink-0 text-muted" /> {isPinned ? i18nT('components.sessionActionsMenu.unpin') : i18nT('components.sessionActionsMenu.pin')}
       </Item>,
       <Item key="read" onSelect={() => toggleRead(slotKey)}>
@@ -391,10 +398,10 @@ export default function SessionActionsMenu({
             <ChevronRight size={12} className="text-muted" />
           </SubTrigger>
           <SubContent className="min-w-[220px]">
-            <Item key="rename" {...offlineMenuRow(connected, i18nT('utils.offline.rename_sessions'), i18nT('components.sessionActionsMenu.rename'), onRename)}>
+            <Item key="rename" {...offlineMenuRow(connected, i18nT('utils.offline.rename_sessions'), i18nT('components.sessionActionsMenu.rename'), onRename, connecting)}>
               <Pencil size={13} className="shrink-0 text-muted" /> {i18nT('components.sessionActionsMenu.rename')}
             </Item>
-            <Item key="auto-title" {...offlineMenuRow(connected, i18nT('utils.offline.rename_sessions'), i18nT('pages.chatPage.auto_title'), onAutoTitle)}>
+            <Item key="auto-title" {...offlineMenuRow(connected, i18nT('utils.offline.rename_sessions'), i18nT('pages.chatPage.auto_title'), onAutoTitle, connecting)}>
               <Sparkles size={13} className="shrink-0 text-muted" /> {i18nT('pages.chatPage.auto_title')}
             </Item>
           </SubContent>
@@ -402,11 +409,11 @@ export default function SessionActionsMenu({
       ) : onRename ? (
         // A surface with no generate entry keeps Rename as a plain row. The
         // guide's location is the sidebar's Title row above.
-        <Item key="rename" {...offlineMenuRow(connected, i18nT('utils.offline.rename_sessions'), i18nT('components.sessionActionsMenu.rename'), onRename)}>
+        <Item key="rename" {...offlineMenuRow(connected, i18nT('utils.offline.rename_sessions'), i18nT('components.sessionActionsMenu.rename'), onRename, connecting)}>
           <Pencil size={13} className="shrink-0 text-muted" /> {i18nT('components.sessionActionsMenu.rename')}
         </Item>
       ) : onAutoTitle && (
-        <Item key="auto-title" {...offlineMenuRow(connected, i18nT('utils.offline.rename_sessions'), i18nT('pages.chatPage.auto_title'), onAutoTitle)}>
+        <Item key="auto-title" {...offlineMenuRow(connected, i18nT('utils.offline.rename_sessions'), i18nT('pages.chatPage.auto_title'), onAutoTitle, connecting)}>
           <Sparkles size={13} className="shrink-0 text-muted" /> {i18nT('pages.chatPage.auto_title')}
         </Item>
       ),
@@ -415,7 +422,7 @@ export default function SessionActionsMenu({
       <SessionMenuSubgroup key="notifications" variant={variant} icon={VolumeX} label={i18nT('components.sessionActionsMenu.mute_menu')} testId="session-menu-mute">{[
       // Per-row mute, keyed to THIS row's slotKey (not the active tab), so a
       // background session can be silenced while the user works elsewhere.
-      <Item key="mute" {...offlineMenuRow(connected, i18nT('utils.offline.change_mute'), isMuted ? i18nT('components.sessionActionsMenu.unmute') : i18nT('components.sessionActionsMenu.mute'), () => toggleMuted(slotKey))}>
+      <Item key="mute" {...offlineMenuRow(connected, i18nT('utils.offline.change_mute'), isMuted ? i18nT('components.sessionActionsMenu.unmute') : i18nT('components.sessionActionsMenu.mute'), () => toggleMuted(slotKey), connecting)}>
         {/* A speaker, not the bell: the bell belongs to "Mute sessions this one
          *  opens" just below, and the two must not read as one control. */}
         {isMuted
@@ -448,7 +455,7 @@ export default function SessionActionsMenu({
           <Separator />
         </React.Fragment>
       ),
-      <Item key="mute-opened" {...offlineMenuRow(connected, i18nT('utils.offline.change_mute'), isMutesOpened ? i18nT('components.sessionActionsMenu.unmute_sessions_it_opens') : i18nT('components.sessionActionsMenu.mute_sessions_it_opens'), () => toggleMutesOpened(slotKey))}>
+      <Item key="mute-opened" {...offlineMenuRow(connected, i18nT('utils.offline.change_mute'), isMutesOpened ? i18nT('components.sessionActionsMenu.unmute_sessions_it_opens') : i18nT('components.sessionActionsMenu.mute_sessions_it_opens'), () => toggleMutesOpened(slotKey), connecting)}>
         <BellOff size={13} className="shrink-0 text-muted" /> {isMutesOpened ? i18nT('components.sessionActionsMenu.unmute_sessions_it_opens') : i18nT('components.sessionActionsMenu.mute_sessions_it_opens')}
       </Item>,
       // The mute toggle has no server re-read; a failed PATCH leaves the row on
@@ -481,6 +488,8 @@ export default function SessionActionsMenu({
       // This session's own turn time limit: how long one of its turns may run
       // before it is stopped, instead of the global Settings value.
       <SessionTurnLimitSubmenu key="turn-limit" slotKey={slotKey} variant={variant} />,
+      // Keeps this session's agent, model, effort and memory mode as a favorite.
+      inRouter && <SaveAsFavoriteItem key="save-favorite" Item={Item} slotKey={slotKey} />,
     ],
     // Opening this session somewhere else
     [
@@ -500,7 +509,7 @@ export default function SessionActionsMenu({
         </Item>
       ),
       onDuplicate && (
-        <Item key="duplicate" {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.duplicate'), onDuplicate)}>
+        <Item key="duplicate" {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.duplicate'), onDuplicate, connecting)}>
           <Split size={13} className="shrink-0 text-muted" /> {i18nT('pages.chatSidebar.duplicate')}
         </Item>
       ),
@@ -521,7 +530,7 @@ export default function SessionActionsMenu({
         <Item key="focus-popout" onSelect={() => focusPopout(slotKey)}>
           <Monitor size={13} className="shrink-0 text-muted" /> {i18nT('components.sessionActionsMenu.focus_popped_out_window')}
         </Item>
-      ) : (
+      ) : isHostedDesktopWindow() ? null : (
         <Item key="popout" onSelect={() => openPopout(slotKey, slot?.title)}>
           <ExternalLink size={13} className="shrink-0 text-muted" /> {i18nT('components.sessionActionsMenu.pop_out_to_window')}
         </Item>
@@ -640,7 +649,7 @@ export default function SessionActionsMenu({
       // The menu no longer offers hiding PR and Issue chips. A session already
       // switched off keeps this one row, so its chips can still come back.
       isSourceLinksOff && (
-        <Item key="source-links-off" {...offlineMenuRow(connected, i18nT('utils.offline.change_source_chips'), i18nT('components.sessionActionsMenu.show_source_chips'), () => toggleSourceLinksOff(slotKey))}>
+        <Item key="source-links-off" {...offlineMenuRow(connected, i18nT('utils.offline.change_source_chips'), i18nT('components.sessionActionsMenu.show_source_chips'), () => toggleSourceLinksOff(slotKey), connecting)}>
           <Eye size={13} className="shrink-0 text-muted" />
           {' '}{i18nT('components.sessionActionsMenu.show_source_chips')}
         </Item>
@@ -679,7 +688,7 @@ export default function SessionActionsMenu({
         key="reload"
         disabled={reloadBlocked}
         title={i18nT('components.sessionActionsMenu.reload_session_tooltip')}
-        {...offlineMenuRow(connected, i18nT('utils.offline.reload_sessions'), i18nT('components.sessionActionsMenu.reload_session'), () => reload(slotKey))}
+        {...offlineMenuRow(connected, i18nT('utils.offline.reload_sessions'), i18nT('components.sessionActionsMenu.reload_session'), () => reload(slotKey), connecting)}
       >
         <RotateCw size={13} className="shrink-0 text-muted" /> {i18nT('components.sessionActionsMenu.reload_session')}
         {reloadBlocked && (
@@ -704,7 +713,7 @@ export default function SessionActionsMenu({
         return (
           <Item
             key="close"
-            {...offlineMenuRow(connected, i18nT('utils.offline.close_sessions'), closeText, () => close(slotKey))}
+            {...offlineMenuRow(connected, i18nT('utils.offline.close_sessions'), closeText, () => close(slotKey), connecting)}
             className={connected && !closeNeutral ? 'text-danger focus:text-danger' : undefined}
           >
             {closeHint ? (
@@ -724,7 +733,7 @@ export default function SessionActionsMenu({
     ],
     // LAST on purpose: a gateway drop while the menu is open mounts this row, and
     // anywhere above the items it would shift them under a mid-aim pointer.
-    !connected ? [<OfflineMenuReason key="offline-reason" />] : [],
+    !connected ? [<OfflineMenuReason key="offline-reason" connecting={connecting} />] : [],
   ])
 
   return (

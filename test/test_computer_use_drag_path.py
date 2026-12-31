@@ -180,6 +180,7 @@ class TestPathConfinement:
             return owned(x, y)
 
         monkeypatch.setattr(apps_windows, "hwnd_owns_point", owns)
+        monkeypatch.setattr(apps_windows, "point_in_owned_popup", lambda _app, _x, _y: False)
         monkeypatch.setattr(windows_ffi, "post_mouse_drag", lambda *a, **k: None)
 
         class _Scope:

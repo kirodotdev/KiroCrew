@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import itertools
 import json
 import os
 import shutil
@@ -23,12 +24,13 @@ import pytest
 from apps_registry_helpers import _catalog_absent  # noqa: F401 - fixture
 from apps_registry_helpers import _explicit_registry_execution_admission  # noqa: F401 - fixture
 from apps_registry_helpers import unsandboxed_spawn  # noqa: F401 - fixture
-from git_maintenance_helpers import GIT_MAINTENANCE_OFF_CONFIG
+from apps_registry_helpers import CommunicatedProc, _identity_harness
+from git_maintenance_helpers import GIT_MAINTENANCE_OFF_CONFIG, git_maintenance_off_entries
 
 from kiro_crew import platform_compat
 from kiro_crew.apps import registry
 from kiro_crew.config.paths import config_dir
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 
 
 def _command_git_config(env: dict[str, object]) -> list[tuple[object, object]]:
@@ -80,7 +82,7 @@ async def test_clone_stream_never_emits_embedded_https_credentials(monkeypatch, 
         },
     )
 
-    class _Proc:
+    class _Proc(CommunicatedProc):
         def __init__(self, returncode=0, output=b""):
             self.returncode = returncode
             self.output = output
@@ -173,7 +175,7 @@ async def test_credentialed_pull_appends_exec_neutralizers_after_inherited_confi
 
     monkeypatch.setattr(registry, "_clone_origin_url", _fake_origin)
 
-    class _Proc:
+    class _Proc(CommunicatedProc):
         returncode = 0
         pid = 4242
 
@@ -772,7 +774,7 @@ async def test_double_cancel_waits_for_fetch_cleanup_before_restoring_checkout(
     async def _origin(_path):
         return public_url
 
-    class _Proc:
+    class _Proc(CommunicatedProc):
         pid = 4242
         returncode = 0
 
@@ -916,7 +918,7 @@ def _fresh_clone_harness(monkeypatch, dest, *, mode):
     monkeypatch.setattr(registry, "_kill_process_group", AsyncMock())
     monkeypatch.setattr(registry, "_CLONE_TIMEOUT", 0.05)
 
-    class _Proc:
+    class _Proc(CommunicatedProc):
         returncode = 1 if mode == "exit" else 0
         pid = 4242
 
@@ -1029,3 +1031,246 @@ async def test_failed_pinned_fetch_removes_read_only_partial_checkout(monkeypatc
 
     assert err is not None and err["ok"] is False
     assert not dest.exists(), "the pinned path left an undeletable checkout behind"
+
+
+class _ProgressingClone:
+    """A ``git --progress`` clone or fetch stand-in: one progress update every *gap* seconds.
+
+    *updates* times (``None``: until cancelled). With *ends* it then prints git's closing
+    line and exits 0; without, it goes quiet and never exits, as a stalled remote leaves
+    git. ``communicate`` is the reader the fixed wall-clock deadline used; the
+    progress-aware reader reads ``stdout`` instead.
+    """
+
+    def __init__(self, updates: int | None, gap: float, *, ends: bool) -> None:
+        self.returncode: int | None = None
+        self.stdout = asyncio.StreamReader()
+        self.writer = asyncio.ensure_future(self._write(updates, gap, ends))
+
+    async def _write(self, updates: int | None, gap: float, ends: bool) -> None:
+        self.stdout.feed_data(b"Cloning into 'demo'...\n")
+        for done in itertools.count() if updates is None else range(updates):
+            await asyncio.sleep(gap)  # flake-ok: the stand-in's own output pace
+            self.stdout.feed_data(b"Receiving objects: %d\r" % done)
+        if ends:
+            self.stdout.feed_data(b"Receiving objects: 100% (40/40), done.\n")
+            self.stdout.feed_eof()
+            self.returncode = 0
+
+    async def communicate(self) -> tuple[bytes, bytes]:
+        return await self.stdout.read(), b""
+
+    async def wait(self) -> int | None:
+        await self.writer
+        return self.returncode
+
+
+def _progress_clone_harness(monkeypatch, clone: _ProgressingClone) -> AsyncMock:
+    """Patch registry so the clone or fetch spawn is *clone* and every other git step succeeds."""
+    monkeypatch.setattr(registry, "is_clone_host_trusted", lambda url: True)
+    monkeypatch.setattr(registry, "wrap_argv", lambda cmd, mode="", **_kwargs: (cmd, None))
+    monkeypatch.setattr(registry, "cgroup_scope_argv", lambda cmd: cmd)
+    killed = AsyncMock()
+    monkeypatch.setattr(registry, "_kill_process_group", killed)
+
+    class _Checkout:
+        returncode = 0
+
+        async def communicate(self):
+            return b"", b""
+
+    async def _fake_spawn(*argv, **kwargs):
+        return clone if "clone" in argv or "fetch" in argv else _Checkout()
+
+    monkeypatch.setattr(registry, "create_subprocess_limited", _fake_spawn)
+    return killed
+
+
+_CLONED_LOG = "Cloning into 'demo'...\nReceiving objects: 100% (40/40), done."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("route", "logged"),
+    [
+        ({}, _CLONED_LOG),
+        ({"commit": "a" * 40}, _CLONED_LOG),
+        (
+            {"credential_target": "https://user:secret@example.com/demo.git"},
+            "git transport output redacted (credentialed remote)",
+        ),
+    ],
+    ids=["clone", "pinned-fetch", "credentialed-fetch"],
+)
+async def test_a_clone_that_keeps_reporting_progress_outlives_the_quiet_limit(
+    monkeypatch, tmp_path, route, logged
+):
+    """A large download that keeps moving finishes, however long it runs in all."""
+    monkeypatch.setattr(registry, "_CLONE_TIMEOUT", 1.0)
+    monkeypatch.setattr(registry, "_resolved_clone_commit", lambda _root: route.get("commit", ""))
+    clone = _ProgressingClone(40, 0.05, ends=True)  # 2 s in all, never 1 s quiet
+    killed = _progress_clone_harness(monkeypatch, clone)
+    log: list[str] = []
+    try:
+        result = await registry._git_clone_or_pull(
+            "https://example.com/demo.git", "main", tmp_path / "demo", log, **route
+        )
+    finally:
+        clone.writer.cancel()
+
+    assert result is None, log
+    killed.assert_not_awaited()
+    # Each progress line is logged as its last state, as a terminal shows it.
+    assert logged in log
+    assert not any("\r" in line for line in log)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("updates", "ceiling"),
+    [(1, None), (None, 0.3)],
+    ids=["quiet", "past-the-ceiling"],
+)
+async def test_a_stalled_or_endless_clone_is_still_stopped(monkeypatch, tmp_path, updates, ceiling):
+    """A clone that goes quiet, or is still talking at the ceiling, is killed.
+
+    Each case has one way out: the quiet one keeps the real ceiling, and the endless
+    one writes until cancelled, so the bound under test is the only thing that ends it.
+    """
+    monkeypatch.setattr(registry, "_CLONE_TIMEOUT", 1.0)
+    if ceiling is not None:
+        monkeypatch.setattr(registry, "_CLONE_CEILING", ceiling)
+    clone = _ProgressingClone(updates, 0.05, ends=False)
+    killed = _progress_clone_harness(monkeypatch, clone)
+    try:
+        result = await asyncio.wait_for(
+            registry._git_clone_or_pull(
+                "https://example.com/demo.git", "main", tmp_path / "demo", []
+            ),
+            FALLBACK_TIMEOUT_SECS,
+        )
+    finally:
+        clone.writer.cancel()
+
+    assert result == {
+        "ok": False,
+        "name": "demo",
+        "error": "git clone failed: timed out; check your network and proxy settings"
+        " (HTTPS_PROXY, NO_PROXY)",
+    }
+    killed.assert_awaited_once_with(clone)
+
+
+@pytest.mark.asyncio
+async def test_an_app_fetch_keeps_reporting_progress_for_a_pack_of_few_objects(
+    monkeypatch, tmp_path
+):
+    """A pinned or signed-in app download is a fetch, which unpacks a pack of under 100
+    objects with no progress until a whole object is in; keeping the pack, as a clone
+    does, reports it as it arrives, so a few large files are not cut off as quiet."""
+    repo = tmp_path / "repo"
+    home = tmp_path / "home"
+    repo.mkdir()
+    home.mkdir()
+    fixture_env = _registry_fixture_env(home)
+
+    def _git(*args: str) -> None:
+        try:
+            completed = subprocess.run(
+                ["git", *args],
+                cwd=repo,
+                env=fixture_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                timeout=FALLBACK_TIMEOUT_SECS,
+                check=False,
+            )
+        except FileNotFoundError:
+            pytest.skip("git is unavailable")
+        assert completed.returncode == 0, completed.stderr
+
+    _init_registry_fixture_repo(_git)
+    _git("checkout", "--quiet", "-b", "main")
+    (repo / "payload.bin").write_bytes(b"payload\n")
+    _git("add", "payload.bin")
+    _git("commit", "--quiet", "--no-verify", "-m", "base")
+    public_url = "https://github.com/acme/demo.git"
+    clone_env = {
+        **fixture_env,
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": f"url.{repo.as_uri()}.insteadOf",
+        "GIT_CONFIG_VALUE_0": public_url,
+    }
+    clone_env.update(git_maintenance_off_entries(clone_env))
+    monkeypatch.setattr(registry, "wrap_argv", lambda cmd, mode="", **_kwargs: (cmd, None))
+    monkeypatch.setattr(registry, "cgroup_scope_argv", lambda cmd: cmd)
+    log: list[str] = []
+
+    result = await registry._git_fetch_branch(
+        public_url,
+        "main",
+        tmp_path / "checkout",
+        log,
+        clone_env=clone_env,
+        sandbox_mode="strict",
+        wait_on_progress=True,
+    )
+
+    assert result is None, log
+    assert any("Receiving objects: 100% (3/3)" in line for line in log), log
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pin", "updates", "ends", "read"),
+    [
+        ({}, 40, True, "demoapp"),
+        ({"_catalog": True, "commit": "a" * 40}, 40, True, "demoapp"),
+        ({}, 1, False, None),
+    ],
+    ids=["moving-first-install", "moving-pinned", "quiet-first-install"],
+)
+async def test_an_install_reads_the_manifest_while_its_download_reports_progress(
+    monkeypatch, tmp_path, pin, updates, ends, read
+):
+    """The app.json an install checks before its clone is downloaded the way the clone
+    is: a large tip that keeps moving past the quiet limit reaches admission, and one
+    that goes quiet is still stopped."""
+    fetch_app_manifest = registry._fetch_app_manifest
+    _identity_harness(monkeypatch, tmp_path / "app-sources" / "demoapp", cloned_manifest={})
+    monkeypatch.setattr(registry, "_fetch_app_manifest", fetch_app_manifest)
+    entry = {"name": "demoapp", "repo": "https://example.com/demo.git", "branch": "main", **pin}
+    monkeypatch.setattr(registry, "get_registry_app", lambda n: entry)
+    monkeypatch.setattr(registry, "_resolved_clone_commit", lambda _root: pin.get("commit", ""))
+    monkeypatch.setattr(registry, "_CLONE_TIMEOUT", 1.0)
+    clone = _ProgressingClone(updates, 0.05, ends=ends)  # moving: 2 s, never 1 s quiet
+    killed = _progress_clone_harness(monkeypatch, clone)
+    monkeypatch.setattr(platform_compat, "kill_and_reap", killed)
+    spawn = registry.create_subprocess_limited
+
+    async def _checkout_fills_the_tree(*argv, **kwargs):
+        if "checkout" in argv:
+            os.makedirs(kwargs["cwd"], exist_ok=True)  # a pinned fetch's faked init made none
+            with open(os.path.join(kwargs["cwd"], "app.json"), "w", encoding="utf-8") as fh:
+                json.dump({"name": "demoapp"}, fh)
+        return await spawn(*argv, **kwargs)
+
+    monkeypatch.setattr(registry, "create_subprocess_limited", _checkout_fills_the_tree)
+    admitted: list[object] = []
+
+    def _admission(name, *, manifest, **_kwargs):
+        admitted.append(manifest and manifest.name)
+        return "stopped after admission"
+
+    monkeypatch.setattr(registry, "app_admission_denied", _admission)
+    try:
+        result = await asyncio.wait_for(
+            registry.install_from_registry("demoapp"), FALLBACK_TIMEOUT_SECS
+        )
+    finally:
+        clone.writer.cancel()
+
+    assert admitted == [read], result
+    assert [c.args for c in killed.await_args_list] == ([] if ends else [(clone,)])

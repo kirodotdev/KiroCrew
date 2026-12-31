@@ -99,6 +99,9 @@ export interface Osc52CopyHandle extends IDisposable {
   /** Close the input window: the dashboard sent the program a command line
    *  that did not pass through xterm. */
   closeWindow(): void
+  /** Close the input window if `data` runs, ends or stops a command: input the
+   *  program gets in place of what xterm emitted, which `onData` here never saw. */
+  closeWindowFor(data: string): void
 }
 
 /**
@@ -164,6 +167,7 @@ export function attachOsc52Copy(term: Terminal, opts: Osc52Options = {}): Osc52C
     },
     resume: () => { suspended = false },
     closeWindow: close,
+    closeWindowFor: (data: string) => { if (CLOSES_WINDOW.test(data)) close() },
     dispose: () => {
       handler.dispose()
       keySub.dispose()

@@ -15,6 +15,11 @@ export function dataHomeOwnerMessage(home: string, owner: string): string {
     : i18nT('components.dataHomeOwnerNotice.unusable', { home })
 }
 
+/** The disk the folder is on is read-only: nobody's ownership is wrong. */
+export function dataHomeReadOnlyMessage(home: string): string {
+  return i18nT('components.dataHomeOwnerNotice.read_only_disk', { home })
+}
+
 /**
  * The likely cause and the way out: stop running as root, and the docs section
  * that explains giving the files back by hand. Kiro Crew gives no command to
@@ -43,10 +48,12 @@ export function DataHomeOwnerHelp({ helpUrl }: { helpUrl: string }) {
  * `sudo kirocrew ...`), so this account cannot read them and a new Bot cannot be
  * created. Says which folder and owner, the likely cause, and where the fix is.
  */
-export function DataHomeOwnerNotice({ home, owner, helpUrl, testId = 'data-home-owner-notice' }: {
+export function DataHomeOwnerNotice({ home, owner, helpUrl, readOnlyDisk = false, testId = 'data-home-owner-notice' }: {
   home: string
   owner: string
   helpUrl: string
+  /** The disk is read-only: nobody's ownership is wrong, so no owner help shows. */
+  readOnlyDisk?: boolean
   testId?: string
 }) {
   return (
@@ -54,8 +61,11 @@ export function DataHomeOwnerNotice({ home, owner, helpUrl, testId = 'data-home-
       {/* No hand-off: it renders above a Settings tab that may hold an unsaved
           draft, and the hand-off would navigate away and discard it. The way out
           is the docs link below. */}
-      <ErrorNotice message={dataHomeOwnerMessage(home, owner)} variant="inline" />
-      <DataHomeOwnerHelp helpUrl={helpUrl} />
+      <ErrorNotice
+        message={readOnlyDisk ? dataHomeReadOnlyMessage(home) : dataHomeOwnerMessage(home, owner)}
+        variant="inline"
+      />
+      {!readOnlyDisk && <DataHomeOwnerHelp helpUrl={helpUrl} />}
     </div>
   )
 }
@@ -87,6 +97,7 @@ export function DataHomeOwnerStatusNotice() {
         home={data.home}
         owner={data.owner}
         helpUrl={data.help_url}
+        readOnlyDisk={data.read_only_disk === true}
         testId="settings-data-home-owner"
       />
     </div>

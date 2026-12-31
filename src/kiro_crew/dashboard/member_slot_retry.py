@@ -97,7 +97,19 @@ async def retry_deferred_member_slots(
         built += 1
         logger.info("member slot retry: restored %s", key)
     if built:
+        store = getattr(state, "_decision_card_store", None)
+        if store is not None and store.sending():
+            from kiro_crew.dashboard import decision_cards_kept
+
+            await decision_cards_kept.give_back_now(state)
         await resume_parked_sends(state)
+        # A decision card waiting on one of these threads is read again now. Only a
+        # store the gateway already attached can hold one (startup settles first, and
+        # only with the preview on), so nothing is read or loaded otherwise.
+        if store is not None and store.sending():
+            from kiro_crew.dashboard import decision_cards
+
+            decision_cards.schedule_settle(state, 0.0)
     return built
 
 
@@ -109,7 +121,7 @@ def _drop_retry_mark(state: Any, key: str) -> None:
 
 
 def end_deferral(state: Any, key: str) -> None:
-    """Take *key* out of the deferred set and the reopen seed the restore put it in."""
+    """End *key*'s restore deferral once its slot can run."""
     _drop_retry_mark(state, key)
     seed = getattr(state, "unrestored_slot_keys", None)
     if isinstance(seed, set):

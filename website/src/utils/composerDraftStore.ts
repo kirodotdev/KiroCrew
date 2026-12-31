@@ -42,6 +42,11 @@ export interface ComposerDraftStore {
   /** Drop the passage's draft — only if it still equals `onlyIf` when given,
    *  so a post's success clears the text it posted and never a newer draft. */
   clear: (anchor: string, start: number, onlyIf?: string) => void
+  /** Capture the unheld passage drafts that a close prompt is asking about. */
+  snapshotUnheld: () => ComposerDraftSnapshot
+  /** Drop only captured passages whose text is unchanged and still unheld.
+   *  A post released or text typed while a prompt was open survives. */
+  clearAll: (snapshot: ComposerDraftSnapshot) => void
   /** Mark `text`'s post on this passage as in flight (see module doc). */
   hold: (anchor: string, start: number, text: string) => void
   release: (anchor: string, start: number, text: string) => void
@@ -53,6 +58,7 @@ export interface ComposerDraftStore {
 }
 
 type Slots = Record<string, string>
+export type ComposerDraftSnapshot = Readonly<Record<string, string>>
 interface Snapshot { slots: Slots; gone: Set<string> }
 
 const composerDraftMemory = new Map<string, Snapshot>()
@@ -60,6 +66,15 @@ const composerDraftMemory = new Map<string, Snapshot>()
 const pendingPosts = new Map<string, number>()
 
 const slotKey = (anchor: string, start: number) => `${start}|${anchor}`
+// A collision-free tuple: the anchor is the selected passage itself and may
+// hold newlines, so a delimiter-joined key would let (`A`, "B\nC") and
+// (`A\nB`, "C") mask each other's drafts.
+const pendingKey = (key: string, anchor: string, start: number, text: string) => JSON.stringify([key, start, anchor, text])
+/** Whether a post in flight holds `text` in the slot `k` of the store `key`. */
+function slotHeld(key: string, k: string, text: string): boolean {
+  const bar = k.indexOf('|')
+  return pendingPosts.has(pendingKey(key, k.slice(bar + 1), Number(k.slice(0, bar)), text))
+}
 
 function parse(raw: string | null): Slots {
   if (!raw) return {}
@@ -72,20 +87,28 @@ function parse(raw: string | null): Slots {
   } catch { return {} }
 }
 
+// Storage seeds what this tab has not yet written; the snapshot's slots win
+// over it and its tombstones remove from it.
+function loadSlots(key: string): Slots {
+  let fromSession: Slots = {}
+  try { fromSession = parse(window.sessionStorage.getItem(key)) } catch { /* unavailable */ }
+  const mem = composerDraftMemory.get(key)
+  if (!mem) return fromSession
+  const out: Slots = {}
+  for (const [k, v] of Object.entries(fromSession)) if (!mem.gone.has(k)) out[k] = v
+  return { ...out, ...mem.slots }
+}
+
+/** Whether the store under `key` holds typed text for any passage, held or
+ *  not: what closing this tab would lose. Read-only. */
+export function hasComposerDraft(key: string): boolean {
+  return Object.values(loadSlots(key)).some(text => text.trim() !== '')
+}
+
 export function composerDraftStoreFor(key: string): ComposerDraftStore {
   // A relayed pane mirrors this draft to its host (paneDraftMirror).
   registerDraftKey('session', key)
-  // Storage seeds what this tab has not yet written; the snapshot's slots win
-  // over it and its tombstones remove from it.
-  const load = (): Slots => {
-    let fromSession: Slots = {}
-    try { fromSession = parse(window.sessionStorage.getItem(key)) } catch { /* unavailable */ }
-    const mem = composerDraftMemory.get(key)
-    if (!mem) return fromSession
-    const out: Slots = {}
-    for (const [k, v] of Object.entries(fromSession)) if (!mem.gone.has(k)) out[k] = v
-    return { ...out, ...mem.slots }
-  }
+  const load = (): Slots => loadSlots(key)
   const save = (slots: Slots, gone: Set<string>) => {
     composerDraftMemory.set(key, { slots, gone })
     if (Object.keys(slots).length === 0) {
@@ -95,14 +118,10 @@ export function composerDraftStoreFor(key: string): ComposerDraftStore {
     safeSetSessionItem(key, JSON.stringify(slots))
   }
   const gone = () => new Set(composerDraftMemory.get(key)?.gone ?? [])
-  // A collision-free tuple: the anchor is the selected passage itself and may
-  // hold newlines, so a delimiter-joined key would let (`A`, "B\nC") and
-  // (`A\nB`, "C") mask each other's drafts.
-  const pendingKey = (anchor: string, start: number, text: string) => JSON.stringify([key, start, anchor, text])
   return {
     read: (anchor, start) => {
       const text = load()[slotKey(anchor, start)]
-      if (text === undefined || pendingPosts.has(pendingKey(anchor, start, text))) return null
+      if (text === undefined || pendingPosts.has(pendingKey(key, anchor, start, text))) return null
       return text
     },
     write: (text, anchor, start) => {
@@ -118,10 +137,22 @@ export function composerDraftStoreFor(key: string): ComposerDraftStore {
       const g = gone(); g.add(k)
       save(slots, g)
     },
+    snapshotUnheld: () => Object.fromEntries(
+      Object.entries(load()).filter(([k, text]) => text.trim() !== '' && !slotHeld(key, k, text)),
+    ),
+    clearAll: (snapshot) => {
+      const slots = load(); const g = gone()
+      for (const [k, text] of Object.entries(snapshot)) {
+        if (slots[k] !== text || slotHeld(key, k, text)) continue
+        delete slots[k]
+        g.add(k)
+      }
+      save(slots, g)
+    },
     isEmpty: (anchor, start) => load()[slotKey(anchor, start)] === undefined,
-    hold: (anchor, start, text) => { const k = pendingKey(anchor, start, text); pendingPosts.set(k, (pendingPosts.get(k) ?? 0) + 1) },
+    hold: (anchor, start, text) => { const k = pendingKey(key, anchor, start, text); pendingPosts.set(k, (pendingPosts.get(k) ?? 0) + 1) },
     release: (anchor, start, text) => {
-      const k = pendingKey(anchor, start, text); const n = (pendingPosts.get(k) ?? 0) - 1
+      const k = pendingKey(key, anchor, start, text); const n = (pendingPosts.get(k) ?? 0) - 1
       if (n > 0) pendingPosts.set(k, n); else pendingPosts.delete(k)
     },
   }

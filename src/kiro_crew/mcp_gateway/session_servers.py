@@ -59,14 +59,24 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Collection, Mapping
 
 from kiro_crew.config.paths import spec_dir_for
 from kiro_crew.mcp_cleanup import CONTROL_PLANE_SERVERS
+from kiro_crew.mcp_gateway import STUB_MODULE
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
-from kiro_crew.mcp_gateway.hashing import STUB_FLAGS_FLAG, encode_target_args, expand_stub_flags
+from kiro_crew.mcp_gateway.hashing import (
+    STUB_FLAGS_FLAG,
+    decode_target_args,
+    encode_target_args,
+    expand_stub_flags,
+)
 from kiro_crew.mcp_gateway.mate_overlays import MATE_WORKER_AGENT, worker_overlay_spec
-from kiro_crew.mcp_gateway.rewriter import _WRAPPER_MARKER, _WRAPPER_MARKER_LEGACY
+from kiro_crew.mcp_gateway.rewriter import (
+    _WRAPPER_MARKER,
+    _WRAPPER_MARKER_LEGACY,
+    vouched_crew_stubs,
+)
 from kiro_crew.mcp_gateway.rewriter_spec import is_unpoolable
 from kiro_crew.start_priority import START_PRIORITY_ENV, StartPriority
 
@@ -162,6 +172,91 @@ def attach_stub_start_priority(
         shaped["env"] = env
         out.append(shaped)
     return out
+
+
+#: The stub flag the rewriter follows with the JSON list of tools the agent spec's
+#: ``tools`` grants a server one by one (``rewriter_spec._build_stub_entry``).
+_GRANTED_TOOLS_FLAG = "--granted-tools"
+
+
+def whole_server_stubs(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return *entries* with the per-tool grant taken off each broker stub.
+
+    The rewriter tells a stub which tools the spec's ``tools`` grants its server one
+    by one, so a kiro-cli session lists only those from a shared server, as it does
+    from a server the spec declares itself. A mirrored host and pi mount a server
+    ``tools`` names WHOLE (``agent-spec-fields.md``: ``tools`` travels only at server
+    granularity), so their stubs go down without the grant and list what a declared
+    server lists there. So do KAS's: every agent of a KAS chat reaches the session's one
+    stub, and KAS narrows each agent to its own ``tools`` itself, so the session agent's
+    grant on the stub would hide a sub-agent's own. Only the flags after ``-m``
+    :data:`STUB_MODULE` are read; each envelope that held the grant is re-encoded
+    without it, and every other token, envelope and element passes through as it was.
+    An envelope that cannot be read is left as it is, as :func:`_acp_server_entry`
+    leaves it, and so is an element that is not a mapping. Copies each element it
+    changes, as :func:`attach_stub_session_token` does.
+    """
+    out: list[dict[str, Any]] = []
+    for entry in entries:
+        args = entry.get("args") if isinstance(entry, dict) else None
+        shaped = (
+            _whole_server_args(args)
+            if isinstance(args, list) and all(isinstance(a, str) for a in args)
+            else None
+        )
+        out.append(entry if shaped is None else {**entry, "args": shaped})
+    return out
+
+
+def _whole_server_args(args: list[str]) -> list[str] | None:
+    """*args* with no ``--granted-tools`` after the stub module; ``None`` when none is there."""
+    start = next(
+        (i + 2 for i in range(len(args) - 1) if args[i] == "-m" and args[i + 1] == STUB_MODULE),
+        None,
+    )
+    if start is None:
+        return None
+    out = list(args[:start])
+    i = start
+    while i < len(args):
+        token = args[i]
+        if token == STUB_FLAGS_FLAG and i + 1 < len(args):
+            payload, step = args[i + 1], 2
+        elif token.startswith(STUB_FLAGS_FLAG + "="):
+            payload, step = token.partition("=")[2], 1
+        else:
+            payload, step = None, 1
+        if payload is None:
+            out.append(token)
+        else:
+            try:
+                flags: list[str] | None = decode_target_args(payload)
+            except ValueError:
+                flags = None
+            kept = _without_granted_tools(flags) if flags is not None else None
+            if kept is None:
+                out.extend(args[i : i + step])
+            elif kept:
+                out.append(f"{STUB_FLAGS_FLAG}={encode_target_args(kept)}")
+        i += step
+    plain = _without_granted_tools(out[start:])
+    if plain is not None:
+        out = out[:start] + plain
+    return None if out == args else out
+
+
+def _without_granted_tools(tokens: list[str]) -> list[str] | None:
+    """*tokens* less each ``--granted-tools`` flag and its value; ``None`` when none is there."""
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        if tokens[i] == _GRANTED_TOOLS_FLAG:
+            i += 2
+            continue
+        if not tokens[i].startswith(_GRANTED_TOOLS_FLAG + "="):
+            out.append(tokens[i])
+        i += 1
+    return None if len(out) == len(tokens) else out
 
 
 # Keys that are positional in the ACP element shape (``name``) or that we
@@ -576,8 +671,17 @@ def pooled_session_servers(
     markdown_specs: bool = False,
     dispatchable_only: bool = True,
     worker_session_key: str | None = None,
+    crew_added: Collection[str] = (),
 ) -> list[dict[str, Any]]:
     """Return ACP ``session/new`` entries for *agent*'s broker stubs.
+
+    ``crew_added`` names the servers Crew added to THIS session's own spec at
+    spawn (``acp.default_crew_servers.crew_added_servers``). Their stubs sit apart
+    in the overlay (``rewriter_spec.CREW_ADDED_KEY``) and are returned for exactly
+    these names, never for a name the overlay's ``mcpServers`` already answers: a
+    stub mounts its server whatever ``tools`` says, so a host that adds none of
+    them passes nothing and gets nothing new. A name with no such stub (an overlay
+    written before the agent became custom) is left to the spec, which launches it.
 
     ``overlay_dir`` is the rewriter's output directory (usually
     ``<config_dir>/mcp-gateway/agents/``); it is ``None`` when the shared
@@ -626,9 +730,17 @@ def pooled_session_servers(
     )
     if not isinstance(spec, dict):
         return []
-    servers = spec.get("mcpServers")
+    # An agent that declares no server has no ``mcpServers`` map in its overlay
+    # (absent or null), and can still carry Crew's added stubs.
+    servers = spec.get("mcpServers") or {}
     if not isinstance(servers, dict):
         return []
+    added = vouched_crew_stubs(Path(overlay_dir), spec) if crew_added else {}
+    if added:
+        servers = {
+            **servers,
+            **{n: e for n, e in added.items() if n in crew_added and n not in servers},
+        }
     out: list[dict[str, Any]] = []
     exempt = _registry_ceiling_exemptions()
     for name, entry in sorted(servers.items()):

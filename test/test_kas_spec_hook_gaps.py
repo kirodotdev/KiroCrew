@@ -1155,9 +1155,9 @@ def test_a_kas_task_step_denies_on_its_permission_request_and_fires_once(monkeyp
 
 
 @pytest.mark.parametrize(
-    ("backend", "outcome"), [(ACP_BACKEND_KAS, "invoked"), (ACP_BACKEND_KIRO, "auto_approved")]
+    ("backend", "outcome"), [(ACP_BACKEND_KAS, "invoked"), (ACP_BACKEND_KIRO, "invoked")]
 )
-def test_a_task_step_audits_a_gated_tool_call_frame_as_not_approved(monkeypatch, backend, outcome):
+def test_a_task_step_audits_a_tool_call_frame_as_not_approved(monkeypatch, backend, outcome):
     from kiro_crew import task_executor
 
     logged: list = []

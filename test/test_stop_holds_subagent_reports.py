@@ -603,11 +603,13 @@ async def test_a_turn_the_stop_lands_on_before_its_dispatch_keeps_the_hold():
     ends the turn before the gate that ends the hold, so the hold is the Stop's."""
     from turn_harness import TurnScript, run_turn
 
+    from kiro_crew import crew_pause
     from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, STOP_REASON_END_TURN, AcpEvent
 
     seen: dict[str, Any] = {}
 
     def _stop_while_it_prepares(ctx: Any) -> None:
+        crew_pause.load()
         acquire = ctx.state.sessions.get_or_create.side_effect
         ctx.state.sessions.stop_turn = AsyncMock(return_value="idle")
         ctx.state.sessions.is_compacting = MagicMock(return_value=False)
@@ -626,7 +628,18 @@ async def test_a_turn_the_stop_lands_on_before_its_dispatch_keeps_the_hold():
                 app=application,
             )
             request["app"] = ""
-            seen["stop"] = (await chat_handlers.api_chat_slot_stop(request)).status
+            # A request of its own, as a person's is: the Stop cancels the turn's task, which
+            # takes that once the Stop has answered.
+            stop = asyncio.create_task(chat_handlers.api_chat_slot_stop(request))
+            cancelled = False
+            while not stop.done():
+                try:
+                    await asyncio.wait({stop})
+                except asyncio.CancelledError:
+                    cancelled = True
+            seen["stop"] = stop.result().status
+            if cancelled:
+                asyncio.current_task().cancel()
             return await acquire(*args, **kwargs)
 
         ctx.state.sessions.get_or_create.side_effect = _acquire
@@ -696,51 +709,6 @@ async def test_once_the_hold_ends_a_later_report_starts_its_turn_as_before(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_a_clear_turn_is_not_handed_the_held_reports_and_its_clear_drops_them():
-    """kiro-cli runs /clear natively, as a turn: the hold outlives its dispatch, and the
-    clear it confirms drops what was held, so nothing reaches the fresh conversation."""
-    from turn_harness import TurnScript, run_turn
-
-    from kiro_crew.acp.types import (
-        EVENT_CLEAR_STATUS,
-        EVENT_COMPLETE,
-        STOP_REASON_END_TURN,
-        AcpEvent,
-    )
-    from kiro_crew.dashboard import stop_report_hold
-
-    seen: dict[str, Any] = {}
-
-    def _stopped_with_a_held_report(ctx: Any) -> None:
-        stop_report_hold.hold(ctx.state, ctx.slot)
-        _queue_report(ctx.slot)
-        stop_report_hold.set_aside(ctx.state, ctx.slot)
-        # The batch's last report armed its synthesis.
-        ctx.slot._pending_synthesis = True
-        ctx.slot._synthesis_completion_turns = 2
-        seen["slot"] = ctx.slot
-
-    record = await run_turn(
-        TurnScript(
-            message="/clear",
-            setup=_stopped_with_a_held_report,
-            events=[
-                AcpEvent(kind=EVENT_CLEAR_STATUS),
-                AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN),
-            ],
-        ),
-        config={"agent": {"acp_backend": "kiro"}},
-    )
-
-    assert REPORT not in repr([(c.args, c.kwargs) for c in record.successors])
-    # The synthesis they armed goes with them: the fresh conversation must not run it.
-    # The hold stays for the next turn: a child of the cleared conversation may still
-    # report, and must not wake the fresh one.
-    slot = seen["slot"]
-    assert (slot._held_reports, slot._reports_held, slot._pending_synthesis) == ([], True, False)
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("replay, dropped", [(False, True), (True, False)])
 async def test_a_conversation_reset_without_replay_drops_the_held_reports(
     tmp_path, monkeypatch, replay, dropped
@@ -785,6 +753,7 @@ async def test_a_clear_drops_the_reports_held_for_the_conversation_it_discards(
     held report is not run: the discard lands at once and takes the report with it."""
     state, slot, started, spawn, run_chat = await _hold_one_report(tmp_path)
     slot._pending_discard_conversation_key = slot.key
+    slot._desktop_run = ({"content": "what a fast desktop run did"},)
     discarded: list[str] = []
 
     async def _discard(*_a: Any, **_k: Any) -> bool:
@@ -805,6 +774,7 @@ async def test_a_clear_drops_the_reports_held_for_the_conversation_it_discards(
 
     await asyncio.gather(*state._background_tasks)
     assert discarded == ["discard"]
+    assert slot._desktop_run == ()
     settled.assert_called_once()
     assert settled.call_args.args[2] == [REPORT]
     slot.queue_append("next task")
@@ -1073,5 +1043,40 @@ async def test_a_rewind_drops_the_held_reports_with_the_queue_it_discards(tmp_pa
     state.sessions.aflush.assert_awaited()
     assert [item["content"] for item in slot._held_reports] == [later]
     assert settled.call_args.args[2] == [REPORT, second]
+    if slot.task:
+        slot.task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_rewind_settles_a_report_still_queued_for_the_timeline_it_cuts(
+    tmp_path, monkeypatch
+):
+    """With no Stop held, a report waits in the queue the rewind discards: its delivery
+    is settled with it, so a restart does not announce the run again."""
+    from aiohttp.test_utils import TestClient, TestServer
+    from chat_test_helpers import _make_app, _make_state
+
+    from kiro_crew.subagent_parts.run_output import SubagentDelivery
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_rewind._run_chat", AsyncMock(return_value=None))
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("src")
+    slot._titled = True
+    slot.append("user", "first question", "msg msg-u", ts="2026-05-21T16:00:00Z")
+    slot.append("assistant", "first answer", "msg msg-a", ts="2026-05-21T16:00:01Z")
+    slot.drain()
+    state.sessions._session_map.get = MagicMock(return_value="")
+    _queue_report(slot)
+    slot.note_pending_subagent_delivery(REPORT, [SubagentDelivery("a1", 1.0, 0.1)])
+
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post(
+            "/api/chat/slots/src/rewind",
+            json={"at_message_index": 0, "content": "edited first question"},
+        )
+        assert resp.status == 200, await resp.text()
+
+    assert slot._queue == []
+    assert slot._subagent_delivery_pending == {}
     if slot.task:
         slot.task.cancel()

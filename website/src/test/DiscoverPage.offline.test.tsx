@@ -9,11 +9,13 @@
  * by the api mock never being called. The Sources popover is its own surface.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { createConnectedTestStore, createTestStore } from './helpers'
+import { sseDisconnected } from '../store/dashboardSlice'
+import en from '../i18n/locales/en.manual.json'
 import type { AppsData } from '../pages/apps/useAppsData'
 import type { RegistryApp } from '../components/appstore/types'
 
@@ -79,6 +81,13 @@ function data(): AppsData {
 
 const OFFLINE_TITLE = 'Gateway offline — reconnect to manage apps'
 
+/** A socket that opened and dropped: the outage wording, not the first-socket "Connecting" one (#53269). */
+function droppedStore() {
+  const s = createTestStore()
+  s.dispatch(sseDisconnected())
+  return s
+}
+
 function renderDiscover(store: ReturnType<typeof createTestStore>, path = '/apps') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
   render(
@@ -107,7 +116,7 @@ beforeEach(() => {
 
 describe('DiscoverPage offline', () => {
   it('the store refresh and both Enable buttons are inert, say why, and write nothing', () => {
-    renderDiscover(createTestStore())
+    renderDiscover(droppedStore())
     const refresh = screen.getByRole('button', { name: 'Refresh the store disabled — gateway offline' })
     expect(refresh).toHaveAttribute('aria-disabled', 'true')
     expect(refresh).toHaveAttribute('title', OFFLINE_TITLE)
@@ -127,7 +136,7 @@ describe('DiscoverPage offline', () => {
   })
 
   it('the Updates tab holds Update and Update All, says why, and updates nothing', () => {
-    renderDiscover(createTestStore(), '/apps/-/updates')
+    renderDiscover(droppedStore(), '/apps/-/updates')
     const all = screen.getByRole('button', { name: 'Update All disabled — gateway offline' })
     const row = screen.getByRole('button', { name: 'Update disabled — gateway offline' })
     for (const button of [all, row]) {
@@ -140,13 +149,46 @@ describe('DiscoverPage offline', () => {
 
   it("the Updates tab's offline-catalog Retry holds the store refresh, says why, and refreshes nothing", () => {
     mocks.appsData.mockReturnValue({ ...data(), installedApps: [], updatables: [], catalogUnavailable: true })
-    renderDiscover(createTestStore(), '/apps/-/updates')
+    renderDiscover(droppedStore(), '/apps/-/updates')
     const retry = screen.getByRole('button', { name: 'Retry disabled — gateway offline' })
     expect(retry).toHaveAttribute('aria-disabled', 'true')
     expect(retry).toHaveAttribute('title', OFFLINE_TITLE)
     fireEvent.click(retry)
     expect(mocks.refreshAppStore).not.toHaveBeenCalled()
     expect(mocks.refreshRegistries).not.toHaveBeenCalled()
+  })
+
+  it('while the first socket opens, the refresh, both Enables and the Updates controls say what the top bar says (#53269)', () => {
+    renderDiscover(createTestStore())
+    const refused = [
+      screen.getByRole('button', { name: 'Refresh the store' }),
+      ...screen.getAllByRole('button', { name: 'Enable' }),
+    ]
+    expect(refused).toHaveLength(3)
+    expect(refused.map(b => b.getAttribute('aria-disabled'))).toEqual(['true', 'true', 'true'])
+    expect(new Set(refused.map(b => b.getAttribute('title')))).toEqual(new Set([en.app.gateway_connecting]))
+    for (const b of refused) fireEvent.click(b)
+    cleanup()
+
+    renderDiscover(createTestStore(), '/apps/-/updates')
+    const updates = [screen.getByRole('button', { name: 'Update All' }), screen.getByRole('button', { name: 'Update' })]
+    for (const b of updates) {
+      expect(b).toHaveAttribute('aria-disabled', 'true')
+      expect(b).toHaveAttribute('title', en.app.gateway_connecting)
+      fireEvent.click(b)
+    }
+    cleanup()
+
+    mocks.appsData.mockReturnValue({ ...data(), installedApps: [], updatables: [], catalogUnavailable: true })
+    renderDiscover(createTestStore(), '/apps/-/updates')
+    const retry = screen.getByRole('button', { name: 'Retry' })
+    expect(retry).toHaveAttribute('aria-disabled', 'true')
+    expect(retry).toHaveAttribute('title', en.app.gateway_connecting)
+    fireEvent.click(retry)
+    expect(mocks.refreshAppStore).not.toHaveBeenCalled()
+    expect(mocks.refreshRegistries).not.toHaveBeenCalled()
+    expect(mocks.enableApp).not.toHaveBeenCalled()
+    expect(mocks.updateApp).not.toHaveBeenCalled()
   })
 
   it('connected, Enable writes', async () => {

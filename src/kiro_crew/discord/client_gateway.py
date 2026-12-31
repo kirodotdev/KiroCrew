@@ -120,8 +120,7 @@ def _reply_message_id(d: dict[str, Any]) -> str:
     if d.get("type", 0) != 19:
         return ""
     ref = d.get("message_reference")
-    raw = ref.get("message_id") if isinstance(ref, dict) else None
-    return raw if isinstance(raw, str) and raw.isdigit() else ""
+    return _snowflake(ref.get("message_id") if isinstance(ref, dict) else None)
 
 
 #: Application-command type of a message command (right-click a message -> Apps).

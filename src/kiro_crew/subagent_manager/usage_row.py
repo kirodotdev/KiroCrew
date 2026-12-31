@@ -105,6 +105,11 @@ def persist_usage_row(
                 # none. The pin the spawn asked for stays off the row: it is
                 # the caller's text too, which the run's frames redact.
                 reasoning_effort=_effort if _effort in get_reasoning_effort_values() else "",
+                # The kind of work the spawn named, which the row keeps only
+                # when it is on the closed list of kinds.
+                task_kind=getattr(info, "task_kind", "") or "",
+                # The tier ``model.route`` put this start in, when it was routed.
+                routed_tier=getattr(info, "routed_tier", "") or "",
             )
         )
         coordinator._manager._report_tasks.add(_usage_row)

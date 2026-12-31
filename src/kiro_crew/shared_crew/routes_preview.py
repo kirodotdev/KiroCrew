@@ -15,6 +15,7 @@ bool}``. It writes the keystone and changes nothing in the running process.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 
 from aiohttp import web
@@ -69,10 +70,13 @@ async def api_put_preview(request: web.Request) -> web.Response:
     refused = await _refusal(request)
     if refused is not None:
         return refused
-    if request.content_length is not None and request.content_length > _MAX_JSON_BYTES:
-        return _error(413, _CODE_INVALID_BODY)
+    from kiro_crew.dashboard.handlers._shared import read_capped_body
+
     try:
-        body = await request.json()
+        raw = await read_capped_body(request, _MAX_JSON_BYTES)
+        if raw is None:
+            return _error(413, _CODE_INVALID_BODY)
+        body = json.loads(raw.decode(request.charset or "utf-8"))
     except Exception:  # noqa: BLE001 -- any unreadable body is a bad request
         return _error(400, _CODE_INVALID_BODY)
     enabled = body.get("enabled") if isinstance(body, dict) else None

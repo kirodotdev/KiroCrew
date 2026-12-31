@@ -92,7 +92,8 @@ def _audit(request: web.Request, body: dict[str, Any], outcome: str, error: str)
             operation="chat_headless_run",
             outcome=outcome,
             source="dashboard",
-            resources=f"slot={str(body.get('slot') or '')[:128]} run={str(run_id)[:64] if isinstance(run_id, str) else ''}",
+            # Not the chat's name: this row comes before the name is judged (`chat_names`).
+            resources=f"run={str(run_id)[:64] if isinstance(run_id, str) else ''}",
             error=error,
         )
     except Exception:  # pragma: no cover - audit is best-effort, never the refusal

@@ -425,6 +425,29 @@ def _audit_recycle_server(server: str, outcome: str, detail: str) -> None:
         logger.debug("SEL audit emit for recycle-server failed", exc_info=True)
 
 
+def _audit_replace_targets(
+    peer_pid: int | None, servers: list[str], outcome: str, detail: str
+) -> None:
+    """Emit a SEL audit event for a ``replace-targets`` frame.
+
+    It changes what this daemon execs for a routed server, so both decisions are
+    recorded: the sender and the servers on ``allowed``, why on ``denied``. Names
+    only: a launch's args may carry tokens. Wrapped defensively -- an audit-log
+    failure must never break the handler.
+    """
+    try:
+        facade.SecurityEventLog().log_api_access(
+            caller=f"pid:{peer_pid}" if peer_pid is not None else "unknown",
+            operation="mcp-gateway.replace_targets",
+            outcome=outcome,
+            source="gateway",
+            resources=",".join(servers) or "(none)",
+            error=detail,
+        )
+    except Exception:  # pragma: no cover — audit must never break the handler
+        logger.debug("SEL audit emit for replace-targets failed", exc_info=True)
+
+
 def _audit_disconnect_cancel(stub_uuid: str, remaining: int, cancelled: int) -> None:
     """Emit a SEL audit event for in-flight calls cancelled on a stub disconnect.
 

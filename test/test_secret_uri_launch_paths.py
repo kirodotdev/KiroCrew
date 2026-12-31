@@ -40,6 +40,8 @@ from kiro_crew.mcp_gateway.secret_uri import routed_for_secret_reference, secret
 from kiro_crew.mcp_gateway.session_servers import injection_server_names, pooled_session_servers
 from kiro_crew.testing.wait import default_timeout
 
+pytestmark = pytest.mark.usefixtures("keep_interpreter_signals")
+
 REF = "secret://ATLASSIAN_TOKEN"
 
 

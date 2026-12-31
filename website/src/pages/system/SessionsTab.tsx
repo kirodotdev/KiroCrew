@@ -50,6 +50,7 @@ import {
   aggregateOncePerRuntime,
   sumOncePerRuntime,
   sumGroupCredits,
+  sumGroupColumn,
   type SessionRow,
 } from './sessionRows'
 
@@ -211,7 +212,7 @@ export default function SessionsTab({ planeStateRef }: Props) {
         helper.accessor('rssMb', {
           header: i18nT('pages.sessionsTab.memory'),
           enableGrouping: false,
-          aggregationFn: 'sum',
+          aggregationFn: (_id, leafRows) => sumGroupColumn('rssMb', leafRows),
           size: 88,
           cell: c => fmtMb(c.getValue<number | null>()),
         }),
@@ -225,7 +226,7 @@ export default function SessionsTab({ planeStateRef }: Props) {
         helper.accessor('cpuCores', {
           header: i18nT('pages.sessionsTab.cpu_cores'),
           enableGrouping: false,
-          aggregationFn: 'sum',
+          aggregationFn: (_id, leafRows) => sumGroupColumn('cpuCores', leafRows),
           size: 88,
           cell: c => {
             const v = c.getValue<number | null>()
@@ -286,7 +287,7 @@ export default function SessionsTab({ planeStateRef }: Props) {
         helper.accessor('turns', {
           header: i18nT('pages.sessionsTab.turns'),
           enableGrouping: false,
-          aggregationFn: 'sum',
+          aggregationFn: (_id, leafRows) => sumGroupColumn('turns', leafRows),
           size: 68,
           cell: c => fmtTurns(c.getValue<number | null>()),
         }),
@@ -310,7 +311,7 @@ export default function SessionsTab({ planeStateRef }: Props) {
           id: 'share',
           header: i18nT('pages.sessionsTab.host_share'),
           enableGrouping: false,
-          aggregationFn: 'sum',
+          aggregationFn: (_id, leafRows) => sumGroupColumn('rssMb', leafRows),
           size: 88,
           cell: c => fmtHostPct(c.getValue<number | null>(), hostMb),
         }),
@@ -606,8 +607,12 @@ export default function SessionsTab({ planeStateRef }: Props) {
                     // heatClass() picks one of the HEAT literals above; the lint
                     // cannot read through the call, so the values are checked at
                     // their declaration instead.
-                    const heat =
-                      cell.column.id === 'rssMb'
+                    // A group row's `original` is its first member's row, so its
+                    // own figures would tint the group's total with one member's
+                    // heat; the tint ranks rows, and a group header is not one.
+                    const heat = grouped
+                      ? ''
+                      : cell.column.id === 'rssMb'
                         // eslint-disable-next-line shadcn/require-static-classes -- see above
                         ? heatClass(r.rssMb, maxima.rssMb)
                         : cell.column.id === 'cpuCores'

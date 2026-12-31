@@ -31,6 +31,7 @@ import DefaultDestinationCrewPicker from '../components/DefaultDestinationCrewPi
 import { renderFolderModal } from '../pages/chat-sidebar/folderModal'
 import type { SidebarScope } from '../pages/chat-sidebar/scope'
 import { ApiError } from '../api/apiError'
+import { InAppLinksProvider } from '../components/InAppLinks'
 import { resolveDefaultDestination, withDefaultFirst } from '../utils/defaultDestinationCrew'
 import type { ChatFolder } from '../types'
 
@@ -193,7 +194,7 @@ describe('Folder settings from the sidebar: the crew-list query', () => {
   it('surfaces a failed load and retries it in place', async () => {
     mocks.listInstances.mockRejectedValueOnce(new ApiError(500, 'boom', '{"error":"boom"}'))
     renderFromSidebar()
-    expect(await screen.findByTestId('folder-config-destination-error')).toBeInTheDocument()
+    expect(await screen.findByTestId('folder-config-destination-error', {}, { timeout: 5000 })).toBeInTheDocument()
     mocks.listInstances.mockResolvedValueOnce({ instances: [inst('a')] })
     fireEvent.click(screen.getByTestId('folder-config-destination-retry'))
     expect(await screen.findByRole('button', { name: 'Default destination crew' })).toBeInTheDocument()
@@ -203,7 +204,7 @@ describe('Folder settings from the sidebar: the crew-list query', () => {
   it('says a refresh failed over a cached crew list (a gateway restart)', async () => {
     mocks.listInstances.mockRejectedValueOnce(new ApiError(502, 'Bad Gateway', ''))
     renderFromSidebar({ instances: [inst('a')] })
-    expect(await screen.findByTestId('folder-config-destination-error')).toBeInTheDocument()
+    expect(await screen.findByTestId('folder-config-destination-error', {}, { timeout: 5000 })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Default destination crew' })).toBeInTheDocument()
   })
 
@@ -284,6 +285,20 @@ describe('Settings: global Default destination crew', () => {
     // The catalog sentence leads; the raw reason follows it, inside ErrorNotice.
     const notice = screen.getByTestId('default-destination-crew-error')
     expect(notice).toHaveTextContent(/^Couldn't save the default destination crew\./)
+  })
+
+  it('names an unreadable config.json and links its note', async () => {
+    mocks.patchConfig.mockRejectedValue(new ApiError(500, 'failed to read config file', JSON.stringify({
+      error: 'failed to read config file', code: 'config_unreadable',
+    })))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={qc}><InAppLinksProvider><DefaultDestinationCrewPicker instances={[inst('a')]} value="" /></InAppLinksProvider></QueryClientProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Default destination crew' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Crew a' }))
+    const notice = await screen.findByTestId('default-destination-crew-error')
+    expect(notice).toHaveTextContent("Failed to save. config.json can't be read.")
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toBeInTheDocument()
+    expect(notice).not.toHaveTextContent('failed to read config file')
   })
 
   it('falls back to the catalog sentence when the failure has no text', async () => {

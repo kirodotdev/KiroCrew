@@ -63,6 +63,8 @@ def subagent_host_refusal(runtime: Any, *, chat_shared: bool = False, log: bool 
             return "the parent runs no KAS process"
         if chat_shared:
             return "the parent's KAS process serves other chats"
+        if getattr(runtime, "defers_mcp_tools", False) is True:
+            return "the parent's KAS process defers MCP tools for its own agent only"
         if runtime.can_release() is not True:
             return "the parent's KAS engine cannot close a session"
         from kiro_crew.kas_registry_loopback import host_is_registry_governed
@@ -77,9 +79,7 @@ def subagent_host_refusal(runtime: Any, *, chat_shared: bool = False, log: bool 
 
         if sandbox_tier_tightened(runtime.sandbox_mode, KiroCrewConfig.load().agent.sandbox):
             return "agent.sandbox is tighter than the parent's KAS process"
-        engine = getattr(harness, "bundle_engine_version", "") or getattr(
-            harness, "relay_engine_version", ""
-        )
+        engine = getattr(harness, "bundle_engine_version", "")
         if not engine_shares_chats(engine if isinstance(engine, str) else None):
             if log:
                 logger.info(

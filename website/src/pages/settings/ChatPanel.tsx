@@ -4,7 +4,7 @@ import { Trans } from 'react-i18next'
 import { SettingsCard, SettingsGroupHeader, SettingsSection, SettingsToggle, SettingsSelect, SettingsInput, SettingsButtonGroup, SettingsMultiSelect, SettingsStepper } from '../../components/settings'
 import { SettingsSubNav, type SubNavItem } from '../../components/SettingsSubNav'
 import { Btn } from '../../components/ui'
-import { MessageSquare, PenLine, Layers, PanelRight, Bot, UserRound, Sparkles, SlidersHorizontal } from 'lucide-react'
+import { MessageSquare, PenLine, Layers, Star, PanelRight, Bot, UserRound, Sparkles, SlidersHorizontal } from 'lucide-react'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
@@ -15,6 +15,7 @@ import { api } from '../../api/client'
 import { fmtNumber } from '../../i18n/format'
 import { useOptimisticConfigPaths, setConfigPathValue } from './useOptimisticConfigPaths'
 import { FieldHint, LinkPatternsEditor, type LinkPatternsDraft } from './ChatPanelLinkPatternsEditor'
+import { SessionFavoritesEditor } from './ChatPanelSessionFavoritesEditor'
 import {
   RESTORE_OPTIONS, restoreLabels, COMPACT_OPTIONS, compactLabels, ROLE_OPTIONS, roleLabels,
   TECH_OPTIONS, techLabels, SOFT_STOP_MIN, SOFT_STOP_MAX, SOFT_STOP_DEFAULT, TURN_LIMIT_MIN,
@@ -25,6 +26,7 @@ import {
   COMPLETION_KEEP_CHARS_DEFAULT, type KirocrewConfigShape, COMPACT_CUSTOM, AUTOCOMPACT_PCT_MIN,
   AUTOCOMPACT_PCT_MAX, PREFERRED_LANGUAGE_OPTIONS, preferredLanguageLabels, asPreferredLanguage,
   IDLE_COMPACTION_MIN_PCT_MIN, IDLE_COMPACTION_MIN_PCT_MAX, IDLE_COMPACTION_MIN_PCT_DEFAULT,
+  COMPACTION_METHOD_OPTIONS, compactionMethodLabels, BACKGROUND_COMPACTION_PATH,
 } from './chatPanelOptions'
 import { useChatPanelDashboard } from './useChatPanelDashboard'
 import { useChatPanelTypedFields } from './useChatPanelTypedFields'
@@ -34,14 +36,17 @@ import { AppModelsSection } from './AppModelsSection'
 import { FollowDefaultModelAction } from './FollowDefaultModelAction'
 import { KIRO_MODEL_SETTINGS_URL, KiroHarnessFallbackNote } from './KiroHarnessFallbackNote'
 import { DefaultSessionFolderSetting } from './DefaultSessionFolderSetting'
+import { DefaultApprovalModeSetting } from './DefaultApprovalModeSetting'
 import { SessionsPerCreatorSetting } from './SessionsPerCreatorSetting'
 import { OptimizerInstructionsSetting } from './OptimizerInstructionsSetting'
 import { TitleInstructionsSetting } from './TitleInstructionsSetting'
 import { ShowAllBotsSessionsRow } from './ShowAllBotsSessionsRow'
+import { KasAutoBackgroundRow } from './KasAutoBackgroundRow'
 import { FeatureTipsList } from './FeatureTipsList'
 import { usePlainDiff } from '../../hooks/usePlainDiff'
 import { useDiffSplit } from '../../hooks/useDiffSplit'
 import { EFFORT_LEVELS } from '../../lib/effort'
+import { isRelayedPane } from '../../lib/basePath'
 import { isMac } from '../../utils/platform'
 import { readBusySendDefault, setBusySendDefault, type BusySendMode } from '../../components/BusySendButton'
 import { platformShortcut } from '../../utils/platform'
@@ -51,12 +56,10 @@ import { i18nT } from '../../i18n/t'
 import { useProvider } from '../../providers'
 import { useModelsAuthRequired, useModelsDegradedReason } from '../../providers/modelListHealth'
 import { KiroCliSignInButton, useKiroCliCanRunHere, useKiroCliSignInInTerminal } from '../../components/KiroCliSignInInTerminal'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { useUIMode } from '../../hooks/useUIMode'
 import { SessionColorsSettings } from './SessionColorsSettings'
 import { parseWholeNumber } from '../../utils/wholeNumber'
-import { useAppSelector } from '../../store'
-import { GuideTrustRootProvider } from '../../guide/trustRoot'
 import { saveFailureText } from '../../api/apiError'
 
 export type { LinkPatternRule, LinkPatternsDraft } from './ChatPanelLinkPatternsEditor'
@@ -66,15 +69,6 @@ export { LinkPatternsEditor } from './ChatPanelLinkPatternsEditor'
  *  under it, or the lead alone when that error carries no text. */
 const loadFailure = (lead: string, reason: string | undefined) =>
   reason ? { title: lead, message: reason, messagePlacement: 'below' as const } : { message: lead }
-
-/** `dashboard.default_approval_mode`'s values, in the picker's order, and their picker names. */
-const DEFAULT_APPROVAL_MODE_OPTIONS = ['normal', 'trust_reads', 'trust'] as const
-type DefaultApprovalMode = typeof DEFAULT_APPROVAL_MODE_OPTIONS[number]
-const defaultApprovalModeLabel = (mode: DefaultApprovalMode) => i18nT(
-  mode === 'trust' ? 'components.approvalModePicker.trust_label'
-    : mode === 'trust_reads' ? 'components.approvalModePicker.reads_label'
-      : 'components.approvalModePicker.normal_label',
-)
 
 export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   const qc = useQueryClient()
@@ -137,7 +131,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
 
   const {
     dashQ, dashCfg, shownDefaultMemoryMode, tipsQ, tipsMut, tipsConfigOff, shownOptedOut, fvQ,
-    fvFetchMut, fv, featureVideoLine, dashMut, defaultModeMut,
+    fvFetchMut, fv, featureVideoLine, dashMut, defaultModeMut, saveFavorites,
   } = useChatPanelDashboard({ qc, setPathSaveError, clearOwnPathError, overlay })
 
   // ── KiroCrew config (server-side) ──
@@ -183,6 +177,8 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
       // The side panel reads the flag from each chat's summary query (its +
       // menu row and Pin Summary), which never goes stale on its own.
       qc.invalidateQueries({ queryKey: ['session-summary'] })
+      // The bell's inbox briefs carry a chat's summary intent only while summaries are on.
+      qc.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
     },
     onError: (err: unknown) => setSaveError(saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_session_summaries'))),
   })
@@ -203,6 +199,37 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   // window, and a stepper that only snaps back reads as a broken control.
   const titleRefresh = normalizeTitleRefresh(mcCfg?.dashboard?.title_refresh_every_turns ?? 0)
   const shownTitleRefresh = overlay.shown(TITLE_REFRESH_PATH, titleRefresh)
+  const shownCompactionMethod = overlay.shown(
+    'session.compaction_method',
+    mcCfg?.session?.compaction_method ?? 'native'
+  )
+  const compactionMethodMut = useMutation(
+    optimisticConfigOpts('session.compaction_method', () =>
+      i18nT('pages.settings.chatPanel.failed_to_save_compaction_method')
+    )
+  )
+  // ── Background compaction (server-side; on unless stored false) ──
+  // Beside Auto-compact: both set how a chat's history is shortened. The gateway
+  // reads it at each turn (background_compaction_scope.enabled).
+  const shownBackgroundCompaction = overlay.shown(
+    BACKGROUND_COMPACTION_PATH,
+    mcCfg?.session?.background_compaction !== false
+  )
+  const backgroundCompactionMut = useMutation({
+    ...overlay.mutationOpts<boolean>({
+      queryKey: ['kirocrewConfig'],
+      mutationFn: (v: boolean) => api.patchConfig(BACKGROUND_COMPACTION_PATH, v),
+      path: () => BACKGROUND_COMPACTION_PATH,
+      displayValue: v => v,
+      applyToCache: (cached, v) => setConfigPathValue(cached as KirocrewConfigShape, BACKGROUND_COMPACTION_PATH, v),
+      onFailure: (err: unknown) => {
+        setPathSaveError(BACKGROUND_COMPACTION_PATH, saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_background_compaction')))
+        setChatSaveFailTick(t => t + 1)
+      },
+      onSupersede: clearOwnPathError,
+    }),
+    scope: { id: BACKGROUND_COMPACTION_PATH },
+  })
   const titleRefreshMut = useMutation({
     ...overlay.mutationOpts<number>({
       queryKey: ['kirocrewConfig'],
@@ -360,7 +387,9 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   // ── Local chat config (localStorage) ──
   const setChat = useCallback(<K extends keyof ChatConfig>(k: K, v: ChatConfig[K]) => {
     setChatCfg(prev => {
-      const next = { ...prev, [k]: v }
+      // Only the edited field, over what is stored now: this tab's copy can be stale
+      // when another tab changed a chat setting, and saving it would undo that edit.
+      const next = { ...loadChatConfig(), [k]: v }
       // `saveChatConfig` returns false when the write (or its dirty marker) could
       // not be persisted and it rolled back, so nothing was stored (GPT 6.1 F1,
       // errors-use-error-notice). Surface that through the shared ErrorNotice
@@ -380,12 +409,6 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
     })
   }, [])
 
-  // The start modes the `approval_modes` policy allows; Normal always is. With only
-  // Normal left the start-mode row is disabled.
-  const disabledApprovalModes = useAppSelector(s => s.dashboard.status?.disabled_approval_modes)
-  const offeredStartModes = DEFAULT_APPROVAL_MODE_OPTIONS.filter(m => m === 'normal' || !(disabledApprovalModes ?? []).includes(m))
-  const startModesDenied = offeredStartModes.length < DEFAULT_APPROVAL_MODE_OPTIONS.length
-  const storedStartMode = offeredStartModes.find(m => m === dashCfg.default_approval_mode) ?? 'normal'
   const setDash = (patch: Partial<DashboardConfig>) => {
     dashMut.mutate(patch)
   }
@@ -405,6 +428,9 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
     { key: 'transcript', label: i18nT('pages.settings.chatPanel.transcript'), icon: <MessageSquare size={16} /> },
     { key: 'composer', label: i18nT('pages.settings.chatPanel.composer'), icon: <PenLine size={16} /> },
     { key: 'sessions', label: i18nT('pages.settings.chatPanel.sessions'), icon: <Layers size={16} /> },
+    ...(isRelayedPane() ? [] : [
+      { key: 'favorite-sessions', label: i18nT('pages.settings.chatPanel.session_favorites'), icon: <Star size={16} /> },
+    ]),
     { key: 'sidepanel', label: i18nT('pages.settings.chatPanel.side_panel'), icon: <PanelRight size={16} /> },
     { key: 'models', label: i18nT('pages.settings.chatPanel.model'), icon: <Bot size={16} /> },
     { key: 'aboutyou', label: i18nT('pages.settings.chatPanel.about_you'), icon: <UserRound size={16} /> },
@@ -436,6 +462,13 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
       ? i18nT('pages.settings.chatPanel.failed_to_load_config_kiro_signed_out')
       : i18nT('pages.settings.chatPanel.failed_to_load_config_kiro_signed_out_copy')
     : i18nT('pages.settings.chatPanel.failed_to_load_config')
+  // Each load notice's lines, also given to the Retry beside it (HiddenWhileWaiting).
+  const dashFailure = loadFailure(i18nT('pages.settings.chatPanel.failed_to_load_dashboard_config'), dashQ.error?.message)
+  const configFailure = loadFailure(
+    i18nT('pages.settings.chatPanel.failed_to_load_config'),
+    [mcQ, agentsQ, resolvedQ, optimizerResolvedQ].map(q => q.error?.message).find(Boolean),
+  )
+  const modelsFailure = loadFailure(configLoadMessage, kiroSignInRequired ? '' : modelsDegradedReason)
   const banner = (
     <>
       {/* No hand-off: `localRoleOther`, `localBudget` and `localKeepChars` are
@@ -459,9 +492,9 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               cannot clear still says why. */}
           <ErrorNotice
             className="flex-1 min-w-[16rem]"
-            {...loadFailure(i18nT('pages.settings.chatPanel.failed_to_load_dashboard_config'), dashQ.error?.message)}
+            {...dashFailure}
           />
-          <Btn onClick={() => dashQ.refetch()}>{i18nT('pages.settings.chatPanel.retry')}</Btn>
+          <HiddenWhileWaiting message={dashFailure.message}><Btn onClick={() => dashQ.refetch()}>{i18nT('pages.settings.chatPanel.retry')}</Btn></HiddenWhileWaiting>
         </div>
       )}
       {(mcQ.isError || agentsQ.isError || resolvedQ.isError || optimizerResolvedQ.isError) && (
@@ -476,21 +509,20 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               their own. Under it, the first failed read's own error. */}
           <ErrorNotice
             className="flex-1 min-w-[16rem]"
-            {...loadFailure(
-              i18nT('pages.settings.chatPanel.failed_to_load_config'),
-              [mcQ, agentsQ, resolvedQ, optimizerResolvedQ].map(q => q.error?.message).find(Boolean),
-            )}
+            {...configFailure}
           />
-          <Btn
-            onClick={() => {
-              if (mcQ.isError) mcQ.refetch()
-              if (agentsQ.isError) agentsQ.refetch()
-              if (resolvedQ.isError) resolvedQ.refetch()
-              if (optimizerResolvedQ.isError) optimizerResolvedQ.refetch()
-            }}
-          >
-            {i18nT('pages.settings.chatPanel.retry')}
-          </Btn>
+          <HiddenWhileWaiting message={configFailure.message}>
+            <Btn
+              onClick={() => {
+                if (mcQ.isError) mcQ.refetch()
+                if (agentsQ.isError) agentsQ.refetch()
+                if (resolvedQ.isError) resolvedQ.refetch()
+                if (optimizerResolvedQ.isError) optimizerResolvedQ.refetch()
+              }}
+            >
+              {i18nT('pages.settings.chatPanel.retry')}
+            </Btn>
+          </HiddenWhileWaiting>
         </div>
       )}
       {(availableModelsQ.isError || availableModelsQ.isDegraded) && (
@@ -503,11 +535,11 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               the failed fetch's own error under the generic lead. */}
           <ErrorNotice
             className="flex-1 min-w-[16rem]"
-            {...loadFailure(configLoadMessage, kiroSignInRequired ? '' : modelsDegradedReason)}
+            {...modelsFailure}
           />
           {kiroSignInRequired && <KiroCliSignInButton signIn={{ run: kiroCliSignIn.askToSignIn, command: kiroCliSignIn.command, canRun: kiroCliCanRun }} />}
           {kiroCliSignIn.dialog}
-          <Btn onClick={() => availableModelsQ.refetch()}>{i18nT('pages.settings.chatPanel.retry')}</Btn>
+          <HiddenWhileWaiting message={modelsFailure.message}><Btn onClick={() => availableModelsQ.refetch()}>{i18nT('pages.settings.chatPanel.retry')}</Btn></HiddenWhileWaiting>
         </div>
       )}
     </>
@@ -865,6 +897,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             disabled={!mcQ.isSuccess || turnLimitMut.isPending}
             configKey="agent.chat_turn_timeout_secs"
           />
+          <KasAutoBackgroundRow />
         </SettingsCard>
       </div>
 
@@ -900,6 +933,26 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               <FieldHint message={compactClampNotice} />
             </>
           )}
+          <SettingsToggle
+            label={i18nT('pages.settings.chatPanel.background_compaction')}
+            description={i18nT('pages.settings.chatPanel.background_compaction_cost')}
+            hint={i18nT('pages.settings.chatPanel.background_compaction_desc')}
+            checked={mcQ.data !== undefined && shownBackgroundCompaction}
+            onChange={v => backgroundCompactionMut.mutate(v)}
+            disabled={!mcQ.isSuccess}
+            configKey="session.background_compaction"
+          />
+          <SettingsSelect
+            label={i18nT('pages.settings.chatPanel.compaction_method')}
+            description={i18nT('pages.settings.chatPanel.compaction_method_desc')}
+            hint={i18nT('pages.settings.chatPanel.compaction_method_hint')}
+            value={shownCompactionMethod}
+            options={COMPACTION_METHOD_OPTIONS}
+            optionLabels={compactionMethodLabels()}
+            onChange={v => compactionMethodMut.mutate(v)}
+            disabled={!mcQ.isSuccess}
+            configKey="session.compaction_method"
+          />
           <SettingsToggle
             label={i18nT('pages.settings.chatPanel.idle_compaction')}
             description={i18nT('pages.settings.chatPanel.idle_compaction_description')}
@@ -1188,6 +1241,15 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
         </>
           )
 
+        // Its own page, so the favorites the create menu lists are one rail row
+        // away instead of a control among the Sessions page's many.
+        case 'favorite-sessions':
+          return (
+        <SettingsCard>
+          <SessionFavoritesEditor label={i18nT('pages.settings.chatPanel.session_favorites')} hint={i18nT('pages.settings.chatPanel.session_favorites_hint')} favorites={dashCfg.session_favorites ?? []} onSave={saveFavorites} loaded={dashQ.isSuccess} />
+        </SettingsCard>
+          )
+
         case 'sidepanel':
           return (
         <SettingsCard>
@@ -1195,6 +1257,8 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           <SettingsToggle label={i18nT('pages.settings.chatPanel.auto_open_git_panel')} hint={i18nT('pages.settings.chatPanel.expand_the_side_panel_to_the_git_tab_each_time_yo')} checked={dashCfg.auto_open_git_panel} onChange={v => setDash({ auto_open_git_panel: v })} disabled={dashDisabled} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.side_panel_always_open')} hint={i18nT('pages.settings.chatPanel.side_panel_always_open_hint')} configKey="dashboard.side_panel_always_open" checked={dashCfg.side_panel_always_open ?? false} onChange={v => setDash({ side_panel_always_open: v })} disabled={dashDisabled} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.side_panel_swipe')} hint={i18nT('pages.settings.chatPanel.side_panel_swipe_hint')} checked={chatCfg.sidePanelSwipe} onChange={v => setChat('sidePanelSwipe', v)} />
+          {/* no-config-key: browser-local chat preference (mc-chat-config), not a config path */}
+          <SettingsToggle label={i18nT('pages.settings.chatPanel.side_panel_reclick')} hint={i18nT('pages.settings.chatPanel.side_panel_reclick_hint')} checked={chatCfg.sidePanelReclick} onChange={v => setChat('sidePanelReclick', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.side_panel_pin_summary')} description={pinSummaryNeedsSummaries ? i18nT('pages.settings.chatPanel.side_panel_pin_summary_needs_session_summaries') : undefined} hint={i18nT('pages.settings.chatPanel.side_panel_pin_summary_hint')} configKey="dashboard.side_panel_pin_summary" checked={dashCfg.side_panel_pin_summary ?? false} onChange={v => setDash({ side_panel_pin_summary: v })} disabled={dashDisabled} />
           {crewModeOffered && (
             <SettingsToggle label={i18nT('pages.settings.chatPanel.auto_open_conductor_board')} hint={i18nT('pages.settings.chatPanel.auto_open_conductor_board_hint')} configKey="dashboard.auto_open_conductor_board" checked={dashCfg.auto_open_conductor_board ?? true} onChange={v => setDash({ auto_open_conductor_board: v })} disabled={dashDisabled} />
@@ -1299,32 +1363,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             disabled={dashDisabled || defaultModeMut.isPending}
             configKey="dashboard.default_memory_mode"
           />
-          {/* The mode the owner's plain New chat opens on: Normal, Reads or Trust
-              (rfc-default-approval-mode, phase 4). A mode the policy denies is not
-              offered and the line says so; with only Normal left the row is
-              disabled and its line says what Normal does. A trust
-              root like the composer picker: no guide points at it or at its
-              portalled choices (the row itself is excluded by id, SENSITIVE_IDS). */}
-          <GuideTrustRootProvider>
-            <SettingsSelect
-              label={i18nT('pages.settings.chatPanel.default_approval_mode')}
-              description={i18nT(offeredStartModes.length === 1
-                ? 'pages.settings.chatPanel.default_approval_mode_all_denied'
-                : startModesDenied
-                  ? 'pages.settings.chatPanel.default_approval_mode_some_denied'
-                  : 'pages.settings.chatPanel.default_approval_mode_modes')}
-              hint={i18nT('pages.settings.chatPanel.default_approval_mode_hint')}
-              value={storedStartMode}
-              options={offeredStartModes}
-              optionLabels={offeredStartModes.map(defaultApprovalModeLabel)}
-              onChange={v => setDash({ default_approval_mode: offeredStartModes.find(m => m === v) ?? 'normal' })}
-              disabled={dashDisabled || offeredStartModes.length === 1}
-              // One save at a time: a pick made while an earlier one is still on
-              // its way could land first and leave the older choice stored.
-              busy={dashMut.isPending}
-              configKey="dashboard.default_approval_mode"
-            />
-          </GuideTrustRootProvider>
+          <DefaultApprovalModeSetting disabled={dashDisabled} />
           {crewModeOffered && (
             <SettingsToggle label={i18nT('pages.settings.chatPanel.new_chat_crew_mode')} hint={i18nT('pages.settings.chatPanel.new_chat_crew_mode_hint')} configKey="dashboard.new_chat_crew_mode" checked={dashCfg.new_chat_crew_mode ?? false} onChange={v => setDash({ new_chat_crew_mode: v })} disabled={dashDisabled} />
           )}

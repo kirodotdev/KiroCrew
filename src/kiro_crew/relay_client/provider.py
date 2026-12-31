@@ -377,23 +377,23 @@ def gateway_listener() -> tuple[str, int]:
     )
 
 
-#: The dashboard app's relay ingress, published by the gateway when it starts the
-#: tunnel. Process state: one gateway serves one dashboard app.
-_gateway_ingress: Optional["GatewayRelayIngress"] = None
-
-
 def publish_gateway_ingress(ingress: Optional["GatewayRelayIngress"]) -> None:
     """Record the dashboard app's relay ingress for the relay client to stamp through.
 
     Called once by the gateway, before the tunnel starts. ``None`` (the headless
     API server, which builds no ingress) leaves the relay client unable to start.
+    The one holder is ``dashboard.kiro_relay.ingress``, which the sharing gate
+    (``caller.relay_team_may_reach``) also reads, so both always see one object.
     """
-    global _gateway_ingress
-    _gateway_ingress = ingress
+    from kiro_crew.dashboard.kiro_relay import ingress as relay_ingress
+
+    relay_ingress._published_ingress = ingress
 
 
 def gateway_ingress() -> Optional["GatewayRelayIngress"]:
-    return _gateway_ingress
+    from kiro_crew.dashboard.kiro_relay.ingress import published_relay_ingress
+
+    return published_relay_ingress()
 
 
 IngressFactory = Callable[[], CrewIngress]

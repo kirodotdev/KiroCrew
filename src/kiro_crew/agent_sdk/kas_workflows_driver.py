@@ -15,6 +15,9 @@ driver live here, each imported lazily so loading this module starts nothing:
   request, which a step's tool-input screen reads;
 - :func:`spawn_query_runtime` -- a session-less KAS process for catalog and
   history reads;
+- :func:`bind_waiting_sinks` and :func:`existing_router` -- the router's hold on
+  the Kiro Agent runtimes started before it, and a read of the router that
+  builds none;
 - the ``session/update`` names a step's transcript and a turn's end are read
   with, re-exported from the ACP layer (:data:`_OWNED`): ``kas_wire``'s
   ``turn_boundary``, ``KIND_TURN_END`` and ``kiro_meta``, and the seven
@@ -131,3 +134,24 @@ async def spawn_query_runtime(sandbox_mode: str) -> Any:
     )
     await runtime.spawn()
     return runtime
+
+
+def bind_waiting_sinks(router: Any) -> None:
+    """Bind every Kiro Agent runtime's waiting sink to *router*, the one router just built.
+
+    ``acp.workflow_sink.bind_waiting_sinks``: a runtime its sink cannot be given for
+    is logged and keeps waiting.
+    """
+    from kiro_crew.acp.workflow_sink import bind_waiting_sinks as _bind
+
+    _bind(router)
+
+
+def existing_router() -> Any | None:
+    """The gateway's workflow router if something already built it, else None.
+
+    ``acp.workflow_sink.existing_router``: builds nothing and imports no router module.
+    """
+    from kiro_crew.acp.workflow_sink import existing_router as _existing
+
+    return _existing()

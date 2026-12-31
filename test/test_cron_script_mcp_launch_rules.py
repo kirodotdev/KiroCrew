@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import socketserver
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -26,8 +27,11 @@ import pytest
 
 import kiro_crew.agent as agent_mod
 import kiro_crew.cron_script as cron_script
+from kiro_crew import cron_script_mcp
 from kiro_crew.acp import kas_env_launch
 from kiro_crew.cron_script import KeptMcpServers, McpToolError, _resolve_mcp_server
+from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.wait import wait_until
 
 #: The header value the fake remote server accepts, filled in from ``CRON_REMOTE_TOKEN``.
 TOKEN = "remote-38479-token"
@@ -447,11 +451,16 @@ class _FakeRemote(BaseHTTPRequestHandler):
 
     ``hold`` answers ``tools/call`` on an event stream and keeps that stream open
     until ``release`` is set; ``accept_only`` answers it 202 with no response.
+    ``silent_on`` is a method left unanswered until then, after ``on_silent`` is called;
+    with ``drip`` its event stream is open and carries only keep-alive comments.
     """
 
     seen: list[dict]
     hold = False
     accept_only = False
+    silent_on = ""
+    on_silent: Any = staticmethod(lambda: None)
+    drip = False
     release: threading.Event
 
     def log_message(self, *_a):  # quiet
@@ -473,6 +482,12 @@ class _FakeRemote(BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != f"Bearer {TOKEN}":
             self._reply(401, b'{"error":"no token"}')
             return
+        if body.get("method") == self.silent_on:
+            self.on_silent()
+            if self.drip:
+                self._drip()
+            self.release.wait(_HANG_SECS)
+            return
         if "id" not in body or (self.accept_only and body["method"] == "tools/call"):
             self._reply(202)
             return
@@ -491,6 +506,16 @@ class _FakeRemote(BaseHTTPRequestHandler):
             self.release.wait(_HANG_SECS)
             return
         self._reply(200, payload, **{"Mcp-Session-Id": "sess-1"})
+
+    def _drip(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        try:
+            while not self.release.wait(0.05):
+                self.wfile.write(b": still here\n\n")
+        except OSError:  # the client hung up
+            pass
 
     def do_DELETE(self):  # noqa: N802
         self.seen.append({"headers": dict(self.headers), "method": "DELETE"})
@@ -566,6 +591,46 @@ class TestRemoteEntry:
         servers = KeptMcpServers(answer_by=0.0)
 
         assert servers.call_tool("remote", "echo", {"q": "hi"}) == 'echo {"q": "hi"}'
+        servers.close()
+
+    @pytest.mark.parametrize(
+        "method", ["initialize", "notifications/initialized", "tools/list", "tools/call"]
+    )
+    def test_a_silent_remote_server_is_given_up_at_its_own_answer_time(
+        self, home, remote, monkeypatch, method
+    ):
+        """Whatever it stops answering, the thread that asked is free again."""
+        clock = ManualClock()
+        clock.install(monkeypatch, cron_script_mcp)
+        handler, url = remote
+        handler.silent_on = method
+        handler.on_silent = staticmethod(lambda: clock.advance(90.0))
+        _write_servers(home["spec"], {"remote": _remote_entry(url)})
+        servers = KeptMcpServers(remote_answer_by=clock.monotonic() + 90.0)
+        ask = servers.list_tools if method == "tools/list" else servers.call_tool
+
+        with pytest.raises(TimeoutError, match=f"'remote' did not (answer|take) '{method}'"):
+            ask("remote", *([] if method == "tools/list" else ["echo", {}]))
+        asked = len(handler.seen)
+        with pytest.raises(TimeoutError, match="was not sent 'initialize'"):
+            servers.call_tool("remote", "echo", {})
+        assert [r["method"] for r in handler.seen[asked:] if r["method"] != "DELETE"] == []
+        servers.close()
+
+    @pytest.mark.parametrize("drip", [False, True], ids=["silent", "keep-alives"])
+    def test_the_request_of_a_call_given_up_on_ends_too(self, home, remote, drip):
+        handler, url = remote
+        handler.silent_on, handler.drip = "initialize", drip
+        _write_servers(home["spec"], {"given-up": _remote_entry(url)})
+        servers = KeptMcpServers(remote_answer_by=time.monotonic() + 0.3)
+
+        with pytest.raises((TimeoutError, RuntimeError), match="'given-up'"):
+            servers.call_tool("given-up", "echo", {})
+
+        def requests() -> list[str]:
+            return [t.name for t in threading.enumerate() if t.name == "mcp-remote-given-up"]
+
+        wait_until(lambda: not requests(), describe=requests)
         servers.close()
 
     def test_a_call_returns_when_answered_on_a_stream_the_server_keeps_open(self, home, remote):

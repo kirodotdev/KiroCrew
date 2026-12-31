@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import os
+import struct
 import sys
 import types
 from typing import Any, Callable
@@ -51,6 +52,15 @@ class _Fn:
 
     def __call__(self, *args: Any) -> Any:
         return self._impl(*args)
+
+
+def _code_units(text: str) -> str:
+    """What the Windows command-line read's PowerShell writes for *text*.
+
+    Its UTF-16 code units in decimal, so a character past U+FFFF is two of them.
+    """
+    raw = text.encode("utf-16-le")
+    return " ".join(str(unit) for unit in struct.unpack(f"<{len(raw) // 2}H", raw)) + "\r\n"
 
 
 def _const(value: Any) -> _Fn:

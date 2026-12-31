@@ -21,9 +21,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from conftest import requires_symlinks
+from conftest import make_dir_link, requires_symlinks
 from kiro_crew import agent_scratch_trees, artifacts
-from kiro_crew.artifacts import ArtifactError, ArtifactStore
+from kiro_crew.artifacts import ArtifactAlreadyExistsError, ArtifactError, ArtifactStore
 
 
 @pytest.fixture()
@@ -373,6 +373,46 @@ class TestDiskFullFailsClosed:
         said = str(caught.value).lower()
         assert "space" in said or "disk" in said, f"the refusal did not name the disk: {said!r}"
 
+    @pytest.mark.parametrize("failed_step", ["_mkdirs", "_write_text", "_write_meta"])
+    def test_a_failed_create_leaves_no_folder_and_frees_its_slug(
+        self,
+        store: ArtifactStore,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        failed_step: str,
+    ) -> None:
+        full = Mock(side_effect=OSError(errno.ENOSPC, "No space left on device"))
+        with monkeypatch.context() as full_disk:
+            full_disk.setattr(store, failed_step, full)
+            with pytest.raises(OSError) as caught:
+                store.create(name="Doc", content="<p>one</p>", slug="doc")
+        assert caught.value.errno == errno.ENOSPC
+        full.assert_called_once()
+        assert not (store._root / "doc").exists()
+        assert "could not clean up" not in caplog.text
+
+        store.create(name="Doc", content="<p>two</p>", slug="doc")
+        assert [a.slug for a in store.list()] == ["doc"]
+        # A refused claim is not a failed write: the holder of the slug stays.
+        with pytest.raises(ArtifactAlreadyExistsError):
+            store.create(name="Doc", content="<p>three</p>", slug="doc")
+        assert store.get("doc").content == "<p>two</p>"
+
+    def test_a_failed_cleanup_warns_and_raises_the_write_error(
+        self,
+        store: ArtifactStore,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        full = Mock(side_effect=OSError(errno.ENOSPC, "No space left on device"))
+        monkeypatch.setattr(store, "_write_meta", full)
+        monkeypatch.setattr(store, "_rmtree", Mock(side_effect=PermissionError("held open")))
+        with caplog.at_level("WARNING", logger="kiro_crew.artifacts"):
+            with pytest.raises(OSError) as caught:
+                store.create(name="Doc", content="<p>one</p>", slug="doc")
+        assert caught.value.errno == errno.ENOSPC
+        assert "could not clean up partial artifact doc" in caplog.text
+
 
 class TestAFailedWritebackDoesNotPublish:
     """The sync's own failure is the one that decides whether the rename runs.
@@ -499,6 +539,57 @@ class TestAWriteNeverLandsThroughALink:
         assert (
             target.read_text(encoding="utf-8") == "untouched"
         ), "the write followed a link and landed outside the store"
+
+
+class TestAReadNeverFollowsALinkOutOfTheStore:
+    """The read half of the row above: a store read refuses what the write refuses."""
+
+    def test_a_symlinked_content_file_is_refused_not_shown(
+        self, store: ArtifactStore, tmp_path: Path
+    ) -> None:
+        art = store.create(name="second.md", content="# second")
+        target = tmp_path / "outside.txt"
+        target.write_text("a made-up line outside the store", encoding="utf-8")
+        content_file = store._artifact_dir(art.slug) / "current.html"
+        content_file.unlink()
+        # A file link needs a real symlink: listed in test/requires-real-symlinks.txt.
+        content_file.symlink_to(target)
+
+        with pytest.raises(ArtifactError, match="refusing to read") as refused:
+            store.get(art.slug)
+        assert "made-up line" not in str(refused.value)
+        with pytest.raises(ArtifactError, match="refusing to read"):
+            store._read_bytes(content_file)
+        assert [a.slug for a in store.list()] == [art.slug]
+
+        # A store reached through a linked data home still reads its own files.
+        real_home = tmp_path / "real-home"
+        real_home.mkdir()
+        make_dir_link(tmp_path / "linked-home", real_home)
+        linked = ArtifactStore(root=tmp_path / "linked-home" / "artifacts")
+        first = linked.create(name="first.md", content="# first")
+        assert linked.get(first.slug).content == "# first"
+
+    def test_a_record_link_is_not_listed_through_a_linked_data_home(self, tmp_path: Path) -> None:
+        real_home = tmp_path / "real-home"
+        real_home.mkdir()
+        make_dir_link(tmp_path / "linked-home", real_home)
+        store = ArtifactStore(root=tmp_path / "linked-home" / "artifacts")
+        first = store.create(name="first.md", content="# first")
+        second = store.create(name="second.md", content="# second")
+        record = store._artifact_dir(second.slug) / "meta.json"
+        outside = tmp_path / "outside-record.json"
+        meta = json.loads(record.read_text(encoding="utf-8"))
+        meta["name"] = "a made-up record outside the store"
+        outside.write_text(json.dumps(meta), encoding="utf-8")
+        record.unlink()
+        # A file link needs a real symlink: listed in test/requires-real-symlinks.txt.
+        record.symlink_to(outside)
+
+        # The listing walks the root as configured, through the link.
+        assert [a.slug for a in store.list()] == [first.slug]
+        with pytest.raises(ArtifactError, match="refusing to read"):
+            store.get(second.slug)
 
 
 class TestScratchIndexReadFence:

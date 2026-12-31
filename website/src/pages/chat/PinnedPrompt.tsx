@@ -80,7 +80,14 @@ interface PinnedPromptProps {
    * buttons stay clickable — which the reader needs while the fold holds the card
    * over content they have not finished reading.
    */
-  scrollTranscriptBy?: (dy: number) => void
+  scrollTranscriptBy?: (dy: number) => boolean | void
+  /**
+   * Called for each wheel or touch move the card forwards. The host counts it
+   * as the reader's own input, the way it counts input on the scroller itself:
+   * without it, a flick on the card that reached the top did not load earlier
+   * messages, because those gates only trust input they saw.
+   */
+  onReaderInput?: () => void
   /**
    * Reports the card's SETTLED collapsed height. ChatPage derives the hand-off
    * line from it (`pinHandoffY`), so it must never come from measuring the card
@@ -103,6 +110,9 @@ interface PinnedPromptProps {
    * re-runs on a change of this key and reports what it reads.
    */
   promptKey?: string
+  /** The page's older-messages spinner (`OlderMessagesSpinner`) while it lives
+   *  in this card: on the first line, before the chevron, no taller than it. */
+  spinner?: ReactNode
 }
 
 /**
@@ -118,6 +128,62 @@ interface PinnedPromptProps {
  *  chevron rotate below uses the same values so the two move as one. */
 const MORPH_MS = 150
 const MORPH_EASE = 'cubic-bezier(0.2,0,0,1)'
+
+// The fling a touch on the card hands to the transcript (see the forwarder).
+// The speed decays as v0·e^(-t/τ) and the fling ends once it falls below
+// FLING_STOP_PX_S, as a native one ends rather than creeping on. Both were
+// fitted to Chromium's own touch fling on the transcript (flicks of 1.5k to
+// 6k px/s).
+const FLING_TAU_MS = 550
+const FLING_STOP_PX_S = 440
+// Only the last moves before the lift give the release velocity.
+const FLING_SAMPLE_MS = 80
+const FLING_START_PX_S = 150
+const FLING_MAX_PX_S = 8000
+
+// The momentum a native scroller adds after the finger lifts. Taking the touch
+// over (preventDefault) also takes away the browser's fling, so a flick that
+// started on the card stopped dead at finger-up while the same flick on the
+// transcript kept going.
+//
+// Module-level on purpose: the card unmounts whenever no prompt is pinned (a
+// fling crosses several prompts), and the fling must outlive that. It ends on
+// any new input, at an edge (the host reports no movement), or once it has
+// slowed to FLING_STOP_PX_S.
+let flingFrame = 0
+function stopFling() {
+  if (flingFrame) cancelAnimationFrame(flingFrame)
+  flingFrame = 0
+  window.removeEventListener('touchstart', stopFling, true)
+  window.removeEventListener('wheel', stopFling, true)
+  window.removeEventListener('pointerdown', stopFling, true)
+  window.removeEventListener('keydown', stopFling, true)
+}
+function startFling(v: number, scrollBy: (dy: number) => boolean | void) {
+  stopFling()
+  const opts = { capture: true, passive: true } as const
+  window.addEventListener('touchstart', stopFling, opts)
+  window.addEventListener('wheel', stopFling, opts)
+  window.addEventListener('pointerdown', stopFling, opts)
+  window.addEventListener('keydown', stopFling, opts)
+  const tau = FLING_TAU_MS
+  const stop = FLING_STOP_PX_S
+  let last = performance.now()
+  const step = (now: number) => {
+    // A frame's timestamp can be earlier than the lift's `performance.now()`;
+    // such a frame moves nothing (a negative dt would reverse the step).
+    const dt = Math.min(now - last, 50)
+    if (dt <= 0) { flingFrame = requestAnimationFrame(step); return }
+    last = now
+    const decay = Math.exp(-dt / tau)
+    // The distance v(t) = v0·e^(-t/τ) covers over this frame.
+    const dy = v * (1 - decay) * tau / 1000
+    v *= decay
+    if (Math.abs(v) < stop || scrollBy(dy) === false) { stopFling(); return }
+    flingFrame = requestAnimationFrame(step)
+  }
+  flingFrame = requestAnimationFrame(step)
+}
 
 /**
  * How long the pointer must rest on the card before the peek opens. Long enough
@@ -244,7 +310,7 @@ export default function PinnedPrompt({ meta, slotKey, ...card }: PinnedPromptPro
  * takes the outline with no name, as the held row does.
  */
 function PinnedPromptCard({
-  text, fullText, images, bodyBeyondPreview, pushUp, liveH, maxH, bannerH, expanded, onToggleExpanded, onJump, cardRef, onCollapsedHeight, scrollTranscriptBy, promptKey, other, held, byline,
+  text, fullText, images, bodyBeyondPreview, pushUp, liveH, maxH, bannerH, expanded, onToggleExpanded, onJump, cardRef, onCollapsedHeight, scrollTranscriptBy, onReaderInput, promptKey, other, held, byline, spinner,
 }: Omit<PinnedPromptProps, 'meta' | 'slotKey'> & { other: boolean; held: boolean; byline: ReactNode }) {
   const textRef = useRef<HTMLParagraphElement | null>(null)
   const boxRef = useRef<HTMLDivElement | null>(null)
@@ -438,9 +504,14 @@ function PinnedPromptCard({
     // `text-sm` sets line-height to 1.25rem (20px), while `.user-bubble` in index.css
     // only sets `background-color`. Reading the box made a line-mode wheel travel short
     // of a line on every notch.
-    const lineHeight = parseFloat(getComputedStyle(textRef.current ?? box).lineHeight) || 24
+    //
+    // Read on the first line-mode wheel, not here: this effect runs when a new
+    // prompt takes the pin mid-scroll, and `getComputedStyle` here forced a
+    // style pass over every row the same frame had just mounted.
+    let lineHeight: number | null = null
+    const lineHeightPx = () => (lineHeight ??= parseFloat(getComputedStyle(textRef.current ?? box).lineHeight) || 24)
     const pixels = (e: WheelEvent) => {
-      if (e.deltaMode === 1) return e.deltaY * lineHeight
+      if (e.deltaMode === 1) return e.deltaY * lineHeightPx()
       if (e.deltaMode === 2) return e.deltaY * (box.ownerDocument.defaultView?.innerHeight ?? 800)
       return e.deltaY
     }
@@ -481,13 +552,17 @@ function PinnedPromptCard({
       if (yieldsToInnerScroll(e.target, dy)) return
       e.preventDefault()
       scrollTranscriptBy(dy)
+      onReaderInput?.()
     }
     // One finger, tracked across the drag: a touch has no delta of its own, so the
     // distance since the previous move IS the delta, inverted (dragging content up
     // scrolls down).
     let lastY: number | null = null
+    // Recent moves give the release velocity for the fling (see `startFling`).
+    let moves: { t: number, y: number }[] = []
     const onTouchStart = (e: TouchEvent) => {
       lastY = e.touches.length === 1 ? e.touches[0].clientY : null
+      moves = []
     }
     const onTouchMove = (e: TouchEvent) => {
       if (lastY == null || e.touches.length !== 1) return
@@ -497,12 +572,24 @@ function PinnedPromptCard({
       if (!dy) return
       // Same yield as the wheel: a drag inside the expanded paragraph is that
       // paragraph's scroll, not the transcript's.
-      if (yieldsToInnerScroll(e.target, dy)) return
+      if (yieldsToInnerScroll(e.target, dy)) { moves = []; return }
       e.preventDefault()
       scrollTranscriptBy(dy)
+      onReaderInput?.()
+      moves.push({ t: e.timeStamp, y })
+      if (moves.length > 20) moves.shift()
     }
-    const onTouchEnd = () => {
+    const onTouchEnd = (e: TouchEvent) => {
       lastY = null
+      const recent = moves.filter(m => m.t >= e.timeStamp - FLING_SAMPLE_MS)
+      moves = []
+      // A finger that stopped before lifting gets no fling, as on a native scroller.
+      if (e.type !== 'touchend' || recent.length < 2) return
+      const a = recent[0]
+      const b = recent[recent.length - 1]
+      if (b.t - a.t < 8) return
+      const v = (a.y - b.y) / (b.t - a.t) * 1000
+      if (Math.abs(v) >= FLING_START_PX_S) startFling(Math.sign(v) * Math.min(Math.abs(v), FLING_MAX_PX_S), scrollTranscriptBy)
     }
     for (const host of hosts) {
       host.addEventListener('wheel', onWheel, { passive: false })
@@ -520,7 +607,7 @@ function PinnedPromptCard({
         host.removeEventListener('touchcancel', onTouchEnd)
       }
     }
-  }, [scrollTranscriptBy, hasByline])
+  }, [scrollTranscriptBy, onReaderInput, hasByline])
 
   // Height MORPH on expand/collapse and on peek open/close —
   // the fold. The card's height is
@@ -621,7 +708,9 @@ function PinnedPromptCard({
       // height (this also re-reports once `transitionend` clears it).
       if (box && !box.style.height) onCollapsedHeight?.(box.getBoundingClientRect().height + readBylineH())
     }
-    measure()
+    // No synchronous `measure()`: the observer delivers once for each target
+    // after the browser's own layout, and a read here forced that layout inside
+    // the commit that put a new prompt on the pin.
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     if (box) ro.observe(box)
@@ -721,7 +810,7 @@ function PinnedPromptCard({
 
   return (
     <div
-      className={`relative px-4 py-1 mx-auto w-full pointer-events-none flex items-start ${other ? 'justify-start' : 'justify-end'}`}
+      className={`relative pl-rail-offset-4 pr-rail-offset-4 py-1 mx-auto w-full pointer-events-none flex items-start ${other ? 'justify-start' : 'justify-end'}`}
       // The whole band (card, mask fill, fade): what a browser takeover sets aside
       // (`browserLiveClearance.holdPinnedPromptAside`).
       data-pinned-prompt-band=""
@@ -963,6 +1052,7 @@ function PinnedPromptCard({
               {expanded || folding ? fullText : text}
             </p>
           </button>
+          {spinner}
           {showChevron && (
             <button
               type="button"
