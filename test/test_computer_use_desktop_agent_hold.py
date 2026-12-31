@@ -634,6 +634,101 @@ def test_a_run_that_is_not_over_is_not_taken_from_its_helpers(held: Hold, stoppi
     assert held.start_run(DESK if stopping else OTHER) == before == held.snapshot()
 
 
+def _at_its_card(held: Hold) -> int:
+    """DESK's turn went on without the answer to a card, which alone keeps its run."""
+    held.start_run(DESK)
+    return held.turn_left_helpers(held.snapshot().run_id).run_id
+
+
+@pytest.mark.parametrize("paused", ["", "by the person", "an app taken back in its turn"])
+def test_another_run_may_go_before_one_that_waits_at_a_card(held: Hold, paused: str) -> None:
+    held.start_run(DESK)
+    if paused.startswith("an app"):
+        held.pause(REASON_TAKEOVER)
+    mine = held.turn_left_helpers(held.snapshot().run_id).run_id
+    if paused:
+        held.pause()
+        before = held.snapshot()
+        # Only Resume ends a pause: nothing goes before the run until then.
+        assert held.start_run(OTHER, past=mine) == before == held.snapshot()
+        assert held.aside() == () and held.refusal_for(CLICK, DESK) == REFUSAL_PAUSED
+        assert held.resume().run_id == mine
+    # Only the one that was looked at: another ask, or a look at an older run, is refused.
+    assert held.start_run(OTHER).session_key == DESK
+    assert held.start_run(OTHER, past=mine - 1).session_key == DESK
+    other = held.start_run(OTHER, past=mine)
+    assert (other.state, other.session_key, other.helpers) == (RUN_RUNNING, OTHER, False)
+    assert held.is_aside(DESK) and not held.is_aside(OTHER)
+    assert held.is_open(mine) and held.is_open(other.run_id)
+    # The screen is the other one's.
+    assert held.refusal_for(CLICK, DESK) == REFUSAL_NOT_RUNNING
+    assert held.refusal_for(CLICK, OTHER) is None
+    held.turn_ended(OTHER)
+    assert held.is_open(mine) and not held.is_open(other.run_id)
+    again = held.start_run(DESK)
+    assert (again.state, again.session_key) == (RUN_RUNNING, DESK)
+    assert held.aside() == () and not held.is_open(mine)
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_a_pause_stays_on_when_a_run_that_was_set_aside_goes_on(
+    held: Hold, monkeypatch: pytest.MonkeyPatch, asked: bool
+) -> None:
+    mine = _at_its_card(held)
+    other = held.start_run(OTHER, past=mine).run_id
+    held.pause(REASON_TAKEOVER)
+    held.turn_ended(OTHER)
+    polls: list[bool] = []
+    monkeypatch.setattr(held, "_start_poller_locked", lambda: polls.append(True))
+    again = held.start_run(DESK, asked=asked)
+    assert again.session_key == DESK and again.turn_open and held.aside() == ()
+    # It is the same run, unless the person asked for something else there.
+    assert (again.run_id == mine) is not asked and again.run_id != other
+    if not asked:
+        assert (again.state, again.reason) == (RUN_PAUSED, REASON_TAKEOVER)
+        assert held.refusal_for(CLICK, DESK) == REFUSAL_PAUSED and polls == []
+        again = held.resume()
+    assert (again.state, again.reason) == (RUN_RUNNING, "")
+    assert held.refusal_for(CLICK, DESK) is None and polls == [True]
+    held.turn_ended(DESK)
+    assert held.start_run(OTHER).run_id > max(mine, other), "no two runs have one number"
+
+
+def test_no_run_goes_before_one_that_a_stop_is_ending(held: Hold) -> None:
+    mine = _at_its_card(held)
+    held.stop(ending=True)
+    assert held.start_run(OTHER, past=mine).session_key == DESK and held.aside() == ()
+
+
+@pytest.mark.parametrize(
+    ("what", "stays"),
+    [
+        ("the other one's end", True),
+        ("a Stop of the other one", True),
+        ("the end of an older run of the chat", True),
+        ("its own end", False),
+        ("a Stop on its chat page", False),
+        ("Computer Use off", False),
+    ],
+)
+def test_what_ends_a_run_that_is_set_aside(held: Hold, what: str, stays: bool) -> None:
+    mine = _at_its_card(held)
+    held.start_run(OTHER, past=mine)
+    if what == "the other one's end":
+        held.turn_ended(OTHER)
+    elif what == "a Stop of the other one":
+        held.stop()
+    elif what == "the end of an older run of the chat":
+        held.turn_ended(DESK, run_id=mine - 1)
+    elif what == "its own end":
+        held.turn_ended(DESK, run_id=mine)
+    elif what == "a Stop on its chat page":
+        held.turn_ended(DESK)
+    else:
+        held.computer_use_off()
+    assert held.is_aside(DESK) is held.is_open(mine) is stays
+
+
 def test_a_stop_and_what_ends_it_belong_to_one_run(held: Hold) -> None:
     _running_on_target(held)
     stopped = held.stop(ending=True)
