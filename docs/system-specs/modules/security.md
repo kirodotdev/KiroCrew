@@ -1821,15 +1821,17 @@ and at most four at once, so a target on a mount that does not answer holds that
 not a dashboard file worker: a comparison past its deadline, one with no free slot, or
 one whose thread cannot start leaves the file unserved with a retryable busy answer
 (`file_busy`, 503) rather than a sensitive-path refusal, and a late comparison stops at its
-next filesystem call. The check runs on the path's stat BEFORE the open as well, so a
-refused second name is never opened: closing any descriptor of a file drops every record
-lock the process holds on it, and a database the gateway holds open would lose its SQLite
-locks. Each refused path is matched component by component against its folders' entry
-names with case folded, as the name gate compares, so `~/.NPMRC` on a case-sensitive
-volume is a target. A refused folder's listing is kept by folder identity while its mtime
-and ctime are unchanged and it last changed more than two seconds ago, so a read beside a
-large refused tree (`crew-log`) costs one stat per folder; a symlink in it is judged
-afresh each time. A fixed WSL users folder that exists but cannot be listed refuses. An
+next filesystem call. The check runs on the path's stat BEFORE the open, so a refused
+second name is never opened: closing any descriptor of a file drops every record lock the
+process holds on it, and a database the gateway holds open would lose its SQLite locks.
+It runs again on the opened descriptor, whose verdict decides what is served. Each refused
+path, artifact parent and scratch temp parent is matched component by component against
+its folders' entry names with the name gate's fold, so `~/.NPMRC` on a case-sensitive
+volume is a target. Artifact and temp children and the scratch index files are compared
+by identity and never walked. Refused folders are listed afresh on every read; no listing
+is kept, since a kept one would have to be proved current, so a read beside a large
+refused tree (`crew-log`) costs a walk and refuses with the busy answer past the deadline.
+A fixed WSL users folder whose newest listing did not read every profile refuses. An
 ordinary hard-linked project file shares no inode with a target and is still served. Content search (`/api/file-grep`) does not open through this prefix and
 is not covered by this check; its hits pass the name fence and the redactor. Pinned by
 `test/test_dashboard_file_read_hardlinked_credential.py`.
