@@ -3317,6 +3317,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.recheck-scheduled-messages-that-wait",
+    "label": "Recheck scheduled messages that wait",
+    "labelKey": "pages.settings.devSwitchesSection.wake_policy_at_claim",
+    "hint": "These are messages a chat scheduled for itself. Off, they are checked once, when sent at their set time.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "channel_servers.wake_policy_at_claim"
+  },
+  {
     "id": "developer.remote-dispatch",
     "label": "Remote dispatch",
     "labelKey": "pages.developer.featurePreviewsTab.remote_dispatch",

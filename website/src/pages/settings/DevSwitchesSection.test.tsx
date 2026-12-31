@@ -1,5 +1,5 @@
 /**
- * Settings > Developer > Feature Previews > Chats that act on their own: five config
+ * Settings > Developer > Feature Previews > Chats that act on their own: six config
  * switches on their own keys, one restart note for the group, a restart badge
  * against the gateway's start values, and the waiting-updates row locked while
  * the switch above it is off.
@@ -31,6 +31,7 @@ const RESOURCES = { name: /Tell a chat when a file or page it follows changes/ }
 const DURABLE = { name: /File and page updates wait safely for a busy chat/ }
 const INBOX = { name: /Messages from other programs wait safely for a busy chat/ }
 const LOOPS = { name: /Keep a chat's Loop check-ins running through a restart/ }
+const CLAIM = { name: /Recheck scheduled messages that wait/ }
 const NEEDS_PARENT = 'Needs the switch above: it works only while that switch is on.'
 const NEEDS_PARENT_SAVED_ON = 'Off for now: saved on, but it works only while the switch above is on.'
 const NEEDS_SETUP = 'Setup needed: it cannot work until a one-time setup is done.'
@@ -43,6 +44,7 @@ const RESTART_NOTE = /A tag on a switch says how it changes at the next restart\
 const ALL_OFF = {
   'channel_servers.webhook_inbox': false,
   'channel_servers.loops_on_schedule': false,
+  'channel_servers.wake_policy_at_claim': false,
 }
 
 let qc: QueryClient
@@ -86,6 +88,7 @@ describe('DevSwitchesSection', () => {
       [DURABLE, 'mcp_gateway.resource_subscriptions.event_service'],
       [INBOX, 'channel_servers.webhook_inbox'],
       [LOOPS, 'channel_servers.loops_on_schedule'],
+      [CLAIM, 'channel_servers.wake_policy_at_claim'],
     ]
     for (const [name, key] of pairs) {
       const toggle = await screen.findByRole('switch', name)
@@ -311,7 +314,43 @@ describe('DevSwitchesSection', () => {
     wrap(<DevSwitchesSection />)
     const loops = await screen.findByRole('switch', LOOPS)
     await waitFor(() => expect(loops.closest('fieldset')).toBeDisabled())
-    expect(screen.getByTestId('owner-only-notice')).toBeInTheDocument()
+    expect(screen.getAllByTestId('owner-only-notice').length).toBeGreaterThan(0)
+    expect(screen.getByRole('switch', INBOX).closest('fieldset')).toBeNull()
+  })
+
+  it('draws the wake check row off by default, says what changes, and tags a change for the restart', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const claim = await screen.findByRole('switch', CLAIM)
+    expect(claim).toHaveAttribute('aria-checked', 'false')
+    expect(within(areaOf(claim)).getByText("On, each is rechecked whenever it reaches the chat, also while closed. One no longer allowed never runs.")).toBeInTheDocument()
+    expect(within(areaOf(claim)).queryByTestId('restart-required-badge')).toBeNull()
+    cleanup()
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { wake_policy_at_claim: true } })
+    wrap(<DevSwitchesSection />)
+    const saved = await screen.findByRole('switch', CLAIM)
+    await waitFor(() => expect(within(areaOf(saved)).getByTestId('restart-required-badge')).toHaveTextContent('turns on at restart'))
+  })
+
+  it('on an LTS build takes no "on" on the wake check row saved off', async () => {
+    applyLockedControls([LOCKED_FEATURE_PREVIEWS])
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const claim = await screen.findByRole('switch', CLAIM)
+    expect(claim).toHaveAttribute('aria-disabled', 'true')
+    expect(within(areaOf(claim)).getByText('Not in this edition: this edition does not run it.')).toBeInTheDocument()
+    fireEvent.click(claim)
+    expect(api.patchConfig).not.toHaveBeenCalled()
+  })
+
+  it("keeps the wake check row the owner's: a teammate reads it held, the other rows stay theirs", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue(['config.security'])
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const claim = await screen.findByRole('switch', CLAIM)
+    await waitFor(() => expect(claim.closest('fieldset')).toBeDisabled())
+    expect(screen.getAllByTestId('owner-only-notice').length).toBeGreaterThan(0)
     expect(screen.getByRole('switch', INBOX).closest('fieldset')).toBeNull()
   })
 
