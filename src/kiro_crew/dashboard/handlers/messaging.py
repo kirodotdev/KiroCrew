@@ -1072,7 +1072,6 @@ async def api_teams_activity(request: web.Request) -> web.Response:
     # gateway boot path, which imports this module.
     from kiro_crew import webhooks  # noqa: F811
     from kiro_crew.dashboard.crew_api_auth import bearer_credential
-    from kiro_crew.sel import sel_is_warm
     from kiro_crew.teams.client import (  # noqa: F811
         TEAMS_ACTIVITY_REQUEST_KEY,
         TEAMS_MAX_ACTIVITY_BYTES,
@@ -1082,33 +1081,6 @@ async def api_teams_activity(request: web.Request) -> web.Response:
     handler = getattr(state, "teams_on_activity", None)
     if handler is None:
         return web.Response(status=503, text="Teams channel not enabled")
-
-    # A request with no bearer is refused here: before the throttle, the body read
-    # and the delegate, and uncounted. The route skips the Origin check, so a page
-    # in the operator's browser can POST here but cannot attach that header, and
-    # the throttle's counter is shared by every webhook caller from the address.
-    # The audit row and the answer mirror ``TeamsClient.on_activity`` for a missing
-    # bearer: the row of its ``_audit_denied`` (best-effort) and the 401 of its
-    # ``TeamsAuthError`` branch. A warm log takes the row on the loop, as the 429
-    # below does; a cold one retries its init, so a worker writes and we wait.
-    if not bearer_credential(request):
-
-        def _audit_missing_bearer() -> None:
-            try:
-                _sel().log_api_access(
-                    caller=request.remote or "unknown",
-                    operation="teams_client.on_activity",
-                    outcome="denied_invalid_token",
-                    source="teams",
-                )
-            except Exception:
-                logger.warning("Teams: could not audit a request with no bearer")
-
-        if sel_is_warm():
-            _audit_missing_bearer()
-        else:
-            await asyncio.to_thread(_audit_missing_bearer)
-        return web.Response(status=401, text="invalid bearer token")
 
     # Failed-auth throttle, the same per-source abuse damper /api/hooks/agent
     # uses. An anonymous POST here is free to the sender but not to us: an
@@ -1185,7 +1157,7 @@ async def api_teams_activity(request: web.Request) -> web.Response:
     # for a proxied request for the same reason the check above is: the counter
     # would be shared across every caller.
     if throttled_source:
-        if response.status == 401:
+        if response.status == 401 and bearer_credential(request):
             webhooks.record_auth_failure(throttled_source)
         elif response.status < 400:
             webhooks.record_auth_success(throttled_source)

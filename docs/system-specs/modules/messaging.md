@@ -6719,8 +6719,7 @@ architectural divergence, not a gap to close.
 extracts the `Authorization: Bearer` token and runs `JwtValidator.verify` off-loop
 (`asyncio.to_thread` — a JWKS fetch and an RS256 verify must never sit on the
 gateway loop) BEFORE the activity is ACTED ON, returning 401 with a SEL
-`denied_invalid_token` row. For a request that presents a bearer the route reads
-and JSON-parses the body first, under
+`denied_invalid_token` row. The route reads and JSON-parses the body first, under
 `TEAMS_MAX_ACTIVITY_BYTES`, because that is what bounds it; the guarantee is
 "nothing is dispatched pre-auth", not "nothing is read pre-auth". `verify` pins `algorithms=["RS256"]`, sets
 `audience` to the bot's App ID, requires `exp`/`iss`/`aud`, allows the
@@ -6752,13 +6751,8 @@ the internet:
   browser attaching cookies cross-origin, and this handler ignores cookies and
   authenticates a JWT a browser cannot forge. Only `POST` is exempt; `PUT`/`DELETE`
   on the same literal path still match dashboard-authed wildcard routes.
-- **No bearer.** A `POST` with no bearer
-  (`crew_api_auth.bearer_credential`) that reaches the route is answered by the route itself: before
-  the throttle, the body read and the validator, and without being counted. The route
-  skips the Origin check, so a page in the operator's browser can POST here
-  without a bearer, and the throttle's counter is the one the webhook callers
-  from the same address share.
-- **Failed-auth throttle**, reusing `webhooks.py`'s existing counters. Note its SCOPE: the
+- **Failed-auth throttle**, reusing `webhooks.py`'s existing counters, so an
+  anonymous flood cannot spend one SEL row per request. Note its SCOPE: the
   throttle is skipped for a proxied request (`is_proxied_request`) because it would
   otherwise key every caller onto the proxy, and two of the three documented
   topologies are proxied. So it is NOT what bounds the JWKS refetch.
