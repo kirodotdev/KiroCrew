@@ -25,7 +25,9 @@ from mcp_http_front_helpers import (
     start_front,
 )
 
-from kiro_crew import mcp_caller, mcp_sent_file, sandbox
+from kiro_crew import mcp_caller
+from kiro_crew import mcp_mate_decision_cards as cards
+from kiro_crew import mcp_sent_file, sandbox
 from kiro_crew.browser_harness import upload_copy
 from kiro_crew.hooks import safe_read_file_bytes
 from kiro_crew.install_liveness import POOLED_BACKEND_ENV, POOLED_BACKEND_VALUE
@@ -36,11 +38,11 @@ TOKEN, NONCE = "c5" * 32, "7" * 32
 
 
 class _Chat:
-    """One chat's MCP session with ``kirocrew-core`` on the front."""
+    """One chat's MCP session with *server* on the front."""
 
-    def __init__(self, http: aiohttp.ClientSession, port: int) -> None:
+    def __init__(self, http: aiohttp.ClientSession, port: int, server: str) -> None:
         self._http = http
-        self._url = f"http://127.0.0.1:{port}/mcp/kirocrew-core"
+        self._url = f"http://127.0.0.1:{port}/mcp/{server}"
 
     async def post(self, body: dict[str, Any]) -> Any:
         async with self._http.post(self._url, json={"jsonrpc": "2.0", **body}) as resp:
@@ -103,17 +105,19 @@ def _engine(folder: Path, mode: str = "off", wrapped: bool = False, **wrap: Any)
     }
 
 
-async def _with_chat(calls: list[dict[str, Any]], run: Any, engine: Any) -> None:
+async def _with_chat(
+    calls: list[dict[str, Any]], run: Any, engine: Any, server: str = "kirocrew-core"
+) -> None:
     port = await start_front(_daemon(calls))
     try:
-        frame = grant_frame(TOKEN, "stub-1", "c", launch=engine)
+        frame = grant_frame(TOKEN, "stub-1", "c", launch=engine, servers={server: []})
         prepared = {"engine": per_chat_copy.parse_launch(engine)}
         http_front.apply_grant(frame, os.getpid(), os.getpid(), prepared)
         (grant,) = http_front._GRANTS.values()
         grant.rule = http_rule.NOT_IN_FORCE
         grant.rule_known.set()
         async with aiohttp.ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as http:
-            chat = _Chat(http, port)
+            chat = _Chat(http, port, server)
             await chat.post({"id": 1, "method": "initialize", "params": {}})
             await run(chat)
     finally:
@@ -122,14 +126,18 @@ async def _with_chat(calls: list[dict[str, Any]], run: Any, engine: Any) -> None
 
 
 def _server_reads(
-    params: dict[str, Any], path: Path, monkeypatch: pytest.MonkeyPatch, tool: str = "file_send"
+    params: dict[str, Any],
+    path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str = "file_send",
+    where: str = "",
 ) -> Any:
     """What *tool* reads on the shared server for a call that came with *params*."""
     monkeypatch.setenv(POOLED_BACKEND_ENV, POOLED_BACKEND_VALUE)
     mcp_caller.set_current_tenant_nonce(NONCE)
     mcp_caller.CURRENT_CALL_META.set(params.get("_meta"))
     try:
-        return mcp_sent_file.read_chat_file(str(path), tool)
+        return mcp_sent_file.read_chat_file(str(path), tool, where)
     finally:
         mcp_caller.CURRENT_CALL_META.set(None)
         mcp_caller.set_current_tenant_nonce("")
@@ -190,7 +198,7 @@ async def test_a_copy_that_takes_too_long_is_told_as_that(calls, tmp_path, monke
 @pytest.mark.asyncio
 async def test_a_relative_path_is_a_file_in_the_chats_folder(calls, tmp_path, monkeypatch):
     """The front and the server each run in another folder."""
-    assert set(http_sent_file._PATH_ARGUMENT) == set(mcp_sent_file.SENT_FILES)
+    assert {*http_sent_file._PATH_ARGUMENT, cards.OPEN} == set(mcp_sent_file.SENT_FILES)
     folder = tmp_path / "project"
     (folder / "out").mkdir(parents=True)
     (folder / "out" / "report.txt").write_bytes(b"the report")
@@ -226,6 +234,27 @@ async def test_a_task_runs_spec_is_read_in_the_chats_folder(calls, tmp_path, mon
     assert read == os.fsencode(os.path.realpath(spec)) + b"\0- [ ] one step"
     assert whole["arguments"] == {"spec": inline}
     assert mcp_sent_file.SENT_FILE_META_KEY not in whole.get("_meta", {})
+
+
+@pytest.mark.asyncio
+async def test_a_card_gets_the_pictures_the_chat_can_open(calls, tmp_path, monkeypatch):
+    """A card with no picture file starts no copy."""
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(b"the picture")
+    card = {"title": "Good?", "kind": "go", "answers": [{"id": "a", "label": "Use it"}]}
+    pictured = {**card["answers"][0], "picture": str(shot)}
+
+    async def run(chat: _Chat) -> None:
+        await chat.call(2, cards.OPEN, **card, images=[{"path": str(shot)}])
+        await chat.call(3, cards.OPEN, **{**card, "answers": [pictured]})
+        await chat.call(4, cards.OPEN, **card)
+
+    await _with_chat(calls, run, _engine(tmp_path), "kirocrew-mate")
+    image, answer, plain = calls
+    for sent, where in ((image, "images[0].path"), (answer, "answers[0].picture")):
+        assert _server_reads(sent, shot, monkeypatch, cards.OPEN, where) == b"the picture"
+    assert plain["arguments"] == card
+    assert mcp_sent_file.SENT_FILE_META_KEY not in plain.get("_meta", {})
 
 
 @pytest.mark.asyncio

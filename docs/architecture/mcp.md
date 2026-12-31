@@ -3304,7 +3304,7 @@ note that says why there is none, in `<data home>/mcp_spill/`. The tool takes it
 - This covers a chat whose engine starts its `kirocrew-core` stub.
 - With the runtime fabric on, a chat served on the shared HTTP front has no stub, and the
   front starts the child (`http_sent_file.naming_sent_file`) with the `sent_key` of that
-  chat's own daemon connection, for an `upload` too. It wraps the child with what the chat's engine was wrapped
+  chat's own daemon connection, for an `upload` and a card's pictures too. It wraps the child with what the chat's engine was wrapped
   with, which the grant's `launch` names, so the child opens what the chat can open. Where
   Crew's sandbox was on the engine and cannot be put on the child, or the grant names no
   launch, nothing is copied. A relative path is one in the chat's folder: the front makes it

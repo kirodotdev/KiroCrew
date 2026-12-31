@@ -23,15 +23,18 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.mcp_sent_file import (
     _COPY_TIMEOUT_SECS,
+    _SERVERS,
     INLINE_SPEC,
     SENT_FILE_META_KEY,
     SENT_FILE_SLOW_META_KEY,
     SENT_FILES,
+    _names_a_picture,
 )
 
 logger = logging.getLogger(__name__)
 
-#: The argument of each tool in ``SENT_FILES`` that holds its path.
+#: The argument of each tool in ``SENT_FILES`` that may name a file from the chat's folder.
+#: A ``decision_card`` takes absolute paths only.
 _PATH_ARGUMENT = {"file_send": "path", "task_run": "spec"}
 #: The parts of the engine's wrap that decide which paths its children can open.
 _OPENS = (
@@ -53,11 +56,13 @@ async def naming_sent_file(session: Any, msg: dict[str, Any]) -> dict[str, Any]:
     if msg.get("method") != "tools/call" or not isinstance(params, dict):
         return msg
     args, tool = params.get("arguments"), str(params.get("name"))
-    if session.server != "kirocrew-core" or not isinstance(args, dict):
+    if session.server != _SERVERS.get(tool, "kirocrew-core") or not isinstance(args, dict):
         return msg
     if tool not in SENT_FILES and not (tool == "browser" and args.get("op") == "upload"):
         return msg
     if tool == "task_run" and str(args.get("spec")).startswith(INLINE_SPEC):
+        return msg
+    if tool == "decision_card" and not _names_a_picture(args):
         return msg
     if launch is None or not session.sent_key:
         logger.warning("a file to send was not copied (no launch to read it with)")
