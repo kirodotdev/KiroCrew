@@ -1164,12 +1164,16 @@ async def _route_message(
             # therefore acks where the !stop was typed -- inside its thread if it
             # had one, at channel root otherwise -- the same split the turn uses.
             stop_post_ts = thread_ts if _flat_stop_key else session_key
-            session_key = _chat_user_stop_key(
-                sender_id, channel, session_key, flat=bool(_flat_stop_key)
-            )
         # A shared user stops nothing in a code channel's session (key checked once final).
         if await shared_stop_refused(orch, sender_id, session_key, thread_ts or msg_ts, channel):
             return
+        # A ``chat`` user's turn runs in their own guest session; the thread's router
+        # task and queue stay keyed by the thread, so only the session to end differs.
+        _stop_target = (
+            session_key
+            if _linked_owner is not None
+            else _chat_user_stop_key(sender_id, channel, session_key, flat=bool(_flat_stop_key))
+        )
         # Recorded BEFORE the liveness checks: a turn between its abandoned
         # attempt and its compaction replay has no session at this moment, and
         # an interaction-originated turn has no registered task either; the
@@ -1222,7 +1226,7 @@ async def _route_message(
         await note_user_stop(
             orch.sessions, orch.sessions.get_session_for_thread(session_key) or session_key, _owner
         )
-        has_session = orch.sessions.has_session(session_key)
+        has_session = orch.sessions.has_session(_stop_target)
         # READ, not popped: the task is removed only once the cancel is known
         # to have gone through, below.
         active_task = orch._session_tasks.get(session_key)
@@ -1300,12 +1304,16 @@ async def _route_message(
                     # newer intent this Stop was never aimed at.
                     _kw: dict[str, Any] = {"force": True} if force_stop else {}
                     outcome = await orch.sessions.stop_turn(
-                        session_key, preserve_queue=True, on_soft=_on_soft, on_hard=_on_hard, **_kw
+                        _stop_target,
+                        preserve_queue=True,
+                        on_soft=_on_soft,
+                        on_hard=_on_hard,
+                        **_kw,
                     )
                     # ``idle`` with the session still held is most often a turn still
                     # building its prompt, which the Stop recorded above ends unprompted.
                     # Read before the awaits below, which that turn's ending may outpace.
-                    still_held = outcome == "idle" and orch.sessions.is_busy(session_key)
+                    still_held = outcome == "idle" and orch.sessions.is_busy(_stop_target)
                 except BaseException:
                     # The detached work is held only in these locals. If the ephemeral
                     # post or the stop itself raises, nothing below runs: put the work

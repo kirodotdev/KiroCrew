@@ -205,9 +205,13 @@ async def _chat_user_answer_refused(
     from kiro_crew.config.sections_slack import SHARED_TRUST_CHAT
     from kiro_crew.slack.handler import shared_trust_of
     from kiro_crew.slack.shared_access import SHARED_CHAT_UNSERVED_TEXT
-    from kiro_crew.slack.shared_chat_turn import owns_chat_session
+    from kiro_crew.slack.shared_chat_turn import is_chat_session, owns_chat_session
 
-    if shared_trust_of(user_id) != SHARED_TRUST_CHAT or owns_chat_session(user_id, asker):
+    if owns_chat_session(user_id, asker):
+        return False
+    # A guest's card is that guest's alone: anyone else's answer would land in their
+    # tool-less session. Otherwise only a ``chat`` user is held to their own cards.
+    if not is_chat_session(asker) and shared_trust_of(user_id) != SHARED_TRUST_CHAT:
         return False
     sel().log_tool_invocation(
         session_key=thread_ts,
@@ -764,8 +768,12 @@ async def _answer_options(
             channel, user_id, thread_ts, tool_name, _early_key, getattr(_early_slot, "key", None)
         ):
             return
-        if await _chat_user_answer_refused(channel, user_id, thread_ts, tool_name, _early_key):
-            return
+    # A guest's card answers only that guest, and a ``chat`` user answers only their own.
+    _asker_token = decode_options_token(block_id)
+    if await _chat_user_answer_refused(
+        channel, user_id, thread_ts, tool_name, _asker_token[0] if _asker_token else None
+    ):
+        return
 
     # One rule, checked before any work: does this control still belong to the
     # question the conversation is actually on? Judged from the token in the

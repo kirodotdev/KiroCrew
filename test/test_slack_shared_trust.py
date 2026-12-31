@@ -873,3 +873,24 @@ def test_a_chat_users_stop_ends_their_own_guest_session(monkeypatch, level):
     else:
         assert (key, flat) == (KEY_TS, "slack:D1")
     assert events._chat_user_stop_key(OWNER, "C1", KEY_TS, flat=False) == KEY_TS
+
+
+@pytest.mark.parametrize("clicker", [PAL, OWNER], ids=["another shared user", "the owner"])
+def test_nobody_else_answers_a_guests_card(monkeypatch, clicker):
+    from kiro_crew.slack import interactions_options
+
+    _install(monkeypatch, trust="prompt")
+    told = AsyncMock()
+    monkeypatch.setattr(interactions_options, "_tell_user", told)
+    monkeypatch.setattr(interactions_options, "sel", MagicMock())
+    guest = shared_chat_turn.chat_session_key(FRIEND, "C1", KEY_TS)
+    refused = asyncio.run(
+        interactions_options._chat_user_answer_refused("C1", clicker, KEY_TS, "options", guest)
+    )
+    assert refused is True and told.await_count == 1
+    # A card from any other session is left to the checks it always had.
+    assert not asyncio.run(
+        interactions_options._chat_user_answer_refused(
+            "C1", clicker, KEY_TS, "options", "dashboard:x"
+        )
+    )

@@ -47,6 +47,11 @@ async def _stamp_options(session_key: str, _raw: str) -> str | None:
     return encode_options_token(session_key, datetime.now(timezone.utc).isoformat())
 
 
+def is_chat_session(session_key: str | None) -> bool:
+    """Whether *session_key* is some ``chat`` user's guest session."""
+    return bool(session_key) and str(session_key).startswith(f"{CHAT_SESSION_PREFIX}:")
+
+
 def owns_chat_session(user_id: str, session_key: str | None) -> bool:
     """Whether *session_key* is one of *user_id*'s own ``chat`` sessions."""
     return bool(session_key) and str(session_key).startswith(f"{CHAT_SESSION_PREFIX}:{user_id}:")
