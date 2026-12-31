@@ -85,8 +85,11 @@ def _scenario(sessions: int) -> Scenario:
 
 async def _run(tmp_path, sessions: int, mode: str):
     seen: list[tuple[str, str]] = []
+    # Parametrized tmp paths can be recycled after a passing case. Keep each
+    # case's consolidation backoff metadata in its own workspace.
+    workspace = tmp_path / f"{mode}-{sessions}"
     runner = EvalRunner(
-        provider_factory=lambda key, **kw: _Provider(key, mode, seen), workspace_dir=tmp_path
+        provider_factory=lambda key, **kw: _Provider(key, mode, seen), workspace_dir=workspace
     )
     results = await runner.run_scenarios([_scenario(sessions)])
     passes = [m for k, m in seen if not k.startswith("eval_")]
@@ -110,13 +113,22 @@ async def test_one_consolidation_turn_per_gap_between_sessions(tmp_path, session
     assert _LEARNED not in turns[0][1]
     assert all(_LEARNED in message for _, message in turns[1:])
     # Every session's rows, the last one's included, still reach the log.
-    log = ConversationLog(base_dir=tmp_path)
+    log = ConversationLog(base_dir=tmp_path / f"json-{sessions}")
     for i in range(1, sessions + 1):
         rows = await asyncio.to_thread(log.read_messages, f"eval_part{i}")
         assert [(r["role"], r["content"]) for r in rows] == [
             ("user", f"Turn {i}: my colour is teal."),
             ("assistant", "teal"),
         ]
+
+
+@pytest.mark.asyncio
+async def test_parameter_cases_do_not_share_consolidation_backoff(tmp_path) -> None:
+    _, first_passes, _ = await _run(tmp_path, 2, "prose")
+    _, second_passes, _ = await _run(tmp_path, 3, "prose")
+
+    assert len(first_passes) == 1
+    assert len(second_passes) == 2
 
 
 @pytest.mark.asyncio
