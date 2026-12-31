@@ -259,9 +259,44 @@ def test_a_git_home_that_stalls_keeps_every_other_session_rule(homes, monkeypatc
         raise PathResolutionStalled(str(git_home), str(git_home), cause=StallCause.FILESYSTEM_STALL)
 
     monkeypatch.setattr(paths_targets, "_git_home_anchored", stall)
-    targets = set(paths.credential_rule_targets())
+    complete: list[bool] = []
+    targets = set(paths.credential_rule_targets(complete=complete))
     assert str(profile / ".netrc") in targets
     assert str(git_home / ".netrc") in targets
+    # Reported partial: a link under Git's home may lead where no target names.
+    assert complete == [False]
+
+
+def test_a_stalled_git_home_refuses_the_read_only_deny_list(homes, monkeypatch) -> None:
+    """A Side Chat's read-only spec is not built on a partial list."""
+    _profile, git_home = homes
+    monkeypatch.setenv("HOME", str(git_home))
+    from kiro_crew.dashboard import side_readonly_spec
+    from kiro_crew.security import paths_targets
+
+    def stall(_roots):
+        raise PathResolutionStalled(str(git_home), str(git_home), cause=StallCause.FILESYSTEM_STALL)
+
+    monkeypatch.setattr(paths_targets, "_git_home_anchored", stall)
+    with pytest.raises(RuntimeError):
+        side_readonly_spec.credential_denied_paths()
+
+
+def test_the_rule_build_never_stats_git_home_after_its_lookup(homes, monkeypatch) -> None:
+    """The file test rides the bounded lookup, so assembling the rules reads no folder."""
+    _profile, git_home = homes
+    monkeypatch.setenv("HOME", str(git_home))
+    roots = paths._resolve_root_anchors(str(Path.home()), profiles=False)
+    assert roots.git_home_is_file is False
+    real_isdir = os.path.isdir
+
+    def no_git_stat(path):  # type: ignore[no-untyped-def]
+        assert not os.fspath(path).startswith(str(git_home)), path
+        return real_isdir(path)
+
+    monkeypatch.setattr(os.path, "isdir", no_git_stat)
+    monkeypatch.setattr(os.path, "lexists", lambda p: (_ for _ in ()).throw(AssertionError(p)))
+    assert paths._anchored_home_targets((), paths._SENSITIVE_HOME_DIRS, roots=roots)
 
 
 def test_write_only_rules_never_resolve_git_home(homes, monkeypatch) -> None:

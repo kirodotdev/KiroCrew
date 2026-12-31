@@ -1082,6 +1082,9 @@ class _ResolvedRoots(NamedTuple):
     git_home: tuple[str, ...] = ()
     #: Each ``_GIT_HOME_LEAVES`` entry under it, with its resolved form.
     git_home_leaves: tuple[tuple[str, str], ...] = ()
+    #: Whether Git's home names a file (no folder Git can use), read by the same bounded
+    #: lookup; ``None`` while it is unread (a lexical Git home).
+    git_home_is_file: bool | None = None
     #: The resolved file each ``_POLICY_FILE_ENVS`` variable names; ``None`` when unset, or
     #: when its loader's spelling walks to no folder or names one.
     policy_files: tuple[str | None, ...] = ()
@@ -1241,6 +1244,8 @@ def _git_home_anchored(roots: _ResolvedRoots) -> _ResolvedRoots:
     return roots._replace(
         git_home=tuple(dict.fromkeys(r for r in (git_home, answers[0]) if r)),
         git_home_leaves=tuple((d, r) for d, r in zip(_GIT_HOME_LEAVES, answers[1:]) if r),
+        # Read here, inside the caller's bounded call, so no later step stats it unbounded.
+        git_home_is_file=os.path.lexists(git_home) and not os.path.isdir(git_home),
     )
 
 

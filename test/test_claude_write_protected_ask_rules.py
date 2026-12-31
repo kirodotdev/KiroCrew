@@ -91,7 +91,7 @@ _WRITE_BUDGET_WARNING = "the write-protected ask rules would make"
 def _fake_targets(_floor_monkeypatch):
     """Fixed target sets and a cold model cache, so the payload is exact."""
     _floor_monkeypatch.setattr(
-        client_mod, "credential_rule_targets", lambda: ("/fake-home/.aws",), raising=False
+        client_mod, "credential_rule_targets", lambda **_: ("/fake-home/.aws",), raising=False
     )
     _floor_monkeypatch.setattr(
         client_mod,
@@ -253,7 +253,7 @@ class TestWriteProtectedAskRules:
     def test_a_write_build_that_fails_keeps_the_credential_asks(
         self, tmp_path, monkeypatch, caplog
     ):
-        def _unresolvable():
+        def _unresolvable(**_):
             raise OSError("the home root cannot be resolved")
 
         monkeypatch.setattr(client_mod, "write_protected_home_targets", _unresolvable)
@@ -269,7 +269,7 @@ class TestWriteProtectedAskRules:
     def test_a_credential_build_that_fails_keeps_the_write_asks(
         self, tmp_path, monkeypatch, caplog
     ):
-        def _unresolvable():
+        def _unresolvable(**_):
             raise OSError("the home root cannot be resolved")
 
         monkeypatch.setattr(client_mod, "credential_rule_targets", _unresolvable)
@@ -359,7 +359,7 @@ class TestHomeFolderWithTwoSpellings:
             ("write_protected_home_targets", (".kiro/agents", ".codex")),
         ):
             targets = tuple(f"{home}/{row}" for home in homes for row in rows)
-            _floor_monkeypatch.setattr(client_mod, name, lambda t=targets: t, raising=False)
+            _floor_monkeypatch.setattr(client_mod, name, lambda t=targets, **_: t, raising=False)
 
         def rules(tool, home, rows):
             return [f"{tool}(/{home}/{row}{end})" for row in rows for end in ("", "/**")]
@@ -435,7 +435,7 @@ class TestHomeFolderWithTwoSpellings:
     ):
         (cred, _), _ = asks
 
-        def _unresolvable():
+        def _unresolvable(**_):
             raise OSError("the home root cannot be resolved")
 
         monkeypatch.setattr(client_mod, "write_protected_home_targets", _unresolvable)
