@@ -514,6 +514,8 @@ When the command needs a tool a stock Linux image can lack, the launch record na
 in `linux_install_tool` (goose's installer unpacks a `.tar.bz2`, so `bzip2`). On a Linux
 host without it the probe sets `install_tool_missing`, and the card gives the `apt` and
 `dnf` commands that install the tool before the harness's own command.
+OpenCode's command names its package in `--allow-scripts`: npm 12 blocks a package's
+install script otherwise, and OpenCode's puts the program in place.
 OpenCode starts on major 1 only, and the probe reads its release from the npm manifest,
 never by running it. An npm install of another major is `missing` with `found_version`.
 An install with no readable manifest (the opencode.ai/install script's) stays
