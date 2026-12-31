@@ -739,6 +739,8 @@ class TestRunScriptHook:
         encoded = base64.b64encode(probe.encode("utf-16-le")).decode("ascii")
         flags = ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
         direct_env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+        # Neither run may send PowerShell's startup telemetry, whatever the host set.
+        direct_env["POWERSHELL_TELEMETRY_OPTOUT"] = "1"
         direct = subprocess.run(
             [pwsh, *flags],
             cwd=tmp_path,
@@ -753,8 +755,9 @@ class TestRunScriptHook:
             id="pwsh-env",
             name="pwsh-env",
             event=HOOK_EVENT_USER_PROMPT_SUBMIT,
-            # pwsh's path double-quoted, so no character of it reaches cmd.exe.
-            command=f'"{pwsh}" ' + " ".join(flags),
+            # pwsh's path double-quoted, so no character of it reaches cmd.exe. The
+            # hook's env leaves the opt-out out, so the command sets it.
+            command='set "POWERSHELL_TELEMETRY_OPTOUT=1" && ' + f'"{pwsh}" ' + " ".join(flags),
             timeout=int(default_timeout()),  # flake-ok: ScriptHook.timeout is whole seconds
         )
 
