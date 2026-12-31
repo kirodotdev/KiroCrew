@@ -499,7 +499,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
         ) : (
           <nav
             ref={railPeekSurface}
-            className="rail focus-chrome-rail bg-bg border-r border-border flex flex-col z-50 overflow-hidden"
+            className="rail focus-chrome-rail bg-app flex flex-col z-50 overflow-hidden"
             // Focus mode: same overlay treatment as the header. Width has to
             // become explicit — out of the grid there is no track to fill — and
             // it is the rail TRACK, so the overlay is exactly as wide as the

@@ -20,6 +20,8 @@ interface ChatPageFrameProps {
   chatContainerRef: RefObject<HTMLDivElement>
   closedSessionActions: ClosedSessionActions
   sidebarFolderActions: SidebarFolderActions
+  /** Set only while the container shows one view at a time (`workLayout.ts`, ONE_VIEW_BELOW). */
+  workView?: 'chat' | 'panel' | 'list'
   children: ReactNode
   /** Preview-only "Board as" variant and view (./previewBoardAs); null/undefined in the shipped app. */
   pvBoardAs?: string | null
@@ -30,7 +32,7 @@ interface ChatPageFrameProps {
  * The page's frame: the contexts every surface inside it reads (run-in-terminal scope, row disclosure, the side panel's dock host, tag popovers, the session menus' New folder dialog, Jira hosts, the sidebar folder and closed-session actions) and the root element both drawer swipes bind to, which carries the message font size the side panel inherits.
  */
 export default function ChatPageFrame({
-  embedded, activeSlot, chatConfig, jiraSourceHosts, runInTerminalScope, activitySlot, chatContainerRef, closedSessionActions, sidebarFolderActions, children, pvBoardAs, pvBoardView,
+  embedded, activeSlot, chatConfig, jiraSourceHosts, runInTerminalScope, activitySlot, chatContainerRef, closedSessionActions, sidebarFolderActions, workView, children, pvBoardAs, pvBoardView,
 }: ChatPageFrameProps) {
   usePinnedScrollOrigin(chatContainerRef)
   return (
@@ -75,9 +77,10 @@ export default function ChatPageFrame({
          attribute carries a guarantee about a case it cannot affect. */
       data-owns-swipe={embedded ? undefined : 'left right'}
       data-container-frame={embedded ? undefined : ''}
+      data-work-view={workView}
       data-pv-board-as={embedded ? undefined : pvBoardAs ?? undefined}
       data-pv-board-view={embedded ? undefined : pvBoardView}
-      className={`flex flex-1 min-h-0 h-full overflow-hidden relative${embedded ? '' : ' md:p-2 md:gap-2'}`}
+      className={`flex flex-1 min-h-0 h-full overflow-hidden relative${embedded ? '' : ' md:p-[var(--g)] md:gap-[var(--g)]'}`}
       /* Published here, not on the chat pane, because the side panel (Activity,
          Browser, SideChat's composer and follow-up chips) is this element's
          child and the chat pane's SIBLING. Anything that reads the setting via

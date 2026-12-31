@@ -74,7 +74,7 @@ describe('SidePanel per-chat size, reduced motion honored', () => {
     __resetPanelTabs()
 
     localStorage.setItem(sidePanelDimKey(SIDE_PANEL_WIDTH_KEY, 'chat-a'), '380')
-    localStorage.setItem(sidePanelDimKey(SIDE_PANEL_WIDTH_KEY, 'chat-b'), '900')
+    localStorage.setItem(sidePanelDimKey(SIDE_PANEL_WIDTH_KEY, 'chat-b'), '700')
 
     let ctl: ReturnType<typeof usePanelTabs> | null = null
     function Harness({ slot }: { slot: string }) {
@@ -97,7 +97,7 @@ describe('SidePanel per-chat size, reduced motion honored', () => {
     expect(root().style.transition).toBe('')
     // The behavior itself is unaffected, only the easing is withheld.
     act(() => { rerender(tree('chat-b')) })
-    expect(root().style.width).toBe('900px')
+    expect(root().style.width).toBe('700px')
     expect(root().style.transition).toBe('')
   })
 })

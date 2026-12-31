@@ -22,7 +22,9 @@ import { loadRosterWidth, panelChrome, panelSitsBeside, ROSTER_MAX, ROSTER_MIN, 
 import { type MembersPageRosterRead } from './useMembersPageRoster'
 import { type MembersPageTeamsRead } from './useMembersPageTeams'
 import { useOpenChannel } from './botMessaging/useBotMessaging'
-import { usePreviewAutoCollapse } from '../../hooks/usePreviewAutoCollapse'
+import { useListAutoFold } from '../../hooks/useListAutoFold'
+import { useRailWidth } from '../../hooks/useRailWidth'
+import { shouldFoldList, workWidthWithList } from '../chat/workLayout'
 
 /** Whether the DOCKED side panel is shown, for a crewmate with no choice of its
  *  own (`MEMBER_PANEL_OPEN_PREFIX`). Read, live-synced across tabs, never
@@ -133,11 +135,6 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
   // so on desktop the roster column is the only way out of
   // `/members?team=<id>` and stays beside the pane there, pinned or not.
   const [rosterPinned, setRosterPinned] = useState(() => !isMobile && readRosterPinned())
-  // Preview option "Auto-collapse lists": inert unless the preview panel arms it.
-  const rosterPinnedRef = useRef(rosterPinned)
-  rosterPinnedRef.current = rosterPinned
-  const getRosterPinned = useCallback(() => rosterPinnedRef.current, [])
-  usePreviewAutoCollapse({ active: !isMobile, getPinned: getRosterPinned, setPinned: setRosterPinned, storageKey: ROSTER_PINNED_KEY })
   // A desktop landing that has not opened its crewmate YET. The URL sync
   // effect (useMembersPageNavigation.ts) opens one on every desktop visit that names no team (the
   // URL's member, else the remembered or last-chatted one), but an effect runs
@@ -270,6 +267,17 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
   const dockedOpen = onAssistant ? assistantDockedOpen : memberDockedOpen
   const setDockedOpen = onAssistant ? setAssistantDockedOpen : setMemberDockedOpen
   const { panelVisible, showOpener } = panelChrome({ beside, dockedOpen, overlayOpen })
+  // Bots fold like Sessions: the pinned roster lifts into the header switcher when the work
+  // container is narrower than 800px with the panel open (480px closed), and returns with room.
+  const railW = useRailWidth()
+  const rosterPinnedRef = useRef(rosterPinned)
+  rosterPinnedRef.current = rosterPinned
+  const getRosterPinned = useCallback(() => rosterPinnedRef.current, [])
+  useListAutoFold({
+    active: !isMobile,
+    fold: shouldFoldList(workWidthWithList(winW, insetX, railW, roster.width), panelVisible),
+    getPinned: getRosterPinned, setPinned: setRosterPinned, storageKey: ROSTER_PINNED_KEY,
+  })
 
   return {
     roster, isMobile, winW, rosterPinned, landingPending, rosterFolded, rosterBar, rosterShown, rosterAsideRef,

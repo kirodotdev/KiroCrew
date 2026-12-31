@@ -246,10 +246,10 @@
    The Bot page docks the same panel inside its own page, so this stays scoped to
    the actbar slot. */
 #activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] {
-  margin: 8px 8px 8px 0; border-width: 1px; border-radius: 0 12px 12px 0; background-color: var(--card);
+  margin: var(--g) var(--g) var(--g) 0; border-width: 1px; border-radius: 0 var(--container-radius) var(--container-radius) 0; background-color: var(--card);
   box-shadow: var(--shadow-sm);
 }
-#activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] [data-testid="side-panel-strip"] { border-top-left-radius: 0; border-top-right-radius: 12px; }
+#activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] [data-testid="side-panel-strip"] { border-top-left-radius: 0; border-top-right-radius: var(--container-radius); }
 [data-testid="dashboard-shell"]:has(#activity-bar-slot [data-panel-docked="right"]) {
   & [data-container-frame] { padding-right: 0; }
   & [data-container="chat"] { border-right-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; box-shadow: none; }
@@ -266,3 +266,23 @@
    colour, so a title row, a pinned prompt, a fade strip or a panel view never paints an
    app-background band inside the white box. */
 [data-container="chat"], [data-container="bot"], #activity-bar-slot [data-testid="side-panel-root"] { --bg: var(--card); }
+
+/* One view at a time (ChatPage, `data-work-view`, only while the work container is narrower than 720px):
+   the chat is the default; the switch shows the panel or the list in its place. Nothing overlays the chat. */
+@media (min-width: 768px) {
+  [data-testid="dashboard-shell"]:has([data-container-frame][data-work-view="chat"]) {
+    & #activity-bar-slot, & [data-container-frame] > :has(.sidebar-inner) { display: none; }
+  }
+  [data-testid="dashboard-shell"]:has([data-container-frame][data-work-view="panel"]) {
+    & [data-container="chat"], & [data-container-frame] > :has(.sidebar-inner) { display: none; }
+    & #activity-bar-slot [data-testid="side-panel-column"],
+    & #activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] { width: var(--work-w) !important; max-width: none !important; }
+    & #activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] { margin: var(--g) !important; border-radius: var(--container-radius) !important; }
+    & #activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] [data-testid="side-panel-strip"] { border-top-left-radius: var(--container-radius); }
+  }
+  [data-testid="dashboard-shell"]:has([data-container-frame][data-work-view="list"]) {
+    & [data-container="chat"], & #activity-bar-slot { display: none; }
+    & [data-container-frame] > :has(.sidebar-inner) { flex: 1 1 auto; width: 100% !important; }
+    & [data-container-frame] > :has(.sidebar-inner) > *, & [data-container-frame] > :has(.sidebar-inner) > * > *, & [data-container-frame] .sidebar-inner { width: 100% !important; }
+  }
+}

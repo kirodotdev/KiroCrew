@@ -497,8 +497,8 @@ describe('MembersPage default member, memory and URL', () => {
       // The thread sits in the Bot container, which sits in the card row.
       const row = screen.getByTestId('member-main-column').parentElement!.parentElement!
       expect(row).toContainElement(pane)
-      expect(row).toHaveClass('md:pr-2')
-      expect(row).not.toHaveClass('pr-2')
+      expect(row).toHaveClass('md:pr-[var(--g)]')
+      expect(row).not.toHaveClass('pr-[var(--g)]')
     })
 
     it('a never-chatted Mate opens below md too; its header Back slides the roster in and Mate stays open', async () => {

@@ -256,7 +256,7 @@ export default function SessionsSidebarChrome({
           // In split view the grid's top-left pane reserves this column
           // (SessionGridView `leading`); its title row is the same height as
           // the single-chat row, so the toggle keeps this rect there too.
-          className="pi-morph absolute top-[9px] left-2 md:top-[17px] md:left-4 z-[61] w-7 h-7 rounded-md flex items-center justify-center cursor-pointer text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none"
+          className="pi-morph absolute top-[9px] left-2 md:top-[calc(var(--g)+9px)] md:left-[calc(var(--g)+8px)] z-[61] w-7 h-7 rounded-md flex items-center justify-center cursor-pointer text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none"
           title={sidebarOpen ? i18nT('pages.chatPage.hide_sessions') : i18nT('pages.chatPage.show_sessions')}
           aria-label={sidebarOpen ? i18nT('pages.chatPage.hide_sessions_sidebar') : i18nT('pages.chatPage.show_sessions_sidebar')}
         >

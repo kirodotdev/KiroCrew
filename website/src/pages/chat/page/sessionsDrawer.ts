@@ -1,3 +1,4 @@
+import { loadChatConfig } from '../ChatSettings'
 import type { NavigateFunction, NavigationType, Location } from 'react-router-dom'
 import type { ChatAddress } from '../useChatAddress'
 import { openingHidesSessionList } from '../../../lib/crewMode'
@@ -22,7 +23,10 @@ import { PREVIEW_EXPAND_EVENT } from '../../../components/WebPreviewPanel'
 import { useHoverIntent } from '../../../hooks/useHoverIntent'
 import { shouldMountSidePanel, isSidePanelHidden } from '../sidePanelMount'
 import { foldersForListedKey, listedFoldersKey } from '../../../utils/mateFolders'
-import { usePreviewAutoCollapse } from '../../../hooks/usePreviewAutoCollapse'
+import { useListAutoFold } from '../../../hooks/useListAutoFold'
+import { useRailWidth } from '../../../hooks/useRailWidth'
+import { useSafeAreaSideX } from '../../../lib/safeAreaSideX'
+import { shouldFoldList, useWindowWidth, workWidthWithList } from '../workLayout'
 
 /**
  * Strip of screen the mobile sessions drawer deliberately leaves uncovered, so a
@@ -54,6 +58,8 @@ interface SessionsDrawerOptions {
   splitMode: boolean
   crewWindow: { instanceId: string; key: string; } | null
   activityOpen: boolean
+  /** The docked list's width, for the fold rule. */
+  sidebarWidth: number
   showActionError: (message: string, title?: string) => void
   githubSourceHostsRef: MutableRefObject<string[]>
   hasBrowserTab: boolean
@@ -101,7 +107,7 @@ export function workerHideRestore(prior: boolean | null, pinnedNow: boolean): bo
 }
 
 export function useSessionsDrawer({
-  embedded, embedMode, dispatch, navigate, navigationType, location, isMobile, filteredSlots, personSlots, slotsLoaded, activeSlot, address: { ownsAddress, writeAddress, addressReturnTick }, splitMode, crewWindow, activityOpen, showActionError, githubSourceHostsRef, hasBrowserTab,
+  embedded, embedMode, dispatch, navigate, navigationType, location, isMobile, filteredSlots, personSlots, slotsLoaded, activeSlot, address: { ownsAddress, writeAddress, addressReturnTick }, splitMode, crewWindow, activityOpen, sidebarWidth, showActionError, githubSourceHostsRef, hasBrowserTab,
   hasLiveAppTab, jiraSourceHostsRef, bitbucketServerSourceHostsRef, gerritSourceHostsRef, selectSource, setRevealedSources, setSourceDismissed, sourceHostsRef, tabsCtl, drawerPopRef, chatFolders, setSidebarPinned, sidebarPinned, sidebarPinnedRef, sidebarAutoHidden,
   toggleAct, openingSince,
 }: SessionsDrawerOptions) {
@@ -687,9 +693,21 @@ export function useSessionsDrawer({
   // preview collapses, and sharing it let a preview exit while a worker was open
   // reopen the list the worker had hidden (and lose the pin to restore on leaving).
   const workerAutoHidden = useRef<boolean | null>(null)
-  // Preview option "Auto-collapse lists": inert unless the preview panel arms it.
+  // The list folds into the rail when the work container (window - rail - gaps - the docked list)
+  // is narrower than 800px with the panel open, or 480px with it closed, and comes back when there
+  // is room, unless the person toggled it by hand meanwhile (`workLayout.ts`).
   const getSidebarPinned = useCallback(() => sidebarPinnedRef.current, [sidebarPinnedRef])
-  usePreviewAutoCollapse({ active: !isMobile && !embedded && !previewExpanded, getPinned: getSidebarPinned, setPinned: setSidebarPinned, storageKey: 'mc-sidebar-pinned' })
+  const foldWinW = useWindowWidth()
+  const foldRailW = useRailWidth()
+  const foldInsetX = useSafeAreaSideX()
+  // Preview-only (./previewBoardAs): while "Board as" draws the board as the work container,
+  // the board is not a list beside the work, so it never folds into the rail.
+  const pvBoardHoldsList = /^(work|page|board)$/.test(document.documentElement.dataset.pvBoardAs || '') && loadChatConfig().tagColumnsEnabled
+  useListAutoFold({
+    active: !isMobile && !embedded && !previewExpanded && !pvBoardHoldsList,
+    fold: shouldFoldList(workWidthWithList(foldWinW, foldInsetX, foldRailW, sidebarWidth), activityOpen),
+    getPinned: getSidebarPinned, setPinned: setSidebarPinned, storageKey: 'mc-sidebar-pinned',
+  })
   // Only a worker the person's list leaves out hides the list (`openingHidesSessionList`,
   // inert while the list rule is): a worker picked from the list never closes it.
   const viewingWorker = useAppSelector(state => openingHidesSessionList(activeSlot ? slotRowByKey(state.dashboard.slots, activeSlot) : undefined, state.dashboard.slots))
