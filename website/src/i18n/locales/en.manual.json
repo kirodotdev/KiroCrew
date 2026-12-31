@@ -3791,7 +3791,30 @@
     "restartRequiredBadge": {
       "label": "takes effect after a restart",
       "tooltip": "This setting cannot change while {{productName}} is running. The saved value is kept and applies the next time {{productName}} restarts (Settings → About, or the terminal where you launched it).",
-      "schema_unavailable": "Couldn't check whether this setting needs a restart."
+      "schema_unavailable": "Couldn't check whether this setting needs a restart.",
+      "parts": {
+        "cron_pool": {
+          "interrupts": "No cron is stopped. Script and command crons already running or waiting finish on the current pool; the next one runs on a pool of the new size.",
+          "label": "Changing this restarts the cron worker pool",
+          "consequence": "No cron is stopped; the next one runs on the new pool."
+        },
+        "kas_engines": {
+          "interrupts": "Replies already running finish first. Each chat's next reply starts on a restarted agent with the new settings and continues the conversation where it was. New chats, sub-agents and background runs also start on restarted agents.",
+          "label": "Changing this restarts each chat's agent",
+          "consequence": "Running replies finish first, and each chat continues where it was."
+        },
+        "mcp_broker": {
+          "interrupts": "An open tool call on a shared MCP server fails and can be retried. Each chat's agent restarts once its reply ends and keeps its conversation. Resource subscriptions resume. A sign-in kept only in memory is asked for again.",
+          "label": "Changing this restarts the shared MCP servers",
+          "consequence": "Open tool calls on shared MCP servers fail, and a server that kept its sign-in only in memory asks for it again."
+        },
+        "mcp_subscriptions": {
+          "interrupts": "No chat is interrupted. Each resource subscription reconnects and picks up where it was saved. An update still waiting to wake its chat is dropped; the next update wakes the chat.",
+          "label": "Changing this restarts resource subscriptions",
+          "consequence": "No chat is interrupted; each subscription reconnects."
+        }
+      },
+      "gateway_wide": "This reaches every chat on this gateway, not only this Bot."
     },
     "lockedByPolicyBadge": {
       "label": "Locked by policy",
@@ -9705,16 +9728,15 @@
         "turns_off_at_restart": "turns off at restart",
         "event_subscriptions": "Let tools on this computer message a chat on their own",
         "event_subscriptions_hint": "The message comes from a tool on this computer that the chat's agent asked to report back to it. Turned off, what chats asked for is kept for when you turn this back on.",
-        "event_subscriptions_effect": "On, a chat finds out as soon as a tool reports back, without you checking. It then acts on it with no one watching. Off, no tool can message a chat after the next restart.",
+        "event_subscriptions_effect": "On, a chat finds out as soon as a tool reports back, without you checking. It then acts on it with no one watching. Off, no tool can message a chat.",
         "resource_subscriptions": "Tell a chat when a file or page it follows changes",
         "resource_subscriptions_hint": "A chat's agent can follow a file or a page and hear when it changes. What chats follow is kept, and it starts again when you turn this back on.",
-        "resource_subscriptions_effect": "On, a chat finds out as soon as a file or page it follows changes, without you checking. It then acts on it with no one watching. Off, nothing new is followed, and current follows stop at the next restart.",
+        "resource_subscriptions_effect": "On, a chat finds out as soon as a file or page it follows changes, without you checking. It then acts on it with no one watching. Off, nothing new is followed, and current follows stop.",
         "event_service": "File and page updates wait safely for a busy chat",
         "event_service_effect": "On, a restart does not lose a file or page update waiting for a busy chat. The chat then acts on it with no one watching. Off, a restart loses those waiting updates.",
         "event_service_hint": "A file or page update for a busy chat waits until the chat can take it, whether this is on or off.",
         "needs_resource_subscriptions": "Needs the switch above: it works only while that switch is on.",
         "needs_resource_subscriptions_saved_on": "Off for now: saved on, but it works only while the switch above is on.",
-        "needs_resource_subscriptions_saved_on_running": "Saved on: it works only while the switch above is on.",
         "needs_setup": "Setup needed: it cannot work until a one-time setup is done. <docs>Show me how</docs>",
         "webhook_inbox": "Messages from other programs wait safely for a busy chat",
         "webhook_inbox_effect": "On, a restart does not lose a message from a build server or another program waiting for a busy chat. The chat then acts on it with no one watching. Off, a restart loses those waiting messages.",
@@ -10879,7 +10901,6 @@
         "tailnet_origin_label": "Dashboard origin",
         "tailnet_pin_caveat_tracking_link": "The per-device session pin cannot bind behind tailscale serve, and a dashboard link opens from any device on your tailnet. Treat the link as a password. <link/>",
         "tailnet_pin_caveat_link": "Tracking issue #1762",
-        "tailnet_restart_note": "Takes effect after {{productName}} restarts.",
         "tailnet_section": "Tailnet origin",
         "tailnet_state_active": "Active",
         "tailnet_state_off": "Off",
@@ -10978,7 +10999,6 @@
           "protect_terminal_note": "Commands that run outside {{productName}}'s sandbox (sandbox off, macOS sessions delegated to kiro-cli's own sandbox, Windows), or in a chat whose agent started before this was turned on, can still change these rules.",
           "ask_label": "Ask me before running tools set to auto-approve in a tool server's settings",
           "ask_desc": "Tools you set to Always allow, on an approval card or in MCP Servers, still run without asking.",
-          "restart_note": "Takes effect after {{productName}} restarts.",
           "saved_on": "Saved: on",
           "saved_off": "Saved: off",
           "in_force_on": "On for now, because {{productName}} could not read its settings in full. Clicking won't turn it off before then.",
@@ -12224,7 +12244,7 @@
         "signed_in_body_no_refresh": "Agents run as this Kiro account. This sign-in cannot renew itself. Sign in again before it expires.",
         "search_label": "Sign out or switch Kiro account",
         "search_description": "Log out of the Kiro sign-in your agents use, or sign in with another account.",
-        "api_key_ignored": "KIRO_API_KEY is set, but Kiro Agent is not using it. To sign in with the key, set <settingRef/> to true and restart {{productName}}.",
+        "api_key_ignored": "KIRO_API_KEY is set, but Kiro Agent is not using it. To sign in with the key, set <settingRef/> to true.",
         "api_key_sign_in_wins": "Your Kiro sign-in is used instead of KIRO_API_KEY.",
         "api_key_in_use_title": "Running on KIRO_API_KEY",
         "api_key_in_use_body": "Kiro Agent signs in with the KIRO_API_KEY set on this machine. You don't need to sign in here. If you sign in below, Kiro Agent uses that account instead.",

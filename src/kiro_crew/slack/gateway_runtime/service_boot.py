@@ -479,8 +479,8 @@ def _schedule_session_start_sizing(self: GatewayOrchestrator) -> None:
 async def _log_session_start_sizing(self: GatewayOrchestrator) -> None:
     """Size ``agent.session_start_concurrency`` off the loop and log it.
 
-    The setting is ``restart=True`` and ``"auto"`` reads the host (affinity,
-    cgroup ``cpu.max`` files, the memory probe) once per process. Doing it
+    ``"auto"`` reads the host (affinity, cgroup ``cpu.max`` files, the memory
+    probe) once per process, and later lookups size from that cache. Doing it
     here, in a worker thread scheduled right after the socket binds, keeps
     that file I/O off the event loop and off the boot path: the subagent
     manager and the SessionStartGate resolve the width lazily and then hit
@@ -708,7 +708,7 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
         schedule_memory_preparation=self._schedule_memory_preparation,
         approval_mode=self._approval_mode,
         headless=self._headless,
-        gateway_approval_mode=self._approval_mode or self._cfg.agent.approval_mode,
+        gateway_approval_mode=self._approval_mode or "",
         agent_specs_ready=self._agent_specs_ready,
         # Not when headless: there is no page to open.
         on_page_ready=None if self._headless else self._announce_open_page,
@@ -799,7 +799,7 @@ async def _init_api_server(self: GatewayOrchestrator) -> None:
         kiro_prerequisite_service=self._boot_kiro_service,
         conversation_log=self.conv_log,
         schedule_memory_preparation=self._schedule_memory_preparation,
-        gateway_approval_mode=self._approval_mode or self._cfg.agent.approval_mode,
+        gateway_approval_mode=self._approval_mode or "",
         on_serving=self._hold_starting_server,
     )
     if self.dashboard_state:

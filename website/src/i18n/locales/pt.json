@@ -6772,7 +6772,30 @@
     "restartRequiredBadge": {
       "label": "entra em vigor após uma reinicialização",
       "tooltip": "Esta configuração não pode mudar enquanto o {{productName}} está em execução. O valor salvo é mantido e aplicado na próxima vez que o {{productName}} reiniciar (Configurações → Sobre, ou o terminal de onde você o iniciou).",
-      "schema_unavailable": "Não foi possível verificar se esta configuração exige reinicialização."
+      "schema_unavailable": "Não foi possível verificar se esta configuração exige reinicialização.",
+      "parts": {
+        "cron_pool": {
+          "interrupts": "Nenhum cron é parado. Os crons de script e de comando já em execução ou na fila terminam no pool atual; o próximo roda em um pool do novo tamanho.",
+          "label": "Mudar isto reinicia o pool de workers de cron",
+          "consequence": "Nenhum cron é interrompido; o próximo roda no novo pool."
+        },
+        "kas_engines": {
+          "interrupts": "As respostas em andamento terminam primeiro. A próxima resposta de cada chat começa em um agente reiniciado com as novas configurações e continua a conversa de onde estava. Novos chats, subagentes e execuções em segundo plano também começam em agentes reiniciados.",
+          "label": "Mudar isto reinicia o agente de cada chat",
+          "consequence": "As respostas em andamento terminam primeiro, e cada chat continua de onde estava."
+        },
+        "mcp_broker": {
+          "interrupts": "Uma chamada de ferramenta aberta em um servidor MCP compartilhado falha e pode ser repetida. O agente de cada chat reinicia quando a resposta termina e mantém a conversa. As assinaturas de recursos continuam. Um login guardado só na memória é pedido de novo.",
+          "label": "Mudar isto reinicia os servidores MCP compartilhados",
+          "consequence": "Chamadas de ferramenta abertas em servidores MCP compartilhados falham, e um servidor que guardava o login só na memória pede o login de novo."
+        },
+        "mcp_subscriptions": {
+          "interrupts": "Nenhum chat é interrompido. Cada assinatura de recursos se reconecta e continua de onde foi salva. Uma atualização que ainda espera para despertar o chat é descartada; a próxima desperta o chat.",
+          "label": "Mudar isto reinicia as assinaturas de recursos",
+          "consequence": "Nenhum chat é interrompido; cada assinatura se reconecta."
+        }
+      },
+      "gateway_wide": "Isso afeta todos os chats deste gateway, não só este Bot."
     },
     "lockedByPolicyBadge": {
       "label": "Bloqueado por política",
@@ -13784,7 +13807,7 @@
         "signed_in_body_no_refresh": "Os agentes rodam como esta conta Kiro. Este login não consegue se renovar sozinho. Entre novamente antes que ele expire.",
         "search_label": "Sair ou trocar de conta do Kiro",
         "search_description": "Saia do login do Kiro que seus agentes usam ou entre com outra conta.",
-        "api_key_ignored": "KIRO_API_KEY está definida, mas o Kiro Agent não a usa. Para entrar com a chave, defina <settingRef/> como true e reinicie o {{productName}}.",
+        "api_key_ignored": "KIRO_API_KEY está definida, mas o Kiro Agent não a usa. Para entrar com a chave, defina <settingRef/> como true.",
         "api_key_sign_in_wins": "Seu login do Kiro é usado no lugar da KIRO_API_KEY.",
         "api_key_in_use_title": "Rodando com KIRO_API_KEY",
         "api_key_in_use_body": "O Kiro Agent entra com a KIRO_API_KEY definida nesta máquina. Você não precisa entrar aqui. Se você entrar abaixo, o Kiro Agent passará a usar essa conta.",
@@ -15153,7 +15176,7 @@
         "embedding": "Embedding",
         "embedding_provider": "Provedor de embedding",
         "enable_dynamic_mcp_tool_discovery_via_kiro_cli_t": "Ativa a descoberta dinâmica de ferramentas MCP. Aplica-se na próxima sessão do Kiro Agent.",
-        "immediate_auto_approves_all_tools_interactive_as": "Aplica-se após reiniciar o gateway. 'auto' aprova todas as ferramentas; 'interactive' pergunta antes de cada uma.",
+        "immediate_auto_approves_all_tools_interactive_as": "'auto' aprova todas as ferramentas; 'interactive' pergunta antes de cada uma.",
         "inherited_provider": "herdado ({{provider}})",
         "kirocrew_agents": "Bots",
         "max_age_for_pooled_processes_0_disables_expiry": "Reinicia um agente em espera após estes segundos. 0 o mantém até um chat usá-lo.",
@@ -17970,16 +17993,15 @@
         "turns_off_at_restart": "desliga ao reiniciar",
         "event_subscriptions": "Deixar ferramentas deste computador mandarem mensagens a um chat por conta própria",
         "event_subscriptions_hint": "A mensagem vem de uma ferramenta deste computador à qual o agente do chat pediu que desse um retorno. Desligado, o que os chats pediram fica guardado para quando você ligar de novo.",
-        "event_subscriptions_effect": "Ligado, um chat fica sabendo assim que uma ferramenta dá retorno, sem você precisar verificar. Depois ele age sem ninguém acompanhando. Desligado, após o próximo reinício nenhuma ferramenta pode enviar mensagens a um chat.",
+        "event_subscriptions_effect": "Ligado, um chat fica sabendo assim que uma ferramenta dá retorno, sem você precisar verificar. Depois ele age sem ninguém acompanhando. Desligado, nenhuma ferramenta pode enviar mensagens a um chat.",
         "resource_subscriptions": "Avisar um chat quando um arquivo ou página que ele segue muda",
         "resource_subscriptions_hint": "O agente de um chat pode seguir um arquivo ou uma página e saber quando ele muda. O que os chats seguem fica guardado e volta a funcionar quando você liga isto de novo.",
-        "resource_subscriptions_effect": "Ligado, um chat fica sabendo assim que muda um arquivo ou página que ele segue, sem você precisar verificar. Depois ele age sem ninguém acompanhando. Desligado, nada novo é seguido, e o que já é seguido para no próximo reinício.",
+        "resource_subscriptions_effect": "Ligado, um chat fica sabendo assim que muda um arquivo ou página que ele segue, sem você precisar verificar. Depois ele age sem ninguém acompanhando. Desligado, nada novo é seguido, e o que já é seguido para.",
         "event_service": "Atualizações de arquivos e páginas aguardam com segurança um chat ocupado",
         "event_service_effect": "Ligado, um reinício não perde uma atualização de arquivo ou página que espera um chat ocupado. Depois o chat age sem ninguém acompanhando. Desligado, um reinício perde as atualizações de arquivos e páginas que esperam um chat ocupado.",
         "event_service_hint": "Uma atualização de arquivo ou página para um chat ocupado espera até o chat poder recebê-la, esteja isto ligado ou desligado.",
         "needs_resource_subscriptions": "Precisa da chave acima: só funciona enquanto essa chave estiver ligada.",
         "needs_resource_subscriptions_saved_on": "Desligado por enquanto: salvo como ligado, mas só funciona enquanto a chave acima estiver ligada.",
-        "needs_resource_subscriptions_saved_on_running": "Salvo como ligado: só funciona enquanto a chave acima estiver ligada.",
         "needs_setup": "Configuração necessária: não funciona até que uma configuração única seja feita. <docs>Mostre como</docs>",
         "webhook_inbox": "Mensagens de outros programas aguardam com segurança um chat ocupado",
         "webhook_inbox_effect": "Ligado, uma mensagem de um servidor de build ou de outro programa que espera um chat ocupado é mantida após um reinício. Depois o chat age sem ninguém acompanhando. Desligado, um reinício perde as mensagens que esperam um chat ocupado.",
@@ -19028,7 +19050,6 @@
         "tailnet_origin_label": "Origem do dashboard",
         "tailnet_pin_caveat_tracking_link": "O pino de sessão por dispositivo não pode se vincular atrás do tailscale serve, e um link do painel abre de qualquer dispositivo da sua tailnet. Trate o link como uma senha. <link/>",
         "tailnet_pin_caveat_link": "Issue de acompanhamento #1762",
-        "tailnet_restart_note": "Entra em vigor após o {{productName}} reiniciar.",
         "tailnet_section": "Origem do tailnet",
         "tailnet_state_active": "Ativo",
         "tailnet_state_off": "Desativado",
@@ -19149,7 +19170,6 @@
           "protect_terminal_note": "Comandos que rodam fora do sandbox do {{productName}} (sandbox desativado, sessões do macOS delegadas ao sandbox do próprio kiro-cli, Windows), ou em um chat cujo agente começou antes de isto ser ativado, ainda podem alterar essas regras.",
           "ask_label": "Perguntar antes de rodar ferramentas com aprovação automática nas configurações de um servidor de ferramentas",
           "ask_desc": "Ferramentas que você definiu como Sempre permitir, em um cartão de aprovação ou em Servidores MCP, continuam rodando sem perguntar.",
-          "restart_note": "Vale após reiniciar o {{productName}}.",
           "saved_on": "Salvo: ativado",
           "saved_off": "Salvo: desativado",
           "in_force_on": "Ativado por enquanto, porque o {{productName}} não conseguiu ler as configurações por completo. Clicar não vai desativar antes disso.",

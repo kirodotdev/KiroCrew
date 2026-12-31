@@ -6544,7 +6544,30 @@
     "restartRequiredBadge": {
       "label": "다시 시작한 후에 적용됩니다",
       "tooltip": "이 설정은 {{productName}}이(가) 실행 중인 동안에는 변경할 수 없습니다. 저장된 값은 유지되며 {{productName}}을(를) 다음에 다시 시작할 때 적용됩니다(설정 → 정보, 또는 실행한 터미널에서).",
-      "schema_unavailable": "이 설정에 다시 시작이 필요한지 확인할 수 없습니다."
+      "schema_unavailable": "이 설정에 다시 시작이 필요한지 확인할 수 없습니다.",
+      "parts": {
+        "cron_pool": {
+          "interrupts": "멈추는 cron은 없습니다. 이미 실행 중이거나 대기 중인 스크립트 및 명령 cron은 현재 풀에서 끝나고, 다음 cron은 새 크기의 풀에서 실행됩니다.",
+          "label": "변경하면 cron 작업자 풀이 다시 시작됩니다",
+          "consequence": "실행 중인 cron은 멈추지 않으며, 다음 cron은 새 풀에서 실행됩니다."
+        },
+        "kas_engines": {
+          "interrupts": "이미 진행 중인 응답이 먼저 끝납니다. 각 채팅의 다음 응답은 새 설정으로 다시 시작된 에이전트에서 시작되며 대화는 이어집니다. 새 채팅, 하위 에이전트, 백그라운드 실행도 다시 시작된 에이전트에서 시작됩니다.",
+          "label": "변경하면 각 채팅의 에이전트가 다시 시작됩니다",
+          "consequence": "진행 중인 응답이 먼저 끝나고, 각 채팅은 하던 곳에서 이어집니다."
+        },
+        "mcp_broker": {
+          "interrupts": "공유 MCP 서버에서 열려 있는 도구 호출은 실패하며 다시 시도할 수 있습니다. 각 채팅의 에이전트는 응답이 끝난 뒤 다시 시작되고 대화를 유지합니다. 리소스 구독은 이어집니다. 메모리에만 보관하던 로그인은 다시 요청됩니다.",
+          "label": "변경하면 공유 MCP 서버가 다시 시작됩니다",
+          "consequence": "공유 MCP 서버에서 진행 중인 도구 호출은 실패하고, 로그인을 메모리에만 보관한 서버는 다시 로그인을 요청합니다."
+        },
+        "mcp_subscriptions": {
+          "interrupts": "채팅은 중단되지 않습니다. 각 리소스 구독은 다시 연결되고 저장된 위치부터 이어집니다. 채팅을 깨우려고 기다리던 업데이트는 버려지고, 다음 업데이트가 채팅을 깨웁니다.",
+          "label": "변경하면 리소스 구독이 다시 시작됩니다",
+          "consequence": "채팅은 중단되지 않으며, 각 구독이 다시 연결됩니다."
+        }
+      },
+      "gateway_wide": "이 Bot뿐 아니라 이 게이트웨이의 모든 채팅에 적용됩니다."
     },
     "lockedByPolicyBadge": {
       "label": "정책으로 잠김",
@@ -13104,7 +13127,7 @@
         "signed_in_body_no_refresh": "에이전트는 이 Kiro 계정으로 실행됩니다. 이 로그인은 자동으로 갱신되지 않습니다. 만료되기 전에 다시 로그인하세요.",
         "search_label": "로그아웃 또는 Kiro 계정 전환",
         "search_description": "에이전트가 사용하는 Kiro 로그인에서 로그아웃하거나 다른 계정으로 로그인합니다.",
-        "api_key_ignored": "KIRO_API_KEY가 설정되어 있지만 Kiro Agent는 이를 사용하지 않습니다. 키로 로그인하려면 <settingRef/>을(를) true로 설정하고 {{productName}}을(를) 다시 시작하세요.",
+        "api_key_ignored": "KIRO_API_KEY가 설정되어 있지만 Kiro Agent는 이를 사용하지 않습니다. 키로 로그인하려면 <settingRef/>을(를) true로 설정하세요.",
         "api_key_sign_in_wins": "KIRO_API_KEY 대신 Kiro 로그인이 사용됩니다.",
         "api_key_in_use_title": "KIRO_API_KEY로 실행 중",
         "api_key_in_use_body": "Kiro Agent는 이 컴퓨터에 설정된 KIRO_API_KEY로 로그인합니다. 여기서 로그인할 필요가 없습니다. 아래에서 로그인하면 Kiro Agent는 그 계정을 대신 사용합니다.",
@@ -14409,7 +14432,7 @@
         "embedding": "임베딩",
         "embedding_provider": "임베딩 제공자",
         "enable_dynamic_mcp_tool_discovery_via_kiro_cli_t": "동적 MCP 도구 검색을 활성화합니다. 다음 Kiro Agent 세션부터 적용됩니다.",
-        "immediate_auto_approves_all_tools_interactive_as": "게이트웨이를 다시 시작한 후 적용됩니다. ‘auto’는 모든 도구를 승인하고, ‘interactive’는 도구마다 확인합니다.",
+        "immediate_auto_approves_all_tools_interactive_as": "‘auto’는 모든 도구를 승인하고, ‘interactive’는 도구마다 확인합니다.",
         "inherited_provider": "상속됨 ({{provider}})",
         "kirocrew_agents": "Bot",
         "max_age_for_pooled_processes_0_disables_expiry": "대기 중인 에이전트를 이 초가 지나면 다시 시작합니다. 0이면 채팅이 쓸 때까지 유지합니다.",
@@ -17078,16 +17101,15 @@
         "turns_off_at_restart": "다시 시작하면 꺼짐",
         "event_subscriptions": "이 컴퓨터의 도구가 스스로 채팅에 메시지를 보내게 하기",
         "event_subscriptions_hint": "이 메시지는 채팅의 에이전트가 결과를 알려 달라고 요청한, 이 컴퓨터의 도구가 보낸 것입니다. 끄면 채팅이 요청한 내용은 다시 켤 때를 위해 보관됩니다.",
-        "event_subscriptions_effect": "켜면 도구가 결과를 알려 오는 즉시 채팅이 알게 되므로 직접 확인하지 않아도 됩니다. 그러면 채팅은 아무도 지켜보지 않는 상태에서 그에 맞게 움직입니다. 끄면 다음에 다시 시작한 후에는 어떤 도구도 채팅에 메시지를 보낼 수 없습니다.",
+        "event_subscriptions_effect": "켜면 도구가 결과를 알려 오는 즉시 채팅이 알게 되므로 직접 확인하지 않아도 됩니다. 그러면 채팅은 아무도 지켜보지 않는 상태에서 그에 맞게 움직입니다. 끄면 어떤 도구도 채팅에 메시지를 보낼 수 없습니다.",
         "resource_subscriptions": "채팅이 팔로우하는 파일이나 페이지가 바뀌면 채팅에 알리기",
         "resource_subscriptions_hint": "채팅의 에이전트는 파일이나 페이지를 팔로우하고 바뀔 때 소식을 들을 수 있습니다. 채팅이 팔로우하는 항목은 보관되며, 이 설정을 다시 켜면 다시 시작됩니다.",
-        "resource_subscriptions_effect": "켜면 팔로우하는 파일이나 페이지가 바뀌는 즉시 채팅이 알게 되므로 직접 확인하지 않아도 됩니다. 그러면 채팅은 아무도 지켜보지 않는 상태에서 그에 맞게 움직입니다. 끄면 새로 팔로우하지 않으며, 이미 팔로우하는 항목은 다음에 다시 시작할 때 멈춥니다.",
+        "resource_subscriptions_effect": "켜면 팔로우하는 파일이나 페이지가 바뀌는 즉시 채팅이 알게 되므로 직접 확인하지 않아도 됩니다. 그러면 채팅은 아무도 지켜보지 않는 상태에서 그에 맞게 움직입니다. 끄면 새로 팔로우하지 않으며, 이미 팔로우하는 항목도 멈춥니다.",
         "event_service": "파일 및 페이지 업데이트가 바쁜 채팅을 안전하게 기다림",
         "event_service_effect": "켜면 바쁜 채팅을 기다리는 파일 또는 페이지 업데이트가 다시 시작해도 사라지지 않습니다. 그러면 채팅은 아무도 지켜보지 않는 상태에서 그에 맞게 움직입니다. 끄면 바쁜 채팅을 기다리는 파일 및 페이지 업데이트가 다시 시작할 때 사라집니다.",
         "event_service_hint": "바쁜 채팅에 온 파일 또는 페이지 업데이트는 이 설정이 켜져 있든 꺼져 있든 채팅이 받을 수 있을 때까지 기다립니다.",
         "needs_resource_subscriptions": "위 스위치 필요: 위 스위치가 켜져 있을 때만 작동합니다.",
         "needs_resource_subscriptions_saved_on": "지금은 꺼짐: 켜짐으로 저장되었지만, 위 스위치가 켜져 있을 때만 작동합니다.",
-        "needs_resource_subscriptions_saved_on_running": "켜짐으로 저장됨: 위 스위치가 켜져 있을 때만 작동합니다.",
         "needs_setup": "설정 필요: 한 번만 하는 설정을 마쳐야 작동할 수 있습니다. <docs>방법 보기</docs>",
         "webhook_inbox": "다른 프로그램의 메시지가 바쁜 채팅을 안전하게 기다림",
         "webhook_inbox_effect": "켜면 빌드 서버 같은 다른 프로그램이 보낸 메시지 중 바쁜 채팅을 기다리는 메시지가 다시 시작해도 보관됩니다. 그러면 채팅은 아무도 지켜보지 않는 상태에서 그에 맞게 움직입니다. 끄면 바쁜 채팅을 기다리는 메시지가 다시 시작할 때 사라집니다.",
@@ -18100,7 +18122,6 @@
         "tailnet_origin_label": "대시보드 오리진",
         "tailnet_pin_caveat_tracking_link": "tailscale serve 뒤에서는 기기별 세션 고정을 연결할 수 없으며, 대시보드 링크는 tailnet의 모든 기기에서 열립니다. 링크를 비밀번호처럼 다루세요. <link/>",
         "tailnet_pin_caveat_link": "추적 이슈 #1762",
-        "tailnet_restart_note": "{{productName}}을(를) 다시 시작하면 적용됩니다.",
         "tailnet_section": "Tailnet 오리진",
         "tailnet_state_active": "활성",
         "tailnet_state_off": "꺼짐",
@@ -18221,7 +18242,6 @@
           "protect_terminal_note": "{{productName}} 샌드박스 밖에서 실행되는 명령(샌드박스가 꺼진 경우, kiro-cli 자체 샌드박스에 맡겨진 macOS 세션, Windows)이나, 이 설정을 켜기 전에 에이전트가 시작된 채팅의 명령은 여전히 이 규칙을 바꿀 수 있습니다.",
           "ask_label": "도구 서버 설정에서 자동 승인으로 지정된 도구를 실행하기 전에 묻기",
           "ask_desc": "승인 카드나 MCP 서버에서 항상 허용으로 설정한 도구는 계속 묻지 않고 실행됩니다.",
-          "restart_note": "{{productName}}을(를) 다시 시작한 뒤 적용됩니다.",
           "saved_on": "저장됨: 켜짐",
           "saved_off": "저장됨: 꺼짐",
           "in_force_on": "{{productName}}이(가) 설정을 모두 읽지 못해 당분간 켜져 있습니다. 읽을 수 있을 때까지는 클릭해도 꺼지지 않습니다.",
