@@ -4479,18 +4479,18 @@ The owners, lowest layer first:
   lands up to 2 s late while their own turn has shown nothing yet; the sending tab's
   own chat is busy from its send (`startLocalTurn`) and its own stream, not from the
   list.
-  With the fabric on and at least `_SLICED_PASS_MIN_ROWS` slots, the comparison a title,
-  lineage or close patch asks of the Crew API's chat-list events (`observe_soon`) also keeps
-  to such a window (`fabric_slots_push.compare_later`), because each builds every row: a
-  fleet's worker titles and closes took a quarter of the loop. The first edit of a window
-  takes the comparison's place among the queued event lines, so a line queued after the edit
-  (a turn's start, above all) is written after it and waits up to one window. The window's
-  other edits share that place and it reports what they came to, as a broadcast's comparison
-  does for its own window: a chat renamed and then closed is reported closed. A broadcast
-  meanwhile fills the place, and otherwise its rows are built in slices as a sliced pass
-  builds them, so a chat opened meanwhile is in them. At most 64 such places wait
-  (`crew_api_chat_list_events.Lines`); past that the readers resync. A shorter list, and
-  every list with the fabric off, is compared on the next loop step.
+  With the fabric on and at least `_SLICED_PASS_MIN_ROWS` slots, a title, lineage or close
+  patch asks the Crew API's chat-list events for no whole-list comparison (`observe_soon`),
+  because each builds every row: a fleet's worker titles and closes took a quarter of the
+  loop. `dashboard/chat_list_edits_fabric.py` queues one event line instead, which compares
+  the edited chats' rows alone (`tell_rows`: a rename keeps the parent the book holds) or
+  closes the chats of the book no open slot has (`tell_closed`; nothing while a start still
+  restores chats). The line takes its place when the edit is made, so a chat's rename or move
+  reads before the turn that starts after it and no line waits; edits made before it starts,
+  with nothing queued in between, join it. At most 64 such lines wait
+  (`crew_api_chat_list_events.Lines`); past that the readers resync. The comparison after a
+  slots broadcast is unchanged. A shorter list, and every list with the fabric off, is
+  compared whole on the next loop step.
   The startup restore holds no such block, so a turn, an approval card or a new chat
   sends its list while chats still come back. What a restored chat's own build asks for
   is dropped instead (`drop_slots_push`, which covers the block's own code only), and

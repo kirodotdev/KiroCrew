@@ -904,7 +904,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # L9-2, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.dashboard.slot_registry", "SlotRegistry.creator_slot_count"),
         ("kiro_crew.dashboard.slot_registry", "SlotRegistry.live_slot_count"),
-        ("kiro_crew.dashboard.crew_api_chat_list_events", "observe"),
         ("kiro_crew.dashboard.crew_api_chat_list_events", "observe_soon"),
         ("kiro_crew.dashboard.state_parts.dashboard_services", "run_background_turn"),
         ("kiro_crew.dashboard.state_parts.dashboard_state", "DashboardState.__init__"),
@@ -913,7 +912,9 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.state_parts.slot_directory", "max_slots_per_creator"),
         ("kiro_crew.dashboard.state_parts.slot_directory", "mint_scope"),
         ("kiro_crew.dashboard.state_parts.slots_frame", "_finish_rows"),
+        ("kiro_crew.dashboard.state_parts.slots_patch", "push_lineage_patch"),
         ("kiro_crew.dashboard.state_parts.slots_patch", "push_slot_patch"),
+        ("kiro_crew.dashboard.state_parts.slots_patch", "push_slot_removed"),
         ("kiro_crew.dashboard.state_parts.slots_patch", "push_subagent_patch"),
         ("kiro_crew.dashboard.state_parts.slots_push", "_do_slots_broadcast"),
         ("kiro_crew.dashboard.state_parts.slots_push", "_trailing_slots_flush"),

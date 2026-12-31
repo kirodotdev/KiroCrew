@@ -305,11 +305,6 @@ def observe(state: Any, rows: list[dict[str, Any]]) -> None:
         waiting = _WAITING.setdefault(state, _Waiting())
         from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
 
-        if runtime_fabric_on():
-            from kiro_crew.fabric_slots_push import fill_place  # noqa: PLC0415 -- on only
-
-            if fill_place(state, lambda: _compare(book, owner_id, rows, slots, partial=partial)):
-                return
         if waiting.overflow or len(waiting.items) >= QUEUE_MAX:
             dropped = len(waiting.items)
             waiting.items.clear()
@@ -371,9 +366,11 @@ def observe_soon(state: Any) -> None:
         if state not in _SERVED or loop is None or state in _SOON:
             return
         if runtime_fabric_on():
-            from kiro_crew.fabric_slots_push import compare_later  # noqa: PLC0415 -- on only
+            from kiro_crew.dashboard.chat_list_edits_fabric import (  # noqa: PLC0415 -- on only
+                told_by_row,
+            )
 
-            if compare_later(state):
+            if told_by_row(state):
                 return
         _SOON.add(state)
 

@@ -102,6 +102,12 @@ def push_slot_patch(self: DashboardState, key: str, fields: Iterable[str]) -> No
         )
 
         note_restated(self, (key,))
+        if "title" in field_names:
+            from kiro_crew.dashboard.chat_list_edits_fabric import (  # noqa: PLC0415 -- on only
+                tell_rows,
+            )
+
+            tell_rows(self, ({"key": key},))
     if self._has_legacy_slots_audience():
         self.push_slots_update(legacy_only=True)
     if not self._has_slot_patch_clients():
@@ -172,6 +178,12 @@ def push_lineage_patch(self: DashboardState) -> None:
         return
     # A moved parent is a chat row's ``parent_id``; no slots pass may follow.
     crew_api_chat_list_events.observe_soon(self)
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.chat_list_edits_fabric import (  # noqa: PLC0415 -- on only
+            tell_rows,
+        )
+
+        tell_rows(self, changed)
     if self._has_legacy_slots_audience():
         self.push_slots_update(legacy_only=True)
     if self._has_slot_patch_clients():
@@ -289,6 +301,12 @@ def push_slot_removed(self: DashboardState, key: str) -> None:
     self._emit_member_slot_transitions()
     # A close can reach every socket as a patch, with no slots pass after it.
     crew_api_chat_list_events.observe_soon(self)
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.chat_list_edits_fabric import (  # noqa: PLC0415 -- on only
+            tell_closed,
+        )
+
+        tell_closed(self)
 
 
 #: A row outside every Crew Mode tree: no root to name, not a root itself.
