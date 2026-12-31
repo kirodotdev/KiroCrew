@@ -2754,7 +2754,7 @@ wherever it sends its own usage data, under the same switch
   the number to add. One without is a count; an explicit empty `unit` is invalid.
 - A block that breaks a rule is refused whole and `kirocrew app validate` says why. A
   signed app's signature covers the block. A signed manifest with this block must
-  declare `minKiroCrewVersion` of at least `0.20.0`, when signing it was introduced.
+  declare `minKiroCrewVersion` of at least `0.19.0`, when signing it was introduced.
   Validation errors give the path and zero-based indices without echoing rejected values.
   An invalid block declares no inbox: the drain leaves its telemetry files untouched,
   whether recording is on or off.

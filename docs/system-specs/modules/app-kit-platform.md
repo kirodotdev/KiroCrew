@@ -21126,7 +21126,7 @@ gateway never writes or deletes elsewhere. A destination that hides names drops 
 `Entity` the recorder's attribute guard replaced (`destination_filter.REDACTED_PREFIX`), since
 no namespace is left to classify it. The block is part of `AppManifest.signing_payload` when
 present. A signed manifest with a non-null block must declare `minKiroCrewVersion`
-at least `TELEMETRY_SIGNING_VERSION` (0.20.0), the package release adding that signed block.
+at least `TELEMETRY_SIGNING_VERSION` (0.19.0), the package release adding that signed block.
 
 **Consent: an epoch.** Every line carries the epoch its writer read from the app's
 `consent.json` (`metrics/app_consent.py`). An epoch is a random token issued for one consent
