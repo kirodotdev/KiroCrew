@@ -214,6 +214,11 @@ def _join_continued(before: str, after: str, heading: str | None = "") -> str:
     return f"{before}{between}{after}" if before and after else before + after
 
 
+def _paragraph_break(before: str, after: str) -> str:
+    """What goes between two messages of one reply: nothing where a line already ends."""
+    return "" if before.endswith("\n") or after.startswith("\n") else "\n\n"
+
+
 async def _discard_failed_prompt(provider: LLMProvider, who: str = "stream_and_collect") -> bool:
     """Drop a prompt that failed before any output from the backend's history before
     it is re-sent, as the dashboard's retry does, so the model does not read every
@@ -742,6 +747,10 @@ async def stream_and_collect(
                             echo_held = held
                             continue
                         echo_held = ""
+                    elif text and refusal.opens_after_call(result_text):
+                        # What was said before the tool call and what is said after
+                        # it are two messages of the reply.
+                        text = _paragraph_break(result_text, text) + text
                     result_text += text
                     if on_chunk:
                         on_chunk(text)

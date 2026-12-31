@@ -113,6 +113,7 @@ import { turnOffCrewModeAsLts } from './crewModeOff'
 import { pressMouse } from './mousePress'
 import { isComposerSendHeld, takeComposerArrivals } from '../utils/composerSendHolds'
 import { captureMockDefaults } from './mockDefaults'
+import { pressSplitChord } from './splitChordPress'
 
 const restoreApiDefaults = captureMockDefaults(api)
 beforeEach(restoreApiDefaults)
@@ -333,7 +334,7 @@ describe('Conductor mode on ChatPage', () => {
     await act(async () => { openCrewSession(store.dispatch, 'root-1', true) })
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('root-1'))
     // Split View on the conductor: the grid replaces the single chat.
-    await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+    await pressSplitChord()
     // The grid is a lazy chunk, and its first load can pass 1 s on a busy runner.
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Split right' }).length).toBeGreaterThan(0), { timeout: 5000 })
     // The Workers panel's open action.
@@ -348,7 +349,7 @@ describe('Conductor mode on ChatPage', () => {
     dashboardConfig.mockResolvedValue({ session_grid: true })
     try {
       const store = await renderWith({ messages: [] })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const row = await screen.findByTestId('chat-pane-chip-row')
       fireEvent.click(within(row).getByTestId('crew-mode-chip'))
       await waitFor(() => expect(store.getState().dashboard.slots[0].agent).toBe('kirocrew-conductor'))
@@ -371,7 +372,7 @@ describe('Conductor mode on ChatPage', () => {
       const store = await renderWith({ messages: [] })
       // The main chat's own draft, which the pane showing this chat opens with.
       fireEvent.change(within(screen.getByTestId('composer-dock')).getByRole('textbox'), { target: { value: 'plan the release' } })
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const row = await screen.findByTestId('chat-pane-chip-row')
       fireEvent.click(within(row).getByTestId('memory-mode-chip'))
       fireEvent.click(screen.getByText('Temporary').closest('button')!)
@@ -404,7 +405,7 @@ describe('Conductor mode on ChatPage', () => {
       await act(async () => { fireEvent.click(within(screen.getByTestId('composer-dock')).getByTitle('Add files & options')) })
       await act(async () => { fireEvent.click(screen.getByText('Screenshot')) })
       await waitFor(() => expect(screenshot).toHaveBeenCalled())
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const row = await screen.findByTestId('chat-pane-chip-row')
       fireEvent.click(within(row).getByTestId('memory-mode-chip'))
       fireEvent.click(screen.getByText('Temporary').closest('button')!)
@@ -453,7 +454,7 @@ describe('Conductor mode on ChatPage', () => {
       await act(async () => { fireEvent.click(within(screen.getByTestId('composer-dock')).getByTitle('Add files & options')) })
       await act(async () => { fireEvent.click(screen.getByText('Screenshot')) })
       await waitFor(() => expect(screenshot).toHaveBeenCalled())
-      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      await pressSplitChord()
       const paneChip = () => within(screen.getByTestId('chat-pane-chip-row')).getByTestId('memory-mode-chip')
       fireEvent.click(within(await screen.findByTestId('chat-pane-chip-row')).getByTestId('memory-mode-chip'))
       fireEvent.click(within(screen.getByTestId('memory-mode-popover')).getByText('Temporary').closest('button')!)

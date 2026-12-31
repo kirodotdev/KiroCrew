@@ -2908,6 +2908,10 @@ shape they were written with and the next trim applies the new retention.
 attribute the store compares against is in bytes. The directory decision above is
 NOT re-run — usability is a property of the filesystem, not of these caps.
 
+**A run's text keeps its messages apart.** `stream_and_collect` puts a blank line where the
+model goes on after a tool call, unless a line already ends there, so a summary does not
+run the last sentence before the call into the first one after it.
+
 **The summary cut keeps the facts (`truncate_summary`).** `append()` is the ONE
 place a summary is truncated: the run recorder in `cron.py` passes the full
 summary, because a cut on the way in would land before the configured cap could
@@ -5827,20 +5831,23 @@ Contract:
   So does a `schedule` the conductor sets itself, and a pause whose step a later `wait` or an
   early request already did: its turn looks back at each step by itself, finds this one settled,
   and ends with a line when none is open. The text also has the turn `cancel` a one-time
-  `schedule` that asks only for one of its steps and is still to come.
+  `schedule` that asks only for one of its steps and is due within about a minute of it, as that
+  one stands for the same pause; one for another time stays.
   A `wait` with an `until_pid` is not kept, since it can end before its time. A person's Stop
-  of the chat calls all kept pauses off once it takes (`hold`, `drop`), one whose event already
-  waits for a running turn included; a Stop that a compaction declines leaves them (`undo`). A
-  turn that a Stop is still ending keeps nothing new (`crew_pause.stopping`). The Stop
-  answers once they are off the disk, or after 1 s (`dropped`). An event that waits in the inbox
-  already is held back from memory only: when Kiro Crew ends before the inbox takes it, the
-  wake-up can still come once after the restart.
+  of the chat calls off every kept pause that began before it, one whose event already waits
+  for a running turn included: from its first moment none starts a turn (`hold`), and once it
+  takes, its time is written down (`drop`, [channel-host](channel-host.md), "A kept pause"), so
+  that holds over a restart too. The Stop answers once that is on the disk, or after 1 s
+  (`dropped`). The jobs leave the schedules' store afterwards, and nothing waits for that. A
+  Stop that a compaction declines leaves the pauses (`undo`). A turn that a Stop is still ending
+  keeps nothing new (`crew_pause.stopping`), and one that is being stored counts from the
+  moment its `wait` ended.
   Pause all, a closed chat, a busy chat and a restart treat it as any wake-up. The text asks for
   one short line when the step is done or called off already. When it cannot be
   stored within 3.5 s (schedules are off, the chat has 20, the store refuses) the text sends
-  the conductor back to `wait`. Only a conductor's: any other chat is told to use `schedule`.
-  The agent is the one the provider runs, or the session's own record on a harness whose
-  provider names none.
+  the conductor back to `wait`. Only a chat in Conductor mode (`crew_mode.runs_crew_mode`):
+  any other is told to use `schedule`.
+  The agent, its kind, the mode and the Conductor mode stamp are the chat's own.
 - **`until_pid`** (optional int) ends the sleep when that process exits. A
   negative pid is refused; 0 and 1, which agents send when they have no process to
   watch, are taken and ignored, so the sleep runs its plain duration. The
@@ -6933,8 +6940,8 @@ that fills the window) the pill stands in the tray's own slot (`data-place="page
 dialogs, 6 px under the first of these on screen (`pageTitle`) and on its centre line: the Bot's name chip, the chat's title row, the
 page's title (`PageHeader`), the top bar, the window's top. Where a field or a button stands right under a page's title and none
 beside it, the pill stands beside the title, under the bar. It follows a title that moves or scrolls away, and never goes above the bar.
-What a minimized tray has to say (a list that could not be read, a refused answer) stands under the top bar too, and a pill that
-hangs stands under that.
+What a minimized tray has to say (a list that could not be read) stands under the top bar too, as a refused answer's line
+always does, and a pill that hangs stands under that.
 
 On a phone's Bots page the pill hangs under the Bot's name chip (`data-bar-hangs`) at every width, with all its
 faces. A chat's bar has little room (`fitIcon`): there the pill drops faces, the last one first, until the
@@ -7089,7 +7096,7 @@ eight days after the last change, when no card that old is open. They go out as 
 answer does, under the answer id `_typed`, which no Bot's answer can have: the send's `message`
 is then the answer, sent on exactly as typed after the card's tag (`decision_cards_gate.turn_text`).
 In the chat the answered card then marks none of its answers and shows the words as "Your reply"
-(`AnsweredCard`). A row whose pick is none of its answers, as a Later pressed while cards had one, shows its text. It is drawn from the row's
+(`AnsweredCard`). An answered card marks the picked answer "Chosen" and no answer "Recommended". A row whose pick is none of its answers, as a Later pressed while cards had one, shows its text. It is drawn from the row's
 `meta.decisionCardFace` (`decision_card_face.answered_face`): every part of the card's record but
 those `NOT_SHOWN` names and the answers' `send` texts, so a part a card gains later is kept with no
 change there. The same marks ride the `steer_push` and `queue_pop` frames (`frame_card_meta`), so a
@@ -7126,8 +7133,11 @@ card stays in its place and says so at once: the pressed button reads "Sending�
 takes a press, and a card closed meanwhile (another card opened, Escape) says "Sending…" in
 its subtitle's place. It stays there while a newer gateway list no longer holds it. The tray
 says "Sent" only once the gateway took that card's answer. A refused card never moved: it is
-answerable again with its pick kept, and a line says why, inside the card while it stands
-open (it covers the line over the tray), else over the tray; when a newer list had
+answerable again with its pick kept, and a line says why: inside the card while it stands
+open, else under the top bar with the card's title, until it is closed or an answer is pressed.
+A tall card open beside it makes room for that line (`readPage`). In a short window the line scrolls
+inside itself, and on a phone on its side it stands over the top bar, so the card's answers stay in
+reach (`refusedBox`). When a newer list had
 dropped it, it keeps its place until the list read after the refusal says whether it is still
 open. One refused as withdrawn or already answered leaves as such a card does. The open is
 matched by `card_id` and `open_id`, so a new open of the same card shows, ready to answer.

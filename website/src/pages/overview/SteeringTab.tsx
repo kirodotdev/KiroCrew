@@ -687,7 +687,7 @@ export default function SteeringTab() {
   }, [refusedElsewhere, staleSave, tooLargeSave, editing, detailFetching, isFetching, resetUpdate])
 
   const filtered = useMemo(() => {
-    const q = filter.toLowerCase()
+    const q = filter.trim().toLowerCase()
     if (!q) return files
     return files.filter(f => (f.key + ' ' + (f.description || '')).toLowerCase().includes(q))
   }, [files, filter])

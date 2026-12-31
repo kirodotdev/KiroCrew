@@ -105,6 +105,13 @@ async def _persist_partial_reply(turn, reason: str = "") -> None:
     """
     slot = turn.slot
     state = turn.state
+    # A turn that ends here never reached the completion event's metric emit. Its
+    # app's turn result is only noted: whether the arm replays the turn is known
+    # after this returns, so ``_turn_release_handles`` counts it.
+    if not getattr(turn, "_app_turn_pending", ""):
+        from kiro_crew.metrics.turns import turn_outcome
+
+        turn._app_turn_pending = turn_outcome(reason)
     # A compaction with no end when the turn dies keeps one line of its
     # notices, held or dropped (``stream_chunks._settle_held_notices``).
     await _settle_held_notices(turn, keep=1)
