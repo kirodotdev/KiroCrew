@@ -342,7 +342,7 @@ MAINS_STATIC_FILE_SHAS = {
     "docs/memory-and-learning.md": "37bd603dc5042e9e3661f46ec33cacd4e8e98b2847cd5affa35ec81cd28b8637",
     "docs/session-control.md": "0815566a191292224217fd34ee7f3a6843fcae60f6970acbee203fe82a22ecde",
     "docs/subagents.md": "348ac0a3d0555e2e3d76498998c0e28481fa2066633d5d275b6cf94b7cb234b8",
-    "docs/work-ledger.md": "5d55d09a12e0aed71ac2a918704c181c3112cc5d4b3a100ac9689ae3d585034c",
+    "docs/work-ledger.md": "3a02bb58b61ac41376f4fdd2752145eb3de0ee0f31cebd95c68e9bbf6d7ca6ac",
 }
 
 
