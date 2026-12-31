@@ -3900,6 +3900,26 @@ did not go out whole; a text that begins with a break is
 refused there. `shift+return` puts a new line into both
 and is not pressed unasked: in a code cell it runs the cell, and a code cell looks the same.
 
+**An open suggestion uses up a break.** TextEdit shows a suggestion for the word that was just typed
+("one", "One"). Once the caret was moved, with Command and Down for example, the next Return only
+takes it, whatever key or character it comes as (measured on macOS 26, 3 of 3 each: "one", that
+chord, a break and "two" became "Onetwo", with a file and without one, and with `return` as a key.
+Without the chord, or with a space behind the word, the break went in. One break is used up and the
+next goes in; a space and a letter are not used up. With the app behind another one the borrowed
+window ends the suggestion, and the break went in). So in an app in front a break at the start of a
+text goes out by itself, and the rest once the field shows it (`type_text_macos._break_first`).
+When the text of the field changed and holds no more breaks than before, the break was used up and
+is sent once more, together with the text. None is sent again when nothing changed or the field does
+not answer, since it can be late, and none when the field is empty then or is not seen to have the
+focus, since it can have taken the first one as Return. Nothing more is sent when another field is seen to have the
+focus, which stops the typing before the break too, or when some text is selected by then and still
+0.1 s later, which the next characters would replace; the result says from where to go on
+(`NOTE_REST_MOVED`). For that the focus must be reported on an element which is not the field, not in
+it and not around it (`_focus_elsewhere`). An app that does not say where its focus is gets the text in
+one go, and so do a selection from before the call, which the break replaces, a field without a text of
+its own and an empty one. A fast run that ends after the break says that one character was typed. A
+Return of `computer_press_key` is used up in the same way and is not sent again: in a chat it could send.
+
 A text of nothing but breaks or tabs is refused for a field of one line. `\r\n` and `\r` are
 typed as one `\n`, since an app can take a typed U+000D as Enter; when a typing on macOS ends
 early, its result says how its count differs from the text that was given (`NOTE_COUNTED`); `computer_set_value` writes
@@ -3955,7 +3975,13 @@ the text was typed. `type_text_macos` has one rule for every app and no list of 
 - The reading is the element's own `AXValue`, or for an element without one, such as a
   sheet or a slide, the text of its whole window. When it is the same as before, the
   result says that the app may not have taken the text, or not all of it, in front or
-  not (`NOTE_NOTHING_CHANGED`). A difference claims nothing, and the Effect line stays
+  not (`NOTE_NOTHING_CHANGED`). A field that changed and does not hold the typed text
+  once more than before asks for a check, in front too (`NOTE_NOT_VERIFIED`): TextEdit in
+  front took "two" without the break before it, and the result was silent. Over a selection
+  it is enough that the text stands there. Capitals, the kind of a quote and the sign for a
+  line break do not count. A field that does not answer or is gone afterwards gets the same
+  note, and so does one that still changes when the time of the call is used up. A
+  difference claims nothing, and the Effect line stays
   `no readback for this action`. A reading keeps a digest, a length and a count, never
   the text. The first one is taken before anything is borrowed.
 - The focus is written after the window is borrowed and right before the keys
