@@ -20,6 +20,20 @@ docker run -d --name kirocrew \
 Or with compose: copy [`docker/compose.yaml`](../../docker/compose.yaml) and run
 `docker compose up -d`.
 
+### Let the agent run
+
+With the command above, the dashboard and the channel bots start, but Docker's
+default rules usually block the sandbox that the agent runs in. Chats then stop
+at **Sandbox unavailable**. Choose one of these:
+
+- **Keep the sandbox (recommended):** start the container with the options in
+  [Option A](#option-a--kiro-crew-seccomp-profile-recommended).
+- **Use the container as the only boundary:** see
+  [Option B](#option-b--explicit-unsandboxed-consent).
+
+To move a container that already runs to Option A, stop and remove it, then start
+it again with the same `-v` and the new options. Your data stays in the volume.
+
 ## Images and tags
 
 | Tag | Meaning |
@@ -369,7 +383,13 @@ curl -fsSL https://raw.githubusercontent.com/kirodotdev/KiroCrew/main/docker/sec
   -o kirocrew-seccomp.json
 ```
 
-Then start the container:
+Then start the container. The command depends on the host:
+
+| Host | Command |
+|---|---|
+| Ubuntu 23.10 or newer | [Ubuntu 23.10 or newer](#ubuntu-2310-or-newer) |
+| Debian, an older Ubuntu, or another host with AppArmor | [Other hosts with AppArmor](#other-hosts-with-apparmor) |
+| No AppArmor, such as Amazon Linux 2023 | the command below |
 
 ```bash
 docker run -d --name kirocrew \
@@ -379,7 +399,8 @@ docker run -d --name kirocrew \
   ghcr.io/kirodotdev/kirocrew:stable
 ```
 
-Or in compose (add to the `kirocrew` service):
+Or in compose (add to the `kirocrew` service, with the `apparmor` line of your
+host if it has one):
 
 ```yaml
 security_opt:
@@ -392,9 +413,11 @@ file above, use `seccomp:./docker/seccomp/kirocrew-seccomp.json`.
 With this profile the inner sandbox runs normally and credential directories
 are hidden from agent subprocesses inside the container.
 
-**On a host where AppArmor is enabled** (Ubuntu and Debian families; check
+#### Other hosts with AppArmor
+
+On a host where AppArmor is enabled (check
 `cat /sys/module/apparmor/parameters/enabled`), the seccomp profile is only
-half the change: Docker also attaches its `docker-default` AppArmor profile,
+half the change. Docker also attaches its `docker-default` AppArmor profile,
 whose `deny mount` refuses the launcher's first mount with `EACCES` after both
 unshares succeeded. Add the AppArmor switch alongside the seccomp profile:
 
@@ -407,10 +430,50 @@ docker run -d --name kirocrew \
   ghcr.io/kirodotdev/kirocrew:stable
 ```
 
+In compose, the line is `- apparmor:unconfined`.
+
 `apparmor=unconfined` lifts only AppArmor's per-container rules; the seccomp
 profile, dropped capabilities and the non-root user still apply. No `root`
-or `CAP_SYS_ADMIN` is involved — inside the user namespace it creates, the
+or `CAP_SYS_ADMIN` is involved: inside the user namespace it creates, the
 launcher already holds the capabilities its own mount namespace needs.
+
+#### Ubuntu 23.10 or newer
+
+These versions restrict user namespaces for every program that has no AppArmor
+profile of its own (`sysctl kernel.apparmor_restrict_unprivileged_userns` reads
+`1`). A container with `apparmor=unconfined` has none, so the second unshare
+fails with `EPERM`. Install a small profile on the host, once. It allows user
+namespaces for the containers that you start with it, and for nothing else:
+
+```bash
+sudo tee /etc/apparmor.d/kirocrew-docker >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile kirocrew-docker flags=(unconfined) {
+  userns,
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/kirocrew-docker
+```
+
+Then name that profile when you start the container:
+
+```bash
+docker run -d --name kirocrew \
+  -p 127.0.0.1:5476:5476 \
+  -v kirocrew-home:/home/kirocrew \
+  --security-opt apparmor=kirocrew-docker \
+  --security-opt seccomp=kirocrew-seccomp.json \
+  ghcr.io/kirodotdev/kirocrew:stable
+```
+
+In compose, the line is `- apparmor:kirocrew-docker`.
+
+Do not set the sysctl to `0` instead: that removes the restriction for every
+program on the host. `kirocrew doctor` inside the container names
+`kirocrew service install` for this case. That command is for an install on the
+host and does not help in a container.
 
 ### Kubernetes and AppArmor
 

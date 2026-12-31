@@ -52,8 +52,11 @@ services:
       # explicitly accept container-as-only-boundary by setting this to 1.
       # Alternative: use the custom seccomp profile to enable the inner
       # sandbox (adds unconditional unshare/clone/mount/umount2 allows to the Docker
-      # default; see docs/guides/docker.md "Sandbox troubleshooting"):
+      # default; see docs/guides/docker.md "Sandbox troubleshooting"). A host
+      # with AppArmor needs the apparmor line too; on Ubuntu 23.10 or newer it
+      # names the host profile that guide installs, kirocrew-docker:
       #   security_opt:
+      #     - apparmor:unconfined
       #     - seccomp:./docker/seccomp/kirocrew-seccomp.json
       KIROCREW_ALLOW_UNSANDBOXED: ${KIROCREW_ALLOW_UNSANDBOXED:-}
       # `restart:` above makes Docker this gateway's supervisor, so on releases
