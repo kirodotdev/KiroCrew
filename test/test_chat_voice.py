@@ -1516,11 +1516,6 @@ class TestVoiceSystemVoices:
         app.router.add_get("/api/voice/system-voices", api_voice_system_voices)
         return app
 
-    @pytest.fixture(autouse=True)
-    def _clear_cache(self, monkeypatch):
-        monkeypatch.setattr("kiro_crew.dashboard.chat_voice._system_voices_cache", None)
-        monkeypatch.setattr("kiro_crew.dashboard.chat_voice._system_voices_cache_ts", 0)
-
     @pytest.mark.asyncio
     async def test_no_engine_reports_unavailable_without_probing(self, tmp_path, monkeypatch):
         """A host with no engine answers before spawning anything.
@@ -1533,7 +1528,7 @@ class TestVoiceSystemVoices:
             "kiro_crew.dashboard.chat_voice.resolve_system_tts_async", AsyncMock(return_value=None)
         )
         probe = AsyncMock(return_value=[])
-        monkeypatch.setattr("kiro_crew.dashboard.chat_voice.list_system_voices", probe)
+        monkeypatch.setattr("kiro_crew.voice_reply.list_system_voices", probe)
 
         async with TestClient(TestServer(self._app(tmp_path))) as client:
             resp = await client.get("/api/voice/system-voices")
@@ -1549,7 +1544,7 @@ class TestVoiceSystemVoices:
             AsyncMock(return_value=("say", "/usr/bin/say")),
         )
         monkeypatch.setattr(
-            "kiro_crew.dashboard.chat_voice.list_system_voices",
+            "kiro_crew.voice_reply.list_system_voices",
             AsyncMock(return_value=[{"id": "Alex", "name": "Alex", "language": "en-US"}]),
         )
 
@@ -1574,7 +1569,7 @@ class TestVoiceSystemVoices:
         # whether it came from the cache.
         alex = {"id": "Alex", "name": "Alex", "language": "en-US"}
         probe = AsyncMock(side_effect=[[], [alex]])
-        monkeypatch.setattr("kiro_crew.dashboard.chat_voice.list_system_voices", probe)
+        monkeypatch.setattr("kiro_crew.voice_reply.list_system_voices", probe)
 
         async with TestClient(TestServer(self._app(tmp_path))) as client:
             first = await (await client.get("/api/voice/system-voices")).json()
@@ -1592,7 +1587,7 @@ class TestVoiceSystemVoices:
             AsyncMock(return_value=("say", "/usr/bin/say")),
         )
         monkeypatch.setattr(
-            "kiro_crew.dashboard.chat_voice.list_system_voices",
+            "kiro_crew.voice_reply.list_system_voices",
             AsyncMock(side_effect=RuntimeError("boom")),
         )
 

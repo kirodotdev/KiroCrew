@@ -99,7 +99,7 @@ from kiro_crew.acp.kas_pin import (  # noqa: F401 - the default pin is re-export
     host_pin_version,
     pinned_version,
 )
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import fsync_dir, replace_with_retry
 from kiro_crew.config.paths import data_home
 from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
 
@@ -1001,6 +1001,17 @@ def install_bundle(
                 "acp_server_size": acp_server.stat().st_size,
             },
         )
+        # On disk before the version's name points at it: a power cut soon after would
+        # leave a cut-off Node there, which reads as installed and never starts.
+        # Deferred: only an install needs it, and every start imports this module.
+        from kiro_crew.apps.tree_sync import sync_tree
+
+        try:
+            sync_tree(staging)
+        except OSError as exc:
+            raise KasBundleError(
+                f"KAS {manifest.version} could not be put on disk under {root}: {exc}"
+            ) from exc
         # Only now, with the replacement fetched, verified and probed, does an
         # existing directory at this version go, and only on --force: a fetch,
         # extraction or probe failure above leaves the working engine untouched.
@@ -1035,6 +1046,9 @@ def install_bundle(
             if retired is not None and not final.exists():
                 os.rename(retired, final)
             raise
+        # The new name too, before the old engine goes. Published already, so a disk that
+        # refuses is logged and not reported as a failed install.
+        fsync_dir(root, best_effort=True)
         if retired is not None:
             shutil.rmtree(retired, ignore_errors=True)
     except BaseException:

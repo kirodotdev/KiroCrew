@@ -305,7 +305,10 @@ async def test_past_the_deadline_the_pick_is_expired_and_the_next_begin_sweeps_i
     again = await service.begin_profile_choice()
     assert list(service._pending) == [again["login_id"]]
     service._pending[again["login_id"]].choice_deadline = pending.choice_deadline
-    assert await service.poll_device(again["login_id"], _FRA) == {"status": "expired"}
+    assert await service.poll_device(again["login_id"], _FRA) == {
+        "status": "expired",
+        "code": "profile_choice_expired",
+    }
     assert _stored(tmp_path).profile_arn == _US
 
 
@@ -369,7 +372,9 @@ async def test_control_planes_that_refuse_offer_no_choice(tmp_path):
 @pytest.mark.asyncio
 async def test_a_control_plane_that_is_down_is_a_502_and_offers_no_choice(tmp_path):
     _signed_in(tmp_path)
-    service, _ = _service(tmp_path, responses=[_FailingResp(aiohttp.ClientConnectionError("down"))])
+    service, _ = _service(
+        tmp_path, responses=[_FailingResp(aiohttp.ClientConnectionError("down"))] * 2
+    )
     resp = await kas_login.api_kas_login_begin_profile_choice(_FakeRequest(service))
     assert resp.status == 502
     assert json.loads(resp.text)["code"] == "auth_service_unreachable"

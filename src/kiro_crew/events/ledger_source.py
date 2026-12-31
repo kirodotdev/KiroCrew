@@ -36,7 +36,6 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from kiro_crew import irq, ledger_wake
-from kiro_crew.autonudge_service.gate import _IDLE_LEDGER_QUIET_FLOOR, _MAX_QUIET_STREAK
 from kiro_crew.autonudge_service.patrol_floor import _PATROL_BACKSTOP_SECS, _STAMP_SKEW_SECS
 from kiro_crew.conductor_patrol import PATROL_INTERVAL_SECS
 from kiro_crew.events.ledger_shadow_store import (
@@ -48,6 +47,7 @@ from kiro_crew.events.ledger_shadow_store import (
     ShadowStore,
     Wake,
 )
+from kiro_crew.monitoring.gated_rules import _IDLE_LEDGER_QUIET_FLOOR, _MAX_QUIET_STREAK
 from kiro_crew.probes import ledger_floor_check
 from kiro_crew.probes import work_ledger as ledger_probe
 

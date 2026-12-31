@@ -157,7 +157,32 @@ class TestRuleFamilies(gate_script_checks.SelfTestPasses):
         # A parse failure reading as "zero violations" would invite a baseline
         # prune that deletes the file's real entry.
         with pytest.raises(SyntaxError):
-            self._lines("def broken(:\n")
+            self._lines("def broken(:\n    subprocess.run(x, text=True)\n")
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "def broken(:\n",
+            "def broken(:\n    subprocess.run(x)\n",
+            "def broken(:\n    render(x, text=True)\n",
+        ],
+    )
+    def test_a_file_that_cannot_hold_a_violation_is_not_parsed(self, source: str) -> None:
+        """Parsing every file took most of this gate's two minutes."""
+        assert self._lines(source) == []
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            "subprocess.run(x, text = True)",
+            "subprocess.run(x, text  # why\n    =True)",
+            "subprocess.run(x, **{'universal_newlines': True})",
+            'subprocess.run(x, **{"text" : True})',
+        ],
+    )
+    def test_no_spelling_of_the_text_key_slips_past_the_first_look(self, call: str) -> None:
+        with pytest.raises(SyntaxError):
+            self._lines(f"def broken(:\n    {call}\n")
 
 
 class TestVerdicts:

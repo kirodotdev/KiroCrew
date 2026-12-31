@@ -284,6 +284,13 @@ PRODUCERS: list[tuple[str, str | None, str | None, bool, bool]] = [
     ("queue drain: sub-agent health notice", "inject", "subagent_health", False, True),
     ("queue drain: webhook message", "inject", "webhook", False, True),
     ("terminal command ended", "inject", "terminal_run", False, True),
+    (
+        "change card answered, or a restart card's restart over",
+        "inject",
+        "card_result",
+        False,
+        True,
+    ),
     ("approval card answered after its turn", "inject", "approval_answered", False, True),
     ("queue drain: workflow follow-up", "inject", "workflow", False, True),
     ("queue drain: Resume or restart resume", "inject", "recovery", False, True),

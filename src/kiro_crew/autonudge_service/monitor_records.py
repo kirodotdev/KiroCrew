@@ -26,6 +26,7 @@ from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Awaitable, Callable, Iterator, Mapping, Sequence
 
 from kiro_crew import autonudge_stop_log
+from kiro_crew.autonudge_service import schedule_bridge
 from kiro_crew.autonudge_service.maintenance import (
     _DurabilityDrain,
     _maintenance_lock,
@@ -57,6 +58,7 @@ from kiro_crew.autonudge_service.timers import (
     _drained_bookkeeping,
     _run_admitted_transaction,
 )
+from kiro_crew.monitoring import transitions
 from kiro_crew.monitoring.also_wake import (
     apply_also_wake_results,
     claim_also_wake,
@@ -64,14 +66,7 @@ from kiro_crew.monitoring.also_wake import (
     release_undelivered_also_wake,
     replace_also_wake_on,
 )
-from kiro_crew.monitoring.decision import (
-    decide_monitor,
-    monitor_budget_reason,
-    monitor_stall_reason,
-    monitor_supplemental_stop_reason,
-    stamp_monitor_alerted,
-)
-from kiro_crew.monitoring.github_provider_errors import is_unattempted_probe
+from kiro_crew.monitoring.decision import monitor_budget_reason
 from kiro_crew.monitoring.limits import validate_runtime_secs
 from kiro_crew.monitoring.models import (
     MONITOR_BUSY_RETRY_SECS,
@@ -81,8 +76,6 @@ from kiro_crew.monitoring.models import (
     MONITOR_RETARGET_IN_FLIGHT,
     MONITOR_STATE_VERSION,
     MONITOR_STOP_AGENT,
-    MONITOR_STOP_APPROVAL_STALL,
-    MONITOR_STOP_COMPLETION_UNAVAILABLE,
     MONITOR_STOP_SESSION_CLOSE,
     MONITOR_STOP_SESSION_UNAVAILABLE,
     MONITOR_STOP_USER,
@@ -92,7 +85,6 @@ from kiro_crew.monitoring.models import (
     MonitorCreationSurface,
     MonitorDecision,
     MonitorDispatchResult,
-    MonitorObservationStatus,
     MonitorOutcome,
     MonitorProbeResult,
     MonitorState,
@@ -251,7 +243,10 @@ async def _add_monitor_locked(
                     "session changed before monitor arm committed",
                     reason=NudgeAdmissionReason.SESSION_CHANGED,
                 )
-            existing = self._find_by_slot(slot_key)
+            # One loop per chat across both stores (``schedule_bridge.occupant``).
+            existing, hidden, held = schedule_bridge.occupant(
+                self, slot_key, replace_existing=replace_existing, replace_stopped=replace_stopped
+            )
             if expected_existing_monitor_id is not None:
                 existing_monitor = existing.monitor if existing is not None else None
                 if (
@@ -382,7 +377,7 @@ async def _add_monitor_locked(
             replacement_payload = {
                 "version": _STORE_VERSION,
                 "loops": self._serialized_loops(
-                    skip={existing.id} if existing is not None else None,
+                    skip={row.id for row in (existing, hidden) if row is not None} or None,
                     extra=[loop],
                 ),
             }
@@ -421,6 +416,7 @@ async def _add_monitor_locked(
                     deepcopy(loop),
                     False,
                 )
+            await schedule_bridge.vacate(self, hidden, held)
             self._loops[loop.id] = loop
             if self._on_monitor_tick is not None:
                 self._arm_from_deadline(loop)
@@ -581,33 +577,10 @@ async def apply_monitor_probe(
             return MonitorVerdict(decision=MonitorDecision.NO_CHANGE)
         else:
             apply_also_wake_results(staged_state, also_wake_results or {}, now=now)
-            verdict = decide_monitor(staged_state, result.observation, now=now)
+            # The state change every driver makes (``monitoring.transitions``).
+            verdict = transitions.record_probe(staged_state, result, now=now)
             decision = verdict.decision
-            staged_state.probe_count += 1
-            staged_state.last_probe_at = now
-            staged_state.last_decision = decision
             observation = result.observation
-            staged_state.last_observation_status = observation.status
-            staged_state.last_observation_reason_code = observation.reason_code
-            provider_error = observation.provider_error or observation.supplemental_provider_error
-            if is_unattempted_probe(observation):
-                # An unattempted probe moves neither counter, as in
-                # ``shadow.apply_monitor_probe``: the finite provider-error budget
-                # measures HOST refusals, so charging a skipped request lets a
-                # shared cooldown retire a healthy watch, and clearing the streak
-                # lets an outage interleaved with skips never retire it.
-                pass
-            elif provider_error is not None:
-                staged_state.provider_error_count += 1
-                staged_state.consecutive_provider_errors += 1
-                staged_state.last_provider_error = provider_error
-            else:
-                staged_state.consecutive_provider_errors = 0
-                staged_state.last_provider_error = None
-            if observation.status is not MonitorObservationStatus.PROVIDER_ERROR:
-                staged_state.last_observation = deepcopy(result.canonical)
-                staged_state.last_fingerprint = observation.fingerprint
-                staged_state.last_observed_at = now
 
             if decision in {MonitorDecision.NO_CHANGE, MonitorDecision.RECORD_ONLY}:
                 self._set_monitor_deadline(staged, now + staged_state.cadence_secs)
@@ -620,16 +593,7 @@ async def apply_monitor_probe(
                 )
                 self._set_monitor_deadline(staged, now + retry)
             elif decision is MonitorDecision.WAKE_ACTIONABLE:
-                staged_state.last_wake_fingerprint = observation.fingerprint
-                staged_state.last_wake_reason_code = observation.reason_code
-                # Record that a wake was DECIDED for the conditions it
-                # delivers, next to the persist so the stamp cannot outlive
-                # its write: the re-alert interval is measured from here.
-                # decide_monitor only READS this map. The engine owns which
-                # conditions the wake covered, so it owns the keying too.
-                stamp_monitor_alerted(staged_state, now=now)
-                staged_state.wake_in_flight = True
-                staged_state.wake_delivery = None
+                transitions.claim_wake(staged_state, observation)
                 self._set_monitor_deadline(staged, 0.0)
             elif decision is MonitorDecision.STOP_BUDGET:
                 reason = monitor_budget_reason(staged_state, now=now)
@@ -637,18 +601,7 @@ async def apply_monitor_probe(
             else:
                 staged.active = False
                 self._set_monitor_deadline(staged, 0.0)
-                staged_state.outcome = (
-                    MonitorOutcome.SUCCESS
-                    if decision is MonitorDecision.STOP_SUCCESS
-                    else MonitorOutcome.BLOCKED
-                )
-                staged_state.stopped_reason = (
-                    monitor_stall_reason(staged_state, now=now)
-                    or monitor_supplemental_stop_reason(observation)
-                    or observation.reason_code
-                    or "monitor_blocked"
-                )
-                staged_state.stopped_at = now
+                transitions.stop_on_verdict(staged_state, decision, observation, now=now)
             if claim_also_wake(staged_state, decision):
                 verdict = MonitorVerdict(
                     decision=MonitorDecision.WAKE_ACTIONABLE, entries=verdict.entries
@@ -1277,23 +1230,7 @@ async def _record_monitor_turn_completion_admitted(
             if staged.approval_stalled
             else completion.disposition
         )
-        if staged_state.wake_delivery is not MonitorDispatchResult.DISPATCHED:
-            staged_state.wake_count += 1
-        staged_state.wake_in_flight = False
-        staged_state.wake_delivery = None
-        staged_state.also_wake_claim = {}
-        staged_state.completion_evidence_deadline = 0.0
-        staged_state.last_completion_fingerprint = completion.fingerprint
-        staged_state.last_completion_disposition = disposition
-        staged_state.last_completed_at = completion.completed_ts
-        staged_state.agent_turns += 1
-        if completion.input_tokens is None or completion.output_tokens is None:
-            staged_state.token_usage_known = False
-        if completion.input_tokens is not None:
-            staged_state.input_tokens += completion.input_tokens
-        if completion.output_tokens is not None:
-            staged_state.output_tokens += completion.output_tokens
-        reason = monitor_budget_reason(staged_state, now=completion.completed_ts)
+        reason = transitions.charge_completion(staged_state, completion, disposition)
         if staged_state.outcome is not None:
             self._set_monitor_deadline(staged, 0.0)
         elif reason:
@@ -1305,9 +1242,7 @@ async def _record_monitor_turn_completion_admitted(
         elif disposition is MonitorActionDisposition.APPROVAL_STALL:
             staged.active = False
             self._set_monitor_deadline(staged, 0.0)
-            staged_state.outcome = MonitorOutcome.BLOCKED
-            staged_state.stopped_reason = MONITOR_STOP_APPROVAL_STALL
-            staged_state.stopped_at = completion.completed_ts
+            transitions.stop_on_approval_stall(staged_state, stopped_at=completion.completed_ts)
         elif staged.active:
             self._set_monitor_deadline(
                 staged,
@@ -1337,9 +1272,7 @@ def _apply_monitor_budget_stop(
         return
     loop.active = False
     self._retain_accepted_terminal_completion(loop, stopped_at=stopped_at)
-    state.outcome = MonitorOutcome.BUDGET
-    state.stopped_reason = reason
-    state.stopped_at = stopped_at
+    transitions.stop_on_budget(state, reason, stopped_at=stopped_at)
 
 
 def _apply_monitor_user_stop(
@@ -1582,11 +1515,7 @@ async def record_monitor_dispatched(
         staged = deepcopy(loop)
         staged_state = staged.monitor
         assert staged_state is not None
-        deadline = now + MONITOR_COMPLETION_EVIDENCE_TIMEOUT_SECS
-        if staged_state.wake_delivery is not MonitorDispatchResult.DISPATCHED:
-            staged_state.wake_count += 1
-        staged_state.wake_delivery = MonitorDispatchResult.DISPATCHED
-        staged_state.completion_evidence_deadline = deadline
+        deadline = transitions.mark_dispatched(staged_state, now=now)
         self._set_monitor_deadline(staged, deadline)
         await self._persist_staged_monitor_locked(loop, staged)
         if loop.id in self._firing:
@@ -1628,15 +1557,8 @@ async def record_monitor_completion_evidence_unavailable(
         staged = deepcopy(loop)
         staged_state = staged.monitor
         assert staged_state is not None
-        staged_state.wake_in_flight = False
-        staged_state.wake_delivery = None
-        staged_state.also_wake_claim = {}
-        staged_state.completion_evidence_deadline = 0.0
-        if not terminal:
+        if transitions.completion_unavailable(staged_state, now=now):
             staged.active = False
-            staged_state.outcome = MonitorOutcome.BLOCKED
-            staged_state.stopped_reason = MONITOR_STOP_COMPLETION_UNAVAILABLE
-            staged_state.stopped_at = now
         self._set_monitor_deadline(staged, 0.0)
         await self._persist_staged_monitor_locked(loop, staged)
         self._cancel_timer(loop.id)

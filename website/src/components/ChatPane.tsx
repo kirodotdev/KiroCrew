@@ -21,6 +21,7 @@ import { RunInTerminalOriginSlot } from './runInTerminalScope'
 import type { VirtualTranscriptHandle } from '../app-sdk/ChatMessageList'
 import { EdgeFade, JumpToBottomButton } from '../app-sdk/ChatScrollChrome'
 import { createTranscriptVersioner } from '../chat-core/transcript/transcriptVersion'
+import { useAnswerAtEnd } from '../decisionCards/useAnswerAtEnd'
 import { DOCK_CLEARANCE_PX, useComposerDockMetrics } from '../pages/chat/composerDockMetrics'
 import ChatInput from './ChatInput'
 import { DeliveryWarningStrip } from './DeliveryWarningStrip'
@@ -125,7 +126,9 @@ import { ChatPaneAgentMenu, ChatPaneModelMenu, ChatPaneProjectMenu } from './Cha
 import { useChatPaneSend } from './useChatPaneSend'
 import { useChatPaneStop, useChatPaneRunSync } from './useChatPaneTurnControl'
 import { useChatPaneContinue } from './useChatPaneContinue'
-import { useChatPaneRenderers, ChatPaneAboveRows } from './ChatPaneTranscript'
+import { useChatPaneRenderers, useCrewmateMessageJump, ChatPaneAboveRows } from './ChatPaneTranscript'
+import { PinNotices, pinNoticeText } from '../pages/chat/pinNotices'
+import { admissionFields } from '../pages/chat/shared-crew/useQueuedLabel'
 import { useQuoteJump } from '../pages/chat/useQuoteJump'
 import { useSearchHitWalk } from '../pages/chat/useSearchHitWalk'
 import SearchHighlightContext from '../hooks/SearchHighlightContext'
@@ -184,6 +187,8 @@ export default function ChatPane({
   hideEmptyHint,
   noSignIn = false,
   openSideChat,
+  onShowPins,
+  hostPinError,
   leading,
   onFileOpen,
   onFolderOpen,
@@ -230,11 +235,12 @@ export default function ChatPane({
   const listRef = useRef<VirtualTranscriptHandle | null>(null)
   const [isAtBottom, setIsAtBottom] = useState(true)
   const scrollToBottom = useCallback(() => { listRef.current?.scrollToBottom() }, [])
+  const noteReaderScroll = useAnswerAtEnd({ slot: slotKey, isAtBottom, scrollerRef, listRef })
   // A wheel or touch move on the pinned prompt card is forwarded to the
   // scroller, so the scroller's own listeners never see it. Tell the pane's
   // older-history walk it was the reader, or a flick on the card that reaches
   // the top would never load earlier messages.
-  const noteReaderInput = useCallback(() => { listRef.current?.noteReaderInput?.() }, [])
+  const noteReaderInput = useCallback(() => { listRef.current?.noteReaderInput?.(); noteReaderScroll() }, [noteReaderScroll])
   // Pinned-prompt banner — the same hook the main chat's transcript controller
   // wears (chat-core P5-d). The list to index comes from ChatMessageList
   // (`onDisplayItems` turns its row indexing on); with only the viewport
@@ -1010,7 +1016,7 @@ export default function ChatPane({
     }),
     [paneProjectSwitchOff, anchorProjectBtn, setProjectPickerOpen],
   )
-  const { listMessages, renderers, unfold, liveSessionKey } = useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, appInPanel, onOpenApp, onSessionOpen, sessions, activeSession, messages, foldBefore, resume, noSignIn, revealActions: voiceRecoverySlot === slotKey, linkPreviews: dashCfg?.link_previews === true, onSwitchProject, onOpenProjectPicker })
+  const { listMessages, renderers, unfold, liveSessionKey, pinError, clearPinError } = useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, appInPanel, onOpenApp, onSessionOpen, sessions, activeSession, messages, admissionRows: allMessages, admission: crewmate ? admissionFields(paneSlot) : undefined, foldBefore, resume, noSignIn, revealActions: voiceRecoverySlot === slotKey, linkPreviews: dashCfg?.link_previews === true, onSwitchProject, onOpenProjectPicker, onShowPins })
   // ⌘F / Ctrl+F opens the chat's history search while this pane offers it.
   const search = useMessageSearch(slotKey, findInChat)
   const { open: openSearch, close: closeSearch } = search
@@ -1038,7 +1044,7 @@ export default function ChatPane({
   // jump above (unfold, glide, ring); one not held yet pages older history in
   // through the pane's own walk until it arrives.
   const { jumpToMessage: landHit, say: sayHitNotice } = quoteJump
-  const { showHit } = useSearchHitWalk({
+  const { showHit, walking: hitWalking } = useSearchHitWalk({
     messages,
     older: {
       hasMore: olderHasMore,
@@ -1060,6 +1066,7 @@ export default function ChatPane({
     setHistoryLoadError(null)
     showHit({ ts: hit.ts, mid: hit.mid })
   }, [showHit])
+  useCrewmateMessageJump(crewmate ? slotKey : undefined, showHit, hitWalking, allMessages)
   // The search's text, marked in this pane's rows while the search is open.
   const [historyTerm, setHistoryTerm] = useState('')
   const historyHighlight = useMemo(() => ({
@@ -1328,9 +1335,9 @@ export default function ChatPane({
             renderers={renderers} liveSessionKey={liveSessionKey} drivingRuns={crewmate ? undefined : drivingRuns}
             hideCardOwnedOAuth={connectionsUiOn}
             // No "Ask the agent" on this list's notices: the hand-off navigates
-            // away and unmounts the pane. Its composer text, files and pastes are
-            // parked per slot (useChatPaneDraft), but a staged message quote
-            // (useMessageQuote) lives only in this pane's state and would be lost.
+            // away and unmounts the pane. Its composer is parked per slot
+            // (useChatPaneDraft), but a Split View pane (`draftHost`) neither parks nor
+            // hands back a staged message quote, so that would be lost.
             handOff={false}
             onDisplayItems={onDisplayItems}
             hiddenRow={pinHiddenRow}
@@ -1426,6 +1433,7 @@ export default function ChatPane({
                       statusLabel={paneEnvironmentStart}
                       running={running || !!paneSlot?.running}
                       admissionQueued={!!paneSlot?.admission_queued}
+                      sessionStarting={!!paneSlot?.session_starting}
                       stopping={stopUnderWay}
                       state={streamState}
                       lastRole={messages[messages.length - 1]?.role ?? ''}
@@ -1551,6 +1559,8 @@ export default function ChatPane({
 
         {/* The composer's notices are kept clear like the composer itself. */}
         <div data-testid="chat-pane-composer-notices" {...GUIDE_KEEP_CLEAR}>
+        {/* A Bot's chat: its pins' failures, from a reply's menu or the host's Pins tab. */}
+        <PinNotices opaque {...pinNoticeText(pinError ?? hostPinError?.error ?? null)} onDismiss={() => { clearPinError(); hostPinError?.onDismiss() }} />
         {/* Opaque under the warn tint, as the main chat's jump notice is: it
             floats over the transcript rows passing under the dock. */}
         {quoteJump.notice && (

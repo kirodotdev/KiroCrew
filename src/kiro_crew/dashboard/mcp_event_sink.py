@@ -86,6 +86,7 @@ def _permitted_for(
         *,
         audit: bool = False,
         to: Optional[str] = None,
+        tool: Optional[str] = None,
     ) -> Optional[bool]:
         """The ``mcp`` ceiling for *server* with the maker's own agent and app, the ones it
         subscribed under (*binding*), so a row is judged as its maker whatever tab is open
@@ -120,7 +121,7 @@ def _permitted_for(
         from kiro_crew.dashboard.mcp_owned_watch import owned_watch_permitted
 
         return await owned_watch_permitted(
-            state(), session_key, server, agent, app, audit=audit, to=to
+            state(), session_key, server, agent, app, audit=audit, to=to, tool=tool
         )
 
     return permitted
@@ -145,25 +146,6 @@ def binding_of(slot: Any) -> tuple[str, str]:
     return (binding[0], binding[3])
 
 
-def _gone_for(state: Callable[[], Any]) -> Callable[[str], Any]:
-    async def gone(address: str) -> bool:
-        """Whether the conversation *address* names was deleted or replaced for good."""
-        from kiro_crew.channel_host import bot_inbox
-        from kiro_crew.scheduling.chat_wakes import _GONE_SECS, _is_gone, conversation_in
-
-        slug = bot_inbox.slug_in(address)
-        if slug is not None:
-            # A Bot's address goes with its Bot: deleted for good, its rows end.
-            return await asyncio.to_thread(bot_inbox.bot_is_gone, slug)
-        current = state()
-        chat = conversation_in(address)
-        if current is None or chat is None:
-            return False
-        return await asyncio.to_thread(_is_gone, current, chat, float(_GONE_SECS))
-
-    return gone
-
-
 class McpEvents:
     """The MCP source of one gateway and the servers its sessions may ask about."""
 
@@ -174,8 +156,11 @@ class McpEvents:
         servers: Callable[[], frozenset[str]],
         owned: frozenset[str] = frozenset(),
         bots: Any = None,
+        events: Optional[LocalEvents] = None,
     ):
         self.source = source
+        #: The rows' store, which :meth:`forget` reads.
+        self.events = events
         self.holders = holders
         self.servers = servers
         #: The servers the gateway owns and offers (``mcp_gateway.owned_targets``).
@@ -183,7 +168,24 @@ class McpEvents:
         #: The Bot handler, which takes what is sent to a Bot's address.
         self.bots = bots
 
+    async def forget(self, to: str) -> int:
+        """End every MCP event row that sends to the address *to*, with everything its
+        outbox still holds, through the source's own cancel, so its holder lets go too: how
+        many. The Receiver calls it for a chat that is gone; it decides nothing, and a second
+        call ends none."""
+        if self.events is None:
+            return 0
+        rows = await asyncio.to_thread(self.events.all_rows)
+        ended = 0
+        for row in rows:
+            if row["to"] == to and await self.source.cancel(row["made_by"], to, row["id"]):
+                ended += 1
+        return ended
+
     async def close(self) -> None:
+        from kiro_crew.dashboard import mcp_watch_turns
+
+        mcp_watch_turns.unbind(self.source)
         await self.source.close()
         await self.holders.close()
         if self.bots is not None:
@@ -217,18 +219,27 @@ async def start_mcp_events(
             "off); MCP event subscriptions stay off"
         )
         return None
+    from kiro_crew.channel_host import chat_gone
     from kiro_crew.channel_host.bot_inbox import BotInbox
 
     bots = BotInbox(orch, lambda: getattr(orch, "_wakes", None))
     inbox = ChatInbox(lambda: getattr(orch, "_wakes", None), bots)
     # Opened off the loop: another connection may hold the file's write lock.
     events = await asyncio.to_thread(LocalEvents, store_path(home), inbox)
+    from kiro_crew.dashboard import mcp_watch_turns
+
     source = McpSource(
         events,
         build_event=signed_event,
         permitted=_permitted_for(lambda: orch.dashboard_state, owned),
-        gone=_gone_for(lambda: orch.dashboard_state),
+        # The Receiver decides whether the row's chat is gone.
+        gone=functools.partial(chat_gone.address_gone, lambda: orch.dashboard_state),
         async_send=inbox,
+        on_watch_stop=mcp_watch_turns.stop_notice(orch),
+        on_watch_notice=mcp_watch_turns.watch_notice(orch),
+        compose_wake=mcp_watch_turns.wake_body,
+        turn_running=mcp_watch_turns.holds,
+        on_watch_ended=mcp_watch_turns.watch_ended,
     )
     holders = EventHolders(
         socket_path,
@@ -241,8 +252,17 @@ async def start_mcp_events(
         ),
     )
     source.bind(holders)
-    found = McpEvents(source, holders, servers, owned, bots)
+    found = McpEvents(source, holders, servers, owned, bots, events)
+    # A pull request watch's wake turn reports its start and end to its row, through
+    # the one observer pair the process keeps: bound first, as a start sends the wakes
+    # its outbox kept.
     try:
+        await mcp_watch_turns.bind(
+            source,
+            store_path(home).parent / mcp_watch_turns.ENDS_FILE,
+            mcp_watch_turns.held_notice(orch),
+            events_on=functools.partial(_events_switch, orch),
+        )
         await source.start()
         await bots.start()
     except BaseException:
@@ -251,6 +271,14 @@ async def start_mcp_events(
         raise
     state._mcp_events = found
     return found
+
+
+def _events_switch(orch: Any) -> bool:
+    """MCP event subscriptions as the broker reads them (``config_in_force``: the live
+    snapshot, else the boot config when its ``mcp_gateway`` section is degraded)."""
+    from kiro_crew.dashboard.mcp_subscription_switches import config_in_force
+
+    return bool(config_in_force(orch).mcp_gateway.event_subscriptions.enabled)
 
 
 # -- the agent's calls ------------------------------------------------------

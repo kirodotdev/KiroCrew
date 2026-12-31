@@ -128,6 +128,7 @@ def _deny_trust_pattern(name: str, request_id: str, action: str, code: str) -> w
         "approval_not_slot_owned": "command-scoped trust requires a live slot approval",
         "ttl_unsupported": "only a command or command-family grant can be timed",
         "ttl_invalid": "ttl_seconds must be a whole number of seconds from 1 to 86400",
+        "reads_not_offered": "a call the safety check flagged is answered on its own",
     }
     return web.json_response({"error": errors[code], "code": code}, status=400)
 
@@ -313,6 +314,11 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
         return denied
     if isinstance(request_id, str) and request_id in _pending_elicitation_ids(slot):
         return _elicitation_not_an_approval()
+    if action == "approved_trust_reads":
+        # What this route makes of a Reads press once that was checked: no caller sends it.
+        return web.json_response(
+            {"error": "invalid approval target", "code": "invalid_approval_target"}, status=400
+        )
     strict_native = "origin" in body
     # The one owner a strict native decide resolves on (``_strict_native_owner``).
     strict_owner: _ChatSlot | None = None
@@ -542,6 +548,9 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     grantable = (
         _get_pattern_from_pending(owner, request_id, "trust_grantable") if action == "trust" else ""
     )
+    if action == "trust_reads" and _get_pattern_from_pending(owner, request_id, "safety_flagged"):
+        # Its card offers no Reads, which would take the chat off the check that flagged it.
+        return _deny_trust_pattern(name, request_id, action, "reads_not_offered")
     #: The pick of this press, undone below if the press does not settle the card.
     card_pick: Callable[[], None] | None = None
     if fut and not fut.done() and (action == "trust_reads" or grantable == "1"):
@@ -579,6 +588,8 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
                 mode_scope.note_own_pick(state, owner, True)
             owner._trust = True
             owner._trust_owner_set = card_owner_set
+            if card_owner_set and not delegated:
+                mode_scope.keep_own_mode(state, owner, "trust")
             # A person chose this slot's mode: its creator's changes stop reaching it.
             owner._posture_inherited = False
             # A conductor card's "Trust this worker" is marked: it is not kept across a
@@ -852,6 +863,9 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
         chat_trust_restart.note_mode_pick(state, owner, "trust_reads")
         if card_owner_set:
             mode_scope.note_own_pick(state, owner, True)
+            if not delegated:
+                # The turn turns Reads on once it takes the answer.
+                mode_scope.keep_own_mode(state, owner, "trust_reads")
     # Persist resolved state into the permission message so it survives tab
     # switches — on the owner slot, whose messages hold the permission card.
     # Flagging the slot dirty is required for it to survive a RESTART too: the

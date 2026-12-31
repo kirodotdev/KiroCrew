@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew import kiro_cli
 from kiro_crew.agent_sdk.kas_floor_wait import note_warm_pool_start_failed, warm_pool_start_held
+from kiro_crew.agent_sdk.start_tries import one_try
 from kiro_crew.config.loader import resolve_agent_identity
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
 from kiro_crew.mcp_hot_reload import live_sessions_apply_mcp_live, mark_reinjecting_providers
@@ -751,7 +752,9 @@ class WarmSessionPool:
         """Schedule a refill task owned by the facade."""
         if not self._pool_size:
             return
-        task = asyncio.create_task(self._owner._fill_warm_pool())
+        # A claim schedules it too. That claim starts its own chat again, never the pool.
+        with one_try(None):
+            task = asyncio.create_task(self._owner._fill_warm_pool())
         self._owner._background_tasks.add(task)
         task.add_done_callback(self._owner._background_tasks.discard)
 

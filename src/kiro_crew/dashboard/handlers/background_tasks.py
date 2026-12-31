@@ -22,6 +22,7 @@ from aiohttp import web
 
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.agent_sdk.background_job_contract import started_with_jobs
+from kiro_crew.dashboard import background_stop_notices as stop_notices
 from kiro_crew.dashboard import background_tasks as dash_bt
 
 logger = logging.getLogger(__name__)
@@ -243,6 +244,33 @@ async def _live_task(
     return slot, provider, task, None
 
 
+async def _cancel_jobs(
+    request: web.Request, provider: Any, params: dict[str, Any], tasks: list[bt.BackgroundTask]
+) -> dict[str, Any] | None:
+    """KAS's answer to the cancel of *tasks* that *params* asks for, or None with no session.
+
+    The model is told first when a person asked, so the turn the job's end starts reads it,
+    and told again of a job the engine did not stop, or whose stop it did not confirm.
+    Raises :class:`bt.JobCallError`.
+    """
+    person = stop_notices.asked_by_person(request)
+    if person:
+        await stop_notices.tell_model_person_stop(provider, tasks)
+    answer = None
+    try:
+        answer = await bt.provider_job_call(
+            provider, bt.METHOD_JOB_CANCEL, params, _CANCEL_TIMEOUT_SECS
+        )
+    finally:
+        if person and answer is None:
+            await stop_notices.tell_model_still_runs(provider, [t.id for t in tasks])
+    if person and answer is not None:
+        # From the answer, not *tasks*: a job may have started since those were read.
+        unconfirmed = [r["job_id"] for r in _cancel_results(answer) if not r["confirmed"]]
+        await stop_notices.tell_model_still_runs(provider, unconfirmed, accepted=True)
+    return answer
+
+
 async def api_background_task_cancel(request: web.Request) -> web.Response:
     """POST: ask the engine to stop one task; the end arrives on the live channel."""
     _slot, provider, task, denied = await _live_task(request, "background_task_cancel", "cancel")
@@ -251,9 +279,7 @@ async def api_background_task_cancel(request: web.Request) -> web.Response:
     if task.status != bt.STATUS_RUNNING:
         return _error("That task is not running.", 409, "task_not_running")
     try:
-        answer = await bt.provider_job_call(
-            provider, bt.METHOD_JOB_CANCEL, {"jobId": task.id}, _CANCEL_TIMEOUT_SECS
-        )
+        answer = await _cancel_jobs(request, provider, {"jobId": task.id}, [task])
     except bt.JobCallError as exc:
         if exc.timed_out:
             # Named, so the dashboard can say the engine never confirmed the stop.
@@ -308,8 +334,8 @@ async def api_background_task_cancel_all(request: web.Request) -> web.Response:
     try:
         if can_cancel:
             try:
-                answer = await bt.provider_job_call(
-                    provider, bt.METHOD_JOB_CANCEL, {"all": True}, _CANCEL_TIMEOUT_SECS
+                answer = await _cancel_jobs(
+                    request, provider, {"all": True}, bt.STORE.running(session_id)
                 )
             except bt.JobCallError as exc:
                 if exc.timed_out:

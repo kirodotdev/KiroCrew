@@ -1304,6 +1304,21 @@ def name_grant_refusal(command: str, *, shell_loads_no_profile: bool = False) ->
     return None
 
 
+def environment_refuses(event: object) -> bool:
+    """Whether :func:`environment_refusal` refuses every grant for the shell call *event*.
+
+    For an approval card, which must not offer a choice that would be saved and then ask
+    again. A read that fails counts as refused: the card still takes a yes for this call.
+    """
+
+    no_profile = getattr(event, "shell_loads_no_profile", False) is True
+    try:
+        return environment_refusal(shell_loads_no_profile=no_profile) is not None
+    except Exception:
+        logger.exception("name-grant environment check failed")
+        return True
+
+
 def grants_never_hold(command: str, base_command: str) -> tuple[bool, bool]:
     """Which grants for *command* are refused every time: ``(exact, any arguments)``.
 

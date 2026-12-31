@@ -795,6 +795,7 @@ def remove_with_retry(
     retry_hint: str,
     attempts: int | None = None,
     file_only: bool = False,
+    expect: tuple[int, int] | None = None,
 ) -> None:
     """Remove a file or a directory tree, retrying the Windows sharing-violation window.
 
@@ -813,7 +814,10 @@ def remove_with_retry(
     *retry_hint* telling the user what to close before trying again. *attempts*
     caps the tries (``None``: about three seconds); ``1`` tries once and never sleeps.
     *file_only* makes every try a plain ``os.unlink``, which refuses a directory
-    found at *path* instead of removing its tree.
+    found at *path* instead of removing its tree. *expect* is the ``(st_dev, st_ino)``
+    of the entry the caller chose, compared right before every try: anything else that
+    has taken *path* by then is left alone. The check and the removal are two calls on
+    one name, so a swap between the two is not seen.
     """
     # atomic_write imports platform_compat, so this import cannot sit at module top.
     from kiro_crew.atomic_write import on_event_loop
@@ -821,6 +825,10 @@ def remove_with_retry(
     budget = _RMTREE_MAX_ATTEMPTS if attempts is None else attempts
     for attempt in range(budget):
         try:
+            if expect is not None:
+                found = os.lstat(path)
+                if (found.st_dev, found.st_ino) != expect:
+                    return
             if file_only:
                 os.unlink(path)
             elif is_link_or_junction(path):

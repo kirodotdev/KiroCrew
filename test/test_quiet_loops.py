@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.channel_host import deliver, inbox_worker, wake_rights
+from kiro_crew.channel_host import chat_gone, deliver, inbox_worker, wake_rights
 from kiro_crew.channel_host.wake_receiver import build
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
@@ -254,7 +254,7 @@ async def test_a_loop_job_is_no_schedule_of_the_chat(
         return "dashboard:tab-1"
 
     monkeypatch.setattr(chat_wakes, "session_key_of", session_key)
-    monkeypatch.setattr(chat_wakes, "governance_refusal", lambda *_a: None)
+    monkeypatch.setattr(chat_wakes, "governance_refusal", lambda *_a, **_k: None)
     wakes = await _started()
     try:
         job_id = await _loop(wakes)
@@ -664,12 +664,12 @@ async def test_a_gone_chat_loses_its_loop_jobs(
     key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """NU-A13: a chat whose transcript is gone for good takes its loops with it."""
-    monkeypatch.setattr(chat_wakes, "_is_gone", lambda *_a: True)
-    monkeypatch.setattr(chat_wakes, "_is_trashed", lambda _chat: False)
+    monkeypatch.setattr(chat_gone, "is_gone", lambda *_a: True)
+    monkeypatch.setattr(chat_gone, "is_trashed", lambda _chat: False)
     wakes = await _started()
     try:
         job_id = await _loop(wakes)
-        await wakes._forget(CHAT, wakes._orch.dashboard_state, chat_wakes._GONE_SECS)
+        await wakes.reader._forget(CHAT, wakes._orch.dashboard_state, chat_gone.GONE_SECS)
         assert wakes.cron is not None and wakes.cron.get_job(job_id) is None
         assert wakes.loops.store is not None and job_id not in wakes.loops.store.rows
     finally:
@@ -776,7 +776,7 @@ async def test_its_wake_in_a_closed_chat_waits_with_a_reminders_note(
     async def tell(_state: Any, at: Conversation, _wake_id: str, *, due: float, said: str):
         told.append((at, said))
 
-    monkeypatch.setattr(chat_wakes, "_is_gone", lambda _state, _chat, _late: False)
+    monkeypatch.setattr(chat_gone, "is_gone", lambda _state, _chat, _late: False)
     wakes = await _started()
     try:
         monkeypatch.setattr(wakes.reader._notes, "tell", tell)
@@ -1164,10 +1164,165 @@ async def test_a_gone_chat_kept_only_by_stopped_loops_frees_its_inbox(
         await _wake(wakes, job_id, chat)
         await wakes.loops.stop(job_id, "manual")
         await async_wait_until(lambda: not wakes.reader.reading(CHAT))
-        monkeypatch.setattr(chat_wakes, "_is_gone", lambda *_a: True)
-        monkeypatch.setattr(chat_wakes, "_is_trashed", lambda _chat: False)
-        assert await wakes.reclaim() == 1
+        monkeypatch.setattr(chat_gone, "is_gone", lambda *_a: True)
+        monkeypatch.setattr(chat_gone, "is_trashed", lambda _chat: False)
+        assert await wakes.reader.reclaim() == 1
         assert wakes.loops.jobs_of(CHAT) == []
+    finally:
+        await wakes.stop()
+
+
+# ── Cut off half way ──
+
+
+@pytest.mark.asyncio
+async def test_a_resume_whose_count_was_not_written_can_be_done_again(
+    key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its reason is cleared on disk before the count: the row says it is resuming, so the
+    next resume finishes it."""
+    monkeypatch.setattr(loops, "CAP_GRACE_SECS", 0.0)
+    wakes = await _started()
+    try:
+        job_id = await _loop(wakes, max_cycles=1)
+        await _wake(wakes, job_id, chat)
+        await async_wait_until(lambda: not _job(wakes, job_id).enabled)
+        real = loops._write_counts
+
+        def full(_counts: Any, _rows: Any) -> None:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(loops, "_write_counts", full)
+        # A resume that may run and is not saved says so, so its caller can tell it.
+        with pytest.raises(OSError):
+            await wakes.loops.resume(job_id)
+        row = wakes.loops.row(job_id)
+        assert row.stopped_reason == "" and row.resuming and not _job(wakes, job_id).enabled
+        monkeypatch.setattr(loops, "_write_counts", real)
+        assert await wakes.loops.resume(job_id)
+        assert _job(wakes, job_id).enabled and wakes.loops.wakes(job_id) == 0
+        assert not wakes.loops.row(job_id).resuming
+        # Done: a plain disabled row with no reason does not resume again.
+        assert await wakes.loops.resume(job_id) is False
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_release_still_starts_the_wake_it_owes(
+    key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The release's write and the owed wake run to their end, whoever cancels the caller."""
+    wakes = await _started()
+    try:
+        job_id = await _loop(wakes)
+        await wakes.loops.hold(job_id)
+        await wakes._fire(_next_occurrence(wakes, job_id))
+        assert wakes.loops.row(job_id).owed and chat.taken == []
+        gate, entered = threading.Event(), threading.Event()
+        real_write = loops.LoopRows.write
+
+        def slow(self: Any, text: str) -> None:
+            entered.set()
+            gate.wait(default_timeout())
+            real_write(self, text)
+
+        monkeypatch.setattr(loops.LoopRows, "write", slow)
+        asked: list[str] = []
+        real_wake = loops.Loops._wake_owed
+
+        async def wake_owed(self: Any, job: str) -> None:
+            asked.append(job)
+            await real_wake(self, job)
+
+        monkeypatch.setattr(loops.Loops, "_wake_owed", wake_owed)
+        released = asyncio.ensure_future(wakes.loops.release(job_id))
+        await async_wait_until(entered.is_set)
+        released.cancel()
+        gate.set()
+        with pytest.raises(asyncio.CancelledError):
+            await released
+        # The row owes nothing now, so only this start keeps the wake.
+        await async_wait_until(lambda: asked == [job_id])
+        await async_wait_until(lambda: len(chat.taken) == 1)
+        assert not wakes.loops.row(job_id).held and not wakes.loops.row(job_id).owed
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_whose_disable_did_not_land_is_recorded_by_the_next(
+    key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first stop saved its reason and the store refused the disable: the next stop
+    turns the job off and records it once, with the first reason."""
+    from kiro_crew.cron_service.store import CronStoreBusy
+
+    wakes = await _started()
+    try:
+        job_id = await _loop(wakes)
+        assert wakes.cron is not None
+        real = wakes.cron.enable_job_async
+
+        async def busy(*_a: Any, **_k: Any) -> bool:
+            raise CronStoreBusy("busy")
+
+        monkeypatch.setattr(wakes.cron, "enable_job_async", busy)
+        with pytest.raises(CronStoreBusy):
+            await wakes.loops.stop(job_id, "stop_sentinel")
+        assert _job(wakes, job_id).enabled and _stops(home) == []
+        monkeypatch.setattr(wakes.cron, "enable_job_async", real)
+        assert await wakes.loops.stop(job_id, "cycle_cap") is False
+        assert not _job(wakes, job_id).enabled
+        assert [stop["reason"] for stop in _stops(home)] == ["stop_sentinel"]
+        assert await wakes.loops.stop(job_id, "manual") is False
+        assert len(_stops(home)) == 1
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_arm_keeps_its_row_and_its_job_together(
+    key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelled while its row is written, the arm still stores its job, so the loop can be
+    found and cancelled."""
+    wakes = await _started()
+    try:
+        gate, entered = threading.Event(), threading.Event()
+        real_write = loops.LoopRows.write
+
+        def slow(self: Any, text: str) -> None:
+            entered.set()
+            gate.wait(default_timeout())
+            real_write(self, text)
+
+        monkeypatch.setattr(loops.LoopRows, "write", slow)
+        armed = asyncio.ensure_future(_loop(wakes))
+        await async_wait_until(entered.is_set)
+        armed.cancel()
+        gate.set()
+        with pytest.raises(asyncio.CancelledError):
+            await armed
+        await async_wait_until(lambda: len(wakes.loops.jobs_of(CHAT)) == 1)
+        (job,) = wakes.loops.jobs_of(CHAT)
+        store = wakes.loops.store
+        assert store is not None and set(store.rows) == {job.id}
+        assert await wakes.loops.cancel(job.id)
+        assert store.rows == {}
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_an_arm_whose_turn_lost_its_right_meanwhile_has_none(
+    key: None, home: Path, host: Host, chat: Chat
+) -> None:
+    """*lends* is asked once the grant is signed, as a schedule's is."""
+    wakes = await _started()
+    try:
+        made = await wakes.loops.add(CHAT, "check", HOUR, follows=True, lends=lambda: False)
+        assert _job(wakes, str(made["id"])).header == wake_rights.NO_GRANT
     finally:
         await wakes.stop()
 
@@ -1223,3 +1378,45 @@ def test_its_turn_is_the_loops_own_cycle(monkeypatch: pytest.MonkeyPatch) -> Non
     runs.clear()
     deliver._start_loop_turn(state, slot, "p", nudge, untrusted=False, delivery="schq_j_2")
     assert "_card_origin" not in runs[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loops_on", [False, True])
+@pytest.mark.parametrize("claim_on", [False, True])
+async def test_a_loops_wake_meets_no_schedule_policy_check_with_either_switch(
+    key: None,
+    home: Path,
+    host: Host,
+    chat: Chat,
+    monkeypatch: pytest.MonkeyPatch,
+    loops_on: bool,
+    claim_on: bool,
+) -> None:
+    """``channel_servers.loops_on_schedule`` and ``wake_policy_at_claim``, each on or off:
+    a loop's wake keeps the loop's own rules (its cycles, budget and host reads), so neither
+    its fire nor the Receiver's claim judges it against a schedule's policy."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard import dev_switches_at_start
+
+    cfg = KiroCrewConfig()
+    cfg.channel_servers.loops_on_schedule = loops_on
+    cfg.channel_servers.wake_policy_at_claim = claim_on
+    dev_switches_at_start.record(cfg)
+    judged: list[Any] = []
+
+    def refused(*args: Any, **kw: Any) -> str:
+        judged.append((args, kw))
+        return "Error: cron scheduling blocked by governance policy"
+
+    monkeypatch.setattr(chat_wakes, "governance_refusal", refused)
+    orch = _orch()
+    orch._cfg = cfg
+    wakes = build(orch, ENTRY)
+    await wakes.start()
+    try:
+        assert wakes.policy_at_claim is claim_on
+        job_id = await _loop(wakes)
+        await _wake(wakes, job_id, chat)
+        assert judged == [] and len(chat.taken) == 1
+    finally:
+        await wakes.stop()

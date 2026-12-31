@@ -12,16 +12,62 @@ no lock, so sends, queueing, patrol turns and any producer logic that reads
 ``slot.running`` behave as if it did not exist. It lives in memory only: a
 gateway restart drops the work and the flag together, and a reconnecting client
 reads the current value from the next slots frame.
+
+:func:`slow_start_shown` does the same for a turn whose agent session is slow to start:
+the slot's ``session_starting`` flag, so the chat says that instead of "Thinking".
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
+
+logger = logging.getLogger(__name__)
+
+#: A session start that takes longer is shown. A healthy one takes up to about 5.8 s
+#: (engine, session and tool servers), so it stays under this.
+SLOW_START_SECS = 7.0
+_LOOK_SECS = 1.0
+
+
+@contextmanager
+def slow_start_shown(
+    state: "DashboardState", slot: "_ChatSlot", session_key: str
+) -> Iterator[None]:
+    """Keep the slot's ``session_starting`` flag true to a slow session start of this claim.
+
+    From :data:`SLOW_START_SECS` on, looked at once a second: a claim that waits for another
+    turn, an ending or the allocator's start permit is not past its spawn door, so it shows
+    nothing. The flag clears on every exit, and a push that fails never changes the claim.
+    """
+    loop = asyncio.get_running_loop()
+    timer: asyncio.TimerHandle
+
+    def say(starting: bool) -> None:
+        if starting is not getattr(slot, "_session_starting", False):
+            slot._session_starting = starting
+            try:
+                state.push_slots_update()
+            except Exception:
+                logger.debug("a slow start was not shown for %s", slot.key, exc_info=True)
+
+    def look() -> None:
+        nonlocal timer
+        say(state.sessions.past_spawn_door(session_key))
+        timer = loop.call_later(_LOOK_SECS, look)
+
+    timer = loop.call_later(SLOW_START_SECS, look)
+    try:
+        yield
+    finally:
+        timer.cancel()
+        say(False)
 
 
 def is_preparing(slot: "_ChatSlot") -> bool:

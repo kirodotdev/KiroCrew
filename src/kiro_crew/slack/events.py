@@ -51,6 +51,7 @@ from kiro_crew.agent_spec_format import (
     iter_agent_spec_files,
     parse_agent_spec_text,
 )
+from kiro_crew.approval_mode_live import live_agent
 from kiro_crew.config.loader import (
     ACTIVATION_MENTION,
     ACTIVATION_OBSERVE,
@@ -275,7 +276,7 @@ async def prepare_slack(
     set_tracking_channels(orch._tracking_channels)
     set_open_channels(orch._open_channels)
     set_owner_id(orch._owner_id)
-    if declared_yolo and orch._cfg.agent.dangerously_skip_permissions:
+    if declared_yolo and live_agent(orch._cfg).dangerously_skip_permissions:
         # grant_declared_yolo walks the profiles dir — blocking, so off-loop.
         await asyncio.to_thread(set_yolo_mode, True)
     set_orch_cfg(orch._cfg)

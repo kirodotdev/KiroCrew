@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from browser_upload_helpers import run_upload
 from test_browser_frame_sites import _bound, _frame, _in_closed, _where
 from test_browser_walker_held_frames import _Tab, _tab, _url, ports  # noqa: F401
 from test_browser_walker_shadow import CHROMIUM_ENV
@@ -514,7 +515,7 @@ async def test_a_picker_of_a_refused_frame_gets_no_file(
         for allowed in (False, True):
             _bound(tab, lambda url, ok=allowed: url != inner or ok)
             args = {"x": 50, "y": 30, "via": "chooser", "path": str(note)}
-            out = await ops.run_op("upload", args, tab.ctx)
+            out = await run_upload(tab.ctx, args)
             assert out.get("code") == (None if allowed else "site_not_allowed"), out
             assert await tab.js(files) == int(allowed)
             left = [p for p in (tmp_path / "staged").rglob("*") if p.is_file()]
@@ -542,7 +543,7 @@ async def test_a_file_is_not_left_behind_when_the_last_question_fails(
 
         monkeypatch.setattr(upload, "_landing", gone)
         with pytest.raises(RuntimeError):
-            await ops.run_op("upload", {"ref": ref, "path": str(note)}, tab.ctx)
+            await run_upload(tab.ctx, {"ref": ref, "path": str(note)})
 
         async def swept() -> bool:
             return not [p for p in (tmp_path / "staged").rglob("*") if p.is_file()]
@@ -835,7 +836,7 @@ async def test_files_go_only_to_a_page_the_app_may_use(
         assert await tab.js(count) == 0
         assert not [p for p in (tmp_path / "staged").rglob("*") if p.is_file()]
         _bound(tab, lambda _url: True)
-        out = await ops.run_op("upload", {"path": str(sent), "ref": ref}, tab.ctx)
+        out = await run_upload(tab.ctx, {"path": str(sent), "ref": ref})
         assert out.get("ok") is True and await tab.js(count) == 1, out
 
 
@@ -867,7 +868,7 @@ async def test_a_page_that_moves_its_frame_while_the_file_is_copied_gets_none(
 
 
 async def _refused_upload(tab: _Tab, path: str, ref: str) -> None:
-    out = await ops.run_op("upload", {"path": path, "ref": ref}, tab.ctx)
+    out = await run_upload(tab.ctx, {"path": path, "ref": ref})
     assert out.get("code") == "site_not_allowed", out
 
 
@@ -907,7 +908,7 @@ async def test_a_drop_on_a_scrolled_page_goes_by_what_is_drawn_there(
             if sites:
                 _bound(tab, lambda _url: True)
             at = {"x": 40, "y": top + 40, "via": "drop", "path": str(sent)}
-            out = await ops.run_op("upload", at, tab.ctx)
+            out = await run_upload(tab.ctx, at)
             assert out.get("code") == code, out
             title = await tab.js("document.title", world=False)
             assert title == ("" if code else "got 1")

@@ -35,6 +35,7 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
     variant_from_row,
 )
+from kiro_crew.dashboard.chat_utils_injected_rows import card_answer_rewrite_refusal
 from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
 from kiro_crew.dashboard.deferred_approvals import retire_cut_cards
 from kiro_crew.dashboard.deny_override import is_teammate_session
@@ -176,10 +177,13 @@ PERSON_REQUEST_META_KEY = "personRequest"
 #: one of them: it states a fact true when it was sent (the gateway checks that at
 #: dispatch), and a rerun would dispatch the stored text with no such check. A
 #: terminal run's row is another: what the command printed is not in it. So is the
-#: answer to an approval card: the approval was for one call, which may have run.
+#: answer to an approval card: the approval was for one call, which may have run. And
+#: a change card's outcome: the results it answered were told once, and are not in it
+#: (a restart card's note was for the moment the restart ended).
 _RERUN_INJECT_KINDS = frozenset({*GATEWAY_PROMPT_INJECT_KINDS.values(), "synthesis"}) - {
     "subagent_health",
     "terminal_run",
+    "card_result",
     "approval_answered",
 }
 
@@ -985,6 +989,9 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         not_author = refuse_unless_author(request, msgs[index])
         if not_author is not None:
             return not_author
+        card_answer = card_answer_rewrite_refusal(msgs[index])
+        if card_answer is not None:
+            return card_answer
 
         # A hold a restart restored into this idle slot is owed to this turn, above
         # its user row. Flushed on the LIVE slot, not the scratch copy below: the

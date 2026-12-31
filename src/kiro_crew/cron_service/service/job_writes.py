@@ -26,6 +26,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import milestones
+from kiro_crew.cron_history import CronRunRecord, _finished_at, _served_row
 from kiro_crew.cron_service.fields import (
     _validate_cron_string_fields,
     check_delivery_pin,
@@ -36,6 +37,7 @@ from kiro_crew.cron_service.model import CronJob
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
+    from kiro_crew.cron_service.claims import _RunClaim
 
 #: The cron service's logger: operators filter, and tests ``caplog``, on ``kiro_crew.cron``.
 logger = logging.getLogger("kiro_crew.cron")
@@ -86,7 +88,9 @@ def add_job(
     auto_pause_after_failures: int | None = None,
     alert_after_failures: int | None = None,
     person_owner: bool = False,
+    works_in_apps: bool = False,
     owner_grant: tuple[str, str] = ("", ""),
+    hook: str = "",
 ) -> CronJob:
     """Add a new job. Provide one of ``every_secs``, ``at_ts``, or ``cron_expr``.
 
@@ -147,10 +151,12 @@ def add_job(
         timeout_secs=timeout_secs,
         auto_pause_after_failures=auto_pause_after_failures,
         alert_after_failures=alert_after_failures,
+        hook=hook,
     )
     # Only MCP ``cron_add`` knows this. A key, not a flag: a moved session_key voids it.
     if person_owner:
         job.person_owner_key = job.session_key
+    job.works_in_apps = works_in_apps
     job.owner_member_id, job.owner_approval_mode = owner_grant
     self._persist_add_locked(job)
     self._arm_timer()
@@ -389,6 +395,7 @@ async def add_job_async(
     channel_type: str = "",
     target_id: str = "",
     crew_api_conversation: str = "",
+    hook: str = "",
 ) -> CronJob:
     """Event-loop-safe :meth:`add_job`: the lock+save runs off the loop.
 
@@ -442,6 +449,7 @@ async def add_job_async(
         timeout_secs=timeout_secs,
         auto_pause_after_failures=auto_pause_after_failures,
         alert_after_failures=alert_after_failures,
+        hook=hook,
     )
     # Dashboard-only template provenance. Set on the freshly-built job
     # BEFORE the off-loop persist -- the object has no other reference yet,
@@ -783,6 +791,37 @@ def _record_continued_run_locked(
             vars(job).update(vars(before))
             raise
         return True
+
+
+async def file_later_end(
+    self: CronService, claim: _RunClaim, said: str, ended_at: float, status: str = "failure"
+) -> bool:
+    """The run of *claim*, filed as failed while a person's yes was open, went on after it: its
+    history row has *said*, *ended_at* and *status* from now on. The job keeps what the run left
+    on it. ``False`` when the row could not be written for now, so that the caller asks again,
+    with the same *ended_at*."""
+    if claim.task is not None:
+        await asyncio.wait({claim.task})  # it writes its row at its very end
+    if claim.taken or claim.job is None:
+        return True  # Cancel ended it
+
+    def went_on(record: CronRunRecord, lines: list[bytes], at: int) -> int:
+        record.status, record.summary = status, said
+        record.trace, record.error = ("", said) if status == "failure" else (said, "")
+        record.duration_ms += int((ended_at - record.finished_at) * 1000)
+        record.finished_at = ended_at
+        # It moves down to the first run that ended later, which there is when a full disk
+        # kept this end from the file for a while. A row without an end time holds nothing up.
+        line = lines.pop(at)
+        ends = (_finished_at(_served_row(row) or {}) for row in lines[at:])
+        at += next((n for n, end in enumerate(ends) if end > ended_at), len(lines) - at)
+        lines.insert(at, line)
+        return at
+
+    filed = await self._history.file_again(claim.job.id, claim.marker_run, went_on)
+    if filed and self._push_refresh:
+        self._push_refresh("cron_history")
+    return filed
 
 
 async def record_crew_api_stop_async(

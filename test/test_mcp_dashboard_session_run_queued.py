@@ -227,6 +227,27 @@ def test_a_running_promotion_tells_every_tab_before_the_stop(tmp_path):
     assert [json.loads(m["cls"])["queue_id"] for m in rows] == [c, a]
 
 
+def test_a_retry_waiting_on_the_target_outlives_the_verb(tmp_path):
+    from kiro_crew.dashboard.recovery_replays import ReplayFamily
+
+    state, caller, target = _setup(tmp_path)
+    retry = target.queue_append("sent again")
+    chosen = _mine(state, target, "run me")
+    target.replays.arm(
+        ReplayFamily.ENGINE_RETRY,
+        entry_id=retry,
+        session_key="",
+        stop_gen=target._stop_generation,
+        session_stop_gen=0,
+    )
+
+    _busy(target)
+    assert _call(state, caller, chosen)["outcome"] == "stopping"
+    live = chat_runner._replay_live(state, target)
+
+    assert not target.replays.revalidate(ReplayFamily.ENGINE_RETRY, live).revoked
+
+
 def test_a_repeat_while_the_stop_is_pending_changes_nothing(tmp_path):
     state, caller, target = _setup(tmp_path)
     _busy(target)

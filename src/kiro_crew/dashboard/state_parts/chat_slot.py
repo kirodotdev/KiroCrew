@@ -10,7 +10,8 @@ from kiro_crew._facade_bindings import own_methods
 from kiro_crew.approval_mode_policy import session_mode_permitted
 from kiro_crew.dashboard import deferred_steer
 from kiro_crew.dashboard import run_clock as _run_clock
-from kiro_crew.dashboard.chat_trust_restart import note_trust_changed
+from kiro_crew.dashboard.bot_worker_jobs import note_trust_lost
+from kiro_crew.dashboard.chat_trust_restart import clear_own_mode, note_trust_changed
 from kiro_crew.dashboard.recovery_replays import RecoveryReplays
 from kiro_crew.dashboard.side_state import SideState
 from kiro_crew.dashboard.slot_buffers import SlotBufferCoordinator
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
     from kiro_crew.agent_sdk.drivers.acp_turn_vocab import TurnUsage
     from kiro_crew.dashboard.deferred_approvals import DeferredApproval, LateAnswer
     from kiro_crew.dashboard.git_repo_touches import TouchCandidates
+    from kiro_crew.dashboard.late_results import SlotResults
     from kiro_crew.dashboard.live_thinking import LiveThinking
     from kiro_crew.dashboard.steer_retract import SteerClear, SteerRetract
     from kiro_crew.dashboard.transcript_binding import TranscriptBinding
@@ -102,6 +104,7 @@ class _ChatSlot:
         "_turn_admission_reserved",
         "_desktop_stopping",
         "_desktop_ask",
+        "_named_origins",
         "_turn_generation",
         "_run_started_at",
         "_run_started_wall",
@@ -115,11 +118,13 @@ class _ChatSlot:
         "_stopped_generation",
         "_stopped_turn_ended",
         "_stopped_on",
+        "_stop_check",
         "_background_waits",
         "_handoff_generation",
         "_handoff_mark",
         "_unsent_resends",
         "_wake_starting_task",
+        "_session_starting",
         "_turn_project_pin",
         "_chunk_seq",
         "event",
@@ -140,14 +145,17 @@ class _ChatSlot:
         "_deferred_approvals",
         "_late_answers",
         "_card_answers_out",
+        "_cards_refused",
         "_trust_held",
         "_trust_card_scoped",
         "_trust_owner_set",
         "_mode_own_pick",
+        "_own_mode",
         "_trust_scope",
         "_trust_reads_held",
         "_posture_inherited",
         "_member_approval_seeded",
+        "_member_approval_from",
         "_trusted_patterns",
         "_trusted_pattern_deadlines",
         "_deny_waivers",
@@ -184,6 +192,7 @@ class _ChatSlot:
         "_saved_created_by",
         "_unconfirmed_creator",
         "_lineage_minted",
+        "_workspace_from_bot",
         "_nest_parent",
         "_nest_minted",
         "_reports_to_creator",
@@ -200,6 +209,7 @@ class _ChatSlot:
         "_todo_recovery_pending",
         "_todo_rebuild_expected",
         "_mcp_report",
+        "_mcp_report_panel",
         "_mcp_report_session_id",
         "_tool_row_sessions",
         "_mcp_banner_shown",
@@ -239,6 +249,7 @@ class _ChatSlot:
         "_eager_spawn_reported_resume",
         "_eager_spawn_failures",
         "_eager_spawn_retry_at",
+        "_approve_for_me_missed_restarts",
         "_prefetch_ttl_task",
         "_dirty_flag",
         "_dirty_gen",
@@ -273,6 +284,7 @@ class _ChatSlot:
         "_subagent_deliveries_inflight",
         "_reports_held",
         "_held_reports",
+        "_person_stops",
         "_subagents_inline_collected",
         "_subagent_delivery_pending",
         "_prompt_busy_retries",
@@ -284,6 +296,7 @@ class _ChatSlot:
         "_transient_5xx_retries",
         "_owed_cut_turn",
         "_transient_ladder_started",
+        "_transient_ladder_paced",
         "_retry_wait_until",
         "_turn_retries",
         "_infra_retries",
@@ -311,6 +324,7 @@ class _ChatSlot:
         "_last_turn_structural_terminal_loop_gen",
         "_last_turn_model_refused_loop_id",
         "_last_turn_model_refused_loop_gen",
+        "_last_turn_cause",
         "_prestream_exhausted_cycles",
         "_poisoned_reset_used",
         "_overflow_images_stripped",
@@ -378,6 +392,7 @@ class _ChatSlot:
         "_disk_tail_ts",
         "_frozen_prefix_cache",
         "_append_basis",
+        "_late_results",
         "_foreign_reported",
         "_pending_rewrite",
         "_file_changes",
@@ -432,6 +447,9 @@ class _ChatSlot:
         "_turn_out_of_memory",
         "_turn_foreign_steered",
         "_turn_steered",
+        "_turn_takes_completion_steer",
+        "_completion_steers",
+        "_turn_took_final_completion_steer",
         "_turn_mode_opener",
         "_running_turn",
         "_others_wrote",
@@ -456,6 +474,7 @@ class _ChatSlot:
         "_turn_goal_checkin",
         "_turn_agent_started",
         "_turn_kas_wake_sid",
+        "_job_wake_read",
         "_kas_typed_mark",
         "_turn_wrote_text",
         "_turn_row",
@@ -469,6 +488,8 @@ class _ChatSlot:
         "_steer_audience_fences",
         "_steer_audience_fence_holders",
         "_deferred_steers",
+        "_answers_saving",
+        "_answers_kept",
         "_deferred_steer_receipts",
         "_deferred_steer_delivered",
         "_deferred_steer_injected",
@@ -598,12 +619,14 @@ class _ChatSlot:
     _saved_created_by: str
     _unconfirmed_creator: str
     _lineage_minted: bool
+    _workspace_from_bot: bool
     _nest_parent: str
     _nest_minted: bool
     _reports_to_creator: bool
     _work_aggregate: dict[str, Any] | None
     _revived_by: str
     _mcp_report: dict[str, Any] | None
+    _mcp_report_panel: dict[str, Any] | None
     _mcp_report_session_id: str
     _tool_row_sessions: dict[str, str]
     _mcp_banner_shown: dict[str, tuple[str, int, str]]
@@ -637,6 +660,7 @@ class _ChatSlot:
     _eager_spawn_reported_resume: bool
     _eager_spawn_failures: int
     _eager_spawn_retry_at: float
+    _approve_for_me_missed_restarts: int
     _prefetch_ttl_task: asyncio.Task[None] | None
     _slack_linked: bool
     _slack_channel: str
@@ -684,6 +708,9 @@ class _ChatSlot:
     _desktop_stopping: bool
     #: The desktop panel's newest ask of this chat, until its words' turn (``desktop_run.Ask``).
     _desktop_ask: Any
+    #: The local ``host:port`` the owner named here, each after the session key that the chat
+    #: had then (``named_addresses``).
+    _named_origins: tuple[tuple[str, str], ...]
     _turn_generation: int
     # ``run_clock.now()`` when the first turn of the running run started, or
     # None between runs; the run's final ``chat_done`` reads and clears it.
@@ -709,11 +736,13 @@ class _ChatSlot:
     _stopped_generation: int
     _stopped_turn_ended: bool
     _stopped_on: Callable[[], object | None] | None
+    _stop_check: Callable[[], bool] | None
     _background_waits: int
     _handoff_generation: int
     _handoff_mark: asyncio.Future[None] | None
     _unsent_resends: tuple[dict[str, Any], str, dict[str, Any]] | None
     _wake_starting_task: asyncio.Task[Any] | None
+    _session_starting: bool
     _turn_project_pin: tuple[int, str, str] | None
     _chunk_seq: int
     event: asyncio.Event
@@ -734,14 +763,17 @@ class _ChatSlot:
     _deferred_approvals: dict[str, DeferredApproval]
     _late_answers: dict[str, LateAnswer]
     _card_answers_out: int
+    _cards_refused: int
     _trust_held: bool
     _trust_card_scoped: bool
     _trust_owner_set: bool
     _mode_own_pick: bool
+    _own_mode: str
     _trust_scope: str
     _trust_reads_held: bool
     _posture_inherited: bool
     _member_approval_seeded: bool
+    _member_approval_from: str | None
     _trusted_patterns: set[str]
     _trusted_pattern_deadlines: dict[str, GrantDeadline]
     _deny_waivers: set[str]
@@ -831,6 +863,7 @@ class _ChatSlot:
     _subagent_deliveries_inflight: int
     _reports_held: bool
     _held_reports: list[dict[str, Any]]
+    _person_stops: int
     _subagents_inline_collected: set[str]
     _prompt_busy_retries: int
     _acp_pipe_death_retries: int
@@ -841,6 +874,7 @@ class _ChatSlot:
     _transient_5xx_retries: int
     _owed_cut_turn: tuple[str, str]
     _transient_ladder_started: float
+    _transient_ladder_paced: bool
     _retry_wait_until: float
     _turn_retries: dict[str, int]
     _infra_retries: int
@@ -868,6 +902,7 @@ class _ChatSlot:
     _last_turn_structural_terminal_loop_gen: int
     _last_turn_model_refused_loop_id: str
     _last_turn_model_refused_loop_gen: int
+    _last_turn_cause: str
     _prestream_exhausted_cycles: float
     _poisoned_reset_used: bool
     _overflow_images_stripped: bool
@@ -905,6 +940,9 @@ class _ChatSlot:
     _turn_out_of_memory: bool
     _turn_foreign_steered: bool
     _turn_steered: bool
+    _turn_takes_completion_steer: bool
+    _completion_steers: list[Any]
+    _turn_took_final_completion_steer: bool
     _turn_mode_opener: bool
     _running_turn: Any
     _others_wrote: bool
@@ -947,6 +985,8 @@ class _ChatSlot:
     _turn_kas_wake_sid: str
     # A Bot's last typed turn's wake mark (``background_tasks.note_typed_turn``).
     _kas_typed_mark: "tuple[str, tuple[int, int]] | None"
+    #: The job's wake the queue last let go first (``chat_turn.agent_started``).
+    _job_wake_read: "object | None"
     #: The turn running now has streamed reply text (``chat_turn.stream_chunks``);
     #: ``POST /api/session-directive`` reports it to the directive tool.
     _turn_wrote_text: bool
@@ -968,6 +1008,13 @@ class _ChatSlot:
     #: Steers held for the next tool boundary and the receipts of settled ones
     #: (``dashboard.deferred_steer``).
     _deferred_steers: list[Any]
+    #: Decision-card answers being saved before the turn or the queue takes them
+    #: (``dashboard.decision_cards_busy.save_answer``).
+    _answers_saving: list[dict[str, Any]]
+    #: Which place answers for each waiting answer (``dashboard.decision_cards_kept``): the
+    #: card store while its card's record does, so a save leaves it off the first line, and
+    #: ``None`` once this chat's own file does. Replaced whole, never changed while it is read.
+    _answers_kept: dict[tuple[str, Any], Any]
     _deferred_steer_receipts: dict[str, dict[str, Any]]
     #: Ids of held steers marked delivered before their injection; the teardown
     #: requeue skips them, so none runs a second time.
@@ -1019,6 +1066,7 @@ class _ChatSlot:
     # The prefix entry is its text, or ``(offset, size[, crc, msgs])`` in the file.
     _frozen_prefix_cache: tuple[float, int, int, str | tuple[int | None, ...], list[str]] | None
     _append_basis: tuple[str, tuple[int, int, int, int], int, str, list[bytes], int] | None
+    _late_results: SlotResults
     _foreign_reported: frozenset[int]
     _pending_rewrite: bool
 
@@ -1192,6 +1240,7 @@ class _ChatSlot:
     @workspace.setter
     def workspace(self, value: str) -> None:
         self._binding.workspace = value
+        self._workspace_from_bot = False
 
     @property
     def memory_store(self) -> str:
@@ -1376,10 +1425,13 @@ class _ChatSlot:
     # mode right away, so a grant ended just before a crash is not kept by the next boot.
     @_trust.setter
     def _trust(self, value: bool) -> None:
+        clear_own_mode(self, "trust", value)
         was = getattr(self, "_trust_held", False)
         self._trust_held = bool(value) and session_mode_permitted("trust")
         if self._trust_held != was:
             note_trust_changed()
+            if was:
+                note_trust_lost(self)
 
     @property
     def _trust_reads(self) -> bool:
@@ -1387,6 +1439,7 @@ class _ChatSlot:
 
     @_trust_reads.setter
     def _trust_reads(self, value: bool) -> None:
+        clear_own_mode(self, "trust_reads", value)
         was = getattr(self, "_trust_reads_held", False)
         self._trust_reads_held = bool(value) and session_mode_permitted("trust_reads")
         if self._trust_reads_held != was:
@@ -1406,17 +1459,27 @@ class _ChatSlot:
 
     def durable_source(self) -> list[dict[str, Any]]:
         """The list the durable queue writer persists from: the held peer steers
-        (``deferred_steer.saved_queue_entries``), then ``_queue``.
+        (``deferred_steer.saved_queue_entries``), then ``_queue``. A decision card's
+        answer steered but not read yet goes before ``_queue``, and one being saved
+        goes last (``decision_cards_busy``).
 
         Every check that judges whether a queued prompt is kept
         (``warn_if_not_durable``, ``refused_durable_ids``) reads this rather than
         ``_queue`` alone, so a prompt the held steers push past the count cap or
         the byte budget is reported and marked as one the queue pushes out is.
         """
-        return deferred_steer.saved_queue_entries(self) + self._queue
+        held = deferred_steer.saved_queue_entries(self)
+        if not (self._pending_steers or self._answers_saving):
+            return held + self._queue
+        # circular import: decision_cards_busy reaches the slot's own module.
+        from kiro_crew.dashboard import decision_cards_busy
+
+        source = held + decision_cards_busy.saved_ahead(self) + self._queue
+        return source + decision_cards_busy.saved_behind(self, source)
 
     def durable_queue_entries(self) -> list[dict[str, Any]]:
-        """The queued user prompts a metadata writer may persist right now.
+        """The queued user prompts that are kept through a restart right now, on the
+        chat's first line or (a decision card's answer) on the card's own record.
 
         The held peer steers come first (``deferred_steer.saved_queue_entries``),
         each as the queued peer send the turn's end would make of it, so a restart
@@ -1426,13 +1489,21 @@ class _ChatSlot:
         return durable_queue_entries(self.durable_source())
 
     def durable_queue_view(self) -> tuple[list[dict[str, Any]], int]:
-        """Persistable queued prompts and the candidate count, from one read.
+        """The queued prompts the chat's first line is to hold and the candidate count,
+        from one read. An answer its card keeps is in neither.
 
         Used where the two are SUBTRACTED (the save's over-cap report), so the
         difference describes one observation of the queue rather than two. The
         held peer steers lead, as in :meth:`durable_queue_entries`.
         """
-        return durable_queue_view(self.durable_source())
+        entries, candidates = durable_queue_view(self.durable_source())
+        if not self._answers_kept:
+            return entries, candidates
+        # circular import: decision_cards_kept is read by the slot's own module.
+        from kiro_crew.dashboard.decision_cards_kept import line_entries
+
+        line = line_entries(self, entries)
+        return line, candidates - (len(entries) - len(line))
 
     @property
     def queue_persist_pending(self) -> bool:
@@ -1444,7 +1515,7 @@ class _ChatSlot:
         memory. The periodic flush reads this beside ``_dirty`` so an enqueue
         (or any in-place queue mutation) reaches disk on the next pass.
         """
-        return queue_persist_signature(self.durable_queue_entries()) != self._queue_persisted_sig
+        return queue_persist_signature(self.durable_queue_view()[0]) != self._queue_persisted_sig
 
     @property
     def task(self) -> asyncio.Task[Any] | None:
@@ -1650,13 +1721,10 @@ class _ChatSlot:
     def messages(self) -> list[dict[str, Any]]:
         """The in-memory transcript window, loaded on first read for a lazy row.
 
-        A sidebar row restored at startup carries only its metadata until
-        something needs its rows. Every reader goes through here, so the first
-        one -- opening the tab, a turn, an injected row, a fork -- loads the
-        window before it sees a single row, and no reader can act on the empty
-        list a stub holds. Readers that only need the sidebar summary use
-        :meth:`sidebar_messages`, and the save path uses :meth:`loaded_messages`,
-        so neither forces a load.
+        Every reader goes through here, so the first one of a sidebar row
+        restored at startup loads the window before it sees a single row. The
+        sidebar summary uses :meth:`sidebar_messages` and the save path
+        :meth:`loaded_messages`, so neither forces a load.
         """
         if getattr(self, "_lazy_window", None) is not None:
             self.load_window()
@@ -1706,6 +1774,7 @@ class _ChatSlot:
     set_mcp_report = _slot_session.set_mcp_report
     clear_mcp_report = _slot_session.clear_mcp_report
     mcp_report_payload = _slot_session.mcp_report_payload
+    mcp_report_panel_payload = _slot_session.mcp_report_panel_payload
     record_model_withheld = _slot_session.record_model_withheld
     record_served_model = _slot_session.record_served_model
     latch_crew_log_previous = _slot_session.latch_crew_log_previous

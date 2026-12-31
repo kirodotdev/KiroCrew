@@ -8,6 +8,7 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_abandoned_prompt_id``, ``_announced_subagent_roster``,
+``_approved_shell_calls``,
 ``_awaiting_permission``, ``_between_turn_credits``, ``_cancel_ts``, ``_cancel_unacked``,
 ``_cancelled``, ``_codex_bare_failure``, ``_compaction_terminal_seen``, ``_counted_tool_call_ids``, ``_first_event_due_since``, ``_goose_active_run_id``,
 ``_goose_steers``, ``_held_steers_unanswered``, ``_host_refusals_dropped``, ``_input_wait_emitted``,
@@ -52,6 +53,7 @@ from kiro_crew.acp import (
     kas_wire,
     mcp_block_refresh,
     raw_sdk_tasks,
+    request_limit_gate,
     workflow_steer,
 )
 from kiro_crew.acp._dispatch import (
@@ -78,6 +80,7 @@ from kiro_crew.acp.elicitation import (
 )
 from kiro_crew.acp.end_token import drop_end_token
 from kiro_crew.acp.failure_text_hold import hold_read_receipts
+from kiro_crew.acp.kas_refused_sign_in import raise_prompt_error
 from kiro_crew.acp.prompt_blocks import (
     SentImageLedger,
     StagedImages,
@@ -85,6 +88,7 @@ from kiro_crew.acp.prompt_blocks import (
     command_drops_pictures,
     summarize_prompt_structure,
 )
+from kiro_crew.acp.request_limit_admission import unsent_completion
 from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID, KasJobsFrameQueue
 from kiro_crew.acp.session_handle_lifecycle import _CANCEL_GRACE_SECS
 from kiro_crew.acp.session_handle_mcp import hold_untold_first_turn
@@ -396,26 +400,36 @@ async def prompt(
     # The servers this session's start left to its first turn: a prompt that
     # does not carry them waits briefly here, before any turn state is touched.
     await hold_untold_first_turn(self, message)
-    if getattr(self._runtime, "acp_backend", "") in ACP_BACKENDS_APPROVE_FOR_ME:
-        # A trust or YOLO grant, or a policy deny, made since the last turn takes
-        # approve-for-me off before this prompt runs under it.
-        await kas_approve_for_me.settle(self)
-    turn = self._run_turn(_build, timeout, sign_in_ask=sign_in_ask, prompt_gate=prompt_gate)
+    # Kiro's per-user request limit: wait for the process's gate. A Stop that
+    # lands while the prompt waits ends the turn here, with nothing sent.
+    ticket = await request_limit_gate.admit(self, getattr(self._runtime, "acp_backend", ""))
+    if ticket.aborted:
+        yield unsent_completion()
+        return
     try:
-        async for event in turn:
-            if event.kind in PROMPT_ANSWER_EVENTS:
-                # Forgotten once answered: a retry whose own prompt never went
-                # out (a control-plane timeout) must not rewind this turn.
-                self._kas_prompt_row = None
-            if staged is not None and event.kind == EVENT_COMPLETE and self._last_stop_reason:
-                # Only the backend's own answer to this prompt sets the stop
-                # reason; a synthesized terminal (timeout, unacked cancel,
-                # stall) leaves it empty, and a prompt the conversation may
-                # not hold inlines its pictures again on the next try.
-                staged.commit()
-            yield event
+        if getattr(self._runtime, "acp_backend", "") in ACP_BACKENDS_APPROVE_FOR_ME:
+            # A trust or YOLO grant, or a policy deny, made since the last turn takes
+            # approve-for-me off before this prompt runs under it. After the wait
+            # above, so that a change made during it counts too.
+            await kas_approve_for_me.settle(self)
+        turn = self._run_turn(_build, timeout, sign_in_ask=sign_in_ask, prompt_gate=prompt_gate)
+        try:
+            async for event in turn:
+                if event.kind in PROMPT_ANSWER_EVENTS:
+                    # Forgotten once answered: a retry whose own prompt never went
+                    # out (a control-plane timeout) must not rewind this turn.
+                    self._kas_prompt_row = None
+                if staged is not None and event.kind == EVENT_COMPLETE and self._last_stop_reason:
+                    # Only the backend's own answer to this prompt sets the stop
+                    # reason; a synthesized terminal (timeout, unacked cancel,
+                    # stall) leaves it empty, and a prompt the conversation may
+                    # not hold inlines its pictures again on the next try.
+                    staged.commit()
+                yield event
+        finally:
+            await turn.aclose()
     finally:
-        await turn.aclose()
+        ticket.release()
 
 
 def command_is_native(self: AcpSessionHandle, command: str) -> bool:
@@ -685,6 +699,7 @@ async def _run_turn(
     self._tool_call_input_redacted.clear()
     self._tool_call_is_shell.clear()
     self._tool_call_raw_params.clear()
+    self._approved_shell_calls.clear()
     self._skill_reads.clear()
     self._tool_call_diff_path.clear()
     self._tool_call_kind.clear()
@@ -1389,9 +1404,8 @@ async def _run_turn(
                 # no stop reason, because the turn did not complete.
                 self._last_stop_reason = ""
                 # Under KAS machine mode a refused credential is the host token's.
-                from kiro_crew.agent_sdk.kas_machine import raise_turn_error
-
-                raise_turn_error(
+                # Under Crew's sign-in one is checked before it reads as signed out.
+                await raise_prompt_error(
                     self._runtime,
                     _failure,
                     self._advertised_model_ids(),

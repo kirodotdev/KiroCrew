@@ -23,6 +23,10 @@ itself non-dumpable. They are withheld from every shell and code child the defau
 local sandbox starts, and the load marker records a proof of both, taken on a real
 child.
 
+The CLI's project mode parses no slash command, so this module serves ``/compact``
+for the agent the CLI serves: the prompt is not sent to the model, the history is
+summarized with the SDK's own summarizer, the session is saved, and the turn ends.
+
 This file is package data. Kiro Crew verifies its digest and loads a sealed,
 read-only copy; it is never imported by Kiro Crew itself.
 """
@@ -30,6 +34,7 @@ read-only copy; it is never imported by Kiro Crew itself.
 from __future__ import annotations
 
 import asyncio
+import copy
 import dataclasses
 import hashlib
 import importlib.abc
@@ -44,6 +49,7 @@ import runpy
 import stat
 import sys
 import threading
+import types
 import uuid
 import zipimport
 from pathlib import Path
@@ -53,7 +59,7 @@ from urllib.parse import urlsplit
 import strands_harness
 from strands import Agent
 from strands.hooks import HookProvider, HookRegistry
-from strands.hooks.events import BeforeToolCallEvent
+from strands.hooks.events import AfterModelCallEvent, BeforeModelCallEvent, BeforeToolCallEvent
 from strands.sandbox import not_a_sandbox_local_environment as _local_sandbox
 from strands.sandbox.types import ExecutionResult
 from strands.session import SnapshotSessionManager
@@ -828,6 +834,7 @@ _original_agent_init = Agent.__init__
 def _gated_agent_init(self: Agent, *args: Any, **kwargs: Any) -> None:
     _original_agent_init(self, *args, **kwargs)
     self.hooks.add_hook(AskKiroCrew())
+    self.hooks.add_hook(KeepReportedSizes())
     self._kirocrew_gated = True  # type: ignore[attr-defined]
 
 
@@ -845,6 +852,322 @@ def _answers_interrupts(prompt: object) -> bool:
     )
 
 
+# ── /compact ──
+#
+# The CLI's worker can compact (its terminal UI sends it a ``compact`` command), but
+# its project-mode ACP server never does: ``/compact`` arrives as an ordinary prompt
+# and would reach the model as text. So the stream wrapper below serves it, for the
+# agent the CLI serves, with the call the worker's own ``compact`` makes.
+
+_COMPACT_COMMAND = "/compact"
+# The worker's own values (``COMPACT_PRESERVE_RECENT_MESSAGES``, ``summary_ratio``).
+_COMPACT_KEEP_RECENT = 2
+_COMPACT_SUMMARY_RATIO = 0.8
+_COMPACT_NOTHING = "Nothing to compact yet."
+_COMPACT_FAILED = (
+    "Kiro Crew could not compact this conversation: the model returned no usable "
+    "summary. The conversation is unchanged."
+)
+_COMPACT_UNSAVED = (
+    "Kiro Crew could not compact this conversation: this project's session manager "
+    "cannot save a compacted history. The conversation is unchanged."
+)
+
+
+def _compacted_result(agent: Agent, text: str, tokens: int | None) -> Any:
+    """The result of a turn that compacted: no model answered it, so the context
+    size it reports is the one worked out after the compaction (``_compacted_tokens``),
+    not the last call's. With no size worked out it reports none, and the client
+    keeps the reading it has."""
+    from strands.agent.agent_result import AgentResult
+
+    class CompactedResult(AgentResult):  # type: ignore[misc]
+        @property
+        def context_size(self) -> int | None:
+            return tokens
+
+        @property
+        def projected_context_size(self) -> int | None:
+            return tokens
+
+    return CompactedResult(
+        stop_reason="end_turn",
+        message={"role": "assistant", "content": [{"text": text}]},
+        metrics=agent.event_loop_metrics,
+        state={},
+    )
+
+
+class _CompactView:
+    """What the summarizer reads off an agent, with a history list of its own.
+
+    The summarizer runs in a thread and replaces ``messages`` in place when it is
+    done. On this view that leaves the agent's history alone until the turn that
+    asked is still there to take it, so a cancelled or failed compaction changes
+    nothing.
+    """
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+        self.messages = list(agent.messages)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._agent, name)
+
+
+def _compact_request(agent: Agent, prompt: object) -> str | None:
+    """The text after ``/compact`` when *prompt* is that command for the served
+    agent (``""`` when there is none), else ``None``.
+
+    Only a prompt made of text alone is a command, and only for the agent the CLI
+    serves: a sub-agent handed ``/compact`` by the model reads it as text.
+    """
+    if getattr(agent, "_kirocrew_served", False) is not True:
+        return None
+    if isinstance(prompt, str):
+        text = prompt
+    elif isinstance(prompt, list) and prompt:
+        parts = []
+        for block in prompt:
+            if not isinstance(block, dict) or set(block) != {"text"}:
+                return None
+            if not isinstance(block["text"], str):
+                return None
+            parts.append(block["text"])
+        text = "\n".join(parts)
+    else:
+        return None
+    head, command, rest = text.strip().partition(_COMPACT_COMMAND)
+    if head or not command or (rest and not rest[0].isspace()):
+        return None
+    return rest.strip()
+
+
+async def _context_tokens(agent: Agent) -> int | None:
+    try:
+        return int(
+            await agent.model.count_tokens(
+                agent.messages,
+                tool_specs=agent.tool_registry.get_all_tool_specs(),
+                system_prompt=agent.system_prompt,
+                system_prompt_content=agent.system_prompt_content,
+            )
+        )
+    except Exception:
+        # No estimate: the turn reports no size and the next model call does.
+        return None
+
+
+# The size a ``/compact`` turn reports starts from one a model reported, and such a
+# size counts only for the history it was reported for. That history does not always
+# stay: the CLI's worker puts the history back after a turn that failed, a context
+# manager cuts it, a guardrail replaces a prompt, a new process starts with no size
+# at all. So each size is kept beside marks of the messages it is for, and is used
+# only while the messages its call was sent and that call's answer are the whole
+# of the agent's history.
+
+
+def _named(value: object) -> str:
+    """What a mark holds for content that is not JSON: a picture's or a document's
+    bytes by their digest, anything else as it prints."""
+    if isinstance(value, bytes):
+        return hashlib.sha256(value).hexdigest()
+    return repr(value)
+
+
+def _marks(messages: list[Any], newest_as_sent: bool = False) -> list[str]:
+    """``marks[n]`` names the first *n* of *messages*, in order, by role and content.
+
+    Role and content are what a model is sent; the SDK writes ids and usage beside
+    them. A restore brings equal content in new objects, so the mark is over content.
+    With *newest_as_sent* the notes injected into the last message are left out:
+    the SDK writes them there as the model is called, after every hook has run.
+    Raises when a message cannot be read.
+    """
+    digest = hashlib.sha256()
+    marks = [""]
+    for index, message in enumerate(messages):
+        content = message["content"]
+        if newest_as_sent and index == len(messages) - 1:
+            content = [block for block in content if "injected" not in block]
+        digest.update(json.dumps([message["role"], content], default=_named).encode())
+        marks.append(digest.hexdigest())
+    return marks
+
+
+def _history_marks(agent: Agent, newest_as_sent: bool = False) -> list[str] | None:
+    """The marks of the agent's history, or ``None`` when it cannot be read."""
+    try:
+        return _marks(agent.messages, newest_as_sent)
+    except Exception:
+        return None
+
+
+def _reported_size(metrics: Any, usage: Any) -> int | None:
+    """The context size after one model call, from the usage that call reported.
+
+    Asked through the SDK's own two properties, on a copy of *metrics* that holds
+    this one call. A call that reported no prompt tokens gave no size.
+    """
+    one = copy.copy(metrics)
+    call = types.SimpleNamespace(usage=usage)
+    one.agent_invocations = [types.SimpleNamespace(cycles=[call])]
+    if not one.latest_context_size:
+        return None
+    return one.projected_context_size
+
+
+def _keep_size(agent: Agent, sent: int, covered: list[str] | None, size: int | None) -> None:
+    """Keep *size* (``None``: not known) for the history *covered* marks: its first
+    *sent* messages are what a model was sent, and the rest is that model's answer.
+
+    The newest is last. It replaces every size kept for as many sent messages or
+    more, so the list is never longer than the history. With no marks nothing is
+    kept at all: then no size is known for any history.
+    """
+    kept: list[tuple[int, int, str, int | None]] = []
+    if covered is not None:
+        kept = [held for held in getattr(agent, "_kirocrew_sizes", []) if held[0] < sent]
+        kept.append((sent, len(covered) - 1, covered[-1], size))
+    agent._kirocrew_sizes = kept  # type: ignore[attr-defined]
+
+
+def _forget_sizes_of_a_history_put_back(agent: Agent) -> None:
+    """Drop every size kept after the one that is for exactly the agent's history.
+
+    The CLI's worker puts the history back as it was before a prompt that failed.
+    The sizes the calls of that prompt left are for a history that is gone, and the
+    size kept for the history as it is now is the newest again.
+    """
+    sizes = getattr(agent, "_kirocrew_sizes", [])
+    marks = _history_marks(agent)
+    covered = [held[2] for held in sizes]
+    if marks is not None and marks[-1] in covered:
+        del sizes[covered.index(marks[-1]) + 1 :]
+
+
+def _held_size(agent: Agent) -> int | None:
+    """The newest size kept, when the messages its call was sent and that call's
+    answer are the whole of the agent's history, in place; else ``None``.
+
+    Only the newest: an older one says nothing of the messages after it, which a
+    later call may have counted in a form they do not have now. The size counts the
+    answer, so an answer that is gone or was stored in another form leaves none.
+    And it counts nothing after the answer: a prompt or a tool result no call has
+    reported on since stays after a cut, so a history that ends in one has no size.
+    """
+    marks = _history_marks(agent)
+    sizes = getattr(agent, "_kirocrew_sizes", [])
+    if marks is None or not sizes:
+        return None
+    _sent, count, mark, size = sizes[-1]
+    return size if count == len(marks) - 1 and marks[count] == mark else None
+
+
+class KeepReportedSizes(HookProvider):
+    """Keep what each model call reported, beside marks of the history it was sent."""
+
+    def register_hooks(self, registry: HookRegistry, **kwargs: Any) -> None:
+        registry.add_callback(BeforeModelCallEvent, self.sent)
+        registry.add_callback(AfterModelCallEvent, self.reported)
+
+    def sent(self, event: BeforeModelCallEvent) -> None:
+        marks = _history_marks(event.agent, newest_as_sent=True)
+        event.agent._kirocrew_sent = None if marks is None else marks[-1]
+
+    def reported(self, event: AfterModelCallEvent) -> None:
+        """A call that failed has no response, and a cancelled one never gets here.
+
+        The answer is not in the history yet, so the history is what the call was
+        sent, with the notes injected into its newest message, unless it changed
+        while the call ran. Then, and when the call reported no prompt tokens, the
+        call is kept with no size: it is still the newest.
+        """
+        agent = event.agent
+        response = event.stop_response
+        if response is None:
+            return
+        try:
+            covered = _marks([*agent.messages, response.message])
+            size = None
+            sent = _marks(agent.messages, newest_as_sent=True)[-1]
+            if sent == getattr(agent, "_kirocrew_sent", None):
+                usage = response.message.get("metadata", {}).get("usage", {})
+                size = _reported_size(agent.event_loop_metrics, usage)
+            _keep_size(agent, len(agent.messages), covered, size)
+        except Exception:
+            # A model call never fails over its size: no size is known instead.
+            _keep_size(agent, 0, None, None)
+
+
+def _compacted_tokens(reported: int | None, before: int | None, after: int | None) -> int | None:
+    """The size a model reported, changed by what the estimates say the compaction
+    changed, or ``None``.
+
+    The estimates only measure the change: a cut, or growth when the summary is
+    longer than what it replaced. With no reported size to apply it to, or no
+    estimate, there is no size to report: the estimate alone can be far from what a
+    model counts. A compaction always leaves messages, so a result of zero or less
+    is no size either: the estimated cut was larger than the size it is taken from.
+    """
+    if reported is None or before is None or after is None:
+        return None
+    size = reported - (before - after)
+    return size if size > 0 else None
+
+
+async def _compact(agent: Agent, context: str) -> Any:
+    """Summarize the older history, save the session, and end the turn."""
+    from strands.agent.conversation_manager.summarizing_conversation_manager import (
+        DEFAULT_SUMMARIZATION_PROMPT,
+        SummarizingConversationManager,
+    )
+
+    before = list(agent.messages)
+    if len(before) <= _COMPACT_KEEP_RECENT:
+        text, tokens = _COMPACT_NOTHING, None
+    else:
+        manager_ = getattr(agent, "_session_manager", None)
+        if manager_ is not None and not isinstance(manager_, SnapshotSessionManager):
+            # A project's own session manager has no call that saves a replaced
+            # history: its next load would bring the old one back. Declined before
+            # anything is summarized or changed.
+            raise RuntimeError(_COMPACT_UNSAVED)
+        reported = _held_size(agent)
+        estimated_before = await _context_tokens(agent)
+        view = _CompactView(agent)
+        manager = SummarizingConversationManager(
+            summary_ratio=_COMPACT_SUMMARY_RATIO,
+            preserve_recent_messages=_COMPACT_KEEP_RECENT,
+            summarization_system_prompt=(
+                f"{DEFAULT_SUMMARIZATION_PROMPT}\n\n{context}" if context else None
+            ),
+        )
+        # A reduce_context with no error to recover from logs a failed summary and
+        # returns, so an unchanged history is the failure.
+        await asyncio.to_thread(manager.reduce_context, view)
+        if [id(message) for message in view.messages] == [id(message) for message in before]:
+            raise RuntimeError(_COMPACT_FAILED)
+        # Counted on the view, before the history is replaced and saved: a cancel
+        # that lands in this count leaves nothing saved, and nothing is awaited
+        # between the save and the turn's receipt.
+        tokens = _compacted_tokens(reported, estimated_before, await _context_tokens(view))
+        agent.messages[:] = view.messages
+        try:
+            if manager_ is not None:
+                # The worker saves after its own compact; nothing else saves a turn
+                # that never reached the model.
+                await manager_.save_snapshot(agent, is_latest=True)
+        except BaseException:
+            agent.messages[:] = before
+            raise
+        # Kept also when no size could be worked out: this history is the newest.
+        _keep_size(agent, len(agent.messages), _history_marks(agent), tokens)
+        text = f"Conversation compacted: {len(before)} messages are now {len(agent.messages)}."
+    yield {"data": text}
+    yield {"result": _compacted_result(agent, text, tokens)}
+
+
 async def _gated_stream_async(self: Agent, prompt: Any = None, **kwargs: Any) -> Any:
     """Deny every interrupt a cancelled turn left open, then run *prompt*.
 
@@ -855,6 +1178,7 @@ async def _gated_stream_async(self: Agent, prompt: Any = None, **kwargs: Any) ->
     resumed with a DENY: the gate's hook reads that answer and cancels each call,
     so the tool never runs, and the session takes prompts again.
     """
+    _forget_sizes_of_a_history_put_back(self)
     state = getattr(self, "_interrupt_state", None)
     if state is not None and getattr(state, "activated", False) and not _answers_interrupts(prompt):
         # The model may answer a denial with another tool call, which asks again;
@@ -873,6 +1197,11 @@ async def _gated_stream_async(self: Agent, prompt: Any = None, **kwargs: Any) ->
             # Nothing left to answer, or the deny pass paused again: never leave
             # the session unable to take a prompt.
             state.deactivate()
+    compact_context = _compact_request(self, prompt)
+    if compact_context is not None:
+        async for event in _compact(self, compact_context):
+            yield event
+        return
     async for event in _original_stream_async(self, prompt, **kwargs):
         yield event
 
@@ -1322,6 +1651,8 @@ def _serve_exported_instance(agent: Agent, session_id: object, overrides: dict[s
 
 def _gated_and_marked(agent: object) -> Agent:
     gated = _require_gated(agent)
+    # The one agent this worker serves: ``/compact`` is a command for it alone.
+    gated._kirocrew_served = True  # type: ignore[attr-defined]
     _write_marker()
     return gated
 

@@ -33,8 +33,9 @@ Moved verbatim from the kirocrew-prepare-pr `SKILL.md` core (Phase 2 step 2).
    Dispatch one model-pinned `spawn_run` call per entry in `reviewers[]` that got a brief (and one per sample and per blind brief), using
    the `model=` the script prints for it, never the repair-family table. `model` is batch-wide per
    call, so separate calls carry independent pins: launch them back-to-back in one
-   tool-call batch and they run concurrently. END THE TURN once after the whole
-   launch batch and wait for every completion before reading results or editing.
+   tool-call batch and they run concurrently. Then do the ready work that changes no
+   file under review. END THE TURN once after the whole launch batch and that work,
+   and wait for every completion before reading results or editing.
    If the interface cannot issue parallel pinned calls, say so and disclose the
    sequential fallback it forced. Reviewers without a `contract` use their
    `rubric`. Local reviewers are read-only, unlike repair subagents.

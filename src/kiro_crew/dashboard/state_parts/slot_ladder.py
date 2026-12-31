@@ -25,7 +25,8 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_refusal_client_pick_epoch``, ``_refusal_fallback_attempted``,
 ``_refusal_fallback_candidate``, ``_refusal_fallback_primary``,
 ``_refusal_fallback_session_key``, ``_refusal_pick_gen``, ``_retry_wait_until``, ``_reports_held``, ``_held_reports``,
-``_deferred_flush_dirty``, ``_deferred_flush_task``, ``_deferred_steer_delivered``, ``_deferred_steer_injected``,
+``_person_stops``,
+``_answers_kept``, ``_answers_saving``, ``_deferred_flush_dirty``, ``_deferred_flush_task``, ``_deferred_steer_delivered``, ``_deferred_steer_injected``,
 ``_deferred_steer_ended_gen``, ``_deferred_steer_receipts``, ``_deferred_steers``,
 ``_session_not_found_retry_used``, ``_stale_recovery_exhausted_emitted``,
 ``_stale_recovery_retries``, ``_steer_act_now``, ``_steer_admissions``,
@@ -41,7 +42,8 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_synthesis_completion_turns``, ``_synthesis_final_turn_ran``, ``_synthesis_inflight``,
 ``_synthesis_recheck``, ``_synthesis_rechecks``,
 ``_tool_stall_exhausted_emitted``, ``_tool_stall_retries``, ``_transient_5xx_retries``,
-``_transient_ladder_started``, ``_turn_agent_started``, ``_turn_channel_narrowed``,
+``_transient_ladder_paced``, ``_transient_ladder_started``, ``_turn_agent_started``,
+``_turn_channel_narrowed``,
 ``_turn_channel_origin``, ``_turn_out_of_memory``, ``_turn_owner_sent``, ``_turn_retries``,
 ``_turn_row``, ``_turn_run_from_channel``, ``_turn_steered``, ``_turn_teammate_sent``,
 ``_turn_teammate_who``, ``_turn_contributors``, ``_row_senders``, ``_turn_steer_holds``,
@@ -118,6 +120,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # (``dashboard/stop_report_hold.py``).
     self._reports_held = False
     self._held_reports = []
+    # How many Stops of a person this Bot thread has had, the ones that found it held
+    # too: a restart's own Stop is told from a later one by it (``crew_api_owner_bot_restart``).
+    self._person_stops = 0
     # IDs of sub-agents whose results were already delivered inline via the
     # blocking spawn_sub_agents MCP tool.  _subagent_done skips injection
     # for these to prevent a duplicate turn that clobbers [OPTIONS:] buttons.
@@ -156,6 +161,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # start of the network-drop recovery window. Re-stamped whenever the
     # ladder starts from zero, so it needs no reset of its own.
     self._transient_ladder_started = 0.0
+    # True once the request limit gate paced a retry of the current ladder (a
+    # Kiro per-user throttle). Only such a ladder's re-send has a wait expiry at
+    # the gate. Set again whenever the ladder starts from zero, as above.
+    self._transient_ladder_paced = False
     # time.monotonic() when the latest scheduled retry wait ends (``retry_wait``),
     # read by session health so that a wait is not counted as a stall.
     self._retry_wait_until = 0.0
@@ -293,6 +302,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # the same reason as that verdict.
     self._last_turn_model_refused_loop_id = ""
     self._last_turn_model_refused_loop_gen = 0
+    # What ended the last turn, for any turn (``recovery.cycle_failure_kind``, a refusal):
+    # a pull request watch's wake turn reads it when it ends. Cleared like the pair above.
+    self._last_turn_cause = ""
     # Poisoned-conversation escalation (cross-cycle). Both cells below are
     # written only through ``poisoned_escalation.PoisonedConversationEscalation``,
     # the recovery-replay ledger's refund included. A cycle that EXHAUSTS
@@ -489,6 +501,16 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # Whether any text at all was steered into it, the owner's included: a card's late
     # answer then has no one asker (`approval_opener.opener_of`). Reset with it too.
     self._turn_steered = False
+    # Whether the running turn's prompt was a sub-agent completion and so may take
+    # another completion steered into it (`completion_steer`); set at the turn's start,
+    # cleared at its end beside `_turn_steered`.
+    self._turn_takes_completion_steer = False
+    # The completions steered into the running turn and not yet settled.
+    self._completion_steers = []
+    # Whether a completion steered into the running turn carried the batch's final
+    # note: that turn's reply is then the one the synthesis gate judges. Reset at the
+    # turn's start.
+    self._turn_took_final_completion_steer = False
     # Whether the running turn's opener lets it follow the chat's mode: its own YOLO,
     # and its deny-rule refusals (`deny_override.turn_opens_in_chat_mode`); set at the
     # turn's start, cleared with `_turn_owner_sent` at every exit.
@@ -601,6 +623,7 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     self._turn_agent_started = False
     self._turn_kas_wake_sid = ""
     self._kas_typed_mark = None
+    self._job_wake_read = None
     # Whether the turn running now has streamed reply text. Reset by every
     # outermost turn's open and exit, set by the text-chunk handler.
     self._turn_wrote_text = False
@@ -692,6 +715,8 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # boundary of the running turn (``dashboard.deferred_steer``), and the settled
     # ones' receipts. The list is emptied by the turn's hand-off or a hard stop.
     self._deferred_steers = []
+    self._answers_saving = []
+    self._answers_kept = {}
     self._deferred_steer_receipts = {}
     self._deferred_steer_delivered = {}
     self._deferred_steer_injected = {}

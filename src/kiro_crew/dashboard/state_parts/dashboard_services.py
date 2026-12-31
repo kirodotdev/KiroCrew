@@ -526,6 +526,7 @@ async def request_approval(
     soft_confirm: str = "",
     soft_confirm_why: str = "",
     session_allow: str = "",
+    safety_flagged: str = "",
     deny_override: dict[str, str] | None = None,
     requester: str = "",
 ) -> bool:
@@ -535,8 +536,8 @@ async def request_approval(
     record carries them so ``GET /api/approvals`` names the gate's run
     and task. *on_host_decision* is for a caller that records who decided;
     see ``ApprovalCoordinator.request``, which also reads *person_only*, *yolo_answers*,
-    *aws_first_use*, *soft_confirm*, *soft_confirm_why*, *session_allow*, *deny_override*
-    and *requester*.
+    *aws_first_use*, *soft_confirm*, *soft_confirm_why*, *session_allow*, *safety_flagged*,
+    *deny_override* and *requester*.
     """
     return await _approvals_for(self).request(
         self,
@@ -558,6 +559,7 @@ async def request_approval(
         soft_confirm=soft_confirm,
         soft_confirm_why=soft_confirm_why,
         session_allow=session_allow,
+        safety_flagged=safety_flagged,
         deny_override=deny_override,
         requester=requester,
     )

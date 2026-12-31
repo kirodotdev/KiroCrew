@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -27,10 +28,8 @@ _WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
 
 def _paths_filter_jobs():
-    import yaml
-
     for path in sorted(_WORKFLOWS.glob("*.yml")):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        doc = load_yaml_file(path) or {}
         for job_id, job in (doc.get("jobs") or {}).items():
             steps = job.get("steps") or []
             for index, step in enumerate(steps):

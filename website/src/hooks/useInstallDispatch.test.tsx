@@ -3,13 +3,15 @@
  * the dispatch latch, the armed state, and the Restart now action with the
  * shell's canRelaunch answer.
  */
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
 import { useInstallDispatch } from './useInstallDispatch'
 import type { UpdateState } from './useUpdateSubscription'
+import { api } from '../api/client'
+import { WorkConfirmDeclined } from '../utils/workInFlight'
 
 const original = window.updateAPI
 
@@ -21,8 +23,12 @@ function mount(update: UpdateState | null) {
 
 const downloaded = (extra: Partial<UpdateState> = {}) => ({ state: 'downloaded', version: '2.0.0', ...extra }) as UpdateState
 
+// Nothing is running: with no gateway at all the button asks first.
+beforeEach(() => { vi.spyOn(api, 'confirmRestartIfWorkRunning').mockResolvedValue() })
+
 afterEach(() => {
   window.updateAPI = original
+  vi.restoreAllMocks()
 })
 
 describe('useInstallDispatch', () => {
@@ -71,6 +77,39 @@ describe('useInstallDispatch', () => {
     expect(bare.result.current.canRestartNow).toBe(false)
     act(() => { bare.result.current.restartNow() })
     await waitFor(() => expect(bare.result.current.restartNowFailed).toBe(true))
+  })
+
+  it('Restart now asks while work is running: a no leaves the app open and shows no error', async () => {
+    const relaunch = vi.fn().mockResolvedValue({ ok: true })
+    window.updateAPI = { install: vi.fn(), relaunch } as unknown as UpdateAPI
+    const ask = vi.spyOn(api, 'confirmRestartIfWorkRunning').mockRejectedValueOnce(new WorkConfirmDeclined('no'))
+    const hook = mount(downloaded({ armed: true }))
+    const press = async () => {
+      await act(async () => { hook.result.current.restartNow() })
+      await waitFor(() => expect(hook.result.current.restartNowPending).toBe(false))
+    }
+    await press()
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(hook.result.current.restartNowFailed).toBe(false)
+    // The gateway's refusal of any restart is no "no": it shows.
+    ask.mockRejectedValueOnce(new Error('the policy file is unreadable'))
+    await press()
+    await waitFor(() => expect(hook.result.current.restartNowFailed).toBe(true))
+    expect(relaunch).not.toHaveBeenCalled()
+    act(() => { hook.result.current.restartNow() })
+    await waitFor(() => expect(relaunch).toHaveBeenCalledTimes(1))
+  })
+
+  it('Restart now asks and restarts while the browser is offline', async () => {
+    onTestFinished(() => onlineManager.setOnline(true))
+    onlineManager.setOnline(false)
+    const relaunch = vi.fn().mockResolvedValue({ ok: true })
+    window.updateAPI = { install: vi.fn(), relaunch } as unknown as UpdateAPI
+    const ask = vi.spyOn(api, 'confirmRestartIfWorkRunning').mockResolvedValue()
+    const hook = mount(downloaded({ armed: true }))
+    act(() => { hook.result.current.restartNow() })
+    await waitFor(() => expect(relaunch).toHaveBeenCalledTimes(1))
+    expect(ask).toHaveBeenCalledTimes(1)
   })
 
   it('a failed canRelaunch probe hides Restart now', async () => {

@@ -190,6 +190,8 @@ class _FakePool:
     commit), so a bare ``object()`` would raise AttributeError. Nothing else on
     the pool is reached (hot_keys=None skips ``pool.get``)."""
 
+    dropped_servers: frozenset[str] = frozenset()
+
     def unreserve(self, _key: object) -> None:
         pass
 

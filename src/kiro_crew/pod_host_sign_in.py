@@ -101,6 +101,12 @@ REFUSAL_BACKOFF_SECS = 15.0
 #: ``time.monotonic()`` until which the last refusal (:data:`_refusal`) is repeated.
 _refused_until = 0.0
 _refusal = ""
+#: The first hold of a refusal that was the organization's own rule: short, so a try
+#: right after connecting reaches the host. Each further one in a row doubles it, up to
+#: :data:`REFUSAL_BACKOFF_SECS`, so a pod that keeps asking stays under the host's limit.
+BLOCKED_BACKOFF_SECS = 2.0
+#: The hold of the last refusal when it was that rule, else 0.
+_blocked_hold = 0.0
 #: The :data:`IDENTITY_KEY` of the last lend, or ``""`` when none carried one.
 _lent_identity = ""
 #: Serialises host token requests and the cache they set, so a refusal that lands
@@ -114,6 +120,10 @@ _DIGEST_RE = re.compile(r"[0-9a-f]{64}\Z")
 
 class HostSignInError(Exception):
     """The host did not answer with a token. ``str(exc)`` is token-free."""
+
+
+class HostOrganizationBlocked(HostSignInError):
+    """The organization's own rule refused the host's renewal; its sign-in is good."""
 
 
 def preview_on(cfg: Any = None) -> bool:
@@ -185,9 +195,9 @@ def host_can_lend() -> bool:
             return False
         if token.is_expired():
             # Due for a refresh: it must be able to make one, as ``kirocrew doctor``
-            # reads it (the inputs its kind needs, a client registration not lapsed).
-            lapse = token.client_secret_expires_at
-            if token.refresh_blocker() or (isinstance(lapse, int) and lapse <= time.time()):
+            # reads it (the inputs its kind needs; a lapsed client registration is
+            # already signed out, ``KasToken.is_usable``).
+            if token.refresh_blocker():
                 return False
         return not stored_sign_in_registered()
     except Exception:  # noqa: BLE001 -- an unread vault lends nothing
@@ -475,17 +485,23 @@ def _fetch_answer_locked() -> dict[str, str]:
     so an engine retrying against a signed-out host neither spends the host's rate
     budget nor fills its Security Event Log.
     """
-    global _ready_until, _refused_until, _refusal, _lent_identity
+    global _ready_until, _refused_until, _refusal, _blocked_hold, _lent_identity
     if time.monotonic() < _refused_until:
-        raise HostSignInError(_refusal)
+        raise (HostOrganizationBlocked if _blocked_hold else HostSignInError)(_refusal)
     _ready_until = 0.0
     try:
-        return _ask_host()
+        answer = _ask_host()
     except HostSignInError as exc:
         _lent_identity = ""
-        _refused_until = time.monotonic() + REFUSAL_BACKOFF_SECS
+        if isinstance(exc, HostOrganizationBlocked):
+            _blocked_hold = min(_blocked_hold * 2 or BLOCKED_BACKOFF_SECS, REFUSAL_BACKOFF_SECS)
+        else:
+            _blocked_hold = 0.0
+        _refused_until = time.monotonic() + (_blocked_hold or REFUSAL_BACKOFF_SECS)
         _refusal = str(exc)
         raise
+    _blocked_hold = 0.0
+    return answer
 
 
 def _ask_host() -> dict[str, str]:
@@ -503,6 +519,10 @@ def _ask_host() -> dict[str, str]:
     code = body.get("code") if isinstance(body, dict) else None
     if code == "host_not_signed_in":
         raise HostSignInError(HOST_NOT_SIGNED_IN)
+    if code == "organization_blocked":
+        from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT
+
+        raise HostOrganizationBlocked(ORGANIZATION_BLOCKED_TEXT)
     raise HostSignInError(
         f"host sign-in refused ({code})"
         if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code)
@@ -515,7 +535,8 @@ def ask_refused(served_digest: str | None) -> bool:
 
     The pod's half of ``kas_host_auth.sign_in_refused``. True only on the
     host's word; every failure is False, so a start keeps its retryable error.
-    Blocking IO. Never raises.
+    Raises :class:`HostOrganizationBlocked` on the host's word for that, and nothing
+    else. Blocking IO.
     """
     try:
         body: dict[str, Any] = {"pod": _pod_name()}
@@ -524,7 +545,11 @@ def ask_refused(served_digest: str | None) -> bool:
         status, answer = _post(REFUSED_ROUTE, body)
     except Exception:  # noqa: BLE001
         return False
-    refused = status == 200 and isinstance(answer, dict) and answer.get("refused") is True
+    if status != 200 or not isinstance(answer, dict):
+        return False
+    if answer.get("organization_blocked") is True:
+        raise HostOrganizationBlocked("host sign-in blocked by the organization")
+    refused = answer.get("refused") is True
     if refused:
         global _ready_until
         with _lend_lock:

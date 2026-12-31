@@ -18,7 +18,7 @@ import pytest
 
 from kiro_crew.computer_use import render
 from kiro_crew.computer_use import snapshot_windows as S
-from kiro_crew.computer_use import windows_ffi
+from kiro_crew.computer_use import what_changed, windows_ffi
 from kiro_crew.computer_use.types import (
     WINDOWS_SUPPORTED_ACTIONS,
     AppRef,
@@ -538,6 +538,26 @@ class TestToggleState:
     def test_anything_but_on_or_off_shows_no_value(self, monkeypatch, state, why) -> None:
         (rec,) = self._snapshot(monkeypatch, {"box": self._box("Mixed", state)}).elements
         assert rec.value == "", why
+        assert (rec.on, rec.mixed) == (None, state == 2 and type(state) is int)
+
+    @pytest.mark.parametrize(
+        ("value", "state", "says"),
+        [
+            ("1", 0, "(off)"),
+            ("0", 1, "(on)"),
+            ("75", 1, "(on)"),
+            ("1", 1, ""),
+            ("75", 2, "(mixed)"),
+        ],
+    )
+    def test_a_value_of_its_own_does_not_hide_the_state(self, monkeypatch, value, state, says):
+        """A box can show 1 and be off."""
+        snap = self._snapshot(monkeypatch, {"box": self._box("Volume", state, value=value)})
+        line = next(
+            x for x in render.render_tree(snap, text_limit=80).splitlines() if "Volume" in x
+        )
+        assert line.strip() == f'0 checkbox "Volume" = "{value}" {says}'.strip()
+        assert what_changed.state(snap.elements[0]) == (says.strip("()") or "on")
 
     def test_a_value_the_provider_gives_is_kept(self, monkeypatch) -> None:
         """The state fills an empty value only; a control's own value is what it shows."""

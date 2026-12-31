@@ -73,6 +73,27 @@ describe('RemoteControlCard', () => {
     expect(done.querySelector('code')).toBeNull()
   })
 
+  it('reads as a locked build on an edition with its own tunnel', async () => {
+    // Even if a stale read said restart_needed, no restart connects the relay here.
+    get.mockResolvedValue(state({ requested: true, edition_tunnel: true, restart_needed: true }))
+    renderWithProviders(<RemoteControlCard />)
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Remote Control is managed by this build and cannot be turned on here.',
+    )
+    expect(screen.queryByText(/Restart/)).toBeNull()
+    expect(screen.queryByText(/on but not connected/)).toBeNull()
+    // The setting does nothing on such an edition, so the card offers no Turn off.
+    expect(screen.queryByRole('button', { name: 'Turn off' })).toBeNull()
+    expect(screen.queryByTestId('remote-control-off-effect')).toBeNull()
+  })
+
+  it('hides the card on an edition with its own tunnel once Remote Control is off', async () => {
+    get.mockResolvedValue(state({ requested: false, running: false, edition_tunnel: true }))
+    renderWithProviders(<RemoteControlCard />)
+    await waitFor(() => expect(get).toHaveBeenCalled())
+    expect(screen.queryByTestId('remote-control-card')).toBeNull()
+  })
+
   it('says on only while the relay is running, and what connects a waiting Crew otherwise', async () => {
     get.mockResolvedValue(state({ requested: true, running: false }))
     renderWithProviders(<RemoteControlCard />)
