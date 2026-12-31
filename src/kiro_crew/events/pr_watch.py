@@ -33,9 +33,11 @@ from kiro_crew.monitoring.decision import monitor_budget_note, monitor_budget_re
 from kiro_crew.monitoring.github_provider_errors import REASON_SHARED_COOLDOWN
 from kiro_crew.monitoring.models import (
     MONITOR_COMPLETION_EVIDENCE_TIMEOUT_SECS,
+    MONITOR_STOP_SESSION_UNAVAILABLE,
     MonitorActionCompletion,
     MonitorActionDisposition,
     MonitorDecision,
+    MonitorDispatchResult,
     MonitorObservation,
     MonitorObservationStatus,
     MonitorOutcome,
@@ -262,6 +264,33 @@ def turn_started(
     kept[FLIGHT] = {**flight, "chat": chat, "billed": list(billed), "process": PROCESS}
     kept[STATE] = _dumped(monitor)
     return Step(kept)
+
+
+def wake_refused(state: Mapping[str, Any], occurrence: str, *, now: float) -> Step | None:
+    """The inbox refused the wake *occurrence* for good before any turn took it: the
+    watch stops, as a structured monitor whose wake could not be dispatched stops
+    (``record_monitor_dispatch_failure``: ``session_unavailable``), now and not at the
+    completion deadline. None when that is not the row's wake in flight."""
+    kept = dict(state)
+    monitor = watch_of(kept)
+    flight = kept.get(FLIGHT)
+    if (
+        monitor is None
+        or monitor.outcome is not None
+        or not isinstance(flight, dict)
+        or flight.get("occurrence") != occurrence
+        or flight.get("chat")
+    ):
+        return None
+    kept.pop(FLIGHT, None)
+    monitor.wake_in_flight = False
+    monitor.completion_evidence_deadline = 0.0
+    monitor.wake_delivery = MonitorDispatchResult.UNAVAILABLE
+    monitor.outcome = MonitorOutcome.TARGET_UNAVAILABLE
+    monitor.stopped_reason = MONITOR_STOP_SESSION_UNAVAILABLE
+    monitor.stopped_at = now
+    kept[STATE] = _dumped(monitor)
+    return Step(kept, stopped=monitor, decision=MonitorDecision.STOP_BLOCKED)
 
 
 def turn_reowned(

@@ -151,6 +151,17 @@ def _is_start_failure(exc: BaseException) -> bool:
     )
 
 
+def turn_cause(exc: BaseException) -> str:
+    """What ended a turn that raised *exc*, for any reader of its end (a pull request
+    watch's wake turn, ``mcp_watch_turns``): ``start_failure`` for a start that failed,
+    ``usage_limit`` for a spent plan allowance, else ""."""
+    if _is_start_failure(exc):
+        return "start_failure"
+    if getattr(exc, "usage_limit", False) is True:
+        return "usage_limit"
+    return ""
+
+
 def _note_cycle_start_failure(slot_key: str, exc: BaseException, *, self_wake: bool) -> None:
     """Report a cycle that never obtained a model session to its nudge loop.
 

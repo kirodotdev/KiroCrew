@@ -541,6 +541,7 @@ class McpSource(WatchRows):
             from kiro_crew.events import pr_watch
 
             monitor = pr_watch.watch_of(row["state"])
+            self._note_flight(row, row["state"], live=not _terminal(row))
             if monitor is None:
                 return "a wake was dropped: the watch row holds no watch"
             given = body["wake"].get("text")
@@ -638,6 +639,7 @@ class McpSource(WatchRows):
                     else:
                         wait = None
                         refused = await self._send_one(row, seq, body)
+                        row = await self._wake_refused(row, body, refused)
                         # A wake counts only once the inbox stored it.
                         wake = (key, day) if "notice" not in body and not refused else None
                         await asyncio.to_thread(
@@ -663,7 +665,9 @@ class McpSource(WatchRows):
         await asyncio.to_thread(self._events.drop_old_wakes, utc_day(self._now()))
         owing = set(await asyncio.to_thread(self._events.outbox_rows))
         by_holder: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        for row in await self._polled_rows():
+        rows = await self._polled_rows()
+        self._seed_flights(rows)
+        for row in rows:
             if row["id"] in owing:
                 self._send_soon(row["id"])
             if _terminal(row):
@@ -1237,6 +1241,7 @@ class McpSource(WatchRows):
         if kept is None or _terminal(kept):
             self._held().remove(row_id)
             await asyncio.to_thread(self._events.delete, id=row_id)
+            self._flights.pop(row_id, None)  # Deleted: no wake of it is live.
             return
         await asyncio.to_thread(
             functools.partial(

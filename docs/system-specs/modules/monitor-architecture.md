@@ -1198,7 +1198,15 @@ is the fallback turn) and the budget still stops it, also before its first page 
 kept. A refused
 first poll (a pull request already merged or closed) ends the row and tells its caller. The wake is charged when its turn starts, with the
 shared delivered-turn rules, so a wake no turn takes charges nothing, and after the
-completion deadline the next tick retries it as a refused fire's follow-up tick does. A turn
+completion deadline the next tick retries it as a refused fire's follow-up tick does. A wake
+the inbox refuses for good (`invalid`, `too_large`) loses its flight at once: a typed watch
+stops as a structured monitor whose wake could not be dispatched (`session_unavailable`), and
+a gated one retries at its next tick and counts a start failure. A wake that waits in a busy
+chat is asked again when the chat takes it (`dashboard.mcp_wake_held`, from
+`channel_host.wake_batch`): one that is not its row's wake in flight now (the row ended,
+its budget stopped it, or a newer wake replaced it) is dropped with no turn, as a loop's
+queued fire is once its loop ended. While the source is starting, away or has not read its rows,
+or the question fails, the wake waits; with MCP event subscriptions off it runs as before. A turn
 running in this gateway process holds the row however long it runs; a turn started in a
 process that is gone (a restart mid-turn), or one this process no longer knows
 (`mcp_watch_turns.holds`, passed in as `McpSource(turn_running=...)`: no running record
@@ -1217,7 +1225,16 @@ every kept end written (written atomically, off the event loop, under the HIDDEN
 leaf), and replayed at the next bind; a torn, overlong or unknown line is passed over on
 its own, and an end its row already stored changes nothing, so it counts once. A failed read resets the quiet streak, as the gate does. A turn that
 errors or times out counts toward the five-in-a-row stand-down (one the owner stops counts
-neither way). A tool approval left unanswered in the row's chat holds the row
+neither way), with the cause the chat turn tells (`slot._last_turn_cause`), as the loop reads
+it: a turn that never got a model session counts toward its own five-in-a-row stand-down
+(`session_start_failures`), a spent usage limit stands the watch down at once
+(`consecutive_failures`), and a refused one stops it as `model_refused`; a cause counts only
+on a failed turn, so one the owner stopped or one held for an approval counts neither way.
+The start-failure stand-down tells its owner in its own words (the loop's stop notice has
+none for it), and that notice waits on the person (`waits_on_person`, `loop_waits`) as every
+other stop of the loop does, since the watch stays stopped until someone arms it again. Any landed turn in the conversation the row wakes, a person's too, clears both
+streaks; a tab that shows another conversation now clears none of them. Unlike the loop, a start failure defers no
+next wake: the row wakes only at a tick, which already waits its interval. A tool approval left unanswered in the row's chat holds the row
 (`pr_watch_gated.hold`), as `timers.notify_approval_stalled` holds a gated loop: held, it
 fires nothing and spends neither its cycle cap nor its runtime budget, reads its pull
 request every 300 seconds (or at a page that names a change) so a merge or a close still

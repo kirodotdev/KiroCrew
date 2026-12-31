@@ -905,6 +905,8 @@ class GatewayOrchestrator:
     _force_exit_claimed: threading.Event
     # Set only by the first Ctrl-C (exit_path); read with getattr(..., None).
     _ctrl_c_marking: threading.Thread
+    # Set only by the stop before the desktop's overnight relaunch (exit_path); getattr.
+    _overnight_yeses: dict[str, Any]
     # The shutdown step running now (exit_path), named by its deadline warning.
     _shutdown_step: str
     _dashboard_runner: web.AppRunner | None

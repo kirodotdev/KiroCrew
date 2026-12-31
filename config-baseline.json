@@ -6584,7 +6584,8 @@
           "max_fps": 5
         },
         "desktop_agent": {
-          "speak_replies": false
+          "speak_replies": false,
+          "start_mode": "approve_for_me"
         }
       }
     },
@@ -6762,7 +6763,8 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "speak_replies": false
+        "speak_replies": false,
+        "start_mode": "approve_for_me"
       }
     },
     {
@@ -6778,6 +6780,24 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "computer_use.desktop_agent.start_mode",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Ask Kiro Crew start mode",
+      "help": "The approval mode a new Ask Kiro Crew chat starts on. 'approve_for_me' lets the engine run the steps it judges safe, where the chat can hold it, and is 'normal' elsewhere; 'trust_reads' runs read-only tools without asking; 'normal' asks before the agent's tools make changes. Short desktop tasks have their own switch and show no card in any mode. Chats that exist keep their mode. Normal turned on for all chats, and Reads as the new-chat default, win where they are stricter.",
+      "hasChildren": false,
+      "enumValues": [
+        "normal",
+        "trust_reads",
+        "approve_for_me"
+      ],
+      "defaultValue": "approve_for_me"
     },
     {
       "path": "aws",

@@ -131,6 +131,8 @@ class _ChatTurn:
     _from_composer: "bool"
     # A refusal of this turn already carries a cron fork offer (``cron_fork_offer``).
     _cron_fork_offered: "bool"
+    # Text that is not the person's was steered in (``guide_turn_origin.note_other_voice``).
+    _other_voice_steered: "bool"
     _prompt_on_channel: "bool"
     _mirror_reply_only: "bool"
     _goal_checkin: "bool"
@@ -702,6 +704,7 @@ class _ChatTurn:
         self._card_origin = _card_origin
         self._from_composer = _from_composer
         self._cron_fork_offered = False
+        self._other_voice_steered = False
         self._prompt_on_channel = _prompt_on_channel
         self._mirror_reply_only = _mirror_reply_only
         self._goal_checkin = _goal_checkin

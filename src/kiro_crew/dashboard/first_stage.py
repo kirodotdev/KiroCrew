@@ -289,6 +289,7 @@ class _FirstState:
     #: What ``api_shutdown`` notes of a stop.
     _shutdown_accepted = False
     _shutdown_is_restart = False
+    _shutdown_is_overnight = False
 
     def __init__(self) -> None:
         self.owner_id = ""
@@ -561,6 +562,7 @@ class FirstStage:
     def _pass_the_stop_on(self) -> None:
         if self._whole is not None and self.state._shutdown_is_restart:
             self._whole._shutdown_is_restart = True
+            self._whole._shutdown_is_overnight = self.state._shutdown_is_overnight
 
     def take_over(self) -> None:
         """The whole application answers from here on, what waited included."""

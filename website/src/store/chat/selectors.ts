@@ -208,6 +208,7 @@ const TURN_INJECT_DISPATCHED: Readonly<Record<InjectKind, boolean>> = {
   heartbeat: true,
   subagent_health: true,
   terminal_run: true,
+  card_result: true,
   approval_answered: true,
   webhook: true,
 }

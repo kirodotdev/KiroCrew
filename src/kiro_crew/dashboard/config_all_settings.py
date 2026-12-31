@@ -89,6 +89,9 @@ READONLY_REASONS: dict[str, str] = {
     # Reads or Trust, a new chat runs tools without asking. Its own Settings row
     # links here; kept read-only too so a missing registry cannot make it a generic write.
     "dashboard.default_approval_mode": WHY_SAFETY,
+    # Wider, a new Ask Kiro Crew chat runs steps without asking. No
+    # link to its card, which most windows never show.
+    "computer_use.desktop_agent.start_mode": WHY_SAFETY,
     # Sign-ins, credentials and governance.
     # The browser spec keeps the live view's password cover on, with no control.
     "browser.live.mask_passwords": WHY_SIGN_IN,
