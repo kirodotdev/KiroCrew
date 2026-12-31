@@ -715,6 +715,7 @@ HELPER_SPLITS = frozenset(
         "kiro_crew.sandbox_slice_reclaim",
         "kiro_crew.runtime_ownership_leases",
         "kiro_crew.crew_log.session_tree_cycles",
+        "kiro_crew.executor_timeouts",
     }
 )
 HELPER_BASELINE = "test/mcp_helper_after_first_calls_baseline.json"
