@@ -216,12 +216,7 @@ export function WebhooksPanel() {
     const yes = await confirm({
       title: i18nT('pages.settings.webhooksPanel.delete_confirm', { name: connection.label }),
       // An expired token already does nothing.
-      body: tokenHasExpired(connection) ? undefined : (
-        <>
-          <p>{i18nT('pages.settings.webhooksPanel.delete_effect')}</p>
-          <p>{i18nT('pages.settings.webhooksPanel.waiting_dropped')}</p>
-        </>
-      ),
+      body: tokenHasExpired(connection) ? undefined : i18nT('pages.settings.webhooksPanel.delete_effect'),
       confirmLabel: i18nT('pages.settings.webhooksPanel.delete'),
     })
     if (yes) remove.mutate(connection.id)

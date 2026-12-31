@@ -3934,7 +3934,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "general.start-in-focus-mode",
     "label": "Start in Focus Mode",
     "labelKey": "pages.settings.displayPanel.focus_mode_default",
-    "hint": "Hides the top bar and nav rail until the pointer reaches the window edge. The top bar's Focus mode button brings them back until the next reload. Applies from the next load. Not on a phone or touch screen.",
+    "hint": "Hides the top bar and the main menu when you open or reload Kiro Crew. Move the pointer to the top or left edge of the window to show them. Doesn't work on phones or touch screens.",
     "tab": "general",
     "type": "toggle",
     "occurrence": 1,
