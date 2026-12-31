@@ -8674,7 +8674,9 @@ back: `app startup --revoke` works without a record and leaves the same state as
 whose version drops `ui.startup`. Once the new record stands, the sweep below
 drops the UI script copy the update set aside together with the old tree. The gateway acts only on that record: an
 install and an uninstall remove it before they remove any file, so an older killed update
-never comes back over them. A swap of the
+never comes back over them. An install refused before it replaces the files puts the record
+and the set-aside `data/` back, and forgets what the owner decided for the earlier app
+(memory consent, ticked Bots, browser sites) only as its last steps before that. A swap of the
 earlier shape, which moved the whole tree and set `data/` aside (no app
 directory, or `.<name>-data-tmp` / `.<name>-secret-tmp` beside an `-update-old-`
 tree), takes the branch that puts that shape back; an S2 killed before the

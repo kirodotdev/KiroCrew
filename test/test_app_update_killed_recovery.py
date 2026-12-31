@@ -365,33 +365,82 @@ def test_an_update_record_that_stays_stops_the_removal_before_any_file(
     assert sorted(manager.app_dir(NAME).rglob("*")) == files
 
 
+#: Where the install is refused, and what a refusal there may take from the owner: a disk
+#: error in the removals themselves can lose what an earlier one removed, never the sites.
+REFUSALS = {
+    "data name taken": set(),
+    "note": set(),
+    "data in use": set(),
+    "consent": set(),
+    "bots": {"consent"},
+    "sites": {"consent", "bots"},
+}
+
+
 @pytest.mark.asyncio
-async def test_a_refused_install_leaves_what_the_owner_decided_for_the_old_app(
-    app_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("step", ["_rename_pinned", "_write_installed"])
+@pytest.mark.parametrize("refusal", REFUSALS)
+async def test_a_refused_install_leaves_the_old_app_to_the_next_start(
+    app_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: str, step: str
 ) -> None:
     _installed(tmp_path)
     record = manager._read_installed(NAME)
     assert record is not None
     since = record.installedAt
+    kept = manager.app_dir(NAME) / "data" / "kept.txt"
+    kept.write_text("mine", encoding="utf-8")
     bot_grant_store.write_granted_bots(NAME, since, ["mate"])
     consent.grant_egress(f"app:{NAME}/memory", "1.0.0", since)
     with protected_app_state.owner_browser_sites_update(NAME, since) as sites:
         sites["disabled"] = ["https://off.example.com"]
     decided = protected_app_state.read_owner_browser_sites(NAME, since)
-    _kill_update(tmp_path, monkeypatch, "_write_installed")
-    # Refused by the last check but one: something else holds the temporary data name.
-    blocker = manager.app_dir(NAME).parent / f".{NAME}-data-tmp"
-    blocker.write_text("", encoding="utf-8")
-    assert not manager.install_app(_source(tmp_path / "again", "2.0.0")).ok
-    blocker.unlink()
+    _kill_update(tmp_path, monkeypatch, step)
+    note = protected_app_state._read_update_record(NAME)
+
+    def _fail(*_args: object, **_kwargs: object) -> None:
+        raise OSError("in use")
+
+    real_rename = manager.rename_with_retry
+    aside = manager.app_dir(NAME).parent / f".{NAME}-data-tmp"
+    with monkeypatch.context() as failing:
+        if refusal == "data name taken":
+            aside.write_text("", encoding="utf-8")
+        elif refusal == "note":
+            failing.setattr(protected_app_state, "fsync_dir", _fail)
+        elif refusal == "data in use":
+            failing.setattr(
+                manager,
+                "rename_with_retry",
+                lambda src, dst, *a, **k: (_fail if dst == aside else real_rename)(
+                    src, dst, *a, **k
+                ),
+            )
+        elif refusal == "consent":
+            failing.setattr(consent, "revoke_app", _fail)
+        elif refusal == "bots":
+            failing.setattr(bot_grant_store, "remove_granted_bots", _fail)
+        else:
+            failing.setattr(protected_app_state, "forget_owner_browser_sites", _fail)
+        assert not manager.install_app(_source(tmp_path / "again", "2.0.0")).ok
+    if refusal == "data name taken":
+        aside.unlink()
+
+    assert note is not None
+    assert protected_app_state._read_update_record(NAME) == note
+    assert kept.read_text(encoding="utf-8") == "mine"
+    assert not aside.exists()
 
     await interrupted_updates.recover_all()
 
-    assert manager._read_installed(NAME) is not None
+    back = manager._read_installed(NAME)
+    assert back is not None and back.version == "1.0.0"
+    assert kept.read_text(encoding="utf-8") == "mine"
     assert decided["disabled"] == ["https://off.example.com"]
     assert protected_app_state.read_owner_browser_sites(NAME, since) == decided
-    assert bot_grant_store.read_granted_bots(NAME, since) == ["mate"]
-    assert [grant["provider_id"] for grant in consent.read_grants()] == [f"app:{NAME}/memory"]
+    lost = REFUSALS[refusal]
+    assert bot_grant_store.read_granted_bots(NAME, since) == ([] if "bots" in lost else ["mate"])
+    grants = [grant["provider_id"] for grant in consent.read_grants()]
+    assert grants == ([] if "consent" in lost else [f"app:{NAME}/memory"])
 
 
 @pytest.mark.asyncio

@@ -426,63 +426,56 @@ def install_app(
             )
             return AppResult(ok=False, name=name, error=refusal)
 
-    # This install takes away files an older killed update left here, so no start may put
-    # back the rest of them any more. Before anything moves, and refused when it fails. The
-    # last refusal is above: a refused install leaves what the owner decided for that app.
-    try:
-        protected_app_state.write_update_stem(name, None)
-    except (OSError, ValueError) as exc:
-        return AppResult(
-            ok=False, name=name, error=f"cannot clear an interrupted update of {name!r}: {exc}"
-        )
-
-    # Ticked Bots that an earlier install under this name left behind go before
-    # this one exists; if they cannot be removed, nothing is installed.
-    # Deferred: an MCP server lists its tools without loading the Bot grant store.
+    # What must be gone before the files are replaced. A refusal here puts back the note and
+    # the data, so the app of a killed update still comes back at the next start.
+    # The note goes first: a kill after the data moved would otherwise restore the app
+    # without it. The owner's browser sites go last: only a disk error in these three
+    # removals can lose a record, and then never the one that keeps a site off.
+    # Deferred: an MCP server lists its tools without loading these stores.
     from kiro_crew.apps.bot_grant_store import remove_granted_bots
-
-    try:
-        remove_granted_bots(name)
-    except (OSError, ValueError) as exc:
-        return AppResult(
-            ok=False, name=name, error=f"could not clear earlier Bot access for {name!r}: {exc}"
-        )
-    # Memory consent an earlier install under this name left behind goes too, before
-    # this one exists; if it cannot be removed, nothing is installed.
     from kiro_crew.memory_provider.consent import revoke_app
 
+    note: str | None = None
+    data_moved = False
+    failing = f"cannot clear an interrupted update of {name!r}"
     try:
+        # This install takes away files an older killed update left here, so no start may
+        # put back the rest of them any more.
+        note = protected_app_state._read_update_record(name)
+        protected_app_state.write_update_stem(name, None)
+        # Kept data is set aside by a rename BEFORE the transaction: a rename Windows
+        # refuses (a file in data/ open) returns here with data/ untouched, never
+        # reaching the cleanup below that removes `dest`. Otherwise an owned tmp_data
+        # is the sole surviving copy from a prior crash, restored after the copy.
+        failing = "cannot move the kept data aside"
+        if existing_data and _owned_data_dir(existing_data):
+            rename_with_retry(existing_data, tmp_data)
+            data_moved = True
+        # What the owner decided for an earlier install under this name goes before this
+        # one exists; if it cannot be removed, nothing is installed.
+        failing = f"could not clear earlier memory consent for {name!r}"
         revoke_app(name)
-    except (OSError, ValueError) as exc:
-        return AppResult(
-            ok=False,
-            name=name,
-            error=f"could not clear earlier memory consent for {name!r}: {exc}",
-        )
-    # Browsing sites the owner added for an earlier install go too.
-    try:
+        failing = f"could not clear earlier Bot access for {name!r}"
+        remove_granted_bots(name)
+        failing = f"could not clear earlier browsing sites for {name!r}"
         protected_app_state.forget_owner_browser_sites(name)
     except (OSError, ValueError) as exc:
-        return AppResult(
-            ok=False, name=name, error=f"could not clear earlier browsing sites for {name!r}: {exc}"
-        )
-
-    # Kept data is set aside by a rename BEFORE the transaction: a rename Windows
-    # refuses (a file in data/ open) returns here with data/ untouched, never
-    # reaching the cleanup below that removes `dest`. Otherwise an owned tmp_data
-    # is the sole surviving copy from a prior crash, restored after the copy.
-    if existing_data and _owned_data_dir(existing_data):
         try:
-            rename_with_retry(existing_data, tmp_data)
-        except OSError as exc:
-            sel().log_api_access(
-                caller="app_install",
-                operation="install",
-                outcome="failed",
-                resources=f"name={name!r}",
-                error=f"data set-aside: {exc}",
-            )
-            return AppResult(ok=False, name=name, error=f"cannot move the kept data aside: {exc}")
+            if data_moved:
+                rename_with_retry(tmp_data, dest / "data")
+            if note is not None:
+                protected_app_state.write_update_stem(name, note)  # both its lines
+        except (OSError, ValueError) as undo_exc:
+            logger.error("Failed to undo the refused install of app %s: %s", name, undo_exc)
+        error = f"{failing}: {exc}"
+        sel().log_api_access(
+            caller="app_install",
+            operation="install",
+            outcome="failed",
+            resources=f"name={name!r}",
+            error=error,
+        )
+        return AppResult(ok=False, name=name, error=error)
 
     try:
         if dest.exists():
