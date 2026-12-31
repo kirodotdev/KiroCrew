@@ -70,7 +70,7 @@ const NO_ACK = 'No deletions were confirmed. Check Kiro Files for any memory you
 const ACK = 'Some deletions were confirmed. Check Kiro Files for any memory you still want to delete.'
 const REMOVE = 'Remove dev-box-1'
 const BOTH = 'Delete memory, then remove dev-box-1'
-const DELETE_NOTE = 'Deletion is permanent. Only the copy in your Kiro account is deleted. The crew keeps its memory on its own machine and does not send those memories to the account again.'
+const DELETE_NOTE = 'Permanently deletes only the copy in your Kiro account. The crew keeps its memory and does not send it again.'
 
 beforeEach(() => {
   vi.resetAllMocks()

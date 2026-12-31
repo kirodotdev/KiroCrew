@@ -82,8 +82,8 @@ const KEEP = 'Keep its memory in my Kiro account'
 const DELETE = 'Delete its memory from my Kiro account'
 const NO_ACK = 'No deletions were confirmed. Check Kiro Files for any memory you still want to delete.'
 const ACK = 'Some deletions were confirmed. Check Kiro Files for any memory you still want to delete.'
-const DELETE_NOTE = 'Deleting this Crew permanently destroys its machine and local memory. Your choice only affects its memory records in your Kiro account. If you choose Delete, those records must be erased before the machine is destroyed.'
-const REMOVE_NOTE_PART = /keeps its memory on its own machine/
+const DELETE_NOTE = 'Deleting this Crew permanently destroys its machine and local memory. Its Kiro account records are erased first.'
+const REMOVE_NOTE_PART = /The crew keeps its memory and does not send it again/
 const CONFIRM = `Confirm deleting “${NAME}”`
 const BOTH = `Delete memory, then delete ${NAME}`
 
@@ -364,7 +364,7 @@ describe('a Shared Crew teammate cannot delete the owner’s account memory on D
 })
 
 describe('Remove on a crew added by hand is unchanged', () => {
-  it('still says the crew keeps its memory on its own machine', async () => {
+  it('still says the crew keeps its memory', async () => {
     const byHand = {
       ...CREW, id: 'm1', name: 'dev-box-1', connection_method: 'ssh' as const, ssm_target: '',
       ssh_host: 'dev-box-1', provisioner_id: undefined, status: { instance_id: 'm1', state: 'connected' as const },

@@ -61,7 +61,7 @@ it.each(['skip', 'select', 'clear', 'empty', 'sync-off', 'policy', 'failure', 'r
     else if (mode === 'empty') await screen.findByText(/No other Crew instance has synced/)
     else if (mode === 'sync-off') {
       // This Crew's own sync is off, the default: no source is offered and nothing is retried.
-      await screen.findByText(/Memory sync to the Kiro account is off on this Crew/)
+      await screen.findByText(/Memory sync is off on this Crew/)
       expect(screen.queryByRole('combobox', { name: /latest memory snapshot/ })).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
     }
@@ -76,7 +76,7 @@ it.each(['skip', 'select', 'clear', 'empty', 'sync-off', 'policy', 'failure', 'r
       expect(picker).toHaveTextContent('Start without a snapshot')
       fireEvent.click(picker)
       fireEvent.click(await screen.findByRole('option', { name: /Previous Crew/ }))
-      const once = 'The new Crew imports memory once. It recreates only crewmates with private memory in the snapshot and keeps its own default crewmate. Memory sync stays off until you turn it on there.'
+      const once = 'Memory is imported once, with only the crewmates that hold private memory. Sync stays off on the new Crew.'
       expect(await screen.findByText(once)).toBeInTheDocument()
       if (mode === 'clear') {
         fireEvent.click(picker)
