@@ -40,8 +40,8 @@ def confinement_mode(runtime: Any) -> str:
     ``_sandbox_mode`` before the first spawn. A process that carries its app's home masks
     (``_spawn_app_masked``, ``acp.launch_app_masks``) is judged as ``strict``: a shared
     backend runs without those masks, so, as for any session confined beyond
-    ``standard``, its servers run per chat inside its own sandbox (decision
-    2026-11-27-mcp-server-sharing-has-no-launch-approval).
+    ``standard``, its servers run per chat inside its own sandbox, as the recorded
+    decision that MCP server sharing has no launch approval keeps them.
     """
     tier = getattr(runtime, "_spawn_sandbox_tier", "") or getattr(runtime, "_sandbox_mode", "")
     if getattr(runtime, "_spawn_app_masked", False) is True:
