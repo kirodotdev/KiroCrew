@@ -674,6 +674,44 @@ def test_a_running_turn_the_owner_did_not_send_holds_it_off(_permitted):
     assert _permitted.owner_allows(_state([idle], keys={"dashboard:1"}), "dashboard:1") is True
 
 
+def test_the_picker_keeps_the_pick_while_a_turn_the_owner_did_not_send_runs(
+    _permitted, monkeypatch
+):
+    """The turn is still judged as Normal: only what the picker shows stays."""
+    from kiro_crew.dashboard import card_send
+
+    monkeypatch.setattr(afm, "engine_supported", lambda: True)
+    wake = _slot("dashboard:1", running=True, owner_sent=False)
+    state = _state([wake], keys={"dashboard:1"})
+    assert _permitted.reads_on(state, "dashboard:1") is False
+    assert _permitted.picker_shows(state, "dashboard:1") is True
+    wake._turn_owner_sent = True
+    with card_send.card_turn("dashboard:1"):
+        assert _permitted.reads_on(state, "dashboard:1") is False
+        assert _permitted.picker_shows(state, "dashboard:1") is True
+
+
+@pytest.mark.parametrize(
+    "slot, state",
+    [
+        ({"trust": True}, {}),
+        ({"reads": True}, {}),
+        ({}, {"yolo": True}),
+        ({}, {"keys": set()}),
+    ],
+)
+def test_the_picker_shows_no_pick_that_does_not_stand(_permitted, monkeypatch, slot, state):
+    monkeypatch.setattr(afm, "engine_supported", lambda: True)
+    held = _state([_slot("dashboard:1", **slot)], **{"keys": {"dashboard:1"}, **state})
+    assert _permitted.picker_shows(held, "dashboard:1") is False
+
+
+def test_the_picker_shows_no_pick_on_an_engine_without_support(_permitted, monkeypatch):
+    monkeypatch.setattr(afm, "engine_supported", lambda: False)
+    held = _state([_slot("dashboard:1")], keys={"dashboard:1"})
+    assert _permitted.picker_shows(held, "dashboard:1") is False
+
+
 def test_a_governance_profile_holds_it_off(_permitted, monkeypatch):
     monkeypatch.setattr(_permitted, "profile_binds", lambda _key, _agent="": True)
     state = _state([_slot("dashboard:1")], keys={"dashboard:1"})

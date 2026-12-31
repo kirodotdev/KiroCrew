@@ -895,24 +895,46 @@ semaphore and the host-safe ceiling are the only throttling mechanisms.
 ## Runs Persistence
 
 Persistent, non-cron runs are snapshotted throughout their lifecycle to the
-registry file in `{work_dir}` (`runs.json`, or the per-home name below) and loaded
-by `__init__`. Admission, plan/task edits, progress, terminal transitions, and
+registry file (`runs.json`, or the per-home name below) and loaded by `__init__`. The
+file is in the `work_dir` the constructor was handed (`_registry_dir`), which is Kiro
+Crew's own `taskrunner_main` folder. `taskrunner.workspace_dir` never moves it: that
+setting can name the user's repository, and it can change while the list of runs must
+stay whole. Only a caller that hands no `work_dir` keeps the registry in its workspace. Admission, plan/task edits, progress, terminal transitions, and
 deletion all await the fsync-backed snapshot path. See
 [Task snapshot persistence](#task-snapshot-persistence) for the full record,
 privacy exclusions, failure handling, and ordering contract.
 
-The default workspace root is one folder per OS user (see
-[config](config.md#workspace-root)), so every data home with no workspace of its
-own shares one work dir. There a `KIROCREW_HOME` override names its registry
-`runs-<data_home_id>.json` (the `session_work_dir.data_home_id()` a run-dir marker
-records), so a gateway lists and rewrites only its own home's runs. The name
-depends only on the data home and the folder: a configured
-`taskrunner.workspace_dir` inside that root gets the per-home name too, and the
-default home and every work dir outside that root keep `runs.json`. While the work
-dir stays the folder `_load_runs` read, every write goes to that file. Both macOS
-bases (`/Volumes/workplace` and `~/workplace`) count as that root, so a volume
-mounting later never changes a folder's name; a live `taskrunner.workspace_dir`
-change to another folder writes the name a start there reads.
+Every data home on one workspace root, the default or a custom one (see
+[config](config.md#workspace-root)), shares that folder. So a `KIROCREW_HOME` override
+names its registry there `runs-<data_home_id>.json` (the
+`session_work_dir.data_home_id()` a run-dir marker records), and a gateway lists and
+rewrites only its own home's runs (`_own_runs_file`). The default home and every folder
+outside the root keep `runs.json`. Every write goes to the file `_load_runs` read.
+Both macOS bases (`/Volumes/workplace` and `~/workplace`) count as the default root, so a
+volume mounting later never changes a folder's name.
+
+Earlier versions kept the registry in `taskrunner.workspace_dir` when that was set. A
+start with the setting on a folder copies the rows of the registry there into its own
+file, once per folder (`_adopt_workspace_rows`). A run that is only in the old file is
+added. Of a run that both files hold with different content the row with the later time
+stays, in the place the own row had: the latest `started_at` or `finished_at` of the run
+and of its steps, as a run that died has no end time. When the row of the workspace is
+taken, the own version is replaced and kept nowhere. On a tie the own row stays, and the
+other version stays in the old file only: an edit sets no time. A full plan edit also
+drops the times of the steps and leaves the run `planned`, so for an own row in that state
+only the times of the run count. The log names each such run, both files and the version
+taken. The rows keep the order of their files, the newer file last, because the last row
+is the latest run. Only a list is read, and only a row the restore itself can read is
+taken (`_row_times`), so none can block a later save. An older shared `runs.json`
+there gives only this home's rows. The file in the workspace is never written, moved or
+deleted.
+
+`<registry file>.adopted` maps each folder to `true` when every row of its file was read.
+Until then (a volume that is not mounted yet, a missing file, a row whose session record
+cannot be read) it maps to the ids this home listed so far. Saves go on, and the next
+start tries again and leaves out the listed runs that were deleted meanwhile. When our
+own files cannot be read or written, saves are refused until the next start, which copies
+again, so a deleted run does not come back.
 
 On the first start under a per-home name, `_adopt_home_rows` copies the shared
 `runs.json` rows whose `taskrunner:<task_id>:runtime` session record is in this
@@ -1620,7 +1642,7 @@ a count, since parallel steps share the run), and its idle time starts again at 
   - Returns `{"steps": [...]}` (or `{"tasks": [...]}`) or a bare JSON array of steps
 - Self-review: `taskrunner:{task_id}:review` (separate session, reset in finally) (owned by `task_executor.py`)
 - Context compaction between steps routes through `SessionManager.compact_if_needed(key)`, preserving the gateway's deduplication, cooldown, turn-semaphore exclusion, and skills reinjection. A `"busy"` decline is retried later with no direct `provider.compact()` fallback. Its shared post-check uses the attempt's immediate effect verdict (`_POST_COMPACT_RESET_PCT`) and awaits a reset before the next step cold-starts; deferred readings only damp later growth, while the mid-stream overflow guard covers the interim.
-- The mid-stream overflow handler compacts in place and resets the session if that does not complete. On a backend `messaging.commands.compact_unsupported_backend(client)` names, it skips the `/compact` call and its wait and resets the session straight away, since the wait could only time out. The `/compact` prompt turn is bounded by `messaging.commands.start_compaction` (`COMPACT_PROMPT_TIMEOUT_SECS`), as on the chat channels; a turn that outlives it resets the session like a failed compaction.
+- The mid-stream overflow handler compacts in place and resets the session if that does not complete. On a backend of `ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION` (Strands) it also resets when the compaction completes and leaves the reading at or over `_MID_STREAM_COMPACT_PCT` (`session_compaction_kept_session.task_compaction_outcome`): a compaction that reports no size leaves the reading where it was, the next tool call would tear the step down again, and the handler's last try would fail a task that went on when Strands was reset there. On a backend `messaging.commands.compact_unsupported_backend(client)` names, it skips the `/compact` call and its wait and resets the session straight away, since the wait could only time out. The `/compact` prompt turn is bounded by `messaging.commands.start_compaction` (`COMPACT_PROMPT_TIMEOUT_SECS`), as on the chat channels; a turn that outlives it resets the session like a failed compaction.
 
 Every step gets `is_new=True` on its first message, which triggers full `ContextBuilder` injection: user preferences, active projects, recent history, semantic memory, lessons, episodic memory queried by the step prompt, and triggered skills. The budget matches a normal chat session.
 

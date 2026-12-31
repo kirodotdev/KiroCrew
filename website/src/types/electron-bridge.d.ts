@@ -303,7 +303,9 @@ declare global {
      *  screen, so the shortcut opens it (`onOpenField`) and stops at the next press.
      *  An app that predates it stops at the first. */
     reportState: (state: { live: boolean; listening: boolean; tray?: DesktopAgentTrayFace; askFirst?: boolean; show?: boolean }) => Promise<boolean>
-    hidePanel: () => void
+    /** *toDashboard*: the person goes on in the main window, so the app they came
+     *  from is not brought forward. An app that predates it takes no notice. */
+    hidePanel: (toDashboard?: boolean) => void
     /** Clicks go to what lies under the panel's window (true) while the pointer is
      *  over one of its clear corners. Absent in an app that predates it. */
     passClicks?: (on: boolean) => void
