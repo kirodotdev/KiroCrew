@@ -272,6 +272,9 @@ class TestWhoamiParsing:
         assert target_from_whoami(identity) is None
         assert target_from_whoami(identity, region="us-east-1") is None
 
+    def test_a_work_account_is_unknown_not_builder_id(self):
+        assert target_from_whoami({"account_type": "ExternalIdP"}) is None
+
 
 class TestIdentityMatch:
     def test_identity_center_requires_same_portal(self):
@@ -869,6 +872,40 @@ class TestHandlerBoundary:
         )
         assert denied.status == 403
 
+    @pytest.mark.parametrize("year", [2000, 2099], ids=["lapsed", "valid"])
+    async def test_identity_endpoint_suggests_nothing_for_a_stored_work_account(
+        self, tmp_path, monkeypatch, year
+    ):
+        from datetime import datetime, timezone
+
+        from kiro_crew.auth import bridge
+        from kiro_crew.auth.store import KasToken, TokenStore
+        from kiro_crew.dashboard import handlers_cloud as hc
+
+        store = TokenStore(tmp_path)
+        store.save(
+            KasToken(
+                access_token="atk",
+                expires_at=datetime(year, 1, 1, tzinfo=timezone.utc),
+                provider="ExternalIdp",
+                identity="external_idp",
+            )
+        )
+        monkeypatch.setattr(bridge, "default_token_store", lambda: store)
+
+        async def _vault() -> bool:
+            return True
+
+        monkeypatch.setattr("kiro_crew.dashboard.handlers.sessions._vault_owns_usage", _vault)
+        resp = await hc.api_cloud_identity(
+            _h_req("GET", "/api/cloud/identity", state=self._state(tmp_path))
+        )
+        assert _h_body(resp) == {
+            "identity": {"account_type": "ExternalIdP"},
+            "suggested_target": None,
+            "discovery": "unknown",
+        }
+
     async def test_identity_endpoint_reaches_kiro_cli_only_via_sessions_helper(
         self, tmp_path, monkeypatch
     ):
@@ -1121,6 +1158,17 @@ class TestCliResolution:
             )
             == IDC
         )
+
+    def test_a_work_account_is_refused_by_name_not_as_identity_center(self, monkeypatch):
+        from kiro_crew import cli_cloud
+
+        monkeypatch.setattr(
+            cli_cloud, "discover_local_identity", lambda: {"account_type": "ExternalIdP"}
+        )
+        with pytest.raises(LoginTargetError, match="uses a Work account") as refused:
+            cli_cloud._resolve_login_target(self._args(), inherit=True)
+        assert "signed in to IAM Identity Center" not in str(refused.value)
+        assert cli_cloud._resolve_login_target(self._args(), inherit=False) == KiroLoginTarget()
 
     def test_launch_refuses_on_failed_discovery_before_the_wizard(self, monkeypatch):
         from kiro_crew import cli_cloud

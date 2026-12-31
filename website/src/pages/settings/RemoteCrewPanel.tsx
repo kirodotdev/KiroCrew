@@ -112,12 +112,17 @@ import {
   CopyPolicyAction, ProvisionerCard, SettingUpRow, LaunchProgressCard, type CopyAnswer,
 } from './RemoteCrewPanelLaunch'
 import { CREW_SWITCH_HINT_ID, CrewRow } from './RemoteCrewPanelCrewRow'
-import { LaunchFormCard, PrereqCard, type CopyAnswers, type CopyTarget, type StartUrlProblem } from './RemoteCrewPanelSetupCards'
+import { LaunchFormCard, PrereqCard, type CopyAnswers, type CopyTarget, type IdentityUnknownCause, type StartUrlProblem } from './RemoteCrewPanelSetupCards'
 import { AddCrewModal, CrewSection, RemoteCrewSettingsSection, type AddCrewMode } from './RemoteCrewPanelSections'
 export { TurnUrlField } from './RemoteCrewPanelCrewRow'
 
 /** The shape of an AWS Region name, e.g. us-east-1 or us-gov-west-1. The gateway validates it again. */
 const AWS_REGION_RE = /^[a-z]{2}(-[a-z]+)+-\d{1,2}$/
+/** Account types the server reads but suggests no identity for; any other is 'no_answer'. */
+const IDENTITY_UNKNOWN_CAUSES: Partial<Record<string, IdentityUnknownCause>> = {
+  IamIdentityCenter: 'no_portal',
+  ExternalIdP: 'work_account',
+}
 
 export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange }: {
   /** Open with Add a Crew's first step on top. */
@@ -256,7 +261,11 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const identityQuery = useQuery({
     queryKey: ['cloud-identity'],
     queryFn: api.cloudIdentity,
-    staleTime: 60_000,
+    // The account can change between two visits, or in a terminal while the form is
+    // open: an old answer would keep Builder ID picked for a Work account.
+    gcTime: 0,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
     retry: false,
   })
   useEffect(() => {
@@ -313,9 +322,10 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // when whoami did not answer, and carries the Identity Center account type
   // when the sign-in was read but its portal address was not. The notice names
   // the one that happened rather than handing the user the disjunction.
-  const identityUnknownCause: 'no_answer' | 'no_portal' | null =
+  // A Work account was read too, but no new Crew can sign in with one.
+  const identityUnknownCause: IdentityUnknownCause | null =
     identityQuery.data?.discovery === 'unknown'
-      ? identityQuery.data.identity?.account_type === 'IamIdentityCenter' ? 'no_portal' : 'no_answer'
+      ? IDENTITY_UNKNOWN_CAUSES[identityQuery.data.identity?.account_type ?? ''] ?? 'no_answer'
       : null
   const identityResolving = (identityQuery.isPending || identityUnknown) && !identityChosen
   // While nothing is known and the user has not chosen, no radio renders

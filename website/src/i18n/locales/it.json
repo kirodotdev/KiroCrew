@@ -20509,6 +20509,7 @@
         "identity_unknown_chosen": "Non è stato possibile leggere l'accesso Kiro di questo computer. La nuova crew accederà con l'opzione che hai scelto qui sotto.",
         "identity_unknown_no_answer": "Non è stato possibile leggere l'accesso Kiro di questo computer (kiro-cli whoami non ha risposto), quindi nessuna identità è preselezionata. Scegline una qui sotto per abilitare Avvia.",
         "identity_unknown_no_portal": "Questo computer accede tramite Identity Center, ma l’indirizzo del suo portale non è leggibile. Scegli Identity Center qui sotto e inserisci l’URL di avvio e la regione, oppure scegli Builder ID.",
+        "identity_work_account": "Questo computer usa un account di lavoro, ma un nuovo Crew non può accedere con questo. Scegli qui sotto un altro modo per accedere.",
         "keep_setting_up": "Continua la configurazione",
         "keeps_running": "Continua a funzionare se lasci questa pagina.",
         "launch": "Avvia",

@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
+import { MemoryRouter } from 'react-router-dom'
 import { createConnectedTestStore, renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 import { copyToClipboard } from '../utils/clipboard'
@@ -1291,6 +1294,55 @@ describe('RemoteCrewPanel', () => {
     await u.click(screen.getByRole('radio', { name: /Company SSO/i }))
     expect(screen.getByRole('radio', { name: /Company SSO/i })).toBeChecked()
     expect(screen.getByRole('textbox', { name: /start URL/i })).toBeInTheDocument()
+  })
+
+  it('says a new Crew cannot use this computer\'s Work account, until the user picks', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [] })
+    vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
+    vi.mocked(api.cloudPreflight).mockResolvedValue(PREFLIGHT_OK)
+    vi.mocked(api.cloudIdentity).mockResolvedValue({
+      identity: { account_type: 'ExternalIdP' }, suggested_target: null, discovery: 'unknown',
+    })
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+    await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
+    expect(await screen.findByText(/uses a Work account, but a new Crew can't sign in with one/i)).toBeInTheDocument()
+    expect(screen.queryByText(/did not answer/i)).toBeNull()
+    expect(screen.getByRole('radio', { name: /^Builder ID$/i })).not.toBeChecked()
+    expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
+    await u.click(screen.getByRole('radio', { name: /^Builder ID$/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Launch$/ })).not.toBeDisabled())
+    // The sign-in was read, so no "could not be read" line follows the pick.
+    expect(screen.queryByText(/Work account|could not be read/i)).toBeNull()
+  })
+
+  it('asks again when the form is opened again, so an account change is not missed', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [] })
+    vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
+    vi.mocked(api.cloudPreflight).mockResolvedValue(PREFLIGHT_OK)
+    vi.mocked(api.cloudIdentity).mockResolvedValueOnce({
+      identity: { account_type: 'BuilderId' }, suggested_target: { license: '', start_url: '', region: '' }, discovery: 'read',
+    }).mockResolvedValue({
+      identity: { account_type: 'ExternalIdP' }, suggested_target: null, discovery: 'unknown',
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const u = userEvent.setup()
+    const open = async () => {
+      const view = render(
+        <QueryClientProvider client={client}>
+          <Provider store={createConnectedTestStore()}><MemoryRouter><RemoteCrewPanel /></MemoryRouter></Provider>
+        </QueryClientProvider>,
+      )
+      await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
+      return view
+    }
+    const first = await open()
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Launch$/ })).not.toBeDisabled())
+    first.unmount()
+    await open()
+    expect(await screen.findByText(/uses a Work account/i)).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /^Builder ID$/i })).not.toBeChecked()
+    expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled()
   })
 
   describe('the chained-crew announce and a crew with no dashboard', () => {
