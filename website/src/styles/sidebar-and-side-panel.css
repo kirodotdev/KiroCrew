@@ -286,3 +286,7 @@
     & [data-container-frame] > :has(.sidebar-inner) > *, & [data-container-frame] > :has(.sidebar-inner) > * > *, & [data-container-frame] .sidebar-inner { width: 100% !important; }
   }
 }
+
+/* The bottom terminal is a Dock (container-types spec): a box of its own, outlined on all four sides,
+   `--g` from the window edge and from what sits above it. Only while the terminal is open. */
+[data-dock-slot]:has([data-testid="bottom-terminal-panel"]) { padding: 0 var(--g) var(--g) var(--g); }

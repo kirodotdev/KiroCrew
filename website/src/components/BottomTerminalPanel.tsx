@@ -1000,7 +1000,7 @@ export default function BottomTerminalPanel() {
           key={motionKey}
           ref={panelRef}
           data-testid="bottom-terminal-panel"
-          className={`overflow-hidden bg-bg ${fullscreen ? 'absolute inset-0 z-[51]' : isRight ? 'shrink-0' : 'min-h-0'} ${isRight ? 'border-l border-border' : 'border-t border-border'}`}
+          className={`overflow-hidden ${fullscreen ? 'absolute inset-0 z-[51]' : isRight ? 'shrink-0' : 'min-h-0'} ${isRight ? 'bg-bg border-l border-border' : 'bg-bg-elevated border border-border rounded-[var(--container-radius)]'}`}
           /* Both docks animate their outer extent so the content beside them
              reflows with the slide, while the inner column keeps a fixed size
              so xterm never refits mid-slide. In fullscreen the element starts
