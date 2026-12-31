@@ -633,19 +633,23 @@ class TestRunScriptHook:
         assert HOOK_EVENT_USER_PROMPT_SUBMIT in result.stdout
 
     @pytest.mark.skipif(not _IS_WINDOWS, reason="cmd.exe's current-folder program lookup")
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("user_set_it", [False, True])
-    async def test_cmd_skips_a_planted_program_when_the_user_turned_the_cwd_lookup_off(
+    def test_cmd_skips_a_planted_program_when_the_user_turned_the_cwd_lookup_off(
         self, tmp_path, monkeypatch, user_set_it
     ):
-        # On a real cmd.exe, a bare `kcprobe` in a hook whose working folder holds
-        # kcprobe.cmd runs that file, unless the user's
-        # NoDefaultCurrentDirectoryInExePath reaches the hook; then the PATH copy
-        # runs. The test owns PATH and PATHEXT, so no host setting picks the file.
-        # The unset case proves cmd.exe looks in the folder, so the set case is
-        # not vacuous. Each copy writes a marker next to itself instead of
-        # printing, so output from a host Command Processor AutoRun script cannot
-        # change the verdict.
+        # On a real cmd.exe given the environment a hook gets, a bare `kcprobe`
+        # in a working folder that holds kcprobe.cmd runs that file, unless the
+        # user's NoDefaultCurrentDirectoryInExePath reaches that environment; then
+        # the PATH copy runs. The test owns PATH and PATHEXT, so no host setting
+        # picks the file. The unset case proves cmd.exe looks in the folder, so the
+        # set case is not vacuous. Each copy writes a marker next to itself instead
+        # of printing, and cmd.exe starts with /d, so a host Command Processor
+        # AutoRun command can neither print nor change folder first.
+        import subprocess
+
+        from kiro_crew.hooks import _hook_subprocess_env
+        from kiro_crew.testing.wait import default_timeout
+
         work = tmp_path / "work"
         bin_dir = tmp_path / "bin"
         work.mkdir()
@@ -665,13 +669,21 @@ class TestRunScriptHook:
             command="kcprobe",
         )
 
-        result = await run_script_hook(hook, "ctx", cwd=str(work))
+        cmd = os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "cmd.exe")
+        done = subprocess.run(
+            [cmd, "/d", "/c", hook.command],
+            cwd=work,
+            env=_hook_subprocess_env(hook, "ctx"),
+            capture_output=True,
+            timeout=default_timeout(),
+            stdin=subprocess.DEVNULL,
+        )
 
-        assert result.exit_code == 0, result.stderr
+        assert done.returncode == 0, done
         ran = bin_dir if user_set_it else work
         skipped = work if user_set_it else bin_dir
-        assert (ran / "ran.txt").is_file(), result
-        assert not (skipped / "ran.txt").exists(), result
+        assert (ran / "ran.txt").is_file(), done
+        assert not (skipped / "ran.txt").exists(), done
 
     def test_subprocess_env_excludes_gateway_credentials(self, monkeypatch):
         from kiro_crew.hooks import _hook_subprocess_env
