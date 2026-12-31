@@ -1810,7 +1810,9 @@ never spawns `kiro-cli` in tests. Two production adapters:
   profile alone), then the profile bound to that agent, the one bound to that app and
   the surface profile of the session that launched the run (the worker key names no
   surface), each where it names the row (`hook_event_governance.governed_asks`); any
-  refusal refuses, so these only narrow. With `hooks.fail_closed_unattended` on (off by default), both also pass
+  refusal refuses, so these only narrow; the launching surface is not asked where a
+  sealed user spec's task profile decides alone. A step's folder- and bot-scoped hooks
+  match the launching chat's folder and bot (`hook_scope._scope_lookup`). With `hooks.fail_closed_unattended` on (off by default), both also pass
   `unattended=True` (`unattended_fail_closed.unattended_kwargs`, read on each step),
   so a governance evaluation that raises refuses the step's call, as on a cron turn
   ([governance](governance.md), "Unattended turns at the PreToolUse gate"). Both pass

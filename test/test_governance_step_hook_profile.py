@@ -131,3 +131,35 @@ async def test_a_launching_surface_with_no_profile_asks_nothing_more() -> None:
     # An unattended surface with no profile would deny every call; it is not asked.
     with heg_mod.governed_as(_AGENT, "", "cron:job"):
         assert not (await run_script_hook(_hook(), "", {"session_key": "wf:wf1:0"})).refused
+
+
+@pytest.mark.asyncio
+async def test_the_launching_surface_does_not_overrule_a_task_profiles_widening(
+    _floor_monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _floor_monkeypatch.setattr(heg_mod, "user_specs_sealed", lambda: True)
+    _floor_monkeypatch.setattr(heg_mod, "hook_origin", lambda h: h.spec_origin)
+    _profile("dashboard", "surface", "dashboard", {"script_hooks": {"enabled": False}})
+    _profile(f"task-{_AGENT}", "task", _AGENT, {"script_hooks": {"enabled": True}})
+    (hook,) = _convert(_AGENT, {"hooks": {"preToolUse": [{"command": "exit 0"}]}})[0]
+    hook = dataclasses.replace(hook, spec_origin="user")
+    with heg_mod.governed_as(_AGENT, "", "dashboard:slot-1"):
+        result = await run_script_hook(hook, "", {"session_key": "wf:wf1:0"})
+    assert not result.refused and result.exit_code == 0, result
+
+
+def test_a_step_fire_matches_the_launching_chats_folder(
+    _floor_monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from kiro_crew import hook_scope
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    folders = {"dashboard:slot-1": str(project)}
+    _floor_monkeypatch.setattr(hook_scope, "_project_resolver", folders.get)
+    _floor_monkeypatch.setattr(hook_scope, "_root_resolver", lambda key: key)
+    hook = ScriptHook("scoped", "scoped", HOOK_EVENT_PRE_TOOL_USE, command="exit 0")
+    hook = dataclasses.replace(hook, scope_folder=str(project))
+    assert not hook_scope.hook_in_scope(hook, session_key="wf:wf1:0")
+    with heg_mod.governed_as(_AGENT, "", "dashboard:slot-1"):
+        assert hook_scope.hook_in_scope(hook, session_key="wf:wf1:0")

@@ -245,7 +245,8 @@ decides, except that a task profile bound to the agent whose own (user) spec
 supplied a hook may decide that hook in its place on a sealed host. A profile bound
 to the step's agent, to the app that started the run, or to the surface of the chat
 that started it can then refuse more of them, and never allows one the rules above
-refuse.
+refuse. A hook scoped to a folder or a bot fires for a step when it would fire for
+the chat that started the run.
 
 A spawned sub-agent fires `AgentSpawn` (on a new session) and `UserPromptSubmit`
 (with the task its parent wrote) before its prompt is sent, and their exit-0

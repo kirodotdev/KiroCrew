@@ -72,6 +72,11 @@ def regovern(agent: str, app: str) -> None:
     _GOVERNED_AS.set((agent, app))
 
 
+def governed_origin() -> str:
+    """The session that launched the step whose hook fires now, ``""`` outside one."""
+    return _GOVERNED_FROM.get()
+
+
 class GovernedIdentity(TypedDict, total=False):
     agent: str
     app: str
@@ -97,7 +102,8 @@ def governed_asks(
 
     Each of *agents* (:func:`deciding_agents`), then, inside :func:`governed_as`, the
     step's agent, its app and the surface of the session that launched it, each on its
-    own, but only when that one's own bound profile names the row (:func:`_names_row`).
+    own, but only when that one's own bound profile names the row (:func:`_names_row`),
+    and the launching surface only where *agents* asks a surface at all.
     Any other ask would resolve to the surface's profile (or deny an unattended one
     that has none) and so undo a widening :func:`deciding_agents` allowed. These
     extra asks only narrow. Blocking.
@@ -109,7 +115,9 @@ def governed_asks(
     if step_app and _names_row("app", step_app):
         asks.append(GovernedIdentity(app=step_app))
     origin = _GOVERNED_FROM.get()
-    if origin and origin != session_key:
+    # A task profile that alone decides a sealed user spec's hook (``deciding_agents``
+    # without the surface) is not overruled by the launching chat's surface either.
+    if origin and origin != session_key and "" in agents:
         from kiro_crew.sel import _infer_source
 
         if _names_row("surface", _infer_source(origin)):
