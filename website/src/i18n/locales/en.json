@@ -1972,21 +1972,21 @@
         "reject_request_leads_to": "Reject: the request does not run, and what asked for it is told it was refused."
       },
       "noteFeedback": {
-        "next_time": "Next time",
-        "answer_group": "How notes like this reach you next time",
-        "sooner": "Sooner",
-        "later": "Later",
-        "not_needed": "Not needed",
-        "rule_line_now": "From now on, {{source}} notes from {{bot}} ring.",
-        "rule_line_digest": "From now on, {{source}} notes from {{bot}} land quietly.",
-        "rule_line_silent": "From now on, {{source}} notes from {{bot}} stay silent.",
-        "tag_now": "Raised by your rule",
-        "tag_digest": "Held by your rule",
-        "tag_silent": "Silenced by your rule",
+        "next_time": "Next time, for notifications like this:",
+        "answer_group": "Next time, for notifications like this",
+        "sooner": "Alert me",
+        "later": "Show quietly",
+        "not_needed": "Hide",
+        "rule_line_now": "From now on, notifications like this from {{bot}} will alert you.",
+        "rule_line_digest": "From now on, notifications like this from {{bot}} will show quietly.",
+        "rule_line_silent": "From now on, notifications like this from {{bot}} will be hidden.",
+        "tag_now": "You chose: Alert me",
+        "tag_digest": "You chose: Show quietly",
+        "tag_silent": "You chose: Hide",
         "undo": "Undo",
-        "answer_failed": "Couldn't save your answer. Try again.",
-        "undo_failed": "Couldn't undo the rule. Try again.",
-        "read_failed": "Couldn't load the answer buttons for Bot notes. Try again."
+        "answer_failed": "Couldn't save your choice. Try again.",
+        "undo_failed": "Couldn't undo your choice. Try again.",
+        "read_failed": "Couldn't load the buttons for bot notifications. Try again."
       }
     },
     "onboardingChapterShell": {
@@ -8488,14 +8488,14 @@
         "dnd_on_manual": "On until you turn it off"
       },
       "notificationsLearnedRules": {
-        "title": "Learned rules",
-        "toggle_label": "Learn when to ping from my answers",
-        "toggle_hint": "Adds Sooner, Later and Not needed to Bot notes. The same answer twice in a row sets a rule for that Bot and source.",
-        "rule_now": "Rings",
-        "rule_digest": "Lands quietly",
-        "rule_silent": "Stays silent",
-        "empty": "Give two notes from one Bot and source the same answer to make a rule.",
-        "load_failed": "Couldn't load your learned rules. Try again.",
+        "title": "Bot notifications",
+        "toggle_label": "Let me choose how bots notify me",
+        "toggle_hint": "Adds preferences you can select on your bots' notifications. Choose the same one twice in a row to keep it.",
+        "rule_now": "Alert me",
+        "rule_digest": "Show quietly",
+        "rule_silent": "Hide",
+        "empty": "No choices yet. Choose the same button on two similar notifications in a row, and it shows here.",
+        "load_failed": "Couldn't load your choices. Try again.",
         "save_failed": "Couldn't save this setting. Try again.",
         "switch_load_failed": "Couldn't load this setting. Try again.",
         "owner_check_failed": "Couldn't confirm this is your Crew. Undo stays hidden until it does."

@@ -1,6 +1,6 @@
 /**
- * "Learn when to ping from my answers" on a bell feed row: Sooner, Later and
- * Not needed as one radio group, shown to the machine owner or an admitted
+ * "Let me choose how bots notify me" on a bell feed row: Alert me, Show
+ * quietly and Hide as one radio group, shown to the machine owner or an admitted
  * teammate outside a relayed pane, with the switch on and on a note the gateway
  * stamped `learn_bot`; the pressed answer is the note's stored `feedback`; and
  * the note whose answer made a rule names that rule, with Undo for either.
@@ -85,7 +85,7 @@ beforeEach(() => {
 })
 
 describe('the answer control on a feed row', () => {
-  it.each(['panel', 'mac'] as const)('shows the machine owner Sooner, Later and Not needed as one radio group (%s)', async variant => {
+  it.each(['panel', 'mac'] as const)('shows the machine owner Alert me, Show quietly and Hide as one radio group (%s)', async variant => {
     renderFeed([learnable], variant)
     const group = await answerGroup()
     const radios = within(group).getAllByRole('radio')
@@ -176,7 +176,7 @@ describe('the rule line under the note whose answer made a rule', () => {
     mockApi.notificationBotRules.mockResolvedValue({ rules: [rule] })
     renderFeed([learnable])
     const line = await screen.findByTestId('note-rule-line')
-    expect(line).toHaveTextContent(i18nT('components.notifications.noteFeedback.rule_line_digest', { source: 'monitor', bot: 'Helper' }))
+    expect(line).toHaveTextContent(i18nT('components.notifications.noteFeedback.rule_line_digest', { bot: 'Helper' }))
     mockApi.notificationBotRules.mockResolvedValue({ rules: [] })
     await userEvent.click(within(line).getByRole('button', { name: undoLabel() }))
     await waitFor(() => expect(mockApi.removeNotificationBotRule).toHaveBeenCalledWith({ bot: 'helper', source: 'system.monitor', id: RULE_ID }))
