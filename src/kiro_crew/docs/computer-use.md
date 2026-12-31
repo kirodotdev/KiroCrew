@@ -889,7 +889,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   of the screen under the middle of the menu bar, and shows nothing else until you
   point at it, click it or press your shortcut. Then the field and the ways to type and speak come beside
   it, and go again as you leave. You can type at once: if you press Return before the field shows, your words go
-  as soon as it does. The icon stays where it is and keeps its size. While a request runs, one line
+  as soon as it does. The icon stays where it is.
+  To make it larger or smaller, point at it and drag the small grip at its lower right edge; double-click the grip for the usual size.
+  With the keyboard, press Tab after the icon and use the arrow keys, Home or End. While a request runs, one line
   beside it says what it does, such as **Working in Notes**, or that it needs your answer, which stays until you give it. Clicks beside the icon and the line go to the app behind.
   The icon tells you what goes on:
 
@@ -1289,7 +1291,9 @@ than one service, the **Service** menu under the switch picks one.
   panel. The voice reads an ordinary one out to you: the tests, a build, or a change of one text or
   program file. Say "go ahead" or "no" within 15 seconds; a yes counts in English and Chinese only.
   Anyone near the microphone can answer it, since the voice does not know who speaks. What
-  installs, deletes, sends, pays or pushes, or what the safety check flagged, waits for your click.
+  installs, deletes, sends, pays or pushes, what changes a file that Kiro Crew itself follows (its
+  memory, steering, prompts, skills or scheduled jobs), or what the safety check flagged, waits for
+  your click.
   - **What it is sent.** With **Dictate to the agent**, your speech and, with **Speak replies**
     on, the text of the replies it reads. With **Talk and hand out work**, your speech, what was
     said, the names and states of your sessions and the ends of their replies; the profile also

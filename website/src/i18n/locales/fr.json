@@ -24307,6 +24307,7 @@
   },
   "desktopAgent": {
     "ask": "Demander à {{productName}}",
+    "icon_size": "Taille de l’icône",
     "open_ask_app": "Ouvrir",
     "open_ask_app_failed": "Impossible d’ouvrir « Demander à {{productName}} »",
     "talk": {

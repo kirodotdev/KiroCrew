@@ -10659,9 +10659,9 @@ loop. Each change of the run or its session pushes
 (`deliver_ws_host_owners`, the envelope every owner frame uses); a teammate's socket
 gets none. The frame carries no pixels and no window text beyond the app name.
 
-**The panel** (`website/src/pages/desktop-agent/`) is a round icon of 112 pt and, beside
+**The panel** (`website/src/pages/desktop-agent/`) is a round icon, 112 pt until the person gives it another size, and, beside
 it, a pill that comes and goes, on a transparent window that takes the size of what it
-shows. The icon has one size and one place: it never moves and never changes its size. The pill
+shows. The icon has one place, and no face changes its size: only the person does. The pill
 starts 8 pt to its right, 44 pt tall and centered on it; one taller than the icon starts at the window's top and
 makes the window as tall as itself. The pill shows one of four faces (`useIslandView`):
 
@@ -10674,6 +10674,28 @@ makes the window as tall as itself. The pill shows one of four faces (`useIsland
 
 The repository owner decided this shape on 2026-12-29, in place of a smaller icon inside the faces, a Stop in view through a whole run and
 a list of the run's steps. A run's steps are in the chat on the dashboard and nowhere on the panel.
+
+**The icon's size.** The person drags a small grip at the icon's lower right edge
+(`DesktopAgentIconGrip.tsx`), inside its round, or over the edge of one below 68 so that it is clear of the
+ghost. It shows while the pointer is on the icon, with its name as a tooltip where macOS draws one (the active app's): outward the
+icon is larger, inward smaller, from 36 to 224 of the page's pixels and never more than the display
+holds with Stop beside it, and it stays centered where it is. Its top stays too; one lower than the pill's row of 44 shrinks
+toward the middle of that row, so it stays level with the words beside it. A double press gives 112 back. The grip is a slider with a name and a
+value, the stop after the icon for Tab, and the arrow keys, Home and End change it; Settings has no row for it. What is
+pressed on the grip is never pressed on the icon: it opens, stops and answers nothing. The pill keeps its size and its place
+beside the icon. The owner asked for it on 2026-12-31.
+The shell keeps the one number (`desktopAgent.iconSize`, for every display; `orbSize` reads anything but a whole
+number from 36 to 224 as 112). The page asks for it before it draws, and is answered at once, the panel alone
+(`desktopAgentAPI.iconSize()`), and it tells with each size of the panel how large it draws the icon
+(`icon`), which is what the shell centers. A page that tells none is centered for 112, and on a shell that
+says none the page draws 112 and has no grip.
+Another size moves the window's left edge, which the shell and the page draw in two processes, so a drag
+does not move it at each step. As one begins the window takes the room of the largest icon and the widest
+pill, once, the page draws the icon in the middle of the largest one's place, and only the page
+draws the steps (`iconSizer.ts`). The clear part still lets clicks through. However the drag ends (released, the pointer
+lost, Escape, which gives the size from before back, the panel hidden, a display changed) the window takes the icon's own size again.
+Known limit: as it does, one frame can show the icon and the pill beside their place, with the window at one
+size and the page at the other (seen in 3 of 12 drags on a Mac, about 14 ms).
 
 **When a face shows.** One hook rules it (`useAttention`, `attended`), and
 every other rule reads that. The person attends while
@@ -10759,7 +10781,7 @@ During a run the button is the word `Hide`, a little apart from Stop and Pause, 
 A person who hides the panel during one can still stop it with the shortcut (while only sub-agents work, the first press shows the run and the next stops) or with Stop in the menu bar's menu; a card that waits puts the bell on the menu bar item, and Ask in its
 menu brings the panel back, where pointing at it or pressing it opens the card. The click that
 activates the panel, while the keys are elsewhere, does nothing on the page but on this
-button, on the icon and a run's line, which open what they stand for, on the field, which takes the keys (`write`), since a hover brings the field before the panel has them, and on a card the person had in sight and went to (below): a person may click only to get to the panel, and Send, or a choice or Allow that just came under the
+button, on the icon and a run's line, which open what they stand for, on the icon's grip, which it drags, on the field, which takes the keys (`write`), since a hover brings the field before the panel has them, and on a card the person had in sight and went to (below): a person may click only to get to the panel, and Send, or a choice or Allow that just came under the
 pointer, would act. macOS hands the window that click (`acceptFirstMouse`), and
 `panel-window.js` stops its press (`before-mouse-event`), one each time the panel gets the
 keys by a click, heard without them or within 200 ms after them; keys the shell gave itself
@@ -10778,7 +10800,7 @@ release once it came, as a click of its own (`sendInputEvent`, `panel-window.js`
 does what any click does, so the time in which a new card takes no click holds for it, and a control in that time
 is not pressed. When another control stands at that place by then, or the same one with another name (Resume where Pause was), it is not sent. The app answers whether it sent it; if not, the page does what a click that only activates does. Any other count, no answer, or one that comes after 800 ms leaves the keys elsewhere,
 and the click only activates. So it does when the person clicks or presses a key on the panel before the answer: that press is the page's own at once, and the one before does nothing any more, neither as a click nor as the act of the control it was on. The click keeps its count, so the rest of a double-click that began on the card before is known as that (`usePressArm`). A busy computer needed up to 431 ms for the count, so the wait is no shorter; the keys go back that much later too, 800 ms at most. An event the gateway posted to the whole session counts, and one it
-posted to an app does not. A click that brings the keys to a panel that had not given them up by itself reads no count.
+posted to an app does not. A click that brings the keys to a panel that had not given them up by itself reads no count, but one on the icon's grip, for the click after it.
 **A card in sight takes the activating click**, wherever the keys were: on an approval and on a question it is
 sent to the page in the same way, and does what any click does, once the card was in sight as it is for more than a
 second (`IN_SIGHT_MS`) at the press and the pointer came onto it since, early or late in that time or after it (`firstClickCounts` in `pressArm.tsx`, which `useFirstClick`
@@ -10823,7 +10845,7 @@ button's accessible description, and the face's last row once the pointer or a k
 focus was on the button for 500 ms (`HIDE_TIP_MS`). It is a row and not a tooltip: a bubble
 of the page is cut at the small window's edge, and macOS shows a native one only for the
 active app, which Kiro Crew is not while the panel rests over another. It is no wider than
-its face, so the button stays under the pointer. The pill keeps its top from the moment the pointer comes onto the button (`HideTip.top`), and grows down for the line. Beside two other buttons of the row, or the voice's stop, a hairline drawn with the button sets it apart.
+its face, so the button stays under the pointer. The pill keeps its top from the moment the pointer comes onto the button (`HideTip.top`), and grows down for the line; another size of the icon centers it again. A pill that grows tall in that place can pass the window's 360 pt, and its end is cut. Beside two other buttons of the row, or the voice's stop, a hairline drawn with the button sets it apart.
 
 A click on the panel makes Kiro Crew the active app, whatever it lands on. macOS lets a click
 pass without that only on a real `NSPanel`, whose own start sets the window server's bit for
@@ -10859,7 +10881,8 @@ runs and a request that waits: once it is through it lets go of the field, unles
 used the field again meanwhile. Never while the person asked for the panel or is in its
 field (`useAttention` `held`), while the field has words, while a card is up, or while a key is down, since the
 repeats of an Enter would go to the other app. A card that was answered by a key or a screen reader gives nothing back,
-so who uses no pointer answers the next one the same way. That holds from the second card on: the first one after a
+so who uses no pointer answers the next one the same way. A press on the icon's grip that brought the keys gives them back as it ends,
+whatever is up (`lendKeys`), and the next click, on Stop or a card, is a click as any other, as after the rest here. That holds from the second card on: the first one after a
 message comes when the keys went back with that message (Known limits). What the person does in the panel while the count is read, or while macOS is asked for that app, keeps the keys. `front-return.js` `giving` knows where they go:
 
 | The panel got its keys by | Then |
@@ -10932,8 +10955,8 @@ tinted 28 pt circle with no edge); then come the words, at 14 pt, and the field'
 The page has one number for the icon, `--da-orb-zoom` (`desktopAgentIsland.css`): what is
 in it is drawn for 36 pt and zoomed (`zoom`, so it is laid out and drawn sharp at its size,
 its moves included), and the icon's size follows as `--da-orb`. The
-lengths of the ring and the art below are the ones before the zoom. The shell has its own,
-`PANEL_ORB_SIZE` (112), and a test holds the two together. A page and a shell of different ages stand off the display's center by at most half the difference of their icons, and the page's size counts: a page from before has a window as small as its own icon in a new app, and an old app's first window, 36 pt, grows to the new icon with the first size the page tells.
+lengths of the ring and the art below are the ones before the zoom. The number in the style sheet is the usual size, the shell's
+`PANEL_ORB_SIZE` (112), and a test holds the two together; the page sets another on the document. A page and a shell of different ages stand off the display's center by at most half the difference of their icons, and the page's size counts: a page from before has a window as small as its own icon in a new app, and an old app's first window, 36 pt, grows to the new icon with the first size the page tells.
 The icon's ring, the slot and the menu bar item's face read one ruling
 (`orbRuling.ts` `orbRing`, `orbSlot`, the glyph where no stop stands, and `trayFace`), so they never disagree. The
 ring is a 2 pt circle of radius 14.5 pt around the ghost, 1.5 pt inside the icon's
@@ -11130,15 +11153,16 @@ the place of the one waiting for its turn in the panel's queue, and of the one a
 gate on its turn (the newer takes the gate's answer for the same document, with no probe of its own), and the older answers `false` and
 is never set, so a burst costs one resize and a shrink told just before a grow is
 never drawn. Under reduced motion the same holds with no fades. The shell clamps
-each size (`panel-window.js` `clampPanelSize`, width 36 to 480, height 36 to 360,
-rounded up; 36 is the icon of a page from before it grew). The widest face takes 472 of the 480 (112, 8 and 352). Its first size, before the page told one, is the
-112 by 112 icon (`PANEL_ORB_SIZE`). Those are CSS pixels, and the page has the dashboard's zoom, which
+each size (`panel-window.js` `clampPanelSize`, width 36 to 584, height 36 to 360,
+rounded up). The widest face beside the largest icon takes all of it (224, 8 and 352), so a lower
+cap has to lower `PANEL_ORB_MOST` with it: a larger size the app kept then reads as 112. Its first size, before the page told one, is the
+icon alone, as large as the person chose it. Those are CSS pixels, and the page has the dashboard's zoom, which
 Chromium keeps for the whole origin, so the shell turns them into points at the page's
 zoom in one place (`inPoints`), the orb it centers too, and the page tells its size again
 when its zoom changes, or when the room its window has of that size is not the one
 the shell answered (a display that got smaller or larger). A display that holds less than the size at that zoom answers the
 room the page has in CSS pixels in `true`'s place, and the face keeps to it as to a room
-after a `false`. It keeps the window's top-left corner where it placed it, so a
+after a `false`. It keeps the window's top-left corner where it placed it while the icon keeps its size, so a
 face grows right and down and the icon never moves, and sets the bounds at once: the
 window never animates. The preload says so with a literal flag
 (`desktopAgentAPI.pinsPanelOrigin: true`, as `linuxAppMenu` does for the Linux menu),
@@ -12837,7 +12861,16 @@ when it does not come within 25 s the card is told for a click.
   ending but that of a text or a program (a closed list), so a key, a setting and a build pipeline;
   one whose name or folder starts with a dot, says "secret", "credential", "password", "token" or
   "key", or is one that programs or agents obey (`_RESERVED`: `vite.config.ts`, `setup.py`,
-  `Package.swift`, `AGENTS.md`, `SOUL.md`, `sitecustomize.py`); a write that brings no text, since it empties the file or takes something out
+  `Package.swift`, `AGENTS.md`, `SOUL.md`, `HEARTBEAT.md`, `sitecustomize.py`) or lies in a `memory`
+  folder; one that Kiro Crew or an agent's program loads from a place of its own (`_is_crews_own`):
+  anything below `kiro_state_roots()` but a chat's work in a workspace, anything below a folder that starts
+  with a dot but a worktree, also when that folder is the chat's project; anything in a folder
+  that a chat folder names as `steering_dirs`; and a file that the chat's agent definition loads by its
+  `file://` resources or prompt, or that a `CLAUDE.md` brings in (`steering_plan.may_load`). Each is looked
+  for as its loader looks for it, so what a link of the loader leads to counts, and the project folder's own
+  name is no pattern. A new file is in no listing: it counts when a `CLAUDE.md` names it, or when it is below
+  the folder where an entry's wildcards start and has the entry's ending. When it can not be told which definition the agent has (a pinned one, or one in the
+  project), or the disk does not answer, every file needs a click. Any other document is an ordinary file; a write that brings no text, since it empties the file or takes something out
   (`own_text`, read from the call itself, since the card shows an edit as a diff). A file that is a folder, a pipe, a socket or a
   device, or is under a link, and a folder or a file that a command names and that is or is under a link, since another
   project's scripts can be behind it: looked at when the card is offered and again before a yes. A card with a mark this

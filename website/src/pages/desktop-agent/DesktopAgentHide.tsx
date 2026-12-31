@@ -24,7 +24,7 @@ import { firstClickCounts } from '../../components/pressArm'
 import { i18nT } from '../../i18n/t'
 import type { DesktopAgentPanel } from './useDesktopAgentPanel'
 import type { KeysStillHere } from './useKeysBack'
-import { actAs, type Act } from './desktopAgentActs'
+import { actAs, GRIP_ATTR, type Act } from './desktopAgentActs'
 
 /** How long the pointer or a keyboard's focus is on the button before its line shows. */
 export const HIDE_TIP_MS = 500
@@ -50,7 +50,8 @@ function controlAt(x: number, y: number) {
  *  the click itself instead, and it does what any click does, unless another control came
  *  to that place meanwhile (Resume where Pause was). A later press or key on the panel drops
  *  a click that still waits to be told which of the two it is. One that went down on a
- *  control in the time it takes no press in stays without effect. */
+ *  control in the time it takes no press in stays without effect, and one on the icon's grip is
+ *  the grip's. */
 export function useFirstClick(actAt: (x: number, y: number) => string | null, acts: FirstActs, keysStillHere?: KeysStillHere): void {
   const bridge = desktopAgentBridge()
   const does = useRef(acts)
@@ -78,7 +79,7 @@ export function useFirstClick(actAt: (x: number, y: number) => string | null, ac
         const press = presses
         mine = press
         pressed = on
-        const waits = document.elementFromPoint(x, y)?.closest('[aria-disabled="true"]')
+        const waits = document.elementFromPoint(x, y)?.closest(`[aria-disabled="true"], [${GRIP_ATTR}]`)
         const here = waits ? null : firstClickCounts(x, y, when) ? Promise.resolve(true) : keysStillHere?.() ?? null
         const was = controlAt(x, y)
         const same = () => {
@@ -116,10 +117,12 @@ export interface HideTip {
   /** Where the pill's top stands while the line may come, so the button stays under the
    *  pointer as the pill grows for it; null leaves the pill centered on the icon. */
   top: number | null
+  /** The icon has another size, so the pill is centered on it again. */
+  center: () => void
 }
 
 /** Given by the page to every face. */
-export const HideTipContext = createContext<HideTip>({ shown: false, shortcut: '', menuBar: false, works: false, top: null })
+export const HideTipContext = createContext<HideTip>({ shown: false, shortcut: '', menuBar: false, works: false, top: null, center: () => {} })
 
 /** When the line shows, while a person sees the button (*on*) and the panel is on
  *  one *face*; a button that goes takes its hover with it. The
@@ -134,6 +137,7 @@ export function useHideTip(on: boolean, face: string): HideTip {
   const [ways, setWays] = useState<DesktopAgentConfig | null>(null)
   const [works, setWorks] = useState(false)
   const [top, setTop] = useState<number | null>(null)
+  const center = useCallback(() => setTop(null), [])
   const reads = useRef(0)
   const bridge = desktopAgentBridge()
   const read = useCallback(() => {
@@ -188,7 +192,7 @@ export function useHideTip(on: boolean, face: string): HideTip {
     }
   }, [on, face, read])
   const shortcut = formatAcceleratorKeys(ways?.registered ?? '', isMac).join(isMac ? '' : '+')
-  return { shown: shown && on, shortcut, menuBar: ways?.menuBarIcon === true, works, top }
+  return { shown: shown && on, shortcut, menuBar: ways?.menuBarIcon === true, works, top, center }
 }
 
 /** What a press on the button does, during a run that it goes on, then one way back that works now: the

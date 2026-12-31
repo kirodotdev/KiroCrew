@@ -24849,6 +24849,7 @@
   },
   "desktopAgent": {
     "ask": "Спросить {{productName}}",
+    "icon_size": "Размер значка",
     "open_ask_app": "Открыть",
     "open_ask_app_failed": "Не удалось открыть «Спросить {{productName}}»",
     "talk": {

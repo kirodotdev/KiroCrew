@@ -10285,6 +10285,7 @@
   },
   "desktopAgent": {
     "ask": "Ask {{productName}}",
+    "icon_size": "Icon size",
     "open_ask_app": "Open",
     "open_ask_app_failed": "Could not open Ask {{productName}}",
     "talk": {

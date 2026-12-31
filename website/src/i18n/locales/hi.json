@@ -23765,6 +23765,7 @@
   },
   "desktopAgent": {
     "ask": "{{productName}} से पूछो",
+    "icon_size": "आइकन का आकार",
     "open_ask_app": "खोलो",
     "open_ask_app_failed": "“{{productName}} से पूछो” नहीं खुल सका",
     "talk": {

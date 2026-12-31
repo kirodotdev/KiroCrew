@@ -22240,6 +22240,7 @@
   },
   "desktopAgent": {
     "ask": "[Àşķ {{productName}} ······]",
+    "icon_size": "[Ìçøñ şìžè ··············]",
     "open_ask_app": "[Øþèñ ······]",
     "open_ask_app_failed": "[Çøùĺð ñøţ øþèñ Àşķ {{productName}} ·················]",
     "talk": {
