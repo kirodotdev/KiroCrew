@@ -73,7 +73,7 @@ const SSO_LOCAL_AGENT_OFF_ID = 'kas-sso-local-agent-off'
 // Why a Work account's sign-in with a code did not start, or ended.
 const WORK_ACCOUNT_TEXT = {
   work_account_needs_lookup: 'components.kasLogin.work_account_needs_lookup',
-  invalid_external_idp: 'components.kasLogin.org_code_helper',
+  invalid_external_idp: 'components.kasLogin.org_code_invalid',
   organization_not_found: 'components.kasLogin.organization_not_found',
   organization_lookup_failed: 'components.kasLogin.organization_lookup_failed',
   work_account_code_not_offered: 'components.kasLogin.work_account_code_not_offered',
@@ -316,7 +316,7 @@ function DeviceCodeCard({
           data-offline-local=""
           className="btn-sweep inline-flex h-11 w-full items-center justify-center rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg hover:bg-accent-hover focus-ring"
         >
-          {i18nT(workAccount ? 'components.kasLogin.open_company_page' : 'components.kasLogin.open_sign_in_page')}
+          {i18nT('components.kasLogin.open_sign_in_page')}
         </a>
       ) : null}
       <ShownLink url={session.verification_uri_complete} wrap className="mt-2" testId="kas-login-verification-url" offlineLocal />

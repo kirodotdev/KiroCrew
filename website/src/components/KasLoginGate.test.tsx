@@ -1624,6 +1624,7 @@ describe('KasLoginGate', () => {
   })
 
   it.each([
+    ['invalid_external_idp', 'Enter your work email, or a Kiro start URL like https://kiro.dev/start/K-…'],
     ['organization_not_found', "Kiro couldn't find your organization. Check your work email or start URL, and the Region if you entered one."],
     ['organization_lookup_failed', "Kiro couldn't look up your organization. Try again in a minute."],
     ['work_account_code_not_offered', "Your company's sign-in service doesn't offer sign-in with a code. Choose another way to sign in."],
@@ -1638,6 +1639,7 @@ describe('KasLoginGate', () => {
     expect(notice).toHaveTextContent(sentence)
     expect(notice).not.toHaveTextContent('gateway sentence')
     expect(notice).not.toHaveTextContent('Check your connection')
+    expect(screen.getByText('A start URL looks like https://kiro.dev/start/K-…')).toBeInTheDocument()
     expect(screen.getByLabelText(LOOKUP_BY_CODE)).toHaveValue('example.com')
   })
 
@@ -1671,8 +1673,8 @@ describe('KasLoginGate', () => {
     const form = await openWorkAccountForm()
     fireEvent.change(within(form).getByLabelText(LOOKUP_BY_CODE), { target: { value: 'example.com' } })
     fireEvent.submit(form)
-    expect(await screen.findByText("Sign in on your company's page. If it asks for a code, enter this one.")).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: "Open your company's sign-in page" })).toHaveAttribute('href', COMPANY_CODE.verification_uri_complete)
+    expect(await screen.findByText("Sign in on that page. If it asks for a code, enter this one.")).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open sign-in page' })).toHaveAttribute('href', COMPANY_CODE.verification_uri_complete)
     expect(screen.queryByText('Check the page shows this code')).toBeNull()
     expect(screen.getByTestId('kas-login-copy-code')).toBeInTheDocument()
   })
