@@ -657,6 +657,22 @@ def windows_mask_hidden(hidden: tuple) -> tuple:
     )
 
 
+def windows_mask_own_hidden(backend: str) -> tuple:
+    """*backend*'s own leaves if listed and ``$GOOSE_PATH_ROOT/config/secrets.yaml`` if absolute."""
+    own_spellings: tuple = ()
+    if backend in WINDOWS_MASK_HIDDEN_OWN_LEAVES:
+        from kiro_crew.security import sandbox_credential_targets
+
+        own = ADAPTER_OWN_CREDENTIAL_LEAVES.get(backend, ())
+        floor = set(sandbox_credential_targets())
+        own_spellings = tuple(sorted(floor - set(sandbox_credential_targets(own))))
+    goose_root = os.environ.get("GOOSE_PATH_ROOT", "")
+    goose_key = (
+        (os.path.join(goose_root, "config", "secrets.yaml"),) if os.path.isabs(goose_root) else ()
+    )
+    return (*own_spellings, *goose_key)
+
+
 def windows_mask_state(backend: str, mode: str) -> tuple | None:
     """*backend*'s state-folder recipes when the Windows harness mask is what masks it.
 
@@ -1482,5 +1498,6 @@ __all__ = [
     "windows_mask_expose_files",
     "windows_mask_hidden",
     "windows_mask_other_state",
+    "windows_mask_own_hidden",
     "windows_mask_state",
 ]
