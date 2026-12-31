@@ -328,3 +328,22 @@ def test_git_homes_known_hosts_is_re_exposed_under_its_masked_ssh(homes, monkeyp
     assert str(git_home / ".ssh" / "known_hosts") in exposed
     assert str(profile / ".ssh" / "known_hosts") in exposed
     assert not any(e.endswith("id_ed25519") for e in exposed)
+
+
+def test_git_homes_file_test_is_asked_of_the_resolver_child(homes, monkeypatch) -> None:
+    """The bounded gate path never stats Git's home on the calling thread."""
+    _profile, git_home = homes
+    monkeypatch.setenv("HOME", str(git_home))
+    from kiro_crew.security import paths_targets
+
+    asked: list[list[str]] = []
+    real = paths._non_folders
+    monkeypatch.setattr(paths, "_non_folders", lambda p: asked.append(p) or real(p))
+    monkeypatch.setattr(
+        os.path, "lexists", lambda p: (_ for _ in ()).throw(AssertionError("stat on caller"))
+    )
+    roots = paths_targets._git_home_anchored(
+        paths._resolve_root_anchors(str(Path.home()), profiles=False, git=False)
+    )
+    assert asked == [[str(git_home)]]
+    assert roots.git_home_is_file is False

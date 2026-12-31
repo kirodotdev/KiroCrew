@@ -65,6 +65,7 @@ from .paths_resolver import (
     _held_off_drive,
     _keeps_short_name,
     _lexical_root,
+    _non_folders,
     _on_drive_of,
     _outside_bounded_call,
     _qualified_env_root,
@@ -1246,8 +1247,9 @@ def _git_home_anchored(roots: _ResolvedRoots) -> _ResolvedRoots:
     return roots._replace(
         git_home=tuple(dict.fromkeys(r for r in (git_home, answers[0]) if r)),
         git_home_leaves=tuple((d, r) for d, r in zip(_GIT_HOME_LEAVES, answers[1:]) if r),
-        # Read here, inside the caller's bounded call, so no later step stats it unbounded.
-        git_home_is_file=os.path.lexists(git_home) and not os.path.isdir(git_home),
+        # Asked of the resolver child, within the caller's bound, so neither the loop nor a
+        # later step stats Git's home itself.
+        git_home_is_file=_non_folders([git_home])[0] is not None,
     )
 
 
