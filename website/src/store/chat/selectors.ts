@@ -524,13 +524,13 @@ const WAKE_INJECT_KINDS: ReadonlySet<unknown> = new Set<InjectKind>(['cron', 'we
 const RESUME_INJECT_KINDS: ReadonlySet<unknown> = new Set<InjectKind>(['recovery', 'user_replay'])
 
 /** Whether `m` opened a turn no person asked for: a wake-up the chat set for itself
- *  (its inbox ids begin with `sch_` or `schq_`) or a program's message. */
+ *  (its inbox ids begin with `sch_`, `schq_` or `schp_`) or a program's message. */
 const isWakeRow = (m: ChatMessage): boolean => {
   const meta = m.meta as { injectKind?: unknown; inboxDeliveryId?: unknown } | undefined
   if (!m.content) return false
   if (m.role === 'inject') return WAKE_INJECT_KINDS.has(meta?.injectKind)
   const ids = [meta?.inboxDeliveryId].flat()
-  return m.role === 'user' && ids.every(id => typeof id === 'string' && /^schq?_/.test(id))
+  return m.role === 'user' && ids.every(id => typeof id === 'string' && /^sch[qp]?_/.test(id))
 }
 
 /** Whether only wake-ups followed a turn that a restart cut: that turn still waits for
