@@ -979,7 +979,7 @@
       "yolo_approves_everything": "YOLO approves with no card, including most deny rules you turned on.",
       "normal_line": "Asks before making changes.",
       "reads_line": "Also searches memory and past chats.",
-      "approve_for_me_line": "Approves routine actions. When unsure, asks or refuses.",
+      "approve_for_me_line": "Approves routine actions. Asks when unsure.",
       "trust_line": "Asks only for risky actions.",
       "yolo_line": "Approves everything except hard limits and YOLO-stop rules.",
       "how_approvals_work_link": "View mode details",
@@ -5014,6 +5014,10 @@
       "restore": "Restore",
       "restoring": "Restoring…",
       "restore_failed": "Could not restore this skill. Try again."
+    },
+    "safetyFlag": {
+      "flagged": "Kiro's safety check flagged this step.",
+      "reason": "Flagged: {{reason}}"
     },
     "softConfirm": {
       "high_risk": "High risk: this cloud command cannot be undone. Allow once lets only this call run.",
@@ -11028,7 +11032,7 @@
           "trace_ready": "Ready · {{tool}}, {{mode}}, {{edition}}. Press Play or Step.",
           "parts_title": "Parts",
           "footnote": "Hypothetical rules, one per scope. Your real rules are not read. The ball is one tool call. A pin's height is its rule (none, evaluate, allow, ask, deny), and the beam rests on the strictest.",
-          "footnote_not_shown": "Not shown: preset allows and explicit asks under Approve for me, the override card for your own deny rules, Approve for me's strike limit, Kiro's protected paths, shell in an untrusted workspace, and sub-agents.",
+          "footnote_not_shown": "Not shown: preset allows and explicit asks under Approve for me, the override card for your own deny rules, Kiro's protected paths, shell in an untrusted workspace, and sub-agents.",
           "rule_item": "{{scope}} {{effect}}",
           "controls": {
             "back_label": "Back one step",
@@ -11140,7 +11144,6 @@
           },
           "decided": {
             "scope": "{{scope}} rule",
-            "classifier": "Kiro Agent's trust classifier",
             "crew_deny_rows": "{{productName}}'s deny rows",
             "hook": "a PreToolUse hook",
             "latch": "{{productName}}'s person-only check",
@@ -11166,6 +11169,7 @@
             "handoff_auto": "request_permission goes to {{productName}}, tagged autoApproval.",
             "handoff_consent": "request_permission goes to {{productName}}, marked as an ask from {{scope}}.",
             "handoff_both": "request_permission goes to {{productName}}, tagged autoApproval and marked as an ask from {{scope}}.",
+            "latch_flagged": "Marked unsafe. Only you can approve this.",
             "latch_locked": "LTS edition: an ask from {{scope}} is for a person. Every auto-approve is locked.",
             "latch_ignored": "OSS edition: the mark from {{scope}} is ignored. The latch stays open.",
             "latch_open": "No person-only mark. The latch stays open.",
@@ -11183,7 +11187,6 @@
             "mode_afm_untagged": "Approve for me needs an autoApproval tag. This call has none.",
             "mode_card": "{{mode}} does not approve this kind of call.",
             "end_ka_refused": "Refused inside Kiro Agent. {{productName}} never sees it.",
-            "end_ka_blocked": "Blocked by Kiro Agent: it refused this call itself. {{productName}} was not asked.",
             "end_ka_runs": "Runs inside Kiro Agent. {{productName}} is never asked.",
             "end_crew_deny": "Refused by {{productName}}'s deny rows.",
             "end_crew_hook": "Refused by a PreToolUse hook.",
@@ -11196,7 +11199,6 @@
           "mode_approve_for_me": "Kiro Agent approves routine commands and file edits for you in this chat. It asks you when an action needs your judgment.",
           "mode_approve_for_me_checks": "{{productName}} checks each approval first for risky commands, sensitive files, your approval rules and hooks.",
           "mode_approve_for_me_fails": "If a check fails, {{productName}} blocks the action or asks you.",
-          "mode_approve_for_me_blocks": "Kiro Agent can also block an action. Its row then says “Blocked by Kiro Agent.”",
           "mode_approve_for_me_allows": "Your always-allow rules and preset allows still run without asking.",
           "mode_approve_for_me_off": "It stays off for messages from a channel, a schedule or anyone but you, and while an admin profile applies.",
           "mode_approve_for_me_logged": "The security log records each action Kiro Agent approves or blocks.",

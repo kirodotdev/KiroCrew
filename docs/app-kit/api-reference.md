@@ -1507,7 +1507,7 @@ and the install prompt says so.
   longer pending) or `failed`, each with the sentence the dashboard's approval card shows.
   An approval object you built yourself decides nothing.
 - A `pendingApproval` with `rejectOnly: true` is a first-use AWS card, whose account and
-  role only the chat's own card shows. Offer Reject only, and send the person to the
+  role only the chat's own card shows, or a call that Kiro's safety check flagged. Offer Reject only, and send the person to the
   session to approve it: an approve sends nothing and resolves to `reject-only`, with a
   sentence that says so, while a reject is sent as usual. An older host's approval has no
   `rejectOnly`, so test `rejectOnly === true`.

@@ -6508,6 +6508,43 @@ YOLO, no card turn). The picker shows the pick itself (`approve_for_me.picker_sh
 the same check less who sent the running turn), so a job's or a card's turn, which asks as
 Normal does, does not make it read Normal. Anything else is the usual card. Each such approval gets an SEL
 row (`reason=approve_for_me`, `by=<classifier|preset>`, `crew_gate=ran`).
+The same process sends `settings.approveForMe` with both strike limits at 0
+(`ASK_WHEN_UNSAFE_SETTINGS`), so a call the engine finds unsafe is not refused by the
+engine: it arrives as `session/request_permission` with the engine's line in
+`_meta.kiro.trustClassifier` (`AcpEvent.kas_flagged`), and the same call goes on when the
+person allows it. No rule approves such a call: it is one of `person_ask`'s sources
+(`FLAG_TERM`), so the hook list, the read-only row, spec grants and trusted patterns leave
+it to the card, and a surface with no approver refuses it. Trust and YOLO, which the engine
+does not judge for, answer a card that waits when a person turns them on. The card offers
+Trust for the chat and no other grant, whatever else holds the call
+(`override_card._flagged_card_meta`), since none answers the next flagged one (the approve
+route refuses `trust_reads` for it, `reads_not_offered`): a cloud command held by
+`soft_confirm` loses its Always allow there, and an override of a deny rule is for that one
+call (`deny_override_once_only`), also when the answer says the session. A yes counts for no
+more than its card said (`deferred_approvals._covers`). A flagged call takes only one given
+on a flagged card; an unflagged one takes that too and uses it up, since a late yes is
+passed on in a turn the engine does not judge, where the same call comes unflagged. A call
+has one open card, whatever deny rule it asks about (`_same_call`): an open flagged one
+answers the call however it comes again (meanwhile no rule of the person's says yes to it,
+nor does Approve for me pass the deny rule that card asks about, `flagged_card_waits`), and
+a flagged call takes the place of an open card that did not say so (`close_replaced_card`)
+and drops the yes such a card got. The answer on the open card is so the last word. The
+engine's line loses credentials, is cut to 600 characters at the end of a sentence (with
+none there, the card says only that it was flagged), and quotes the call, so only the chat's
+own cards show it: in a row above the card in the main chat (`safetyReasonAbove`), where the
+card itself says only that the call was flagged, since that row can be out of view; on the
+card in every other view of a chat, which draws no such row, and in the main chat when the
+loaded page does not hold the row (`safetyReasonInChat`); at the buttons of the tool row in
+a crew's window and an app's embedded chat; and in the desktop agent's panel
+(`safety_flag_reason`, which the inbox route does not relay). On the card and in the panel a
+long one opens in place. Every other place that offers or leads to an answer says one
+sentence of Crew's own (`person_ask.FLAG_NOTICE`, `safety_flagged`): the Command Center and
+the bell, also for a connected crew, a worker and a request that only its chat answers, a
+crew's card, the sidebar's hover card, the Mochi panel, the linked Slack card, and the
+notification, as a line of its body, so that hiding the input keeps it. No batch approve
+takes such a call, and the App SDK marks it `rejectOnly`. A line saying the engine reached
+no verdict ("Kiro couldn't approve") is an ordinary ask; any other wording counts as
+flagged.
 The `approval_modes` policy decides `approve_for_me` by edition
 (`approval_mode_policy._ceiling_permits_approve_for_me`): an `oss` build permits it
 unless the installed rule refuses it (an `allow` list that omits it, a deny list that
@@ -6520,8 +6557,9 @@ may select". Only Crew's own engine bundle at or above
 starts an engine of its own choosing and never counts. An engine seen marking a call
 `trustClassifierApproved` (one it ran on its own verdict) is marked as not checking
 for the gateway's life, an SEL row names the call, and the turn is cancelled.
-A call KAS's classifier refuses itself (`_meta.kiro.policyDenial` naming an
-`evaluate` rule) never reaches Crew's gate: Crew logs one WARNING and one SEL row
+A call KAS's classifier still refuses itself (`_meta.kiro.policyDenial` naming an
+`evaluate` rule; an engine that does not read the setting) never reaches Crew's gate:
+Crew logs one WARNING and one SEL row
 (`outcome=denied`, `decided_by=kas`) and starts its tool row with "Blocked by Kiro Agent".
 Calls a user-written always-allow rule or preset allows still run without Crew asking.
 Every child Crew spawns carries `KIRO_TRUST_CLASSIFIER_MODE=off`; only an opted-in
@@ -10159,9 +10197,9 @@ The case model is data (`approvalFlow/model.ts`). It restates the decision chain
 | S2 | A PreToolUse hook on the tool makes Kiro Crew project an Agent-scope `ask`, which outranks a User-scope `allow`, so the call comes back to Kiro Crew | `acp/kas_hook_coverage.py` |
 | S3 | Approve for me adds a blanket `evaluate`, the weakest effect | `acp/kas_approve_for_me.py` |
 | S4 | Kiro Agent compiles every scope into one engine: any `deny` wins, else any `ask`, else `allow`, else `evaluate`; no match is an implicit ask. An `allow` raises no permission request, so Kiro Crew's gate does not see it | `acp/kas_permissions.py` (Kiro Crew never projects an `allow` for shell or file tools) |
-| S5 | Classifier verdict under `evaluate`: safe tags the request `autoApproval`; unsafe is refused inside Kiro Agent ("Blocked by Kiro Agent"); unsure is a plain ask | `acp/kas_approve_for_me.py` |
+| S5 | Classifier verdict under `evaluate`: safe tags the request `autoApproval`; unsafe is an ask flagged `trustClassifier`, since Kiro Crew sets the engine's strike limits to 0; unsure is a plain ask | `acp/kas_approve_for_me.py` |
 | S6 | Only an ask reaches Kiro Crew, as `request_permission`, carrying the consent scope of an organization or administration ask | `acp/_dispatch_parts/permission_requests.py` |
-| S7 | On LTS, an explicit organization or administration ask is for a person: every auto-approve rung below is skipped. OSS ignores the mark | `web_ask_rule.py`, `person_ask.py` |
+| S7 | On LTS, an explicit organization or administration ask is for a person: every auto-approve rung below is skipped. OSS ignores the mark. A flagged ask is for a person on both | `web_ask_rule.py`, `person_ask.py` |
 | S8 | A gate deny row (deny floor, sensitive paths, governance, spec limits) refuses | `hooks.py` `on_tool_call` |
 | S9 | The read-only row approves a provable read in every mode, unless a person must decide | `hook_runtime/gate_tiers.py` |
 | S10 | A PreToolUse hook that blocks refuses, also on an auto-approval | `dashboard/chat_turn/pre_tool_gate.py` |
@@ -10176,10 +10214,10 @@ The case model is data (`approvalFlow/model.ts`). It restates the decision chain
 | Organization ask on OSS, chat in Trust | runs after Kiro Crew's checks | Trust mode |
 | Organization ask on LTS, chat in Trust | approval card | the person-only check |
 | No rule, Approve for me, classifier safe | runs after Kiro Crew's checks | the classifier's tag and Kiro Crew's checks |
-| No rule, Approve for me, classifier unsafe | refused inside Kiro Agent | the classifier |
+| No rule, Approve for me, classifier unsafe | approval card | the classifier's flag and the person-only check |
 | No rule, Normal | approval card | Normal mode |
 
-Not modelled (the section's footnote says so): preset allows and explicit asks under Approve for me, the override card for the owner's own deny rules, Approve for me's strike breaker, Kiro Agent's protected paths and untrusted-workspace shell asks, sub-agents, and the OS sandbox, which can still refuse a write below this chain.
+Not modelled (the section's footnote says so): preset allows and explicit asks under Approve for me, the override card for the owner's own deny rules, Kiro Agent's protected paths and untrusted-workspace shell asks, sub-agents, and the OS sandbox, which can still refuse a write below this chain.
 
 ## Security Rules for Development
 

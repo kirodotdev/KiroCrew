@@ -274,6 +274,7 @@ function ChatInput({
   slotApprovalChrome = true,
   promptOptimizer: promptOptimizerProp = true,
   inlineToolbarWhileFits = false,
+  safetyReasonAbove = false,
   promptStash: promptStashEnabled = true,
   collapsible = false,
   connected = true,
@@ -1111,7 +1112,7 @@ function ChatInput({
       <AnimatePresence key={`approval-card:${activeSlot ?? ''}`}>
         {pendingApproval && approvalId && (
           <ApprovalCardMotion key="approval-card" reduced={reduceMotion} requestKey={approval.approvalKey}>
-          <OfflineInert><ToolApprovalCard approval={approval} activeSlot={activeSlot} approvalMode={approvalMode} memoryWritable={memoryMode !== 'incognito' && memoryMode !== 'temporary'} /></OfflineInert>
+          <OfflineInert><ToolApprovalCard approval={approval} activeSlot={activeSlot} approvalMode={approvalMode} memoryWritable={memoryMode !== 'incognito' && memoryMode !== 'temporary'} safetyFlag={!safetyReasonAbove || !approval.safetyReasonInChat} /></OfflineInert>
           </ApprovalCardMotion>
         )}
       </AnimatePresence>

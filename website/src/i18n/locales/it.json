@@ -1895,7 +1895,7 @@
       "yolo_approves_everything": "YOLO approva senza scheda, compresa la maggior parte delle regole di blocco che hai attivato.",
       "normal_line": "Chiede prima di fare modifiche.",
       "reads_line": "Cerca anche nella memoria e nelle chat passate.",
-      "approve_for_me_line": "Approva le azioni di routine. In caso di dubbio chiede o rifiuta.",
+      "approve_for_me_line": "Approva le azioni di routine. In caso di dubbio chiede.",
       "trust_line": "Chiede solo per le azioni rischiose.",
       "yolo_line": "Approva tutto tranne i limiti fissi e le regole con stop YOLO.",
       "how_approvals_work_link": "Vedi i dettagli delle modalità",
@@ -8397,6 +8397,10 @@
       "restore": "Ripristina",
       "restoring": "Ripristino…",
       "restore_failed": "Impossibile ripristinare questa skill. Riprova."
+    },
+    "safetyFlag": {
+      "flagged": "Il controllo di sicurezza di Kiro ha segnalato questo passaggio.",
+      "reason": "Segnalato: {{reason}}"
     },
     "softConfirm": {
       "high_risk": "Rischio alto: questo comando cloud non si può annullare. Consenti una volta lascia passare solo questa chiamata.",
@@ -19229,7 +19233,7 @@
           "trace_ready": "Pronto · {{tool}}, {{mode}}, {{edition}}. Premi Riproduci o Passo.",
           "parts_title": "Componenti",
           "footnote": "Regole ipotetiche, una per ambito. Le tue regole reali non vengono lette. La pallina è una chiamata a uno strumento. L’altezza di un perno è la sua regola (nessuna, valuta, consenti, chiedi, nega), e la trave poggia sulla più rigida.",
-          "footnote_not_shown": "Non mostrati: gli allow predefiniti e gli ask espliciti di Approva per me, la scheda di deroga per le tue regole deny, il limite di errori di Approva per me, i percorsi protetti di Kiro, la shell in un’area di lavoro non attendibile e i sottoagenti.",
+          "footnote_not_shown": "Non mostrati: gli allow predefiniti e gli ask espliciti di Approva per me, la scheda di deroga per le tue regole deny, i percorsi protetti di Kiro, la shell in un’area di lavoro non attendibile e i sottoagenti.",
           "rule_item": "{{scope}} {{effect}}",
           "controls": {
             "back_label": "Indietro di un passo",
@@ -19341,7 +19345,6 @@
           },
           "decided": {
             "scope": "la regola {{scope}}",
-            "classifier": "il classificatore di fiducia di Kiro Agent",
             "crew_deny_rows": "le righe deny di {{productName}}",
             "hook": "un hook PreToolUse",
             "latch": "il controllo solo per persone di {{productName}}",
@@ -19367,6 +19370,7 @@
             "handoff_auto": "request_permission va a {{productName}}, con l’etichetta autoApproval.",
             "handoff_consent": "request_permission va a {{productName}}, segnata come un ask di {{scope}}.",
             "handoff_both": "request_permission va a {{productName}}, con l’etichetta autoApproval e segnata come un ask di {{scope}}.",
+            "latch_flagged": "Segnalata come non sicura. Solo tu puoi approvarla.",
             "latch_locked": "Edizione LTS: un ask di {{scope}} spetta a una persona. Ogni approvazione automatica è bloccata.",
             "latch_ignored": "Edizione OSS: il segno di {{scope}} viene ignorato. Il fermo resta aperto.",
             "latch_open": "Nessun segno solo per persone. Il fermo resta aperto.",
@@ -19384,7 +19388,6 @@
             "mode_afm_untagged": "Approva per me richiede un’etichetta autoApproval. Questa chiamata non ce l’ha.",
             "mode_card": "{{mode}} non approva questo tipo di chiamata.",
             "end_ka_refused": "Rifiutata dentro Kiro Agent. {{productName}} non la vede mai.",
-            "end_ka_blocked": "Bloccata da Kiro Agent: ha rifiutato questa chiamata da sé. {{productName}} non è stato interpellato.",
             "end_ka_runs": "Eseguita dentro Kiro Agent. {{productName}} non viene mai interpellato.",
             "end_crew_deny": "Rifiutata dalle righe deny di {{productName}}.",
             "end_crew_hook": "Rifiutata da un hook PreToolUse.",
@@ -19398,7 +19401,6 @@
           "mode_approve_for_me": "Kiro Agent approva per te i comandi e le modifiche ai file di routine in questa chat. Ti chiede quando un’azione richiede il tuo giudizio.",
           "mode_approve_for_me_checks": "{{productName}} controlla prima ogni approvazione per comandi rischiosi, file sensibili, le tue regole di approvazione e gli hook.",
           "mode_approve_for_me_fails": "Se un controllo non passa, {{productName}} blocca l’azione o ti chiede.",
-          "mode_approve_for_me_blocks": "Anche Kiro Agent può bloccare un’azione. La sua riga mostra allora «Blocked by Kiro Agent».",
           "mode_approve_for_me_allows": "Le tue regole «consenti sempre» e i permessi predefiniti continuano a funzionare senza chiedere.",
           "mode_approve_for_me_off": "Resta spento per i messaggi da un canale, da una pianificazione o da chiunque non sia tu, e mentre si applica un profilo amministratore.",
           "mode_approve_for_me_logged": "Il registro di sicurezza annota ogni azione che Kiro Agent approva o blocca.",
