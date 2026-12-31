@@ -700,9 +700,9 @@ Otherwise write the full path. Nothing else is expanded (a bare `~`, `$HOME`
 and `~user` match only as written), and `*`, `?` and `[` are plain
 characters. On Windows `~` is not expanded: write the entry exactly as the
 hook's command is written. On Windows the agent file spells each hook with a
-second line, `$ok = $?; exit $(if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } elseif ($ok) { 0 } else { 1 })`,
-so kiro-cli's PowerShell passes the hook's exit code back (with no native
-program run, 0 after no error and 1 otherwise): write the entry as the first line only, without that line.
+second line, `$ok = $?; exit $(if ($ok) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 })`,
+so kiro-cli's PowerShell passes the hook's exit code back (0 when it
+succeeded, else its nonzero code or 1): write the entry as the first line only, without that line.
 A command with anything else added (`; other`, any other second line, an extra
 space) is another command and is refused, and a refused `preToolUse` hook
 blocks the call. Both lists must let a hook run when both are present. The

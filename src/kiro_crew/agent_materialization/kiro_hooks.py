@@ -1278,12 +1278,12 @@ def _windows_bash_prefix() -> str | None:
 #: (kiro-cli v2) exits 1 for any failing program, so a deny hook's 2 would read
 #: as a warning; this line exits with the hook's own code. cmd.exe runs only the
 #: first line of a ``/c`` command, so the other two readers never run it. It reads
-#: ``$?`` first, before the ``if`` resets it. When no native program ran, ``$LASTEXITCODE``
-#: is unset: a ``.ps1`` hook that ran without error exits 0, and a hook file that is gone
-#: exits 1, as PowerShell does without the line, so kiro-cli still shows the warning.
+#: ``$?`` first, before the ``if`` resets it, and a hook that succeeded exits 0 whatever
+#: ``$LASTEXITCODE`` a program inside a ``.ps1`` hook left behind. A hook that failed
+#: exits with its nonzero ``$LASTEXITCODE``, or 1 when it has none (a ``.ps1`` that wrote
+#: an error, or a hook file that is gone), as PowerShell does without the line.
 _WINDOWS_EXIT_CODE_LINE = (
-    "\n$ok = $?; exit $(if ($null -ne $LASTEXITCODE) { $LASTEXITCODE }"
-    " elseif ($ok) { 0 } else { 1 })"
+    "\n$ok = $?; exit $(if ($ok) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 })"
 )
 
 

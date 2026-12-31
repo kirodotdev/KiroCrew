@@ -224,20 +224,30 @@ def test_a_missing_hook_still_fails_under_powershell(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell")
-@pytest.mark.parametrize("body", ["Write-Output 'hook ran'", "Write-Error 'hook failed'"])
-def test_a_powershell_hook_that_runs_no_program_exits_by_its_own_result(
-    body: str, tmp_path: Path
+@pytest.mark.parametrize(
+    ("body", "want"),
+    [
+        ("Write-Output 'hook ran'", 0),
+        ("Write-Error 'hook failed'", 1),
+        # A native program inside the hook failed, then the hook went on and ended
+        # well: its leftover $LASTEXITCODE must not turn the allow into a deny.
+        ("cmd.exe /d /c exit 2\r\nWrite-Output 'handled'", 0),
+    ],
+)
+def test_a_powershell_hook_without_exit_exits_by_its_own_result(
+    body: str, want: int, tmp_path: Path
 ) -> None:
-    """A ``.ps1`` hook with no ``exit`` runs inside PowerShell and starts no native
-    program, so ``$LASTEXITCODE`` stays unset: the exit line reads ``$?`` instead,
-    so a hook that ran without error exits 0 (as on main) and one that wrote an
-    error exits 1. Only PowerShell runs a ``.ps1``, so only its runs are checked."""
+    """A ``.ps1`` hook with no ``exit`` runs inside PowerShell, so ``$LASTEXITCODE``
+    is unset or left by a program the hook ran: the exit line decides by ``$?``, so
+    a hook that ended well exits 0 (as on main) and one that wrote an error exits
+    1. Only PowerShell runs a ``.ps1``, so only its runs are checked, each with a
+    process-scoped execution policy so the host's policy cannot refuse the file."""
     hook = tmp_path.resolve() / "hook.ps1"
     hook.write_text(body + "\r\n", newline="")
-    want = 1 if "Error" in body else 0
     for name, args, shell in _windows_runs(_written(hook)):
         if not isinstance(args, list):
             continue
+        args = [args[0], "-ExecutionPolicy", "Bypass", *args[1:]]
         done = subprocess.run(
             args,
             shell=shell,

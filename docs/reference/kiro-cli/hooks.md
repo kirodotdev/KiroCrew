@@ -87,9 +87,9 @@ On Windows, kiro-cli's v2 engine runs a spec hook through PowerShell
 `-Command`, which reports 1 for any program that fails, so an exit 2 there
 would be a warning, not a deny. Kiro Crew writes each hook it puts in a spec
 (from `agent.kiro_hooks` and `~/.kiro/hooks`) with a second line,
-`$ok = $?; exit $(if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } elseif ($ok) { 0 } else { 1 })`, which hands PowerShell the hook's own code. When no native program
-ran, it exits 0 if the hook ran without error (a `.ps1` with no `exit`) and 1
-otherwise (the hook file is gone). cmd.exe, which
+`$ok = $?; exit $(if ($ok) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 })`, which exits 0 when the hook succeeded and otherwise hands PowerShell
+the hook's own nonzero code, or 1 when it has none (a `.ps1` that wrote an
+error, or a hook file that is gone). cmd.exe, which
 kiro-cli v3 and Kiro Crew's own runner use, runs only the first line. A hook you
 write into a spec by hand needs the same second line to deny under v2.
 
