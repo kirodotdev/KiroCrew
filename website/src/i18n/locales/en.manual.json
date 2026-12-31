@@ -4879,7 +4879,7 @@
         "computer_use_body": "On a supported macOS or Windows host, when policy allows it, open **Settings > Computer Use** and turn on **Enable computer use** to let Crew drive a desktop app.",
         "computer_use_action": "Open Computer Use settings",
         "remote_crew_title": "Reach another machine's {{productName}}",
-        "remote_crew_body": "Open **Settings > Remote Crew**; if disabled, click **Enable remote crew management** and restart Crew, then add the gateway.",
+        "remote_crew_body": "Open **Settings > Remote Crew**; if it is off, turn on **Use Remote Crew** and restart Crew, then add the gateway.",
         "remote_crew_action": "Open Remote Crew settings",
         "secrets_vault_title": "Store credentials in the encrypted vault",
         "secrets_vault_body": "For a command-based stdio MCP server, save the credential under **Settings > Secrets**, route the server through **MCP Servers**, approve its launch, and restart Crew to use **secret://KEY** in its environment. HTTP/SSE servers cannot use this routing path.",
@@ -10429,6 +10429,8 @@
       "remoteCrewPanel": {
         "auto_connect": "Auto-connect crews",
         "auto_connect_desc": "When on, opening the web app connects every crew automatically, and reconnects them when you come back to the tab. Turn off to connect a crew only when you switch to it.",
+        "use_remote_crew": "Use Remote Crew",
+        "use_remote_crew_hint": "Off hides your SSH and SSM crews; their sessions keep running, and open tunnels close after a gateway restart.",
         "launch_status_unavailable": "Could not refresh the setup progress. The card below shows the last state received.",
         "copy_policy_failed": "Could not copy the policy JSON to the clipboard. Try again, or allow clipboard access for this site.",
         "aws_check_apparmor_userns": "The AWS check could not run because an AppArmor setting on this computer stops the sandbox for the aws command. Your credentials were not checked. To fix it, run this command in a terminal on this computer (it asks for your sudo password), then restart {{productName}} and re-check.",

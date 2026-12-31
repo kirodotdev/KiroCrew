@@ -21,6 +21,7 @@ export const KEPT_SETTING_IDS: ReadonlyMap<string, string> = new Map([
   ['developer.who-decides-whether-to-wake', 'developer.which-judge-answers'],
   ['developer.model-at-your-model-provider', 'developer.model-for-the-small-model-judge'],
   ['connections.remember-sign-ins-across-sessions', 'connections.remember-mcp-sign-ins-across-sessions'],
+  ['instances.use-remote-crew', 'instances.enable-remote-crew-management'],
 ])
 
 /**
@@ -428,16 +429,6 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     tab: 'display',
     type: 'buttonGroup',
     occurrence: 1,
-  },
-  {
-    // One-way enable action on the disabled-state gate card (writes
-    // instances.enabled); not a toggle row, so no primitive fits.
-    id: 'instances.enable-remote-crew-management',
-    labelKey: 'pages.settings.instancesPanel.enable_remote_crew_management',
-    tab: 'instances',
-    type: 'toggle',
-    occurrence: 1,
-    configKey: 'instances.enabled',
   },
   {
     // RemoteControlCard draws its on/off state from raw markup (no Settings
