@@ -228,12 +228,6 @@ class TestRules:
         assert reply_language_refresh(_cfg(verbosity="default")) == ""
         assert "## Reply style" not in reply_language_refresh(_cfg("ja"))
 
-    def test_a_soul_voice_follow_up_keeps_the_language_and_drops_the_style(self):
-        block = reply_language_refresh(_cfg("ja", "answer_only"), soul_voice=True)
-        assert "## Reply style" not in block
-        assert "## Reply language" in block
-        assert reply_language_refresh(_cfg(verbosity="answer_only"), soul_voice=True) == ""
-
     def test_the_session_frame_names_the_stored_language(self):
         block = _build_response_preferences_section(_cfg(), auto_language="zh")
         assert _NAMED_LINE in " ".join(block.split())

@@ -475,9 +475,7 @@ def workflow_language_line(
     )
 
 
-def _build_response_preferences_section(
-    cfg: "KiroCrewConfig", *, soul_voice: bool = False, auto_language: str = ""
-) -> str:
+def _build_response_preferences_section(cfg: "KiroCrewConfig", *, auto_language: str = "") -> str:
     """Build the [RESPONSE PREFERENCES] block from ``dashboard.verbosity`` and
     ``dashboard.preferred_language``.
 
@@ -498,12 +496,6 @@ def _build_response_preferences_section(
     that carries its own style guidance; a bare ``##`` heading in the middle of
     the context would have no stated rank against it.
 
-    *soul_voice* is a Bot turn whose own Soul sets how it talks
-    (``context_assembly.member.member_soul``): the style level is left out and the
-    Soul in its member section takes its place, while the reply language stays.
-    The owner's ruling that a Bot's Soul wins over the style is the
-    ``docs/decisions/`` entry on a Bot's own Soul.
-
     *auto_language* is the chat's stored language under Auto
     (``reply_language.turn_language``); it is used only when no language is set.
 
@@ -513,7 +505,7 @@ def _build_response_preferences_section(
     from kiro_crew.config.sections import normalize_verbosity
 
     dashboard = getattr(cfg, "dashboard", None)
-    level = "default" if soul_voice else getattr(dashboard, "verbosity", "default")
+    level = getattr(dashboard, "verbosity", "default")
     level = level if isinstance(level, str) else "default"
     rules = _reply_style_rules(level)
     language = _reply_language_rule(
@@ -554,9 +546,7 @@ _REPLY_STYLE_REMINDERS = {
 }
 
 
-def reply_language_refresh(
-    cfg: "KiroCrewConfig", auto_language: str = "", *, soul_voice: bool = False
-) -> str:
+def reply_language_refresh(cfg: "KiroCrewConfig", auto_language: str = "") -> str:
     """The follow-up turn's short reply-style and ``## Reply language`` reminder, or ``""``.
 
     The full frame rides only session start, resume and post-compaction. A long
@@ -565,14 +555,13 @@ def reply_language_refresh(
     output, and the model drifts to English and to long replies without this
     block. It carries a set language's rule in its short form
     (:func:`_reply_language_reminder`) and the style level as one line
-    (:data:`_REPLY_STYLE_REMINDERS`), not the long rules. A *soul_voice* Bot gets
-    no style line, as its session frame gets none. Under Auto the chat's stored
+    (:data:`_REPLY_STYLE_REMINDERS`), not the long rules. Under Auto the chat's stored
     *auto_language* names the language instead.
     """
     from kiro_crew.config.sections import normalize_verbosity
 
     dashboard = getattr(cfg, "dashboard", None)
-    level = "default" if soul_voice else normalize_verbosity(getattr(dashboard, "verbosity", ""))
+    level = normalize_verbosity(getattr(dashboard, "verbosity", ""))
     style = _REPLY_STYLE_REMINDERS.get(level, "") if isinstance(level, str) else ""
     language = _reply_language_reminder(
         getattr(dashboard, "preferred_language", "")

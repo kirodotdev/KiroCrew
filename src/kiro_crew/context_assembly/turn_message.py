@@ -325,17 +325,6 @@ def build_message(
     _own_library = is_told_of_own_library(execution_context)
     _own_worker = is_own_worker_execution(execution_context)
 
-    def _soul_voice() -> bool:
-        # Read only where the reply-style frame is built: a Bot whose own Soul sets
-        # how it talks gets the frame without the style level. A minimal turn of a
-        # V1 Bot carries no member section, so no Soul, and keeps the style level;
-        # a private owner's minimal turn carries its Soul in the essentials.
-        if minimal_context and not _private_owner:
-            return False
-        return _member.member_soul(
-            member, member_is_id=bool(execution_context and execution_context.member_id)
-        )[1]
-
     if sender_tags:
         # Earlier messages and a linked thread's opening post are people's words too.
         compressed_history = compressed_history and _markers.neutralize_replay_sender_tag(
@@ -1002,7 +991,6 @@ def build_message(
 
             _prefs = ctx._build_response_preferences_section(
                 load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
-                soul_voice=_soul_voice(),
                 auto_language=auto_reply_language,
             )
             if _prefs:
@@ -1077,9 +1065,7 @@ def build_message(
 
         _cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
         if ctx._response_preferences_apply(session_key or "", runtime_source):
-            _lang = _sections.reply_language_refresh(
-                _cfg, auto_reply_language, soul_voice=_soul_voice()
-            )
+            _lang = _sections.reply_language_refresh(_cfg, auto_reply_language)
         else:
             _lang = _sections.workflow_language_line(_cfg, session_key or "", runtime_source)
         if _lang:
@@ -1193,7 +1179,6 @@ def build_message(
                 provider_type=provider_type,
                 context_provider=context_provider,
                 native_launch_sources=native_launch_sources,
-                soul_voice=_soul_voice(),
                 auto_language=auto_reply_language,
                 query_text=_lesson_query,
                 spawns_forbidden=spawns_forbidden,

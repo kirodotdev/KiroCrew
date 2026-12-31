@@ -42,7 +42,7 @@ def data_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]
     _invalidate_config_cache()
     load_memo.forget()
     _write_config(home, agents={_MEMBER: {"kiro_agent": "kirocrew", "description": "Ada first"}})
-    write_member_soul(_MEMBER, member=_MEMBER, text="ADA_SOUL_TEXT", voice=True)
+    write_member_soul(_MEMBER, member=_MEMBER, text="ADA_SOUL_TEXT", enabled=True)
     yield home
     load_memo.forget()
     _invalidate_config_cache()
@@ -76,7 +76,7 @@ def _site_loads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return callers
 
 
-def _all_three() -> tuple[tuple[str, bool], str, frozenset[str] | None]:
+def _all_three() -> tuple[str, str, frozenset[str] | None]:
     return (
         member_owner.member_soul(_MEMBER, member_is_id=False),
         member_owner.build_member_section(_MEMBER),
@@ -121,15 +121,15 @@ def test_a_repeat_member_chat_build_rebuilds_no_config_from_the_three_sites(
 
 
 def test_the_member_section_and_soul_read_as_before(data_home):
-    (text, voice), section, groups = _all_three()
-    assert (text, voice) == ("ADA_SOUL_TEXT", True)
+    text, section, groups = _all_three()
+    assert text == "ADA_SOUL_TEXT"
     assert "Ada first" in section and "ADA_SOUL_TEXT" in section
     assert groups is None
 
 
 def test_an_unknown_member_resolves_and_refuses_as_before(data_home):
-    assert member_owner.member_soul("nobody", member_is_id=False) == ("", False)
-    assert member_owner.member_soul("nobody", member_is_id=True) == ("", False)
+    assert member_owner.member_soul("nobody", member_is_id=False) == ""
+    assert member_owner.member_soul("nobody", member_is_id=True) == ""
     assert member_owner.build_member_section("nobody") == ""
     with pytest.raises((ctx.MemberSlugError, ValueError)):
         member_owner.build_member_section("nobody", strict=True)
@@ -148,9 +148,9 @@ def test_an_edited_config_reaches_the_next_member_read(data_home):
     soul, section, groups = _all_three()
     assert "Ada second" in section and "Ada first" not in section
     assert groups is not None and ctx.CONTEXT_GROUP_LESSONS not in groups
-    assert soul == ("ADA_SOUL_TEXT", True)
+    assert soul == "ADA_SOUL_TEXT"
     _write_config(data_home, agents={})
-    assert member_owner.member_soul(_MEMBER, member_is_id=False) == ("", False)
+    assert member_owner.member_soul(_MEMBER, member_is_id=False) == ""
     assert member_owner.build_member_section(_MEMBER) == ""
 
 
@@ -167,7 +167,7 @@ def test_a_replaced_loader_is_asked_every_time(data_home, monkeypatch):
         return real(cls)
 
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(counting))
-    assert member_owner.member_soul(_MEMBER, member_is_id=False) == ("ADA_SOUL_TEXT", True)
+    assert member_owner.member_soul(_MEMBER, member_is_id=False) == "ADA_SOUL_TEXT"
     member_owner.member_soul(_MEMBER, member_is_id=False)
     member_owner.build_member_section(_MEMBER)
     member_owner.build_member_section(_MEMBER)

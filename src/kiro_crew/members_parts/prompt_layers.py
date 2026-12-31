@@ -256,16 +256,22 @@ def member_soul_path(slug: str) -> Path:
     return _member_record_path(SOUL_DIR_NAME, slug)
 
 
-def read_member_soul(slug: str, member: str) -> tuple[str, bool]:
-    """``(text, voice)`` of *member*'s own Soul; ``("", False)`` when it has none.
+def read_member_soul(slug: str, member: str) -> tuple[str, bool | None]:
+    """``(text, enabled)`` of *member*'s own Soul; ``("", None)`` when it has none.
 
-    *voice* is the owner's switch that this Soul sets how the Bot talks, so the
-    global reply style is left out of its turns. Name-scoped like the rules read:
-    a colliding slug's file is another member's and reads as none.
+    *enabled* is the owner's Focus switch as stored: ``True`` or ``False`` when the
+    owner chose, ``None`` when they never did, so the shipped default
+    (``context_assembly.member.FOCUS_ON_WHEN_UNSET``) decides and a later change
+    of that default never overrides a choice. A record saved before the switch
+    existed has no ``enabled`` key and reads as ``True`` when it holds text, so a
+    Bot that already had a Focus keeps it. A ``voice`` key such a record may carry
+    (the removed reply-style switch) is ignored: a Focus never sets how the Bot
+    talks. Name-scoped like the rules read: a colliding slug's file is another
+    member's and reads as none.
 
     Total, unlike the rules read: a Soul is not a safety boundary, so a file that
     cannot be read or parsed is logged and reads as none, and the Bot keeps the
-    project ``SOUL.md`` and the global reply style it had before. Blocking file IO.
+    project ``SOUL.md`` it had before. Blocking file IO.
 
     Inside a :func:`kiro_crew.build_reuse.one_build` block that keeps
     :data:`kiro_crew.build_reuse.MEMBER_SOUL` (a Bot turn's essentials build), the
@@ -283,35 +289,52 @@ def read_member_soul(slug: str, member: str) -> tuple[str, bool]:
             weight=len,
         )
     except FileNotFoundError:
-        return "", False
+        return "", None
     except (OSError, MemberSlugError):
         logger.warning("member soul for %r cannot be read; using none", slug, exc_info=True)
-        return "", False
+        return "", None
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeError, ValueError):
         logger.warning("member soul for %r is malformed; using none", slug)
-        return "", False
+        return "", None
     if not isinstance(data, dict) or not isinstance(data.get("soul"), str):
         logger.warning("member soul for %r is malformed; using none", slug)
-        return "", False
+        return "", None
     if data.get("member_id") != slug and data.get("member") != member:
-        return "", False
+        return "", None
     text = data["soul"].strip()
-    return text, bool(text) and data.get("voice") is True
+    if "enabled" not in data:
+        return text, True if text else None
+    enabled = data["enabled"]
+    return text, enabled if isinstance(enabled, bool) else None
+
+
+class MemberSoulChanged(RuntimeError):
+    """A save that kept the stored switch found it changed since it was validated."""
+
+
+MemberSoulChanged.__module__ = "kiro_crew.members"
 
 
 #: Every Soul write in this process holds it, so two saves land in request order.
 _SOUL_WRITE_LOCK = threading.Lock()
 
 
-def write_member_soul(slug: str, *, member: str, text: str, voice: bool) -> None:
+def write_member_soul(
+    slug: str, *, member: str, text: str, enabled: bool | None, keep_enabled: bool = False
+) -> None:
     """Persist a member's Soul atomically (human write path only).
 
-    ``ValueError`` on a text over :data:`MEMBER_SOUL_MAX_CHARS` or one UTF-8 cannot
-    encode, refused before any state changes; ``OSError`` propagates. An empty or
-    whitespace *text* deletes the record, whatever *voice* says: no Soul is the
-    absent state, and a voice switch with no Soul has nothing to speak in.
+    *enabled* is the owner's Focus switch: ``True``/``False`` for a choice, ``None``
+    for none, stored as JSON ``null`` so the read tells it from a record older than
+    the switch. ``ValueError`` on a text over :data:`MEMBER_SOUL_MAX_CHARS` or one
+    UTF-8 cannot encode, refused before any state changes; ``OSError`` propagates.
+    An empty or whitespace *text* with no choice deletes the record: no Soul is the
+    absent state. An explicit choice is kept with no text. *keep_enabled* is a
+    save that keeps the stored switch (a client that predates it): *enabled* is the
+    value it read and validated with, and :class:`MemberSoulChanged` is raised,
+    nothing written, when the stored switch is another one under the write lock.
     """
     if len(text) > MEMBER_SOUL_MAX_CHARS:
         raise ValueError(f"member soul for {slug!r} exceeds {MEMBER_SOUL_MAX_CHARS} chars")
@@ -322,16 +345,18 @@ def write_member_soul(slug: str, *, member: str, text: str, voice: bool) -> None
             f"member soul for {slug!r} contains characters UTF-8 cannot encode"
         ) from exc
     path = member_soul_path(slug)
-    payload = None
-    if text.strip():
-        payload = {
-            "member": member,
-            "member_id": slug if _stable_member_slug(slug, member) else "",
-            "slug": slug,
-            "soul": text,
-            "voice": bool(voice),
-        }
     with _SOUL_WRITE_LOCK:
+        if keep_enabled and read_member_soul(slug, member)[1] != enabled:
+            raise MemberSoulChanged(slug)
+        payload = None
+        if text.strip() or enabled is not None:
+            payload = {
+                "member": member,
+                "member_id": slug if _stable_member_slug(slug, member) else "",
+                "slug": slug,
+                "soul": text,
+                "enabled": enabled if isinstance(enabled, bool) else None,
+            }
         _persist_member_record(path, payload)
 
 

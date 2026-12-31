@@ -135,7 +135,7 @@ def _bot_chat(env) -> Path:
         return doc
 
     update_config_locked(mutate=mutate)
-    members.write_member_soul(env.member, member="writer", text=SOUL, voice=False)
+    members.write_member_soul(env.member, member="writer", text=SOUL, enabled=True)
     ConversationLog().append(SESSION_KEY, "user", "Draft the launch note.")
     return members.member_soul_path(env.member)
 

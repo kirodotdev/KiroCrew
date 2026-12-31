@@ -1071,7 +1071,7 @@ async def test_a_trimmed_bot_keeps_its_identity_soul_and_rules(
     the trim's seed rides behind it as the history."""
     from kiro_crew.members import write_member_soul
 
-    write_member_soul(env.member, member=BOT, text="WRITER_SOUL warm and brief", voice=False)
+    write_member_soul(env.member, member=BOT, text="WRITER_SOUL warm and brief", enabled=True)
     sessions = _Sessions(_Provider(412_000), idle_secs=3_600.0)
     state, slot = _bot(tmp_path, sessions)
     _transcript(state, rows=40)

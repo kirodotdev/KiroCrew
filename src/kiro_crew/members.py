@@ -172,6 +172,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         MEMBER_BRIEFING_TRUNCATION_MARKER,
         MemberRulesChanged,
         MemberRulesUnreadable,
+        MemberSoulChanged,
         _briefing_pinned_target,
         _member_record_path,
         _persist_member_record,
