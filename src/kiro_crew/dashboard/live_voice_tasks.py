@@ -1062,7 +1062,7 @@ class Desk:
                 continue
             card = self._card_of(task) if state == PERMISSION else None
             if card is not None:
-                plain = await asyncio.to_thread(live_voice_cards.is_as_read, card)
+                plain = await self._is_as_read(card)
                 if self._card_of(task) != card:
                     continue  # answered meanwhile: the next look tells of the one that waits now
                 if not plain:
@@ -1114,6 +1114,14 @@ class Desk:
         task = self._book.tasks.get(news.task)
         return task is not None and news.card is not None and self._card_of(task) == news.card
 
+    async def _is_as_read(self, card: "live_voice_cards.Card") -> bool:
+        named = await self._state.read_folders(
+            lambda folders: [folder.get("steering_dirs") for folder in folders]
+        )
+        steering = [str(path) for paths in named if isinstance(paths, list) for path in paths]
+        agent = getattr(self._state.get_slot(card.slot), "agent", None)
+        return await asyncio.to_thread(live_voice_cards.is_as_read, card, steering, agent)
+
     async def answer_card(self, news: News, yes: bool) -> bool:
         """The person said yes or no to the card of *news*. False when that is not open any more,
         or is not what was read to them."""
@@ -1128,7 +1136,7 @@ class Desk:
                 # A link or a pipe can stand there since. After this look the path is held no more
                 # than after a click, or for a standing grant. A no asks for nothing.
                 if yes and card is not None:
-                    if not await asyncio.to_thread(live_voice_cards.is_as_read, card):
+                    if not await self._is_as_read(card):
                         raise Refused("it is not what was read now")
                 # Last, and with no wait after it but the route's own.
                 if not await self.admitted():
