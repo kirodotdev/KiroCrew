@@ -548,7 +548,8 @@ Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider'
   on any other stream the semantic endpointer judged it a finished request, so the
   composer may submit without a keypress, and only when `stt.endpointing` is on.
   `"next_began":true` is added when the next utterance had already begun as the
-  frame went (below); every other frame carries no such key.
+  frame went, and `"began_at_ms"` where the recogniser told where in the stream the
+  sound of the words begins (both below); every other frame carries no such key.
 
 ### The model-free endpoint
 
@@ -577,7 +578,15 @@ adapted streams), and never the semantic `_Endpointer`. It calls no model:
   chunk it receives, and until `can_submit` says the decoder has caught up with
   every confirmed speech frame (the acknowledgement the semantic path uses below,
   where submitting while later speech is undecoded would cut a request short). A
-  final silence ended waits on neither.
+  final silence ended waits on neither. The frame also says at which millisecond of the
+  stream the sound of its words begins (`began_at_ms`), from the first final it ends
+  that kept any (`SttEvent.audio_start_sample`): at the detected speech when all ahead of it is quiet,
+  also where that quiet is short and decoded with it. It can be a minute back: speech the detector
+  does not hear (under 12 dB over the room) is kept, and all of its words come once a
+  louder voice is heard. With too little ahead of the speech to tell the two apart, the place is not
+  known and the frame has no such key. It is a place and not a time, since the client knows when each part
+  of the stream came from its microphone: no slow decode and no late frame moves it. No other
+  recogniser tells such a place, so its frame has no such key.
 - On every other path a recogniser's final can land at a short pause, so the frame
   waits `stt.silence_ms` after it, and a partial in that time cancels it. That
   timing alone can end an utterance mid-request: a final can land in a hesitation
