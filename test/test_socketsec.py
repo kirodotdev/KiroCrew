@@ -515,12 +515,22 @@ def _srv_check(
     return socketsec.check_server_is_self(7)
 
 
-def test_server_check_is_a_noop_on_posix(monkeypatch: pytest.MonkeyPatch) -> None:
-    """POSIX needs no client-side check: the endpoint sits in a 0700 directory, so
-    no other principal can create a socket at that path. Returning MATCH keeps
-    ``connect`` free of a platform branch."""
+def test_server_check_reads_the_listener_on_posix(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On POSIX the client-side check is the peer check read from the client end:
+    a configured socket path may sit in a directory others can write, so the
+    listener's uid is read rather than assumed."""
     monkeypatch.setattr(pc, "IS_WINDOWS", False)
-    assert socketsec.check_server_is_self(7) is PeerCredResult.MATCH
+    monkeypatch.setattr(pc, "IS_LINUX", True)
+    monkeypatch.setattr(pc, "IS_MACOS", False)
+    seen: list[object] = []
+
+    def _peer(obj: object) -> PeerCredResult:
+        seen.append(obj)
+        return PeerCredResult.MISMATCH
+
+    monkeypatch.setattr(socketsec, "check_peer_is_self", _peer)
+    assert socketsec.check_server_is_self(7) is PeerCredResult.MISMATCH
+    assert seen == [7]
 
 
 def test_server_check_matches_a_pipe_owned_by_us(
@@ -691,7 +701,9 @@ def test_macos_peercred_getsockopt_failure_degrades() -> None:
 def test_macos_check_matches_a_socket_we_connected_to_ourselves(
     tmp_path: Path,
 ) -> None:
-    """CANARY: the real LOCAL_PEERCRED call must land on MATCH for our own peer.
+    """CANARY: the real LOCAL_PEERCRED call must land on MATCH for our own peer,
+    read from both ends: the server's view of the client, and the client's view
+    of the server that ``transport.connect`` gates on.
 
     Asserts MATCH rather than 'not MISMATCH' on purpose -- the Windows equivalent
     of this test is the only thing that caught an admission gate which returned
@@ -709,6 +721,7 @@ def test_macos_check_matches_a_socket_we_connected_to_ourselves(
     sock = sock_base / "gw.sock"
     transport.prepare_dir(sock)
     outcome: list[PeerCredResult] = []
+    client_view: list[PeerCredResult] = []
     done = asyncio.Event()
 
     async def run() -> None:
@@ -719,7 +732,11 @@ def test_macos_check_matches_a_socket_we_connected_to_ourselves(
 
         server = await transport.serve(sock, on_connect, limit=1 << 16)
         try:
+            # connect() itself refuses a listener it cannot confirm, so a return
+            # here already means the client end read MATCH; asserting it again
+            # names the client-side read in the failure if it ever breaks.
             _reader, writer = await transport.connect(sock)
+            client_view.append(socketsec.check_server_is_self(writer))
             try:
                 await asyncio.wait_for(done.wait(), timeout=30)
             finally:
@@ -731,5 +748,6 @@ def test_macos_check_matches_a_socket_we_connected_to_ourselves(
     try:
         asyncio.run(run())
         assert outcome == [PeerCredResult.MATCH]
+        assert client_view == [PeerCredResult.MATCH]
     finally:
         shutil.rmtree(sock_base, ignore_errors=True)

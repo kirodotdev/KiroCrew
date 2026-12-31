@@ -6,7 +6,7 @@
  * the rest of this module.
  *
  * What these guard: a credential borrowed from the main window's ALREADY
- * -established session (see ../../mochi-session-token.js) must be delivered
+ * -established session (see ../../gateway-session-token.js) must be delivered
  * as a `Cookie` header, never as `?token=`. The gateway's auth middleware
  * checks a query-delivered value against its 5-minute link-click `exp` claim,
  * which is almost always already in the past for a borrowed session
@@ -35,7 +35,7 @@ test("withGatewayAuth delivers a cookie-sourced credential as a Cookie header, n
     "a viaCookie credential must be sent as an mc_token_<port> Cookie header",
   );
   // sessionCookieHeader is the one builder of that header; its raw-port rule is
-  // unit-tested beside the Crew Companion credential tests.
+  // unit-tested in test/gateway-session-token.test.js.
   assert.ok(
     /const cookie = sessionCookieHeader\(url, auth\.value\)/.test(body),
     "the cookie's port must be the one the URL STATES: the gateway names "

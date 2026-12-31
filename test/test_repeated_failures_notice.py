@@ -156,6 +156,7 @@ class TestTheNotifier:
             clock[0] += notice.FIRST_CHECK_DELAY_SECS
             await tick()
             assert len(state.notes) == 1
+            assert state.notes[0]["waits_on_person"] is True
             clock[0] += notice.CHECK_INTERVAL_SECS
             await tick()
             assert len(state.notes) == 1  # a day later, same week

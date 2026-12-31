@@ -2,7 +2,7 @@
 
 ``background_settle.stop_running(only=...)`` stops the one job a person names, and the
 routes in ``dashboard/handlers/run_background_jobs.py`` list a live run's jobs and stop
-one behind the gates of the run's own stop. With the preview off nothing is shown.
+one behind the gates of the run's own stop.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ KEY = "cron:nightly"
 class _Provider:
     def __init__(self) -> None:
         self.cancels: list[dict[str, Any]] = []
+        self.notes: list[str] = []
 
 
 @pytest.fixture
@@ -35,11 +36,14 @@ def provider(monkeypatch):
     p = _Provider()
 
     async def _job_call(prov, method, params, timeout):
-        assert prov is p and method == bt.METHOD_JOB_CANCEL
+        assert prov is p
+        if method == bt.METHOD_STEER:
+            p.notes.append(params["message"])
+            return {"queued": True}
+        assert method == bt.METHOD_JOB_CANCEL
         p.cancels.append(params)
         return {"results": [{"jobId": params["jobId"], "wasRunning": True, "confirmed": True}]}
 
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
     monkeypatch.setattr(bt, "provider_jobs_on", lambda prov: prov is p)
     monkeypatch.setattr(
         bt, "provider_session", lambda prov: (SID, bt.BACKEND_KAS) if prov is p else ("", "")
@@ -198,20 +202,6 @@ def test_an_untracked_cron_key_does_not_read_its_kept_session(provider, cron_ope
     assert body["jobs"] == []
 
 
-def test_with_the_preview_off_a_cron_run_lists_nothing_and_stops_nothing(
-    held, cron_open, monkeypatch
-):
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: False)
-    state = _cron_state()
-    body = _json(
-        asyncio.run(routes.api_cron_background_jobs(_request(state, {"job_id": "nightly"})))
-    )
-    assert body == {"enabled": False, "jobs": []}
-    match = {"job_id": "nightly", "task_id": "a"}
-    resp = asyncio.run(routes.api_cron_background_job_stop(_request(state, match, "POST")))
-    assert resp.status == 409 and held.cancels == []
-
-
 @pytest.mark.parametrize(
     "error, status",
     [
@@ -237,11 +227,42 @@ def test_a_stop_the_engine_refuses_is_an_error_and_one_it_misses_is_pending(
         assert _json(resp)["code"] == "stop_refused"
 
 
-def test_a_cron_jobs_stop_stops_that_job_only(held, cron_open):
+@pytest.mark.parametrize("person", [True, False])
+def test_a_cron_jobs_stop_stops_that_job_only(held, cron_open, person):
     match = {"job_id": "nightly", "task_id": "a"}
-    resp = asyncio.run(routes.api_cron_background_job_stop(_request(_cron_state(), match, "POST")))
+    request = _request(_cron_state(), match, "POST")
+    request["is_dashboard_user"] = person
+    resp = asyncio.run(routes.api_cron_background_job_stop(request))
     assert resp.status == 202 and _json(resp) == {"task_id": "a", "confirmed": True}
     assert held.cancels == [{"jobId": "a"}]
+    # Only a person's own press is told to the run's agent as one.
+    assert [("(a)" in note, "A person stopped" in note) for note in held.notes] == (
+        [(True, True)] if person else []
+    )
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_stop_the_engine_took_but_did_not_confirm_is_not_said_to_have_failed(
+    held, cron_open, monkeypatch, named
+):
+    real = bt.provider_job_call
+
+    async def _took(prov, method, params, timeout):
+        # The engine waits up to 31 seconds for the job's end before it answers so.
+        assert timeout > 31 or method == bt.METHOD_STEER
+        answer = await real(prov, method, params, timeout)
+        for row in answer.get("results", []):
+            row["confirmed"] = False
+        return answer if named or "results" not in answer else {}
+
+    monkeypatch.setattr(bt, "provider_job_call", _took)
+    request = _request(_cron_state(), {"job_id": "nightly", "task_id": "a"}, "POST")
+    request["is_dashboard_user"] = True
+    resp = asyncio.run(routes.api_cron_background_job_stop(request))
+    assert resp.status == 202 and _json(resp) == {"task_id": "a", "confirmed": False}
+    # An answer that says nothing of the job is no acceptance.
+    assert len(held.notes) == 2 and ("accepted the stop" in held.notes[1]) is named
+    assert ("could not stop" in held.notes[1]) is not named
 
 
 @pytest.mark.parametrize(("task_id", "status"), [("c", 409), ("zz", 404)])

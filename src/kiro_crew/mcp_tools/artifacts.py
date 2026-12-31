@@ -123,6 +123,8 @@ def artifact_save(name: str, args: dict[str, Any]) -> str:
     for k in ("slug", "kind", "source", "description", "tags", "folder", "webapp_metadata"):
         if k in args and args[k] is not None:
             save_body[k] = args[k]
+    if folder_err := mcp_core._artifact_folder_path_error(args.get("folder")):
+        return f"Error: {folder_err}"
     # Attribute the save to the calling chat session. Without this the store
     # persists ``session_key=""`` for every agent-authored artifact, so the
     # in-session Artifacts tab — which scopes by session — could never show
@@ -284,9 +286,11 @@ def artifact_get(name: str, args: dict[str, Any]) -> str:
     if d.get("error"):
         return f"Error: {d['error']}"
 
-    content = d.get("content") or ""
-    content, _ = redact_exfiltration_urls(content)
+    sent = d.get("content") or ""
+    content, _ = redact_exfiltration_urls(sent)
     content, _ = redact_credentials(content)
+    # The route says when it masked the stored text; the pass above can mask more.
+    masked = bool(d.get("content_redacted")) or content != sent
     meta_lines = [
         f"slug: {d.get('slug', '?')}",
         f"name: {d.get('name', '?')}",
@@ -317,10 +321,21 @@ def artifact_get(name: str, args: dict[str, Any]) -> str:
             f"link: {mcp_core._artifact_ref_link(d.get('slug', '?'), d.get('name', ''))}"
         )
         tail = "\n" + _CONTENT_END
+    if masked:
+        meta_lines.append(_CONTENT_MASKED)
     return _fit_reply(meta_lines, content, tail)
 
 
 _CONTENT_END = "--- end content ---"
+
+#: Metadata line for a read that hid part of the stored text. ``artifact_update``
+#: stores the content it is sent, so saving this copy would overwrite the hidden values.
+_CONTENT_MASKED = (
+    "content: masked. This read hid part of the stored content behind a [REDACTED: ...] "
+    "placeholder (for example, a credential on its own or inside a link). Do not send this "
+    "copy to artifact_update: it would save placeholders over the hidden values. Tell the "
+    "user this artifact cannot be edited safely through this copy."
+)
 
 
 def _fit_reply(meta_lines: list[str], content: str, tail: str) -> str:
@@ -695,6 +710,8 @@ def artifact_folder_create(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, ARTIFACT_FOLDER_CREATE_SCHEMA)
     create_body = {"name": args["name"]}
     if args.get("parent"):
+        if parent_err := mcp_core._artifact_folder_path_error(args["parent"]):
+            return f"Error: {parent_err}"
         create_body["parent"] = args["parent"]
     d = mcp_core._post("/api/artifact-folders", create_body)
     if d.get("error"):
@@ -770,6 +787,8 @@ def artifact_folder_delete(name: str, args: dict[str, Any]) -> str:
 def artifact_move(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, ARTIFACT_MOVE_SCHEMA)
     slug = args["slug"]
+    if folder_err := mcp_core._artifact_folder_path_error(args.get("folder")):
+        return f"Error: {folder_err}"
     d = mcp_core._patch(f"/api/artifacts/{slug}/folder", {"folder": args.get("folder") or ""})
     if d.get("error"):
         return f"Error: {d['error']}"

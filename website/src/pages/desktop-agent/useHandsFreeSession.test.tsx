@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from '@testing-library/react'
 import { addressed, cancelVoice, cutUtterance, deliver, disarmForSend, endHandsFreeSessionCase, fake, field, flush, fx, mount, onLost, openSession, rejectStart, replyPlayed, resetHandsFreeSessionCase, say, settleStart, shownError, START_ERROR, startsPlaying, startVoice, stopsPlaying, stopVoice, voice } from '../../test/handsFreeSessionSetup'
 import { setVoicePlaying } from '../../store/chatSlice'
+import { beginVoiceSession, endVoiceSession, setDuplexPicked } from '../../lib/duplexVoice'
 import { noteAudible, noteReplyComplete, noteSpoken, noteVoiceCut, noteVoiceIdle } from '../../lib/spokenLines'
 import {
   BARGE_IN_LEVEL,
@@ -31,11 +32,15 @@ import {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  vi.setSystemTime(new Date('2026-01-01T12:00:00Z'))
   resetHandsFreeSessionCase()
 })
 
 afterEach(() => {
   vi.useRealTimers()
+  setDuplexPicked('')
+  beginVoiceSession()
+  endVoiceSession()
   // A case may answer the addressee check itself; its answer ends with the case.
   addressed.mockRestore()
   endHandsFreeSessionCase()
@@ -193,8 +198,8 @@ describe('hands-free session: opening and the capture it keeps running', () => {
     const view = mount()
     await openSession(view)
     noteSpoken('Which file should I open?')
-    noteAudible('Which file should I open?')
-    noteAudible(null)
+    act(() => noteAudible('Which file should I open?'))
+    act(() => noteAudible(null))
     noteSpoken('🙂')
     field.current = 'the second one'
     act(() => view.result.current.onEndpoint())
@@ -445,6 +450,22 @@ describe('hands-free session: closing', () => {
     available.current = false
     view.rerender()
     expect(view.result.current.open).toBe(false)
+  })
+
+  it('Computer Use turned off closes a conversation with a provider, and the words stay as a draft', async () => {
+    setDuplexPicked('acme')
+    const available = { current: true }
+    const view = mount(available)
+    field.current = 'draft'
+    await openSession(view)
+    act(() => voice.setPartial('did you see'))
+    field.current = 'draft did you see'
+    available.current = false
+    view.rerender()
+    await flush()
+    expect(view.result.current.open).toBe(false)
+    expect(field.current).toBe('draft did you see')
+    expect(stopVoice).toHaveBeenCalledTimes(1)
   })
 
   it('a voice error closes it', async () => {
@@ -1121,6 +1142,7 @@ describe('hands-free session: who each utterance is for', () => {
     expect(deliver).not.toHaveBeenCalled()
     expect(view.result.current.pulse).toBe(1)
     expect(view.result.current.holding).toBe(true)
+    expect(view.result.current.heardUntil).toBe(Date.now() + FOLLOW_UP_MS)
     act(() => { expect(view.result.current.takeHeard()).toBe(true) })
     expect(deliver).toHaveBeenCalledWith('did you see the game')
     expect(view.result.current.holding).toBe(false)
@@ -1522,7 +1544,7 @@ describe('hands-free session: barge-in over a reply', () => {
     async function longReply(view: ReturnType<typeof mount>) {
       await openSession(view)
       noteSpoken(playing)
-      noteAudible(playing)
+      act(() => noteAudible(playing))
       for (let i = 1; i <= 9; i++) noteSpoken(`Then step number ${i} follows.`)
       act(() => { view.store.dispatch(setVoicePlaying(true)) })
     }

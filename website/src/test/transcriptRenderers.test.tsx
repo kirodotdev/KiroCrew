@@ -1186,6 +1186,17 @@ describe('a usage-limit row hands the card its chat, so the card can offer one c
     expect(el.props.limitContinueSlot).toBeUndefined()
   })
 
+  it('names nothing past an answer worded like a sub-agent card, as the gateway refuses the wait there', () => {
+    const row = limit()
+    const content = '[Subagent completion event]\nAgent `7c2e91ab` failed: lost to gateway restart'
+    const slotAfter = (meta?: ChatMessage['meta']) => {
+      const card = msg('assistant', { content, meta })
+      return (render(row, recoverable, { index: 0, messages: [row, card] }) as ReactElement).props.limitContinueSlot
+    }
+    expect(slotAfter()).toBeUndefined()
+    expect(slotAfter({ subagentCompletion: { kind: 'single', agentId: '7c2e91ab', outcome: 'failed' } })).toBe('s1')
+  })
+
   it('still names the chat while it cannot be resumed, so a wait already held keeps its Cancel', () => {
     const row = limit()
     for (const blocked of [{ continuable: false }, { interrupted: false }]) {

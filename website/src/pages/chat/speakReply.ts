@@ -1,6 +1,7 @@
 import { api } from '../../api/client'
 import { store, type AppDispatch } from '../../store'
 import { setVoiceAudio } from '../../store/chatSlice'
+import { readsOfflineNow } from '../../lib/offlineReading'
 
 /** The reply menu's Read aloud, for any chat that offers it (the Sessions chat
  *  and a crewmate's chat): stop the reading when audio plays, else read
@@ -12,6 +13,9 @@ export function speakReply(dispatch: AppDispatch, slot: string, content: string)
     dispatch(setVoiceAudio(null))
     return
   }
+  // Stopping stays local; a new reading needs the gateway, which an embedded
+  // pane offline cannot reach.
+  if (readsOfflineNow(store.getState().dashboard)) return
   dispatch(setVoiceAudio(null))
   // A synthesis still loading its model has no playing audio yet, but owns
   // the same output channel. Replace it before starting a manual request.

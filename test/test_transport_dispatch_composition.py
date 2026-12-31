@@ -303,6 +303,7 @@ MOVED_MEMBERS = {
         "_spawn_chat_target",
         "_spawn_prompt_channel_permitted",
         "_spawn_prompt_destination_permitted",
+        "deliver_owner_question",
         "deliver_spawn_approval",
     ),
     "ledger": (
@@ -540,11 +541,20 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
     "_surface_own_session": ("function", True, "(self) -> 'None'"),
     "_uploads_restricted": ("function", True, "(self, session_key: 'str') -> 'bool'"),
     "current_session_key": ("function", False, "(self, user_id: 'str') -> 'str'"),
+    "deliver_owner_question": (
+        "function",
+        True,
+        (
+            "(self, request_id: 'str', text: 'str', session_key: 'str', on_posted: "
+            "'Callable[[], None] | None' = None) -> 'bool | str | None'"
+        ),
+    ),
     "deliver_spawn_approval": (
         "function",
         True,
         (
-            "(self, request_id: 'str', description: 'str', parent_session_key: 'str') -> "
+            "(self, request_id: 'str', description: 'str', parent_session_key: 'str', *, "
+            "header: 'str' = '', on_posted: 'Callable[[], None] | None' = None) -> "
             "'bool | HostSpawnDecision | None'"
         ),
     ),

@@ -208,6 +208,9 @@ def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 
 _TOOL_NAMES = frozenset(MCP_MATE_SCHEMAS)
+#: The decision card tools: their module is imported only for one of these names
+#: (``test_decision_cards_bot_tools.py`` pins them equal to its ``NAMES``).
+_DECISION_CARD_TOOLS = frozenset({"decision_card", "decision_card_withdraw", "decision_card_list"})
 
 #: Tool -> the gateway's request name for a card-backed ask.
 _PROPOSALS = {
@@ -290,6 +293,12 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
     ):
         return _goal_call(name, args, sk, warnings)
 
+    if name in _DECISION_CARD_TOOLS:
+        # Loaded only for a call: with the preview off the tools are not even listed.
+        from kiro_crew import mcp_mate_decision_cards
+
+        return redact(mcp_mate_decision_cards.call(name, args, sk, _post, _off_dashboard))
+
     if name == "save_notes":
         if not isinstance(args.get("text"), str):
             # The schema lets "" through, which clears the notes; a call that
@@ -316,12 +325,7 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
         refused = _error_for(name, d)
         if refused:
             return refused
-        # Named by the route for a caller on KAS, whose tool-result cut is smaller;
-        # kept out of the page the model reads.
-        budget = d.pop("read_budget", None)
-        return fit_page_reply(
-            d, args.get("offset", 0), _render, budget if isinstance(budget, int) else None
-        )
+        return fit_page_reply(d, args.get("offset", 0), _render)
 
     if name == "find_capabilities":
         d = _post("/api/member/self/capabilities", {"query": args.get("query", "")}, session_key=sk)
@@ -384,18 +388,17 @@ def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ..
                 "next": str(d.get("next") or "This change is already made."),
             }
         )
-    if name in ("set_goal", "set_key_results") and d.get("transport_error"):
-        # The owner may let this Bot apply it without a card: the gateway can have
-        # made the change before the reply was lost.
-        return (
-            _write_refused(
-                name,
-                d,
-                "",
-                "Read your goals with goal_read and look at this chat before you ask again.",
-            )
-            or "Error: the outcome is unknown."
+    if d.get("transport_error"):
+        # The gateway can have raised the card (or, for a goal change the owner lets
+        # this Bot apply, made it) before the reply was lost. "No card was shown"
+        # would make the Bot ask again and give the owner a second card.
+        check = (
+            "Read your goals with goal_read and look at this chat before you ask again."
+            if name in ("set_goal", "set_key_results")
+            else "Look at this chat for the card before you ask again; if it is there, "
+            "do not propose it again."
         )
+        return _write_refused(name, d, "", check) or "Error: the outcome is unknown."
     if d.get("code") == "card_not_returned":
         # The card was shown; only handing it back to the owner could not be saved.
         return redact(

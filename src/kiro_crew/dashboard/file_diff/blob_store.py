@@ -144,7 +144,7 @@ def _side_bytes(text: str) -> bytes:
     """The bytes a captured side stands for: UTF-8, with each ``surrogateescape`` surrogate as its byte.
 
     A text holding a surrogate no byte stands for (outside U+DC80 to U+DCFF) is
-    encoded with replacement, as every side was before.
+    encoded with replacement.
     """
     try:
         return text.encode("utf-8", errors="surrogateescape")
@@ -463,7 +463,8 @@ def prune(max_bytes: int | None = None, *, keep: str | None = None) -> int:
     """Remove least recently used blobs until the store fits *max_bytes*; bytes freed.
 
     *max_bytes* defaults to :func:`budget_bytes`. *keep* (the blob just written)
-    goes last of all. A temp file older than an hour, a crashed write's
+    goes last of all. With a positive *max_bytes* it stays when an older blob
+    could not be removed, and the store is over budget until a later prune. A temp file older than an hour, a crashed write's
     leftover, is removed too.
     """
     _refuse_on_loop()
@@ -491,14 +492,21 @@ def _prune_dir(root: Path, budget: int, *, keep: str | None) -> int:
             entries.append((name == keep, st.st_mtime, name, st.st_size))
     total = sum(entry[3] for entry in entries)
     freed = 0
-    for _keep, _mtime, name, size in sorted(entries):
+    held = False
+    for is_keep, _mtime, name, size in sorted(entries):
         if budget > 0 and total <= budget:
             break  # a budget of ``0`` removes every entry, a zero-byte one too
+        if is_keep and held and budget > 0:
+            # An older blob could not go (Windows refuses to delete a file a reader
+            # holds open): the store stays over budget until the next prune rather
+            # than drop the blob just stored.
+            break
         try:
             os.unlink(root / name)
         except FileNotFoundError:
             pass  # a concurrent prune removed it: its bytes are gone either way
         except OSError:
+            held = True
             continue
         total -= size
         freed += size

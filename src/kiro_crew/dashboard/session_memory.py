@@ -1104,7 +1104,11 @@ class SessionMemorySampler:
         for source_pids in sources.values():
             claimed_pids.update(source_pids)
         tasks_out = subagents.task_memory_rows() if subagents is not None else []
-        host_total_gb = _get_static_system_info().get("mem_total_gb")
+        # In the same pool: the process's first read starts two ``sysctl`` children on macOS.
+        static_info = await asyncio.get_running_loop().run_in_executor(
+            subprocess_executor(), _get_static_system_info
+        )
+        host_total_gb = static_info.get("mem_total_gb")
         host_mb = float(host_total_gb) * 1024 if isinstance(host_total_gb, (int, float)) else None
         inputs = _breakdown_inputs(sources, tasks_out, mcp_gateway, host_mb) if breakdown else None
         samples = await asyncio.get_running_loop().run_in_executor(

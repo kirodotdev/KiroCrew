@@ -248,7 +248,7 @@ class TestCronAddSurfacesTheCaveat:
         assert "persistent_session is false" in result
 
     def test_the_ordinary_case_stays_exactly_as_it_was(self, monkeypatch):
-        """A chat tab creating a default job gets no extra sentence at all."""
+        """A chat tab creating a default job gets no caveat."""
         monkeypatch.setenv("KIROCREW_SESSION_KEY", "dashboard:chat-9")
         monkeypatch.delenv("KIROCREW_CHANNEL_ID", raising=False)
         name = _unique_name()

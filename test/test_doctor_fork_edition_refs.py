@@ -84,7 +84,7 @@ def _fork_before_edition(agents_dir: Path, monkeypatch: pytest.MonkeyPatch) -> d
     fork["name"] = FORK
     _write(agents_dir, FORK, fork)
     agent_state.set_fork_info(FORK, forked_from="kirocrew", private_to=CREW)
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     cfg.agents = {CREW: KiroCrewAgentConfig(kiro_agent=FORK)}
     cfg.save()
 

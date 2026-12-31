@@ -14,8 +14,9 @@ pipes are not inherited by other children (Python creates them close-on-exec).
 The child never outlives the parent: it exits on EOF from its stdin, which the
 kernel delivers when the parent dies, and a watchdog thread also exits it when
 its parent is gone (the pipe can outlive the parent if a grandchild somehow
-holds it): a changed parent pid on POSIX, a parent pid that is not alive on
-Windows.
+holds it): a changed parent pid on POSIX; on Windows, a gateway pid that is not
+alive or names a process other than the one the gateway's command-line identity
+(:func:`parent_identity_argv`) describes.
 
 When the child dies or stops answering, waiting callers fail (``embed_batch``
 returns ``None``, the keyword-search path) and the child is respawned in the
@@ -39,6 +40,7 @@ import sys
 import threading
 import time
 import weakref
+from collections.abc import Sequence
 from typing import IO, Any
 
 from kiro_crew.embeddings_rest import (
@@ -212,7 +214,9 @@ class _ChildState:
         # -P: never put the working directory on the child's sys.path, so a
         # kiro_crew/ directory in the gateway's cwd cannot shadow the package;
         # isolated_python_argv adds the bundle's user-site policy on top.
-        argv = platform_compat.isolated_python_argv("-P", "-m", _CHILD_MODULE)
+        argv = platform_compat.isolated_python_argv(
+            "-P", "-m", _CHILD_MODULE, *parent_identity_argv()
+        )
         proc = subprocess.Popen(  # noqa: S603 - fixed argv, this interpreter
             argv,
             stdin=subprocess.PIPE,
@@ -589,24 +593,58 @@ def _write_msg(out: IO[bytes], msg: dict[str, Any]) -> None:
     out.flush()
 
 
-def _parent_gone(parent: int) -> bool:
-    """Whether the process that started this child has exited.
+def parent_identity_argv() -> list[str]:
+    """This process's identity for a child's parent watch: its pid and creation token.
+
+    Passed on the child's command line, so the child watches the gateway itself
+    and not its own parent, which on Windows can be a venv redirector that outlives
+    the gateway. The token is :func:`~kiro_crew.platform_compat.process_start_time`
+    on Windows and empty elsewhere or when unreadable.
+    """
+    pid = os.getpid()
+    started = None
+    if _IS_WINDOWS:
+        from kiro_crew import platform_compat
+
+        started = platform_compat.process_start_time(pid)
+    return [str(pid), started or ""]
+
+
+def _parent_gone(parent: int, started: str | None) -> bool:
+    """Whether the gateway that started this child has exited.
 
     POSIX reparents an orphan, so its parent pid changes. Windows keeps the
-    original parent pid after that parent exits, so liveness is asked instead.
+    original parent pid after that parent exits and can hand that pid to a later
+    process, so liveness is asked, and a creation token at that pid unequal to
+    *started* (the gateway's own, from :func:`parent_identity_argv`) means the pid
+    names another process. A token unreadable at either end proves nothing, and
+    liveness alone answers. Equality, not order: a clock stepped backwards moves
+    creation times but never makes one process's token another's.
     """
     if _IS_WINDOWS:
         from kiro_crew import platform_compat
 
-        return not platform_compat.pid_exists(parent)
+        if not platform_compat.pid_exists(parent):
+            return True
+        if started is None:
+            return False
+        now = platform_compat.process_start_time(parent)
+        return now is not None and now != started
     return os.getppid() != parent
 
 
-def _watch_parent(parent: int) -> None:
-    while True:
+def _watched_parent(argv: Sequence[str]) -> tuple[int, str | None]:
+    """The gateway pid and creation token a child's *argv* carries, else its parent pid."""
+    fields = argv[1:]
+    if len(fields) == 2 and fields[0].isdigit():
+        return int(fields[0]), fields[1] or None
+    return os.getppid(), None
+
+
+def _watch_parent(parent: int, started: str | None) -> None:
+    while not _parent_gone(parent, started):
         time.sleep(_PARENT_POLL_SECS)
-        if _parent_gone(parent):
-            os._exit(0)
+    os._exit(0)
 
 
 def _resolve_factory(spec: str) -> Any:
@@ -697,7 +735,10 @@ def main() -> int:
         level=logging.WARNING, stream=sys.stderr, format="kirocrew embedding child: %(message)s"
     )
     threading.Thread(
-        target=_watch_parent, args=(os.getppid(),), name="kc-embed-parent-watch", daemon=True
+        target=_watch_parent,
+        args=_watched_parent(sys.argv),
+        name="kc-embed-parent-watch",
+        daemon=True,
     ).start()
     return _serve(sys.stdin.buffer, out)
 

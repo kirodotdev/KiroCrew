@@ -29,6 +29,7 @@ context: which messages the bot answers is decided before any of this runs.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -308,7 +309,10 @@ async def replies_since_last_turn(
     # Room for the omission header, so header plus replies stay within the cap.
     used = len(_omitted_header(len(replies)).encode("utf-8")) + 1
     for msg in reversed(replies[-MAX_REPLIES:]):
-        line = _line(msg, own, session_key=session_key, channel=channel, thread_ts=thread_ts)
+        # Off the loop: a long body rendered from blocks is redacted whole.
+        line = await asyncio.to_thread(
+            _line, msg, own, session_key=session_key, channel=channel, thread_ts=thread_ts
+        )
         size = len(line.encode("utf-8")) + 1
         if used + size > BYTE_CAP:
             break
@@ -377,7 +381,8 @@ async def channel_messages_before(
     kept: list[str] = []
     used = len(_omitted_channel_header(len(spoken)).encode("utf-8")) + 1
     for msg in reversed(spoken[-CHANNEL_MAX_MESSAGES:]):
-        line = _line(
+        line = await asyncio.to_thread(
+            _line,
             msg,
             own,
             session_key=session_key,

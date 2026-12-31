@@ -198,6 +198,30 @@ def test_classify_raises_err_from_an_error_row(mod):
     assert tail == "dispatch failure"
 
 
+def test_an_error_row_is_still_read_under_many_later_state_lines(mod, sessions):
+    # Each close and queue change after the error adds a metadata line at the end of the file.
+    # In all they are longer than the window.
+    state = {"_type": "metadata", "after": "0" * 64, "state": {"closed": True}}
+    path = transcript(
+        sessions,
+        KEY,
+        json.dumps({"_type": "metadata", "key": KEY}),
+        row("assistant", "WORKING: fine"),
+        row("error", "dispatch failure"),
+        *[json.dumps(state)] * 2000,
+    )
+    assert path.stat().st_size > 200_000
+    entries, index = mod._tail_entries(path, 200_000)
+    assert len(entries) == 2
+    assert mod._classify(entries, err_res(mod)) == ("ERR", "dispatch failure")
+    assert index == 0
+    # Room for the error row alone, with the line end that this system wrote.
+    with open(path, "rb") as handle:
+        error = next(line for line in handle if b"dispatch failure" in line)
+    entries, _index = mod._tail_entries(path, len(error))
+    assert [entry["content"] for entry in entries] == ["dispatch failure"]
+
+
 def test_classify_raises_err_past_the_row_a_turns_file_changes_ride_on(mod):
     # A turn that changed files and wrote no reply gets a text-less assistant row
     # after its error row.

@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "kiro-crew"
-version = "1.0.0-preview.0"
+version = "1.0.0-preview.1"
 dependencies = [
  "futures-util",
  "json-serde",

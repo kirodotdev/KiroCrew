@@ -319,7 +319,10 @@ async def test_the_wait_is_capped_by_the_held_tokens_expiry(tmp_path, monkeypatc
 async def test_past_the_deadline_the_poll_is_expired_and_nothing_is_stored(tmp_path, monkeypatch):
     service, _, login_id, _ = await _waiting(tmp_path, monkeypatch)
     service._pending[login_id].choice_deadline = datetime.now(timezone.utc) - timedelta(seconds=1)
-    assert await service.poll_device(login_id, _A) == {"status": "expired"}
+    assert await service.poll_device(login_id, _A) == {
+        "status": "expired",
+        "code": "profile_choice_expired",
+    }
     assert login_id not in service._pending
     assert _store_has(tmp_path) is None
 

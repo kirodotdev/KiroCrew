@@ -221,6 +221,10 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
                 if terminal_key not in notified_monitor_terminals:
                     notified_monitor_terminals.add(terminal_key)
                     _schedule_terminal_notification(loop, terminal_key)
+        if loop is not None and (event == "removed" or (loop.active and not loop.approval_stalled)):
+            from kiro_crew.dashboard.inbox_settle import settle_loop
+
+            settle_loop(self.dashboard_state, loop.slot_key)
         if self.dashboard_state and loop is not None:
             loop_payload: dict[str, Any] = {
                 "id": loop.id,
@@ -466,6 +470,27 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
             # No cursors either, and an empty map is the truthful third value: with
             # no dashboard state nothing was read, so nothing advanced.
             return [], 0, {}
+        # Bound after the check: a nested function does not keep ``state``'s
+        # narrowing, so the closure reads this name instead.
+        watched_state = state
+
+        def _read_watched(target: str, since: int) -> dict:
+            # Under ``always_scan``: a tick armed at a chat turn's end runs in that
+            # turn's context, inside its CHAT seam, where the reader's credential
+            # pass stands down while the redaction setting is off. These rows go to
+            # the decision model, which is not the owner, so their keys are replaced
+            # whatever the setting says. Here and not in ``read_messages``: the
+            # agent's own read shares that reader and follows the setting.
+            from kiro_crew.security.redaction_switch import always_scan
+
+            with always_scan():
+                return _sc.read_messages(
+                    watched_state,
+                    caller_session_key=loop.slot_key,
+                    target=target,
+                    limit=_judge.MAX_ROWS_PER_TARGET,
+                    since=since or None,
+                )
 
         async def _read_session(target: str, since: int) -> tuple[list[dict], int, int | None]:
             # Off the loop: this authorizes, may write a SEL row, and reads slot
@@ -481,14 +506,7 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
             # collector reads again from ``next_since`` while it is short of
             # ``total``, which is why ``total`` is returned too.
             await _sc.prewarm_app_reach(state)
-            payload = await asyncio.to_thread(
-                _sc.read_messages,
-                state,
-                caller_session_key=loop.slot_key,
-                target=target,
-                limit=_judge.MAX_ROWS_PER_TARGET,
-                since=since or None,
-            )
+            payload = await asyncio.to_thread(_read_watched, target, since)
             rows = payload.get("messages") or []
             cursor = payload.get("next_since")
             total = payload.get("total")
@@ -655,18 +673,30 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
 
         return session_background_launch_secs(self.dashboard_state, session_key)
 
-    async def _pull_remote_reports(conductor_key: str) -> None:
+    def _slot_turn_running(slot_key: str) -> bool:
+        """Whether the dashboard slot *slot_key* has a turn running or admitted.
+
+        ``slot.running``, the state the fire path declines a busy slot on, so the
+        reconciler leaves a loop to the end of the turn that would refuse it.
+        A slot not in the table (a channel key, a tab not loaded) reads as idle.
+        """
+        state = self.dashboard_state
+        slot = state.get_slot(slot_key) if state is not None else None
+        return slot is not None and slot.running is True
+
+    async def _pull_remote_reports(conductor_key: str) -> bool:
         """Bind the patrol tick's remote report pull to this gateway's dashboard.
 
         The logic is ``remote_puller.on_patrol_tick``; imported here so a gateway
-        with no remote dispatch never loads it on its startup path.
+        with no remote dispatch never loads it on its startup path. True when the
+        board needed a pull; False with no dashboard.
         """
         state = self.dashboard_state
         if state is None:
-            return
+            return False
         from kiro_crew.dashboard.handlers import remote_puller
 
-        await remote_puller.on_patrol_tick(state, conductor_key)
+        return await remote_puller.on_patrol_tick(state, conductor_key)
 
     self.autonudge_svc = AutoNudgeService(
         base_dir=data_home(),
@@ -678,7 +708,12 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
         worker_closed=_worker_slot_closed,
         pull_remote_reports=_pull_remote_reports,
         worker_background=_worker_slot_background,
+        slot_running=_slot_turn_running,
     )
+    from kiro_crew.autonudge import join_loop_jobs
+
+    # The plain loops on the quiet-time schedule, which ``start_chat_wakes`` sets up.
+    join_loop_jobs(self.autonudge_svc, lambda: getattr(self, "_wakes", None))
 
     def _monitor_owner_session_id(loop: NudgeLoop) -> str:
         """The crew log unit the loop's owner slot is serving on, or ``""``.
@@ -705,6 +740,13 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
     # terminal replay.
     self.autonudge_svc.subscribe(_observer)
     await self.autonudge_svc.start()
+    # Its store is loaded: once the schedule runs too, a chat with a loop in each is settled.
+    join_loop_jobs(self.autonudge_svc, lambda: getattr(self, "_wakes", None), started=True)
+    # The patrol shadow: off unless KIROCREW_PATROL_SHADOW=1. It records the wakes the
+    # Event side would give beside the patrol's own, and never raises.
+    from kiro_crew.dashboard import patrol_shadow
+
+    patrol_shadow.start(self.autonudge_svc)
     # A persisted terminal transition and its notification are separate
     # durable steps. Replay any notice not proven delivered; marking only
     # after delivery gives this boundary at-least-once crash semantics.
@@ -745,7 +787,10 @@ def _notify_nudge_held(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
         return False
     try:
         key = loop.slot_key
-        meta = None if is_channel_key(key) else self._notif_meta(f"dashboard:{key}")
+        from kiro_crew.dashboard.inbox_settle import LOOP_WAITS_FIELD
+
+        source = None if is_channel_key(key) else self._notif_meta(f"dashboard:{key}")
+        meta = {**(source or {}), LOOP_WAITS_FIELD: key}
         title = "Monitoring loop paused — a tool approval went unanswered"
         body = (
             f"The loop is paused at cycle {loop.cycle_count} and spends no "
@@ -754,7 +799,9 @@ def _notify_nudge_held(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
         )
         if not is_channel_key(key):
             body += " Sending any message in that chat resumes it too."
-        self.dashboard_state.notify("agent", title, body, meta=meta, channel=MONITOR_CHANNEL)
+        self.dashboard_state.notify(
+            "agent", title, body, meta=meta, channel=MONITOR_CHANNEL, waits_on_person=True
+        )
         return True
     except Exception:
         logger.debug("AutoNudge hold notification failed", exc_info=True)
@@ -798,9 +845,23 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
         meta = None if is_channel_key(key) else self._notif_meta(f"dashboard:{key}")
         state = self.dashboard_state
 
-        def _emit(title: str, body: str, *, merged: bool, no_sound: bool = False) -> None:
+        def _emit(
+            title: str, body: str, *, merged: bool, no_sound: bool = False, reports: bool = False
+        ) -> None:
             if not merged and not no_sound:
-                state.notify("agent", title, body, meta=meta, channel=MONITOR_CHANNEL)
+                # A loop that stopped short of its goal stays stopped until the user
+                # restarts it or gives it up, so it waits on them; one whose pull
+                # request is ready only *reports*.
+                from kiro_crew.dashboard.inbox_settle import LOOP_WAITS_FIELD
+
+                state.notify(
+                    "agent",
+                    title,
+                    body,
+                    meta=meta if reports else {**(meta or {}), LOOP_WAITS_FIELD: key},
+                    channel=MONITOR_CHANNEL,
+                    waits_on_person=not reports,
+                )
                 return
             payload = payload_from_legacy("agent", title, body, meta, channel=MONITOR_CHANNEL)
             if merged:
@@ -919,10 +980,47 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
                     "The monitor stopped before review readiness. Open its details "
                     "in the dashboard and resolve the reported problem before restarting.",
                 )
+            line = f"Warning: {title}. {body}"
             body = f"{body}\n\n{monitor.target}"
             body, _ = redact_exfiltration_urls(body)
             body, _ = redact_credentials(body)
-            _emit(title, body, merged=merged)
+            _emit(title, body, merged=merged, reports=outcome is MonitorOutcome.SUCCESS)
+            if reason not in ("provider_setup", "provider_authentication"):
+                return True
+            if monitor.kind not in ("github_pull_request", "gitlab_merge_request"):
+                return True  # on Bitbucket a token never set reads as rejected
+            # Imported here: this function runs on ``slack.gateway``'s globals, not this module's.
+            from kiro_crew.dashboard.state import append_and_surface
+            from kiro_crew.events.mcp_source import ID_PREFIX
+            from kiro_crew.monitoring.models import MonitorCreationSurface
+
+            if monitor.creation_surface is MonitorCreationSurface.CHANNEL:
+                return True  # a Slack turn in a linked dashboard chat has that chat's key
+            # None for a watch on MCP events: the words name a restart, and it has none. None in a
+            # chat whose rows are still on disk: an append would read them on the event loop.
+            slot = None if loop.id.startswith(ID_PREFIX) else state.get_slot(key)
+
+            def told() -> bool:
+                """Whether the chat has the line or can't take it."""
+                if slot is None or state.get_slot(key) is not slot or slot.window_pending:
+                    return True
+                if slot.running or (slot._queue and slot._queue[0].get("kind")):
+                    return False
+                append_and_surface(state, slot, "notice", line, "msg msg-info")
+                return True
+
+            async def tell_when_idle() -> None:
+                # Not in the saved hold: a restart would bring a posted note.
+                await asyncio.sleep(1)
+                svc = self.autonudge_svc
+                # Restart, Clear and a new watch here each take the record away.
+                while svc and svc.get_by_id(loop.id) and not told():
+                    await asyncio.sleep(1)
+
+            if not told():
+                waiting = asyncio.create_task(tell_when_idle())
+                state._background_tasks.add(waiting)
+                waiting.add_done_callback(state._background_tasks.discard)
             return True
         capped_out = loop.max_cycles and loop.cycle_count >= loop.max_cycles
         # Every branch below except the terminal one explains why the loop stopped

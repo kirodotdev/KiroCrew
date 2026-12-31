@@ -1,16 +1,19 @@
-"""The setup document is pinned for every platform, driver choice and kind of session.
+"""The setup document is pinned for every platform, kind of session and data home.
 
 ``get_setup_status`` runs for real over facts injected where they are read: the
 OS flags, the keystone, the session (the Linux environment, the macOS console
 owner, the Windows session id, and the X server and accessibility bus the
-built-in Linux driver checks), the install record and the saved desktop check.
-Nothing is read from this host's desktop.
+built-in Linux driver checks) and what the data home holds. Nothing is read from
+this host's desktop.
 
-The golden was recorded from the integration base with the same facts, so moving
-the session facts out of ``driver_runtime`` changes no document. A deliberate
-change to the setup document edits the golden in the same commit. The golden
-names the downloaded driver's pin by :data:`PIN_TOKEN`, and the comparison reads
-the pin from ``pin.DRIVER_VERSION``, so a routine pin bump needs no re-record.
+Each session runs over three data homes: ``clean`` (empty), ``leftover`` (the
+install record and the setup progress the downloaded driver left behind), and
+``checked`` (a passed desktop check recorded for the desktop the session names).
+The ``clean`` and ``leftover`` documents were carried over from the golden recorded
+before the downloaded driver was retired, less the keys it alone used (``choice``,
+``progress``, ``blocked``, and the driver's ``version`` and ``healthy``), so the
+retirement changes no other part of a document. A deliberate change to the setup
+document edits the golden in the same commit.
 """
 
 from __future__ import annotations
@@ -26,26 +29,21 @@ import pytest
 from computer_use_x11_fake import FakeDisplay, FakeXServer, connect_fake
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import atspi_bus, desktop_peer, desktop_session, enable_state
-from kiro_crew.computer_use import linux_session as ls
-from kiro_crew.computer_use import setup, windows_desktop
-from kiro_crew.computer_use.driver_runtime import install as install_mod
-from kiro_crew.computer_use.driver_runtime import pin
-from kiro_crew.computer_use.driver_runtime import session as upstream_session
-from kiro_crew.computer_use.driver_runtime import supervisor
-from kiro_crew.computer_use.types import (
-    DRIVER_AUTO,
-    DRIVER_NATIVE,
-    DRIVER_UPSTREAM,
-    PLATFORM_LINUX,
-    PLATFORM_MACOS,
-    PLATFORM_WINDOWS,
+from kiro_crew.computer_use import (
+    atspi_bus,
+    check_record,
+    desktop_peer,
+    desktop_session,
+    enable_state,
 )
+from kiro_crew.computer_use import linux_session as ls
+from kiro_crew.computer_use import (
+    setup,
+    windows_desktop,
+)
+from kiro_crew.computer_use.types import PLATFORM_LINUX, PLATFORM_MACOS, PLATFORM_WINDOWS
 
 GOLDEN = Path(__file__).parent / "fixtures" / "computer_use_setup_golden.json"
-#: Where the golden holds ``pin.DRIVER_VERSION``: :func:`read_golden` puts the pin back.
-PIN_TOKEN = "<pin.DRIVER_VERSION>"
-SHA = "cd" * 32
 OWN_PID = 4242
 CONSOLE_UID = 501
 BUS = "unix:path=/run/user/501/bus"
@@ -90,20 +88,26 @@ SESSIONS: dict[str, dict[str, Any]] = {
 }
 #: The OS flag each platform sets; the others are cleared.
 FLAGS = {PLATFORM_LINUX: "IS_LINUX", PLATFORM_MACOS: "IS_MACOS", PLATFORM_WINDOWS: "IS_WINDOWS"}
-CHOICES = (DRIVER_AUTO, DRIVER_NATIVE, DRIVER_UPSTREAM)
+HOMES = ("clean", "leftover", "checked")
+#: What the downloaded driver left in the leaf: its install record and its setup progress,
+#: which said its own check had passed.
+LEFTOVER = {
+    "install.json": '{"version": "1", "asset": "driver.tar.gz", "binary": "driver"}\n',
+    "setup-state.json": '{"last_step": "verify", "verify": {"ok": true, "binary_sha256": "cd"}}\n',
+}
 
 
-def _cases() -> list[tuple[str, str, str, str]]:
-    cases = []
-    for platform, sessions in SESSIONS.items():
-        for choice in CHOICES:
-            cases.append((platform, choice, next(iter(sessions)), "clean"))
-            cases += [(platform, choice, name, "installed") for name in sessions]
-    return cases
+def _cases() -> list[tuple[str, str, str]]:
+    return [
+        (platform, session, home)
+        for platform, sessions in SESSIONS.items()
+        for session in sessions
+        for home in HOMES
+    ]
 
 
-def _key(platform: str, choice: str, session: str, install: str) -> str:
-    return f"{platform}/{choice}/{session}/{install}"
+def _key(platform: str, session: str, home: str) -> str:
+    return f"{platform}/{session}/{home}"
 
 
 def _native_linux_session(original: Any, proc_root: str) -> Any:
@@ -128,26 +132,38 @@ def _native_linux_session(original: Any, proc_root: str) -> Any:
         server.close()
 
 
+def _fill(home: Path, platform: str, kind: str) -> None:
+    """The data home of kind *kind*, for the session the facts already injected name."""
+    leaf = setup._check_dir(home)
+    if kind == "leftover":
+        leaf.mkdir(parents=True, exist_ok=True)
+        for name, text in LEFTOVER.items():
+            (leaf / name).write_text(text, encoding="utf-8")
+    if kind == "checked":
+        identity = setup._session(platform).check_identity
+        # A session that names no desktop has no check to keep.
+        if identity:
+            check_record.record(
+                leaf,
+                identity,
+                setup._product_version(),
+                passed=True,
+                detail="read 2 controls",
+                at=0.0,
+            )
+
+
 def capture(
     monkeypatch: pytest.MonkeyPatch,
     home: Path,
     platform: str,
-    choice: str,
     session: str,
-    install: str,
+    kind: str,
 ) -> dict[str, Any]:
     """``get_setup_status`` for one case, every fact injected."""
     proc = home / "proc"
     (proc / "1").mkdir(parents=True)
     (proc / "1" / "cmdline").write_bytes(b"/sbin/init\0")
-    if install == "installed":
-        setup.save_progress(
-            home, {"last_step": "verify", "verify": {"ok": True, "binary_sha256": SHA}}
-        )
-        installed = install_mod.InstallState(
-            installed=True, version=pin.DRIVER_VERSION, binary_sha256=SHA
-        )
-        monkeypatch.setattr(install_mod, "install_state", lambda root, **_kw: installed)
     for name in FLAGS.values():
         monkeypatch.setattr(platform_compat, name, name == FLAGS.get(platform))
     for name in SESSION_ENV:
@@ -156,7 +172,6 @@ def capture(
     if platform == PLATFORM_LINUX:
         for name, value in fact.items():
             monkeypatch.setenv(name, value)
-    monkeypatch.setattr(upstream_session, "_uinput_writable", lambda: False)
     monkeypatch.setattr(
         desktop_peer, "wayland_compositor", lambda path, **_kw: COMPOSITORS.get(path, "")
     )
@@ -176,13 +191,9 @@ def capture(
     )
     sid = fact if platform == PLATFORM_WINDOWS else None
     monkeypatch.setattr(windows_desktop, "session_id", lambda: sid)
-    monkeypatch.setattr(setup, "_keystone", lambda: {"enabled": True, "driver": choice})
+    monkeypatch.setattr(setup, "_keystone", lambda: {"enabled": True})
     monkeypatch.setattr(enable_state, "locked_by_policy", lambda **_kw: False)
-    monkeypatch.setattr(supervisor, "_shared", None)
-    monkeypatch.setattr(install_mod, "PROGRESS", install_mod.InstallProgress())
-    monkeypatch.setattr(
-        setup, "asset_for", lambda os_id: object() if os_id in ("linux", "windows") else None
-    )
+    _fill(home, platform, kind)
     return setup.get_setup_status(home)
 
 
@@ -197,55 +208,51 @@ def in_a_window_server_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(session_macos, "window_server_session", lambda: True)
 
 
-def _with_pin(value: Any) -> Any:
-    """*value* with every :data:`PIN_TOKEN` string replaced by the module's pin."""
-    if value == PIN_TOKEN:
-        return pin.DRIVER_VERSION
-    if isinstance(value, dict):
-        return {key: _with_pin(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_with_pin(item) for item in value]
-    return value
-
-
 def read_golden() -> dict[str, Any]:
-    loaded = _with_pin(json.loads(GOLDEN.read_text(encoding="utf-8")))
+    loaded = json.loads(GOLDEN.read_text(encoding="utf-8"))
     assert isinstance(loaded, dict)
     return loaded
 
 
-@pytest.mark.parametrize(("platform", "choice", "session", "install"), _cases())
+@pytest.mark.parametrize(("platform", "session", "home"), _cases())
 @pytest.mark.usefixtures("in_a_window_server")
 def test_the_setup_document_matches_the_golden(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     platform: str,
-    choice: str,
     session: str,
-    install: str,
+    home: str,
 ) -> None:
-    doc = capture(monkeypatch, tmp_path, platform, choice, session, install)
-    assert doc == read_golden()[_key(platform, choice, session, install)]
+    doc = capture(monkeypatch, tmp_path, platform, session, home)
+    assert doc == read_golden()[_key(platform, session, home)]
 
 
 def test_the_golden_holds_exactly_the_cases() -> None:
     assert sorted(read_golden()) == sorted(_key(*case) for case in _cases())
 
 
-def test_the_golden_names_the_driver_pin_only_by_its_token() -> None:
-    text = GOLDEN.read_text(encoding="utf-8")
-    assert PIN_TOKEN in text
-    assert f'"{pin.DRIVER_VERSION}"' not in text
+@pytest.mark.parametrize(
+    ("platform", "session"),
+    [(platform, session) for platform, sessions in SESSIONS.items() for session in sessions],
+)
+def test_what_the_downloaded_driver_left_changes_no_document(platform: str, session: str) -> None:
+    golden = read_golden()
+    assert golden[_key(platform, session, "leftover")] == golden[_key(platform, session, "clean")]
 
 
-def test_a_driver_pin_bump_needs_no_re_record(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    # The pin as a release bumps it: the module constant and setup's import of it.
-    bumped = pin.DRIVER_VERSION + ".1"
-    monkeypatch.setattr(pin, "DRIVER_VERSION", bumped)
-    monkeypatch.setattr(setup, "DRIVER_VERSION", bumped)
-    case = (PLATFORM_LINUX, DRIVER_UPSTREAM, "desktop", "installed")
-    doc = capture(monkeypatch, tmp_path, *case)
-    assert doc["driver"]["version"] == bumped
-    assert doc == read_golden()[_key(*case)]
+def test_a_recorded_check_makes_only_a_desktop_with_a_check_ready() -> None:
+    golden = read_golden()
+    ready = {
+        (platform, session)
+        for platform, sessions in SESSIONS.items()
+        for session in sessions
+        if golden[_key(platform, session, "checked")]["state"] == setup.READY
+    }
+    # Windows needs no check, so its desktop is ready in every data home.
+    assert ready == {
+        (PLATFORM_LINUX, "desktop"),
+        (PLATFORM_LINUX, "wayland"),
+        (PLATFORM_MACOS, "desktop"),
+        (PLATFORM_WINDOWS, "desktop"),
+    }
+    assert golden[_key(PLATFORM_WINDOWS, "desktop", "clean")]["state"] == setup.READY

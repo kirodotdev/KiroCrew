@@ -91,6 +91,28 @@ def prepend_injected(prefix: str, message: str) -> str:
     return prefix + message
 
 
+#: The frame of the text a turn's script hooks print, in front of the message.
+_HOOK_OPENER = "[Hook context]\n"
+_HOOK_CLOSER = "[End hook context]"
+
+
+def hook_context_block(text: str) -> str:
+    """*text*, printed by a turn's script hooks, in its frame.
+
+    The block holds one closing line, its own: a hook can print one too, or echo one from
+    the message it was given (:func:`behind_hook_context` reads the first).
+    """
+    return f"{_HOOK_OPENER}{text.replace(_HOOK_CLOSER, '[marker-removed]')}\n{_HOOK_CLOSER}\n\n"
+
+
+def behind_hook_context(message: str) -> str:
+    """*message* without the :func:`hook_context_block` it starts with, if it does."""
+    if not message.startswith(_HOOK_OPENER):
+        return message
+    _block, closed, rest = message.partition(f"\n{_HOOK_CLOSER}\n\n")
+    return rest if closed else message
+
+
 def around(message: str, start: int, end: int) -> SegmentedPrompt:
     """*message* with ``[start:end]`` as the user's text and the rest injected."""
     if not 0 <= start <= end <= len(message):

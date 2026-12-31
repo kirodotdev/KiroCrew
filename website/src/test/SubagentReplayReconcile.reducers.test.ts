@@ -262,6 +262,26 @@ describe('reconnect replay reconcile', () => {
     expect(s.getState().chat.subagents['spawn:p-2'].status).toBe('tool')
   })
 
+  it('opens a finished card again when its run began anew while the socket was down', () => {
+    const s = replayed()
+    s.dispatch(clearSubagentsForSnapshot())
+    s.dispatch(snapshot('done-c', ACTIVE, { started: STARTED + 60, streaming: 'second run', tool_count: 0, last_tool: '' }))
+    s.dispatch(subagentReplayDone())
+    expect(s.getState().chat.subagents['done-c']).toMatchObject({
+      status: 'running', startedAt: (STARTED + 60) * 1000, streaming: 'second run', elapsed: 0,
+    })
+    expect(s.getState().chat.subagents['done-c'].result).toBeUndefined()
+  })
+
+  it('keeps a card finished when it ended during the replay that still lists it as running', () => {
+    const s = replayed()
+    s.dispatch(clearSubagentsForSnapshot())
+    s.dispatch(sseSubagentDone({ slot: ACTIVE, id: 'run-a', elapsed: 9, outcome: 'completed' }))
+    s.dispatch(snapshot('run-a'))
+    s.dispatch(subagentReplayDone())
+    expect(s.getState().chat.subagents['run-a'].status).toBe('done')
+  })
+
   it('replaces a card whose replay differs', () => {
     const s = replayed()
     const before = s.getState().chat.subagents['run-a']

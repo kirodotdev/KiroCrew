@@ -1,3 +1,7 @@
+// No build runs this now: package.json names no beforePack hook, so no pack
+// ships the Ask app (docs/build/desktop-app.md). What follows describes it as
+// it ran, for the day a person can choose the app.
+//
 // electron-builder beforePack hook (build.beforePack): build the Ask app for a
 // macOS pack and stage it in native/ask-app/build/app.noindex, where
 // mac.extraFiles copies it into the app's Contents/Applications. Spotlight

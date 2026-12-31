@@ -141,9 +141,9 @@ class ClaudeCodeMirror(AgentConfigMirror):
                 "not a mirror concern on any backend: the prompt reaches every "
                 "harness as ordinary prompt text in the [AGENT SYSTEM PROMPT] "
                 "context block, which is backend-agnostic and already works. A "
-                "named agent outside a Bot's session also gets its own prompt as "
-                "the envelope's _meta.systemPrompt (acp/claude_spec_prompt.py), "
-                "for a caller that streams a provider with no context block",
+                "named agent outside a Bot's session gets its own prompt as the "
+                "envelope's _meta.systemPrompt (acp/claude_spec_prompt.py), and a "
+                "new conversation leaves that text out of the block",
             ),
             Concern.RESOURCES: Ruling(
                 _D.WITHHELD,

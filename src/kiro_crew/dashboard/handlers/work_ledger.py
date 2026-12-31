@@ -171,7 +171,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _tail_events,
         api_work_ledger_accept_eval,
         api_work_ledger_get,
-        worker_holds_open_item,
     )
     from kiro_crew.dashboard.handlers.work_ledger_recording import (  # noqa: F401
         _BOARD_LOCKS,
@@ -218,7 +217,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CODE_DONE_WITH_RUNNING_JOBS,
         _CODE_DONE_WITHOUT_EVIDENCE,
         _WORKER_REPORT_FIELDS,
-        APPROVAL_ANSWERED_TEXT,
         STEER_CREW_LOG_OFF,
         STEER_ITEM_CLOSED,
         STEER_ITEM_TOO_LARGE,
@@ -226,6 +224,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         STEER_NO_UNIT,
         STEER_NOT_RECORDED,
         STEER_NOT_WAITING,
+        STEER_STORE_UNREADABLE,
         _approval_ask_of,
         _closed_state,
         _dropped,
@@ -247,8 +246,10 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         conductor_patrol,
         ledger_wake,
         session_ledger,
+        work_bar_path,
         work_ledger,
         work_preview,
+        worker_ended,
     )
     from kiro_crew.constants import (  # noqa: F401
         env_file_display,
@@ -304,8 +305,10 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.work_ledger import (  # noqa: F401
         WorkLedgerError,
+        worker_holds_open_item,
     )
     from kiro_crew.work_vocab import (  # noqa: F401
+        APPROVAL_ANSWERED_TEXT,
         WORK_CONDUCTOR_FIELDS,
         WORK_MAX_ARTIFACT_VALUE_CHARS,
         WORK_MAX_DEPTH_MAX,

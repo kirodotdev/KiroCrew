@@ -32,6 +32,22 @@ def _cost(text: str) -> int:
     return len(quote(text, safe=""))
 
 
+def _block_closer(text: str) -> str:
+    """The lines that close a code fence or HTML block left open at the end of *text*.
+
+    GitHub renders the issue form as one markdown body, so a block the cut leaves
+    open turns the notice and every later section into code. The session export's
+    CommonMark check finds and verifies the closer; a block it cannot settle gets none.
+    """
+    from kiro_crew.dashboard import session_markdown  # imported only for a cut note
+
+    try:
+        closer = session_markdown._unterminated_blocks(text)
+    except ValueError:
+        return ""
+    return "\n" + closer if closer else ""
+
+
 def fit_note(note: str, fixed_len: int) -> str:
     """*note*, shortened so a link of *fixed_len* bytes without it stays in budget.
 
@@ -42,8 +58,10 @@ def fit_note(note: str, fixed_len: int) -> str:
     run of whole characters that fits, followed by :data:`NOTE_SHORTENED` when
     the notice fits too, since a link that opens beats one that explains. The cut
     counts each character's encoded bytes and is made before encoding, so it
-    never splits a character's UTF-8 bytes or a percent-escape. When neither a
-    character nor the notice fits, the note comes out empty.
+    never splits a character's UTF-8 bytes or a percent-escape. A cut inside a
+    code fence or HTML block closes that block before the notice, within the
+    same room, so the form's later sections do not render as code. When neither
+    a character nor the notice fits, the note comes out empty.
     """
     # shortcut: the cut counts code points, so a combining mark or a ZWJ emoji
     # sequence can lose its tail at the cut; cut on grapheme clusters if a
@@ -63,4 +81,11 @@ def fit_note(note: str, fixed_len: int) -> str:
             break
         kept = index + 1
     head = note[:kept].rstrip()
+    # A cut inside a code fence or HTML block closes it, within the same room.
+    head_room = ISSUE_URL_MAX_BYTES - fixed_len - _cost(notice)
+    closer = _block_closer(head)
+    while closer and _cost(head) + _cost(closer) > head_room:
+        head = head[:-1].rstrip()
+        closer = _block_closer(head)
+    head += closer
     return head + notice if head else notice.strip()

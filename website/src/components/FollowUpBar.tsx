@@ -1,4 +1,5 @@
 import { memo, useRef, useState, useEffect, useLayoutEffect, useCallback } from 'react'
+import { OfflineInert } from './OfflineInert'
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { useWheelToHorizontal } from '../hooks/useWheelToHorizontal'
 import { OWNS_SCROLL_X_PROPS } from '../hooks/useTrackpadSwipe'
@@ -860,6 +861,8 @@ function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, ani
           aria-label={i18nT('components.followUpBar.scroll_suggestions_left')}
           title={i18nT('components.followUpBar.scroll_left')}
           onMouseDown={(e) => e.preventDefault()}
+          // Scrolling the loaded row needs no gateway, offline included.
+          data-offline-local=""
           onClick={() => scrollByDir(-1)}
           className={`${arrowClass} left-0.5`}
         >
@@ -884,6 +887,7 @@ function ScrollLayout({ options, picked, onSelect, onSend, quickSend, multi, ani
           aria-label={i18nT('components.followUpBar.scroll_suggestions_right')}
           title={i18nT('components.followUpBar.scroll_right')}
           onMouseDown={(e) => e.preventDefault()}
+          data-offline-local=""
           onClick={() => scrollByDir(1)}
           className={`${arrowClass} right-0.5`}
         >
@@ -1020,4 +1024,6 @@ function FollowUpBar({ options, picked, onSelect, onSend, quickSend, multi = tru
   return <MultilineLayout options={options} picked={picked} onSelect={onSelect} onSend={onSend} quickSend={quickSend} multi={multi} animating={animating} sourceKey={sourceKey} pendingOptions={pendingOptions} refusedOptions={refusedOptions} error={error} actionScope={actionScope} notes={noteLabels} onNote={onNote} />
 }
 
-export default memo(FollowUpBar)
+export default memo(function OfflineAwareFollowUpBar(props: FollowUpBarProps) {
+  return <OfflineInert><FollowUpBar {...props} /></OfflineInert>
+})

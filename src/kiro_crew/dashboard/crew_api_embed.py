@@ -119,7 +119,9 @@ class Binding:
 
 
 def _digest(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()
+    # A header's raw byte or a JSON escape can be a lone surrogate, which a strict
+    # encode raises on: it must miss the lookup and be refused like any wrong value.
+    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 @dataclass

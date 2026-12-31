@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import bisect
 import functools
 from collections.abc import Callable
 from contextvars import ContextVar
@@ -39,7 +40,7 @@ from dataclasses import replace
 
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE
 
-from .charsets import ALNUM, ascii_lower, fold_wide
+from .charsets import ALNUM, BACKSLASHES_MAX, ascii_lower, fold_wide, run_start
 from .checks import (
     _SHORTCUT_MIN,
     MASK_CHARS,
@@ -51,6 +52,7 @@ from .checks import (
     session_name,
 )
 from .model import PLAN_TAGS, TAIL_LINE, Hit
+from .readings import json_reading
 from .table import HeaderRow
 
 # A name is read where it is not the tail of a longer one: ``x-api-key`` is not ``api-key``,
@@ -172,15 +174,25 @@ def _escape_end(text: str, start: int, end: int, runs: dict[int, int] | None = N
     return end - 1 if min(run, end - start) % 2 else end
 
 
-def _held(start: int, end: int, row: HeaderRow, detector: str) -> Hit:
+def raw_len(text: str, start: int, end: int) -> int:
+    """``end - start`` in the raw text *text* is a view of (:data:`RAW_OFFSETS`): a
+    stream bounds a held value by what it holds."""
+    raw = RAW_OFFSETS.get()
+    if raw is None or raw[0] != text:
+        return end - start
+    return raw[1](end) - raw[1](start)
+
+
+def _held(text: str, start: int, end: int, row: HeaderRow, detector: str) -> Hit:
     """A value running to the end of a non-final window: open (:class:`_Open`) below
     :data:`_HOLD_MAX`, then a Secret that runs to the end of its line
     (:data:`~.model.TAIL_LINE`), so a stream emits the mask and drops the rest of the
     line instead of holding the value without bound. It fails closed twice: no
     placeholder check runs on the value, and the text after it on the line goes with
     it. The readers of that text (a later cookie pair, a later ``curl`` flag) read it
-    from the line's start, which a stream past the bound does not keep."""
-    if end - start < _HOLD_MAX:
+    from the line's start, which a stream past the bound does not keep. The bound is
+    counted in the raw text a view of *text* is read from (:data:`RAW_OFFSETS`)."""
+    if raw_len(text, start, end) < _HOLD_MAX:
         raise _Open
     return Hit(start, end, row.id, row.tier, detector, "known_key", tail=TAIL_LINE)
 
@@ -262,7 +274,7 @@ def _header(
     # value runs to the same far end: the shared finder and check read that run once.
     end = walk.tokens(i)
     if end == len(text) and not final:
-        return _held(i, end, row, "header")
+        return _held(text, i, end, row, "header")
     if not _walk_keep(text, i, end, row, walk):
         return None
     # A scheme row's value starts after a blank, which ends any earlier value, so these
@@ -734,22 +746,58 @@ def cookie_look_behind(text: str, keep: int) -> str:
     go, except that while a Cookie header line is still running, the names and
     separators its readings read on from are kept in front of them. A later pair is then
     read from those names as the whole text reads it, without the stream holding the
-    line, so each feed reads only new text."""
+    line, so each feed reads only new text.
+
+    A line holding a backslash is read as its JSON strings decode
+    (:func:`.readings.json_reading`), as the whole text reads it: a Cookie line after an
+    escaped line break keeps its names, and the cut moves back to the start of the
+    escape it falls in, so the tail holds each escape whole."""
     n = len(text)
     if n <= keep:
         return text
     cut = n - keep
     line_start = max(text.rfind("\n"), text.rfind("\r")) + 1
-    if line_start >= cut:
+    # Each kept name by its offset: where its first pair starts and the name as kept.
+    found: dict[int, tuple[int, str]] = {}
+    if line_start < cut:
+        for at, i in _look_behind_names(text, line_start, n, cut):
+            found[at] = (i, _kept_name(text, at, i, line_start))
+    if text.find("\\", line_start) != -1:
+        view, to_text, struck = json_reading(text)
+
+        def raw(v: int) -> int:
+            return n if v == len(view) else struck.get(to_text(v), to_text(v))
+
+        # Back to the start of a backslash run the cut falls in, then of the escape it
+        # falls in or right after (whose letter would glue to a name), so the tail holds
+        # each escape whole and counts the run as the whole text does.
+        v = (
+            bisect.bisect_right(
+                range(len(view) + 1), run_start(text, cut, "\\", BACKSLASHES_MAX + 1), key=raw
+            )
+            - 1
+        )
+        v -= 0 < v and text[raw(v - 1) : raw(v)] != view[v - 1]
+        cut = raw(v)
+        start = max(view.rfind("\n"), view.rfind("\r")) + 1
+        if view != text and start < v:
+            for at, i in _look_behind_names(view, start, len(view), v):
+                # The escape the view reads as the line break before the name stays in
+                # front of it, so each reading of the next window finds the name where
+                # the whole text does.
+                lead = text[raw(at - 1) : raw(at)] if at else ""
+                lead = lead if lead != view[at - 1 : at] else ""
+                got = found.get(raw(at))
+                if got is None or got[0] < raw(i):
+                    found[raw(at)] = (raw(i), lead + _kept_name(view, at, i, start))
+    if not found:
         return _tail_from(text, cut)
-    names = _look_behind_names(text, line_start, n, cut)
-    if not names:
-        return _tail_from(text, cut)
+    names = sorted(found.items())
     # Every kept name but the last closes on a placeholder pair (``_=``), so each
     # reading reads the tail's pairs on from every name it keeps.
-    prefix = "".join(_kept_name(text, at, i, line_start) + "_=" for at, i in names[:-1])
-    at, i = names[-1]
-    prefix += _kept_name(text, at, i, line_start)
+    prefix = "".join(kept + "_=" for _, (_, kept) in names[:-1])
+    i, kept = names[-1][1]
+    prefix += kept
     # The raw tail stays whole, so every other unit keeps the look-behind it had. A
     # tail that starts inside a pair is read as the value of a placeholder pair (``_=``)
     # up to the next separator, never as a cookie name; a pair a later window can still
@@ -839,7 +887,7 @@ def _cookies(text: str, at: int, name: str, row: HeaderRow, final: bool, walk: _
                     # held whole from its start, as a running value is (``_held``, the
                     # same 4 KiB bound, fail closed past it), so the stream's
                     # look-behind never cuts inside a name the whole text reads as one.
-                    hits.append(_held(i, n, row, "cookie"))
+                    hits.append(_held(text, i, n, row, "cookie"))
                 elif line_end - i >= _HOLD_MAX:
                     # The whole text applies the same bound: a pair name that runs
                     # past it is masked to the end of its line, as the stream masks
@@ -852,14 +900,14 @@ def _cookies(text: str, at: int, name: str, row: HeaderRow, final: bool, walk: _
                 # On a line still open in a stream window the hit drops the rest of
                 # the line (``_held``), so the stream never holds it without bound.
                 if line_end == n and not final:
-                    hits.append(_held(i, n, row, "cookie"))
+                    hits.append(_held(text, i, n, row, "cookie"))
                 else:
                     hits.append(Hit(i, line_end, row.id, row.tier, "cookie", "known_key"))
                 break
             vs = eq + 1
             ve = walk.stops(vs)
             if ve == n and not (final or line_end < n):
-                hits.append(_held(vs, ve, row, "cookie"))
+                hits.append(_held(text, vs, ve, row, "cookie"))
                 break
             if walk.session(i, eq) and _walk_keep(text, vs, ve, row, walk):
                 # Decided from its name: the anchor keeps that name buffered with the
@@ -899,7 +947,7 @@ def _curl_user(text: str, at: int, row: HeaderRow, final: bool, walk: _Walk) -> 
     colon = walk.colons(i)
     if end == len(text) and not final:
         start = colon + 1 if colon < end else i
-        return _held(start, end, row, "curl_user")
+        return _held(text, start, end, row, "curl_user")
     if colon >= end or not _walk_keep(text, colon + 1, end, row, walk):
         return None
     if not quote:
@@ -946,7 +994,7 @@ def _word_hit(
 ) -> Hit | None:
     """``text[i:end]`` as a Secret hit, held while it runs to the end of the window."""
     if end == len(text) and not final:
-        return _held(i, end, row, detector)
+        return _held(text, i, end, row, detector)
     if not _keep(text, i, end, row) or reads_as_words(text[i:end]):
         return None
     return Hit(i, end, row.id, row.tier, detector, "known_key")

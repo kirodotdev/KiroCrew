@@ -95,9 +95,13 @@ ANTIGRAVITY_HARNESS_PATH_ENV = "ANTIGRAVITY_HARNESS_PATH"
 #: "1.4.4 and 1.5.2", for the user-facing text.
 _VERIFIED_LIST = " and ".join(ANTIGRAVITY_VERIFIED_VERSIONS)
 
+# The dashboard's install and sign-in help translate this hint, the per-host one
+# below and the sign-in remedy in ``host_auth`` from catalog rows holding their exact
+# English (``test_harness_server_copy.py``): reword one and reword its row with it.
+# Any other text quoting them, such as a chat error, stays English.
 ANTIGRAVITY_INSTALL_HINT = (
     f"Kiro Crew verifies Google Antigravity ACP {_VERIFIED_LIST} only and "
-    f"refuses other versions until they are verified, so install "
+    f"refuses other versions until they are verified. Install "
     f"{ANTIGRAVITY_VERIFIED_VERSION}: download "
     f"agy-acp-server-{ANTIGRAVITY_VERIFIED_VERSION}-PLATFORM.zip from "
     "https://dl.google.com/agy-extensions/releases/OS/ (OS is macos, linux or windows; "
@@ -209,7 +213,8 @@ def probe_antigravity_runtime() -> AntigravityResolution:
 def resolve_antigravity_runtime() -> AntigravityResolution:
     """Return both Antigravity executables, cached for this gateway process.
 
-    Blocking. Spawns call it off the event loop. Ordinary reads must not
+    Blocking. Spawns call it off the event loop. A cached file that is gone is
+    resolved again (``acp.launch.resolution_gone``). Ordinary reads must not
     invalidate the cache and change what the next spawn will do behind the
     caller's back; :func:`probe_antigravity_runtime` is the side-effect-free
     fresh read for the install probe.
@@ -219,13 +224,20 @@ def resolve_antigravity_runtime() -> AntigravityResolution:
         cached = _cache
         generation = _cache_generation
     if cached is not None:
-        return cached
+        # An incomplete pair is a cached miss: it waits for the re-check, as the row says.
+        pair = [cached.server, cached.helper]
+        if not all(pair) or not launch_mod.resolution_gone((pair, cached.search_path)):
+            return cached
 
     resolved = _resolve_antigravity_runtime()
     with _cache_lock:
-        if _cache_generation == generation and _cache is None:
+        if _cache is not cached:
+            return _cache or resolved
+        if _cache_generation == generation and (
+            cached is None or (resolved.server and resolved.helper)
+        ):
             _cache = resolved
-        return _cache or resolved
+        return resolved
 
 
 def antigravity_cached_resolution() -> AntigravityResolution | None:

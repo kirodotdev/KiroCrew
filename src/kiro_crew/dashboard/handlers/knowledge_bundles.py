@@ -19,10 +19,23 @@ from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_for_dashboard_caller,
 )
-from kiro_crew.dashboard.handlers.knowledge_access import _sel_log, _store
+from kiro_crew.dashboard.handlers.knowledge_access import (
+    _sel_log,
+    _store,
+    caller_scope,
+    hidden_item_refusal,
+    refusal,
+)
 from kiro_crew.dashboard.session_export import content_disposition
+from kiro_crew.knowledge import audience
 from kiro_crew.knowledge.ingestion import _redact
-from kiro_crew.knowledge.store import BUNDLE_STATE_KEY_COL, KnowledgeBundleError
+from kiro_crew.knowledge.store import (
+    BUNDLE_STATE_KEY_COL,
+    NOT_IN_BUNDLE,
+    KnowledgeBundleError,
+    join_bot_sources,
+    split_bot_sources,
+)
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
 
@@ -34,6 +47,7 @@ _BUNDLE_LIST_FIELDS = (
     "sources",
     "source_locations",
     "mentions",
+    "entity_text_writers",
     *BUNDLE_STATE_KEY_COL,
 )
 # The fields import_bundle's redaction loops pass to _redact(); each has to be
@@ -144,6 +158,30 @@ def _validate_knowledge_bundle(body: object) -> str | None:
 # ---------- Export / Import ----------
 
 
+def _names_hidden_item(store, body: dict, scope: audience.Scope) -> bool:
+    """Whether a bundle row links to, or writes on, an item the caller may not read.
+
+    A source at the uri of a source the caller may not read needs no check here:
+    the store refuses it in the same words (``NOT_IN_BUNDLE``).
+    """
+    named = {
+        str(row.get(key))
+        for field, key in (
+            ("source_locations", "item_id"),
+            ("mentions", "item_id"),
+            ("relations", "source_item_id"),
+        )
+        for row in body.get(field, [])
+        if isinstance(row, dict) and row.get(key) is not None
+    }
+    return any(audience.item_is_hidden(store.db, item_id, scope) for item_id in sorted(named))
+
+
+def _visible_bundle(store, bundle: dict, scope: audience.Scope) -> dict:
+    """*bundle* as *scope* may read it (``audience.scoped_bundle``)."""
+    return audience.scoped_bundle(store.db, bundle, scope, BUNDLE_STATE_KEY_COL)
+
+
 async def export_item(request: web.Request) -> web.Response:
     """GET /api/knowledge/items/{id}/export -- .knowledge JSON bundle."""
     owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.item.export")
@@ -151,12 +189,20 @@ async def export_item(request: web.Request) -> web.Response:
         return owner_denied
     store = _store(request)
     item_id = request.match_info["id"]
+    if (unseen := await hidden_item_refusal(request, item_id)) is not None:
+        return unseen
     bundle = await asyncio.to_thread(store.export_item, item_id)
     if not bundle:
-        return web.json_response({"error": "not found"}, status=404)
+        return web.json_response({"error": "not found", "code": "not_found"}, status=404)
+    scope = await caller_scope(request)
+    if scope:
+        bundle = await asyncio.to_thread(_visible_bundle, store, bundle, scope)
     _sel_log("export_item", item_id=item_id)
+    # The store's connection belongs to the thread that reads it.
+    bundle = await asyncio.to_thread(lambda: split_bot_sources(bundle, store.db))
     return web.json_response(
-        bundle, headers={"Content-Disposition": "attachment; filename=item.knowledge"}
+        bundle,
+        headers={"Content-Disposition": "attachment; filename=item.knowledge"},
     )
 
 
@@ -169,8 +215,13 @@ async def export_all(request: web.Request) -> web.Response:
     _sel_log("export_all", namespace=namespace)
     store = _store(request)
     bundle = await asyncio.to_thread(store.export_all, namespace=namespace)
+    scope = await caller_scope(request)
+    if scope:
+        bundle = await asyncio.to_thread(_visible_bundle, store, bundle, scope)
     safe_ns = re.sub(r"[^\w.-]", "_", namespace) if namespace else None
     filename = f"{safe_ns}.knowledge" if safe_ns else "knowledge.knowledge"
+    # The store's connection belongs to the thread that reads it.
+    bundle = await asyncio.to_thread(lambda: split_bot_sources(bundle, store.db))
     return web.json_response(bundle, headers={"Content-Disposition": content_disposition(filename)})
 
 
@@ -183,7 +234,31 @@ async def import_bundle(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
+    body = join_bot_sources(body)
     shape_error = _validate_knowledge_bundle(body)
+    if shape_error is None and (request.get("internal_auth") is True or request.get("app")):
+        # Only the owner says whom a source is for (``requested_audience``).
+        if any(audience.normalize_audience(s.get("audience")) for s in body.get("sources", [])):
+            return refusal(
+                "import", "audience_owner_only", "Only the owner picks whom a source is for."
+            )
+        # A row that names an item already here would attach this caller's source
+        # to it, or change its mentions: a hidden item must stay out of reach.
+        caller_view = await caller_scope(request)
+        store_for_check = _store(request)
+        names_hidden = bool(caller_view) and await asyncio.to_thread(
+            _names_hidden_item, store_for_check, body, caller_view
+        )
+        if names_hidden:
+            # The store's own refusal of a missing or other-readers source, word
+            # for word, so the two cannot be told apart.
+            return web.json_response(
+                {
+                    "error": f"malformed bundle: {NOT_IN_BUNDLE}",
+                    "code": "malformed_knowledge_bundle",
+                },
+                status=400,
+            )
     if shape_error is not None:
         _sel_log("import", outcome="rejected", reason=shape_error)
         return web.json_response(

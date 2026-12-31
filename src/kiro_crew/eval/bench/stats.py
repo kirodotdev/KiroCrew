@@ -1,8 +1,7 @@
 """Paired A/B comparison for benchmark metrics.
 
-The statistical protocol is lifted from ``auto_improvement/spine/measurer.py``,
-which is the one place in this repo that already gets measurement discipline
-right: warmups discarded, at least two reps, **median never mean**, arms measured
+The statistical protocol is lifted from the Auto-Improvement app's measurer (it
+ships from its own repository), which already gets measurement discipline right: warmups discarded, at least two reps, **median never mean**, arms measured
 **interleaved** so host drift cancels in the paired delta, and a mandatory
 sensitivity check that must clear the noise band before any result is believed.
 What is not reusable is its code — it is shaped around a ``Proposal`` carrying a

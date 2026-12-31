@@ -909,6 +909,28 @@ class TestConsentEndpointReads:
         assert body["granted"] is False
         assert body["grant"] is None
 
+    @pytest.mark.parametrize("service", ["s3", "ce"])
+    @pytest.mark.parametrize("target, revoked", [("", False), ("kit", True)])
+    def test_only_the_grants_own_key_can_show_that_its_account_changed(
+        self, home, service, target, revoked
+    ):
+        """With its app away the service has no key to name, and the default credentials
+        that are probed then can be another account's."""
+        from kiro_crew.dashboard.handlers import aws_consent as handler
+
+        _grant(service, profile="kit", region="us-east-1", account="111122223333")
+        other = aws_consent.Identity(ok=True, account="999988887777", arn="arn:aws:iam::9:u/x")
+        with (
+            patch.object(handler.aws_consent, "probe_identity", AsyncMock(return_value=other)),
+            patch.object(
+                handler, "_effective_target", AsyncMock(return_value=(target, "us-east-1"))
+            ),
+        ):
+            resp = asyncio.run(handler.api_aws_consent_get(self._req({"service": service})))
+        body = json.loads(resp.text)
+        assert body["revokedOnAccountChange"] is revoked and body["granted"] is False
+        assert (aws_consent.read_grant(service) is None) is revoked
+
     def test_an_unresolved_identity_is_reported_not_fatal(self, home):
         from kiro_crew.dashboard.handlers import aws_consent as handler
 
@@ -1075,6 +1097,7 @@ class TestConsentDecisionsAreAudited:
             aws_consent.audit_decision("polly", outcome="denied", detail="x")
         logged = [r for r in caplog.records if r.name == aws_consent.logger.name]
         assert [r.getMessage() for r in logged] == ["could not write the AWS consent audit event"]
+        assert logged[0].levelno == logging.WARNING  # a dropped consent row must show
         assert str(logged[0].exc_info[1]) == "sel down"
 
 
@@ -1256,11 +1279,36 @@ class TestIdentityProbeInputs:
         assert identity.ok is False
         assert "ExpiredToken" in identity.detail
 
+    @pytest.mark.parametrize(
+        ("code", "said", "helps"),
+        [
+            (255, "Error when retrieving token from sso: Token has expired", True),
+            (254, "An error occurred (ExpiredToken) when calling GetCallerIdentity", True),
+            (253, "Unable to locate credentials. You can configure credentials", True),
+            (255, "Error loading SSO Token: Token for certificate-admin does not exist", True),
+            (255, "The SSO session associated with this profile has expired", True),
+            (255, "The config profile (expired-credentials) could not be found", False),
+            (255, "SSL: CERTIFICATE_VERIFY_FAILED: certificate has expired", False),
+            (254, "An error occurred (SignatureDoesNotMatch): Signature expired", False),
+            (254, "An error occurred (RequestExpired): Request has expired.", False),
+            (255, "Could not connect to the endpoint URL", False),
+            (124, "aws timed out after 15s", False),
+        ],
+    )
+    def test_a_new_sign_in_is_named_only_where_it_helps(self, home, code, said, helps):
+        with (
+            patch("shutil.which", return_value="/usr/bin/aws"),
+            patch.object(aws_consent, "_run_aws", return_value=(code, "", said)),
+        ):
+            identity = asyncio.run(aws_consent.probe_identity("", "", use_cache=False))
+        assert (identity.ok, identity.sign_in) == (False, helps)
+        assert said in identity.detail
+
     def test_missing_cli_is_reported_not_raised(self, home):
         with patch("shutil.which", return_value=None):
             identity = asyncio.run(aws_consent.probe_identity("", "", use_cache=False))
         assert identity.ok is False
-        assert "could not be found" in identity.detail
+        assert "Install the AWS CLI" in identity.detail
 
     def test_cli_probe_resolves_under_minimal_path(self, home, monkeypatch, tmp_path):
         """A GUI-launched gateway's minimal PATH must not fail the consent gate
@@ -1747,8 +1795,7 @@ class TestConfirmNeverImportsTheConnectorOnTheLoop:
         assert resp.status == 503
         assert json.loads(resp.text) == {
             "error": (
-                "could not check the existing Bedrock Knowledge Base "
-                "source, so nothing was confirmed; try again"
+                "The existing Bedrock Knowledge Base source could not be checked. Try again."
             ),
             "code": "bedrock_kb_conflict_check_failed",
         }

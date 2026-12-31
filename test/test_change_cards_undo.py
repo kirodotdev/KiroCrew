@@ -945,7 +945,7 @@ def test_a_sign_in_after_the_reconnect_preview_refuses_apply(world, tmp_path, mo
 
     monkeypatch.setattr(status, "collect_connection_statuses", statuses)
     monkeypatch.setattr(cards, "_connection_grant_fingerprint", lambda slug: None)
-    assert connect_card_raise.note_dead_grant("slack")
+    assert connect_card_raise.note_dead_grant("slack", TokenStore(vault).revision("slack"))
     before = asyncio.run(
         cards.read_state(
             catalog.KIND_CONNECTION_CONNECT, {"slug": "slack"}, [], state=None, app=None

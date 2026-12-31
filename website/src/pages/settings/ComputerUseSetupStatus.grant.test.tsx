@@ -41,7 +41,7 @@ function withBridge(ask: (grant: string) => Promise<unknown>, started = true) {
   return spy
 }
 
-const MAC = { platform: 'macos' as const, session: { kind: 'aqua' as const }, driver: { kind: 'native' as const, version: '' } }
+const MAC = { platform: 'macos' as const, session: { kind: 'aqua' as const }, driver: { kind: 'native' as const } }
 /** The desktop app: the holder macOS names on a gateway that app started. */
 const THIS_APP = { kind: 'this_app', name: 'Kiro Crew' }
 /** The built-in macOS driver at its desktop check: where the grant rows ask for a grant. */
@@ -49,9 +49,9 @@ const AT_CHECK = setupDoc('not_configured', { ...MAC, steps: [{ id: 'verify', st
 
 async function renderCard(
   permissions: ComputerUsePermissions = grants({ accessibility: 'missing', responsible: THIS_APP }),
-  { driver = 'native', onOpenSystemSettings = vi.fn() }: { driver?: 'native' | 'upstream'; onOpenSystemSettings?: () => void } = {},
+  { driver = 'native', onOpenSystemSettings = vi.fn() }: { driver?: 'native' | 'none'; onOpenSystemSettings?: () => void } = {},
 ) {
-  getSetup.mockResolvedValue(driver === 'native' ? AT_CHECK : setupDoc('ready', { ...MAC, driver: { kind: driver, version: '' } }))
+  getSetup.mockResolvedValue(driver === 'native' ? AT_CHECK : setupDoc('ready', { ...MAC, driver: { kind: driver, installed: false } }))
   const rendered = renderWithProviders(
     <ComputerUseSetupStatus part="details" onOpenSetup={vi.fn()} onOpenSystemSettings={onOpenSystemSettings} permissions={permissions} />,
   )
@@ -157,17 +157,19 @@ describe('ComputerUseSetupStatus asks macOS for Accessibility only from its butt
     expect(screen.getByTestId('cu-status-responsible').textContent).toBe('Turn on Accessibility')
   })
 
-  it('has no ask while Accessibility reads allowed, even if Screen Recording is missing', async () => {
-    withBridge(async () => 'asked')
+  it('asks for Screen Recording once Accessibility reads allowed', async () => {
+    const ask = withBridge(async () => 'no_click')
     await renderCard(grants({ screen_recording: 'missing', responsible: THIS_APP }))
+    fireEvent.click(await screen.findByTestId('cu-status-ask-screen_recording'))
+    expect(await screen.findByTestId('cu-status-grant-answer')).toHaveTextContent('Click Ask macOS for Screen Recording again.')
+    expect(ask).toHaveBeenCalledWith('screen_recording')
     expect(screen.queryByTestId('cu-status-ask-accessibility')).not.toBeInTheDocument()
-    expect(screen.getByTestId('cu-status-open-screen_recording')).toBeInTheDocument()
-    expect(grantLabels()).toEqual(['Open System Settings'])
+    expect(grantLabels()).toEqual(['Ask macOS for Screen Recording', 'Open System Settings'])
   })
 
-  it('has no ask on the open-source driver', async () => {
+  it('has no ask on a document that names no driver', async () => {
     withBridge(async () => 'asked')
-    await renderCard(grants({ accessibility: 'missing', responsible: THIS_APP }), { driver: 'upstream' })
+    await renderCard(grants({ accessibility: 'missing', responsible: THIS_APP }), { driver: 'none' })
     expect(screen.queryByTestId('cu-status-ask-accessibility')).not.toBeInTheDocument()
   })
 
@@ -337,11 +339,27 @@ describe('the card while a grant reads missing', () => {
         steps: [{ id: 'verify', status: 'failed' }, { id: 'ready', status: 'pending' }],
       }),
     )
-    renderWithProviders(<ComputerUseSetupStatus part="all" onOpenSetup={vi.fn()} permissions={grants({ accessibility: 'missing' })} />)
+    renderWithProviders(<ComputerUseSetupStatus part="all" onOpenSetup={vi.fn()} permissions={grants()} />)
     const notice = await screen.findByTestId('cu-status-problem')
     expect(notice).toHaveTextContent('Open a window in another app for the check to read, then run the check.')
     expect(notice).not.toHaveTextContent(/holds no controls/)
     expect(screen.getByTestId('cu-status-diag-problem')).toHaveTextContent("verify_failed: the accessibility tree of 'Finder' holds no controls")
+  })
+
+  it.each(['accessibility', 'screen_recording'] as const)('asks for no window after a failed Mac check while %s reads missing', async grant => {
+    getSetup.mockResolvedValue(
+      setupDoc('error', {
+        ...MAC,
+        problem: { code: 'verify_failed', message: "the accessibility tree of 'Finder' holds no controls", recoverable: true },
+        steps: [{ id: 'verify', status: 'failed' }, { id: 'ready', status: 'pending' }],
+      }),
+    )
+    renderWithProviders(<ComputerUseSetupStatus part="all" onOpenSetup={vi.fn()} permissions={grants({ [grant]: 'missing' })} />)
+    expect(await screen.findByText('Needs permission')).toBeInTheDocument()
+    expect(screen.queryByTestId('cu-status-problem')).not.toBeInTheDocument()
+    // The reason stays in Diagnostics, and the check stays one click away.
+    expect(screen.getByTestId('cu-status-diag-problem')).toHaveTextContent('holds no controls')
+    expect(screen.getByRole('button', { name: /run check/i })).toBeEnabled()
   })
 
   it('says to answer macOS for a check that had not ended, and offers Run check', async () => {

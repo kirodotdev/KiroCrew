@@ -89,7 +89,7 @@ def test_register_resolve_forget():
     assert reg.resolve(os.getpid(), "kirocrew-guide") is None
     reg.forget("tok-a")
     assert reg.resolve(os.getpid(), "kirocrew-core") is None
-    assert reg.candidate_pids() == frozenset()
+    assert reg.candidate_pids() == {}
 
 
 def test_unmarked_or_tokenless_elements_are_not_recorded():
@@ -139,6 +139,7 @@ def test_a_load_the_host_refused_leaves_no_record_beside_its_replacement():
         _session_activity_at={},
         _mcp_sign_in_ended_hooks={},
         _mcp_consent_hooks={},
+        _mcp_sign_in_offers={},
         _routed_requests={},
         _turn_active_sessions=set(),
         _announced_children={},

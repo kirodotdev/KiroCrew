@@ -615,7 +615,16 @@ class TestDeclineLogFields:
         ]
 
     async def _run_declined(
-        self, tmp_path, monkeypatch, caplog, events, *, fallback, context, fallback_window=0
+        self,
+        tmp_path,
+        monkeypatch,
+        caplog,
+        events,
+        *,
+        fallback,
+        context,
+        fallback_window=0,
+        unknown=False,
     ):
         monkeypatch.setattr(
             "kiro_crew.dashboard.chat_runner._configured_refusal_fallback", lambda: fallback
@@ -626,6 +635,7 @@ class TestDeclineLogFields:
         client = TestRunChatRefusalFallback._make_refusing_client(events, prompts)
         client.context_used_tokens = MagicMock(return_value=context[0])
         client.context_window_tokens = MagicMock(return_value=context[1])
+        client.context_usage_unknown = MagicMock(return_value=unknown)
         if fallback_window:
             _apply = client.set_model.side_effect
 
@@ -713,6 +723,31 @@ class TestDeclineLogFields:
         )
         assert "model='opus-test' origin=user recovery=True" in lines[1]
         assert not any(self._PROMPT in line for line in lines)
+
+    @pytest.mark.asyncio
+    async def test_a_decline_right_after_a_compaction_leaves_out_the_unmeasured_context(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        # After a compaction the provider keeps the window, sets the used count to
+        # 0 and marks the reading unknown until fresh usage arrives. A decline then
+        # must not log ``context=0/<window>``, which reads as an empty context.
+        events = TestRunChatRefusalFallback._refusal_events(category="CYBER")
+        lines, prompts = await self._run_declined(
+            tmp_path,
+            monkeypatch,
+            caplog,
+            events,
+            fallback="opus-test",
+            context=(0, 200000),
+            unknown=True,
+        )
+
+        assert len(lines) == 2, lines
+        assert lines[0].endswith(
+            f"retrying once on refusal fallback 'opus-test' (tool_calls=0) model='fable-5' "
+            f"origin=user recovery=False prompt_chars={len(prompts[0])}"
+        )
+        assert not any("context=" in line for line in lines), lines
 
 
 class TestRunChatEarlyExitHandOff:

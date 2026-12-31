@@ -31,6 +31,16 @@ READ_ONLY_OPS = frozenset(
     }
 )
 
+#: The ops that ask the user on an Allow card on every call, and what each can do,
+#: for the card (``dashboard/handlers/browser_card_ask``). Here so the MCP shim,
+#: which cannot import the dashboard, reads the same set.
+CARD_OPS: dict[str, str] = {
+    "js": "runs a script that can read and change anything the page shows",
+    "cdp": "can read every site's cookies and control every tab",
+    "http_get": "fetches a URL directly, outside the browser",
+    "upload": "sends files from this computer to the page",
+}
+
 #: Browser Harness's own helpers served as ops (``browser_harness.raw_ops``). They
 #: act whatever they are asked to do, so they are acting ops and never in a read class.
 HARNESS_HELPER_OPS: tuple[str, ...] = ("js", "cdp", "http_get")
@@ -119,7 +129,36 @@ def host_trust_class(op: str, op_args: dict[str, Any]) -> str:
     return CLASS_ACT if op in _ACT_OPS else ""
 
 
+#: The one object-valued argument ``cdp`` and ``http_get`` each take, shape-checked
+#: by the gateway (``browser_harness.raw_ops``).
+_OBJECT_ARGS = {"cdp": "params", "http_get": "headers"}
+
+
+def args_are_scalar(op: str, op_args: dict[str, Any]) -> bool:
+    """Reject non-scalar op arguments (e.g. an object-valued ``type.text``).
+
+    Every browser op takes string/number/bool values (a url, a ref, text, a
+    key) or a list of those; the nested objects are ``type``'s ``steps`` and the
+    one :data:`_OBJECT_ARGS` names for the op. Any other object would reach the page and
+    render as ``[object Object]``, so it is refused before anything runs. The chat's stub
+    asks too, before it reads an ``upload``'s files (``mcp_sent_file``).
+    """
+    for name, value in op_args.items():
+        if name == "steps" or name == _OBJECT_ARGS.get(op):
+            # Shape-checked by the gateway (``type_steps``, ``raw_ops``).
+            continue
+        if value is None or isinstance(value, (str, int, float, bool)):
+            continue
+        if isinstance(value, list) and all(
+            item is None or isinstance(item, (str, int, float, bool)) for item in value
+        ):
+            continue
+        return False
+    return True
+
+
 __all__ = [
+    "CARD_OPS",
     "CLASS_ACT",
     "CARD_ONLY_OPS",
     "CLASS_READ",
@@ -127,6 +166,7 @@ __all__ = [
     "NO_HOST_TRUST_OPS",
     "card_only",
     "READ_ONLY_OPS",
+    "args_are_scalar",
     "host_trust_class",
     "reads_only",
 ]

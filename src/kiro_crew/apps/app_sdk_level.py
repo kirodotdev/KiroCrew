@@ -540,7 +540,8 @@ gateway as a service, ``{manager, active, start_id, reason, manual_restart_comma
 whether one is; ``start_id`` is the digits-only identity that changes when a replacement
 gateway starts, or ``null``; ``reason`` words why a restart is manual, ``null`` while it is
 automatic; and ``manual_restart_command`` is the generic ``kirocrew restart``, which names
-no file. The verdict is the cutover's own restart check, reused for 30 seconds. It grants
+no file, or ``null`` when it would restart another gateway. The verdict is the
+cutover's own restart check, reused for 30 seconds. It grants
 nothing: the read's exact-entry gate, action, tier and audit row are unchanged.
 
 Level 79 adds ``permissions.pods`` (shown at install, held on an update that adds it) and

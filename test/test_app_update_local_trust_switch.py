@@ -22,6 +22,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from apps_routes_coverage_helpers import APP, _deregister_into, _install, _make_app, _setup_env
+from test_shared_crew_teammate_owner_access import _publish
 
 import kiro_crew.apps.registry as registry_mod
 import kiro_crew.apps.routes as routes_mod
@@ -283,6 +284,30 @@ async def test_a_failed_result_after_repository_provenance_keeps_the_repository_
 
 
 @pytest.mark.asyncio
+async def test_a_version_that_landed_keeps_the_new_grant_and_still_shows_the_error(
+    home: Path, calls: list[str], audit: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The install says so itself: the record is not read to decide on the grant."""
+
+    async def _install_from_registry(name: str, **kwargs: Any) -> dict[str, Any]:
+        calls.append("install")
+        await kwargs["before_replace"]()
+        return {"ok": False, "name": name, "error": "failed late", "version_landed": True}
+
+    monkeypatch.setattr(routes_mod, "install_from_registry", _install_from_registry)
+
+    async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+        resp = await client.post(f"/api/apps/{APP}/update", json=_switch_body())
+        assert resp.status == 400
+        assert "failed late" in (await resp.json())["error"]
+
+    after = _agent(home)
+    assert after["apps_trusted_repositories"] == {APP: REPOSITORY}
+    assert APP not in after["apps_trusted_local"]
+    assert _grant_audits(audit) == [("ok", f"{APP}=registry_update")]
+
+
+@pytest.mark.asyncio
 async def test_a_grant_revoked_between_the_check_and_the_write_is_not_put_back(
     home: Path, calls: list[str], audit: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -508,6 +533,31 @@ async def test_consent_is_accepted_only_with_this_apps_registry_source(
         assert (await resp.json())["code"] == "invalid_repository_consent"
 
     assert calls == []
+    assert _agent(home) == LOCAL_GRANT
+
+
+@pytest.mark.asyncio
+async def test_a_teammate_updates_an_app_and_never_moves_its_trust(
+    home: Path, calls: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The grant is the owner's security setting; an update that moves none is open."""
+    monkeypatch.setenv("KIROCREW_SHARED_CREW_PREVIEW", "1")
+
+    @web.middleware
+    async def as_teammate(request: web.Request, handler: Any) -> web.StreamResponse:
+        _publish(request, "ssm")
+        return await handler(request)
+
+    app = web.Application(middlewares=[as_teammate])
+    app["state"] = SimpleNamespace(owner_id="owner", broadcast_ws=lambda *a, **k: None)
+    register_app_routes(app)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(f"/api/apps/{APP}/update", json=_switch_body())
+        assert (resp.status, (await resp.json())["code"]) == (403, "owner_only")
+        assert calls == []
+        plain = await client.post(f"/api/apps/{APP}/update", json={"source": f"registry:{APP}"})
+        assert (await plain.json())["code"] == "app_trust_local_only"
+
     assert _agent(home) == LOCAL_GRANT
 
 

@@ -201,9 +201,9 @@ describe('tabStatus precedence', () => {
     expect(tabStatus(undefined, ['k'], 'k')).toBe('idle')
   })
 
-  it('animates only the two states waiting on something', () => {
+  it('animates only while work is in flight', () => {
     expect(tabStatusPulses('running')).toBe(true)
-    expect(tabStatusPulses('permission')).toBe(true)
+    expect(tabStatusPulses('permission')).toBe(false)
     expect(tabStatusPulses('question')).toBe(false)
     expect(tabStatusPulses('unread')).toBe(false)
     expect(tabStatusPulses('idle')).toBe(false)

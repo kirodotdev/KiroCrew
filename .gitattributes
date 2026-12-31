@@ -17,6 +17,7 @@ test/fixtures/retired_conductor_skill/*.md -text
 # as text and applies whitespace/newline checks to compressed image bytes.
 *.png binary
 *.gif binary
+*.webp binary
 *.jpg binary -diff
 *.jpeg binary -diff
 # The bundled feature clips too: an MP4 whose first 8 KB has no NUL byte reads as

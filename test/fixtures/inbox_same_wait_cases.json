@@ -1,0 +1,120 @@
+{
+  "$comment": "One identity of a wait, read by inbox.same_wait / inbox.mirrors_chat_wait (test_notification_inbox_route.py) and sameWait / mirrorsChatWait (notificationInboxModel.test.ts): both must give every expect.",
+  "same_wait": [
+    {
+      "name": "the note names the live reply",
+      "note": {
+        "slot": "s1",
+        "reply_ts": "2026-12-22T07:37:41.768396+00:00"
+      },
+      "chat": {
+        "key": "s1",
+        "options_ts": "2026-12-22T07:37:41.768396+00:00",
+        "options": [
+          "Red",
+          "Green"
+        ]
+      },
+      "expect": true
+    },
+    {
+      "name": "the note names an earlier reply",
+      "note": {
+        "slot": "s1",
+        "reply_ts": "2026-12-22T07:00:00+00:00"
+      },
+      "chat": {
+        "key": "s1",
+        "options_ts": "2026-12-22T07:37:41.768396+00:00",
+        "options": [
+          "Red",
+          "Green"
+        ]
+      },
+      "expect": false
+    },
+    {
+      "name": "another chat",
+      "note": {
+        "slot": "s2",
+        "reply_ts": "2026-12-22T07:37:41.768396+00:00"
+      },
+      "chat": {
+        "key": "s1",
+        "options_ts": "2026-12-22T07:37:41.768396+00:00",
+        "options": [
+          "Red",
+          "Green"
+        ]
+      },
+      "expect": false
+    },
+    {
+      "name": "names nothing",
+      "note": {
+        "slot": "s1"
+      },
+      "chat": {
+        "key": "s1",
+        "options_ts": "2026-12-22T07:37:41.768396+00:00",
+        "options": [
+          "Red",
+          "Green"
+        ]
+      },
+      "expect": false
+    },
+    {
+      "name": "no slot",
+      "note": {
+        "reply_ts": "2026-12-22T07:37:41.768396+00:00"
+      },
+      "chat": {
+        "key": "s1",
+        "options_ts": "2026-12-22T07:37:41.768396+00:00",
+        "options": [
+          "Red",
+          "Green"
+        ]
+      },
+      "expect": false
+    }
+  ],
+  "mirrors_chat_wait": [
+    {
+      "name": "a KAS ask in the chat",
+      "note": {
+        "slot": "s1",
+        "kas_ask": "wf:n1"
+      },
+      "slot": "s1",
+      "expect": true
+    },
+    {
+      "name": "a KAS ask in another chat",
+      "note": {
+        "slot": "s2",
+        "kas_ask": "wf:n1"
+      },
+      "slot": "s1",
+      "expect": false
+    },
+    {
+      "name": "an empty ask",
+      "note": {
+        "slot": "s1",
+        "kas_ask": ""
+      },
+      "slot": "s1",
+      "expect": false
+    },
+    {
+      "name": "a plain waiting note",
+      "note": {
+        "slot": "s1"
+      },
+      "slot": "s1",
+      "expect": false
+    }
+  ]
+}

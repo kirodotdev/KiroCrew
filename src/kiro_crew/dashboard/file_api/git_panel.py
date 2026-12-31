@@ -513,6 +513,11 @@ async def api_project_git_status(request: web.Request) -> web.Response:
             # panel can open them.
             "-c",
             "core.quotePath=false",
+            # Git for Windows otherwise drops a path past 260 characters from
+            # status and diff, exiting 0. Spelled inline as git_coord.py does:
+            # worktree.py's _git_long_paths cannot be bound through files.py,
+            # whose import of handlers.worktree closes an import cycle.
+            *(("-c", "core.longpaths=true") if platform_compat.IS_WINDOWS else ()),
         ]
         _env = {
             **os.environ,
@@ -1418,6 +1423,11 @@ async def api_project_git_repos(request: web.Request) -> web.Response:
     key = request.query.get("slot", "").strip()
     if not key:
         return web.json_response({"error": "slot required", "code": "slot_required"}, status=400)
+    # Imported here: this module's text runs on the facade's globals.
+    from kiro_crew.dashboard import tab_waits
+
+    if (loading := await tab_waits.hold_for_chat(request, key)) is not None:
+        return loading
     slot = state.get_slot(key)
     # An app token reaches only a slot it owns, on its own session and
     # transcript (the transcript seeds the list); every refusal is the

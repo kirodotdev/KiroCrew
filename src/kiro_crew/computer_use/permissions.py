@@ -142,7 +142,8 @@ def responsible_app(subject_pid: int) -> ResponsibleApp:
       holder's app: ``this_app``;
     * some process the holder is responsible for has a controlling terminal:
       ``terminal``;
-    * otherwise ``other_app``.
+    * otherwise ``other_app``, with ``app_started_gateway`` when the subject's parent is
+      the main executable of the app the subject's program lies in.
 
     An app is named by its bundle's file name without ``.app``. Off macOS, and on any
     failure, the answer is ``unknown``: a wrong name sends a user to the wrong switch.
@@ -209,11 +210,27 @@ def _responsible_app(subject: int) -> ResponsibleApp:
     name = _bundle_name(bundle)
     facts = macos_ffi.process_parent_and_flags(subject)
     parent = facts[0] if facts is not None else -1
-    if holder == parent and _lies_inside(macos_ffi.executable_path(subject), bundle):
+    program = macos_ffi.executable_path(subject)
+    if holder == parent and _lies_inside(program, bundle):
         return ResponsibleApp(kind=KIND_THIS_APP, name=name)
     if _holds_a_terminal(holder):
         return ResponsibleApp(kind=KIND_TERMINAL, name=name)
-    return ResponsibleApp(kind=KIND_OTHER_APP, name=name)
+    return ResponsibleApp(
+        kind=KIND_OTHER_APP, name=name, app_started_gateway=_started_by_its_app(program, parent)
+    )
+
+
+def _started_by_its_app(program: str, parent: int) -> bool:
+    """Whether *parent* is the main executable of the app *program* lies in.
+
+    A parent running the same executable is not that app: a framework Python runs from
+    a ``Python.app``, and one that starts another is no desktop app anyone can quit.
+    """
+    if parent <= 0 or not program:
+        return False
+    image = macos_ffi.executable_path(parent)
+    bundle = _main_executable_bundle(image) if image and image != program else None
+    return bundle is not None and _lies_inside(program, bundle)
 
 
 def _main_executable_bundle(image: str) -> PurePosixPath | None:

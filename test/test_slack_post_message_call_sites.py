@@ -94,7 +94,11 @@ BASELINE: dict[str, tuple[int, str]] = {
         " ended, a one-way refusal",
     ),
     "slack/events.py": (4, "!stop and !restart notices and the not-authorized refusal"),
-    "slack/events_inbound.py": (1, "the fixed !stop notice helper, moved out of events.py"),
+    "slack/events_inbound.py": (
+        2,
+        "the fixed !stop notice helper, moved out of events.py, and the fixed bot turn"
+        " limit line",
+    ),
     "slack/events_slash.py": (1, "the /kirocrew conductor parent message, a defused goal line"),
     "slack/files.py": (1, "notes for images Slack refused to upload"),
     "slack/gateway_runtime/cron_delivery.py": (

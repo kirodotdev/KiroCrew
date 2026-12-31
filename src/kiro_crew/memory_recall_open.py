@@ -289,13 +289,44 @@ def _slack_owner_id() -> str:
     return live or os.environ.get(CRED_OWNER_ID, "").strip()
 
 
+def _sender_damaged(row: dict, meta: object) -> bool:
+    """Whether the fields naming *row*'s sender read with U+FFFD.
+
+    The row's and its ``meta``'s key names (a damaged ``source_user`` key hides
+    the value), the ``source_user`` value and the stamped author. Other ``meta``
+    values (a file snapshot read with U+FFFD) say nothing about the sender.
+    """
+    from kiro_crew.shared_crew.attribution import MESSAGE_AUTHOR_META_KEY
+
+    keys: list[object] = list(row)
+    author: object = None
+    if isinstance(meta, dict):
+        keys += list(meta)
+        author = meta.get(MESSAGE_AUTHOR_META_KEY)
+    return _holds_replacement((keys, row.get("source_user"), author))
+
+
+def _holds_replacement(value: object) -> bool:
+    """Whether any string inside *value* holds U+FFFD."""
+    if isinstance(value, str):
+        return "\ufffd" in value
+    if isinstance(value, dict):
+        return any(_holds_replacement(k) or _holds_replacement(v) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(_holds_replacement(v) for v in value)
+    return False
+
+
 def _by_another_person(row: object, slack_owner: str) -> bool | None:
     """Whether *row*'s recorded sender is a person other than the owner.
 
     ``None`` when the row has no recorded sender: no person as its stamped author
     and no Slack member id in ``source_user``. A Slack member id counts as another
     person's unless it is the owner's *slack_owner* id, so while that id is not
-    known every Slack member id does.
+    known every Slack member id does. A sender field that reads with U+FFFD (a
+    byte on disk that was not UTF-8, as every transcript reader reads it) cannot
+    be told apart from another person's, so it counts as one
+    (:func:`_sender_damaged`).
     """
     from kiro_crew.config.sections_slack import is_slack_user_id
     from kiro_crew.shared_crew.attribution import is_person, message_author
@@ -305,6 +336,8 @@ def _by_another_person(row: object, slack_owner: str) -> bool | None:
     if not isinstance(row, dict):
         return None
     meta = row.get("meta")
+    if _sender_damaged(row, meta):
+        return True
     author = message_author(meta if isinstance(meta, dict) else None)
     if is_person(author):
         return not is_owner_principal(author)

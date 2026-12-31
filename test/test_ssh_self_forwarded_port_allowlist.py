@@ -591,7 +591,7 @@ def test_a_failed_audit_keeps_the_refusal(home, monkeypatch):
 def test_the_real_audit_names_the_port_and_rule(home, monkeypatch):
     _list_ports(home, [1053])
     log = MagicMock()
-    monkeypatch.setattr(deny_gate, "SecurityEventLog", lambda: log)
+    monkeypatch.setattr(deny_gate, "sel", lambda: log)
     assert is_denied("ssh -F none -p 1053 localhost") is None
     event = log.log.call_args.args[0]
     assert log.log.call_args.kwargs == {"critical": True}
@@ -608,7 +608,7 @@ def test_a_raising_audit_keeps_the_refusal(home, monkeypatch):
     def _broken():
         raise OSError("log unavailable")
 
-    monkeypatch.setattr(deny_gate, "SecurityEventLog", _broken)
+    monkeypatch.setattr(deny_gate, "sel", _broken)
     monkeypatch.setattr(deny_gate, "_emit_deny_event", lambda *a, **k: None)
     assert _rule_of("ssh -F none -p 1053 localhost") == _RULE
 

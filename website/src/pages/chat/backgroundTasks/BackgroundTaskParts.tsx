@@ -61,6 +61,8 @@ export function taskStopCause(t: BackgroundTask): string | null {
     case 'shutdown': return i18nT('pages.chat.backgroundTasks.stopped_shutdown')
     case 'memory_watchdog': return i18nT('pages.chat.backgroundTasks.stopped_memory')
     case 'trust_expired': return i18nT('pages.chat.backgroundTasks.stopped_trust_expired')
+    case 'time_limit': return i18nT('pages.chat.backgroundTasks.stopped_time_limit')
+    case 'run_deadline': return i18nT('pages.chat.backgroundTasks.stopped_run_deadline')
     default: return null
   }
 }

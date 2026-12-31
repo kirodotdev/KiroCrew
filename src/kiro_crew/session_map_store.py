@@ -16,8 +16,8 @@ binds it by name, so it reads and writes the map's own state on the instance, an
 the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_batch_depth``, ``_batch_dirty``, ``_data``, ``_dirty``,
-``_flush_task``, ``_load_failed``, ``_reread_task``, ``_set_aside_owed``, ``_snapshot_seq``,
-``_thread_to_session``, ``_written_seq``.
+``_flush_task``, ``_inline_seq``, ``_load_failed``, ``_reread_task``, ``_set_aside_owed``,
+``_snapshot_seq``, ``_synced_seq``, ``_thread_to_session``, ``_written_seq``.
 
 Instance fields read: ``_io_lock``, ``_path``.
 """
@@ -37,7 +37,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
-from kiro_crew.atomic_write import read_bytes_with_retry, replace_with_retry
+from kiro_crew.atomic_write import on_event_loop, read_bytes_with_retry, replace_with_retry
 from kiro_crew.messaging.link import ChannelLink, canonical_key, split_dm_session_key
 from kiro_crew.user_json import loads_user_json
 
@@ -405,14 +405,16 @@ def _claim_for_flush(self: SessionMap) -> tuple[str, int] | None:
     The shared predicate behind :meth:`flush` and :meth:`aflush`. Progress-
     based, not just the dirty mark: a flush task that has already CLAIMED a
     snapshot (consuming the mark) but whose worker-thread write has not
-    landed leaves ``_snapshot_seq`` ahead of ``_written_seq``, and treating
+    landed leaves ``_snapshot_seq`` ahead of ``_synced_seq``, and treating
     that as clean would hand the caller a stale file. A stale read of
-    ``_written_seq`` (it advances under ``_io_lock``, not this lock) only
+    ``_synced_seq`` (it advances under ``_io_lock``, not this lock) only
     errs toward one redundant write, never toward skipping a needed one.
+    An inline write lands without a disk sync, so a map that was last written
+    inline is still owed: the claimed snapshot repeats it, and is synced off the loop.
     """
     if self._batch_depth:
         return None
-    if not self._dirty and self._snapshot_seq <= self._written_seq:
+    if not self._dirty and self._snapshot_seq <= self._synced_seq:
         return None
     self._dirty = False
     return self._serialize()
@@ -507,6 +509,7 @@ def writes_refused(self: SessionMap) -> bool:
 @_guarded
 def _write(self: SessionMap) -> None:
     payload, seq = self._serialize()
+    self._inline_seq = seq
     self._write_payload(payload, seq)
 
 
@@ -518,32 +521,45 @@ def _write_payload(self: SessionMap, payload: str, seq: int) -> None:
     The per-instance ``_io_lock`` and seq ticket stop a slow flush overwriting a
     newer write; instances sharing the file rely on the class contract's rule 3
     (only the live map writes). tmp+rename means a crash leaves at worst an OLDER
-    well-formed map. After a failed :meth:`_load` it raises ``OSError`` without
+    well-formed map. The deferred flush also syncs its temp, before it takes
+    ``_io_lock``, so a power cut cannot leave an empty map; a write under
+    ``_MAP_LOCK`` or on the loop does not, because a slow disk would then stall the
+    loop. After a failed :meth:`_load` it raises ``OSError`` without
     touching the file, so ``flush``/``aflush`` re-owe the state instead of
     reporting a save. After an unparsable load, the first write moves the file to
     ``<name>.corrupt-<utc>`` (:func:`_move_unparsed_aside`).
     """
     if self._load_failed:
         raise OSError(f"{self._path} was not readable at load; refusing to replace it")
-    with self._io_lock:
-        if seq <= self._written_seq:
-            return
-        if self._set_aside_owed:
-            _move_unparsed_aside(self._path)
-            self._set_aside_owed = False
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_fd, tmp_path = tempfile.mkstemp(dir=str(self._path.parent), suffix=".tmp")
-        try:
-            with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
-                f.write(payload)
+    if seq <= self._written_seq:
+        return
+    self._path.parent.mkdir(parents=True, exist_ok=True)
+    syncs = seq != self._inline_seq and not on_event_loop()
+    tmp_fd, tmp_path = tempfile.mkstemp(dir=str(self._path.parent), suffix=".tmp")
+    landed = False
+    try:
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+            if syncs:
+                f.flush()
+                os.fsync(f.fileno())
+        with self._io_lock:
+            if seq <= self._written_seq:
+                return
+            if self._set_aside_owed:
+                _move_unparsed_aside(self._path)
+                self._set_aside_owed = False
             replace_with_retry(tmp_path, str(self._path))
-        except Exception:
+            landed = True
+            self._written_seq = seq
+            if syncs:
+                self._synced_seq = seq
+    finally:
+        if not landed:
             try:
                 os.unlink(tmp_path)
             except OSError:
                 pass
-            raise
-        self._written_seq = seq
 
 
 def _move_unparsed_aside(path: pathlib.Path) -> None:

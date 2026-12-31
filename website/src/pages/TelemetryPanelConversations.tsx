@@ -19,6 +19,7 @@ import { usePersistedBool } from '../hooks/usePersistedBool'
 import { fmtDateNumeric, fmtList, fmtNumber, fmtPercent, fmtTimeNumeric, fmtUnit } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { formatCost } from '../utils/formatCost'
+import { purposeLabel } from './spendPurposeLabel'
 import {
   type ContextSession,
   type Context,
@@ -430,31 +431,6 @@ function outcomeCols(unit: SpendUnit, scanned: number): Col<CostConvo>[] {
  */
 function categoryLabel(name: string): string {
   return name === 'bg' ? i18nT('pages.telemetryPanel.category_bg') : name
-}
-
-/**
- * The Purpose rows are the backend's fixed names, so each gets a translated
- * label; a name this build does not know renders as itself.
- */
-function purposeLabel(name: string): string {
-  switch (name) {
-    case 'turn':
-      return i18nT('pages.telemetryPanel.purpose_turn')
-    case 'helper':
-      return i18nT('pages.telemetryPanel.purpose_helper')
-    case 'helper_title':
-      return i18nT('pages.telemetryPanel.purpose_helper_title')
-    case 'helper_summary':
-      return i18nT('pages.telemetryPanel.purpose_helper_summary')
-    case 'helper_memory':
-      return i18nT('pages.telemetryPanel.purpose_helper_memory')
-    case 'automation':
-      return i18nT('pages.telemetryPanel.purpose_automation')
-    case 'unknown':
-      return i18nT('pages.telemetryPanel.purpose_unknown')
-    default:
-      return name
-  }
 }
 
 /** The sidebar breadcrumb separator (`FolderRepository.breadcrumb`). */
@@ -1097,14 +1073,14 @@ export function SpendTab({ c, nested = false }: { c: Cost; nested?: boolean }) {
 /**
  * Whether a conversation row should render as a link to the conversation.
  *
- * TWO conditions, not one, and the rule lives here rather than in each cell
+ * THREE conditions, not one, and the rule lives here rather than in each cell
  * because both tables ask it and a silent divergence between them is exactly the
  * cross-tab inconsistency this column set is trying to remove.
  *
  * A title alone is not enough: ChatPage resolves `?sid` against the live
  * DASHBOARD slot list, so a Telegram thread -- a real conversation, often titled
  * -- would render as a link that lands on `Session "..." not found` after a 5s
- * timeout. And a dashboard row with no title is untitled BECAUSE its slot is
+ * timeout. A closed session keeps the title of its transcript, but its slot is
  * gone, so it has nothing to resolve either.
  *
  * The `!!navigable` guard makes it fail CLOSED: without it a payload missing
@@ -1112,12 +1088,12 @@ export function SpendTab({ c, nested = false }: { c: Cost; nested?: boolean }) {
  * no category, and link all of them.
  */
 function linksToConversation(
-  convo: Pick<CostConvo, 'title' | 'channel'> | undefined,
+  convo: Pick<CostConvo, 'title' | 'channel' | 'closed'> | undefined,
   navigable: string | undefined,
 ): boolean {
   // The transport, not the origin: a dashboard chat an app opened is filed under
   // `app:<name>` but still opens at /chat like any other dashboard chat.
-  return !!convo?.title && !!navigable && convo.channel === navigable
+  return !!convo?.title && !convo.closed && !!navigable && convo.channel === navigable
 }
 
 function sessionLabel(convo: CostConvo | undefined, slot: string): string {

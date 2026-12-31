@@ -29,6 +29,7 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Any, Concatenate, Iterator, ParamSpec, TypeVar
 
 from kiro_crew import probes, shutdown_event
+from kiro_crew.autonudge_service import schedule_bridge
 from kiro_crew.autonudge_service.maintenance import _DurabilityDrain
 from kiro_crew.autonudge_service.model import (
     _CONSECUTIVE_FAILURE_STANDDOWN_AFTER,
@@ -386,6 +387,11 @@ def notify_approval_stalled(self: AutoNudgeService, slot_key: str) -> None:
     restart is the next wake that reads it); one after closure is dropped at DEBUG.
     Nothing raises into the approval path.
     """
+    bridge = schedule_bridge.by_slot(self, slot_key)
+    if bridge is not None:
+        if schedule_bridge.admitted(self):
+            bridge.hold(slot_key)
+        return
     loop = self._find_by_slot(slot_key)
     if not loop or not loop.active or loop.approval_stalled:
         return
@@ -529,6 +535,10 @@ async def release_approval_hold(
     arms nothing. After closure a held loop's direct caller gets
     ``NudgeAdmissionRefused`` (manual fire answers 503); with no hold, False.
     """
+    bridge = schedule_bridge.by_slot(self, slot_key)
+    if bridge is not None:
+        schedule_bridge.admit(self, admission)
+        return await schedule_bridge.drained(self, bridge.release(slot_key, arm=arm))
     if admission is None:
         try:
             admission = self._admit_mutation()
@@ -673,7 +683,10 @@ def _schedule_release(svc: AutoNudgeService, slot_key: str, *, why: str, arm: bo
     if not slot_key:
         return
     loop = svc._find_by_slot(slot_key)
-    if loop is None or not loop.approval_stalled:
+    # A bridge loop's release decides under its own writer whether a hold is there, after
+    # a hold still being written, so its view is not asked.
+    bridged = loop is None and schedule_bridge.view_by_slot(svc, slot_key) is not None
+    if not bridged and (loop is None or not loop.approval_stalled):
         return
     try:
         admission = svc._admit_mutation()
@@ -731,6 +744,11 @@ def notify_cycle_start_failed(self: AutoNudgeService, slot_key: str) -> None:
     evaluates them serialized before a fire -- deciding here would mean
     touching a timer that may be mid-fire.
     """
+    bridge = schedule_bridge.by_slot(self, slot_key)
+    if bridge is not None:
+        if schedule_bridge.admitted(self):
+            bridge.start_failed(slot_key)
+        return
     loop = self._find_by_slot(slot_key)
     if not loop or not loop.active:
         return
@@ -783,6 +801,13 @@ async def notify_cycle_failed(
     ``CancelledError`` (raised only after the write settled) publishes it. The
     stand-down DECISION stays with ``_timer``; this only records it.
     """
+    bridge = schedule_bridge.by_id(self, loop_id)
+    if bridge is not None:
+        # Fenced by the loop's own record of which text the failed wake carried, since a
+        # loop job's turn is sent without the generation this call takes.
+        if schedule_bridge.admitted(self):
+            await schedule_bridge.drained(self, bridge.failed(loop_id, spent_limit=spent_limit))
+        return
     async with self._lock:
         loop = self._loops.get(loop_id)
         if loop is None or not loop.active or loop.slot_key != slot_key:
@@ -874,6 +899,11 @@ def notify_cycle_landed(self: AutoNudgeService, slot_key: str) -> None:
     slow a loop but never fire one early. The dangerous direction is the increment,
     which ``notify_cycle_failed`` awaits under the lock with rollback.
     """
+    bridge = schedule_bridge.by_slot(self, slot_key)
+    if bridge is not None:
+        if schedule_bridge.admitted(self):
+            bridge.landed(slot_key)
+        return
     loop = self._find_by_slot(slot_key)
     if loop is not None:
         # A landed turn read the board, so the work-ledger wake it answers owes no retry.
@@ -1123,6 +1153,11 @@ def _arm_timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = No
     # A drained owner must not repopulate the timer table shutdown just emptied.
     if not self._accepting_mutations:
         return
+    # A maintenance copy is never started and is discarded when its view closes,
+    # so a timer armed on it (a rolled-back removal) would outlive it and later
+    # write back its stale snapshot.
+    if self._maintenance_only:
+        return
     self._cancel_timer(loop.id, drop_claims=False)
     # Any arm replaces the armed timer, so a push mark naming the old one is stale. A
     # push re-sets it right after this call.
@@ -1161,6 +1196,10 @@ def _arm_from_deadline(
     from kiro_crew import autonudge as seams  # read at call time: the facade imports us
 
     if not self._accepting_mutations:
+        return
+    # A maintenance copy (see ``_arm_timer``) also queues no deadline persist: that
+    # detached write would outlive the view like a timer.
+    if self._maintenance_only:
         return
     monitor = loop.monitor
     if monitor is not None and monitor.version != MONITOR_STATE_VERSION:
@@ -1248,6 +1287,22 @@ async def _reconcile_forever(self: AutoNudgeService) -> None:
             logger.exception("AutoNudge: reconciler pass failed")
 
 
+def _slot_turn_running(svc: AutoNudgeService, slot_key: str) -> bool:
+    """Whether *slot_key*'s slot has a turn running, by the injected resolver.
+
+    False with no resolver or when it raises, so the reconciler rescues as it
+    would with no turn to wait for: an unreadable slot never holds a rescue back.
+    """
+    resolver = svc._slot_running_resolver
+    if resolver is None:
+        return False
+    try:
+        return resolver(slot_key) is True
+    except Exception:  # noqa: BLE001 - a slot read must not fail a reconciler pass
+        logger.debug("AutoNudge: slot running read failed for %s", slot_key, exc_info=True)
+        return False
+
+
 def _reconcile_once(self: AutoNudgeService) -> None:
     """One reconciler pass: rescue active loops stranded with no live timer.
 
@@ -1257,15 +1312,34 @@ def _reconcile_once(self: AutoNudgeService) -> None:
     A loop is re-armed only after TWO CONSECUTIVE passes see it unarmed, because
     one look cannot tell "stranded" from two live states:
 
-    * A user turn still running (``notify_user_input`` cancelled the timer and
-      clears candidacy). A turn outliving both passes is re-armed anyway; the
-      fire path's busy-slot refusal keeps it out of the running turn.
+    * A turn still running on the slot: a user turn (``notify_user_input``
+      cancelled the timer and clears candidacy) or the loop's own delivered
+      nudge turn. A slot ``_slot_running_resolver`` reads as running is skipped
+      outright (below); the two passes cover a slot with no resolver.
     * Another coroutine's mutation window: ``update()`` may roll fields back
       after an untimed write. The lock check closes this; every mutation holds
       ``self._lock`` and this pass is synchronous.
 
     Never touched:
 
+    * An active loop whose slot is running a turn: the turn's end re-arms it
+      (``notify_turn_complete``), and a delivered nudge turn's end starts the
+      next full interval from there. A rescue during the turn would anchor that
+      interval on the pass instead, so the next fire would come early, or ten
+      seconds after a turn that outlived it. A turn that ends without its stop
+      hook leaves the slot idle, and the two passes count from then. An inactive
+      terminal waiter is not skipped: ``notify_turn_complete`` re-arms only
+      active loops. Nor is an owed replay (``_boot_replays``: a conductor's boot
+      replay, or a worker's push a person's message cancelled): its arm runs the
+      pushed tick at once without touching the deadline, and a work-ledger wake
+      steers into the running turn. Nor is a structured monitor
+      (``is_structured_monitor_loop``): its tick is the controller's probe, which
+      records a merged or closed pull request without starting a turn. Nor is an
+      approval-held gated loop naming a pull request (``_held_tick_rearms``): its
+      tick reads the pull request and settles a merge or close without a turn
+      (``subject_reads.hold_tick``). Nor is a remote work-ledger patrol (``_remote_patrols``, set by its last tick): its tick
+      pulls the crews' reports into the board without starting a turn. A local
+      patrol is skipped; the running conductor turn reads the board itself.
     * A loop mid-fire (``_firing``): ``_arm_timer`` cancels before it creates.
     * A loop quiesced by administrative cleanup: cleanup owns it.
     * A monitor version this gateway does not implement: ``_arm_from_deadline``
@@ -1324,6 +1398,20 @@ def _reconcile_once(self: AutoNudgeService) -> None:
             continue
         timer = self._timers.get(loop.id)
         if timer is not None and not timer.done():
+            continue
+        if (
+            loop.active
+            and loop.id not in self._boot_replays
+            and not is_structured_monitor_loop(loop)
+            and not _held_tick_rearms(loop)
+            and loop.id not in self._remote_patrols
+            and _slot_turn_running(self, loop.slot_key)
+        ):
+            logger.debug(
+                "AutoNudge: reconciler left loop %s to the turn running on slot %s",
+                loop.id,
+                loop.slot_key,
+            )
             continue
         if loop.id not in self._reconcile_candidates:
             eligible.add(loop.id)

@@ -214,7 +214,7 @@ def _pipes_into_evaluator(tokens: "list[str]") -> bool:
             seen_pipe = True
         if not seen_pipe:
             continue
-        base = _strip_win_program_suffix(_program_basename(token))
+        base = _strip_win_program_suffix(_program_basename(token).lower())
         if (
             base in _NESTED_SHELL_PROGRAMS
             or base in _NESTED_SHELL_VERBS
@@ -577,7 +577,11 @@ def _xargs_reconstructed_command(tokens: "list[str]") -> str:
     if pipe <= 0:
         return ""
     xargs_at = next(
-        (i for i in range(pipe + 1, len(tokens)) if _program_basename(tokens[i]) == "xargs"),
+        (
+            i
+            for i in range(pipe + 1, len(tokens))
+            if _program_basename(tokens[i]).lower() == "xargs"
+        ),
         -1,
     )
     if xargs_at == -1:
@@ -696,8 +700,10 @@ def _normalize_operand(token: str) -> str:
     passes ``<verb>`` and starts a new command, so stripping only from the END leaves the
     operand unrecognisable while the shell still runs it.
     """
-    token = _resolve_param_defaults(token.strip(_SHELL_WRAPPER_CHARS))
-    token = _EMPTY_SUBST_RE.sub("", token)
+    # an empty substitution goes first, so the strip cannot take its parens (``restart$()``)
+    while (bare := _EMPTY_SUBST_RE.sub("", token)) != token:
+        token = bare
+    token = _EMPTY_SUBST_RE.sub("", _resolve_param_defaults(token.strip(_SHELL_WRAPPER_CHARS)))
     token = _debracket(_strip_redirect(token).strip(_SHELL_WRAPPER_CHARS))
     return _CONTROL_OPERATOR_RE.split(token, 1)[0].strip(_SHELL_WRAPPER_CHARS)
 
@@ -1429,7 +1435,7 @@ def _nested_shell_payloads(
     joined_eval = False
     first_shell: "int | None" = None
     for i, token in enumerate(tokens):
-        base = _program_basename(token)
+        base = _program_basename(token).lower()
         # A shell reached through a VARIABLE (``$SHELL -c '<payload>'``) runs the payload
         # exactly as a named shell does; the ``| $SHELL`` sink's recognizer applies here too.
         # Only ``.exe`` is dropped: cmd.exe re-parses a ``.cmd`` / ``.bat`` shell's line.
@@ -1483,7 +1489,7 @@ def _nested_shell_payloads(
                     payloads.append(tokens[j][2:])
                 elif flag.startswith("--split-string="):
                     payloads.append(tokens[j].split("=", 1)[1])
-        elif base in _NESTED_SHELL_VERBS or token in _NESTED_SHELL_VERBS:
+        elif base in _NESTED_SHELL_VERBS or token.lower() in _NESTED_SHELL_VERBS:
             # ``--`` ends option parsing, so ``eval -- '<script>'`` runs the token
             # AFTER it. Taking ``tokens[i + 1]`` blindly yielded the literal ``--``
             # as the payload and the real script was never walked. Reuse the same
@@ -1510,7 +1516,7 @@ def _nested_shell_payloads(
                 # token would be quadratic. One is enough, because it runs to the
                 # END of the token list and therefore already spans every later
                 # verb's own suffix.
-                verb = base if base in _NESTED_SHELL_VERBS else token
+                verb = base if base in _NESTED_SHELL_VERBS else token.lower()
                 if verb == "eval" and j + 1 < limit and not joined_eval and allow_join:
                     joined_eval = True
                     joined = " ".join(tokens[j:])
@@ -1524,7 +1530,7 @@ def _nested_shell_payloads(
         if "<<<" not in token:
             continue
         head, _, tail = token.partition("<<<")
-        if tail and _program_basename(head).removesuffix(".exe") in _NESTED_SHELL_PROGRAMS:
+        if tail and _program_basename(head).lower().removesuffix(".exe") in _NESTED_SHELL_PROGRAMS:
             payloads.append(tail)
     # EVERY ``-c`` carrier past the first shell token is swept, not only the
     # first-stop one.  The stop tables above read one token per spelling class,
@@ -1590,7 +1596,7 @@ def _nested_shell_payloads(
     # A MULTIWORD alias replacement is a whole command line, not just a program name
     # (``alias x='kirocrew token'`` then ``x``), so hand it to the payload walk.
     for i, token in enumerate(tokens):
-        if token == "alias" and i + 1 < len(tokens):
+        if token.lower() == "alias" and i + 1 < len(tokens):
             spec = _LOCAL_ASSIGN_RE.match(tokens[i + 1])
             if spec and spec.group(2) and " " in spec.group(2).strip():
                 payloads.append(spec.group(2))
@@ -1757,10 +1763,27 @@ def _shell_payload_walk_uncached(
             tokens = _self_tokens(source)
         if not tokens:
             continue
-        signature = (source, tuple(tokens))
-        if emit and signature not in appended:
-            appended.add(signature)
-            out.append((source, tokens))
+        # bash replaces a substitution by its output and expands brace groups before
+        # the program sees its words, so those argvs are frames of this source too (they add)
+        views = [tokens]
+        # shortcut: a source of 64 KiB or more skips these views, to keep the walk linear there
+        if emit and not reset and any(c in source for c in "{`(") and len(source) < 65536:
+            from .shell_commands import brace_expanded, substitutions_read_out
+
+            try:
+                texts = [source]
+                if (read_out := substitutions_read_out(source)) != source:
+                    texts.append(read_out)
+                    views.append(_self_tokens(read_out))
+                views += [
+                    braced for text in texts if (braced := brace_expanded(text, _self_tokens))
+                ]
+            except Exception:  # incl. RecursionError: these views only add refusals
+                pass
+        for view in views:
+            if emit and (signature := (source, tuple(view))) not in appended:
+                appended.add(signature)
+                out.append((source, view))
         # Every substitution body is itself a command line -- command substitution
         # (``$( )``, backticks) and PROCESS substitution (``<( )``, ``>( )``) alike, since
         # bash runs the inner command in all of them.  Walking them here means the
@@ -1790,7 +1813,7 @@ def _shell_payload_walk_uncached(
         # Single-quoted text is literal only in the caller's own command line: a
         # nested or decoded payload is read quote-blind.
         literal = literal_single_quotes and source in roots  # payloads are shorter
-        feeds_xargs = any(_program_basename(token) == "xargs" for token in tokens)
+        feeds_xargs = any(_program_basename(token).lower() == "xargs" for token in tokens)
         rebuilt = _xargs_reconstructed_command(tokens) if feeds_xargs else ""
         cut = xargs_cut_rebuilds(source, cut_rebuilds) if feeds_xargs and cuts else []
         bodies = nested + _substitution_bodies(_fold_line_continuations(source), raw_source=literal)

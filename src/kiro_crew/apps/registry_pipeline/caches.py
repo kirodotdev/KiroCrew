@@ -687,9 +687,17 @@ def _external_registry_cache_path_for_identity(name: str, *, slug_cap: int | Non
     # stable hash of the ORIGINAL name.
     #
     # ``slug_cap`` bounds the human-readable prefix for CURRENT identity
-    # paths (an URL-derived name repeats much of the repo URL, and an
-    # over-long filename makes every cache write fail with ENAMETOOLONG,
-    # silently disabling the stale-fallback). A capped prefix uses the FULL
+    # paths. An URL-derived name repeats much of the repo URL, and an
+    # over-long path makes every cache write fail, silently disabling the
+    # stale-fallback and the failed-fetch marker. The budget is the whole
+    # path, not the name: Windows with long paths off allows 259 characters.
+    # Under the default data home (the user's profile folder, then
+    # ``.kiro\crew``), everything but the slug in the marker path takes 128
+    # characters plus the user name: the drive and profile folder, the data
+    # home, ``\cache\app-manifests\_registry_``, the digest and
+    # ``.failed.json``. An 80-character slug keeps the index and the marker
+    # path within 259 for a user name of up to 51 characters, and the file
+    # name well under the 255-byte name limit. A capped prefix uses the FULL
     # SHA-256 digest so truncation cannot reduce collision resistance. The
     # DEFAULT is uncapped and keeps the historical eight-hex digest: that is
     # the byte-identical derivation every previous release used, and legacy
@@ -711,7 +719,7 @@ def _external_registry_cache_path_for_identity(name: str, *, slug_cap: int | Non
 
 def _external_registry_cache_path(name: str) -> Path:
     safe_name = _credential_free_external_registry_value(name)
-    return _external_registry_cache_path_for_identity(safe_name, slug_cap=120)
+    return _external_registry_cache_path_for_identity(safe_name, slug_cap=80)
 
 
 def _legacy_external_registry_cache_path(name: str) -> Path:

@@ -211,13 +211,17 @@ API contract says so.
   **Global**, or one bot. It narrows the Sources list, the source rows of the List
   tab and the flat list (`?audience=` on `/items` and `/source-counts`).
 - Each source card says whom it is for: "Global" or "For <bot>".
-- A source added while a bot is picked (folder, web page, uploaded file) is for
-  that bot; the add panel says so in one line. Only the owner's dashboard may name
+- The add panel has its own **Available to** choice (Global or one bot) that decides whom
+  a new source (folder, web page, uploaded file) is for. It is set once when the
+  panel opens, from the picker's own value (not from the loaded bot list, so it
+  does not depend on when that list arrives), and after that only the person
+  changes it: a failed upload that reopens the panel or a picker change keeps
+  it. A name that is no bot is refused at save, and the panel shows why. The picker only filters and never decides alone. Changing a source's audience after it is added is not offered. Only the owner's dashboard may name
   an audience (`audience_bot`); an app or a tool is refused, so nobody else can put
   a document in front of one bot alone. A bundle whose source uri is held here by
   other readers is refused. A remote knowledge base is always
   Global, because it is searched live for every reader.
-- A bot's Memory page has one line, "Sources for this bot: n", which opens the
+- A bot's Memory page has one line, "Knowledge for this bot: n", which opens the
   Knowledge page with that bot picked.
 
 The picker shares the Memory page's select and type sizes; the cards keep the
@@ -270,7 +274,6 @@ source, one matching document each.
 | import naming a bot's item, app token | n/a | n/a | n/a | 400, nothing written | allowed | same test |
 | graph and stats, app token | n/a | n/a | n/a | only entities and edges from readable documents | all | same test |
 | every page route, owner | n/a | n/a | n/a | n/a | every source | `test_the_owner_still_reads_every_source_on_the_page` |
-| every page route takes the gate | | | | | | `test_every_page_route_takes_the_library_gate_and_only_the_agent_add_skips_it` |
 | Crew API search | n/a | n/a | n/a | Global | all | `test_the_crew_api_searches_global_only_for_an_app_credential` |
 | `knowledge_remove_source` | own: removed; B's: 404; Global: 403 | | not a bot: 403 | | | `test_a_bot_removes_only_its_own_source` |
 | remove a row with a remote registration | 403 | | | | | `test_a_bot_cannot_remove_a_source_with_a_remote_registration` |

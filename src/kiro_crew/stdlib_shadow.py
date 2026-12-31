@@ -367,6 +367,52 @@ def remedy_command(shadow: ShadowedModule) -> str | None:
     return f"mv {quoted} {backup}"
 
 
+def _crash_with_pythonpath(report, kind, exc, tb) -> None:
+    """``sys.excepthook`` while ``PYTHONPATH`` is set: *report*, then the folder to blame.
+
+    *report* is the hook that was there before, Python's own or a crash reporter's. The
+    folder is named only for an error that a package of another version raises, and only
+    when Kiro Crew's own install has that package too.
+    """
+    report(kind, exc, tb)
+    if not issubclass(kind, (AttributeError, ImportError, SyntaxError, TypeError)):
+        return
+    if sys.stderr is None:  # closed: print() would put the line on stdout
+        return
+    frames: list[str] = []
+    while tb is not None:
+        frames.insert(0, tb.tb_frame.f_code.co_filename)
+        tb = tb.tb_next
+    modules = [getattr(exc, "obj", None), *reversed([*sys.modules.values()])]
+    blamed, *loaded = [getattr(module, "__dict__", {}).get("__file__") for module in modules]
+    # The crash's own files first, so that a copy that works is not blamed for another. Then
+    # any loaded copy, the latest first: one that lacks something often fails far from its files.
+    files = [getattr(exc, "filename", None), getattr(exc, "path", None), blamed, *frames, *loaded]
+    own = _site_packages_entries()
+    if not site.ENABLE_USER_SITE:  # a virtualenv's: only PYTHONPATH can have brought it in
+        own.discard(_realpath(site.getusersitepackages()))
+    # The folder this Kiro Crew runs from: PYTHONPATH may name a source checkout on purpose.
+    own.add(_realpath(os.path.dirname(os.path.dirname(__file__))))
+    entries = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    # abspath, as Python puts the entry on sys.path: a package in it may be a link elsewhere.
+    roots = [(e, os.path.join(os.path.abspath(e), "")) for e in entries if _realpath(e) not in own]
+    for file, (entry, root) in ((f, r) for f in files if isinstance(f, str) for r in roots):
+        if not file.startswith(root):
+            continue
+        name = file[len(root) :].split(os.sep)[0].removesuffix(".py")
+        copies = [os.path.join(folder, name) for folder in own]
+        # Either copy may be a folder or a single file.
+        if any(os.path.exists(copy) or os.path.exists(copy + ".py") for copy in copies):
+            # One folder, not the variable: a start from source can need another entry in it.
+            print(
+                f"kirocrew: PYTHONPATH points at {ascii(entry)}, which has another copy of a"
+                " package that Kiro Crew uses. Take that folder out of PYTHONPATH and run the"
+                " command again.",
+                file=sys.stderr,
+            )
+            return
+
+
 def refuse_if_stdlib_shadowed() -> None:
     """Exit with :data:`SHADOW_EXIT_STATUS` and a named cause when the stdlib is shadowed.
 
@@ -376,9 +422,16 @@ def refuse_if_stdlib_shadowed() -> None:
     at an arbitrary later call, so the earliest named refusal is the cheapest.
     The message is ASCII-only because the console-script entry prints before
     ``platform_compat.ensure_utf8_console()`` has run.
+
+    A foreign copy of another package is not refused, since most of them work: with
+    ``PYTHONPATH`` set, a crash later on names the folder it came from.
     """
     shadows = find_shadowed_stdlib()
     if not shadows:
+        report = sys.excepthook
+        # A gateway start comes here twice: the hook from this module is not wrapped again.
+        if os.environ.get("PYTHONPATH") and getattr(report, "__module__", None) != __name__:
+            sys.excepthook = lambda *crash: _crash_with_pythonpath(report, *crash)
         return
     print(format_shadow_report(shadows), file=sys.stderr)
     raise SystemExit(SHADOW_EXIT_STATUS)

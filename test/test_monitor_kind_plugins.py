@@ -19,7 +19,7 @@ import pytest
 from kiro_crew.autonudge import AutoNudgeService
 from kiro_crew.monitoring import plugins as plugins_module
 from kiro_crew.monitoring import registry
-from kiro_crew.monitoring.controller import MonitorController
+from kiro_crew.monitoring.controller import MonitorController, _channel_owner_credentials
 from kiro_crew.monitoring.models import (
     MonitorBudgets,
     MonitorCreationSurface,
@@ -319,6 +319,50 @@ class TestController:
         await controller.tick(loop, now=120.0)
 
         assert plugin.provider_factory().owner_credentials == [False]
+
+    @pytest.mark.parametrize(
+        "surface", [MonitorCreationSurface.CHANNEL, MonitorCreationSurface.DASHBOARD]
+    )
+    @pytest.mark.asyncio
+    async def test_a_kind_that_opts_in_gets_owner_credentials_like_github(
+        self, tmp_path, surface
+    ) -> None:
+        """An opted-in kind probes with owner credentials on every surface, as GitHub does."""
+        provider = _Provider()
+        register_monitor_kind(
+            MonitorKindPlugin(
+                kind=_entry(),
+                provider_factory=lambda: provider,
+                parse_target=_parse,
+                channel_owner_credentials=True,
+            )
+        )
+        service = AutoNudgeService(base_dir=tmp_path)
+        loop = await service.add_monitor(
+            slot_key="chat-1",
+            kind=KIND,
+            target=f"{HOST}42",
+            objective=REVIEW_READY,
+            cadence_secs=60,
+            budgets=MonitorBudgets(max_runtime_secs=600),
+            wake_instructions="",
+            now=100.0,
+            creation_surface=surface,
+        )
+        controller = MonitorController(service, AsyncMock())
+
+        await controller.tick(loop, now=120.0)
+
+        assert provider.owner_credentials == [True]
+
+    def test_the_opt_in_defaults_off_and_built_ins_keep_their_rule(self, plugin) -> None:
+        assert plugin.channel_owner_credentials is False
+        assert _channel_owner_credentials(KIND) is False
+        assert _channel_owner_credentials("github_pull_request") is True
+        assert _channel_owner_credentials("gitlab_merge_request") is True
+        assert _channel_owner_credentials("azure_devops_pull_request") is False
+        assert _channel_owner_credentials("bitbucket_pull_request") is False
+        assert _channel_owner_credentials("not_a_registered_kind") is False
 
     @pytest.mark.asyncio
     async def test_a_factory_that_raises_fails_only_its_own_kind(self, tmp_path) -> None:

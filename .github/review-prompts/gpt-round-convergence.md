@@ -10,6 +10,9 @@ rulings a repository writer has already made on findings of THIS PR
      recorded RATIONALE equally applies to — a design-level
      acceptance of a tradeoff covers every instance of that
      tradeoff, wherever it moves. A covered variant is not reported.
+     A record that says `fixed` is a claim, not a ruling: open the
+     code, and report the finding again when it still fails with
+     the same trigger.
   2. A ruling does NOT cover an independent same-class defect at a
      different site whose existence its rationale never addressed —
      a single-site fix or rebuttal rules on that site only. That is

@@ -433,7 +433,8 @@ async def test_a_toggle_at_the_store_record_cap_changes_neither_store(
     store.parent.mkdir(parents=True, exist_ok=True)
     mod._write(store, mod._document(approvals, {}))
     config = tmp_path / "config.json"
-    mcp_mod.KiroCrewConfig.load()
+    # In a thread: a load on the loop writes no upgrade.
+    await asyncio.to_thread(mcp_mod.KiroCrewConfig.load)
     before_config = config.read_bytes()
     before_store = store.read_bytes()
     events = []

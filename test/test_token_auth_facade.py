@@ -55,7 +55,6 @@ _KNOWN_SEAMS = frozenset(
         "_state",
         "_revoked_store_singleton",
         "_app_perms_cache",
-        "_APP_WINDOW_EXCLUDED_PATHS",
         "_app_api_allowlist",
         "generate_token",
         "revoke_all_sessions_async",
@@ -237,21 +236,6 @@ def test_a_facade_patch_of_the_revoked_store_is_what_the_store_getter_returns() 
         patch.setattr(token_auth, "_revoked_store_singleton", store)
         assert token_auth._get_revoked_store() is store
     assert "_revoked_store_singleton" not in vars(token_auth)
-
-
-def test_a_registered_app_window_path_is_read_through_the_facade() -> None:
-    """``register_app_window_paths`` rebinds the excluded-path set in its one owner, and a
-    read through the facade sees the set that owner now holds."""
-    paths = sys.modules[f"{OWNER_PREFIX}paths"]
-    prior = token_auth._APP_WINDOW_EXCLUDED_PATHS
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(token_auth, "_APP_WINDOW_EXCLUDED_PATHS", prior)
-        token_auth.register_app_window_paths(["/app-windows/probe/main.html"])
-        current = vars(paths)["_APP_WINDOW_EXCLUDED_PATHS"]
-        assert token_auth._APP_WINDOW_EXCLUDED_PATHS is current
-        assert current == frozenset({"/app-windows/probe/main.html"})
-    assert vars(paths)["_APP_WINDOW_EXCLUDED_PATHS"] is prior
-    assert "_APP_WINDOW_EXCLUDED_PATHS" not in vars(token_auth)
 
 
 def test_the_facade_runs_as_a_module(tmp_path: Path) -> None:
