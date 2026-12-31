@@ -203,12 +203,22 @@ def test_the_profile_folder_adds_no_root(homes, monkeypatch) -> None:
     assert paths._resolve_root_anchors(str(profile)).git_home == ()
 
 
-@pytest.mark.parametrize("leaf", ["nope", ".netrc"])
-def test_a_value_naming_no_folder_adds_no_mask_target(homes, monkeypatch, leaf) -> None:
-    """The mask labels real files, so a stale value must give it no new root."""
+def test_a_value_naming_a_file_adds_no_mask_target(homes, monkeypatch) -> None:
+    """A ``HOME`` that names a file is no folder Git can keep credentials in."""
     _profile, git_home = homes
-    monkeypatch.setenv("HOME", str(git_home / leaf))
+    monkeypatch.setenv("HOME", str(git_home / ".netrc"))
     assert not any(t.startswith(str(git_home)) for t in paths.sandbox_credential_targets())
+
+
+def test_a_git_home_created_after_launch_is_already_in_the_mask_plan(homes, monkeypatch) -> None:
+    """A folder missing at launch stays planned, so the keeper labels it when Git makes it."""
+    _profile, git_home = homes
+    later = git_home.parent / "later-home"
+    monkeypatch.setenv("HOME", str(later))
+    planned = set(paths.sandbox_credential_targets())
+    for leaf in _LEAVES:
+        path = later.joinpath(*leaf.split("/"))
+        assert any(str(p) in planned for p in (path, *path.parents)), leaf
 
 
 def test_unset_keeps_the_roots_and_targets_unchanged(homes) -> None:

@@ -1215,9 +1215,10 @@ def _anchored_home_targets(
         os.path.join(anchor, *_leaf_segments(d)) for anchor in home_anchors for d in kept
     }
     # Git for Windows' home (``paths_resolver._git_home_root``), both spellings, for
-    # Git's own credential leaves only. The mask labels real files, so a stale value
-    # that names no folder adds no root; this runs off the loop.
-    for git_home in (r for r in resolved.git_home if os.path.isdir(r)):
+    # Git's own credential leaves only. A folder that does not exist yet stays in the
+    # plan, as a default home leaf does, so the mask's keeper labels it once it appears;
+    # only a value naming a file (not a folder) adds no root. This runs off the loop.
+    for git_home in (r for r in resolved.git_home if os.path.isdir(r) or not os.path.lexists(r)):
         targets.update(
             os.path.join(git_home, *_leaf_segments(d)) for d in kept if d in _GIT_HOME_LEAVES
         )
@@ -1525,7 +1526,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _expanded_spellings,
         _extend_cooldown,
         _fold_loopback_admin_share,
-        _fold_same_file_alias,
         _fold_windows_namespace,
         _git_home_root,
         _held_off_drive,
