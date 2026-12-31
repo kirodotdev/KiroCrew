@@ -302,6 +302,9 @@ class ClaudeCodeMirror(AgentConfigMirror):
             default_crew_servers=self.backend in ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY,
             session_control_mounted=mounted if isinstance(mounted, bool) else None,
             bot_app_tools_carried=self.backend in ACP_BACKENDS_MATE_WORKER_KIT,
+            # A Side Chat session starts with the read built-ins and no server, so a
+            # side turn on a worker chat may take its parent's Bot.
+            side_turn_confined=kwargs.get("side_read_only") is True,
         )
         builtin_tools = _session_builtin_tools(
             agent, projection.agent_spec, str(kwargs.get("session_key") or "")

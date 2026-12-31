@@ -18,6 +18,7 @@ recorder and autouse spec-publisher stub live in ``side_helpers.py``.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -743,6 +744,82 @@ async def test_side_turn_on_claude_runs_read_only_on_a_confined_session(
     assert "There is no shell here" in prompt
     assert "git status" not in prompt
     assert parent._side.binding == (created[0]["agent"] or "", "", "claude_read_only")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "launched, now, rebuilt",
+    [
+        ([], [], False),
+        (["grep"], ["grep"], False),
+        # A limit on tools no Side Chat has leaves the live session's reads as they were.
+        ([], ["fs_write"], False),
+        (["fs_write"], [], False),
+        (["fs_write"], ["execute_bash", "use_subagent"], False),
+        (["grep"], ["grep", "fs_write"], False),
+        # A read tool taken out or given back while the Side Chat was open.
+        ([], ["fs_read"], True),
+        ([], ["grep"], True),
+        ([], ["glob"], True),
+        ([], ["web_fetch"], True),
+        ([], ["web_search"], True),
+        ([], ["fs_write", "grep"], True),
+        (["grep"], [], True),
+        (["grep"], ["fs_write"], True),
+        (["grep"], ["glob"], True),
+        (["read", "web"], [], True),
+        ([], ["read", "web"], True),
+    ],
+)
+async def test_a_claude_side_session_is_rebuilt_when_its_bots_read_limits_change(
+    tmp_path, monkeypatch, _published_readonly_spec, launched, now, rebuilt
+):
+    """The next turn compares the read built-ins the Bot's ``excludedTools`` keep with
+    the ones the live session started with, and nothing else: a rebuild replays the
+    side history cut per line. The first turn read ``now`` before the launch, so a row
+    that differs is also the edit landing between that read and the launch's own."""
+    from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE
+    from kiro_crew.agent_sdk.claude_worker_tools import claude_worker_builtin_tools
+    from kiro_crew.dashboard.handlers import side as side_mod
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+    from kiro_crew.providers.acp import AcpProvider
+    from kiro_crew.providers.mirrors.claude_code import ClaudeCodeMirror
+
+    _configure_backend(monkeypatch, ACP_BACKEND_CLAUDE)
+    monkeypatch.setattr(side_mod, "claude_adapter_honours_session_options", lambda: True)
+    projection = SimpleNamespace(builtin_tools=claude_worker_builtin_tools(now))
+    monkeypatch.setattr(ClaudeCodeMirror, "session_projection", lambda *_a, **_kw: projection)
+    client = SimpleNamespace(
+        _agent=MATE_WORKER_AGENT,
+        _side_read_only=True,
+        _claude_worker_builtin_tools=claude_worker_builtin_tools(launched),
+    )
+    started = AcpProvider.worker_builtin_tools.fget(SimpleNamespace(_client=client))
+    monkeypatch.setattr(side_mod, "stream_and_collect", AsyncMock(return_value=_SIDE_ANSWER))
+    state, parent, _events, created = _side_turn_fixture(tmp_path, "run-limits")
+    parent.agent = MATE_WORKER_AGENT
+    bindings = MagicMock(kiro_agent=MATE_WORKER_AGENT, requested_resolved=True)
+    monkeypatch.setattr(side_mod, "resolve_agent_bindings", lambda *_args: bindings)
+    live: list[MagicMock] = []
+
+    async def _launch(key, **kwargs):
+        created.append(kwargs)
+        if not live:
+            live.append(MagicMock(worker_builtin_tools=started))
+        return live[0], True, False
+
+    state.sessions.get_or_create = _launch
+    state.sessions.get_provider = lambda _key: live[0] if live else None
+    state.sessions.destroy = AsyncMock()
+
+    await _run_side_turn(state, parent, "run-limits", _SIDE_QUESTION, is_first_turn=True)
+    assert created[0]["agent"] == MATE_WORKER_AGENT
+    state.sessions.destroy.assert_not_awaited()
+
+    parent._side.last_run_id = "run-limits-2"
+    parent._side.is_complete = False
+    await _run_side_turn(state, parent, "run-limits-2", _SIDE_QUESTION, is_first_turn=False)
+    assert state.sessions.destroy.await_count == int(rebuilt)
 
 
 @pytest.mark.asyncio

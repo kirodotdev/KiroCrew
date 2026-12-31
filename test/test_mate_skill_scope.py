@@ -311,3 +311,29 @@ def test_the_bare_slot_shape_is_checked_with_plain_string_tests(key, bare):
     assert mate_worker._is_bare_dashboard_slot(key) is bare
     # Product code takes no new regex: the shape is plain string checks.
     assert not hasattr(mate_worker, "re")
+
+
+@pytest.mark.parametrize(
+    "key", ["side:chat-7:cf7104c5701e", "side:chat-7", "thread:chat-7:m-32ff8968dfae4e8d"]
+)
+def test_a_side_or_thread_turn_on_a_worker_chat_gets_its_parents_limits(mates, monkeypatch, key):
+    """A side chat or reply thread on a worker chat binds no record of its own; it
+    reads the parent chat's, so it runs under the parent's Bot and that Bot's limits."""
+    folder, _skills = mates
+    _bound_worker_with_mate_skill(mates, monkeypatch)
+    _spec(folder, "pixel", [], mcpServers={}, excludedTools=["execute_bash"])
+
+    try:
+        spec = mate_worker.worker_session_spec({"name": mate_worker.MATE_WORKER_AGENT}, key)
+    except mate_worker.WorkerKitUnreadable as exc:
+        pytest.fail(f"the side turn was refused instead of given its parent's limits: {exc}")
+
+    assert "execute_bash" in spec["excludedTools"]
+
+
+@pytest.mark.parametrize("key", ["side:chat-8:abc", "side:slack:chat-7", "thread:", "side:"])
+def test_a_side_key_whose_parent_names_no_record_is_still_refused(mates, monkeypatch, key):
+    _bound_worker_with_mate_skill(mates, monkeypatch)
+
+    with pytest.raises(mate_worker.WorkerKitUnreadable):
+        mate_worker.worker_session_spec({"name": mate_worker.MATE_WORKER_AGENT}, key)

@@ -25,6 +25,7 @@ from acp_session_mcp_helpers import _pin_harness
 from kiro_crew import mate_worker
 from kiro_crew.acp import session_mcp
 from kiro_crew.acp.client import AcpClient, AcpError
+from kiro_crew.acp.harness_tool_names import CLAUDE_READ_ONLY_BUILTINS
 from kiro_crew.acp.session_mcp_crewmate import crewmate_worker_deny_rules, worker_deny_rules
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
@@ -36,6 +37,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS,
 )
 from kiro_crew.agent_sdk.backends import CC_PIN_INHERITED_MODE_ENV
+from kiro_crew.agent_sdk.claude_worker_tools import claude_agent_builtin_tools
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
 from kiro_crew.session_capabilities import CapabilityStartupError
 
@@ -452,6 +454,36 @@ def test_the_session_options_carry_the_list_and_keep_a_narrower_one(tmp_path):
     assert "tools" not in client._claude_session_meta()["claudeCode"]["options"]
 
 
+def test_a_side_turn_on_a_worker_keeps_only_the_read_built_ins_the_worker_keeps(tmp_path):
+    client = AcpClient(
+        work_dir=tmp_path, agent=MATE_WORKER_AGENT, acp_backend=ACP_BACKEND_CLAUDE, session_key=KEY
+    )
+    client._side_read_only = True
+    client._claude_side_read_denies = ("Read(//secret/**)",)
+    client._claude_worker_builtin_tools = ("Grep", "Glob", "Bash")
+    assert client._claude_session_meta()["claudeCode"]["options"]["tools"] == ["Grep", "Glob"]
+    client._claude_worker_builtin_tools = None
+    assert client._claude_session_meta()["claudeCode"]["options"]["tools"] == list(
+        CLAUDE_READ_ONLY_BUILTINS
+    )
+
+
+@pytest.mark.parametrize("tools", [["@jira"], ["@jira", "fs_write"], ["fs_read"]])
+def test_a_side_turn_on_a_named_agent_keeps_every_read_built_in(tmp_path, tools):
+    """A named agent's spec ``tools`` list narrows its own chat, not its Side Chat: one
+    that lists an MCP server alone would leave a session with no server no tool at all."""
+    client = AcpClient(
+        work_dir=tmp_path, agent="jira-helper", acp_backend=ACP_BACKEND_CLAUDE, session_key=KEY
+    )
+    client._side_read_only = True
+    client._claude_side_read_denies = ("Read(//secret/**)",)
+    client._note_worker_builtin_tools(claude_agent_builtin_tools(tools))
+    assert client._claude_worker_builtin_tools is not None
+    assert client._claude_session_meta()["claudeCode"]["options"]["tools"] == list(
+        CLAUDE_READ_ONLY_BUILTINS
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("version, stopped", [("0.83.9", True), ("", True), ("0.94.0", False)])
 async def test_a_narrowed_worker_needs_an_adapter_that_honours_its_tools_list(
@@ -521,3 +553,34 @@ def test_native_membership_is_positive():
         assert AcpProvider.mate_worker_native_tool_limits_supported.fget(client) is want
         # The shared runtime carries no ``tools`` list, so it never claims the carrier.
         assert AcpSessionProvider.mate_worker_native_tool_limits_supported.fget(runtime) is False
+
+
+def test_a_live_session_reports_the_built_ins_its_own_start_kept(pixel_worker, tmp_path):
+    """The start's projection is the one read the session's ``tools`` option and
+    ``worker_builtin_tools`` share, so an edit to the Bot's file after it shows in
+    neither until the next start. A named agent's list is no Bot limit: ``None``."""
+    from kiro_crew.providers.acp import AcpProvider
+
+    def limit(*excluded):
+        native = {**MATE, "excludedTools": [*MATE["excludedTools"], *excluded]}
+        (pixel_worker / "pixel.json").write_text(json.dumps(native), encoding="utf-8")
+
+    client = AcpClient(
+        work_dir=tmp_path, agent=MATE_WORKER_AGENT, acp_backend=ACP_BACKEND_CLAUDE, session_key=KEY
+    )
+    provider = AcpProvider.__new__(AcpProvider)
+    provider._client = client
+    limit("grep")
+    client._resolve_session_mcp_servers()
+    started = provider.worker_builtin_tools
+    assert started is not None and "Grep" not in started and "Read" in started
+    limit()
+    assert provider.worker_builtin_tools == started
+    assert client._claude_session_meta()["claudeCode"]["options"]["tools"] == list(started)
+    client._side_read_only = True
+    client._claude_side_read_denies = ("Read(//secret/**)",)
+    side_tools = client._claude_session_meta()["claudeCode"]["options"]["tools"]
+    assert side_tools == [t for t in CLAUDE_READ_ONLY_BUILTINS if t != "Grep"]
+    assert provider.worker_builtin_tools == tuple(side_tools)
+    client._agent = "jira-helper"
+    assert provider.worker_builtin_tools is None

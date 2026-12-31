@@ -27,6 +27,7 @@ from kiro_crew.acp_backends import (
 )
 from kiro_crew.agent_discovery import warm_project_agent_names
 from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name
+from kiro_crew.agent_sdk.claude_worker_tools import side_session_builtin_tools
 from kiro_crew.agent_sdk.drivers.acp import (
     claude_adapter_honours_session_options,
     claude_adapter_install_command,
@@ -676,6 +677,7 @@ async def _run_side_turn(
         goose_side = tools_available and side_backend == ACP_BACKEND_GOOSE
         strands_side = tools_available and side_backend == ACP_BACKEND_STRANDS
         side_session_kwargs: dict[str, Any] = {}
+        kit: tuple[str, ...] | None = None  # the built-ins a Bot's limits keep now
         if strands_side:
             # Strands reads no kiro agent spec. Every call asks through Crew's gate
             # module; on a ``side_read_only`` session only the harness's own file
@@ -701,6 +703,7 @@ async def _run_side_turn(
             # session's deny rules keep them off the host's sensitive paths.
             side_agent = kiro_agent or slot_agent
             approval_policy = ToolApprovalPolicy.READ_ONLY
+            kit = await asyncio.to_thread(side_session_builtin_tools, side_agent, side_key, project)
             binding = (side_agent or "", project or "", "claude_read_only")
             side_session_kwargs["side_read_only"] = True
         elif tools_available:
@@ -748,19 +751,16 @@ async def _run_side_turn(
             )
             return
 
-        # ``get_or_create`` reuses a live session for this key whatever agent or
-        # cwd the call asks for, and kiro-cli read the spec at spawn. A session
-        # retained from an earlier turn on THIS sidecar may therefore be running
-        # under another agent (the slot's agent changed), in another project (its
-        # files, its governance profile), or under a derived spec whose content
-        # the base has since changed. None of those may serve this turn: when the
-        # binding recorded on the sidecar is not exactly this one — or a live
-        # session exists that no sidecar binding vouches for — the session is
-        # destroyed and the acquisition below cold-starts under the derived spec.
-        # The key is this sidecar's alone, so no other turn shares the session.
-        if state.sessions.get_provider(side_key) is not None and side_at_start.binding != binding:
+        # ``get_or_create`` reuses this sidecar's live session whatever the call asks for.
+        # One from an earlier turn may run under another agent, project (its files, its
+        # governance profile) or derived spec content, or with built-ins its Bot has since
+        # limited. Only an exact match serves this turn; any other is cold-started.
+        live = state.sessions.get_provider(side_key)
+        if live is not None and (
+            side_at_start.binding != binding or (claude_side and live.worker_builtin_tools != kit)
+        ):
             logger.info(
-                "Side turn: rebinding side session for slot=%s (agent/cwd/spec changed); "
+                "Side turn: rebinding side session for slot=%s (agent/cwd/spec/limits changed); "
                 "cold-starting under %s",
                 slot.key,
                 side_agent,
