@@ -71,8 +71,9 @@ class AuthStoreStagingRefused(OSError):
     stage", which unlocks ``token_secret._create_key_in_place`` -- and that writer creates the
     destination EMPTY before writing, which is the truncation window the staged publish
     exists to remove. Buying that window is worth it where no key would be persisted
-    otherwise. It is not worth it here: the refusal is a one-``chmod`` misconfiguration this
-    module reports in full, and an in-place publish answers nothing about it, so the key
+    otherwise. It is not worth it here: the refusal is a misconfiguration this module reports
+    in full (one ``chmod``, or moving the data home off a mount that keeps no permission
+    bits), and an in-place publish answers nothing about it, so the key
     degrades to an ephemeral secret with the stored file untouched rather than leaving a host
     that published atomically yesterday with a zero-byte key today.
     """
@@ -115,8 +116,8 @@ def auth_store_staging_dir(home: Path) -> Path:
     a home that merely could not be staged in. The signing key degrades to an ephemeral
     secret for this process, which costs a re-login after a restart and keeps the persisted
     key byte-for-byte as it was -- it does NOT take the in-place writer, whose empty-create
-    would trade a one-``chmod`` misconfiguration for a zero-byte key on a host that was
-    publishing atomically. The refresh store marks itself degraded, and its own reader fails
+    would trade a misconfigured directory (one ``chmod``, or a mount that keeps no permission
+    bits) for a zero-byte key on a host that was publishing atomically. The refresh store marks itself degraded, and its own reader fails
     closed on that mark, so a spent or revoked token is REFUSED rather than accepted -- it
     does not publish a full copy of the chain state through the state file's own
     sandbox-visible directory, which is the exposure this staging directory exists to close.

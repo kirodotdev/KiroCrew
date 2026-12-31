@@ -472,6 +472,10 @@ def test_signing_secret_refuses_a_group_writable_staging_dir(tmp_path, monkeypat
         "the refusal must say which bit it refused on, or an operator cannot tell it from "
         "the read-bit case that only warns"
     )
+    assert "chmod 700 it" in str(caught.value), (
+        "a chmod that raises is not the mount that ignores chmod: its refusal keeps the chmod "
+        "advice"
+    )
 
     key_file = tmp_path / ts._SECRET_KEY_FILE
     assert not key_file.exists(), "the fixture already had a key, so nothing below discriminates"
