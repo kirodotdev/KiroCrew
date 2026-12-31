@@ -349,6 +349,19 @@ def test_pause_moves_only_a_running_run(held: Hold) -> None:
     assert held.snapshot().state == RUN_STOPPED
 
 
+def test_a_pause_with_requests_behind_a_run_that_is_over_is_theirs(held: Hold) -> None:
+    held.pause(waits=True)
+    assert held.snapshot().state == RUN_PAUSED
+    assert held.resume().state == RUN_IDLE
+    held.start_run(DESK)
+    held.stop()
+    # What a Stop ends is never run again by a Resume.
+    assert held.pause(waits=True).state == RUN_STOPPED
+    held.turn_ended(DESK)
+    assert held.pause(waits=True).state == RUN_PAUSED
+    assert held.resume().state == RUN_IDLE
+
+
 def test_resume_runs_again_while_the_turn_is_open_and_goes_idle_after(held: Hold, parts) -> None:
     clock, _, _ = parts
     held.start_run(DESK)

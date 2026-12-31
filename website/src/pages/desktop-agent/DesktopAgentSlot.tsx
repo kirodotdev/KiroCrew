@@ -45,9 +45,10 @@ const SLOT_BOX = 'relative inline-flex size-7 shrink-0 items-center justify-cent
  *  The danger-edged button, 28 pt tall, with the word Stop beside the square
  *  in every row. The word is the button's own name, so it is not read twice.
  *  The second click of a double click that began before the button was there, on the
- *  run's line for one, is no press of it. */
-export function StopButton({ panel, busy }: { panel: DesktopAgentPanel; busy: boolean }) {
-  const label = i18nT('desktopAgent.panel.stop')
+ *  run's line for one, is no press of it. *queued*: no run goes on, and it stops
+ *  the requests that wait. */
+export function StopButton({ panel, busy, queued = false }: { panel: DesktopAgentPanel; busy: boolean; queued?: boolean }) {
+  const label = i18nT(queued ? 'desktopAgent.panel.stop_queued' : 'desktopAgent.panel.stop')
   const pressed = useRef(false)
   return (
     <Btn

@@ -45,7 +45,7 @@ describe('what every row keeps', () => {
 describe('the request\'s row draws what it names', () => {
   const DRAWN = { 'voice-stop': 'desktop-agent-stop-listening', send: 'desktop-agent-send', new: 'desktop-agent-new' }
   const panelOf = (s: FaceState) => ({
-    live: s.paused, run: s.paused ? 'paused' : 'idle', stopping: false, sending: false, wordsWait: s.wordsWait, text: s.words ? 'open Notes' : '', mode: 'voice',
+    live: s.paused, stoppable: s.paused, run: s.paused ? 'paused' : 'idle', stopping: false, sending: false, wordsWait: s.wordsWait, text: s.words ? 'open Notes' : '', mode: 'voice',
     listening: s.listening, speaking: s.speaking, voiceNeedsSettings: false, feed: { steps: s.over ? [{}] : [], reply: '' }, fieldRef: () => {},
     voice: {}, handsFree: { level: 0 },
   }) as unknown as DesktopAgentPanel

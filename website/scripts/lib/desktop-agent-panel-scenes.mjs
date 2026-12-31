@@ -118,8 +118,8 @@ export function panelScenes(kit) {
       },
     }
   }
-  /** A run that ends while nobody looks, and then the pointer on the icon. */
-  const looked = (rows, next, ending) => ({
+  /** A run that ends while nobody looks, with *waiting* requests behind it, and then the pointer on the icon. */
+  const looked = (rows, next, ending, waiting = 0) => ({
     // The reply comes last: a run whose reply is in reads as over.
     state: RUNNING, rows: rows.filter(row => row.role !== 'assistant'), ...quiet, view0: 'mark',
     act: async (page, ctl) => {
@@ -127,9 +127,11 @@ export function panelScenes(kit) {
       await page.waitForTimeout(400)
       ctl.history(rows)
       for (const row of rows.filter(r => r.role === 'assistant')) ctl.push('chat_message', onSlot(row))
-      await endRun(page, ctl, agentState(next), ending); await viewIs(page, 'orb'); await over(page); await viewIs(page, 'island')
+      await endRun(page, ctl, agentState(next, { waiting }), ending); await viewIs(page, waiting ? 'mark' : 'orb'); await over(page); await viewIs(page, 'island')
     },
   })
+  /** The run is over and its reply was looked at, while one request more waits. */
+  const oneWaits = looked([...ROWS, DONE_REPLY], { state: 'idle', reason: 'done' }, 'done', 1)
   const refused = (name, why, line, after = async () => {}) => ({
     name, state: agentState(), input: 'typing', view0: 'pill', ...WAYS,
     routes: (path, route, method) => {
@@ -207,6 +209,19 @@ export function panelScenes(kit) {
         await cross(page, true)
       },
     },
+    { name: 'panel-waiting', ...running, state: { ...RUNNING, waiting: 1 }, view0: 'mark', keepPointer: true, act: over, check: page => text(page, 'waiting', 'Queued requests: 1') },
+    {
+      name: 'panel-waiting-stopped', ...running, state: { ...RUNNING, waiting: 1 }, view0: 'mark', keepPointer: true,
+      routes: (path, route) => (path === '/api/computer-use/desktop-agent/stop' ? json(route, { ...agentState({ state: 'stopped', reason: 'person', helpers: true }), cleared: 1 }).then(() => true) : false),
+      act: async page => { await over(page); await el(page, 'stop').click() },
+      check: page => text(page, 'waiting', 'Queued requests stopped too: 1. Their words are in the chat.'),
+    },
+    {
+      name: 'panel-waiting-icon', ...oneWaits,
+      act: async (page, ctl) => { await oneWaits.act(page, ctl); await page.mouse.move(page.viewportSize().width - 1, page.viewportSize().height - 1); await viewIs(page, 'mark') },
+      check: page => text(page, 'run-label', 'Queued requests: 1'),
+    },
+    { name: 'panel-waiting-next', ...oneWaits, keepPointer: true, check: async page => { await shows(page, 'reply', 'stop'); await text(page, 'waiting', 'Queued requests: 1'); await text(page, 'stop-word', 'Stop queued') } },
     { name: 'panel-paused', ...running, state: agentState({ state: 'paused', reason: 'takeover', target_app: 'Notes' }), view0: 'mark', keepPointer: true, act: over, check: page => shows(page, 'stop', 'resume') },
     {
       name: 'panel-card-waits', ...running, view0: 'mark',

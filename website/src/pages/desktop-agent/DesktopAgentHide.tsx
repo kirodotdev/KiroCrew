@@ -151,12 +151,12 @@ export function useHideTip(on: boolean, face: string): HideTip {
  *  the shortcut is named for what it does; while only sub-agents work it opens the panel. */
 function hideWords(panel: DesktopAgentPanel, { shortcut, menuBar }: HideTip): string {
   const does = i18nT(panel.listening || panel.speaking ? 'desktopAgent.panel.stop_and_hide' : 'desktopAgent.panel.hide_only')
-  const stops = panel.live && !panel.helpersOnly
+  const stops = panel.stoppable && !panel.helpersOnly
   const fromMenu = menuBar ? i18nT('desktopAgent.panel.reopen_menu_bar') : ''
   const withKeys = shortcut ? i18nT(stops ? 'desktopAgent.panel.stop_run_shortcut' : 'desktopAgent.panel.reopen_shortcut', { shortcut }) : ''
   const back = stops ? fromMenu || withKeys : withKeys || fromMenu
   // Chinese and Japanese set no space after a full stop.
-  return [does, panel.live ? i18nT('desktopAgent.panel.run_goes_on') : '', back].filter(Boolean).join(does.endsWith('。') ? '' : ' ')
+  return [does, panel.stoppable ? i18nT('desktopAgent.panel.run_goes_on') : '', back].filter(Boolean).join(does.endsWith('。') ? '' : ' ')
 }
 
 /** Its press is its own. While a run is live it stands in one row with Stop and Pause, where a
@@ -165,8 +165,8 @@ export function HideButton({ panel }: { panel: DesktopAgentPanel }) {
   const tip = useContext(HideTipContext)
   const said = useId()
   // Words that go by themselves once written down keep the panel (`hidePanel`), and so does
-  // a run with no way back that works, which stops it too.
-  if (panel.sendsHeard || (panel.live && !tip.works)) return null
+  // a run, or a request that waits, with no way back that works, which stops it too.
+  if (panel.sendsHeard || (panel.stoppable && !tip.works)) return null
   const Button = panel.live ? Btn : IconButton
   return (
     <>
