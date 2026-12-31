@@ -270,6 +270,8 @@ async def test_the_stricter_of_the_panels_mode_and_every_chats_wins(
     cfg.dashboard.default_approval_mode = every_chat
     (slot,) = await _ask(state, {})
     assert (_mode(state, slot), slot.model) == (mode, SONNET)
+    # The gateway notes that it is the panel's, also on a mode that ends with the app's Quit.
+    assert slot._panel_mode == (mode if mode == "approve_for_me" else "")
 
 
 @pytest.mark.parametrize(
@@ -356,6 +358,7 @@ def test_a_routines_chat_takes_none_of_it(cfg, lists, state) -> None:
     )
     assert (slot.model, slot.reasoning_effort) == ("", "")
     assert _mode(state, slot) == "normal"
+    assert slot._panel_mode is None
 
 
 @pytest.mark.asyncio

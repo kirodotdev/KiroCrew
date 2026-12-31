@@ -23841,7 +23841,7 @@
       "context_selection_too_long": "चयन शामिल नहीं: टेक्स्ट बहुत बड़ा है",
       "context_leave_out": "{{name}} को छोड़ दो",
       "live_voice_not_ready": "लाइव बातचीत सेट अप नहीं है।",
-      "live_voice_no_permission": "इस AWS प्रोफ़ाइल को bedrock:InvokeModel चाहिए।",
+      "live_voice_no_permission": "इस AWS प्रोफ़ाइल को Amazon Bedrock का एक्सेस दो (bedrock:InvokeModel)।",
       "live_voice_no_answer": "“फिर कोशिश करो” दबाओ, या सेटिंग्स → Computer Use में लाइव बातचीत बंद करो।",
       "live_voice_account_waits": "तुम्हारी AWS प्रोफ़ाइल का अब भी इंतज़ार है। अगर वह साइन इन करने को कहे, तो साइन इन करो, फिर “फिर कोशिश करो” दबाओ।"
     },

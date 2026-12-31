@@ -909,7 +909,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   you reach it with Tab. While it listens, the **x** ends the listening too. Rest the pointer on the
   **x** to read what it does and how to open the panel again. When you come from another
   app, the first click on the panel only brings you to it, except on the **x** or **Hide**, which
-  closes it at once, on the icon, which opens it, and in the field, where you can type at once. While a request runs, the panel hands
+  closes it at once, on the icon, which opens it, and in the field, where you can type at once. It
+  also counts on a request for your OK or a question that was there, unchanged, for more than a second, if
+  you moved the pointer onto it after it came. While a request runs, the panel hands
   the keyboard back to the app you were in after each message you send and each card you answer with a click, so what you type goes there. If you did nothing
   elsewhere since, your next click on the panel counts at once. Escape closes the panel too while it has the
   keyboard and nothing runs. What you typed is kept. Your shortcut or the menu bar icon brings the
@@ -978,6 +980,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   which show no permission card in any mode: they are off until you turn them on, and turning
   off their switch ends them.
   Your pick stays with that chat, and a chat you already have keeps what it had.
+  When you quit the app and open it again, a panel chat on **Approve for me** goes on in it, also
+  when you picked it yourself. One on another mode starts again on Normal, as other chats do.
   To start every new panel chat on Normal or Reads, choose it under **Approval mode for new
   chats** in Settings > Computer Use > **Ask Kiro Crew**.
   To start every new panel chat on another model, run
@@ -1052,7 +1056,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   the agent works guides it, as typed words do. While it asks for an approval, what you say does not
   answer the request: the panel says **Sending…** and sends it once you chose, or the request ran out. If listening ends before a request
   has gone to the agent, nothing is sent and your words come back into the
-  field. While it listens, the panel shows level bars and the words it hears as you point at it. Until then the icon shows a microphone, and so does
+  field. While it listens, the ring follows your voice and the panel shows the words it hears as you point at it. Until then the icon shows a microphone, and so does
   the menu bar icon.
   During a run the ring turns and the panel says what it does; a pause and a
   Stop say Paused and Stopping. As you point at it, the run's **Stop** (a
@@ -1195,7 +1199,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   with the same Stop and pause as a request of yours, and says which routine it is. It works in the app itself. Every
   click and keystroke asks you first, and waits ten minutes for you. With no answer that run ends, and the Schedule page
   says so. A question about a command or a file edit stays open instead, and the routine goes on when you press **Allow**.
-  The Schedule page shows that run as failed while it waits for you, and how it went once it is over.
+  The Schedule page shows that run as failed while it waits for you, and how it went once it is over. One that is done after
+  all counts as done: a routine for one time is over then, and one that was paused after failures runs again at its times.
   With Claude Code as the harness, one about a command waits ten minutes too. An open question holds back only the same routine:
   others run when they are due, and the panel then shows the question again. A routine that is paused at its question holds the others back until you press **Resume** or **Stop**. After you stop such a routine, answer the question on the chat page.
   If you press **Allow** while another routine works, the command runs, but clicks and typing have to wait until that one is over.
@@ -1252,8 +1257,9 @@ than one service, the **Service** menu under the switch picks one.
   to install them). The profile needs the permission `bedrock:InvokeModel` for the model
   `amazon.nova-2-sonic-v1:0`; [here is how to get one](#an-aws-profile-for-amazon-nova-sonic). If
   the profile gets its keys from a program (`credential_process`), give the program's full path
-  there. Each conversation runs it once as it starts, so a slow program makes the start slow, and
-  one that takes more than about 7 seconds stops it.
+  there. A conversation runs it as it starts, and again only when its keys may run out soon: the
+  panel says **Connecting** until it answers, and one that takes more than about 50 seconds stops
+  the start.
   1. Turn on **Live conversation**, type the name of the profile and pick a region. The model is
      in us-east-1, us-west-2, eu-north-1 and ap-northeast-1.
   2. The row says that your voice and the replies go to Amazon Bedrock in your AWS account, and
@@ -1270,7 +1276,7 @@ than one service, the **Service** menu under the switch picks one.
   again. If it does not understand your language, turn the switch off: the speech-to-text and the
   voice in Settings > Voice take over again. Turning it off also ends an open conversation, and
   turning it on again asks nothing. To have Kiro Crew forget the AWS account too, press
-  **Forget the confirmed AWS account** while it is off. If it could not start, the panel says why,
+  **Forget the confirmed AWS account** while it is off; the last four digits beside it say which account. If it could not start, the panel says why,
   with **Open settings** when a step is missing, and your next conversation tries it again. A profile that gets its keys
   from a program of its own may ask you to sign in there: finish that first.
 - **Two ways.** Once Amazon Nova Sonic is on, two names stand under the switch. **Dictate to the

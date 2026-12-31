@@ -131,7 +131,8 @@ function installBridge(page, bridge) {
     const presses = []
     const sizes = []
     const summons = []
-    window.__desktopAgentFixture = { presses, summons, sizes, hidden: 0, reports: [], passes: [] }
+    const firstClicks = new Set()
+    window.__desktopAgentFixture = { presses, summons, sizes, firstClicks, hidden: 0, reports: [], passes: [], again: 0, pointer: null }
     window.desktopAgentAPI = {
       // This shell keeps the panel's top-left corner, as preload.js says.
       pinsPanelOrigin: true,
@@ -144,6 +145,11 @@ function installBridge(page, bridge) {
       hidePanel: () => { window.__desktopAgentFixture.hidden += 1 },
       // Clicks go to what lies under the window, or to it: each change is kept.
       passClicks: on => { window.__desktopAgentFixture.passes.push(on) },
+      // The click that brings the window its keys, sent by a scene, and how often it was made whole;
+      // where the pointer is, as the scene that moved it says (`check-first-click`).
+      onFirstClick: cb => { firstClicks.add(cb); return () => firstClicks.delete(cb) },
+      pressAgain: async () => { window.__desktopAgentFixture.again += 1; return true },
+      pointerAt: async () => window.__desktopAgentFixture.pointer,
       // The shell answers once the window has the size, as `invoke` does.
       setPanelSize: async size => {
         sizes.push(size)

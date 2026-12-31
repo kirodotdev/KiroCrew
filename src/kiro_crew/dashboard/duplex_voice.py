@@ -49,7 +49,8 @@ FIRST_AUDIO_SECS = 1.5
 #: Silence this long inside a sentence means the provider stopped working.
 STALL_SECS = 5.0
 CALL_SECS = 3.0
-START_SECS = 10.0
+#: A start can wait for the person to sign in. It ends before that with the page or a grant.
+START_SECS = 60.0
 MAX_SESSION_SECS = 300.0
 #: How long the last transcripts may take once the microphone ended. The slowest measured came
 #: after 2.2 s, and a provider listens on for a while after it.

@@ -252,6 +252,8 @@ export function useVoiceTalks(): boolean {
 }
 
 export interface LiveConversationHost {
+  /** The gateway listens: it is signed in to the provider. */
+  onReady: () => void
   onTalk: (talk: LiveTalk) => void
   /** Somebody said something, or a task changed. */
   onSign: () => void
@@ -394,6 +396,7 @@ export class LiveConversation {
   private receive(frame: Frame | null): void {
     switch (frame?.type) {
       case 'ready':
+        this.host.onReady()
         // It tells the tasks anew. What it does not remember is of a conversation that is over.
         if (this.talk !== NOTHING_SAID) this.set({ tasks: [], ...(frame.resumes !== true && { lines: [] }) })
         return

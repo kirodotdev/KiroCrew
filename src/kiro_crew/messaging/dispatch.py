@@ -1338,6 +1338,7 @@ class ChannelTurns:
                     auto_approve_session=auto_approve_session if honor_auto_approve else None,
                     owners_turn=honor_auto_approve,
                     deny_all_tools=deny_all_tools,
+                    staged_paths=asker.staged_paths,
                     auto_approve_tool=(
                         build_auto_approve(ctx_builder) if honor_auto_approve else None
                     ),
@@ -1851,6 +1852,7 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
             display_name=turn.user_display_name,
             model=turn.model,
             still_admitted=turn.still_admitted,
+            staged_paths=turn.staged_paths,
         ),
         turn.user_text,
         _given(turn.renderer),
