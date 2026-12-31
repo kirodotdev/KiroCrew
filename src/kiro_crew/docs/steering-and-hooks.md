@@ -240,9 +240,11 @@ A workflow step's agent turn fires the same hooks as a chat turn: `AgentSpawn` o
 its new session, `UserPromptSubmit` with the step's prompt, `PreToolUse` and
 `PostToolUse` around each tool call, and `Stop` with its reply. A step's `Stop` hook
 observes the reply and cannot request another turn, so the continuation contract below
-does not apply to steps. The surface's governance profile decides which of these hooks may
-run, as for a chat turn; a profile bound to the step's agent, or to the app that
-started the run, can refuse more of them but never allow one the surface refuses.
+does not apply to steps. These hooks are governed as in a chat turn: the surface's profile
+decides, except that a task profile bound to the agent whose own (user) spec
+supplied a hook may decide that hook in its place on a sealed host. A profile bound
+to the step's agent, or to the app that started the run, can then refuse more of
+them, and never allows one the rules above refuse.
 
 A spawned sub-agent fires `AgentSpawn` (on a new session) and `UserPromptSubmit`
 (with the task its parent wrote) before its prompt is sent, and their exit-0

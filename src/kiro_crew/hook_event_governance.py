@@ -42,9 +42,10 @@ def governed_as(agent: str, app: str) -> Iterator[None]:
     """Also judge the hooks fired inside this block as *agent* of *app*.
 
     A workflow step runs an agent, maybe for an app, whose bound profile the session
-    key does not resolve. Every check below still asks the surface (and the hook's own
-    agent, :func:`deciding_agents`) first, then asks as *agent* and as *app*; any
-    refusal refuses, so a step's profiles can only narrow what the surface allows.
+    key does not resolve. Every check below still asks :func:`deciding_agents` first
+    (the surface, or for a sealed user spec's hook its agent's task profile alone),
+    then as *agent* and as *app* (:func:`governed_asks`); any refusal refuses, so a
+    step's profiles can only narrow what those allow.
     The value follows the fire into the threads its checks run on (a context copy).
     """
     token = _GOVERNED_AS.set((agent, app))
@@ -83,16 +84,32 @@ def governed_asks(agents: "tuple[str, ...]") -> "tuple[GovernedIdentity, ...]":
     """The ``governance_permits`` keywords a check asks with; any refusal refuses.
 
     Each of *agents* (:func:`deciding_agents`), then, inside :func:`governed_as`, the
-    step's agent and its app, each on its own, so each of their profiles has a say.
-    A profile that does not name the row permits it, so these extra asks only narrow.
+    step's agent and its app, each on its own, but only when that one's own bound
+    profile names the row (:func:`_names_row`). Any other ask would resolve to the
+    surface's profile and so undo a widening :func:`deciding_agents` allowed. These
+    extra asks only narrow. Blocking.
     """
     asks = [GovernedIdentity(agent=asked) for asked in agents]
     step_agent, step_app = _GOVERNED_AS.get()
-    if step_agent and step_agent not in agents:
+    if step_agent and step_agent not in agents and _names_row("task", step_agent):
         asks.append(GovernedIdentity(agent=step_agent))
-    if step_app:
+    if step_app and _names_row("app", step_app):
         asks.append(GovernedIdentity(app=step_app))
     return tuple(asks)
+
+
+def _names_row(bind_type: str, bind_id: str) -> bool:
+    """Whether the profile a *bind_type* bind names for *bind_id* has the
+    ``capabilities.script_hooks`` row; an unloaded store answers yes, so the ask
+    that follows denies, as :func:`deciding_agents`' lookup does."""
+    from kiro_crew.platform.governance_profiles import profile_pin
+
+    snap = profile_pin().snapshot
+    if snap is None:
+        return True
+    name = snap.by_bind.get((bind_type, bind_id))
+    profile = snap.by_name.get(name) if name else None
+    return profile is not None and profile.get(SCRIPT_HOOKS_SCOPE) is not None
 
 
 #: The governed row whose inner ``events`` ruleset names the permitted events.

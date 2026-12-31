@@ -3,6 +3,7 @@ agent and app profiles, read from real profile files: any one of them that refus
 
 from __future__ import annotations
 
+import dataclasses
 import json
 
 import pytest
@@ -12,6 +13,7 @@ from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture
 
 import kiro_crew.hook_event_governance as heg_mod
 import kiro_crew.hooks as hooks_mod
+from kiro_crew.agent_sdk.spec_hooks import _convert
 from kiro_crew.hook_runtime.governance_gate import _script_hooks_capability_denied
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, ScriptHook, run_script_hook
 from kiro_crew.platform import governance_profiles as gp
@@ -87,3 +89,23 @@ async def test_the_step_agent_or_app_profile_refuses_a_hook_the_surface_allows(
         with heg_mod.governed_as(_AGENT, _APP):
             assert _script_hooks_capability_denied(_KEY)
         assert _script_hooks_capability_denied(_KEY) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("app", ["", _APP])
+async def test_a_step_keeps_the_widening_its_agents_profile_gives_a_sealed_user_spec_hook(
+    _floor_monkeypatch: pytest.MonkeyPatch, app: str
+) -> None:
+    _floor_monkeypatch.setattr(heg_mod, "user_specs_sealed", lambda: True)
+    _floor_monkeypatch.setattr(heg_mod, "hook_origin", lambda h: h.spec_origin)
+    _profile("cron", "surface", "cron", {"script_hooks": {"enabled": False}})
+    _profile(f"task-{_AGENT}", "task", _AGENT, {"script_hooks": {"enabled": True}})
+    (hook,) = _convert(_AGENT, {"hooks": {"preToolUse": [{"command": "exit 0"}]}})[0]
+    hook = dataclasses.replace(hook, spec_origin="user")
+    # An app with no profile of its own asks nothing more, so the widening holds.
+    with heg_mod.governed_as(_AGENT, app):
+        result = await run_script_hook(hook, "", {"session_key": _KEY})
+    assert not result.refused and result.exit_code == 0, result
+    _profile(f"app-{_APP}", "app", _APP, {"script_hooks": {"enabled": False}})
+    with heg_mod.governed_as(_AGENT, _APP):
+        assert (await run_script_hook(hook, "", {"session_key": _KEY})).refused

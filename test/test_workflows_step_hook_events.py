@@ -191,6 +191,7 @@ def test_the_hook_runner_checks_ask_the_surface_then_the_steps_agent_and_app(mon
     monkeypatch.setattr(
         profiles, "vet_and_audit", lambda scope, item, **kw: _permits(scope, item, **kw)
     )
+    monkeypatch.setattr(gov, "_names_row", lambda bind_type, bind_id: True)
     hook = hooks_mod.ScriptHook(id="h1", name="h1", event="Stop", command="x")
     each = [("", ""), ("a1", ""), ("", "my-app")]
     with gov.governed_as("a1", "my-app"):
@@ -216,6 +217,7 @@ def test_any_one_refusal_refuses_a_step_hook(monkeypatch):
         return MagicMock(permitted=not refused, explicit_deny=refused, rule="r", layer="profile")
 
     monkeypatch.setattr(profiles, "governance_permits", _permits)
+    monkeypatch.setattr(gov, "_names_row", lambda bind_type, bind_id: True)
     assert gov.event_refusal("wf:wf1:0", "Stop") is None
     with gov.governed_as("a1", "my-app"):
         assert gov.event_refusal("wf:wf1:0", "Stop")
@@ -414,3 +416,78 @@ def test_a_cancelled_step_still_fires_its_last_calls_post_tool_use(fired):
     asyncio.run(_run())
     assert "PostToolUse" in [e for e, _ in fired]
     assert "Stop" not in [e for e, _ in fired]
+
+
+class _CoTenantSwitchSession(_Session):
+    """A step session on a shared runtime that sees a co-tenant's ownerless switch."""
+
+    async def stream(self, message, **_kw):
+        yield AcpEvent(
+            kind=EVENT_TOOL_CALL, tool_call_id="c1", title="Running: echo hi", tool_name="shell"
+        )
+        yield AcpEvent(kind=EVENT_AGENT_SWITCHED, text="b2", runtime_global=True)
+        yield AcpEvent(kind=EVENT_TOOL_RESULT, tool_call_id="c1", tool_final=True, tool_output="hi")
+        yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="DONE")
+        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+
+def test_a_co_tenants_ownerless_switch_leaves_the_steps_agent(fired, monkeypatch):
+    from kiro_crew.hook_event_governance import governed_identity
+    from kiro_crew.hooks import ScriptHook
+
+    async def spec(provider, agent, **_kw):
+        hook = ScriptHook(
+            id=f"spec:{agent}:PostToolUse",
+            name=f"{agent}-PostToolUse",
+            event="PostToolUse",
+            matcher="*",
+            command=f"{agent}-PostToolUse",
+            spec_origin="user",
+        )
+        return spec_hooks.TurnSpecHooks([hook], "/w", False, False)
+
+    monkeypatch.setattr(spec_hooks, "turn_spec_hooks", spec)
+    ran: list[tuple[str, dict]] = []
+
+    async def _run(hook, context="", hook_event=None, **kw):
+        ran.append((hook.command, dict(governed_identity())))
+        return hooks_mod.ScriptHookResult(hook_id=hook.id, hook_name=hook.name, event=hook.event)
+
+    monkeypatch.setattr(hooks_mod, "run_script_hook", _run)
+    fn = build_agent_fn(_sessions(_CoTenantSwitchSession()), run_id="wf1", default_agent="a1")
+    assert asyncio.run(fn("do work", {})) == "DONE"
+    assert ("a1-PostToolUse", {"agent": "a1"}) in ran
+    assert not [c for c, _ in ran if c.startswith("b2-")]
+
+
+@pytest.mark.parametrize("pooled", [False, True], ids=["cold", "warm-pool"])
+def test_stop_hears_the_reply_without_the_executors_refusal_lines(fired, monkeypatch, pooled):
+    import kiro_crew.workflows.agent_exec as exec_mod
+    import kiro_crew.workflows.agent_pool as pool_mod
+
+    def _with_refusal(refusals, text, opts):
+        return "[refused: a person-only directive]\n" + text
+
+    monkeypatch.setattr(exec_mod, "step_text", _with_refusal)
+    monkeypatch.setattr(pool_mod, "step_text", _with_refusal)
+    heard: list[str] = []
+    original = StepTurnHooks.stop
+
+    async def _stop(self, reply):
+        heard.append(reply)
+        await original(self, reply)
+
+    monkeypatch.setattr(StepTurnHooks, "stop", _stop)
+
+    async def _run() -> str:
+        sessions = _sessions(_Session())
+        if not pooled:
+            return await build_agent_fn(sessions, run_id="wf1", default_agent="a1")("go", {})
+        fn, pool = build_pooled_agent_fn(sessions, run_id="wf1", default_agent="a1", max_workers=1)
+        try:
+            return await fn("go", {})
+        finally:
+            await pool.shutdown()
+
+    assert asyncio.run(_run()).endswith("DONE")
+    assert heard == ["DONE"]

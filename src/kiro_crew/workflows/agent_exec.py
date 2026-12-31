@@ -742,9 +742,10 @@ def build_agent_fn(
                         **unattended,
                     )
                     text = await under_launch(opts, turn)
-            text = step_text(refusals, text, opts)
+            reply, text = text, step_text(refusals, text, opts)
             stop.raise_if_interrupted()
-            await step_hooks.stop(text)
+            # Stop hears the assistant's reply, not the refusal lines put before it.
+            await step_hooks.stop(reply)
             # Apply canonical output redaction to prevent credential or
             # exfiltration-URL leakage into workflow results stored in history
             # or injected into parent chat.

@@ -168,6 +168,8 @@ async def _run_step(
         text = await (asyncio.wait_for(coro, timeout) if timeout is not None else coro)
     if stop is None:
         watch.raise_if_interrupted()
+    if hooks is not None:
+        hooks.reply = text  # Stop hears the reply, not the executor's refusal lines
     return redact(step_text(refusals, text, opts))
 
 
@@ -322,7 +324,7 @@ class _WorkflowSessionWorker:
                 agent=step_gate_agent(self._sessions, self._key, self._agent),
             )
         stop.raise_if_interrupted()
-        await step_hooks.stop(result)
+        await step_hooks.stop(step_hooks.reply)
         if self._memory_scope is not None:
             await self._memory_scope.validate()
         self._is_new = False
@@ -669,7 +671,7 @@ def build_pooled_agent_fn(
                     agent=step_gate_agent(sessions, key, opts.get("agent") or default_agent),
                 )
             stop.raise_if_interrupted()
-            await step_hooks.stop(result)
+            await step_hooks.stop(step_hooks.reply)
             if memory_scope is not None:
                 await memory_scope.validate()
             return result

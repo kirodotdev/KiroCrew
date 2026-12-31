@@ -9,8 +9,9 @@ page's hooks and the step agent's own spec hooks, through
 
 Every fire runs inside :func:`~kiro_crew.hook_event_governance.governed_as` for the
 agent the session runs at that moment and the run's app, so the hook runner, just
-before each hook runs, asks the surface's profile as on any fire and then the profiles
-bound to that agent and that app; any refusal refuses, so they only narrow.
+before each hook runs, asks as on any fire (``deciding_agents``) and then the profiles
+bound to that agent and that app, where they name the row; any refusal refuses, so
+they only narrow.
 """
 
 from __future__ import annotations
@@ -53,6 +54,9 @@ class StepTurnHooks:
         # A terminal result whose PostToolUse waits for the next event (``observe``).
         self._held: tuple[str, Any, ChannelTurnHooks, str] | None = None
         self.gated = self._gate.gated
+        #: The assistant's own reply, before the executor adds its refusal lines;
+        #: what ``Stop`` receives (``agent_pool._run_step`` sets it).
+        self.reply = ""
 
     async def with_context(self, prompt: str) -> str:
         """*prompt* behind the context ``AgentSpawn`` and ``UserPromptSubmit`` returned."""
@@ -117,7 +121,10 @@ class StepTurnHooks:
                 self._retitle(event)
             elif kind == EVENT_PERMISSION_REQUEST:
                 self._hooks.note_permission_request(event)
-            elif kind == CONTEXT_EVENT_AGENT_CHANGED:
+            elif kind == CONTEXT_EVENT_AGENT_CHANGED and not getattr(
+                event, "runtime_global", False
+            ):
+                # An ownerless switch on a shared runtime is a co-tenant's, not this step's.
                 await self._switch(event)
             elif kind == CONTEXT_EVENT_TOOL_RESULT and call_id:
                 # Held for one event: the parser emits a frame's result before its title.
