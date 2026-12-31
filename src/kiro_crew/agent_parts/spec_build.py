@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -331,69 +330,31 @@ def _extra_mcp_servers() -> dict[str, dict]:
     return healed
 
 
-def _is_removed_install_path(stored: object, shipped: object) -> bool:
-    """True when *stored* is an edition env path into an install that is gone.
-
-    The spec keeps no record of which env values a gateway wrote, so this asks
-    whether *stored* is what an earlier build's edition would have written: the
-    *shipped* path with one versioned install folder swapped for another. Both
-    are absolute and the same depth, and they differ in exactly one component.
-    That component is a folder above the last one (so the relative path under
-    both install roots is the same), its name carries a digit on both sides (a
-    version), and the old folder is missing, with no link on the way to it,
-    while the shipped path exists. A
-    value the user set rarely has that shape, and one that does names a folder
-    an update deleted, so the server could not use it.
-    shortcut: matches a one-folder version bump only; record the written keys if
-    an edition's paths ever change in two folders at once.
-    """
-    if not (isinstance(stored, str) and isinstance(shipped, str)) or stored == shipped:
-        return False
-    if not (os.path.isabs(stored) and os.path.isabs(shipped)):
-        return False
-    old_parts, new_parts = Path(stored).parts, Path(shipped).parts
-    if len(old_parts) != len(new_parts):
-        return False
-    differing = [i for i, (a, b) in enumerate(zip(old_parts, new_parts)) if a != b]
-    if len(differing) != 1 or differing[0] == len(old_parts) - 1:
-        return False
-    i = differing[0]
-    if not all(any(c.isdigit() for c in part) for part in (old_parts[i], new_parts[i])):
-        return False
-    # The old folder must be gone as a directory entry, not merely unresolvable:
-    # each step down to it is ``lstat``-ed, so a link (one to an offline drive
-    # included) on the way, or a status that cannot be read (a path the OS
-    # refuses, such as one holding a NUL, included), keeps the value.
-    for depth in range(1, i + 2):
-        try:
-            st = os.lstat(Path(*old_parts[:depth]))
-        except FileNotFoundError:
-            return os.path.exists(shipped)
-        except (OSError, ValueError):
-            return False
-        if stat.S_ISLNK(st.st_mode):
-            return False
-    return False
-
-
 def _refresh_edition_servers(mcp: dict, extra_servers: dict[str, dict]) -> None:
     """Bring the edition's MCP servers in *mcp* up to date, in place.
 
     Seed a missing entry whole. On an existing entry the edition owns the
     invocation (``command``/``args``, which can name a versioned interpreter that
     a later install deletes), so refresh those. It also owns the env keys it
-    ships: one the entry lacks is restored (a same-named hand-added server could
-    replace the whole env, and the server then runs without what the edition
-    needs), and one still holding a path into a removed install takes the
-    shipped value (:func:`_is_removed_install_path`), while any other value the
-    user set is kept. Every other key the user set (autoApprove, disabled, ...)
-    is kept. A non-object entry (null included) occupies the name as the user's
-    and is left alone. *extra_servers* is :func:`_extra_mcp_servers`'s answer;
-    standalone contributes {} (unchanged).
+    ships and wrote: one the entry lacks is restored (a same-named hand-added
+    server could replace the whole env, and the server then runs without what
+    the edition needs), and one still holding the value an earlier rebuild wrote
+    there (:data:`~kiro_crew.mcp_provenance.EDITION_ENV_KEY`) takes the shipped
+    value, so a path into a removed install follows the edition to the new one.
+    Any other value the user set is kept, and so is every other key the user set
+    (autoApprove, disabled, ...). A non-object entry (null included) occupies the
+    name as the user's and is left alone. *extra_servers* is
+    :func:`_extra_mcp_servers`'s answer; standalone contributes {} (unchanged).
     """
+    from kiro_crew.mcp_provenance import EDITION_ENV_KEY, edition_env_record
+
     for name, extra_spec in extra_servers.items():
+        extra_env = extra_spec.get("env")
+        shipped_env = extra_env if isinstance(extra_env, dict) else {}
         if name not in mcp:
             mcp[name] = dict(extra_spec)
+            if shipped_env:
+                mcp[name][EDITION_ENV_KEY] = dict(shipped_env)
             continue
         entry = mcp[name]
         if not isinstance(entry, dict):
@@ -407,18 +368,26 @@ def _refresh_edition_servers(mcp: dict, extra_servers: dict[str, dict]) -> None:
         from kiro_crew.agent_spec_mcp_helpers import reconcile_edition_helper
 
         reconcile_edition_helper(entry, extra_spec, own_helper=False)
-        extra_env = extra_spec.get("env")
-        if not (isinstance(extra_env, dict) and extra_env):
+        written_before = edition_env_record(entry)
+        entry.pop(EDITION_ENV_KEY, None)
+        if not shipped_env:
             continue
         user_env = entry.get("env")
         if user_env is None:
-            entry["env"] = dict(extra_env)
+            entry["env"] = dict(shipped_env)
+            entry[EDITION_ENV_KEY] = dict(shipped_env)
         elif isinstance(user_env, dict):
-            merged = {**extra_env, **user_env}
-            for key, shipped in extra_env.items():
-                if _is_removed_install_path(merged[key], shipped):
+            merged = {**shipped_env, **user_env}
+            written: dict[str, Any] = {}
+            for key, shipped in shipped_env.items():
+                if key not in user_env or (
+                    key in written_before and user_env[key] == written_before[key]
+                ):
                     merged[key] = shipped
+                    written[key] = shipped
             entry["env"] = merged
+            if written:
+                entry[EDITION_ENV_KEY] = written
 
 
 def _prompt_path() -> Path:

@@ -48,6 +48,7 @@ from kiro_crew.mcp_cleanup import (
     mcp_server_muted_in_any_store,
 )
 from kiro_crew.mcp_oauth_projection import registry_withheld
+from kiro_crew.mcp_provenance import EDITION_ENV_KEY
 
 logger = logging.getLogger("kiro_crew.acp.kas_agents")
 
@@ -434,6 +435,9 @@ def _project_mcp_servers(
             continue
         projected = {k: v for k, v in entry.items() if k not in _WRAPPER_MARKERS}
         projected.pop("autoApprove", None)
+        # Crew's own record of the env values it wrote: no setting of the server's,
+        # and left on it would keep the server off the session-level array.
+        projected.pop(EDITION_ENV_KEY, None)
         if mcp_entry_is_remote(entry):
             # KAS starts any entry that carries a command as a local process.
             projected.pop("command", None)

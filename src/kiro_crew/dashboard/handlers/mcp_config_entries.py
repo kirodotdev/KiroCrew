@@ -90,6 +90,7 @@ def _for_another_file(entry: dict) -> dict:
     from kiro_crew.mcp_provenance import (  # noqa: PLC0415
         COPIED_KEY,
         DERIVED_KEY,
+        EDITION_ENV_KEY,
         MISSING_KEY,
         SOURCE_KEY,
         WITHHELD_KEY,
@@ -98,7 +99,15 @@ def _for_another_file(entry: dict) -> dict:
     )
 
     spec = source_view(entry) if is_missing_mute(entry) else entry
-    left_out = {"disabled", DERIVED_KEY, WITHHELD_KEY, MISSING_KEY, SOURCE_KEY, COPIED_KEY}
+    left_out = {
+        "disabled",
+        DERIVED_KEY,
+        WITHHELD_KEY,
+        MISSING_KEY,
+        SOURCE_KEY,
+        COPIED_KEY,
+        EDITION_ENV_KEY,
+    }
     return {k: v for k, v in spec.items() if k not in left_out}
 
 

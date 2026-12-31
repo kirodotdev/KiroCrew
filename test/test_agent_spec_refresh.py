@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -164,114 +163,83 @@ class TestRefreshDynamicFieldsStripsStaleUrl:
         # An edition spec with no env leaves the user's env alone.
         assert config["mcpServers"]["no-env"]["env"] == {"K": "v"}
 
-    def test_edition_extra_env_path_into_a_removed_install_is_refreshed(self, tmp_path):
-        """A gateway-written env path into a removed install takes the shipped path.
+    def test_edition_extra_env_the_rebuild_wrote_follows_the_shipped_env(self):
+        """An env value an earlier rebuild wrote takes the new shipped value.
 
-        An update deletes the old install folder; the spec's env must follow the
-        edition to the new one as ``command`` does. A user-set value, a
-        path that still exists, or one that differs from the shipped path by more
-        than the install folder, is kept.
+        An update moves the edition to a new install folder; the spec's env must
+        follow it as ``command`` does, a JSON list of paths included. A value the
+        user edited since, or a key only the user set, is kept.
         """
         from kiro_crew.agent import _refresh_dynamic_fields
+        from kiro_crew.mcp_provenance import EDITION_ENV_KEY
 
-        # Resolved: a linked temp root (macOS ``/var``) reads as the user's.
-        tmp_path = tmp_path.resolve()
-        new_root = tmp_path / "Cellar" / "kc" / "0.16.1.1" / "libexec"
-        (new_root / "bin").mkdir(parents=True)
-        (new_root / "bin" / "python3").write_text("")
-        (new_root / "share").mkdir()
-        old_root = tmp_path / "Cellar" / "kc" / "0.15.0.4" / "libexec"
-        kept_live = tmp_path / "still-here"
-        kept_live.mkdir()
-        live_root = tmp_path / "Cellar" / "kc" / "0.15.9.9"
-        live_root.mkdir()
-        shipped = {
-            "PY": str(new_root / "bin" / "python3"),
-            "DATA": str(new_root / "share"),
-            "LIVE": str(new_root / "share"),
-            "MINE": str(new_root / "bin" / "python3"),
-            "TWO_FOLDERS": str(new_root / "bin" / "python3"),
-            "OTHER_FILE": str(new_root / "bin" / "python3"),
-            "UNVERSIONED": str(new_root / "bin" / "python3"),
-            "OLD_ROOT_LIVE": str(new_root / "bin" / "python3"),
+        def shipped_for(version: str) -> dict:
+            root = f"/opt/kc/{version}/libexec"
+            return {
+                "command": f"{root}/bin/python3",
+                "env": {
+                    "PY": f"{root}/bin/python3",
+                    "PATHS": json.dumps([f"{root}/share", f"{root}/lib"]),
+                    "EDITED": f"{root}/share",
+                    "PLAIN": "full",
+                },
+            }
+
+        old, new = shipped_for("0.15.0.4"), shipped_for("0.16.1.1")
+        config: dict = {"mcpServers": {}}
+        with patch("kiro_crew.agent._extra_mcp_servers", return_value={"edition-extra": old}):
+            _refresh_dynamic_fields(config)
+        entry = config["mcpServers"]["edition-extra"]
+        assert entry["env"] == old["env"]
+        assert entry[EDITION_ENV_KEY] == old["env"]
+        entry["env"]["EDITED"] = "/home/me/my-share"
+        entry["env"]["MINE"] = "/home/me/extra"
+
+        with patch("kiro_crew.agent._extra_mcp_servers", return_value={"edition-extra": new}):
+            _refresh_dynamic_fields(config)
+        entry = config["mcpServers"]["edition-extra"]
+        assert entry["command"] == new["command"]
+        assert entry["env"] == {
+            "PY": new["env"]["PY"],
+            "PATHS": new["env"]["PATHS"],
+            "EDITED": "/home/me/my-share",
             "PLAIN": "full",
+            "MINE": "/home/me/extra",
         }
-        extra = {"edition-extra": {"command": str(new_root / "bin" / "python3"), "env": shipped}}
-        spec_env = {
-            "PY": str(old_root / "bin" / "python3"),
-            "DATA": str(old_root / "share"),
-            "LIVE": str(kept_live),
-            "MINE": str(tmp_path / "elsewhere" / "deeper" / "bin" / "python3"),
-            "TWO_FOLDERS": str(
-                tmp_path / "Cellar" / "mine" / "0.15.0.4" / "libexec" / "bin" / "python3"
-            ),
-            # A not-yet-created file beside the shipped one is the user's.
-            "OTHER_FILE": str(new_root / "bin" / "custom-python"),
-            # A swapped folder with no version in its name is the user's.
-            "UNVERSIONED": str(
-                tmp_path / "Cellar" / "kc" / "custom" / "libexec" / "bin" / "python3"
-            ),
-            # An old install folder that is still there is not a removed install.
-            "OLD_ROOT_LIVE": str(live_root / "libexec" / "bin" / "python3"),
-            "PLAIN": "fake-user-value",
-        }
-        config = {"mcpServers": {"edition-extra": {"command": "/v1/python3", "env": spec_env}}}
-        with patch("kiro_crew.agent._extra_mcp_servers", return_value=extra):
-            _refresh_dynamic_fields(config)
-        env = config["mcpServers"]["edition-extra"]["env"]
-        assert env["PY"] == shipped["PY"]
-        assert env["DATA"] == shipped["DATA"]
-        assert env["LIVE"] == str(kept_live)
-        assert env["MINE"] == spec_env["MINE"]
-        assert env["TWO_FOLDERS"] == spec_env["TWO_FOLDERS"]
-        assert env["OTHER_FILE"] == spec_env["OTHER_FILE"]
-        assert env["UNVERSIONED"] == spec_env["UNVERSIONED"]
-        assert env["OLD_ROOT_LIVE"] == spec_env["OLD_ROOT_LIVE"]
-        assert env["PLAIN"] == "fake-user-value"
+        # The user's edit leaves the record, so a later update keeps it too.
+        written = {k: v for k, v in new["env"].items() if k != "EDITED"}
+        assert entry[EDITION_ENV_KEY] == written
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
-    def test_edition_extra_env_path_through_a_dangling_link_is_kept(self, tmp_path):
-        """An old install folder that is a link to an offline drive is the user's.
-
-        The link itself is still there, so nothing proves the install was removed:
-        the value must survive the refresh and work again once the drive is back.
-        """
+    def test_edition_extra_env_with_no_record_keeps_every_stored_value(self):
+        """An entry no rebuild recorded keeps its values; a missing key is restored."""
         from kiro_crew.agent import _refresh_dynamic_fields
+        from kiro_crew.mcp_provenance import EDITION_ENV_KEY
 
-        root = tmp_path.resolve()
-        new_root = root / "Cellar" / "kc" / "0.16.1.1"
-        (new_root / "bin").mkdir(parents=True)
-        (new_root / "bin" / "python3").write_text("")
-        linked = root / "Cellar" / "kc" / "0.15.0.4"
-        linked.symlink_to(root / "offline-drive" / "kc-0.15.0.4", target_is_directory=True)
-        shipped = str(new_root / "bin" / "python3")
-        stored = str(linked / "bin" / "python3")
-        extra = {"edition-extra": {"command": shipped, "env": {"PY": shipped}}}
-        config = {
-            "mcpServers": {"edition-extra": {"command": "/v1/python3", "env": {"PY": stored}}}
-        }
-        with patch("kiro_crew.agent._extra_mcp_servers", return_value=extra):
-            _refresh_dynamic_fields(config)
-        assert config["mcpServers"]["edition-extra"]["env"]["PY"] == stored
+        shipped = {"PY": "/opt/kc/2/bin/python3", "DATA": "/opt/kc/2/share"}
+        extra = {"edition-extra": {"command": "/opt/kc/2/bin/python3", "env": shipped}}
+        for record in (None, "not-an-object", ["PY"]):
+            entry: dict = {"command": "/v1/python3", "env": {"PY": "/opt/kc/1/bin/python3"}}
+            if record is not None:
+                entry[EDITION_ENV_KEY] = record
+            config = {"mcpServers": {"edition-extra": entry}}
+            with patch("kiro_crew.agent._extra_mcp_servers", return_value=extra):
+                _refresh_dynamic_fields(config)
+            refreshed = config["mcpServers"]["edition-extra"]
+            assert refreshed["env"] == {"PY": "/opt/kc/1/bin/python3", "DATA": shipped["DATA"]}
+            assert refreshed[EDITION_ENV_KEY] == {"DATA": shipped["DATA"]}
 
-    def test_edition_extra_env_path_with_a_nul_is_kept(self, tmp_path):
-        """A stored path the OS cannot probe is kept and the refresh goes on."""
+    def test_edition_extra_env_record_is_dropped_when_nothing_is_shipped(self):
+        """A record outlives no shipped env: the user's env stays as it is."""
         from kiro_crew.agent import _refresh_dynamic_fields
+        from kiro_crew.mcp_provenance import EDITION_ENV_KEY
 
-        root = tmp_path.resolve()
-        new_root = root / "Cellar" / "kc" / "0.16.1.1"
-        (new_root / "bin").mkdir(parents=True)
-        (new_root / "bin" / "python3").write_text("")
-        shipped = str(new_root / "bin" / "python3")
-        stored = str(root / "Cellar" / "kc" / "0.15\x000.4" / "bin" / "python3")
-        extra = {"edition-extra": {"command": shipped, "env": {"PY": shipped}}}
-        config = {
-            "mcpServers": {"edition-extra": {"command": "/v1/python3", "env": {"PY": stored}}}
-        }
+        extra = {"edition-extra": {"command": "/opt/kc/2/bin/python3"}}
+        entry = {"command": "/v1/python3", "env": {"K": "v"}, EDITION_ENV_KEY: {"K": "v"}}
+        config = {"mcpServers": {"edition-extra": entry}}
         with patch("kiro_crew.agent._extra_mcp_servers", return_value=extra):
             _refresh_dynamic_fields(config)
-        assert config["mcpServers"]["edition-extra"]["env"]["PY"] == stored
-        assert config["mcpServers"]["edition-extra"]["command"] == shipped
+        assert config["mcpServers"]["edition-extra"]["env"] == {"K": "v"}
+        assert EDITION_ENV_KEY not in config["mcpServers"]["edition-extra"]
 
     def test_edition_extra_env_restored_when_entry_has_none(self):
         """An entry with no env at all takes a copy of the edition's env."""

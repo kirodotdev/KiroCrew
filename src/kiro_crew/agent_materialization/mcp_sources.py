@@ -58,6 +58,7 @@ from kiro_crew.mcp_gateway.secret_uri import (
 from kiro_crew.mcp_provenance import (
     COPIED_KEY,
     DERIVED_KEY,
+    EDITION_ENV_KEY,
     MISSING_KEY,
     SOURCE_KEY,
     WITHHELD_KEY,
@@ -942,12 +943,18 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 # the store's own env keys win, but a same-named store entry
                 # must not drop the keys the server needs to run as shipped.
                 # Merged over the SHIPPED env, not the previous spec's, so a key
-                # the store's env leaves out drops out of the spec.
+                # the store's env leaves out drops out of the spec. The keys taken
+                # from the shipped env are recorded as the rebuild's own
+                # (EDITION_ENV_KEY), so they follow it when it changes.
                 store_env = spec.get("env")
                 if name in edition_names and isinstance(store_env, dict):
                     shipped_env = edition_servers[name].get("env")
                     if isinstance(shipped_env, dict):
                         mcps[name]["env"] = {**shipped_env, **store_env}
+                        written = {k: v for k, v in shipped_env.items() if k not in store_env}
+                        mcps[name].pop(EDITION_ENV_KEY, None)
+                        if written:
+                            mcps[name][EDITION_ENV_KEY] = written
             else:
                 mcps[name] = {**spec, COPIED_KEY: True}
     # A stamp a user file carries (a hand copy of a rendered entry) is not

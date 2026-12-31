@@ -218,6 +218,21 @@ and never while one of those files cannot be read. It is recorded, never inferre
 an entry the user wrote carries no stamp and is never removed, which is also why a
 copy an older build made stays. See `docs/architecture/mcp.md`, "Merge order".
 
+## Edition env provenance in the rendered spec
+
+An edition server's shipped `env` can name a versioned install folder, and the
+rebuild refreshes the spec on top of itself, so a value it wrote cannot be told
+from one the user set by looking at it. `"x-kirocrew-edition-env"`
+(`mcp_provenance.EDITION_ENV_KEY`) records each env key the rebuild took from the
+shipped env and the value it wrote (`agent_parts/spec_build.py`,
+`_refresh_edition_servers`, and the store merge in `mcp_sources.py`). The next
+refresh gives a key whose value still matches its record the current shipped
+value; an edited value drops out of the record and is kept from then on. An
+entry with no record (one an older build wrote) keeps every stored value. Like
+the other keys it is not launch input (`mcp_cleanup.NOT_LAUNCH_KEYS`,
+`session_mcp._NATIVE_INERT_KEYS`), the alias comparison and the dashboard's view
+drop it, and the KAS projection does not send it.
+
 ## What this is not
 
 - Not token custody or OAuth grant ownership — see `mcp-oauth-ownership.md`.

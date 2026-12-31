@@ -137,6 +137,25 @@ MOUNT_ONLY_KEY = "x-kirocrew-mount-only"
 # asks for every tool of the server and never runs one of these unasked.
 ASK_TOOLS_KEY = "x-kirocrew-ask-tools"
 
+# A NINTH reserved key, on an edition server's entry in the rendered agent spec:
+# the ``env`` keys the rebuild itself wrote there from the edition's shipped env,
+# each with the value it wrote. A key whose value is still that value is the
+# rebuild's and follows the shipped env when it changes (a new install folder,
+# say); a key the user set, or edited since, is not listed and keeps its value.
+# Only ever lets the rebuild REPLACE a value with the edition's own, so a hand
+# planted record costs that entry alone.
+EDITION_ENV_KEY = "x-kirocrew-edition-env"
+
+
+def edition_env_record(entry: Any) -> dict[str, Any]:
+    """The env values *entry*'s :data:`EDITION_ENV_KEY` says the rebuild wrote.
+
+    Anything but an object reads as no record, so the entry keeps today's
+    behaviour: every stored value is kept.
+    """
+    record = entry.get(EDITION_ENV_KEY) if isinstance(entry, dict) else None
+    return dict(record) if isinstance(record, dict) else {}
+
 
 def ask_tools(entry: Any) -> list[str] | None:
     """The tools a stamped store *entry* keeps on Ask, or ``None`` when it holds no list."""

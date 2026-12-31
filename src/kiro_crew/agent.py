@@ -130,7 +130,6 @@ from kiro_crew.agent_parts.spec_build import (
     _extra_mcp_servers,
     _hook_diagnostic,
     _is_managed_prompt_pointer,
-    _is_removed_install_path,
     _json_object_or_empty,
     _load_crew_config,
     _load_json,

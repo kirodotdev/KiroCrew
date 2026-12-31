@@ -1048,12 +1048,15 @@ Wired sites:
   that env (minus a key holding a `secret://` reference, which only the gateway
   resolves); the dynamic refresh also re-pins an existing entry's
   `command`/`args`, puts back any `env` key the edition ships that the entry
-  lacks, replaces a shipped key whose value is still a path into a removed
-  install (`_is_removed_install_path`: the existing shipped path with one
-  versioned folder above the file swapped for one that is gone, with no link
-  on the way to it), keeps any
-  other value the user set, and
-  keeps its other keys. A
+  lacks, replaces a shipped key whose value is still the one an earlier
+  rebuild wrote there (the entry's `x-kirocrew-edition-env` record,
+  `mcp_provenance.EDITION_ENV_KEY`, which names each env key the rebuild took
+  from the shipped env and the value it wrote; the store merge in
+  `mcp_sources.py` records the shipped keys it keeps too), so a path into a
+  removed install follows the edition to the new one, keeps any other value the
+  user set (an entry with no record keeps every stored value), and keeps its
+  other keys. The record is Kiro Crew bookkeeping: it is not launch input
+  (`mcp_cleanup.NOT_LAUNCH_KEYS`) and is not sent to KAS. A
   server first
   supplied on an existing spec gains its `@name` ref in `tools` once
   (`agent_materialization/guide_platform.py`, `grant_edition_refs_once`).
