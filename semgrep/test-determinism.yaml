@@ -236,32 +236,6 @@ rules:
       category: correctness
       subcategory: test-determinism
 
-  - id: kirocrew.test-hex-fragment-absent-from-dump
-    patterns:
-      - pattern: |
-          "$S" not in json.dumps(...)
-      - metavariable-regex:
-          metavariable: $S
-          # Bound with or without its quotes, depending on the engine version.
-          regex: ^["']?[0-9a-fA-F]{1,8}["']?$
-    paths:
-      include:
-        - test/**
-        - src/kiro_crew/apps/builtins/**/tests/**
-        - src/kiro_crew/apps/builtins/**/*_tests/**
-        - src/kiro_crew/crew_image/**/*_tests/**
-        - conftest.py
-    message: >
-      A short digit or hex string turns up inside a random hex, uuid or
-      token id in the dump by chance, so this absence check goes red about
-      once in a few thousand runs. Pick a value no id can hold (a space, a
-      letter past f), or replace each id with a fixed stand-in first (D6).
-    severity: ERROR
-    languages: [python]
-    metadata:
-      category: correctness
-      subcategory: test-determinism
-
   - id: kirocrew.test-shared-tmp-dir
     pattern-either:
       # mkdtemp in any spelling: `tempfile.mkdtemp`, an imported `mkdtemp`

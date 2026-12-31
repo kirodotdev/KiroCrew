@@ -35,8 +35,8 @@ AS_OWNER = {"X-Test-User": OWNER}
 AS_APP = {"X-Test-User": "notely", "X-Test-App": "notely"}
 LIST = "/v1/crew/owner/approvals"
 SLOT = "selected"
-# What a flag reason quotes of the call. Spaces and letters past ``f``: no ``apr_`` hex
-# id or other random id in a row can hold it by chance (D6).
+# What a flag reason quotes of the call. It holds spaces, so no ``apr_`` hex id or other
+# random id in a row can hold it by chance (D6).
 QUOTED = "rm the quoted call"
 
 

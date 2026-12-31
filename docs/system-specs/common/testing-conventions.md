@@ -99,8 +99,8 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   `unallocatable_pids()` in `kiro_crew.testing.ids`). A substring absence check over
   a payload that carries random ids first replaces each id, matched by its exact
   shape, with a fixed stand-in: a short fragment turns up inside a random id by chance.
-  When the test picks the "must not appear" value itself, pick one no random id can
-  hold (a space, or a letter past `f`), never a short run of digits or hex.
+  When the test picks the "must not appear" value itself, pick a phrase with a space
+  in it: no hex, uuid or url-safe id can hold one. Never a short run of digits or hex.
   [Class 1](#1-nondeterministic-input).
 - **D7. No upper bound on a measured duration, rate or sample count, except a lost-run
   bound or a lower bound.** Assert the work, the schedule or the order. A wait's
@@ -4648,11 +4648,12 @@ When the test picks the value that must not appear, the cheaper fix is a value n
 can hold. An approval id is `apr_` and `secrets.token_hex(16)`: a four-digit string is
 inside one in about 2,200, so `test_crew_api_approvals.py` saw a flag reason that
 quoted `1234` "leak" when it was only the id (`apr_...234cfdf80`). The reason now
-quotes `QUOTED = "rm the quoted call"`: its spaces and its letters past `f` fit no
-hex, uuid or url-safe id. Keep the stand-in replacement above for a value the scenario
-fixes, such as a credential half. `kirocrew.test-hex-fragment-absent-from-dump`
-(`semgrep/test-determinism.yaml`) refuses a new `assert "<1-8 hex chars>" not in
-json.dumps(...)`.
+quotes `QUOTED = "rm the quoted call"`: the spaces are outside the hex, uuid and
+url-safe alphabets, so no id can hold it. A letter outside one alphabet is not enough:
+`apr_` holds `r`, and a url-safe id holds any letter. Keep the stand-in replacement
+above for a value the scenario fixes, such as a credential half. No lint rule refuses
+the short shape: the same `"403" not in json.dumps(body)` is sound over a fixed payload,
+and a pattern cannot tell the two apart.
 
 **The host is an input too, and a PID is the one that catches people.** `999999` is
 not an impossible PID: Linux `pid_max` is 4194304, so on a long-running host it names
