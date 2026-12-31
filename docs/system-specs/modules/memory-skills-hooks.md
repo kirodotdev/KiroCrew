@@ -7687,6 +7687,8 @@ where it is off is not told to pin anything.
   code learns a chat's store and mode: the store its execution record names; with no
   record, Global when the line names no store; a line naming a store with no record
   behind it, or a record that cannot be read, is `binding_unknown`, never Global. It
+  reads the chat's line once and takes the execution record from that same line
+  (`execution_context.read_session_execution_from`). It
   also refuses a chat whose memory a replacement provider serves. The route, the tool,
   both sends, the fork (parent and child) and the migration all take it, and the kind
   is checked again at every send, so a chat connected to a channel after it pinned
@@ -13190,7 +13192,7 @@ importable from `kiro_crew.context`:
 | `turn_message_skills.py` | The turn's trigger-matched skill bodies and pointer lines, their dedup and delivery audit (`append_triggered_skills`, called from `build_message`) |
 | `agent_spec.py` | the agent prompt (`_resolve_agent_prompt`, `_load_agent_prompt`, `_read_prompt_file`), its templates and the per-session readings they resolve to (`_session_reading`), and the agent-spec reads (`_read_include_crew_context`, `_read_include_cross_session_context`, `_load_steering_resources`, `steering_target_admissible`) |
 | `delivery_records.py` | per-session records of what a session was already sent: the shown-lesson record's upkeep and the sent skill bodies with their per-turn undo (`rollback_skill_bodies`, `commit_skill_bodies`), and the read of the dashboard-tab sub-agent notices a channel turn's build carries, whose settle call goes to the list that turn owns (`_read_tab_notices`); and the per-session, per-sender record of the `[SLACK SENDER]` block a Slack-driven turn was sent (`slack_sender_due`), settled by the same two calls |
-| `member_gates.py` | the member desk and dispatch gates (`_desk_withheld`, `_member_dispatch_held`) and the builder's entry points into `member.py` (`_build_member_section`, `_build_v2_essentials`) |
+| `member_gates.py` | the member desk and dispatch gates (`_desk_withheld`, `_member_dispatch_held`) and the builder's entry points into `member.py` (`_build_member_section`, `_build_v2_essentials`); `_build_v2_essentials` opens the build's one managed root table scope and one `build_reuse.one_build` block ([providers](providers.md) "Managed-source root checks") |
 
 At module scope an owner imports only its sibling owners and type-checking-only
 names; any other Kiro Crew import is function-local. An owner defines no async function
