@@ -1157,6 +1157,25 @@ class DecidedBy2(BaseModel):
     """
 
 
+class Marks(BaseModel):
+    """
+    Amendment, 2026-12-31, proposed: what the approval card warns of beside the tool. Show it before you ask for an answer. Null when the card warns of nothing. A gateway from before this field leaves it out, so read its absence as null.
+    """
+
+    aws_first_use: bool
+    """
+    The first use of an AWS account and role, which `arguments.input` names.
+    """
+    cannot_be_undone: str | None
+    """
+    Why the cloud command cannot be undone. Null for any other call.
+    """
+    safety_flagged: bool
+    """
+    The engine's own safety check found the call unsafe and left it to the person. Why is only on the chat's own card, since those words quote the call.
+    """
+
+
 class OwnerApprovalCrew(BaseModel):
     """
     Amendment, 2026-12-23, proposed: fields added by Crew. Kept in memory only, so each is null on a record from before a gateway restart.
@@ -1165,6 +1184,10 @@ class OwnerApprovalCrew(BaseModel):
     chat: str | None
     """
     The id GET /v1/crew/chats lists the chat of the request under. Null when no chat raised it, and when the list leaves the chat out or the chat was cleared or closed since.
+    """
+    marks: Marks | None = None
+    """
+    Amendment, 2026-12-31, proposed: what the approval card warns of beside the tool. Show it before you ask for an answer. Null when the card warns of nothing. A gateway from before this field leaves it out, so read its absence as null.
     """
     options: list[ApprovalOption] | None
     """

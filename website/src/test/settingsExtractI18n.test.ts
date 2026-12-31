@@ -35,11 +35,11 @@ describe('settingsExtract — i18n-aware label resolution', () => {
     const { entries } = extractFromSource(
       `<SettingsSelect
          label={t('settings.display.language.label')}
-         description={t('settings.display.language.description')}
+         description={t('pages.settings.chatPanel.background_compaction_cost')}
          value={x} onChange={f} />`,
       FILE,
     )
-    expect(entries[0].description).toBe('Language for the dashboard interface.')
+    expect(entries[0].description).toBe('Each summary uses credits.')
   })
 
   it('accepts double quotes and inner whitespace in the t() call', () => {
@@ -89,7 +89,7 @@ describe('settingsExtract — i18n-aware label resolution', () => {
     const { entries } = extractFromSource(
       `<SettingsInput type="time"
          label={sunDecides ? i18nT('pages.settings.displayPanel.theme_schedule_light_from_fallback') : i18nT('pages.settings.displayPanel.theme_schedule_light_from')}
-         hint={sunDecides ? i18nT('pages.settings.displayPanel.theme_schedule_fixed_fallback_hint') : i18nT('pages.settings.displayPanel.theme_schedule_light_from_hint')}
+         hint={sunDecides ? i18nT('pages.settings.browserPanel.cred_domains_tip') : i18nT('pages.settings.computerUsePanel.more_tokens_tip')}
          value={x} onChange={f} configKey="dashboard.theme_schedule_light" />`,
       FILE,
     )
@@ -97,23 +97,23 @@ describe('settingsExtract — i18n-aware label resolution', () => {
     expect(entries[0]).toMatchObject({
       label: 'Light from',
       labelKey: 'pages.settings.displayPanel.theme_schedule_light_from',
-      hint: "Scheduled mode switches to light at this time, in this device's time zone.",
+      hint: 'A higher number uses more tokens.',
       configKey: 'dashboard.theme_schedule_light',
     })
   })
 
   it('reads a hint hidden under a condition as its plain (else) key', () => {
-    // Content Width drops its info tip in the phone layout; off the phone the
-    // row keeps it, so palette search and the agent registry keep it too.
+    // A tip dropped in one layout stays on the row in the other, so palette
+    // search and the agent registry keep it.
     const { entries } = extractFromSource(
       `<SettingsButtonGroup
          label={i18nT('settings.display.language.label')}
-         hint={phoneLayout ? undefined : i18nT('pages.settings.chatPanel.compact_is_the_original_view_comfortable_and_ful')}
+         hint={phoneLayout ? undefined : i18nT('pages.settings.computerUsePanel.more_tokens_tip')}
          value={x} onChange={f} />`,
       FILE,
     )
     expect(entries).toHaveLength(1)
-    expect(entries[0].hint).toBe('Compact is the original view. Comfortable and Full use more screen space.')
+    expect(entries[0].hint).toBe('A higher number uses more tokens.')
   })
 
   it('still skips a label hidden under a condition', () => {

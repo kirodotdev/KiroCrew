@@ -25,10 +25,11 @@ from typing import Any, Protocol
 
 from kiro_crew.channel_host import chat_gone, inbox_worker, wake_batch, wake_owed, wake_rights
 from kiro_crew.channel_host.wake_notes import WakeNotes
+from kiro_crew.channel_host.wake_policy import ClaimPolicy
 from kiro_crew.portable_events.api import Fault, Port
 from kiro_crew.portable_events.worker import Message, NotNow
 from kiro_crew.scheduling import chat_wakes
-from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
+from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation, denial
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +130,8 @@ class WakeReceiver:
         self._ends: set[asyncio.Task[None]] = set()
         #: The bell notes about closed chats.
         self._notes = WakeNotes()
+        #: The policy check of a schedule's wake when this takes it (``wake_policy``).
+        self._policy = ClaimPolicy(wakes)
         #: The ends of schedule wakes this still owes Scheduling.
         self._owed = wake_owed.OwedEnds(wakes.ended)
         self._find: asyncio.Task[None] | None = None
@@ -536,6 +539,23 @@ class WakeReceiver:
         # A signed event's own id names its send; an unsigned one only its delivery id, which
         # no outside sender can choose.
         settle = str(message.event["id"]) if signed is not None else store_id
+        if await self._policy.applies(chat, message, signed):
+            # Before anything reaches the chat, a closed one included (``wake_policy``).
+            ended = await self._ended_already(settle)
+            if ended is None or isinstance(ended, NotNow):
+                return ended  # Handed over again: never judged nor run a second time.
+            judged = await self._policy.judge(chat, message)
+            if isinstance(judged, NotNow):
+                return judged
+            if judged:
+                await self._settle(
+                    chat, settle, message.event, signed=True, turn=False, outcome=denial(judged)
+                )
+                if state is not None and await asyncio.to_thread(self.bot_is_deleted, chat):
+                    # A deleted Bot's repeating schedules go, as its dropped wakes' do.
+                    due = chat_wakes.due_of(message.event, time.time())
+                    await self._forget(chat, state, time.time() - due)
+                return None
         if state is not None and await asyncio.to_thread(self.bot_is_deleted, chat):
             return await self._drop_for_deleted_bot(chat, message, crew, settle, signed is not None)
         # An outside sender's event is shown by the inbox's own formatter, whole.
@@ -602,6 +622,18 @@ class WakeReceiver:
         said = _own_words(message, crew)
         await self._notes.tell(state, chat, message.delivery_id, due=due, said=said)
         return left
+
+    async def _ended_already(self, event_id: str) -> NotNow | None | bool:
+        """For a schedule wake *event_id* handed over again: None to drop it when its end is
+        reported (its job's last end), a ``NotNow`` while an end of it is owed (dropped at a
+        later look, once reported; an owed file that cannot be read waits too), else False.
+        So a refusal saved before its ack is neither judged nor run a second time."""
+        rows = self._wakes.pending.rows if self._wakes.pending is not None else {}
+        if any(row.ended == event_id and not row.pending for row in rows.values()):
+            return None
+        if await self._owed.owes({event_id}):
+            return NotNow("its end is not reported yet")
+        return False
 
     async def _drop_for_deleted_bot(
         self, chat: Conversation, message: Message, crew: bool, settle: str, signed: bool

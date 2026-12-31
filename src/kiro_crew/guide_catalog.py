@@ -64,6 +64,7 @@ import functools
 import json
 import logging
 import re
+import sys
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -146,6 +147,26 @@ _UI_AUTO_INDEX_PATH = served_dist.dist_dir() / "ui-index.auto.json"
 #: Ceiling on the auto tier file this module reads (the find_ui loader's own).
 _UI_AUTO_MAX_BYTES = 8 * 1024 * 1024
 _T = TypeVar("_T")
+
+
+def _ui_index_payload(*, digest: bool = False) -> Any:
+    """The packaged UI index, parsed: the very object ``find_ui`` already holds when it
+    read this file as it is now (``ui_index.held_raw``), else read here, so a chat
+    server's first ``find_ui`` parses the megabyte once, not once per reader below.
+    *digest*: with its ``input_digest`` (``parse_index_text``). Read only: callers keep
+    what they derive, never change it. Raises ``OSError`` or ``ValueError`` as a read does.
+    """
+    loaded = sys.modules.get("kiro_crew.ui_index")  # no index is held if it never loaded
+    held_raw = getattr(loaded, "held_raw", None)
+    held = held_raw(_UI_INDEX_PATH) if held_raw is not None else None
+    if held is not None:
+        return held
+    text = _UI_INDEX_PATH.read_text(encoding="utf-8")
+    if not digest:
+        return json.loads(text)
+    from kiro_crew.ui_index import parse_index_text  # noqa: PLC0415  as ui_auto_tier did
+
+    return parse_index_text(text)
 
 
 def _sources_stamp() -> tuple[tuple[str, int | None, int | None], ...]:
@@ -892,7 +913,7 @@ def ui_show_plans() -> dict[str, dict[str, Any]]:
     empty catalog rather than a guess, and a malformed plan is left out.
     """
     try:
-        payload = json.loads(_UI_INDEX_PATH.read_text(encoding="utf-8"))
+        payload = _ui_index_payload()
         locations = payload["locations"]
     except (OSError, ValueError, KeyError, TypeError):
         logger.warning("ui index unreadable; ui.show is unavailable")
@@ -973,14 +994,12 @@ def ui_auto_tier() -> UiAutoTier:
     well-formed single-step plan are kept; ``search-only`` and ``deny`` ones are
     never guidable.
     """
-    from kiro_crew.ui_index import parse_index_text
-
     empty = UiAutoTier("", {}, {})
     try:
         if _UI_AUTO_INDEX_PATH.stat().st_size > _UI_AUTO_MAX_BYTES:
             return empty
         raw = json.loads(_UI_AUTO_INDEX_PATH.read_text(encoding="utf-8"))
-        base = parse_index_text(_UI_INDEX_PATH.read_text(encoding="utf-8"))
+        base = _ui_index_payload(digest=True)
     except (OSError, ValueError):
         return empty
     if not isinstance(raw, dict) or not isinstance(base, dict) or raw.get("artifact") != "auto":
@@ -1042,7 +1061,7 @@ def ui_build_manifest() -> UiBuildManifest:
     """The packaged index's build manifest, read once per file version (:class:`UiBuildManifest`)."""
     empty = UiBuildManifest("", frozenset(), frozenset(), {}, {}, frozenset())
     try:
-        payload = json.loads(_UI_INDEX_PATH.read_text(encoding="utf-8"))
+        payload = _ui_index_payload()
     except (OSError, ValueError):
         return empty
     if not isinstance(payload, dict):
@@ -1178,7 +1197,11 @@ def ui_find_routes() -> tuple[frozenset[str], frozenset[str]]:
         pass
     for path in sources:
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload = (
+                _ui_index_payload()
+                if path == _UI_INDEX_PATH
+                else json.loads(path.read_text(encoding="utf-8"))
+            )
         except (OSError, ValueError):
             continue
         locations = payload.get("locations") if isinstance(payload, dict) else None
@@ -1235,7 +1258,7 @@ def _ui_find_index_facts() -> dict[str, Any]:
         facts: dict[str, Any] = _location_ids_cache["facts"]
         return facts
     try:
-        payload = json.loads(_UI_INDEX_PATH.read_text(encoding="utf-8"))
+        payload = _ui_index_payload()
     except (OSError, ValueError):
         return empty
     locations = payload.get("locations") if isinstance(payload, dict) else None

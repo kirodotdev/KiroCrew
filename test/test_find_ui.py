@@ -356,6 +356,10 @@ def test_a_zh_answer_found_by_a_term_is_labelled_in_chinese() -> None:
                 ("turn off read aloud", "en", "setting:voice.auto-speak-responses"),
                 # The session grid, not the diff layout that also says "split".
                 ("split view", "en", "setting:chat.split-view-session-grid"),
+                # Another row's search words must not take these over.
+                ("where is the model picker", "en", "chat.model-picker"),
+                ("change phone numbers", "en", "setting:channels.allowed-numbers-whatsapp"),
+                ("turn off the Slack code channel", "en", "setting:channels.code-channels-slack"),
             ],
         ),
         *named_cases(

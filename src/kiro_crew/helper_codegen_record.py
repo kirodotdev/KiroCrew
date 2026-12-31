@@ -5,7 +5,9 @@ kiro_crew.helper_codegen_record OUT``, run by the opt-2 fill
 (:mod:`kiro_crew.opt2_pycache`) with the servers' own flags, so each stored value is what
 a server would compile. It imports the modules a server's boot imports
 (:data:`BOOT_MODULES` and every ``mcp_entry.SLIM_SERVERS`` module), as each server start
-does, notes each text their bodies compile and compiles it itself. Exit 0 when OUT is
+does, notes each text their bodies compile and compiles it itself. It also stores the
+committed UI index's search forms (:func:`_ui_forms`), which the guide server's first
+``find_ui`` would otherwise compute. Exit 0 when OUT is
 written, readable by all and writable only by its owner. Kept apart from the reader so
 the servers never load it.
 """
@@ -18,6 +20,7 @@ import marshal
 import os
 import re
 import sys
+from array import array
 from typing import Any
 
 from kiro_crew.helper_codegen import (
@@ -32,7 +35,8 @@ from kiro_crew.helper_codegen import (
 
 #: What a server imports from its start to its first calls, beyond its own module
 #: (``mcp_entry.SLIM_SERVERS``): the boot steps, the platform boot and its first
-#: redaction, and the default speech provider the configuration names.
+#: redaction, the default speech provider the configuration names, and the UI index
+#: and guide catalog the guide server's first ``find_ui`` loads.
 BOOT_MODULES = (
     "kiro_crew.config.loader",
     "kiro_crew.config.validation",
@@ -45,6 +49,8 @@ BOOT_MODULES = (
     "kiro_crew.security.redaction_structured.compat",
     "kiro_crew.speech_providers",
     "kiro_crew.mcp_tools.spawn",
+    "kiro_crew.ui_index",
+    "kiro_crew.guide_catalog",
 )
 
 
@@ -95,6 +101,65 @@ def _record(modules: list[str]) -> tuple[dict[bytes, bytes], list[str]]:
     return values, failed
 
 
+def stored_forms_value(idx: Any) -> tuple[Any, ...]:
+    """``idx.texts`` (a parsed ``ui_index`` index) as plain data for ``marshal``, laid out
+    so that loading it makes few objects that do not live on (each short-lived small
+    object can pin memory the server then keeps): one tuple per ``_Text`` field over the
+    distinct forms, and one array of numbers saying which forms each location has in
+    each locale.
+
+    ``(byte order, locales, norm, compact, cjk, tokens, content, core, term, key, layout)``;
+    ``cjk`` and ``term`` are bytes of 0/1. ``layout``, per location in ``idx.texts``
+    order: how many locales, then per locale its position in ``locales``, how many forms,
+    and each form's position. A form several locations or locales share is stored once.
+    ``ui_index_load._stored_texts`` reads it back.
+    """
+    locales = tuple(idx.labels)
+    where = {locale: n for n, locale in enumerate(locales)}
+    position: dict[int, int] = {}
+    forms: list[Any] = []
+    layout = array("I")
+    for per in idx.texts.values():
+        layout.append(len(per))
+        for locale, row in per.items():
+            layout.extend((where[locale], len(row)))
+            for t in row:
+                n = position.get(id(t))
+                if n is None:
+                    n = position[id(t)] = len(forms)
+                    forms.append(t)
+                layout.append(n)
+    return (
+        sys.byteorder,
+        locales,
+        tuple(t.norm for t in forms),
+        tuple(t.compact for t in forms),
+        bytes(t.cjk for t in forms),
+        tuple(t.tokens for t in forms),
+        tuple(t.content for t in forms),
+        tuple(t.core for t in forms),
+        bytes(t.term for t in forms),
+        tuple(t.key for t in forms),
+        layout.tobytes(),
+    )
+
+
+def _ui_forms() -> dict[bytes, bytes]:
+    """The committed UI index's search forms (``ui_index_load``), as ``find_ui`` in a
+    server would compute them at its first call: one stored value, or none when the
+    index or the code cannot be read."""
+    from kiro_crew import ui_index  # noqa: PLC0415  the recorder only
+
+    text = ui_index.INDEX_PATH.read_text(encoding="utf-8")
+    material = ui_index.forms_material(text)
+    if material is None:
+        return {}
+    idx = ui_index._parse(ui_index.parse_index_text(text))
+    value = stored_forms_value(idx)
+    # nosemgrep: python.lang.security.audit.marshal.marshal-usage -- this recorder's own values
+    return {codegen_key(ui_index._FORMS_KIND, material): marshal.dumps(value)}
+
+
 def build(values: dict[bytes, bytes]) -> bytes:
     """The bytes of a file holding *values*."""
     ident = identity_bytes()
@@ -123,6 +188,10 @@ def main(argv: list[str]) -> int:
         os.nice(10)
 
     values, failed = _record([*BOOT_MODULES, *(module for module, _func in SLIM_SERVERS.values())])
+    try:
+        values.update(_ui_forms())
+    except Exception as exc:  # noqa: BLE001 - the forms are one more entry, never the file
+        failed.append(f"ui index forms: {type(exc).__name__}")
     for line in failed:
         print(f"helper codegen: not recorded {line}", file=sys.stderr)
     out = argv[0]

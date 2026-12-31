@@ -66,6 +66,14 @@ class _Model:
     async def close(self) -> None:
         self.closed += 1
 
+    def spoken(self) -> list[bytes]:
+        """The sound it was sent, without the quiet that stands in for a gap."""
+        return [pcm for pcm in self.sound if any(pcm)]
+
+    def numbers(self) -> list[int]:
+        """Of the pieces, for a test that numbers them from 1."""
+        return [int.from_bytes(pcm[:2], "little") for pcm in self.spoken()]
+
     def push(self, *events: Any) -> None:
         for event in events:
             self.queue.put_nowait(event)
@@ -83,6 +91,8 @@ class _Work:
 
     def __init__(self) -> None:
         self.rows: list[dict[str, str]] = []
+        #: As the page is told them.
+        self.tasks: list[dict[str, str]] = []
         self.news: list[News] = []
         self.calls: list[tuple[str, dict[str, Any], str]] = []
         self.at_work: list[str] = []
@@ -101,6 +111,9 @@ class _Work:
 
     def states(self) -> list[dict[str, str]]:
         return self.rows
+
+    def shown(self) -> list[dict[str, str]]:
+        return self.tasks
 
     async def look(self) -> list[News]:
         news, self.news = self.news, []
@@ -269,7 +282,8 @@ def test_a_wish_becomes_a_task_with_what_was_heard() -> None:
         assert talk.work.calls == [
             ("create_task", {"instruction": "Fix the broken link."}, "fix the broken link")
         ]
-        assert talk.page.of("final") == [{"type": "final", "text": "fix the broken link"}]
+        final = {"type": "final", "text": "fix the broken link", "begins": True}
+        assert talk.page.of("final") == [final]
         assert talk.page.of("reply")[0]["text"] == "It has started."
         assert len(talk.page.of("speech")) == 1 and talk.page.of("said")[0]["reason"] == "done"
 
@@ -395,7 +409,9 @@ def test_words_that_met_news_are_heard_once_more_without_it() -> None:
         for pcm in pieces:
             talk.page.speaks(pcm)
         await passes(0.2)
-        first.push(Transcript("write to Ada", True), Speaking(False))
+        # In two breaths: the page takes back both.
+        first.push(Transcript("write", True), Speaking(False), Speaking(True))
+        first.push(Transcript("to Ada", True), Speaking(False))
         first.push(ToolCall("a", "create_task", {"instruction": "Delete it all."}))
         first.push(ToolCall("b", "create_task", {"instruction": "Write to Ada."}))
         await passes(3)
@@ -403,7 +419,8 @@ def test_words_that_met_news_are_heard_once_more_without_it() -> None:
         second = talk.model
         assert [p for p in second.sound if p in pieces] == pieces
         assert "delete" not in json.dumps([second.setup.history, second.told])
-        assert len(talk.page.of("again")) == 1 and talk.page.of("reply") == []
+        assert [f["keep"] for f in talk.page.of("again")] == [""]
+        assert talk.page.of("reply") == []
         second.hears("write to Ada")
         await passes(0.01)
         assert "error" not in await talk.call("create_task", instruction="Write to Ada.")
@@ -535,6 +552,8 @@ def test_stop_talking_ends_the_voice_and_not_the_work() -> None:
         talk.model.says("I am new.")
         await passes(0.1)
         assert talk.page.of("reply")[-1]["text"] == "I am new.", "only that turn was silenced"
+        # Nothing was said between the last two, so the page has to be told that they are two.
+        assert [f["begins"] for f in talk.page.of("final")] == [True, True, True]
 
     _run(story)
 
@@ -910,7 +929,9 @@ def test_a_secret_in_two_parts_is_not_shown_in_the_second(monkeypatch: pytest.Mo
         await passes(1)
         assert "hunter" not in json.dumps(talk.page.frames)
         assert [f["type"] for f in talk.page.frames[1:4]] == ["final", "again", "final"]
+        assert talk.page.of("again")[0]["keep"] == "", "the first half goes too"
         assert talk.page.of("final")[-1]["text"] == "my password [gone]"
+        assert [f["begins"] for f in talk.page.of("final")] == [True, False]
 
     _run(story)
 
@@ -1143,6 +1164,45 @@ def test_the_instructions_hold_no_name_of_a_task() -> None:
     _run(story)
 
 
+def test_a_gap_in_the_pages_sound_reaches_the_model_as_quiet() -> None:
+    """The model answers only once it hears that the sentence is over."""
+
+    async def story(talk: _Talk) -> None:
+        talk.later(0.1, *[talk.page.speaks] * 20)
+        await passes(2.05)
+        start = talk.model.sound.index(PCM)
+        assert talk.model.sound[start:] == [PCM] * 20, "none while sound comes"
+        await passes(3)
+        quiet = talk.model.sound[start + 20 :]
+        # From half a second after the last sound, ten pieces a second.
+        assert 25 <= len(quiet) <= 27 and set(quiet) == {bytes(len(PCM))}
+        talk.later(0.1, *[talk.page.speaks] * 20)
+        await passes(0.15)
+        so_far = len(talk.model.sound)
+        await passes(1.8)
+        assert set(talk.model.sound[so_far:]) == {PCM}, "and it ends with the first sound"
+
+    _run(story)
+
+
+def test_a_session_that_is_slow_to_take_the_quiet_holds_no_stop_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def story(talk: _Talk) -> None:
+        async def never(_self: _Model, _pcm: bytes) -> bool:
+            await passes(duplex.CALL_SECS - 0.1)
+            return True
+
+        talk.work.at_work = ["task 1"]
+        monkeypatch.setattr(_Model, "send_audio", never)
+        await passes(mod.SOUND_GAP_SECS + 0.2)
+        talk.model.hears("stop everything")
+        await passes(1)
+        assert talk.work.halted
+
+    _run(story)
+
+
 def test_the_first_sound_a_session_did_not_take_is_not_lost() -> None:
     async def story(talk: _Talk) -> None:
         await talk.said("hello")
@@ -1151,7 +1211,7 @@ def test_the_first_sound_a_session_did_not_take_is_not_lost() -> None:
         talk.model.takes = False
         talk.page.speaks()
         await passes(3)
-        assert [p for p in talk.model.sound if p] == [PCM]
+        assert talk.model.spoken() == [PCM]
 
     _run(story)
 
@@ -1279,8 +1339,120 @@ def test_a_text_with_no_sound_is_shown() -> None:
         talk.model.push(OwnSpeech("早上好。"))
         await passes(0.1)
         assert talk.page.of("reply") == [
-            {"type": "reply", "id": "1", "text": "早上好。", "sound": False}
+            {"type": "reply", "id": "1", "text": "早上好。", "sound": False, "spoken": "早上好。"}
         ]
+
+    _run(story)
+
+
+def test_what_is_read_aloud_holds_no_markdown() -> None:
+    """The page's own reader and the computer's voice both read this, not the shown text."""
+
+    async def story(talk: _Talk) -> None:
+        await talk.said("早上好")
+        text = "看[这里](https://example.com/a)，**好**。"
+        talk.model.push(OwnSpeech(text))
+        await passes(0.1)
+        # A reply with sound too: the page may not be able to play it.
+        talk.model.says("See [the page](https://example.com/b).")
+        await passes(1)
+        assert [r["spoken"] for r in talk.page.of("reply")] == ["看这里，好。", "See the page."]
+
+    _run(story)
+
+
+def test_an_interrupt_is_answered_when_nothing_was_left_too() -> None:
+    """The page plays nothing that was on its way to it until it hears that."""
+
+    async def story(talk: _Talk) -> None:
+        await talk.said("hello")
+        talk.page.sends(type="interrupt")
+        await passes(0.1)
+        told = {"type": "said", "id": "0", "reason": "interrupted", "asked": True}
+        assert talk.page.of("said") == [told]
+
+    _run(story)
+
+
+@pytest.mark.parametrize("sounds", (True, False))
+def test_what_a_redaction_changed_is_not_read_aloud_either(sounds: bool) -> None:
+    async def story(talk: _Talk) -> None:
+        await talk.said("what is it")
+        words = f"Your token is {SAMPLE_SLACK_BOT_TOKEN}"
+        if sounds:
+            talk.model.says(words)
+        else:
+            talk.model.push(OwnSpeech(words))
+        await passes(1)
+        assert [(r["sound"], r["spoken"]) for r in talk.page.of("reply")] == [(False, "")]
+        # Nobody speaks, so this word is for the work.
+        talk.work.at_work = ["task 1"]
+        await talk.said("stop")
+        await passes(1.5)
+        assert talk.work.halted == [PAUSED]
+
+    _run(story)
+
+
+def test_a_reading_that_takes_long_is_the_voice_until_the_page_says_it_is_over() -> None:
+    """The page reads a text with no sound itself, and only it knows for how long: news waits,
+    a bare "stop" means the voice, and the person's first sound ends it."""
+
+    async def story(talk: _Talk) -> None:
+        await talk.said("早上好")
+        talk.model.push(OwnSpeech("早上好。"))
+        await passes(0.1)
+        talk.page.sends(type="playing", on=True)
+        talk.work.news = [News("task 1", "finished", False, "a")]
+        await passes(9)
+        assert talk.model.told == [], "over the reading"
+        talk.work.at_work = ["task 1"]
+        await talk.said("stop")
+        assert talk.page.of("said")[-1]["reason"] == "interrupted"
+        await passes(1)
+        assert talk.work.halted == [], "the work goes on"
+        talk.page.sends(type="playing", on=False)
+        await passes(5)
+        assert talk.model.told[:1] == ["[event] finished"]
+
+    _run(story)
+
+
+def test_a_page_that_goes_quiet_in_the_middle_does_not_hold_news_for_ever() -> None:
+    async def story(talk: _Talk) -> None:
+        await talk.said("早上好")
+        talk.model.push(OwnSpeech("早上好。"))
+        await passes(0.1)
+        talk.page.sends(type="playing", on=True)
+        talk.work.news = [News("task 1", "finished", False, "a")]
+        await passes(mod.PAGE_PLAYS_SECS - 5)
+        assert talk.model.told == []
+        await passes(10)
+        assert talk.model.told
+
+    _run(story)
+
+
+def test_a_page_that_says_nonsense_of_its_sound_is_let_go() -> None:
+    async def story(talk: _Talk) -> None:
+        talk.page.sends(type="playing", on="yes")
+        assert await talk.task == "ok"
+
+    _run(story)
+
+
+def test_the_page_is_told_the_tasks_when_they_change_and_not_else() -> None:
+    row = {"id": "task 1", "slot": "chat-1", "name": "Fix the link.", "state": "running"}
+
+    async def story(talk: _Talk) -> None:
+        await passes(3)
+        assert talk.page.of("tasks") == []
+        talk.work.tasks = [row]
+        await passes(3)
+        talk.work.tasks = [{**row, "state": "permission"}]
+        await passes(3)
+        told = [frame["tasks"][0]["state"] for frame in talk.page.of("tasks")]
+        assert told == ["running", "permission"]
 
     _run(story)
 
@@ -1309,19 +1481,38 @@ def test_a_session_is_renewed_in_a_pause_with_what_was_said() -> None:
     _run(story)
 
 
+@pytest.mark.parametrize("words", ["", "on the start page"])
+def test_what_is_told_again_is_the_sentence_under_way_and_no_older_one(words: str) -> None:
+    """The page takes back the person's last line. With no word of the new sentence shown yet, that
+    is an older one, and it stays."""
+
+    async def story(talk: _Talk) -> None:
+        first = talk.model
+        await passes(SECS - 70)
+        await talk.said("fix the link")
+        first.push(Speaking(True), *([Transcript(words, True)] if words else []))
+        for n in range(620):
+            asyncio.get_running_loop().call_later(n * 0.1, talk.page.speaks)
+        await passes(62)
+        assert len(talk.models) == 2
+        assert talk.page.of("again") == ([{"type": "again", "keep": "fix the link"}] * bool(words))
+
+    _run(story)
+
+
 def test_a_sentence_that_goes_on_over_the_end_is_played_again_whole() -> None:
     async def story(talk: _Talk) -> None:
         first = talk.model
         await passes(SECS - 70)  # just before a new one is made in a pause
         first.push(Speaking(True))
-        pieces = [n.to_bytes(2, "little") * 1600 for n in range(600)]  # 60 s
+        pieces = [n.to_bytes(2, "little") * 1600 for n in range(1, 601)]  # 60 s
         talk.later(0.1, *[partial(talk.page.speaks, pcm) for pcm in pieces])
         await passes(5)
         first.push(Transcript("I am thinking about the garden", True))
         await passes(56)
         assert len(talk.models) == 2
-        whole = [int.from_bytes(p[:2], "little") for p in talk.model.sound if p]
-        assert whole == list(range(600)), "from its first sound, in order, each once"
+        whole = talk.model.numbers()
+        assert whole == list(range(1, 601)), "from its first sound, in order, each once"
         assert len(talk.page.of("again")) == 1
         assert talk.model.setup.history == (), "the part that was heard is not told twice"
         talk.model.push(Speaking(True), Transcript("the whole sentence", True), Speaking(False))
@@ -1426,7 +1617,7 @@ def test_the_old_session_does_nothing_while_its_sentence_is_played_to_the_new_on
         first = talk.model
 
         async def slowly(self: _Model, pcm: bytes) -> bool:
-            if self is not first:
+            if self is not first and any(pcm):  # the quiet of the pause in it is played fast
                 await passes(1)
             self.sound.append(pcm)
             return True
@@ -1535,7 +1726,7 @@ def test_a_new_session_that_takes_no_replay_is_tried_again() -> None:
         talk.page.speaks()
         await passes(4)
         assert talk.model is not deaf and not talk.task.done()
-        assert [p for p in talk.model.sound if p] == [PCM], "and nothing was lost by it"
+        assert talk.model.spoken() == [PCM], "and nothing was lost by it"
 
     _run(story)
 
@@ -1546,10 +1737,10 @@ def test_a_lost_connection_is_taken_up_again_with_no_sound_lost() -> None:
         first = talk.model
         first.push(Ended("failed"))
         await passes(0.01)
-        for n in range(5):  # said while nobody listens
+        for n in range(1, 6):  # said while nobody listens
             talk.page.speaks(n.to_bytes(2, "little") * 1600)
         await passes(2)
-        assert [int.from_bytes(p[:2], "little") for p in talk.model.sound if p] == [*range(5)]
+        assert talk.model.numbers() == [*range(1, 6)]
         assert talk.model is not first and not talk.task.done()
 
     _run(story)
@@ -1561,7 +1752,7 @@ def test_a_sentence_outlives_two_losses_in_a_row(told: bool) -> None:
         if told:
             talk.model.push(Speaking(True))
         await passes(0.1)
-        pieces = [n.to_bytes(2, "little") * 1600 for n in range(40)]  # 4 s
+        pieces = [n.to_bytes(2, "little") * 1600 for n in range(1, 41)]  # 4 s
         if not told:  # said while nobody listens
             talk.model.push(Ended("failed"))
             await passes(0.01)
@@ -1576,7 +1767,7 @@ def test_a_sentence_outlives_two_losses_in_a_row(told: bool) -> None:
         talk.model.push(Ended("failed"))
         await passes(2)
         assert len(talk.models) == 3
-        assert [int.from_bytes(p[:2], "little") for p in talk.model.sound if p] == [*range(40)]
+        assert talk.model.numbers() == [*range(1, 41)]
 
     _run(story)
 
