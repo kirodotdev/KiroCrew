@@ -296,7 +296,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _matching_entries,
         _may_have_another_name,
         _name_check_targets,
-        _owned_by_this_user,
         _referent_identity,
         _refuse_aliased_masked_leaves,
         _refuse_multilinked_credential_leaves,

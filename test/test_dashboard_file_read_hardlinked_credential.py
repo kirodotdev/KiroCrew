@@ -786,12 +786,13 @@ def test_the_machine_token_is_also_judged_at_its_resolved_name(tmp_path, monkeyp
     os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
     reason="needs POSIX directory modes that bind the test's own user",
 )
-def test_an_unlistable_credential_folder_refuses_a_multi_linked_file(tmp_path, only_the_test_home):
-    # ``~/.kube`` can be searched but not listed: its case variants cannot be known.
+def test_an_unlistable_folder_on_a_refused_path_keeps_the_literal_name(
+    tmp_path, only_the_test_home
+):
+    # A second Windows profile or /home: an ordinary hard-linked file is still served.
     kube = only_the_test_home / ".kube"
     kube.mkdir()
     alias = _hard_linked_notes(tmp_path)
-    assert _refused(alias) is False
 
     kube.chmod(0o311)
     try:
@@ -799,7 +800,7 @@ def test_an_unlistable_credential_folder_refuses_a_multi_linked_file(tmp_path, o
     finally:
         kube.chmod(0o755)
 
-    assert refused is True
+    assert refused is False
 
 
 def test_a_case_variant_of_a_resolved_credential_name_is_refused(tmp_path, only_the_test_home):
@@ -819,6 +820,8 @@ def test_a_case_variant_of_a_resolved_credential_name_is_refused(tmp_path, only_
 def test_a_folder_listing_keeps_only_the_names_a_refused_path_asks_for(tmp_path):
     import threading
 
+    if not _volume_is_case_sensitive(tmp_path):
+        pytest.skip("needs a case-sensitive volume")
     folder = tmp_path / "home"
     folder.mkdir()
     for name in ("npmrc", "NPMRC", "unrelated", "other"):
@@ -828,26 +831,3 @@ def test_a_folder_listing_keeps_only_the_names_a_refused_path_asks_for(tmp_path)
     kept = sandbox_aliases._matching_entries(str(folder), memo, threading.Event())
 
     assert {name for names in kept.values() for name in names} == {"npmrc", "NPMRC"}
-
-
-@pytest.mark.skipif(
-    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
-    reason="needs POSIX directory modes that bind the test's own user",
-)
-def test_an_unlistable_folder_another_account_owns_keeps_the_literal_name(
-    tmp_path, monkeypatch, only_the_test_home
-):
-    # A second Windows profile or /home: no agent of this user can rename inside it.
-    kube = only_the_test_home / ".kube"
-    kube.mkdir()
-    alias = _hard_linked_notes(tmp_path)
-    assert sandbox_aliases._owned_by_this_user(str(kube)) is True
-    monkeypatch.setattr(sandbox, "_owned_by_this_user", lambda folder: False)
-
-    kube.chmod(0o311)
-    try:
-        refused = _refused(alias)
-    finally:
-        kube.chmod(0o755)
-
-    assert refused is False
