@@ -1052,7 +1052,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   the agent works guides it, as typed words do. While it asks for an approval, what you say does not
   answer the request: the panel says **Sending…** and sends it once you chose, or the request ran out. If listening ends before a request
   has gone to the agent, nothing is sent and your words come back into the
-  field. While it listens, the panel shows level bars and the words it hears as you point at it. Until then the icon shows a microphone, and so does
+  field. While it listens, the ring follows your voice and the panel shows the words it hears as you point at it. Until then the icon shows a microphone, and so does
   the menu bar icon.
   During a run the ring turns and the panel says what it does; a pause and a
   Stop say Paused and Stopping. As you point at it, the run's **Stop** (a
@@ -1252,8 +1252,9 @@ than one service, the **Service** menu under the switch picks one.
   to install them). The profile needs the permission `bedrock:InvokeModel` for the model
   `amazon.nova-2-sonic-v1:0`; [here is how to get one](#an-aws-profile-for-amazon-nova-sonic). If
   the profile gets its keys from a program (`credential_process`), give the program's full path
-  there. Each conversation runs it once as it starts, so a slow program makes the start slow, and
-  one that takes more than about 7 seconds stops it.
+  there. A conversation runs it as it starts, and again only when its keys may run out soon: the
+  panel says **Connecting** until it answers, and one that takes more than about 50 seconds stops
+  the start.
   1. Turn on **Live conversation**, type the name of the profile and pick a region. The model is
      in us-east-1, us-west-2, eu-north-1 and ap-northeast-1.
   2. The row says that your voice and the replies go to Amazon Bedrock in your AWS account, and
@@ -1270,7 +1271,7 @@ than one service, the **Service** menu under the switch picks one.
   again. If it does not understand your language, turn the switch off: the speech-to-text and the
   voice in Settings > Voice take over again. Turning it off also ends an open conversation, and
   turning it on again asks nothing. To have Kiro Crew forget the AWS account too, press
-  **Forget the confirmed AWS account** while it is off. If it could not start, the panel says why,
+  **Forget the confirmed AWS account** while it is off; the last four digits beside it say which account. If it could not start, the panel says why,
   with **Open settings** when a step is missing, and your next conversation tries it again. A profile that gets its keys
   from a program of its own may ask you to sign in there: finish that first.
 - **Two ways.** Once Amazon Nova Sonic is on, two names stand under the switch. **Dictate to the

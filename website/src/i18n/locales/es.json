@@ -24353,7 +24353,7 @@
       "context_selection_too_long": "Selección omitida: demasiado texto",
       "context_leave_out": "No incluir {{name}}",
       "live_voice_not_ready": "La conversación en directo no está configurada.",
-      "live_voice_no_permission": "Este perfil de AWS necesita bedrock:InvokeModel.",
+      "live_voice_no_permission": "Dale a este perfil de AWS acceso a Amazon Bedrock (bedrock:InvokeModel).",
       "live_voice_no_answer": "Pulsa «Reintentar» o desactiva la conversación en directo en Ajustes → Computer Use.",
       "live_voice_account_waits": "Tu perfil de AWS aún no responde. Si te pide iniciar sesión, hazlo y pulsa «Reintentar»."
     },

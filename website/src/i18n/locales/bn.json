@@ -23813,7 +23813,7 @@
       "context_selection_too_long": "নির্বাচন বাদ: লেখা খুব বড়",
       "context_leave_out": "{{name}} বাদ দাও",
       "live_voice_not_ready": "লাইভ কথোপকথন সেট আপ করা নেই।",
-      "live_voice_no_permission": "এই AWS প্রোফাইলের bedrock:InvokeModel অনুমতি দরকার।",
+      "live_voice_no_permission": "এই AWS প্রোফাইলকে Amazon Bedrock ব্যবহারের অনুমতি দিন (bedrock:InvokeModel)।",
       "live_voice_no_answer": "“আবার চেষ্টা করো” চাপো, অথবা সেটিংস → Computer Use-এ লাইভ কথোপকথন বন্ধ করো।",
       "live_voice_account_waits": "তোমার AWS প্রোফাইলের জন্য এখনও অপেক্ষা চলছে। সেটা সাইন ইন করতে বললে সাইন ইন করো, তারপর “আবার চেষ্টা করো” চাপো।"
     },

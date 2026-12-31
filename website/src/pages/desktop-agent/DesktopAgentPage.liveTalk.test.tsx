@@ -30,16 +30,20 @@ const mark = () => screen.queryByTestId('desktop-agent-icon-mark')?.getAttribute
 const mood = () => screen.getByTestId('desktop-agent-ghost').getAttribute('data-mood')
 const get = (...frames: Record<string, unknown>[]) => act(async () => { ws().get(...frames) })
 
-/** Opens the conversation. What it returns moves the panel's own run. */
-async function talking(store = createTestStore()) {
+/** Opens the conversation, which nobody hears yet. What it returns moves the panel's own run. */
+async function opening(store = createTestStore()) {
   const at = (run: Parameters<typeof state>[0], more = {}) => state(run, { duplex_voice: 'amazon-nova-sonic', voice_converses: true, ...more })
   const { queryClient } = mount(at('idle'), store)
   await ready()
   await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
   await act(async () => { shortcut() })
   await waitFor(() => expect(ws()).toBeDefined())
-  await get({ type: 'ready' })
   return (run: Parameters<typeof state>[0], more = {}) => act(async () => { queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, at(run, more)) })
+}
+async function talking(store = createTestStore()) {
+  const moves = await opening(store)
+  await get({ type: 'ready' })
+  return moves
 }
 
 beforeEach(() => {
@@ -52,6 +56,44 @@ afterEach(() => {
   vi.useRealTimers()
   endDesktopAgentPageCase()
   vi.unstubAllGlobals()
+})
+
+it('says that it connects until the gateway listens, however long the sign-in takes, and the shortcut ends the wait', async () => {
+  localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'voice')
+  fx.attends = false
+  await opening()
+  await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Connecting'))
+  await waitFor(() => expect([ring(), mark()]).toEqual(['working', 'mic']))
+  await get({ type: 'ready' })
+  await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Listening'))
+  expect(ring()).toBe('listening')
+  await act(async () => { shortcut() })
+  await act(async () => { shortcut() })
+  await waitFor(() => expect(ring()).toBe('working'))
+  await act(async () => { shortcut() })
+  expect(ring()).not.toBe('working')
+})
+
+it('a line under the row says in plain sight that it connects, until the gateway listens', async () => {
+  await opening()
+  expect(await screen.findByTestId('desktop-agent-connecting')).toHaveTextContent('Connecting')
+  await get({ type: 'ready' })
+  await waitFor(() => expect(screen.queryByTestId('desktop-agent-connecting')).toBeNull())
+  expect(screen.getByRole('button', { name: 'Stop listening' })).toBeInTheDocument()
+})
+
+it.each(['open', 'the icon alone'])('a screen reader is told that it connects also beside a run, which keeps the status line: %s', async face => {
+  localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'voice')
+  fx.attends = face === 'open'
+  const run = await opening()
+  const [status, note] = ['status', 'note-said'].map(line => screen.getByTestId(`desktop-agent-${line}`))
+  await waitFor(() => expect([status.textContent, note.textContent]).toEqual(['Connecting', '']))
+  await run('running')
+  await waitFor(() => expect(note).toHaveTextContent('Connecting'))
+  expect(status).not.toHaveTextContent('Connecting')
+  expect(Boolean(screen.queryByTestId('desktop-agent-connecting'))).toBe(fx.attends)
+  await get({ type: 'ready' })
+  await waitFor(() => expect(note).toBeEmptyDOMElement())
 })
 
 it('the shortcut opens it and closes it, and no words go to the chat', async () => {
@@ -146,6 +188,9 @@ it("the panel's own run keeps its Stop under the card of a task, and not as that
   expect(own).toHaveTextContent('Working in Calculator')
   expect(own).toContainElement(screen.getByTestId('desktop-agent-stop'))
   expect(screen.getByTestId('desktop-agent-approval-head')).toHaveTextContent('Needs your OK')
+  // The icon's ring follows the microphone here too, so no level bars stand beside Stop listening.
+  expect(within(screen.getByTestId('desktop-agent-voice-bar')).getByTestId('desktop-agent-stop-listening')).toBeVisible()
+  expect(screen.queryByTestId('desktop-agent-bars')).toBeNull()
 })
 
 it.each([['running', true], ['paused', false]] as const)('with nobody there and the run of the panel %s, it listens on: %s', async (run, listens) => {

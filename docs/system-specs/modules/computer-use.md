@@ -11994,10 +11994,10 @@ batch capture would never end one). A session stays open across
 turns; after a run ends it goes back to listening. While nobody attends the icon says that
 the microphone is on, by the listening ring, the pose and the microphone mark, and so does the menu bar item; the face
 comes with a hover or a press. That face is Stop listening in
-the slot, the level bars where the words will come, and the switch to typing; until words come, the bars are that
-line's width, with the field over them taking none of its own (its unseen placeholder
-holds no room), and they and the ring follow the microphone's level, a session's or one
-plain capture's; the words heard fill the
+the slot, the request field where the words will come, and the switch to typing; until words come, the field has
+the room of its caret alone (its unseen placeholder holds none), and the ring follows the microphone's level, a session's or one
+plain capture's. Five level bars show it only on a card the run waits on, whose ring says that it waits, and not with a voice that
+talks by itself, whose ring follows it there too; the words heard fill the
 request field as they come, as wide as they are up to the widest face, the newest in
 view past that with the start fading. During a run
 the voice's stop stands on the field's row under the run's, so Stop and it are never side by side, and each keeps its whole word. It closes on
@@ -12396,7 +12396,8 @@ needs is told in an `error` frame, since a page reads no status off a refused ha
 provider the conversation opened with, is not the owner's choice now, or when `&consent=<n>` is not
 the `State`'s `voice_consent` any more, which is another number with each AWS confirmation of core's
 own voice, each withdrawal and each start of the gateway. The panel sends the number it had at the press, so a press
-under one AWS account never starts under another that was confirmed while it waited. A
+under one AWS account never starts under another that was confirmed while it waited. It is 0, and not
+sent, while another voice or none is the choice: a confirmation stops no start that does not run on it. A
 provider that does not start answers one of five words the page has a sentence for
 (`duplex_not_ready`, `duplex_no_permission`, `duplex_no_answer`,
 `duplex_account_waits`, `duplex_too_many`); any other answer is
@@ -12483,7 +12484,8 @@ Bedrock, in the person's AWS account.
   person's AWS account: that is the consent, and it is not shown again. **Confirm and enable** there records
   the confirmation and picks the provider, in one press; when the pick fails, the row shows the
   error and the switch is off. While it is on, the row says **AWS account Ready** and nothing more;
-  while it is off, **Forget the confirmed AWS account** withdraws the confirmation. The account, profile and
+  while it is off, **Forget the confirmed AWS account** withdraws the confirmation, beside the last
+  four digits of the account's number, never the whole number. The account, profile and
   region show again only to repair something: a sign-in that ran out, or an account that changed.
   A choice made after the press stands over it, also when another confirmation is on its way by then.
   Of two confirmations of two windows the one asked for last holds, and a withdrawal after a press
@@ -12497,18 +12499,30 @@ Bedrock, in the person's AWS account.
   (`duplex_nova.REGIONS`): such a region answers nothing at all.
 - **Each start** reads the confirmation, takes the profile's keys once, and asks AWS which account
   these very keys are (`_checked_keys`). Another account, which also takes the confirmation away,
-  one that can not be read, or a confirmation changed meanwhile is `duplex_not_ready`. The same keys
+  one that can not be read, or a confirmation changed meanwhile is `duplex_not_ready`. AWS that says
+  nothing in time is asked once more, and then it is `duplex_no_answer`. The same keys
   then sign the stream. It opens
   `InvokeModelWithBidirectionalStream`, whose IAM action is `bedrock:InvokeModel`, and waits for
   the service's answer, which comes only once sound goes in. A 403 that names that action is
-  `duplex_no_permission`; every other refusal, and no answer in 4 s, is `duplex_no_answer`. The
-  account may take 7.5 s, since a profile can get its keys from a program that signs in and takes a
-  role (`credential_process`); slower than that is `duplex_no_answer` too. Such a program can not
-  be stopped from here, so only one lookup of a profile runs at a time. A start that comes meanwhile
-  waits as long as that one may still take. Past it nobody knows how long it takes, since the program may wait for a sign-in,
-  and each start is `duplex_account_waits` at once, until the program is through. The
+  `duplex_no_permission`; every other refusal, and no answer in 4 s, is `duplex_no_answer`. A
+  profile can get its keys from a program that signs in and takes a role, or waits for the person to
+  (`credential_process`), so the start waits as long as that runs, 50 s at most, and then begins by
+  itself. The panel says **Connecting** meanwhile; its X, or the choice turned off, ends the wait at
+  once. Past the 50 s, which with the service's 4 s stay under the 60 s of sound the page keeps, it is `duplex_account_waits`. Such a program can not
+  be stopped from here, so only one lookup of a profile runs at a time (`_SignIn`): a start that
+  comes meanwhile waits for its answer, also when the start before it has given up, and each one
+  let in has its own row in the audit. For keys that are good for less than 15 minutes boto3 itself
+  runs it a second time at once. An answer for a
+  confirmation that was changed meanwhile starts nothing. The
   service's text holds the caller's ARN and is never shown or logged. The keys are kept in memory
-  alone. A session stands only on the very record it was let in with
+  alone, for as long as a conversation is open (`signs_in_once`, around the whole socket), and its
+  sessions take the same: the one that
+  reads for it, so that its first sentence waits for no second sign-in, and the
+  next one it talks through, so that nobody has to sign in again in the middle of it. They can be of
+  no other account, so AWS is not asked again. A session looks them up anew once they are good for
+  less than its longest time, 5 minutes and 8, or where they carry a session token and nobody says
+  when it ends. A changed or withdrawn confirmation drops them at
+  once, and so does the end of the last conversation. A session stands only on the very record it was let in with
   (`NovaSession.still_confirmed`): a withdrawn or replaced one ends it as another choice does.
 - **The stream** is HTTP/2 with signed events, over `awscrt` and the event classes of
   `amazon-transcribe`, both of the `voice-aws` extra, and through the configured proxy. `awscrt` asks
@@ -12633,8 +12647,9 @@ nothing said goes to the panel's chat. `lib/liveConversation.ts` plays the voice
   voice, and one that does not end in time is stopped. One heard in part is read by nobody again, and the transcript
   says that it was cut off.
 - **The icon** (`liveTalkLook.ts`): the voice speaks, the person speaks, a task waits for a
-  permission, a task works, else the panel's own look. The ring follows the level of whoever
-  speaks. It keeps its microphone mark at work, since the microphone is open. With the panel's own
+  permission, a task works, else the panel's own look. Until the gateway listens it says
+  **Connecting**, in a line under the row and to a screen reader, with the ring of work, since the page keeps what is said. The ring follows the level of whoever
+  speaks. It keeps its microphone mark meanwhile and at work, since the microphone is open. With the panel's own
   run live the words stay that run's.
 - **On request.** Under the row that shows while the person points at the panel are the last three
   tasks, a press opens a task's chat in the main window, and **Transcript**, which shows what was
