@@ -37,9 +37,16 @@ def confinement_mode(runtime: Any) -> str:
     The tier its current process was wrapped at (``_spawn_sandbox_tier``, recorded
     by the launch), so a governance floor lowered after the spawn cannot mark a
     process that still runs strict as unconfined. Falls back to the configured
-    ``_sandbox_mode`` before the first spawn.
+    ``_sandbox_mode`` before the first spawn. A process that carries its app's home masks
+    (``_spawn_app_masked``, ``acp.launch_app_masks``) is judged as ``strict``: a shared
+    backend runs without those masks, so, as for any session confined beyond
+    ``standard``, its servers run per chat inside its own sandbox (decision
+    2026-11-27-mcp-server-sharing-has-no-launch-approval).
     """
-    return getattr(runtime, "_spawn_sandbox_tier", "") or getattr(runtime, "_sandbox_mode", "")
+    tier = getattr(runtime, "_spawn_sandbox_tier", "") or getattr(runtime, "_sandbox_mode", "")
+    if getattr(runtime, "_spawn_app_masked", False) is True:
+        return stricter_tier(tier, "strict")
+    return tier
 
 
 def runtime_confined(acp_backend: str, sandbox_mode: str) -> bool:

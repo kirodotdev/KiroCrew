@@ -328,7 +328,7 @@ def _live_plan_host(
     *own_app_dirs* are the installed app folders the spawn may write (``sandbox_app_seal``).
     """
     namespace = request.backend == sandbox_plan.BACKEND_NAMESPACE
-    from kiro_crew.sandbox_app_layer import NO_APP_LAYER  # call-time, as the facade census
+    from kiro_crew.sandbox_app_layer import NO_APP_LAYER, joint_write_layer  # call-time
 
     app_layer = NO_APP_LAYER if app_layer is None else app_layer
     home = str(Path.home())
@@ -1007,8 +1007,15 @@ def _live_plan_host(
         for e in operator_exceptions
         if not os.path.isabs(e) or _held(e, operator_roots) or not _held(e, app_roots)
     )
-    # An app agent's writable folders never re-open its app's code, as the exceptions above.
-    app_writes = tuple(e for e in app_layer.write_dirs or () if not _held(e, app_roots))
+    # An app agent writes only where its app and the operator both allow (sandbox_app_layer).
+    operator_exceptions, app_writes, app_windows = joint_write_layer(
+        app_layer,
+        operator_exceptions,
+        held=_held,
+        operator_roots=operator_roots,
+        app_roots=app_roots,
+        windows=request.extra_private_dirs,
+    )
     operator_paths = (*operator_paths, *app_paths, *app_layer.readonly_roots())
     operator_exceptions = (*operator_exceptions, *app_exceptions, *app_writes)
     operator_readonly_probes = _operator_layer_probes(operator_paths, keep_unprobeable=True)
@@ -1112,6 +1119,7 @@ def _live_plan_host(
             dict.fromkeys((*moved_files, *(os.path.abspath(p) for p in app_layer.hidden_files)))
         ),
         moved_store_exposed=moved_carved,
+        app_writable_windows=app_windows,
         cc_files=tuple(_CC_FILES),
         cc_expose_files=tuple(_CC_EXPOSE_FILES),
         unlink_exempt_dirs=tuple(_UNLINK_EXEMPT_DIRS),
@@ -1171,17 +1179,19 @@ def _live_plan_host(
             else sandbox_plan.denied_socket_patterns(
                 voice_runtime_parents, keep_ssh_agent=request.forward_ssh_auth_sock
             )
+            + app_layer.socket_patterns()
         ),
         sealed_socket_patterns=(
             ()
             if namespace
             else sandbox_plan.credential_agent_socket_patterns(request.forward_ssh_auth_sock)
+            + app_layer.socket_patterns()
         ),
         runtime_dir_durable=(
             _runtime_dir_is_durable(sandbox_plan.user_runtime_root(uid)) if namespace else False
         ),
         session_service_dirs=session_endpoints[0],
-        session_bus_sockets=session_endpoints[1],
+        session_bus_sockets=(*session_endpoints[1], *app_layer.hidden_sockets),
         session_services_kept=keep_session,
         # The launcher's refusals already name the default home's file.
         config_file_display="" if config_file == "~/.kiro/crew/config.json" else config_file,

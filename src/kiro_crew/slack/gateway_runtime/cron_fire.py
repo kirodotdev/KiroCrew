@@ -1370,6 +1370,10 @@ async def _acquire_with_model_fallback(
     from kiro_crew.mate_worker import is_own_worker_execution, note_worker_session
 
     note_worker_session(key, bound_execution)
+    # An app's own agent runs under its app's home masks here too, as from the palette.
+    from kiro_crew.apps.agent_launch import bind_scheduled_run
+
+    await asyncio.to_thread(bind_scheduled_run, key, agent_id or "")
     modes = getattr(self.ctx_builder, "_session_memory_modes", None)
     if isinstance(modes, dict):
         # A separately scheduled run is durable work, not a child

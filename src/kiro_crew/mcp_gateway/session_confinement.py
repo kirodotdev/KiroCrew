@@ -42,3 +42,15 @@ def uses_shared_backends(backend: str, tier: str) -> bool:
     if not is_enforced(backend):
         return True
     return not (credential_mask_applies(tier) or windows_mask_state(backend, tier) is not None)
+
+
+def session_uses_shared_backends(backend: str, tier: str, session_key: str) -> bool:
+    """:func:`uses_shared_backends` for *session_key*'s session.
+
+    Also False for a session that runs an app's own agent whose app hides home paths
+    from it (``apps.agent_home_masks``): a shared backend runs without those masks.
+    Reads that app's manifest for a bound session only.
+    """
+    from kiro_crew.apps.agent_home_masks import session_declares_masks
+
+    return uses_shared_backends(backend, tier) and not session_declares_masks(session_key)

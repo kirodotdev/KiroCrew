@@ -662,6 +662,7 @@ def wrap_argv(
     forward_ssh_auth_sock_out: list[bool] | None = None,
     extra_hidden_dirs: tuple[str, ...] = (),
     extra_hidden_files: tuple[str, ...] = (),
+    extra_hidden_sockets: tuple[str, ...] = (),
     app_write_dirs: tuple[str, ...] | None = None,
     seal_hidden_dirs: bool = False,
     extra_hidden_dir_ids: tuple[tuple[str, int, int], ...] = (),
@@ -692,6 +693,8 @@ def wrap_argv(
         extra_hidden_files: Additional absolute single files to deny, masked the way
             the tier's own files are (an empty file bound over each on Linux, a read
             deny on Seatbelt). An absent file is skipped, as a tier file is.
+        extra_hidden_sockets: Additional absolute sockets to deny: an empty file bound over
+            each on Linux, a ``connect()`` and write deny on Seatbelt.
         app_write_dirs: An app agent's only writable folders (``agentWritableDirs``):
             the home folder, ``/tmp`` and ``/var/tmp`` become read-only except these,
             through the layer ``agent.sandbox_readonly_paths`` uses. ``None``: no change.
@@ -783,7 +786,7 @@ def wrap_argv(
     # Call-time import, so the facade's census of this module's names is unchanged.
     from kiro_crew.sandbox_app_layer import NO_APP_LAYER, AppLayer
 
-    app_layer = AppLayer(tuple(extra_hidden_files), app_write_dirs)
+    app_layer = AppLayer(tuple(extra_hidden_files), app_write_dirs, tuple(extra_hidden_sockets))
     governance_floor = _governance_sandbox_floor()
     mode = _clamp_sandbox_mode_to_floor(mode, governance_floor)
     if sys.platform == "win32":

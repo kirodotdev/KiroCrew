@@ -1176,6 +1176,7 @@ class LaunchHost(Protocol):
     _sandbox_hidden_dirs: tuple[str, ...]
     _spawn_write_dirs: tuple[str, ...]
     _spawn_sandbox_tier: str
+    _spawn_app_masked: bool
     _ssh_auth_sock_forwarded: bool
     _child_env_names: frozenset[str]
     _spawn_work_dir: str
@@ -1580,6 +1581,8 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # harness's own, so every reader below -- the SSH forward verdict, the wrap, the
     # recorded mask set a sandbox-refusal diagnosis re-runs -- sees one mask list.
     # Resolved before anything is allocated: a refusal here leaves nothing to reclaim.
+    # The app's rules first: they raise the tier the edition's masks are judged at.
+    request, app_masks = await apply_app_home_masks(request, delegate_internal_sandbox, host)
     session_hidden, session_readonly = await asyncio.to_thread(
         resolve_session_masks,
         request.identity,
@@ -1604,7 +1607,6 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
             request,
             extra_hidden_dirs=tuple(dict.fromkeys((*request.extra_hidden_dirs, *session_hidden))),
         )
-    request, app_masks = await apply_app_home_masks(request, delegate_internal_sandbox, host)
     # Per-process scratch containment. Allocated BEFORE the sandbox is built:
     # the scratch ROOT is masked for every sandboxed process
     # (``sandbox._CREW_HIDDEN_LEAVES``), so this child's own directory is
@@ -1719,6 +1721,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         tools.effective_sandbox_tier, request.sandbox_mode
     )
     host._spawn_sandbox_tier = stricter_tier(tier_before, tier_after)
+    host._spawn_app_masked = app_masks.masked
     sandbox_wrapped_argv = tuple(argv)
     host._sandbox_hidden_dirs = tuple(request.extra_hidden_dirs)
     # The folders this spawn handed the wrap as its own: the ones the Windows

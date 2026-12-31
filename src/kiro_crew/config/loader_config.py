@@ -1655,7 +1655,10 @@ class KiroCrewConfig:
         """
         from kiro_crew.agent_sdk.drivers.acp import build_acp_provider
         from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
-        from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV, uses_shared_backends
+        from kiro_crew.mcp_gateway.session_confinement import (
+            PER_CHAT_ENV,
+            session_uses_shared_backends,
+        )
         from kiro_crew.session_work_dir import is_disposable_session_key
 
         model = self.agent.model
@@ -1906,8 +1909,11 @@ class KiroCrewConfig:
                         m,
                     )
             _tier = harness_sandbox_mode(_backend, sandbox, harness_sandbox)
-            if _gw_overlay is not None and not uses_shared_backends(_backend, _tier):
-                # Fenced tighter than a shared backend: its stubs run every server per chat.
+            if _gw_overlay is not None and not session_uses_shared_backends(
+                _backend, _tier, session_key or ""
+            ):
+                # Fenced tighter than a shared backend (an app agent's home masks included):
+                # its stubs run every server per chat.
                 extra_env = {**(extra_env or {}), PER_CHAT_ENV: "1"}
             return build_acp_provider(
                 work_dir=wdir,

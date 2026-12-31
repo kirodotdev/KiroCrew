@@ -11,8 +11,10 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import os
+import stat
 import sys
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Any
 
 from kiro_crew import platform_compat
@@ -30,6 +32,7 @@ class AppHomeMasks:
     ``standard`` when the app declares anything. The paths are absolute and canonical.
     ``write_dirs`` is ``None`` unless the app declares ``agentWritableDirs``: then the
     home folder, ``/tmp`` and ``/var/tmp`` are read-only except these folders.
+    ``hidden_sockets`` are denied through the backend's socket control.
     """
 
     mode: str
@@ -37,17 +40,20 @@ class AppHomeMasks:
     hidden_files: tuple[str, ...] = ()
     write_dirs: tuple[str, ...] | None = None
     declared: bool = False
+    hidden_sockets: tuple[str, ...] = ()
 
     @property
     def masked(self) -> bool:
         """Whether this spawn runs under its app's rules."""
-        return self.declared or bool(self.hidden_dirs or self.hidden_files)
+        return self.declared or bool(self.hidden_dirs or self.hidden_files or self.hidden_sockets)
 
     def wrap_options(self) -> dict[str, tuple[str, ...]]:
         """The wrap's options for this spawn, ``{}`` for none, so an older wrap is unchanged."""
         options: dict[str, tuple[str, ...]] = {}
         if self.hidden_files:
             options["extra_hidden_files"] = self.hidden_files
+        if self.hidden_sockets:
+            options["extra_hidden_sockets"] = self.hidden_sockets
         if self.write_dirs is not None:
             options["app_write_dirs"] = self.write_dirs
         return options
@@ -57,11 +63,28 @@ def _within(path: str, root: str) -> bool:
     return os.path.commonpath((path, root)) == root
 
 
+def _agent_socket() -> str:
+    """The gateway's own ssh-agent socket, canonical, or ``""`` when it names none.
+
+    Denied by the backend's socket control wherever it sits, its folder hidden or not:
+    Seatbelt's file rules on a folder do not stop a ``connect()``.
+    """
+    sock = os.environ.get("SSH_AUTH_SOCK", "")
+    if not sock or not os.path.isabs(sock):
+        return ""
+    real = os.path.realpath(sock)
+    try:
+        return real if stat.S_ISSOCK(os.stat(real).st_mode) else ""
+    except OSError:
+        return ""
+
+
 def _agent_socket_folder(home: str) -> str:
     """The folder holding the gateway's own ssh-agent socket, when it can be hidden alone.
 
     ``""`` when ``SSH_AUTH_SOCK`` is unset or relative, or its folder is not one of this
-    user's own: ``/``, ``/tmp``, ``/var/tmp``, the home folder or one above it.
+    user's own: ``/``, ``/tmp``, ``/var/tmp``, the home folder or one above it. The socket
+    itself is denied either way (:func:`_agent_socket`).
     shortcut: only the socket the gateway's environment names; a second agent's socket
     elsewhere stays reachable by path. Upgrade by listing ``/tmp/ssh-*`` if one is seen.
     """
@@ -82,23 +105,78 @@ def _agent_socket_folder(home: str) -> str:
     return folder
 
 
+def _make_dir_below(real_home: str, rel: str) -> bool:
+    """Create *rel* under *real_home* one part at a time, following no link.
+
+    Each part is opened ``O_NOFOLLOW`` from the descriptor of the one above it, so a
+    link anywhere below the home folder fails the entry before anything is created
+    beyond it, and the folder returned is the one the declared spelling names.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(real_home, flags)
+    try:
+        for part in PurePosixPath(rel).parts:
+            try:
+                os.mkdir(part, 0o700, dir_fd=fd)
+            except FileExistsError:
+                pass
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def _write_dirs(home: str, project_folder: str, listed: tuple[str, ...]) -> tuple[str, ...]:
-    """The session's working folder and each listed home folder, created when absent."""
+    """The session's working folder and each listed home folder, created when absent.
+
+    A listed folder reached through a link below the home folder is left out: it is
+    neither created nor writable (:func:`_make_dir_below`).
+    """
     real_home = os.path.realpath(home)
     found = []
     if project_folder and os.path.isdir(project_folder):
         found.append(os.path.realpath(project_folder))
     for rel in listed:
-        path = os.path.join(home, rel)
-        try:
-            # Created now, so a tool that makes it later is not stopped by a read-only parent.
-            os.makedirs(path, mode=0o700, exist_ok=True)
-        except OSError:
-            continue
-        real = os.path.realpath(path)
-        if os.path.isdir(real) and _within(real, real_home):
-            found.append(real)
+        # Created now, so a tool that makes it later is not stopped by a read-only parent.
+        if _make_dir_below(real_home, rel):
+            found.append(os.path.join(real_home, rel))
     return tuple(dict.fromkeys(found))
+
+
+def _kiro_crew_roots(home: str) -> tuple[str, ...]:
+    """What a hide entry must never cover: the data homes and the policy files.
+
+    The live data home (``config_dir``, wherever ``KIROCREW_HOME`` puts it, which holds
+    ``security_policy.json``), the default ones under the home folder, and any policy
+    file a governance variable names, all canonical.
+    """
+    from kiro_crew.config.paths import config_dir
+    from kiro_crew.security.paths_lists import _POLICY_FILE_ENVS
+
+    named = [os.environ.get(var, "").strip() for _leaf, var in _POLICY_FILE_ENVS]
+    roots = (str(config_dir()), *(os.path.join(home, d) for d in (".kiro", ".kirocrew")))
+    return tuple(dict.fromkeys(os.path.realpath(p) for p in (*roots, *named) if p))
+
+
+def _refusal_for(real: str, info: os.stat_result, guarded: tuple[str, ...]) -> str:
+    """Why hiding *real* would refuse the spawn, or ``""``."""
+    if any(_within(real, root) or _within(root, real) for root in guarded):
+        return (
+            "this session runs an app's agent whose app hides a home path that resolves "
+            "over Kiro Crew's own data or security policy, which the agent's sandbox must "
+            "still read, so it was not started"
+        )
+    if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+        return (
+            "this session runs an app's agent whose app hides a file that has another hard "
+            "link, which the mask cannot cover, so it was not started; remove the other "
+            "link first"
+        )
+    return ""
 
 
 def resolve_app_home_masks(
@@ -136,15 +214,27 @@ def resolve_app_home_masks(
     home = os.path.expanduser("~")
     dirs: list[str] = []
     files: list[str] = []
+    sockets: list[str] = []
+    guarded = _kiro_crew_roots(home)
     for rel in declared.paths():
-        path = os.path.join(home, rel)
-        if not os.path.lexists(path):
-            continue
-        real = os.path.realpath(path)
-        (dirs if os.path.isdir(real) else files).append(real)
+        real = os.path.realpath(os.path.join(home, rel))
+        try:
+            info = os.stat(real)
+        except OSError:
+            continue  # absent: nothing to bind over, as for a tier file
+        refusal = _refusal_for(real, info, guarded)
+        if refusal:
+            raise SessionMaskRefused(refusal)
+        if stat.S_ISDIR(info.st_mode):
+            dirs.append(real)
+        else:
+            (sockets if stat.S_ISSOCK(info.st_mode) else files).append(real)
     socket_folder = _agent_socket_folder(home)
     if socket_folder:
         dirs.append(socket_folder)
+    agent_socket = _agent_socket()
+    if agent_socket:
+        sockets.append(agent_socket)
     raised = "standard" if _effective_tier(mode) == "off" else mode
     if sys.platform == "win32" or not credential_mask_applies(raised):
         # shortcut: the Windows harness mask takes no single files; it refuses here
@@ -161,6 +251,7 @@ def resolve_app_home_masks(
         hidden_files=tuple(dict.fromkeys(files)),
         write_dirs=None if writable is None else _write_dirs(home, project_folder, writable),
         declared=True,
+        hidden_sockets=tuple(dict.fromkeys(sockets)),
     )
 
 

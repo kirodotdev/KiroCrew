@@ -801,13 +801,52 @@ def session_is_app_bound(session_key: str) -> bool:
         return bool(session_key) and session_key in _KAS_BINDINGS
 
 
+#: Session key -> the app whose own agent a scheduled run on that key runs
+#: (:func:`bind_scheduled_run`). Read only for the app's masks (:func:`bound_app`), so the
+#: KAS projection of a scheduled run is unchanged. Under :data:`_KAS_BINDING_LOCK`.
+_SCHEDULED_APPS: dict[str, str] = {}
+
+
+def bind_scheduled_run(session_key: str, agent: str) -> bool:
+    """Bind a scheduled run's *session_key* to the app that declares *agent*, if one does.
+
+    A cron or ``agent_sequence`` step runs an app's agent by its bare name on a key no
+    palette launch bound, so without this its spawn would start without the app's
+    ``agentHomeMasks`` and ``agentWritableDirs``. Called before the run's session is
+    allocated, so the spawn, the pool and the runtime-sharing checks all see the app;
+    :func:`release_scheduled_run` ends it when the run's session is reset. Blocking (reads
+    the installed apps); call it off the event loop. True when a binding was made.
+    """
+    if not (session_key and agent):
+        return False
+    from kiro_crew.apps import manager_lookup
+
+    owner = manager_lookup.owning_app_for_agent(agent)
+    with _KAS_BINDING_LOCK:
+        if owner is None:
+            _SCHEDULED_APPS.pop(session_key, None)
+            return False
+        _SCHEDULED_APPS[session_key] = owner.app
+    return True
+
+
+def release_scheduled_run(session_key: str) -> None:
+    """End :func:`bind_scheduled_run`'s binding of *session_key*."""
+    with _KAS_BINDING_LOCK:
+        _SCHEDULED_APPS.pop(session_key, None)
+
+
 def bound_app(session_key: str) -> str:
-    """The app whose own agent *session_key* is bound to, or ``""`` when it is not."""
+    """The app whose own agent *session_key* runs, or ``""`` when it runs none.
+
+    Bound by an app-owned turn (:func:`bind_session_app_agent`) or by a scheduled run
+    (:func:`bind_scheduled_run`).
+    """
     if not session_key:
         return ""
     with _KAS_BINDING_LOCK:
         bound = _KAS_BINDINGS.get(session_key)
-    return bound[0] if bound else ""
+        return bound[0] if bound else _SCHEDULED_APPS.get(session_key, "")
 
 
 def read_bound_app_spec(
