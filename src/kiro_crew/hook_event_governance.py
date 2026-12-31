@@ -15,8 +15,9 @@ so with no policy nothing changes.
 
 Each check takes the hook's own agent (:func:`hook_agent`) and spec origin, so that
 agent's ``task`` profile can have a say (:func:`deciding_agents`). A fire inside
-:func:`governed_as` (a workflow step's) is also asked as the step's agent and app, and
-any of those refusals refuses too (:func:`governed_asks`).
+:func:`governed_as` (a workflow step's) is also asked as the step's agent, its app and
+the session that launched it, and any of those refusals refuses too
+(:func:`governed_asks`).
 """
 
 from __future__ import annotations
@@ -35,23 +36,30 @@ _T = TypeVar("_T")
 #: The agent and app a hook fire is also judged as, beside its own agent: ``("", "")``
 #: (the default) adds nothing, so the fire is judged as on main.
 _GOVERNED_AS: ContextVar[tuple[str, str]] = ContextVar("hook_governed_as", default=("", ""))
+#: The session that launched the step (its workflow run's origin), ``""`` for none: a
+#: step's own worker key names no surface of its own (``sel._infer_source``).
+_GOVERNED_FROM: ContextVar[str] = ContextVar("hook_governed_from", default="")
 
 
 @contextmanager
-def governed_as(agent: str, app: str) -> Iterator[None]:
-    """Also judge the hooks fired inside this block as *agent* of *app*.
+def governed_as(agent: str, app: str, origin: str = "") -> Iterator[None]:
+    """Also judge the hooks fired inside this block as *agent* of *app*, launched from
+    the session *origin*.
 
     A workflow step runs an agent, maybe for an app, whose bound profile the session
-    key does not resolve. Every check below still asks :func:`deciding_agents` first
-    (the surface, or for a sealed user spec's hook its agent's task profile alone),
-    then as *agent* and as *app* (:func:`governed_asks`); any refusal refuses, so a
-    step's profiles can only narrow what those allow.
-    The value follows the fire into the threads its checks run on (a context copy).
+    key does not resolve, and its worker key names no surface. Every check below still
+    asks :func:`deciding_agents` first (the surface, or for a sealed user spec's hook
+    its agent's task profile alone), then as *agent*, as *app* and as *origin*'s
+    surface (:func:`governed_asks`); any refusal refuses, so a step's profiles can only
+    narrow what those allow. The values follow the fire into the threads its checks
+    run on (a context copy).
     """
     token = _GOVERNED_AS.set((agent, app))
+    origin_token = _GOVERNED_FROM.set(origin)
     try:
         yield
     finally:
+        _GOVERNED_FROM.reset(origin_token)
         _GOVERNED_AS.reset(token)
 
 
@@ -67,6 +75,7 @@ def regovern(agent: str, app: str) -> None:
 class GovernedIdentity(TypedDict, total=False):
     agent: str
     app: str
+    session_key: str
 
 
 def governed_identity() -> GovernedIdentity:
@@ -80,13 +89,17 @@ def governed_identity() -> GovernedIdentity:
     return out
 
 
-def governed_asks(agents: "tuple[str, ...]") -> "tuple[GovernedIdentity, ...]":
-    """The ``governance_permits`` keywords a check asks with; any refusal refuses.
+def governed_asks(
+    agents: "tuple[str, ...]", session_key: str = ""
+) -> "tuple[GovernedIdentity, ...]":
+    """The ``governance_permits`` keywords a check on *session_key* asks with (beside
+    ``session_key`` itself, :func:`ask_kwargs`); any refusal refuses.
 
     Each of *agents* (:func:`deciding_agents`), then, inside :func:`governed_as`, the
-    step's agent and its app, each on its own, but only when that one's own bound
-    profile names the row (:func:`_names_row`). Any other ask would resolve to the
-    surface's profile and so undo a widening :func:`deciding_agents` allowed. These
+    step's agent, its app and the surface of the session that launched it, each on its
+    own, but only when that one's own bound profile names the row (:func:`_names_row`).
+    Any other ask would resolve to the surface's profile (or deny an unattended one
+    that has none) and so undo a widening :func:`deciding_agents` allowed. These
     extra asks only narrow. Blocking.
     """
     asks = [GovernedIdentity(agent=asked) for asked in agents]
@@ -95,7 +108,20 @@ def governed_asks(agents: "tuple[str, ...]") -> "tuple[GovernedIdentity, ...]":
         asks.append(GovernedIdentity(agent=step_agent))
     if step_app and _names_row("app", step_app):
         asks.append(GovernedIdentity(app=step_app))
+    origin = _GOVERNED_FROM.get()
+    if origin and origin != session_key:
+        from kiro_crew.sel import _infer_source
+
+        if _names_row("surface", _infer_source(origin)):
+            asks.append(GovernedIdentity(session_key=origin))
     return tuple(asks)
+
+
+def ask_kwargs(session_key: str, asked: GovernedIdentity) -> GovernedIdentity:
+    """``session_key`` and *asked* as one set of ``governance_permits`` keywords."""
+    out = GovernedIdentity(session_key=session_key)
+    out.update(asked)
+    return out
 
 
 def _names_row(bind_type: str, bind_id: str) -> bool:
@@ -352,12 +378,11 @@ def _event_refusal(
     )
 
     with pinned_profile_snapshot():
-        for asked in governed_asks(deciding_agents(agent, spec_origin)):
+        for asked in governed_asks(deciding_agents(agent, spec_origin), session_key):
             decision = governance_permits(
                 SCRIPT_HOOKS_SCOPE,
                 f"events:{event}",
-                session_key=session_key,
-                **asked,
+                **ask_kwargs(session_key, asked),
                 log_warning=False,
                 fail_closed=fail_closed,
             )
@@ -523,10 +548,9 @@ def hook_refusal(
                 decision = governance_permits(
                     SCRIPT_HOOKS_SCOPE,
                     item,
-                    session_key=session_key,
                     log_warning=False,
                     fail_closed=lts,
-                    **asked,
+                    **ask_kwargs(session_key, asked),
                 )
                 _audit_command_decision(
                     session_key, hook, label, decision, agent or asked.get("agent", "")
@@ -535,9 +559,8 @@ def hook_refusal(
             return vet_and_audit(
                 SCRIPT_HOOKS_SCOPE,
                 item,
-                session_key=session_key,
                 tool_name=f"run_script_hook:{label}",
-                **asked,
+                **ask_kwargs(session_key, asked),
                 log_warning=False,
                 fail_closed=lts,
                 audit_agent=agent or asked.get("agent", ""),
@@ -595,8 +618,7 @@ def _unaudited_refusal(
             return governance_permits(
                 SCRIPT_HOOKS_SCOPE,
                 item,
-                session_key=session_key,
-                **asked,
+                **ask_kwargs(session_key, asked),
                 log_warning=False,
                 fail_closed=True,
             )

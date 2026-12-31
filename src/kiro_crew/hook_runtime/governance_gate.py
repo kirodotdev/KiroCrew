@@ -275,6 +275,7 @@ def _script_hooks_capability_denied(
         from kiro_crew.edition_locks import UNNAMED_REASON, follows_policy
         from kiro_crew.hook_event_governance import (
             PolicyRefusal,
+            ask_kwargs,
             deciding_agents,
             governed_asks,
         )
@@ -285,10 +286,10 @@ def _script_hooks_capability_denied(
 
         with pinned_profile_snapshot():
             # A workflow step's fire is also asked as its agent and app (``governed_as``).
-            for asked in governed_asks(deciding_agents(agent, spec_origin)):
+            for asked in governed_asks(deciding_agents(agent, spec_origin), session_key):
                 # item="" → the CapabilityGate's ``enabled`` flag is what is queried.
                 decision = governance_permits(
-                    "capabilities.script_hooks", "", session_key=session_key, **asked
+                    "capabilities.script_hooks", "", **ask_kwargs(session_key, asked)
                 )
                 if not getattr(decision, "permitted", True):
                     reason = getattr(decision, "reason", "script_hooks capability disabled")

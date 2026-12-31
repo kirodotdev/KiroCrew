@@ -10,8 +10,8 @@ page's hooks and the step agent's own spec hooks, through
 Every fire runs inside :func:`~kiro_crew.hook_event_governance.governed_as` for the
 agent the session runs at that moment and the run's app, so the hook runner, just
 before each hook runs, asks as on any fire (``deciding_agents``) and then the profiles
-bound to that agent and that app, where they name the row; any refusal refuses, so
-they only narrow.
+bound to that agent, that app and the surface of the session that launched the run,
+where they name the row; any refusal refuses, so they only narrow.
 """
 
 from __future__ import annotations
@@ -44,10 +44,12 @@ class StepTurnHooks:
         *,
         agent: str = "",
         app: str = "",
+        origin: str = "",
     ) -> None:
         self._provider = provider
         self._agent = agent
         self._app = app
+        self._origin = origin
         self._context = context
         self._gate = SessionSpecGate(provider, key)
         self._hooks = hooks
@@ -63,7 +65,7 @@ class StepTurnHooks:
         return await with_hook_context(prompt, self._context)
 
     async def _governed(self, fire: Awaitable[_T]) -> _T:
-        return await _as(self._provider, self._agent, self._app, fire)
+        return await _as(self._provider, self._agent, self._app, fire, self._origin)
 
     @asynccontextmanager
     async def streaming(self) -> AsyncIterator[None]:
@@ -76,7 +78,7 @@ class StepTurnHooks:
         from kiro_crew.agent_sdk.spec_hooks import running_agent
 
         try:
-            with governed_as(running_agent(self._provider, self._agent), self._app):
+            with governed_as(running_agent(self._provider, self._agent), self._app, self._origin):
                 yield
         finally:
             try:
@@ -152,7 +154,7 @@ class StepTurnHooks:
         held, self._held = self._held, None
         if held is not None:
             _, event, hooks, agent = held
-            with governed_as(agent, self._app):
+            with governed_as(agent, self._app, self._origin):
                 await hooks.on_tool_result(event)
 
     async def _switch(self, event: Any) -> None:
@@ -184,26 +186,35 @@ class StepTurnHooks:
         )
 
 
-async def _as(provider: Any, agent: str, app: str, fire: Awaitable[_T]) -> _T:
-    """Await *fire* judged as the agent the session runs now and *app*."""
+async def _as(provider: Any, agent: str, app: str, fire: Awaitable[_T], origin: str = "") -> _T:
+    """Await *fire* judged as the agent the session runs now, *app* and *origin*."""
     from kiro_crew.agent_sdk.spec_hooks import running_agent
 
-    with governed_as(running_agent(provider, agent), app):
+    with governed_as(running_agent(provider, agent), app, origin):
         return await fire
 
 
 async def open_step_hooks(
-    provider: Any, key: str, agent: str, prompt: str, *, is_new: bool, app: str = ""
+    provider: Any,
+    key: str,
+    agent: str,
+    prompt: str,
+    *,
+    is_new: bool,
+    app: str = "",
+    origin: str = "",
 ) -> StepTurnHooks:
     """The hooks for one step turn; fires ``AgentSpawn`` and ``UserPromptSubmit`` now.
 
     *prompt* is the step's own prompt, which ``UserPromptSubmit`` receives.
     *agent* is the one the step runs (``""``: the session's), *app* the app whose run
-    it belongs to (``""``: none); each hook is judged as both.
+    it belongs to (``""``: none), *origin* the session that launched the run
+    (``""``: none), whose surface the worker key *key* does not name; each hook is
+    judged as all three too (``hook_event_governance.governed_asks``).
     """
     from kiro_crew.agent_sdk.spec_hooks import running_agent
 
     agent = running_agent(provider, agent)
     hooks = await ChannelTurnHooks.prepare(provider, agent, ScriptHookTurn(key, prompt))
-    context = await _as(provider, agent, app, hooks.prompt_context(is_new=is_new))
-    return StepTurnHooks(provider, key, hooks, context, agent=agent, app=app)
+    context = await _as(provider, agent, app, hooks.prompt_context(is_new=is_new), origin)
+    return StepTurnHooks(provider, key, hooks, context, agent=agent, app=app, origin=origin)

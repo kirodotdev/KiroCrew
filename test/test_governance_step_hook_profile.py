@@ -109,3 +109,25 @@ async def test_a_step_keeps_the_widening_its_agents_profile_gives_a_sealed_user_
     _profile(f"app-{_APP}", "app", _APP, {"script_hooks": {"enabled": False}})
     with heg_mod.governed_as(_AGENT, _APP):
         assert (await run_script_hook(hook, "", {"session_key": _KEY})).refused
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("check", sorted(_REFUSING))
+async def test_the_launching_sessions_surface_refuses_a_step_hook(check: str) -> None:
+    # A step's worker key names no surface of its own (it reads as Slack, with no
+    # profile here); the dashboard chat that launched the run refuses.
+    _profile("dashboard", "surface", "dashboard", {"script_hooks": _REFUSING[check]})
+    step_key = "wf:wf1:0"
+    with heg_mod.governed_as(_AGENT, ""):
+        assert not (await run_script_hook(_hook(), "", {"session_key": step_key})).refused
+    with heg_mod.governed_as(_AGENT, "", "dashboard:slot-1"):
+        assert (await run_script_hook(_hook(), "", {"session_key": step_key})).refused
+        if check == "capability":
+            assert _script_hooks_capability_denied(step_key)
+
+
+@pytest.mark.asyncio
+async def test_a_launching_surface_with_no_profile_asks_nothing_more() -> None:
+    # An unattended surface with no profile would deny every call; it is not asked.
+    with heg_mod.governed_as(_AGENT, "", "cron:job"):
+        assert not (await run_script_hook(_hook(), "", {"session_key": "wf:wf1:0"})).refused

@@ -31,6 +31,9 @@ from kiro_crew.workflows.agent_exec import build_agent_fn
 from kiro_crew.workflows.agent_pool import build_pooled_agent_fn
 from kiro_crew.workflows.step_hooks import StepTurnHooks  # noqa: F401  (the module under test)
 
+#: The session a test's workflow run was launched from.
+_ORIGIN = "dashboard:slot-1"
+
 _EVENTS = ["AgentSpawn", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"]
 
 
@@ -135,6 +138,7 @@ def test_a_step_reads_the_hooks_of_the_agent_its_live_session_runs(fired, monkey
 
 @pytest.mark.parametrize("pooled", [False, True], ids=["cold", "warm-pool"])
 def test_every_step_hook_is_judged_as_the_steps_agent_and_app(monkeypatch, tmp_path, pooled):
+    from kiro_crew import hook_event_governance as gov
     from kiro_crew.hook_event_governance import governed_identity
 
     store = hooks_mod.ScriptHookStore(tmp_path / "hooks")
@@ -143,7 +147,7 @@ def test_every_step_hook_is_judged_as_the_steps_agent_and_app(monkeypatch, tmp_p
     judged: list[tuple[str, dict]] = []
 
     async def fake_run(hook, context="", hook_event=None, **_kw):
-        judged.append((hook.event, governed_identity()))
+        judged.append((hook.event, {**governed_identity(), "from": gov._GOVERNED_FROM.get()}))
         return hooks_mod.ScriptHookResult(hook_id=hook.id, hook_name=hook.name, event=hook.event)
 
     async def no_spec(provider, agent, **_kw):
@@ -157,11 +161,16 @@ def test_every_step_hook_is_judged_as_the_steps_agent_and_app(monkeypatch, tmp_p
     async def _run() -> str:
         sessions = _sessions(_Session())
         if not pooled:
-            return await build_agent_fn(sessions, run_id="wf1", default_agent="a1", app="my-app")(
-                "do work", {}
-            )
+            return await build_agent_fn(
+                sessions, run_id="wf1", default_agent="a1", app="my-app", session_key=_ORIGIN
+            )("do work", {})
         fn, pool = build_pooled_agent_fn(
-            sessions, run_id="wf1", default_agent="a1", app="my-app", max_workers=1
+            sessions,
+            run_id="wf1",
+            default_agent="a1",
+            app="my-app",
+            max_workers=1,
+            session_key=_ORIGIN,
         )
         try:
             return await fn("do work", {})
@@ -173,7 +182,7 @@ def test_every_step_hook_is_judged_as_the_steps_agent_and_app(monkeypatch, tmp_p
     finally:
         dispatch_mod.set_global_hook_store(None)
     assert sorted(e for e, _ in judged) == sorted(_EVENTS)
-    assert all(who == {"agent": "a1", "app": "my-app"} for _, who in judged)
+    assert all(who == {"agent": "a1", "app": "my-app", "from": _ORIGIN} for _, who in judged)
 
 
 def test_the_hook_runner_checks_ask_the_surface_then_the_steps_agent_and_app(monkeypatch):

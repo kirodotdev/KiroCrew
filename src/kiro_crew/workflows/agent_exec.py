@@ -691,6 +691,7 @@ def build_agent_fn(
                 prompt,
                 is_new=is_new,
                 app=app,
+                origin=session_key,
             )
             _turn_t0 = time.monotonic()
             from kiro_crew.messaging.identity import publish_turn_identity

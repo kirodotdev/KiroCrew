@@ -284,6 +284,7 @@ class _WorkflowSessionWorker:
             prompt,
             is_new=self._is_new,
             app=self._app,
+            origin=self._parent_session_key,
         )
         if self._memory_scope is not None:
             prompt = await self._memory_scope.prompt(
@@ -634,6 +635,7 @@ def build_pooled_agent_fn(
                 prompt,
                 is_new=is_new,
                 app=app,
+                origin=session_key,
             )
             if memory_scope is not None:
                 prompt = await memory_scope.prompt(
