@@ -263,6 +263,7 @@ async def _run_path_probe(
     /,
     *args: object,
     transfer: bool = False,
+    office: bool = False,
     stall_path: str | None = None,
     on_late_result: Callable[[_ProbeT], None] | None = None,
 ) -> _ProbeT:
@@ -279,9 +280,11 @@ async def _run_path_probe(
     ``transfer`` picks the pool. Probes -- validation and stats, milliseconds
     when healthy -- go to :func:`executors.path_probe_executor`; calls that hold
     a worker for the length of a bounded transfer (the open-and-check envelope's
-    full read, the search walk, the browse listings, the document parses) go to
+    full read, the search walk, the browse listings) go to
     :func:`executors.path_transfer_executor`, so a burst of large downloads
-    cannot starve validation behind them.
+    cannot starve validation behind them. ``office`` sends a sheet, preview or
+    deck parse, which may hold its worker until the parse deadline, to
+    :func:`executors.office_parse_executor` instead, and is otherwise a transfer.
 
     Admission and the refusal are :func:`executors.run_in_cron_pool`'s: it
     submits, waits at most ``_PATH_PROBE_ADMIT_TIMEOUT_SECS`` for a worker to
@@ -328,8 +331,11 @@ async def _run_path_probe(
     key = _path_probe_stall_key(args if stall_path is None else (stall_path,))
     if key and _path_probe_prefix_wedged(key):
         raise _PathProbeBusy()
-    pool = executors.path_transfer_executor() if transfer else executors.path_probe_executor()
-    tracked = bool(key) and not transfer
+    if office:
+        pool = executors.office_parse_executor()
+    else:
+        pool = executors.path_transfer_executor() if transfer else executors.path_probe_executor()
+    tracked = bool(key) and not (transfer or office)
     call_args: tuple[object, ...] = (key, fn, *args) if tracked else args
     call_fn: Callable[..., _ProbeT] = _tracked_path_probe if tracked else fn
     # The result rides in a future of its own, never the pool's, so a caller that

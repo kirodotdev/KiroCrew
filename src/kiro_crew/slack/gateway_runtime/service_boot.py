@@ -256,10 +256,14 @@ async def _init_services(self: GatewayOrchestrator) -> None:
     # The in-place restarts end in os.execv, which kills the usage ledger's
     # daemon flush thread with up to 60 s of hits still in memory. The pre-exec
     # seam runs this before both of them; _shutdown_and_exit flushes on its own.
+    # The second signal's force exit writes it on a thread of its own, bounded:
+    # that exit is the escape from a stop stuck on a saturated default pool,
+    # which the pre-exec stop's own write would wait on.
     from kiro_crew import skill_usage
-    from kiro_crew.pre_exec_stops import register_pre_exec_stop
+    from kiro_crew.pre_exec_stops import register_force_exit_stop, register_pre_exec_stop
 
     register_pre_exec_stop("Skill-usage ledger", skill_usage.flush_all_before_exec)
+    register_force_exit_stop("Skill-usage ledger", skill_usage.flush_all_for_force_exit)
 
     async def _sync_builtin_skills() -> list[tuple[str, Path]]:
         try:
@@ -1125,6 +1129,12 @@ async def run(self: GatewayOrchestrator) -> None:
     _late_imports_task.add_done_callback(self._background_tasks.discard)
 
     self._session_environments_ready = True
+    # One gate for Kiro's per-user request limit, shared by every Kiro prompt this
+    # process sends. Past KIROCREW_READY (no-new-work-on-gateway-boot-path): it
+    # builds one object, and a prompt sent before it exists is not held.
+    from kiro_crew.agent_sdk import request_limit
+
+    request_limit.install()
 
     # Protect the running tree before any update work can prune it, but
     # keep filesystem work off both the readiness path and the event loop.

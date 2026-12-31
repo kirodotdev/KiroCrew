@@ -249,7 +249,7 @@ class TestTheWindowsWalkRecordsItsReason:
     ) -> None:
         """Every node has *fanout* children down to *depth_limit*; *fail*'s read fails."""
 
-        def children(parent, cache, limit, scratch):
+        def children(parent, cache, limit, scratch, **asked):
             if parent.name == fail:
                 return [], False, True
             if parent.level >= depth_limit:
@@ -257,6 +257,7 @@ class TestTheWindowsWalkRecordsItsReason:
             kids = [
                 _Node(f"{parent.name}.{i}", parent.level + 1) for i in range(min(fanout, limit))
             ]
+            asked.get("places", []).extend(range(len(kids)))
             return kids, fanout >= limit, False
 
         monkeypatch.setattr(ffi, "_cached_children", children)
@@ -347,6 +348,7 @@ class TestTheWindowsSnapshotCarriesTheReason:
         walk = ffi.WalkResult(
             elements=["save"],
             parents=[None],
+            places=[(0,)],
             truncated=True,
             time_truncated=True,
             stop=walk_stop.TIME,
@@ -490,7 +492,11 @@ class TestADrawnWindowNamesTheWayIn:
         self, monkeypatch: pytest.MonkeyPatch
     ):
         parts = ("bar", "menu", "item", "min", "max", "close")
-        walk = ffi.WalkResult(elements=list(parts), parents=[None, 0, 1, 0, 0, 0])
+        walk = ffi.WalkResult(
+            elements=list(parts),
+            parents=[None, 0, 1, 0, 0, 0],
+            places=[(0,), (0, 0), (0, 0, 0), (0, 1), (0, 2), (0, 3)],
+        )
         types = dict(bar=50037, menu=50010, item=50011, min=50000, max=50000, close=50000)
         props = {
             name: {ffi.UIA_ControlTypePropertyId: types[name], ffi.UIA_NamePropertyId: name}

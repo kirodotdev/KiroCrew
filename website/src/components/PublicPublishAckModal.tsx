@@ -59,8 +59,8 @@ export default function PublicPublishAckModal({
       onClose={() => { if (!busy) onCancel() }}
       maxWidth={520}
       title={
-        <span className="inline-flex items-center gap-2 text-warn">
-          <AlertTriangle size={16} aria-hidden="true" />
+        <span className="text-warn">
+          <AlertTriangle className="lucide-inline mr-2" aria-hidden="true" />
           {i18nT('components.publicPublishAckModal.title')}
         </span>
       }

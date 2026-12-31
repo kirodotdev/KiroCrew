@@ -238,6 +238,12 @@ def _roster() -> Any:
     return load_memo.memoized("crew_api_owner_bot_wake.roster", KiroCrewConfig.load, _readable)
 
 
+def _has_mode(cfg: Any, bot: str, member_id: str) -> bool:
+    """Whether *cfg* names *bot* as the Bot *member_id* is, with a chosen approval mode."""
+    agent = cfg.agents.get(bot)
+    return agent is not None and (agent.member_id or "") == member_id and bool(agent.approval_mode)
+
+
 def _still_wakeable(bot: str, member_id: str, key: str = "") -> bool | None:
     """Whether *bot* is still the Bot *member_id* names, has a chosen approval mode and has
     its chat under *key*, when one is given; ``None`` when that cannot be read now."""
@@ -246,8 +252,7 @@ def _still_wakeable(bot: str, member_id: str, key: str = "") -> bool | None:
     except Exception:  # noqa: BLE001 - a roster that cannot be read wakes nobody
         logger.warning("owner wake: the Bot roster was not read", exc_info=True)
         return None
-    agent = cfg.agents.get(bot)
-    if agent is None or (agent.member_id or "") != member_id or not agent.approval_mode:
+    if not _has_mode(cfg, bot, member_id):
         return False
     if not key:
         return True
@@ -292,9 +297,20 @@ async def settle(state: Any, key: str) -> set[str]:
     return runnable
 
 
-def recheck(state: Any) -> None:
-    """The Bots' settings changed: look at every waiting ref again, a paused Bot's too."""
+def recheck(state: Any, old: Any = None, new: Any = None) -> None:
+    """The Bots' settings changed: look at every waiting ref again, a paused Bot's too.
+
+    *old* and *new* are what the settings watcher read before and now. A ref whose Bot or
+    approval mode went away between them ends now, not as the running turn ends: a mode set
+    back by then would run it. One *old* lacked too is left to the flush, which reads the
+    file: the mode can have been set since. An unreadable *new* names no Bot and ends nothing.
+    """
+    known = None not in (old, new) and not (read_as_defaults(new) or bot_rows_unreadable(new))
     for key in list(mate_thread_wakes.app_wakes(state)):
+        for entry in _waiting(state, key) if known else ():
+            named = _named(entry)
+            if _has_mode(old, *named) and not _has_mode(new, *named):
+                _cancel(state, key, entry)
         if _waiting(state, key):
             mate_thread_wakes.schedule_flush(state, key)
 
@@ -862,6 +878,9 @@ async def _accept(request: web.Request, ref: str) -> web.StreamResponse:
     entry = _entry(bot, member_id)
     refs = held.get(key, {}).get(entry, [])
     if ref not in refs and len(refs) >= app_bot_wake.MAX_PENDING_REFS:
+        # It still asks: refs a usage limit held fill the queue, and this sends them after its
+        # reset.
+        app_bot_wake._ask(state, key, slot)
         return _too_many(
             request,
             "wake_queue_full",
@@ -880,7 +899,7 @@ async def _accept(request: web.Request, ref: str) -> web.StreamResponse:
     if ref not in refs:
         refs.append(ref)
     waiting = 0 if ready else len(refs)
-    mate_thread_wakes.schedule_flush(state, key)
+    app_bot_wake._ask(state, key, slot)
     wake_id = "wake_" + uuid.uuid4().hex
     await _audit_soon(
         request, OPERATION, "ok", {"bot": bot, "wake": wake_id, "ref": ref, "status": status}

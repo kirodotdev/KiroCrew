@@ -1145,6 +1145,10 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     )
     if not turn._agent_cancel_owed:
         # A stopped agent-started turn opens only to send its cancel: not a turn.
+        from kiro_crew import worker_ended
+
+        if not _rerun or turn._synthetic_recovery_turn:
+            worker_ended.forget(slot.key)  # A Continue counts: the worker runs again.
         if not _rerun:
             from kiro_crew.dashboard import mate_thread_wakes
 

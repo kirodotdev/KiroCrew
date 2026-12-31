@@ -10,8 +10,10 @@ for that argv: a word is unquoted, single-quoted or double-quoted per chunk, nev
 or a backtick inside double quotes, so a script with an apostrophe and a ``$`` comes as
 adjacent chunks (``"awk '{print "'$1}'"' f; wc -l f"``). Each approval is what a
 published codex-acp's ``stripShellPrefix`` returns for its line: 2.12.1 un-quotes one
-plain quoted word and returns a chunked one still quoted; 2.3.0 to 2.5.0 un-quote only a
-single-quoted word (``double-quoted-own-2.3``). ``chunked-awk-own-bare`` instead checks
+plain quoted word and returns a chunked one still quoted, as every release from 2.6.0
+does; 2.3.0 to 2.5.0 un-quote only a single-quoted word (``double-quoted-own-2.3``) and
+drop the outer apostrophes of a chunked one too, which is below the tested range
+(``acp/client_turn_control.py``). ``chunked-awk-own-bare`` instead checks
 that the split reads the chunks back to the exact script.
 """
 
@@ -127,6 +129,34 @@ def test_the_wrapped_cached_line_runs_the_approved_script(own: str, cached: str)
 def test_a_reused_id_is_still_refused_under_the_posix_spelling(cached: str) -> None:
     assert not _is_cached(_SCRIPT, cached)
     assert permission_requests._args_name_another_call({"command": _SCRIPT}, {"command": cached})
+
+
+#: A script codex's shlex 1.3.0 writes as adjacent single-quoted chunks: it starts a new
+#: chunk at the caret. The frame caches the script its one ``unknown`` action names.
+_CARET_SCRIPT = "echo a^b"
+_CARET_WRAPPED = "/bin/zsh -lc 'echo a''^b'"
+
+
+def test_an_adjacent_chunk_approval_from_a_tested_adapter_is_the_cached_call() -> None:
+    """codex-acp 2.6.0 and later leave a chunked script quoted: one word, the script."""
+    own = _CARET_WRAPPED.removeprefix("/bin/zsh -lc ")
+    assert own == "'echo a''^b'"
+    assert not permission_requests._args_name_another_call(
+        {"command": own, "cwd": "/r"}, {"command": _CARET_SCRIPT, "cwd": "/r"}
+    )
+
+
+def test_an_adjacent_chunk_approval_stripped_of_its_outer_apostrophes_stays_refused() -> None:
+    """codex-acp 2.0.0 to 2.5.0 drop the line's first and last apostrophe whatever chunk
+    each closes, so the approval names another script; the guard keeps refusing it, and
+    the tested-range notice is what tells the owner to update."""
+    own = "echo a''^b"
+    assert permission_requests._args_name_another_call(
+        {"command": own, "cwd": "/r"}, {"command": _CARET_SCRIPT, "cwd": "/r"}
+    )
+    assert not permission_requests._args_name_another_call(
+        {"command": "echo one", "cwd": "/r"}, {"command": "echo one", "cwd": "/r"}
+    )
 
 
 def test_the_earlier_spellings_are_unchanged() -> None:

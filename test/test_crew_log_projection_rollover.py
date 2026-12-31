@@ -67,12 +67,13 @@ def test_an_active_rolled_unit_is_listed_by_its_newest_segment(monkeypatch):
     assert rest
     empty = directory / f"log.{handle.last_seq + 1}.jsonl"
     empty.touch()
-    os.utime(empty, (3_000, 3_000))
-    os.utime(head, (1_000, 1_000))
-    os.utime(rest[-1], (2_000, 2_000))
-    os.utime(directory, (1_500, 1_500))
+    base = 1_600_000_000
+    os.utime(empty, (base + 3_000, base + 3_000))
+    os.utime(head, (base + 1_000, base + 1_000))
+    os.utime(rest[-1], (base + 2_000, base + 2_000))
+    os.utime(directory, (base + 1_500, base + 1_500))
 
-    assert read._written_at(directory) == 2_000
+    assert read._written_at(directory) == base + 2_000
 
 
 def test_tree_edge_cache_follows_the_newest_nonempty_segment():

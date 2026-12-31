@@ -539,7 +539,7 @@ test("a refused save reopens the form on the typed values, not on the empty stor
 // The dashboard's own "Set Remote Host" prompt writes the same store, so it
 // takes the same validated path. Driving it here is what proves the two
 // surfaces cannot drift apart again.
-function lifecycleHarness(tabPort, savedFields, { platform = "test" } = {}) {
+function lifecycleHarness(tabPort, savedFields, { platform = "test", ownGateway = false } = {}) {
   const store = fakeStore({});
   const messageBoxes = [];
   const forms = [];
@@ -593,6 +593,7 @@ function lifecycleHarness(tabPort, savedFields, { platform = "test" } = {}) {
     connectWindow: async () => {},
     syncTunnel: () => { syncs.push(true); },
     onConnectionEdited: () => { edits.push(true); },
+    stopsGatewayOnQuit: () => ownGateway,
     platform,
   });
 
@@ -648,6 +649,30 @@ test("Set Remote Host offers the tunnel option on the launch port and applies it
   assert.match(forms[0], /id="mt"/, "the launch port's form must offer the off switch");
   assert.strictEqual(store.data.remoteHosts["5476"].manageTunnel, false);
   assert.strictEqual(syncs.length, 1, "a save must re-apply the tunnel choice without a relaunch");
+});
+
+test("a save says that the window stays on this app's own gateway until a quit", async () => {
+  // The port stays with that gateway, so neither the window nor a tunnel can move to the crew.
+  const stays = "This window still shows Kiro Crew on this computer. To connect to clouddesk, ";
+  const restart = `${stays}quit Kiro Crew and open it again.`;
+  const ownTunnel = `${stays}quit Kiro Crew, start your own tunnel to it on port 5476, then open Kiro Crew again.`;
+  for (const [tabPort, ownGateway, manageTunnel, platform, expected] of [
+    ["5476", true, true, "test", restart],
+    ["5476", true, false, "test", ownTunnel],
+    ["5476", true, false, "win32", restart],
+    ["5476", false, true, "test", ""],
+    ["5478", true, true, "test", ""],
+  ]) {
+    const { lifecycle, messageBoxes } = lifecycleHarness(
+      tabPort, { host: "clouddesk", manageTunnel }, { ownGateway, platform },
+    );
+    await lifecycle.promptRemoteHost();
+    await settle();
+
+    const { message, detail } = messageBoxes.at(-1);
+    assert.strictEqual(message, `Remote host for :${tabPort} set to clouddesk`);
+    assert.strictEqual(detail, expected, `${tabPort}, own gateway: ${ownGateway}, tunnel: ${manageTunnel}, ${platform}`);
+  }
 });
 
 test("a secondary window's saved connection still tells the sharing host", async () => {

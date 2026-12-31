@@ -503,13 +503,18 @@ class TestRepeatToolCallReads:
     def metadata_reads(self, monkeypatch) -> list[str]:
         """The transcript stems whose metadata line is read, in call order."""
         reads: list[str] = []
-        read_metadata = ConversationLog._read_metadata_status
 
-        def _spy(log: ConversationLog, key: str) -> tuple[dict, bool]:
-            reads.append(transcript_stem(key))
-            return read_metadata(log, key)
+        def spy_on(name: str) -> None:
+            read = getattr(ConversationLog, name)
 
-        monkeypatch.setattr(ConversationLog, "_read_metadata_status", _spy)
+            def _spy(log: ConversationLog, key: str) -> tuple[dict, bool]:
+                reads.append(transcript_stem(key))
+                return read(log, key)
+
+            monkeypatch.setattr(ConversationLog, name, _spy)
+
+        for name in ("_read_metadata_status", "first_line_status"):
+            spy_on(name)
         return reads
 
     def _read(self, call_id: str) -> str:

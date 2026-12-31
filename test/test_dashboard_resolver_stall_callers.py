@@ -557,7 +557,7 @@ class TestFileGrep:
 
 
 class TestKiroSkillListing:
-    """The Kiro skills folder's rows in ``GET /api/skills``, listed on the discovery pool."""
+    """The Kiro skills folder's rows in ``GET /api/skills``, listed on the skill list pool."""
 
     @pytest.fixture(autouse=True)
     def _home(self, tmp_path, _floor_monkeypatch):

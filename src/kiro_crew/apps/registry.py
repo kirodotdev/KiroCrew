@@ -1222,8 +1222,10 @@ if _typing.TYPE_CHECKING:
         _GIT_NETWORK_ENV_KEYS,
         _GIT_PROXY_ENV_KEYS,
         _SAFE_ENV_KEYS,
+        NPMRC_NOT_READ_HINT,
         _detect_probe_env,
         _found_agent_socket,
+        _gateway_site_dirs,
         _git_network_env,
         _git_network_step_env,
         _index_tls_config,
@@ -1244,6 +1246,7 @@ if _typing.TYPE_CHECKING:
         scrub_env,
         sys,
         transfer_home,
+        without_gateway_site_pythonpath,
     )
 else:
 

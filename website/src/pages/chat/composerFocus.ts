@@ -408,6 +408,11 @@ export interface ActiveSlotStore {
  * sidebar's search box, a title editor, the bar opened again -- and a late
  * caret must not yank them out of it.
  *
+ * The surface's own field is the one exception. The surface closes in a render of
+ * its own, so on a busy machine this frame can come first and still find that field
+ * focused. It is read at the gesture (`field`), and the frame waits until it is gone, for a
+ * second at most: a surface that stays open gets no caret behind it later on.
+ *
  * Not a one-shot for the effect to consume: in the same-key case the effect
  * does not run at all, so a flag would need its own re-render to be read, and
  * in the other case the surface is still open when it would run. Not a place
@@ -420,9 +425,11 @@ export interface ActiveSlotStore {
  * records the failure and raises the notice, and an unhandled rejection here
  * would be reported as a page error.
  */
-export function focusComposerForOpenedSession(switched: Promise<unknown>, key: string, store: ActiveSlotStore): void {
+export function focusComposerForOpenedSession(switched: Promise<unknown>, key: string, store: ActiveSlotStore, field = document.activeElement): void {
+  const until = Date.now() + 1000
+  const closing = () => document.activeElement === field && activeElementIsEditable() && Date.now() < until
   void switched
-    .then(() => requestAnimationFrame(() => focusOnceSwitchHasLanded(key, store)))
+    .then(() => requestAnimationFrame(() => focusOnceSwitchHasLanded(key, store, closing)))
     .catch(() => {})
 }
 
@@ -431,7 +438,7 @@ export function focusComposerForOpenedSession(switched: Promise<unknown>, key: s
  * frame after a deferral: read the store NOW -- the last moment before the
  * focus moves -- and act on what it says.
  */
-function focusOnceSwitchHasLanded(key: string, store: ActiveSlotStore): void {
+function focusOnceSwitchHasLanded(key: string, store: ActiveSlotStore, closing: () => boolean): void {
   const chat = store.getState().chat
   if (chat.activeSlot !== key) return
   if (chat.slotSwitchRequestId !== null && chat.slotSwitchTarget === key) {
@@ -448,8 +455,12 @@ function focusOnceSwitchHasLanded(key: string, store: ActiveSlotStore): void {
       if (now.activeSlot !== key) return
       // The store changed inside a dispatch; the DOM for it commits later. A
       // fresh frame re-reads everything, including a claim taken meanwhile.
-      requestAnimationFrame(() => focusOnceSwitchHasLanded(key, store))
+      requestAnimationFrame(() => focusOnceSwitchHasLanded(key, store, closing))
     })
+    return
+  }
+  if (closing()) {
+    requestAnimationFrame(() => focusOnceSwitchHasLanded(key, store, closing))
     return
   }
   focusComposerNow(key)

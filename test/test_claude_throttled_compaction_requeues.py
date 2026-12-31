@@ -21,14 +21,17 @@ from chat_runner_coverage_helpers import (
     _settle,
     _slot,
 )
+from test_claude_compaction_notice_once import _client, _text, _turn
 
 from kiro_crew.acp.types import (
     EVENT_COMPACTION_STATUS,
+    EVENT_COMPLETE,
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_CALL,
     STOP_REASON_COMPACTION_FAILED,
 )
 from kiro_crew.dashboard import chat_runner
+from kiro_crew.providers.acp_turns import _to_llm_event
 from kiro_crew.providers.base import LLMEvent
 
 
@@ -78,6 +81,25 @@ async def test_a_compaction_after_real_text_still_gives_up(tmp_path):
         LLMEvent(kind=EVENT_TEXT_CHUNK, text="Reading the repository now."),
         *_claude_compaction_notices("429 Too Many Requests"),
     ]
+    slot, _dispatched = await _run(tmp_path, events)
+
+    assert slot._compaction_failed_retries == 0
+    assert not any("retrying" in err for err in _errors(slot)), _errors(slot)
+
+
+@pytest.mark.asyncio
+async def test_claude_codes_copy_of_the_reason_still_gives_up(tmp_path):
+    """Guard: Claude Code writes the reason again as its command's own output. The
+    chat leaves that copy out beside the failure's card, but it is text that landed,
+    so no replay, as on the channels."""
+    client = _client()
+    await _turn(client, [_text("ok", "msg_a")])  # the session's earlier answer
+    frames = [
+        _text("Compacting..."),
+        _text("\n\nCompacting failed: 429 Too Many Requests."),
+        _text("429 Too Many Requests.", "881f0eb5-4043-4d4b-a4df-0898c8a12a10"),
+    ]
+    events = [_to_llm_event(e) for e in await _turn(client, frames) if e.kind != EVENT_COMPLETE]
     slot, _dispatched = await _run(tmp_path, events)
 
     assert slot._compaction_failed_retries == 0

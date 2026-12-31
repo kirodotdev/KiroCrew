@@ -14,6 +14,7 @@ import importlib
 import importlib.util
 import io
 import json
+import linecache
 import marshal
 import os
 import py_compile
@@ -35,6 +36,7 @@ from kiro_crew import (
     boot_image_refresh,
     docstring_drop,
     embeddings_child,
+    packed_modules,
 )
 from kiro_crew.testing.wait import default_timeout
 
@@ -152,10 +154,14 @@ def test_an_edit_that_keeps_the_size_is_seen_by_its_time(tree, serve) -> None:
 
 def test_a_module_that_became_a_package_resolves_to_the_package(tree, serve) -> None:
     """A folder that changed is looked up again: a package wins over a module file."""
+    folder = tree.root / "pkg_img/sub"
+    # Both stamps are set here, two seconds apart: the least a volume that stores
+    # two-second stamps keeps apart.
+    before = 1_700_000_000 * 10**9
+    os.utime(folder, ns=(before, before))
     tree.build()
-    before = (tree.root / "pkg_img/sub").stat().st_mtime_ns
     tree.write("pkg_img/sub/leaf/__init__.py", "VALUE = 'package'\n")
-    os.utime(tree.root / "pkg_img/sub", ns=(before + 10**9, before + 10**9))
+    os.utime(folder, ns=(before + 2 * 10**9, before + 2 * 10**9))
     serve()
     assert importlib.import_module("pkg_img.sub.leaf").VALUE == "package"
 
@@ -361,6 +367,7 @@ def test_an_open_loads_nothing_the_image_could_have_served(tree) -> None:
         "kiro_crew.boot_image",
         "kiro_crew.boot_prefetch",
         "kiro_crew.docstring_drop",
+        "kiro_crew.packed_modules",
         "kiro_crew.platform_compat_bundle",
     }
     assert not {"asyncio", "hashlib", "logging", "ssl"} & set(loaded)
@@ -403,6 +410,54 @@ def test_a_packager_learns_that_a_sealed_image_is_out_of_date(tree, check_tree) 
     tree.names.remove("pkg_img.plain")
     tree.build(sealed=True)
     assert "its 3 modules" in check_tree()
+
+
+@pytest.fixture
+def packed(tree, monkeypatch) -> dict:
+    """The tree as the Windows desktop build has it, its modules in an archive. Returns what
+    a request for its image names."""
+    script = Path(__file__).resolve().parents[1] / "packaging" / "pack_python_modules.py"
+    spec = importlib.util.spec_from_file_location("pack_python_modules", script)
+    packer = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, packer)  # dataclasses looks it up
+    spec.loader.exec_module(packer)
+    for name in ("path_hooks", "path_importer_cache", "excepthook"):
+        value = getattr(sys, name)
+        monkeypatch.setattr(sys, name, value if callable(value) else value.copy())
+    monkeypatch.setattr(packed_modules, "_roots", {})
+    monkeypatch.setattr(packed_modules, "_taught", False)
+    monkeypatch.setattr(linecache, "updatecache", linecache.updatecache)
+    named = {"modules": [(name, *tree.path_of(name)) for name in tree.names]}
+    modules = packer.survey(tree.root)
+    packer.write_archive(tree.root / packed_modules.ARCHIVES[""], tree.root, modules)
+    shutil.rmtree(tree.root / "pkg_img")
+    packed_modules.install(str(tree.root))
+    return named
+
+
+def test_a_packed_tree_has_an_image_of_its_modules(
+    tree, serve, packed, check_tree, monkeypatch
+) -> None:
+    tree.build(sealed=True, **packed)
+    assert "the files of its 4 modules are unchanged" in check_tree()
+    image = serve()
+    leaf = importlib.import_module("pkg_img.sub.leaf")
+    plain = importlib.import_module("pkg_img.plain")
+    assert image.served == set(tree.names) and leaf.VALUE == "first"
+    # What a traceback reads, and a start whose image is damaged.
+    assert plain.__spec__.loader.get_source("pkg_img.plain").startswith("import os")
+    monkeypatch.setattr(image, "raw", lambda *_at: b"")
+    assert _reload("pkg_img.sub.leaf").VALUE == "first"
+
+
+def test_a_file_that_cannot_be_read_does_not_pass_for_its_packed_module(
+    tree, packed, check_tree
+) -> None:
+    """A real file wins over the archive, so what the archive holds says nothing of it."""
+    tree.build(sealed=True, **packed)
+    (tree.root / "pkg_img/plain.py").mkdir(parents=True)  # there, and no text to read
+    with pytest.raises(SystemExit, match=r"1 module\(s\) changed .*: pkg_img\.plain\n"):
+        check_tree()
 
 
 def test_a_tree_without_a_sealed_image_does_not_pass_the_check(tree, check_tree) -> None:

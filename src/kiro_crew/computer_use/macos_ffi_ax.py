@@ -36,7 +36,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from ctypes import c_bool, c_float, c_int32, c_uint32, c_void_p
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator, NamedTuple, Sequence
+from typing import Any, Callable, Iterable, Iterator, NamedTuple, Sequence
 
 from kiro_crew.computer_use import ax_trust_probe
 from kiro_crew.computer_use.macos_ffi_bind import (
@@ -52,6 +52,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     CGPoint,
     CGSize,
     _frameworks,
+    ax_from_token_function,
     ax_get_window_function,
     logger,
     type_ids,
@@ -910,6 +911,60 @@ def ax_window_id(window: Any) -> int:
     if int(getter(window, ctypes.byref(out))) != AX_ERR_SUCCESS:
         return 0
     return int(out.value)
+
+
+#: The third part of an element's token: the letters ``coco``, which every app has there.
+_TOKEN_MARK = 0x636F636F
+#: An app counts its elements up from a small number, its windows among the first.
+_TOKEN_NUMBERS = 1000
+#: Every number was asked for in 32 to 54 ms with TextEdit, and in 106 ms the first time.
+_TOKEN_SECS = 0.1
+
+
+def ax_windows_by_id(pid: int, window_ids: "Iterable[int]") -> "dict[int, Any]":
+    """Windows of *pid* by their CoreGraphics id, also those that its ``AXWindows`` leaves out.
+
+    **CALLER OWNS every element** (:func:`release_all`). The app is asked for its elements by
+    number until all of *window_ids* are there, for :data:`_TOKEN_SECS` at most. One counts
+    only when it is a window and has the id and the pid that were asked for, so what comes back
+    is never another one. Empty without the private symbol, or without the grant.
+    """
+    libs, make, wanted = _frameworks(), ax_from_token_function(), set(window_ids)
+    found: dict[int, Any] = {}
+    if make is None or pid <= 0 or not wanted or not _may_send():
+        return found
+    ends = time.monotonic() + _TOKEN_SECS
+    for number in range(_TOKEN_NUMBERS):
+        left = ends - time.monotonic()
+        if len(found) == len(wanted) or left <= 0 or ax_read_timed_out():
+            break
+        element = c_void_p(_ax_from_token(libs, make, pid, number))
+        if not element:
+            continue
+        libs.ax.AXUIElementSetMessagingTimeout(element, c_float(left))
+        # A control answers with the id of the window it is in, so the role counts too.
+        window_id = ax_window_id(element)
+        known = window_id in wanted and window_id not in found and ax_pid(element) == pid
+        if known:
+            left = max(0.001, ends - time.monotonic())  # 0 would mean the default of macOS
+            libs.ax.AXUIElementSetMessagingTimeout(element, c_float(left))
+        if known and ax_str(element, AX_ROLE) == AX_WINDOW:
+            found[window_id] = ax_bound(element)
+        else:
+            libs.cf.CFRelease(element)
+    return found
+
+
+def _ax_from_token(libs: Any, make: Any, pid: int, number: int) -> Any:
+    parts = ((pid, 4), (0, 4), (_TOKEN_MARK, 4), (number, 8))
+    raw = b"".join(value.to_bytes(size, "little") for value, size in parts)
+    data = c_void_p(libs.cf.CFDataCreate(None, raw, len(raw)))
+    if not data:
+        return None
+    try:
+        return make(data)
+    finally:
+        libs.cf.CFRelease(data)
 
 
 # ── The system-wide hit test, for the real-pointer guard ──

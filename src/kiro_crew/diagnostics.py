@@ -1700,7 +1700,7 @@ def collect_bundle(
                 for p in dumps_dir.glob("*")
                 if p.is_file()
                 and not p.is_symlink()
-                and not p.name.endswith(crash_dump_store.CLEAN_EXIT_SUFFIX)
+                and not p.name.endswith(crash_dump_store.MARKER_SUFFIXES)
             ),
             key=lambda p: (p not in unexplained, p.stat().st_mtime),
             reverse=True,

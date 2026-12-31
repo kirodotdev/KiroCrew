@@ -4,10 +4,10 @@
     {
       "name": "personal-shopper",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-personal-shopper",
-      "commit": "d5efadb7cfc5bb89849437bd934e4c807f4eae49",
-      "version": "0.1.3",
-      "treeSha256": "88616290c0a15d36ebab99f75fa80e9ff993d33df8fc4169dcbd703f84c9e4a9",
-      "archiveSha256": "dce1a0c4ab9af8d93d4369f108ba95d4dc21b9c06c278e3445308289c1d30406",
+      "commit": "d05629ab72eba7e78ddfb3257dd967398e1d84c9",
+      "version": "0.3.0",
+      "treeSha256": "0e3db33667edf5e4b8664d9e66a42f9c667869a482b16158fba2e7ab1b5c9981",
+      "archiveSha256": "3e91514bb6ec7a3fa0b769200b5ca583918e7f2c528024c4ab25f4f9fac45869",
       "minAppSdkLevel": 1,
       "legacyNav": {
         "route": "/personal-shopper",
@@ -715,10 +715,10 @@
     {
       "name": "auto-improvement",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-      "commit": "8042ce7a7061a988c0c8123ebcd006f6fda86b2f",
-      "version": "1.0.22",
-      "treeSha256": "967a7308ca4e6603d3f0ee80ce886c834008e1433d75bee9f071af0f10d549af",
-      "archiveSha256": "f412e805cb9a769700ef8382a1ba1d03feeb6fab11c28b99b6883a84ad2f1bb8",
+      "commit": "581242f236115790fd22d6549ce49b3f72a7fb57",
+      "version": "1.0.23",
+      "treeSha256": "0170a00a1decab2100e462050ee074c755d784ce903b46604acbcf84a75f6653",
+      "archiveSha256": "a99cbb8dd48191c77a928a7f895298a69e012bdf90e08581ae54398c3a731588",
       "minAppSdkLevel": 98,
       "legacyNav": {
         "route": "/auto-improvement",

@@ -120,14 +120,15 @@ _CONTINUING_INJECT_KINDS = frozenset({"recovery", "user_replay"})
 
 def _is_steer_row(row: dict) -> bool:
     """Whether *row* is a mid-turn steer: a ``user`` row whose ``meta.steer`` is True,
-    or a ``nudge`` row with it (a monitor loop's wake steered into the turn).
+    or a wake row with it (a monitor loop's wake or a sub-agent's result steered
+    into the turn, :func:`is_steered_wake`).
 
     A steer is delivered into a turn that is already running, so it never opens a
     turn even though its role is one that otherwise does.
     """
     meta = row.get("meta")
     return (
-        row.get("role") in ("user", "nudge")
+        row.get("role") in ("user", *_WAKE_ROLES)
         and isinstance(meta, dict)
         and meta.get("steer") is True
     )
@@ -187,8 +188,13 @@ def _partial_turn_output(rows: list[dict], *, user_cap: int, assist_cap: int) ->
 
     *rows* are the rows after the one that opened the turn, in order. Both
     restores (Resume and Stop) read the partial output through this one rule, so
-    the cap and a requeued steer are handled the same way in each.
+    the cap and a requeued steer are handled the same way in each. A system notice
+    the gateway wrote into the turn (``system_notice_kinds.is_system_notice``) has
+    the ``assistant`` role but is not the model's text: it is left out and spends
+    none of the cap.
     """
+    from kiro_crew.system_notice_kinds import is_system_notice
+
     # *assist_cap* bounds the assistant text alone, measured as if its chunks were
     # joined on their own, so a turn with no steer is cut exactly where it always
     # was. A steer line never spends that budget: a redirect the user sent after a
@@ -202,7 +208,12 @@ def _partial_turn_output(rows: list[dict], *, user_cap: int, assist_cap: int) ->
         if not text:
             continue
         if m.get("role") == "assistant":
-            if assist_full:
+            meta = m.get("meta")
+            kind = meta.get("kind") if isinstance(meta, dict) else None
+            # Only a string kind names a notice. The transcript is a file anyone can
+            # hand-edit, and a kind of another type (a list, a dict) cannot be hashed
+            # for the lookup: such a row is the turn's own text, not a failed restore.
+            if assist_full or (isinstance(kind, str) and is_system_notice(m.get("role"), meta)):
                 continue
             start = assist_used + (1 if last_assist >= 0 else 0)
             if start + len(text) <= assist_cap:
@@ -227,6 +238,14 @@ def _partial_turn_output(rows: list[dict], *, user_cap: int, assist_cap: int) ->
                 text = text[:user_cap] + "… [truncated]"
             assistant_parts.append(f"{_STEER_LABEL} {text}")
     return "\n".join(assistant_parts)
+
+
+def opens_turn(row: dict, opener_inject_kinds: AbstractSet[str]) -> bool:
+    """Whether *row* opened a turn: a request, or an automated delivery of one of the kinds."""
+    if row.get("role") == "inject":
+        meta = row.get("meta")
+        return isinstance(meta, dict) and meta.get("injectKind") in opener_inject_kinds
+    return row.get("role") in _TURN_OPENER_ROLES and not _is_steer_row(row)
 
 
 def build_interrupted_turn_preamble(
@@ -269,13 +288,7 @@ def build_interrupted_turn_preamble(
                 break
     opener_idx = -1
     for i in range(end - 1, -1, -1):
-        role = messages[i].get("role")
-        meta = messages[i].get("meta")
-        if (role in _TURN_OPENER_ROLES and not _is_steer_row(messages[i])) or (
-            role == "inject"
-            and isinstance(meta, dict)
-            and meta.get("injectKind") in opener_inject_kinds
-        ):
+        if opens_turn(messages[i], opener_inject_kinds):
             opener_idx = i
             break
     if opener_idx < 0:

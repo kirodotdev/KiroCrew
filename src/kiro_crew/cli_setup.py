@@ -374,6 +374,9 @@ def _setup(
     whatsapp: bool = False,
 ) -> None:
     """Install agent config and optionally configure credentials."""
+    from kiro_crew.mcp_file_save import finish_interrupted
+
+    finish_interrupted()
     progress = SetupProgress()
     try:
         _setup_impl(
@@ -405,8 +408,13 @@ def _setup_impl(
     whatsapp: bool = False,
     _progress: SetupProgress | None = None,
 ) -> None:
-    from kiro_crew.agent import install_agent  # circular import: agent imports cli
+    from kiro_crew.agent import (  # circular import: agent imports cli
+        CrewConfigUnreadable,
+        install_agent,
+    )
     from kiro_crew.cli import _project_dir_file  # circular import: cli -> cli_setup -> cli
+    from kiro_crew.host_import_ledger import RecordFilesBlocked  # imports agent
+    from kiro_crew.unusable_agent_settings import unusable_settings_files
 
     if electron_only:
         print("── Desktop App ──\n")
@@ -452,7 +460,14 @@ def _setup_impl(
     progress.begin("agent config")
     print("Installing agent config...")
     wrote_out: list[bool] = []
-    agent_path = install_agent(clean=clean, _wrote_out=wrote_out)
+    try:
+        agent_path = install_agent(clean=clean, _wrote_out=wrote_out)
+    except RecordFilesBlocked as exc:
+        sys.exit(f"  ❌ Agent config not written: {exc}, then run this command again.")
+    except CrewConfigUnreadable as exc:
+        # No spec to keep: nothing is installed until the file is fixed.
+        print(f"  ❌ Agent config not installed: {exc}. Then run this command again.")
+        sys.exit(1)
     if wrote_out == [False]:
         # The rebuild left the spec as it was: this instance may not rewrite a
         # shared agent home, or the existing spec could not be read. The log
@@ -463,6 +478,10 @@ def _setup_impl(
         )
     else:
         print(f"  ✅ Agent installed: {agent_path}")
+    for problem in unusable_settings_files():
+        print(
+            f"  ⚠️  Some agents keep their last settings: {problem}. Then run this command again."
+        )
 
     # 2a. Ensure `kirocrew` is reachable on PATH (the packaged Electron app
     #     doesn't run install.sh) and purge stale predecessor MCP entries left
@@ -470,6 +489,7 @@ def _setup_impl(
     #     project. Both run only here, on the explicit setup/migration path.
     from kiro_crew.agent import ensure_kirocrew_on_path
     from kiro_crew.mcp_cleanup import clean_stale_managed_mcp
+    from kiro_crew.mcp_file_save import HalfSaved
 
     # `claim_existing`: this is the explicit setup path, so the user has named
     # THIS install as the one they want `kirocrew` to mean. Gateway startup
@@ -478,7 +498,11 @@ def _setup_impl(
     shim = ensure_kirocrew_on_path(claim_existing=True)
     if shim:
         print(f"  ✅ Linked kirocrew on PATH: {shim}")
-    removed_mcp = clean_stale_managed_mcp()
+    try:
+        removed_mcp = clean_stale_managed_mcp()
+    except (OSError, HalfSaved) as exc:
+        print(f"  ⚠️  Skipped the check for stale MCP entries: {exc}")
+        removed_mcp = []
     if removed_mcp:
         print(f"  ✅ Removed stale MCP entries: {', '.join(removed_mcp)}")
 
@@ -1913,7 +1937,8 @@ def _maybe_setup_custom_domain() -> None:
     """Inform user of the dashboard URL and clean up legacy mesh.claw from /etc/hosts."""
     port = _configured_port()
     print("\n── Dashboard URL ──\n")
-    print(f"  Dashboard available at http://localhost:{port}")
+    print(f"  The dashboard opens at http://localhost:{port} while Kiro Crew runs.")
+    print("  `kirocrew gateway` starts it and prints a sign-in link for your browser.")
     print(f"  Optional friendlier alias: http://{_CUSTOM_DOMAIN}:{port}")
     print(
         "  (the alias needs no /etc/hosts edit only on browsers that honor RFC 6761\n"

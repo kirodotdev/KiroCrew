@@ -130,6 +130,7 @@ export type KiroUsageState =
   | 'signin-required'
   | 'signin-rejected'
   | 'api-key'
+  | 'api-key-no-credits'
   | 'no-limit'
   | null
 
@@ -309,6 +310,8 @@ function parseNoReading(u: KiroUsagePayload): KiroUsageState {
     // no balance for the key's account. Permanent until the key is removed, so a
     // terminal state like `signin-required`, with no refresh to offer.
     if (u.reason === 'api_key') return 'api-key' as const
+    // The usage service refused the key itself: it can chat, and its credits cannot be read.
+    if (u.reason === 'api_key_no_credits') return 'api-key-no-credits' as const
     if (u.reason === 'account_unproven') {
       const type = u.account_type
       return { accountOnly: true, accountType: typeof type === 'string' && type ? type : undefined }

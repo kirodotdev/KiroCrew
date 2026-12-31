@@ -172,7 +172,7 @@ def test_a_run_that_reads_its_jobs_is_told_the_run_waits_for_them(preview, monke
         settle.release(key)
     expected = today.replace(
         sections.RUNTIME_PROCESS_RULE, sections.JOBS_RUN_RUNTIME_PROCESS_RULE
-    ).replace(sections.WAIT_UNTIL_PID_SENTENCE, sections.JOBS_WAIT_SENTENCE)
+    ).replace(sections.WAIT_UNTIL_PID_SENTENCE, sections.JOBS_NO_SCHEDULE_WAIT_SENTENCE)
     if key.startswith("subagent:"):
         # A sub-agent reads the agent-reader span, whose line on waiting changes too.
         assert sections.AGENT_READER_WAIT_SENTENCE in today
@@ -582,7 +582,8 @@ async def test_a_sub_agents_moved_call_ends_in_its_one_report(run_provider):
         await asyncio.wait_for(manager._tasks[info.id], 30)
     assert events.count("subagent_done") == 1
     assert provider.stream.call_count == 1 and provider.stream_unsolicited.call_count == 1
-    assert "started the build." in info.result and "the build passed." in info.result
+    # The answers of the two turns stand apart.
+    assert info.result == "started the build.\n\nthe build passed."
     assert info.turns == 1 and not info.error
 
 
@@ -690,6 +691,40 @@ async def test_a_sub_agent_whose_prompt_failed_reads_no_wake_and_stops_its_job(r
         await async_wait_until(lambda: run_provider.cancels)
     assert provider.stream_unsolicited.call_count == 0 and info.turns == 0
     assert events.count("subagent_done") == 1 and run_provider.cancels == [{"jobId": JOB}]
+
+
+@pytest.mark.asyncio
+async def test_a_sub_agents_failed_job_turn_is_gone_on_from_once(run_provider, monkeypatch):
+    # KAS starts no turn again for that end: the run sends one prompt, and ends on its answer.
+    provider, manager, events = await _subagent(run_provider, end_job=True)
+    monkeypatch.setattr(settle, "FAILED_WAKE_SETTLE_SECS", 0.0, raising=False)
+    first, prompts = provider.stream.side_effect, []
+
+    async def _main(prompt: object, *_a: object, **_kw: object):
+        prompts.append(str(prompt))
+        if len(prompts) == 1:
+            async for event in first():
+                yield event
+            return
+        yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="the build passed.")
+        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+    async def _failed_wake(*_a: object, **_kw: object):
+        run_provider.pending = False
+        yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="The build")
+        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="error")
+
+    provider.stream = MagicMock(side_effect=_main)
+    provider.stream_unsolicited = MagicMock(side_effect=_failed_wake)
+    with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+        info = manager.spawn("build it", parent_session_key="dashboard:parent")
+        await asyncio.wait_for(manager._tasks[info.id], 30)
+    assert provider.stream_unsolicited.call_count == 1
+    assert len(prompts) == 2 and settle.FAILED_WAKE_PROMPT in prompts[1]
+    assert "started the build." in info.result
+    # The failed turn's text is not glued to the answer of the prompt that goes on.
+    assert info.result.endswith("The build\n\nthe build passed.")
+    assert events.count("subagent_done") == 1 and not info.error
 
 
 @pytest.mark.asyncio

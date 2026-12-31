@@ -182,7 +182,7 @@ describe('the streaming drain, in full', () => {
       </ComposerVoiceSliceOverride>,
     )
     expect(screen.getByTestId('voice-status-download'))
-      .toHaveTextContent('The download continues even if you discard, so nothing is fetched twice.')
+      .toHaveTextContent('The download continues even if you discard. Nothing is fetched twice.')
     unmount()
 
     // No announced stage, so there is no download to be truthful about.

@@ -42,6 +42,7 @@ from kiro_crew.config.loader import (
 from kiro_crew.config.paths import config_dir
 from kiro_crew.config.resolution import (
     _SECTION_KEYS_EMITTED_ELSEWHERE,
+    _SECTION_KEYS_READ_FROM_THE_FILE,
     _deep_merge,
     drop_extra_section_keys,
     overlay_keys_not_in_effect,
@@ -1483,6 +1484,7 @@ def _refuse_unknown_key(key: str, parsed: object) -> None:
     accepted on both destinations: the loader reads it in that section, but
     ``to_dict()`` writes it from outside the section, so the loaded document may
     not show it. Its value is checked as on a first write, ``null`` included.
+    A key in ``_SECTION_KEYS_READ_FROM_THE_FILE`` exits 1 and names ``config edit``.
     The top-level registry row of such a field exits 1 and names the key the
     loader reads. A key under that row when it is an object
     (``slack_channels.<id>.activation``) exits 1 too, saying nothing reads it
@@ -1520,6 +1522,12 @@ def _refuse_unknown_key(key: str, parsed: object) -> None:
     if declared is None:
         if stored:
             return
+        if len(parts) == 2 and parts[1] in _SECTION_KEYS_READ_FROM_THE_FILE.get(parts[0], ()):
+            print(
+                f"❌ config set cannot change {key}. Change it with kirocrew config edit.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
         print(f"❌ Unknown key: {key}", file=sys.stderr)
         if preserved:
             print(
@@ -1894,8 +1902,9 @@ def _model_pin_error(key: str, value: object) -> str | None:
                 leaf = leaf.get(name) if isinstance(leaf, dict) else None
         if not isinstance(leaf, str):
             continue
-        # Deferred: it loads the whole dashboard handlers package, which only these keys pay for.
-        from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
+        # Deferred: the Settings rule table loads more than other keys need. It sits
+        # outside the dashboard handlers package, so this does not load that package.
+        from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG
 
         spec = _EDITABLE_CONFIG[pin]
         if len(leaf) > spec["max_len"]:

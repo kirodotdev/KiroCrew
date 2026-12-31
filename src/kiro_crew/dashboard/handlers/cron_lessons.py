@@ -332,8 +332,9 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     # Enforced on the route rather than in the learn_add MCP handler so every
     # transport that posts here (MCP tool, dashboard, direct HTTP) is covered
     # by the one check. Reads and deletions stay available — the right to
-    # forget survives the switch.
-    writes_off = memory_writes_off_key(KiroCrewConfig.load().memory)
+    # forget survives the switch. The load reads the config file, so it runs off
+    # the event loop.
+    writes_off = memory_writes_off_key((await asyncio.to_thread(KiroCrewConfig.load)).memory)
     if writes_off is not None:
         code = (
             "persistence_disabled"
@@ -428,7 +429,8 @@ async def api_lessons_create(request: web.Request) -> web.Response:
 
     lesson_source = "user_explicit"
     origin = None
-    origin_mode = _origin_mode()
+    # The mode loads the config file, so it is read off the event loop.
+    origin_mode = await asyncio.to_thread(_origin_mode)
     # A save from a session Slack shared members drive, in a turn one member's own
     # message opened (``dashboard/shared_turn.py`` set the writer, the only code that
     # does): a tip. It is stamped with that member and stored as a finding under its
@@ -569,10 +571,13 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         from kiro_crew import memory_tier_policy as _tier_policy
         from kiro_crew.memory_origin_gate import TURN_HUMAN, triggering_turn
 
-        tier_mode = _tier_policy.configured_mode()
         # The shadow report's re-teach signal for every stage: the stored lessons
         # this rule comes within the re-teach bar of, read before the write too.
-        teach = rule_emb is not None and _trace.observing()
+        # Both flags load the config file, so they are read off the event loop:
+        # on the loop they held every other request while each save read them.
+        tier_mode, teach = await asyncio.to_thread(
+            lambda: (_tier_policy.configured_mode(), rule_emb is not None and _trace.observing())
+        )
         by_person = (
             member is None  # a member's tip re-teaches nothing
             and (tier_mode == _tier_policy.MODE_SHADOW or teach)

@@ -314,6 +314,18 @@ describe('BotChannelsSection', () => {
     expect(screen.queryByTestId('bot-channels-restart')).toBeNull()
   })
 
+  it('says a running Slack connection cannot reach Slack, naming Slack', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue({
+      ...SAVED, live: true, connections: [{ ...SAVED.connections[0], restart_needed: false, unreachable: true }],
+    })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    const row = await screen.findByTestId('bot-channel-slack')
+    expect(row.textContent).toContain(i18nT('pages.membersPage.bot_channels_status_unreachable_slack'))
+    expect(row.textContent).not.toContain(i18nT('pages.membersPage.bot_channels_status_connected'))
+    expect(row.textContent).not.toContain(i18nT('pages.membersPage.bot_channels_status_unreachable'))
+  })
+
   it('shows a connected server waiting for restart when the next read finds it down', async () => {
     vi.useFakeTimers()
     try {

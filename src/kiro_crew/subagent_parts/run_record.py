@@ -151,7 +151,7 @@ class SubagentInfo:
     parent_session_key: str = ""
     # Lineage depth: 1 for a child of a root session (chat, cron, channel),
     # its parent's depth + 1 for a child of a sub-agent. Set at admission,
-    # which refuses a spawn past ``_MAX_SPAWN_DEPTH``.
+    # which refuses a spawn past ``agent.subagent_max_depth``.
     depth: int = field(default=1, kw_only=True)
     # The session the spawn tree started from: a nested run's Subagents panel
     # cards draw in its tab, since a ``subagent:<id>`` parent names none. Set at
@@ -701,6 +701,10 @@ class SubagentInfo:
     _gate_wait_started: float | None = None
     # ``_gate_wait_started`` on the monotonic clock, marked and cleared beside it.
     _gate_wait_started_mono: float | None = None
+    # True while one of this run's Kiro prompts waits at the request limit gate.
+    # The idle-stall check skips the run then: the gate holds the prompt on
+    # purpose, and the admission restarts the activity clock.
+    _request_limit_waiting: bool = False
     # Learned-cost high-water marks (dynamic-subagent-sizing.md §4.1), sampled
     # periodically by the reaper loop and folded into the cost store at exit.
     peak_rss_gb: float = 0.0
@@ -780,6 +784,9 @@ class SubagentInfo:
     # Renders as a neutral "stopped" terminal state (not an error) and
     # preserves whatever partial output was streamed.
     user_stopped: bool = False
+    # The stop above is a person's no on this run's start card, so it never ran
+    # (``subagent_ending.mark_start_rejected``).
+    start_rejected: bool = False
     # One-shot budget for auto-continue after an UNEXPECTED (non-user, non-
     # shutdown) asyncio cancellation — mirrors the main path's cancel recovery.
     _cancel_retry_used: bool = False

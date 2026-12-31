@@ -112,6 +112,8 @@ cross-home flake three tests later.
      -- nonce and permission state for the previous gateway's tokens.
    * ``dashboard.revocation_gen._gen`` -- memoised revocation generation,
      loaded from the home's counter file.
+   * ``dashboard.cautious_boot._battery_started`` -- whether the boot's MCP
+     servers have all been launched; a boot sets it once, seconds after ready.
    * ``crash_guard._CRASH_LOG`` -- crash-record path pinned to the home by
      ``install_loop_handler``.
    * ``safety_override`` singleton and the pushed yolo-policy verdict -- an
@@ -385,6 +387,7 @@ from kiro_crew.config.loader import CREDENTIAL_KEYS
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import (
     app_token_denials,
+    cautious_boot,
     loop_watchdog,
     revocation_gen,
     status_counts,
@@ -891,6 +894,7 @@ def _reset_home_bound_globals() -> None:
     token_auth._app_perms_cache.clear()
     token_auth._app_perms_denied.clear()
     revocation_gen._gen = None
+    cautious_boot._battery_started = False
     # The first boot's shutdown closed the refusal table, and a new process starts
     # with it open and empty, so the next boot's first refusal is a row again.
     app_token_denials._reset()
@@ -958,11 +962,13 @@ def _reset_home_bound_globals() -> None:
     # The kept-grant boot state (verdict, recorders, the chats prompt writer): a
     # second boot reads its own home's records, as a fresh process would.
     from kiro_crew import kept_grants, kept_yolo
-    from kiro_crew.dashboard import chat_trust_restart
+    from kiro_crew.dashboard import chat_trust_restart, dev_switches_at_start
 
     kept_grants._reset_for_tests()
     kept_yolo._reset_for_tests()
     chat_trust_restart._reset_for_tests()
+    # The switch values the last boot started with, read from its home's config.
+    dev_switches_at_start._at_start = None
     dashboard_updates._auto_effect = None
     dashboard_updates._auto_effect_task = None
     dashboard_updates._shape_effect = None
