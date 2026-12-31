@@ -60,6 +60,11 @@ function unseenLoss(root: HTMLElement, bottom: number): HTMLElement | null {
   return null
 }
 
+/** The cue's words for a hidden line: a line with no description is named as one down there. */
+function cueOf(said: string | undefined): string | undefined {
+  return said === i18nT('components.approvalReading.u_line_unknown') ? i18nT('components.approvalReading.more_below_unknown') : said
+}
+
 /** Scrolls the box that holds *node* on by most of a page, so no step is passed unseen. */
 function pageOn(node: HTMLElement) {
   for (let box = node.parentElement; box; box = box.parentElement) {
@@ -132,7 +137,7 @@ export function MoreBelow() {
           {/* One pill for both, so a taller button keeps the arrow with its text. */}
           <span className={`flex min-w-0 items-start gap-1 rounded-2xl border px-3 py-1 text-left group-hover:bg-bg-hover ${loss?.dataset.bad ? 'border-danger text-danger' : loss ? 'border-warn text-warn-text' : 'border-border-strong text-accent'}`}>
             <ArrowDown size={12} className="h-4 shrink-0" />
-            <span className="min-w-0 break-words">{[i18nT('components.approvalReading.more_below'), loss && (loss.dataset.bad ?? loss.dataset.warn)].filter(Boolean).join(' · ')}</span>
+            <span className="min-w-0 break-words">{[i18nT('components.approvalReading.more_below'), loss && cueOf(loss.dataset.bad ?? loss.dataset.warn)].filter(Boolean).join(' · ')}</span>
           </span>
         </Btn>
       )}

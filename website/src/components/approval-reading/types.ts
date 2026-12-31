@@ -53,7 +53,7 @@ export interface ReadingLoss {
 /** A script file that was not what the card had read when Allow was pressed. */
 export interface ScriptChange {
   path: string
-  how: 'changed' | 'gone'
+  how: 'changed' | 'gone' | 'unread'
 }
 
 export type ApprovalReading =

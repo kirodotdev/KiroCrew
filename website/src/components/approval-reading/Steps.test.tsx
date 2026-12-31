@@ -109,6 +109,19 @@ describe('more below', () => {
     }
   })
 
+  it('names a hidden line with no description as one down there', () => {
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.hasAttribute('data-warn')) return { top: 300, bottom: 360 } as DOMRect
+      return { top: 0, bottom: this.hasAttribute('data-clip') ? 200 : 500 } as DOMRect
+    })
+    try {
+      render(<div data-clip="" style={{ overflowY: 'auto' }}><div><div data-warn="No description for this line" /><div data-warn="Uses the network" /><MoreBelow /></div></div>)
+      expect(screen.getByTestId('approval-more-below').textContent).toBe('More below · A line there has no explanation')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('brings the losing step into view, clear of the bar', () => {
     const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
       if (this.hasAttribute('data-bad')) return { top: 300, bottom: 360 } as DOMRect

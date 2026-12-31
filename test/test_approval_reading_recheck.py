@@ -358,3 +358,14 @@ async def test_a_teammates_new_card_gives_the_owners_reason_and_no_script_text(t
 
     assert reading["shared"]["changed"] == reading["changed"] == changed
     assert "host-only-text" not in str(reading["shared"])
+
+
+@pytest.mark.asyncio
+async def test_a_failed_second_read_says_changed_only_for_a_file_the_card_showed():
+    async def reading() -> dict[str, object]:
+        return {"ok": True}
+
+    watch = gateway.Watch(asyncio.ensure_future(reading()), "/", {"/a.sh": "f00", "/b.sh": None})
+    with patch.object(gateway.Watch, "_reread", side_effect=OSError("no")):
+        found = await watch.changed()
+    assert found == [{"path": "/a.sh", "how": "gone"}, {"path": "/b.sh", "how": "unread"}]

@@ -178,7 +178,8 @@ class Watch(NamedTuple):
 
     async def changed(self) -> list[dict[str, str]]:
         """Each script file that differs from what the card read: ``path`` and
-        ``how`` ("changed", or "gone" when it cannot be read)."""
+        ``how``: "changed", "gone" when a file the card showed cannot be read now,
+        or "unread" when the second read failed on a file the card could not show."""
         # A card with no reading listed no script.
         if await asyncio.shield(self.reading) is None or not self.marks:
             return []
@@ -186,7 +187,7 @@ class Watch(NamedTuple):
             return await asyncio.wait_for(asyncio.to_thread(self._reread), TIMEOUT_SECS)
         except Exception:  # noqa: BLE001 -- what cannot be read again does not run
             logger.warning("approval reading: a script could not be read again", exc_info=True)
-            return [{"path": path, "how": "gone"} for path in self.marks]
+            return [{"path": p, "how": "gone" if m else "unread"} for p, m in self.marks.items()]
 
     def unchanged(self) -> bool:
         """Whether every script file still reads as the card read it. Reads files."""

@@ -67,11 +67,12 @@ describe('the reading on the card', () => {
   })
 
   it('says why it is asking again, naming each file', () => {
-    reading = ok({ changed: [{ path: '/tmp/a.sh', how: 'changed' }, { path: '/tmp/b.sh', how: 'gone' }] })
+    reading = ok({ changed: [{ path: '/tmp/a.sh', how: 'changed' }, { path: '/tmp/b.sh', how: 'gone' }, { path: '/tmp/c.sh', how: 'unread' }] })
     draw({ foldSteps: true })
     expect(screen.getAllByRole('alert').map(p => p.textContent)).toEqual([
       '/tmp/a.sh changed after this card opened. Check the new text.',
-      '/tmp/b.sh is gone or can no longer be read.',
+      "/tmp/b.sh changed after this card opened and can't be read now",
+      '/tmp/c.sh is gone or can no longer be read.',
     ])
     expect(screen.queryByRole('button', { name: 'Show steps' })).toBeNull()
   })

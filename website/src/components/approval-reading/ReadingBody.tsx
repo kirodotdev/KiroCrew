@@ -33,7 +33,7 @@ export default function ReadingBody({ id, args = '', title, foldSteps = false, f
   // Why the card is asking again: its Allow ran nothing.
   const asksAgain = reading.changed?.map(({ path, how }) => (
     <p key={path} role="alert" data-testid="approval-script-changed" className="m-0 font-body text-[13px] font-medium leading-5 break-words text-warn-text">
-      {how === 'gone' ? i18nT('components.approvalReading.script_gone', { path: showInvisible(path) }) : i18nT('components.approvalReading.script_changed', { path: showInvisible(path) })}
+      {how === 'gone' ? i18nT('components.approvalReading.script_unreadable', { path: showInvisible(path) }) : how === 'unread' ? i18nT('components.approvalReading.script_gone', { path: showInvisible(path) }) : i18nT('components.approvalReading.script_changed', { path: showInvisible(path) })}
     </p>
   ))
   if (!reading.ok) {
