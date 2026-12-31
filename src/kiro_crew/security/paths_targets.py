@@ -1220,7 +1220,9 @@ def _resolve_root_anchors(
         adapter_roots=tuple((env, _root(root)) for env, root in adapters),
         git_home=(git_home,) if git_home else (),
         git_home_leaves=(),
-        **{field: _root(root) for field, root in overrides.items()},
+        crew_home=_root(overrides["crew_home"]),
+        kiro_home=_root(overrides["kiro_home"]),
+        os_home=_root(overrides["os_home"]),
         policy_files=tuple(found[path] if path else None for path in files),
         profile_roots=tuple((e, r, answers.get(r) if r else None) for e, r in configured.items()),
         wsl_profiles=(
