@@ -713,3 +713,49 @@ def test_literal_array_readings_preserve_payloads_with_bounded_work(depth: int) 
 def test_literal_array_arguments_keep_their_position_before_the_program() -> None:
     tokens = ["start-process", "-ArgumentList", "@(", "'x'", ",", "'y'", ")", "p", "z"]
     assert "p z x y" in wrapper_payloads(tokens)
+
+
+@pytest.mark.parametrize(("verb", "rule"), _VERB_FAMILIES)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "Start-Process python -ArgumentList {listed}",
+        "saps python -ArgumentList {listed}",
+        "start python -ArgumentList {listed}",
+        "Start-Process python -Args {listed}",
+        "Start-Process python -Arg {listed}",
+        "Start-Process python -ArgumentList:{listed}",
+        "Start-Process -ArgumentList {listed} -FilePath python",
+        "Start-Process python -ArgumentList {spaced_before}",
+    ],
+)
+def test_a_comma_space_argument_list_binds_every_part(template: str, verb: str, rule: str) -> None:
+    """``'-m', 'x', 'y'`` is one PowerShell array: each part stays in the child's argv."""
+    parts = ["-m", "kiro_crew", *verb.split()]
+    listed = ", ".join(f"'{part}'" for part in parts)
+    spaced_before = " ,".join(f"'{part}'" for part in parts)
+    cmd = template.format(listed=listed, spaced_before=spaced_before)
+    assert _rule_of(cmd) == rule, cmd
+
+
+def test_a_comma_space_list_closes_at_the_first_part_without_a_comma() -> None:
+    tokens = ["start-process", "p", "-ArgumentList", "x,", "y", "z"]
+    assert wrapper_payloads(tokens) == ["p z x y"]
+
+
+@pytest.mark.parametrize(
+    ("tokens", "expected"),
+    [
+        (["PowerShell", "-Command", "x"], ["x"]),
+        (["PWSH.EXE", "-COM", "x"], ["x"]),
+        (["CMD", "/C", "x"], ["x"]),
+        (["Start-Process", "p", "-ArgumentList", "x"], ["p x"]),
+    ],
+)
+def test_written_case_wrappers_read_as_lowered_ones(
+    tokens: "list[str]", expected: "list[str]"
+) -> None:
+    """Windows reads program and parameter names in any case, so the typed reading the
+    floors pair with the lowered one finds the same payload."""
+    assert wrapper_payloads(tokens) == expected
+    assert wrapper_payloads([t.lower() for t in tokens]) == [e.lower() for e in expected]

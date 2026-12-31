@@ -109,7 +109,7 @@ def _param_name(token: str) -> "str | None":
 def _is_powershell_command_flag(token: str) -> bool:
     """True if *token* is PowerShell's ``-Command`` in any accepted abbreviation."""
     name = _param_name(token)
-    return name is not None and "command".startswith(name)
+    return name is not None and "command".startswith(name.lower())
 
 
 def _cmd_line_args(args: "list[str]") -> "list[str] | None":
@@ -260,6 +260,13 @@ def _start_process_payloads(
                 finish()
                 if not levels:
                     return payloads, i
+        # A comma-space list (``-ArgumentList '-m', 'x', 'y'``) is one PowerShell
+        # value: a trailing or leading comma keeps the binding open for the next token.
+        value = levels[-1].value if levels else None
+        nxt = tokens[i] if i < len(tokens) else ""
+        if value is not None and value[0] == "argumentlist" and value[1] == end:
+            if token.rstrip().endswith(",") or nxt.lstrip().startswith(","):
+                levels[-1].value = (value[0], -1)
     while levels:
         finish()
     return payloads, i
@@ -330,7 +337,8 @@ def wrapper_payloads(
             elif _ends_command(token):
                 script_armed = False
         base = program_basename(token)
-        base = base[:-4] if base.endswith((".exe", ".cmd", ".bat")) else base
+        base = base[:-4] if base.lower().endswith((".exe", ".cmd", ".bat")) else base
+        base = base.lower()  # Windows names its programs in any case
         # A launcher inside a command already read opened its own level there; every
         # other wrapper is still read, since that reading cannot prove where it ended.
         if base in _START_PROCESS_PROGRAMS and i >= skip_to and not is_data_word(i):
