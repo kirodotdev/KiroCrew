@@ -804,7 +804,9 @@ KINDS: dict[str, KindDef] = {
         ),
         KindDef(
             KIND_MCP_INSTALL,
-            "Install an MCP server from a discovery provider (runs third-party code).",
+            "Install an MCP server from a discovery provider (runs third-party code). Unless "
+            "that is 'capability', it is installed switched off; after Apply, send the user to "
+            "the MCP Servers page to review its launch and turn it on there.",
             _obj({"provider": _STR, "id": _STR}, ["provider", "id"]),
             (),
         ),
