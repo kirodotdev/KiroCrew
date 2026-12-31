@@ -455,10 +455,10 @@ def runtime_session_start_gate(runtime: object) -> SessionStartGate:
 
 def _per_runtime_width(unread: int = PER_RUNTIME_SESSION_STARTS) -> int:
     """The setting's width per runtime; *unread* while the live snapshot gives none."""
-    agent = live.section_in_force("agent", None)
-    if agent is None:
-        return unread
     try:
+        agent = live.section_in_force("agent", None)
+        if agent is None:
+            return unread
         raw = agent.session_start_concurrency
         return PER_RUNTIME_SESSION_STARTS if is_auto(raw) else max(1, int(raw))
     except Exception:

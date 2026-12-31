@@ -123,18 +123,17 @@ async def test_rf_row_29_the_daemon_asks_its_spawn_check(
     monkeypatch.setattr(gatewayd_fabric.backend_record, "set_target", lambda *_a: None)
     asked: list[str] = []
 
-    async def resolve(_resolver: Any, _key: Any) -> Any:
+    def resolver(_key: Any) -> Any:
         return "/bin/launcher", ["mcp-core"], {}, "/w"
 
     def spawns_own(name: str, *_a: Any, **_k: Any) -> Any:
         asked.append(name)
         return checked
 
-    monkeypatch.setattr(gatewayd, "_resolve_target_off_loop", resolve)
     monkeypatch.setattr(gatewayd, "_spawns_own_control_plane", spawns_own)
     backend = None if running is None else SimpleNamespace(is_alive=True, control_plane=running)
     await gatewayd_fabric.start_front(
-        None, 3, "/sock", _Pool(backend), gatewayd_fabric.logging.getLogger("t"), object()
+        None, 3, "/sock", _Pool(backend), gatewayd_fabric.logging.getLogger("t"), resolver
     )
     assert await probes[0]({"server_name": "kirocrew-core"}) is own
     assert asked == ([] if running is not None else ["kirocrew-core"])

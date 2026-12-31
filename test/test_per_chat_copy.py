@@ -18,6 +18,7 @@ from kiro_crew import sandbox as sandbox_mod
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import per_chat_copy
 from kiro_crew.mcp_gateway.backend import Backend
+from kiro_crew.mcp_gateway.daemon import spawn as daemon_spawn
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
 
@@ -845,7 +846,7 @@ async def test_a_refused_declared_temp_keeps_the_engines_temp_keys(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(
-        gw,
+        daemon_spawn,
         "classify_declared_temp_env",
         lambda env: ((), {"TMPDIR": (str(env["TMPDIR"]), "sealed")}, ""),
     )

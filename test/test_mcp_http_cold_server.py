@@ -36,6 +36,7 @@ from kiro_crew import platform_compat as pc
 from kiro_crew.mcp_gateway import claim as claim_mod
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import http_listener, http_session
+from kiro_crew.mcp_gateway.daemon import spawn
 from kiro_crew.testing.wait import finished
 
 pytestmark = [
@@ -81,7 +82,7 @@ async def _daemon(tmp_path: Path, monkeypatch, sock: Path) -> tuple[asyncio.Task
     work_dir.mkdir(exist_ok=True)
     launches = tmp_path / "launches.txt"
     monkeypatch.setattr(
-        gw, "SPAWN_PERMIT_INIT_WINDOW_SECS", _WINDOW
+        spawn, "SPAWN_PERMIT_INIT_WINDOW_SECS", _WINDOW
     )  # flake-ok: a window no test waits out
 
     def resolver(_key: object) -> tuple[str, list[str], dict[str, str], str]:
