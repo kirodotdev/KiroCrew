@@ -4454,7 +4454,7 @@ turn: it walks back over wake-ups alone to the row a restart or a close left
 settled it, a Stop, a loop's cycle or a sub-agent's report above it ends the walk, since each
 is a newer turn of the chat's own work. A Resume that failed, the automatic retry of a
 wake-up and a wake-up that a second restart cut, with its own Resume, are passed. A wake-up of the chat is known by its delivery ids
-(`sch_`, `schq_`), because a person's message from a chat app has a delivery id too.
+(`sch_`, `schq_`, `schp_`), because a person's message from a chat app has a delivery id too.
 
 Its readers are what offers and runs a Resume: the slot row's `interrupted`, the Continue
 endpoint, the bulk Resume, and the composer (`cutTurnBelowWakes` in

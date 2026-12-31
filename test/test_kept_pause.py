@@ -19,13 +19,16 @@ from member_memory_helpers import make_request
 
 from kiro_crew import crew_mode
 from kiro_crew.agent_sdk import open_calls
-from kiro_crew.channel_host import inbox_worker, wake_rights
+from kiro_crew.channel_host import inbox_worker, wake_batch, wake_rights
 from kiro_crew.channel_host.wake_receiver import build
+from kiro_crew.cron import CronStoreBusy
 from kiro_crew.dashboard import kept_pause
 from kiro_crew.dashboard.handlers import automation
-from kiro_crew.scheduling import chat_wakes
+from kiro_crew.portable_events.store import Account
+from kiro_crew.portable_events.worker import NotNow
+from kiro_crew.scheduling import chat_wakes, pause_stops
 from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
-from kiro_crew.testing.wait import default_timeout
+from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 CHAT = Conversation("tab-1", "dashboard_tab-1", "2026-12-26T00:00:00")
 SESSION = "dashboard:tab-1"
@@ -63,14 +66,17 @@ def world(taken: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         task=object(),
         _stop_generation=0,
         follows=True,
+        agent="kirocrew-conductor",
+        agent_kind="",
+        mode="",
+        crew_mode_agent="",
     )
     it = SimpleNamespace(slot=slot, call=dict(WAIT), state=None, provider=MagicMock())
     agents = SimpleNamespace(
-        get_agent=lambda _key: it.agent,
         get_provider=lambda _key: it.provider,
         channel_key_for_stem=lambda _name: "",
     )
-    it.agent, it.sessions = "kirocrew-conductor", agents
+    it.sessions = agents
     monkeypatch.setattr(crew_mode, "conductor_agents", lambda: frozenset({"kirocrew-conductor"}))
 
     def take(provider: Any, tool: str, *, seconds: int) -> Any:
@@ -141,10 +147,17 @@ async def test_a_queued_message_leaves_the_rest_of_the_pause_to_one_wake(world, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "agent, kept", [("kirocrew-conductor", True), ("kirocrew", False), ("kirocrew-worker", False)]
+    "agent, kind, stamp, kept",
+    [
+        ("kirocrew-conductor", "", "", True),
+        ("a former conductor", "", "a former conductor", True),
+        ("kirocrew-conductor", "member", "", False),
+        ("kirocrew", "", "a former conductor", False),
+        ("kirocrew-worker", "", "", False),
+    ],
 )
 async def test_the_keepalive_route_keeps_a_pause_for_a_conductor_alone(
-    world, monkeypatch, agent, kept
+    world, monkeypatch, agent, kind, stamp, kept
 ) -> None:
     from kiro_crew.dashboard import chat_runner
     from kiro_crew.dashboard.handlers.sessions_parts import live_turn
@@ -158,7 +171,9 @@ async def test_the_keepalive_route_keeps_a_pause_for_a_conductor_alone(
     monkeypatch.setattr(wake_rights, "setter_follows", lambda _slot: True)
     monkeypatch.setattr(live_turn, "_displaying_slot", lambda _state, _key: slot)
     monkeypatch.setattr(chat_runner, "turn_end_starts", lambda *a, **kw: frozenset({"m"}))
-    world.slot, world.agent = slot, agent
+    world.slot = slot
+    slot.agent, slot.agent_kind = agent, kind
+    setattr(slot, crew_mode.STAMP_FIELD, stamp)
     wakes = await _start(world)
     try:
         request = make_request(
@@ -201,7 +216,7 @@ async def test_nothing_is_kept_and_nothing_is_said(world, why: str) -> None:
         if why == "job_end":
             reply["end_wait_reason"] = why
         elif why == "no conductor":
-            world.agent = "kirocrew"
+            world.slot.agent = "kirocrew"
         elif why == "no call":
             world.call = None
         elif why == "other call":
@@ -220,7 +235,8 @@ async def test_nothing_is_kept_and_nothing_is_said(world, why: str) -> None:
 
 
 async def _removed() -> None:
-    await asyncio.wait_for(asyncio.gather(*kept_pause._tasks), default_timeout())
+    while kept_pause._tasks:  # one of them can start the next
+        await asyncio.wait_for(asyncio.gather(*kept_pause._tasks), default_timeout())
 
 
 def _said(wakes: ChatWakes) -> list[list[str]]:
@@ -236,8 +252,8 @@ async def test_a_pause_interrupted_again_has_one_wake(world) -> None:
         for n in range(2):
             _waits_again(world, f"again {n}", 200)
             assert (await _ping(world, seconds=200, remaining=195 - n))["end_wait_kept"] is True
+            await _removed()
         assert _said(wakes) == [["again 1", "again 0", WAIT["reason"]]]
-        await _removed()
         assert len(wakes._jobs_of(CHAT)) == 1
     finally:
         await wakes.stop()
@@ -271,6 +287,7 @@ async def test_the_longest_text_of_a_pause_is_delivered(world, taken) -> None:
         for n in range(kept_pause._REASONS_MAX + 1):
             _waits_again(world, f"{n}" + "\U0001f600" * 600)
             assert (await _ping(world))["end_wait_kept"] is True
+            await _removed()
         # The ninth reason does not fit, so it is one of two wakes and none is dropped.
         assert sorted(map(len, _said(wakes))) == [1, kept_pause._REASONS_MAX]
         for job in wakes.kept_pauses(CHAT):
@@ -312,32 +329,297 @@ async def test_a_schedule_for_the_same_time_and_a_pause_leave_each_other_alone(w
         await wakes.stop()
 
 
+async def _stop(world: Any) -> None:
+    await kept_pause.dropped(world.state, world.slot, kept_pause.hold(world.state, world.slot))
+
+
+async def _empty(wakes: ChatWakes) -> None:
+    """Until nothing waits in the inbox of the chat."""
+
+    async def empty() -> bool:
+        news = wakes.news_for(CHAT)
+        if news is not None:  # None once its reader is done
+            news.set()
+        page = await asyncio.to_thread(wakes._open().backlog, after=None)
+        return not any(chat_wakes._holds(box) for box in page["inboxes"])
+
+    await async_wait_until(empty)
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("gone", [False, True], ids=["its run waits", "its run gave up"])
-async def test_a_stop_drops_a_wake_that_was_sent_already(world, taken, gone) -> None:
+async def test_a_stop_holds_over_a_restart_when_the_store_was_busy(world, taken, monkeypatch):
     wakes = await _start(world)
+
+    async def busy(ids: list[str]) -> None:
+        raise CronStoreBusy("busy")
+
+    monkeypatch.setattr(wakes, "remove_pauses", busy)
     try:
         await _ping(world)
-        (job,) = wakes.kept_pauses(CHAT)
-        event = f"sch_{job.id}_{int(job.schedule.at_ts)}"
-        assert wakes.quiet_state(CHAT, event) is None
-        if gone:
-            await wakes.remove_called_off([job.id])
-        held = kept_pause.hold(world.state, world.slot)
-        assert held == [job.id] and wakes.quiet_state(CHAT, event) == "gone"
-        assert wakes.quiet_state(CHAT, "sch_other_1") is None
-        kept_pause.drop(world.state, world.slot, held)
+        await _stop(world)
         await _removed()
-        assert wakes._jobs_of(CHAT) == [] and kept_pause.hold(world.state, world.slot) == []
-        await asyncio.wait_for(wakes._fire(job), default_timeout())
-        assert taken == []
+        _waits_again(world, "a newer step")
+        assert (await _ping(world))["end_wait_kept"] is True
     finally:
         await wakes.stop()
     wakes = await _start(world)
     try:
+        stopped, newer = sorted(wakes._jobs_of(CHAT), key=lambda job: job.created_ts)
+        assert wakes.kept_pauses(CHAT) == [newer]
+        await asyncio.wait_for(wakes._fire(stopped), default_timeout())
+        assert taken == [] and not stopped.last_error
+        await asyncio.wait_for(wakes._fire(newer), default_timeout())
+        assert len(taken) == 1 and "a newer step" in taken[0]["own_text"]
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_pause_and_a_stop_in_one_tick_of_the_clock_keep_their_order(world, monkeypatch):
+    # The Windows clock can stand still for 15 ms.
+    still = SimpleNamespace(time=lambda at=time.time(): at)
+    wakes = await _start(world)
+    monkeypatch.setattr(kept_pause, "time", still)
+    monkeypatch.setattr(pause_stops, "time", still, raising=False)
+    try:
+        await _ping(world)
+        await _stop(world)
+        await _removed()
+        assert wakes._jobs_of(CHAT) == []
+        _waits_again(world, "a newer step")
+        assert (await _ping(world))["end_wait_kept"] is True
+        assert len(wakes.kept_pauses(CHAT)) == 1
+        await _stop(world)
+        await _removed()
         assert wakes._jobs_of(CHAT) == []
     finally:
         await wakes.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("signed", [True, False], ids=["signed", "no signing key"])
+@pytest.mark.parametrize("restart", ["never", "before the stop", "after the stop"])
+async def test_a_stop_drops_a_wake_that_waits_in_the_inbox(
+    world, taken, monkeypatch, signed, restart
+) -> None:
+    ran = inbox_worker._receive
+    busy = True
+    tab = SimpleNamespace(key="tab-1", linked_session_key="", dashboard_state=None)
+
+    async def receive(*args: Any, **kw: Any) -> Any:
+        # The tab asks once more as it takes the turn: a Stop can come after the look.
+        if busy or not kw["admit_also"](tab):
+            return NotNow("the session runs a turn")
+        return await ran(*args, **kw)
+
+    def no_key() -> bytes:
+        raise OSError("no key")
+
+    monkeypatch.setattr(inbox_worker, "_receive", receive)
+    # A reader that ends in the middle of a look leaves its lease to run out.
+    monkeypatch.setitem(Account.claim.__kwdefaults__, "lease_seconds", 2)
+    if not signed:
+        monkeypatch.setattr("kiro_crew.dashboard.token_secret.get_persisted_secret", no_key)
+    wakes = await _start(world)
+    try:
+        await _ping(world, remaining=0)
+        (job,) = wakes.kept_pauses(CHAT)
+        # Its fire gives up while the chat is busy: the job goes, and its event stays.
+        monkeypatch.setattr("kiro_crew.cron_service.execution.effective_wake_budget", lambda _j: 0)
+        monkeypatch.setattr(chat_wakes, "_WAIT_FLOOR_SECS", 0)
+        await wakes._fire(job)
+        await wakes.remove_pauses([job.id])
+        assert any(map(chat_wakes._holds, wakes._open().backlog(after=None)["inboxes"]))
+        if restart == "before the stop":
+            await wakes.stop()
+            wakes = await _start(world)
+        await _stop(world)
+        if restart == "after the stop":
+            await wakes.stop()
+            wakes = await _start(world)
+        busy = False
+        await _empty(wakes)
+        assert taken == []
+    finally:
+        await wakes.stop()
+    wakes = await _start(world)  # Nothing of the chat can run any more, so its row goes.
+    try:
+        assert not wakes.stops
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_between_the_look_and_the_turn_refuses_the_turn(world) -> None:
+    wakes = await _start(world)
+    try:
+        await _ping(world, remaining=0)
+        (job,) = wakes.kept_pauses(CHAT)
+        event = {"id": f"schp_{job.id}_{int(job.schedule.at_ts)}"}
+        rows = [wake_batch.Row("d1", "s", event, signed) for signed in (True, None)]
+        checks = [wake_batch.admits([row], wakes, CHAT) for row in rows]
+        tab = SimpleNamespace(key="tab-1", linked_session_key="", dashboard_state=None)
+        assert [check(tab) for check in checks] == [True, True]
+        held = kept_pause.hold(world.state, world.slot)
+        assert [check(tab) for check in checks] == [False, False]
+        kept_pause.undo(world.state, held)
+        assert [check(tab) for check in checks] == [True, True]
+        run_now = f"schp_{job.id}_{chat_wakes.manual_occurrence(time.time())}"
+        assert wakes.pause_state(CHAT, run_now) is None
+        other = wake_batch.Row("d2", "s", {"id": "sch_other_1"}, True)
+        await _stop(world)
+        assert wakes.pause_state(CHAT, run_now) == "off"
+        assert wake_batch.admits([other], wakes, CHAT)(tab) is True
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_pause_that_comes_due_during_a_declined_stop_comes(world, taken, monkeypatch):
+    monkeypatch.setattr(wake_batch, "HOLD_LOOK_SECS", 0)
+    wakes = await _start(world)
+    try:
+        await _ping(world, remaining=0)
+        (job,) = wakes.kept_pauses(CHAT)
+        held = kept_pause.hold(world.state, world.slot)
+        fire = asyncio.ensure_future(wakes._fire(job))
+        # Until the reader looked at it and set it aside.
+        seen = asyncio.Event()
+        real = wakes.pause_state
+
+        def pause_state(chat: Any, event_id: object) -> str | None:
+            seen.set()
+            return real(chat, event_id)
+
+        wakes.pause_state = pause_state
+        await asyncio.wait_for(seen.wait(), default_timeout())
+        assert taken == [] and not fire.done()
+        kept_pause.undo(world.state, held)
+        await asyncio.wait_for(fire, default_timeout())
+        assert len(taken) == 1
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_pause_never_comes_while_the_store_is_busy(world, taken, monkeypatch):
+    wakes = await _start(world)
+
+    async def busy(ids: list[str]) -> None:
+        raise CronStoreBusy("busy")
+
+    monkeypatch.setattr(wakes, "remove_pauses", busy)
+    try:
+        await _ping(world)
+        (first,) = wakes.kept_pauses(CHAT)
+        _waits_again(world, "again")
+        assert (await _ping(world))["end_wait_kept"] is True
+        await _removed()
+        assert len(wakes._jobs_of(CHAT)) == 2 and _said(wakes) == [["again", WAIT["reason"]]]
+        await asyncio.wait_for(wakes._fire(first), default_timeout())
+        event = f"schp_{first.id}_{int(first.schedule.at_ts)}"
+        assert taken == [] and wakes.pause_state(CHAT, event) == "off"
+    finally:
+        await wakes.stop()
+    wakes = await _start(world)  # The busy store still has it.
+    try:
+        assert len(wakes._jobs_of(CHAT)) == 2 and _said(wakes) == [["again", WAIT["reason"]]]
+        await asyncio.wait_for(wakes._fire(first), default_timeout())
+        assert taken == [] and wakes.pause_state(CHAT, event) == "off"
+    finally:
+        await wakes.stop()
+
+
+def test_a_replaced_pause_is_forgotten_once_nothing_of_it_can_run(tmp_path) -> None:
+    stops = pause_stops.PauseStops()
+    stops.expect("box")
+    stops.supersede("box", ["old"])
+    assert not stops.keep_only(set(), {})  # Its job may be on its way to the store.
+    asyncio.run(stops.save(tmp_path))
+    stops = pause_stops.PauseStops()
+    stops.load(tmp_path)
+    assert not stops.keep_only(set(), {"old": "box"})
+    assert not stops.keep_only({"box"}, {})
+    assert stops.keep_only(set(), {"new": "box"}) and stops.state("box", 1.0, "old") is None
+    assert stops.keep_only(set(), {}) and not stops
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("due", ["9" * 400, "9" * 16, "²"], ids=["huge", "long", "no digit"])
+async def test_an_id_with_no_time_a_clock_can_show_names_no_pause(world, due: str) -> None:
+    wakes = await _start(world)
+    try:
+        await _ping(world)
+        await _stop(world)
+        assert wakes.pause_state(CHAT, f"schp_j_{due}") is None
+        assert wakes.pause_state(CHAT, "schp_j_1000") == "off"
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_counts_when_its_file_could_not_be_read(world) -> None:
+    wakes = await _start(world)
+    await _ping(world)
+    await wakes.stop()
+    (chat_wakes.store_dir() / pause_stops.FILE_NAME).write_text("{", encoding="utf-8")
+    wakes = await _start(world)
+    try:
+        assert len(wakes.kept_pauses(CHAT)) == 1
+        await _stop(world)
+        await _removed()
+        assert wakes._jobs_of(CHAT) == []
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_during_the_first_start_is_not_forgotten(world) -> None:
+    wakes = await _start(world)
+    try:
+        # A pause whose job is not in the store yet, and a Stop of it.
+        began = time.time()
+        wakes.stops.expect(CHAT.inbox)
+        await _stop(world)
+        await wakes._forget_stops()
+        assert wakes.stops.state(CHAT.inbox, began, "j") == "off"
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_of_a_chat_with_no_kept_pause_writes_nothing(world, tmp_path) -> None:
+    wakes = await _start(world)
+    try:
+        await wakes.schedule(CHAT, "mine", {"at_ts": time.time() + 200}, follows=True)
+        await _stop(world)
+        assert not list(tmp_path.rglob(pause_stops.FILE_NAME))
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_pause_all_while_it_is_stored_keeps_it(world, monkeypatch) -> None:
+    wakes = await _start(world)
+    real = wakes.schedule
+
+    async def schedule(*args: Any, **kw: Any) -> Any:
+        world.slot._stop_generation += 1  # What Pause all moves; no person's Stop is noted.
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(wakes, "schedule", schedule)
+    try:
+        assert (await _ping(world))["end_wait_kept"] is True
+        await _removed()
+        assert len(wakes.kept_pauses(CHAT)) == 1
+    finally:
+        await wakes.stop()
+
+
+def test_the_text_cancels_only_a_schedule_for_the_same_pause() -> None:
+    tail = kept_pause._TAIL
+    assert "about a minute of the time this wake-up was due stands for this same pause: " in tail
+    assert "Leave every other one, also one that asks for such a step at another time" in tail
 
 
 @pytest.mark.asyncio
@@ -373,8 +655,7 @@ async def test_only_a_stop_that_takes_calls_the_pauses_off(world, monkeypatch, a
                 await call
         else:
             await call
-        if answer == "raises late":
-            await _removed()  # any other Stop answers once they are off the disk
+        await _removed()
         stays = answer in ("compacting", "raises")
         assert wakes.kept_pauses(CHAT) == wakes._jobs_of(CHAT) == (kept if stays else [])
     finally:
@@ -385,17 +666,17 @@ async def test_only_a_stop_that_takes_calls_the_pauses_off(world, monkeypatch, a
 async def test_a_slow_disk_does_not_hold_a_stop(world, monkeypatch) -> None:
     wakes = await _start(world)
     gate = asyncio.Event()
-    remove = wakes.remove_called_off
+    save = wakes.save_stops
 
-    async def slow(ids: list[str]) -> None:
+    async def slow() -> None:
         await gate.wait()
-        await remove(ids)
+        await save()
 
-    monkeypatch.setattr(wakes, "remove_called_off", slow)
-    monkeypatch.setattr(kept_pause, "_REMOVE_SECS", 0)
     try:
         await _ping(world)
-        await kept_pause.dropped(world.state, world.slot, kept_pause.hold(world.state, world.slot))
+        monkeypatch.setattr(wakes, "save_stops", slow)
+        monkeypatch.setattr(kept_pause, "_SAVE_SECS", 0)
+        await _stop(world)
         assert wakes.kept_pauses(CHAT) == [] and len(wakes._jobs_of(CHAT)) == 1
         gate.set()
         await _removed()
@@ -406,7 +687,7 @@ async def test_a_slow_disk_does_not_hold_a_stop(world, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_stop_while_it_is_stored_keeps_only_an_earlier_pause(world, monkeypatch) -> None:
+async def test_a_declined_stop_while_it_is_stored_keeps_both_pauses(world, monkeypatch) -> None:
     wakes = await _start(world)
     await _ping(world)
     earlier = wakes.kept_pauses(CHAT)
@@ -416,14 +697,17 @@ async def test_a_stop_while_it_is_stored_keeps_only_an_earlier_pause(world, monk
 
     async def schedule(*args: Any, **kw: Any) -> Any:
         made = await real(*args, **kw)
-        world.slot._stop_generation += 1
+        kept_pause.hold(world.state, world.slot)
         return made
 
     monkeypatch.setattr(wakes, "schedule", schedule)
     try:
-        assert "end_wait_kept" not in await _ping(world)
+        await _ping(world)
         await _removed()
-        assert wakes._jobs_of(CHAT) == wakes.kept_pauses(CHAT) == earlier != []
+        assert wakes.kept_pauses(CHAT) == []
+        kept_pause.undo(world.state, CHAT.inbox)
+        assert len(earlier) == 1 and earlier[0] in wakes.kept_pauses(CHAT)
+        assert len(wakes.kept_pauses(CHAT)) == 2
     finally:
         await wakes.stop()
 
@@ -434,35 +718,25 @@ async def test_a_turn_a_stop_is_still_ending_keeps_nothing(world, monkeypatch, l
     from kiro_crew import crew_pause
 
     wakes = await _start(world)
-    slot, taken, over = world.slot, asyncio.Event(), asyncio.Event()
+    slot = world.slot
     slot.running, slot._queue, slot._turn_generation = True, [], 3
     real = wakes.schedule
 
-    async def ends() -> dict[str, Any]:
-        taken.set()  # The engine is asked, and the turn runs until it answers.
-        await over.wait()
-        return {"ok": True}
-
     async def schedule(*args: Any, **kw: Any) -> Any:
         made = await real(*args, **kw)
-        press.append(asyncio.create_task(crew_pause.stop_for_person(slot, ends(), save=False)))
-        await taken.wait()
+        await _stop(world)
         return made
 
-    press: list[asyncio.Task[Any]] = []
     try:
         if late:
             monkeypatch.setattr(wakes, "schedule", schedule)
         else:
-            press.append(asyncio.create_task(crew_pause.stop_for_person(slot, ends(), save=False)))
-            await taken.wait()
-            slot._stop_generation += 1
+            await _stop(world)
+            crew_pause.note_stop(slot)  # The engine is asked, and the turn runs until it answers.
         assert "end_wait_kept" not in await _ping(world)
         await _removed()
         assert wakes._jobs_of(CHAT) == []
     finally:
-        over.set()
-        await asyncio.gather(*press)
         await wakes.stop()
 
 
