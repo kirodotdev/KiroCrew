@@ -1280,8 +1280,8 @@ def _windows_bash_prefix() -> str | None:
 #: first line of a ``/c`` command, so the other two readers never run it. It reads
 #: ``$?`` first, before the ``if`` resets it, and a hook that succeeded exits 0 whatever
 #: ``$LASTEXITCODE`` a program inside a ``.ps1`` hook left behind. A hook that failed
-#: exits with its nonzero ``$LASTEXITCODE``, or 1 when it has none (a ``.ps1`` that wrote
-#: an error, or a hook file that is gone), as PowerShell does without the line.
+#: exits with its nonzero ``$LASTEXITCODE``, or 1 when it has none (a hook file that is
+#: gone), as PowerShell does without the line. A ``.ps1`` asks for a warning with ``exit 1``.
 _WINDOWS_EXIT_CODE_LINE = (
     "\n$ok = $?; exit $(if ($ok) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 })"
 )

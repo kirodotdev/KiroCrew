@@ -178,6 +178,7 @@ def _windows_runs(command: str) -> list[tuple[str, str | list[str], bool]]:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="cmd and PowerShell")
+@pytest.mark.xdist_group("kiro_hooks_windows_shells")
 @pytest.mark.parametrize("folder", ["plain", "a b"])
 @pytest.mark.parametrize("code", [0, 2])
 def test_a_hook_returns_its_exit_code_in_each_windows_hook_shell(
@@ -202,6 +203,7 @@ def test_a_hook_returns_its_exit_code_in_each_windows_hook_shell(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell")
+@pytest.mark.xdist_group("kiro_hooks_windows_shells")
 def test_a_missing_hook_still_fails_under_powershell(tmp_path: Path) -> None:
     """A hook file that is gone starts no program, so ``$LASTEXITCODE`` is unset:
     the exit line must still report a failure (1), never 0, so kiro-cli v2 warns."""
@@ -224,28 +226,28 @@ def test_a_missing_hook_still_fails_under_powershell(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell")
+@pytest.mark.xdist_group("kiro_hooks_windows_shells")
 @pytest.mark.parametrize(
     ("body", "want"),
     [
         ("Write-Output 'hook ran'", 0),
-        ("Write-Error 'hook failed'", 1),
+        ("Write-Output 'warn'\r\nexit 1", 1),
         # A native program inside the hook failed, then the hook went on and ended
         # well: its leftover $LASTEXITCODE must not turn the allow into a deny.
         ("cmd.exe /d /c exit 2\r\nWrite-Output 'handled'", 0),
     ],
 )
-def test_a_powershell_hook_without_exit_exits_by_its_own_result(
-    body: str, want: int, tmp_path: Path
-) -> None:
-    """A ``.ps1`` hook with no ``exit`` runs inside PowerShell, so ``$LASTEXITCODE``
-    is unset or left by a program the hook ran: the exit line decides by ``$?``, so
-    a hook that ended well exits 0 (as on main) and one that wrote an error exits
-    1. Only PowerShell runs a ``.ps1``, so only its runs are checked, each with a
-    process-scoped execution policy so the host's policy cannot refuse the file."""
-    hook = tmp_path.resolve() / "hook.ps1"
-    hook.write_text(body + "\r\n", newline="")
-    for name, args, shell in _windows_runs(_written(hook)):
-        if not isinstance(args, list):
+def test_a_powershell_hook_exits_by_its_own_result(body: str, want: int, tmp_path: Path) -> None:
+    """A ``.ps1`` hook runs inside PowerShell, so ``$LASTEXITCODE`` is unset or left by
+    a program the hook ran: the exit line decides by ``$?``, so a hook that ended well
+    exits 0 (as on main) and one that asks for a warning with ``exit 1`` exits 1. The
+    hook is named ``.\\hook.ps1`` from its own folder, so PowerShell runs it itself
+    whatever the test root holds, with a process-scoped execution policy so the host's
+    policy cannot refuse the file."""
+    (tmp_path / "hook.ps1").write_text(body + "\r\n", newline="")
+    command = ".\\hook.ps1" + kiro_hooks._WINDOWS_EXIT_CODE_LINE
+    for name, args, shell in _windows_runs(command):
+        if not isinstance(args, list) or args[0] not in ("powershell", "pwsh"):
             continue
         args = [args[0], "-ExecutionPolicy", "Bypass", *args[1:]]
         done = subprocess.run(
@@ -298,6 +300,7 @@ def test_crew_reads_a_windows_spec_hook_as_the_line_cmd_runs(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="cmd and PowerShell")
+@pytest.mark.xdist_group("kiro_hooks_windows_shells")
 def test_a_hook_in_a_folder_with_a_space_runs_alone_in_each_windows_hook_shell(
     tmp_path: Path,
 ) -> None:
@@ -384,6 +387,7 @@ def test_on_windows_a_shell_script_is_handed_to_git_for_windows_bash(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="cmd, PowerShell and Git for Windows")
+@pytest.mark.xdist_group("kiro_hooks_windows_shells")
 @pytest.mark.parametrize("code", [0, 2])
 def test_a_shell_script_hook_reads_its_event_and_returns_its_exit_code_in_each_windows_shell(
     code: int, tmp_path: Path
