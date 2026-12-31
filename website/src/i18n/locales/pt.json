@@ -6076,6 +6076,7 @@
       "downloading_percent": "Baixando {{percent}}%",
       "open_update_settings": "Abrir configurações de atualização",
       "update_available": "Atualização disponível",
+      "update_short": "Atualização",
       "update_ready": "Atualização pronta",
       "update_when_i_restart": "Atualizar quando eu reiniciar",
       "installing": "Instalando a atualização…",

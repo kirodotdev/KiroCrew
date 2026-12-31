@@ -7902,6 +7902,7 @@
       "installing": "Güncelleme yükleniyor…",
       "open_update_settings": "Güncelleme ayarlarını aç",
       "update_available": "Güncelleme var",
+      "update_short": "Güncelleme",
       "update_ready": "Güncelleme hazır",
       "update_when_i_restart": "Yeniden başlatınca güncelle"
     },

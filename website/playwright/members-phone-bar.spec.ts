@@ -174,7 +174,15 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 740 }
           await expect(page.getByTestId('member-header-search')).toBeVisible()
           await expect(page.getByTestId('member-panel-toggle')).toBeVisible()
           if (remote) await expect(page.locator('.tb-crew-active-chip')).toBeVisible()
-          if (update) await expect(page.getByTestId('update-pill')).toBeVisible()
+          if (update) {
+            // Hanging beside the chip it reads its one-word form, whole: the
+            // full "Update available" was cut to "Updat…" in the 88px pill.
+            const pill = page.getByTestId('update-pill')
+            await expect(pill).toBeVisible()
+            await expect(pill.getByTestId('update-pill-short')).toBeVisible()
+            await expect(pill.getByTestId('update-pill-short')).toHaveText('Update')
+            await expect.poll(() => pill.getByTestId('update-pill-short').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+          }
           // The pinned chip is in the row even when it has no room on screen.
           if (crews === 'pinned') await expect(page.getByTestId('crew-chip-row').locator('button')).toHaveCount(1)
           // Polled: the cap is measured once the bar has laid out. With the pinned

@@ -5860,6 +5860,7 @@
       "downloading_percent": "ダウンロード中 {{percent}}%",
       "open_update_settings": "アップデート設定を開く",
       "update_available": "アップデートあり",
+      "update_short": "アップデート",
       "update_ready": "アップデート準備完了",
       "update_when_i_restart": "再起動したときに更新",
       "installing": "アップデートをインストールしています…",

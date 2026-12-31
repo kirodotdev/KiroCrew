@@ -143,9 +143,19 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
   // No hand-off: this sits inside the control that opens Settings › About,
   // whose own notice of the failure asks the agent. Not announced from here: the
   // control's name hides its contents, so the alert beside it speaks.
+  // Where the labelled pill hangs under the phone Bots page's bar it has no room
+  // for "Update available" beside the Bot's name chip (#63366), so it also
+  // carries a one-word form, and the shell's CSS shows one of the two
+  // (`tb-update-short`, shell-chrome.css). Only for the available state: the
+  // other states say something a single word cannot. The hover tip keeps the full label.
+  const short = showLabel && !failure && label === i18nT('components.updatePill.update_available')
   const status = (labelClass: string, size: number) => failure
     ? <ErrorNotice variant="inline" announce={false} message={failure} className="min-w-0" messageClassName={labelClass} />
-    : <><Icon size={size} className="lucide-inline shrink-0" /><span className={labelClass}>{label}</span></>
+    : <>
+      <Icon size={size} className="lucide-inline shrink-0" />
+      <span className={`${labelClass}${short ? ' tb-update-full' : ''}`}>{label}</span>
+      {short && <span className={`${labelClass} tb-update-short`} data-testid="update-pill-short">{i18nT('components.updatePill.update_short')}</span>}
+    </>
 
   if (variant === 'menu-item') {
     // A menu row reads as an ACTION, and "Update available" alone promised a
