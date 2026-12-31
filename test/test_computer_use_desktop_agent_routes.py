@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import inspect
 from dataclasses import replace
 from pathlib import Path
@@ -68,6 +69,7 @@ STATE_KEYS = {
     "preview",
     "duplex_voice",
     "voice_input",
+    "routine_due",
     "slot",
     "session_key",
     "run",
@@ -99,6 +101,9 @@ class _State:
         slot.created_at = f"2026-12-15T00:00:{n:02d}+00:00"
         self._slots[slot.key] = slot
         return slot
+
+    def suspend_slots_push(self) -> Any:
+        return contextlib.nullcontext()
 
     def push_slots_update(self) -> None:
         self.slot_pushes += 1
@@ -919,6 +924,7 @@ def test_the_request_entry_names_the_app_window_and_screen_mode(monkeypatch) -> 
         mod.DESKTOP_AGENT_SESSIONS_ROUTING,
         mod.DESKTOP_AGENT_DRAWING,
         mod.DESKTOP_AGENT_HELPERS,
+        mod.DESKTOP_AGENT_ROUTINES,
     ]
     assert "when the person asks" in lines[8] and "for no other answer" in lines[8]
 

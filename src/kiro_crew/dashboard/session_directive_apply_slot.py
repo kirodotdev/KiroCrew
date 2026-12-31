@@ -746,7 +746,10 @@ async def _apply_chat_rename(
     from kiro_crew.dashboard.session_control_parts.delivery_containment import (
         _has_channel_mirror,
     )
-    from kiro_crew.dashboard.session_control_parts.session_titles import _clean_rename_title
+    from kiro_crew.dashboard.session_control_parts.session_titles import (
+        _clean_rename_title,
+        _refuse_key_shaped_title,
+    )
     from kiro_crew.dashboard.session_control_parts.target_authorization import (
         _live_target_refusal,
     )
@@ -828,6 +831,12 @@ async def _apply_chat_rename(
     if await asyncio.to_thread(_has_channel_mirror, state, slot):
         raise _deny("mirrored_target", _SELF_RENAME_REFUSALS["mirrored_target"])
     _refuse_unreachable_slot()
+    # After the gates, as in ``rename_target``: a title that is another live
+    # session's key or transcript name would make that session ambiguous to address.
+    try:
+        _refuse_key_shaped_title(state, clean, own=slot)
+    except SessionControlError as exc:
+        raise _deny(exc.code, exc.message) from None
     # Recorded when the decision is made, before the write: closing the session
     # cancels the turn, which can land in ``apply_manual_title``'s save after the
     # title is on the slot, and the audit must not lack the decision behind a

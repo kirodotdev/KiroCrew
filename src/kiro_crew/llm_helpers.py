@@ -231,6 +231,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _discard_failed_prompt,
         _ended_well,
         _join_continued,
+        _paragraph_break,
         _without_retried_stalls,
         retry_refused_model,
         stream_and_collect,
@@ -355,7 +356,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.image_refs import (  # noqa: F401
         strip_image_refs,
     )
-    from kiro_crew.late_approvals import ApprovalDeferred, LateApprovals  # noqa: F401
+    from kiro_crew.late_approvals import (  # noqa: F401
+        ApprovalDeferred,
+        LateApprovals,
+        persons_yes_watch,
+    )
     from kiro_crew.messaging.alternation_echo import (  # noqa: F401
         could_be_echo,
         echo_prefix_len,

@@ -11,11 +11,14 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
+from office_parse_helpers import office_in_process  # noqa: F401 - fixture
 from redaction_structured_cases import github_classic
 
 from kiro_crew import ppt_text as ppt_mod
 from kiro_crew.dashboard.handlers.office_deck import api_file_office_deck
 from kiro_crew.ppt_text import PptTextError, ppt_text
+
+pytestmark = pytest.mark.usefixtures("office_in_process")
 
 
 def _make_app() -> web.Application:
@@ -198,10 +201,10 @@ async def test_a_ppt_is_screened_through_its_record_text(tmp_path, mock_sel):
     deck = tmp_path / "old.ppt"
     deck.write_bytes(b"\xd0\xcf\x11\xe0 fake")
     secret = f"key {github_classic(seed=9)}"
-    with patch("kiro_crew.dashboard.handlers.office_deck.ppt_text", return_value=secret):
+    with patch("kiro_crew.dashboard.handlers.office_deck.deck_text", return_value=secret):
         status, _, body = await _get(str(deck))
     assert status == 403
-    with patch("kiro_crew.dashboard.handlers.office_deck.ppt_text", return_value="hello"):
+    with patch("kiro_crew.dashboard.handlers.office_deck.deck_text", return_value="hello"):
         status, _, body = await _get(str(deck))
     assert status == 200
     assert body == deck.read_bytes()

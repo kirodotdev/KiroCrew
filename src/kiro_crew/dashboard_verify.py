@@ -106,7 +106,16 @@ agent's OS sandbox and a save is the agent's to trigger, so a build the agent co
 write, such as a Playwright cache in the user's home, would let the agent choose the
 program the gateway runs. That rule is why the check runs on Linux only: ``/Applications``
 on macOS is group-writable by every administrator account, so no browser installed there
-can pass it.
+can pass it. A decision card's picture has one more choice (below).
+
+A decision card
+---------------
+:func:`picture` runs one more kind of document in the same browser, behind the same slot,
+limits and closed ways out: a decision card the gateway composed itself
+(:mod:`kiro_crew.dashboard.decision_card_picture`). It reads no record and gives no verdict,
+only the picture and the sizes the document measured. Where no administrator installed a
+browser it may run Kiro's own Chromium, while the agent's sandbox keeps that program from
+being replaced (:func:`_kiro_chromium`).
 
 A picture of the page
 ---------------------
@@ -154,6 +163,7 @@ from kiro_crew import (
     dashboard_frame,
     dashboard_page_image,
     dashboard_synth,
+    dashboard_verify_handled,
     github_runner,
     platform_compat,
 )
@@ -181,8 +191,10 @@ __all__ = [
     "STATUS_SKIPPED",
     "STATUS_TIMED_OUT",
     "PageError",
+    "Shot",
     "Verification",
     "find_browser",
+    "picture",
     "preflight",
     "rewrite_note",
     "timed_out_wire",
@@ -488,6 +500,49 @@ def find_launcher_python() -> str | None:
         except Exception:
             logger.debug("launcher interpreter refused: %s", candidate, exc_info=True)
     return None
+
+
+def _kiro_chromium() -> str | None:
+    """Kiro's own Chromium, for :func:`picture` alone, or ``None``.
+
+    The pinned build whose archive was checked against its sha256 when the gateway installed
+    it (``browser_harness.chromium``), and only where ``chromium_state`` says it is whole.
+    Nothing is downloaded, and no caller names a path.
+
+    It belongs to this account, so :func:`find_browser` would refuse it. What keeps an agent
+    from replacing it is the sandbox: its folder is a sealed leaf, ``browser-harness`` in
+    ``sandbox_leaves._CREW_READONLY_LEAVES``, read-only at every tier and never through a
+    link (``sandbox_precreate._CREW_NOFOLLOW_READONLY_DIR_LEAVES``). With the sandbox off or
+    not enforced nothing holds that. The ``browser`` tool still starts it there, but a card
+    is opened with no approval, so this answers ``None`` and the card opens unseen.
+
+    Before that, what the supervisor asks before it starts the same program
+    (``HarnessSupervisor._start``): browsing is allowed by policy, an answer that cannot be
+    had being a no, and no Redownload is replacing it. A root gateway is refused, where the
+    supervisor would switch Chromium's own sandbox off. Blocking.
+    """
+    # Local: a gateway that takes no such picture loads none of the browser engine.
+    from kiro_crew import sandbox
+    from kiro_crew.browser_harness import chromium, governance, install
+    from kiro_crew.browser_harness.supervisor import get_supervisor
+    from kiro_crew.config.paths import config_dir
+
+    try:
+        home = config_dir()
+        built = chromium.chromium_state(install.harness_prefix(home)).executable
+        if built is None or get_supervisor(home).replacing_chromium:
+            return None
+        if sandbox.applied_sandbox_state(sandbox.configured_sandbox_mode())["state"] != "enforced":
+            logger.info("Kiro's Chromium is not used for a picture: the sandbox is not enforced")
+            return None
+        if governance.browse_denied(governance.HOST_KEY):
+            return None
+        if built.resolve() != home.resolve() / built.relative_to(home):
+            raise ValueError("a link stands inside the browser's folder")
+        return github_runner.validate_provider_executable(str(built.resolve()))
+    except Exception as exc:
+        logger.warning("Kiro's Chromium was refused for a picture: %s", exc)
+        return None
 
 
 # --------------------------------------------------------------------------- #
@@ -858,6 +913,11 @@ class _Collector:
         #: The picture of the settled page, when one was asked for and the page loaded.
         self.image: dashboard_page_image.PageImage | None = None
         self.text: dashboard_page_image.PageText | None = None
+        #: The page's own handler marked a script error handled (see
+        #: :mod:`kiro_crew.dashboard_verify_handled`), and it was counted.
+        self.handled = False
+        #: What a :class:`Shot`'s ``measure`` gave.
+        self.measured: Mapping[str, Any] = {}
         self._seen: set[tuple[str, str, int | None]] = set()
 
     def refuse(self, url: str, resource_type: str) -> None:
@@ -911,6 +971,9 @@ class _Collector:
             self._console(params)
         elif method == "Log.entryAdded":
             self._log(params.get("entry") or {})
+        elif method == "Runtime.bindingCalled":
+            if params.get("name") == dashboard_verify_handled.BINDING:
+                self._handled(params.get("payload"))
         elif method == "Page.frameNavigated":
             frame = params.get("frame") or {}
             if frame.get("url") == _PAGE_URL and not frame.get("parentId"):
@@ -944,6 +1007,16 @@ class _Collector:
             line = column = None
         kind = "rejection" if "in promise" in text else "exception"
         self.add(_Raw(kind, _message(message), line, column))
+
+    def _handled(self, payload: object) -> None:
+        error = dashboard_verify_handled.parse(payload)
+        if error is None:
+            return
+        line, column = error.line, error.column
+        if error.url != _PAGE_URL:
+            line = column = None
+        self.handled = True
+        self.add(_Raw(error.kind, _message(error.message), line, column))
 
     def _console(self, params: Mapping[str, Any]) -> None:
         if params.get("type") not in ("error", "assert"):
@@ -1093,16 +1166,42 @@ def _exit_reason(proc: subprocess.Popen[bytes], profile: str) -> str:
     return _clip(_path_free(re.sub(r"^\[[^\]]*\]\s*", "", lines[-1])))
 
 
+@dataclasses.dataclass(frozen=True)
+class Shot:
+    """How :func:`picture` takes a document the gateway composed: *width* CSS pixels wide, two
+    device pixels each, and as tall as the document says it is.
+
+    *measure* is an expression over the document's own script: a promise of an object of
+    numbers, whose ``height`` is the picture's."""
+
+    width: int
+    measure: str
+
+
+_SHOT_PIXELS: Final[int] = 2
+_SHOT_HEIGHT_MAX: Final[int] = 1200
+
+
 class _Run:
     """One page load: the request filter, the event stream and the settle wait."""
 
     def __init__(
-        self, pipe: _Pipe, document: _Document, deadline: float, *, capture: bool = False
+        self,
+        pipe: _Pipe,
+        document: _Document,
+        deadline: float,
+        *,
+        capture: bool = False,
+        shot: Shot | None = None,
     ) -> None:
         self._pipe = pipe
         self._document = document
         self._deadline = deadline
         self._capture = capture
+        self._shot = shot
+        self._viewport = dict(_VIEWPORT)
+        if shot is not None:
+            self._viewport.update(width=shot.width, deviceScaleFactor=_SHOT_PIXELS)
         self._session = ""
         self._served = False
         #: Set once the browser has answered a command.
@@ -1171,9 +1270,14 @@ class _Run:
             ("Page.enable", {}),
             ("Runtime.enable", {}),
             ("Log.enable", {}),
-            ("Emulation.setDeviceMetricsOverride", _VIEWPORT),
+            ("Emulation.setDeviceMetricsOverride", self._viewport),
+            ("Runtime.addBinding", {"name": dashboard_verify_handled.BINDING}),
             ("Page.addScriptToEvaluateOnNewDocument", {"source": _NO_EGRESS_JS}),
             ("Page.addScriptToEvaluateOnNewDocument", {"source": _REPORT_CALLBACK_THROW_JS}),
+            (
+                "Page.addScriptToEvaluateOnNewDocument",
+                {"source": dashboard_verify_handled.REPORT_HANDLED_JS},
+            ),
             ("Fetch.enable", {"patterns": [{"urlPattern": "*"}]}),
         ):
             pipe.call(method, params, session=self._session, deadline=deadline)
@@ -1186,6 +1290,11 @@ class _Run:
         # One limit covers the start and the page: what the page does not use, the
         # settle wait may, and nothing runs past it.
         self._pump(deadline, lambda: collector.loaded or collector.crashed)
+        if self._shot is not None:
+            if collector.loaded and not collector.crashed:
+                collector.measured = self._fit(self._shot)
+                collector.image = self._picture()
+            return collector
         if collector.loaded:
             self._pump(min(deadline, time.monotonic() + _SETTLE_SECONDS), lambda: collector.crashed)
         if pipe.dropped:
@@ -1204,6 +1313,25 @@ class _Run:
             collector.text = self._read_text()
         return collector
 
+    def _fit(self, shot: Shot) -> Mapping[str, Any]:
+        """The document's own sizes, with the viewport made as tall as it says it is."""
+        asked = {"expression": shot.measure, "returnByValue": True, "awaitPromise": True}
+        reply = self._pipe.call(
+            "Runtime.evaluate", asked, session=self._session, deadline=self._deadline
+        )
+        sizes = (reply.get("result") or {}).get("value")
+        sizes = sizes if isinstance(sizes, Mapping) else {}
+        height = sizes.get("height")
+        if isinstance(height, (int, float)) and height >= 1:
+            self._viewport["height"] = min(_SHOT_HEIGHT_MAX, int(height))
+            self._pipe.call(
+                "Emulation.setDeviceMetricsOverride",
+                self._viewport,
+                session=self._session,
+                deadline=self._deadline,
+            )
+        return sizes
+
     def _picture(self) -> dashboard_page_image.PageImage:
         """A PNG of the settled page, or why there is none. Never raises."""
         pipe = self._pipe
@@ -1215,7 +1343,10 @@ class _Run:
 
         pipe.max_message_bytes = dashboard_page_image.MAX_REPLY_BYTES
         try:
-            return dashboard_page_image.capture(call, (_VIEWPORT["width"], _VIEWPORT["height"]))
+            view = self._viewport
+            return dashboard_page_image.capture(
+                call, (view["width"], view["height"]), view["deviceScaleFactor"]
+            )
         except _TimedOut:
             reason = "the check reached its time limit before the picture was taken"
         except _BrowserGone:
@@ -1239,7 +1370,12 @@ class _Run:
 
 
 def _drive(
-    python: str, browser: str, document: _Document, deadline: float, capture: bool = False
+    python: str,
+    browser: str,
+    document: _Document,
+    deadline: float,
+    capture: bool = False,
+    shot: Shot | None = None,
 ) -> _Collector:
     """Load the document in *browser* and collect what the page raises, and with
     *capture* a picture of it.
@@ -1272,7 +1408,7 @@ def _drive(
         release(commands_read)
         release(replies_write)
         pipe = _Pipe(commands_write, replies_read)
-        run = _Run(pipe, document, deadline, capture=capture)
+        run = _Run(pipe, document, deadline, capture=capture, shot=shot)
         return run.execute()
     except _BrowserGone as exc:
         reason = _exit_reason(proc, profile) if proc is not None else ""
@@ -1296,8 +1432,9 @@ def _drive(
 
 
 def _notes(collector: _Collector) -> tuple[str, ...]:
+    handled = (dashboard_verify_handled.HANDLED_NOTE,) if collector.handled else ()
     if not collector.blocked:
-        return ()
+        return handled
     listed = ", ".join(_short_url(url) for url in collector.blocked[:3])
     more = len(collector.blocked) - 3 + collector.blocked_overflow
     if more > 0:
@@ -1309,7 +1446,7 @@ def _notes(collector: _Collector) -> tuple[str, ...]:
             "origin either, so code that depends on it does not run there: ship the library "
             "in view.html as inline script."
         )
-    return (note,)
+    return (note, *handled)
 
 
 def _missing_library(collector: _Collector) -> list[str]:
@@ -1614,3 +1751,52 @@ def verify_page(
     except Exception:
         logger.warning("dashboard verification failed to run", exc_info=True)
         return _skipped("the check could not run on this machine", started)
+
+
+#: How long :func:`picture` waits for its turn, inside the run's own limit: a Bot can open
+#: three cards at once, and each takes about a second.
+_SHOT_TURN_SECONDS: Final[float] = 5.0
+
+
+def picture(html: str, shot: Shot) -> tuple[dashboard_page_image.PageImage, Mapping[str, Any]]:
+    """A picture of *html*, a document the gateway composed, and the sizes it measured.
+
+    The same slot, time limit, memory floor and closed network as :func:`verify_page`, and
+    the same browser, or Kiro's own where there is none (:func:`_kiro_chromium`). Blocking,
+    and never raises: a picture that cannot be taken is an empty one that says why.
+    """
+    end = time.monotonic() + RUN_TIMEOUT_SECONDS
+
+    def none(reason: str) -> tuple[dashboard_page_image.PageImage, Mapping[str, Any]]:
+        return dashboard_page_image.PageImage(reason=reason), {}
+
+    try:
+        if not platform_compat.IS_LINUX:
+            return none("pictures are taken on Linux only")
+        if short := _short_of_memory():
+            return none(short)
+        browser, python = find_browser() or _kiro_chromium(), find_launcher_python()
+        if browser is None or python is None:
+            return none("no browser that this gateway may run was found")
+        if not _SLOT.acquire(timeout=_SHOT_TURN_SECONDS):
+            return none(_BUSY)
+        try:
+            known = _UNUSABLE.get(browser)
+            if known is not None and time.monotonic() - known[0] < _UNUSABLE_SECONDS:
+                return none(f"the browser could not start: {known[1]}")
+            try:
+                seen = _drive(python, browser, _Document(html, -1, 0), end, shot=shot)
+            except _BrowserGone as exc:
+                if exc.failed_to_start:
+                    _UNUSABLE[browser] = (time.monotonic(), str(exc))
+                return none(f"the browser stopped: {exc}")
+        finally:
+            _SLOT.release()
+        if seen.image is None:
+            return none("the browser did not draw the page")
+        return seen.image, seen.measured
+    except _TimedOut:
+        return none(_limit_reason())
+    except Exception:
+        logger.warning("a picture could not be taken", exc_info=True)
+        return none("the picture could not be taken on this machine")

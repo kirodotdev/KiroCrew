@@ -1160,7 +1160,8 @@ def test_only_the_webhook_list_itself_is_owner_only(path: str) -> None:
 # ── the reads an app's pod call is refused beside the owner-only ones ──
 
 #: Listed only because a ``{token}`` matches any run of characters, so the listed route
-#: above each takes it: ``/api/skills/{name}`` and ``/api/cloud/launch/{id}``.
+#: above each takes it: ``/api/skills/{name}``, ``/api/cloud/launch/{id}`` and, for a
+#: picture called ``export``, ``/api/chat/slots/{slot}/export``.
 _TAKEN_BY_A_LISTED_READ = frozenset(
     {
         "/api/skills/-/audit",
@@ -1171,6 +1172,7 @@ _TAKEN_BY_A_LISTED_READ = frozenset(
         "/api/skills/-/pending/{slug}",
         "/api/skills/-/discover/preview",
         "/api/cloud/launch/{id}/task",
+        "/api/chat/slots/{slot}/card-picture/{name}",
     }
 )
 

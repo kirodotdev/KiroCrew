@@ -1,8 +1,8 @@
-"""One error shape for the chat ``POST`` routes, whatever layer refuses.
+"""One error shape for the chat routes that change something, whatever layer refuses.
 
-``POST /v1/crew/chats`` and, under ``/v1/crew/chats/{chat_id}``, ``POST`` of ``/messages``,
-``/cancel``, ``/close`` and ``/reopen``. A middleware can
-refuse any of them before its handler runs, in the dashboard's flat shape or in plain text,
+Those of :data:`_ROUTES`: make a chat, send to one, stop, close and reopen one, and take back
+or run a message that waits in one. A middleware can refuse each before its handler runs, in
+the dashboard's flat shape or in plain text,
 which a client of the Crew API cannot read. This one rewrites such an answer into the
 contract's error body. Who is refused, the status and the headers stay as they are.
 """
@@ -19,14 +19,16 @@ from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 
 logger = logging.getLogger(__name__)
 
-#: The routes whose ``POST`` is covered, as they are registered.
+#: The covered routes, as they are registered.
 _ROUTES: Final = frozenset(
     {
-        "/v1/crew/chats",
-        "/v1/crew/chats/{chat_id}/messages",
-        "/v1/crew/chats/{chat_id}/close",
-        "/v1/crew/chats/{chat_id}/reopen",
-        "/v1/crew/chats/{chat_id}/cancel",
+        ("POST", "/v1/crew/chats"),
+        ("POST", "/v1/crew/chats/{chat_id}/messages"),
+        ("POST", "/v1/crew/chats/{chat_id}/close"),
+        ("POST", "/v1/crew/chats/{chat_id}/reopen"),
+        ("POST", "/v1/crew/chats/{chat_id}/cancel"),
+        ("DELETE", "/v1/crew/chats/{chat_id}/queue/{message_id}"),
+        ("POST", "/v1/crew/chats/{chat_id}/queue/{message_id}/run"),
     }
 )
 #: Headers of the first answer that the contract's body replaces.
@@ -37,7 +39,7 @@ def _is_covered(request: web.Request) -> bool:
     """Whether the router chose a covered route. It does so before any middleware runs, so
     this never reads the path itself and cannot take a spelling the router does not."""
     resource = getattr(getattr(request.match_info, "route", None), "resource", None)
-    return request.method == "POST" and getattr(resource, "canonical", None) in _ROUTES
+    return (request.method, getattr(resource, "canonical", None)) in _ROUTES
 
 
 def _names_another_origin(request: web.Request) -> bool:

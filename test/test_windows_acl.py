@@ -1102,13 +1102,29 @@ class TestRemoteVolumeVerdict:
         fake.drive_type = drive_type
         assert windows_acl._volume_remote_verdict(fake, Path("C:/kiro/tasks.db")) is expected
 
-    def test_a_unc_path_is_classified_from_the_share_root(self) -> None:
+    @pytest.mark.parametrize(
+        "path",
+        [
+            r"\\server\share\kiro\tasks.db",
+            "//server/share/kiro/tasks.db",
+            r"\\?\UNC\server\share\kiro\tasks.db",
+            r"\\.\unc\server\share\kiro\tasks.db",
+        ],
+    )
+    def test_a_unc_path_is_remote_without_asking_the_share(self, path) -> None:
+        # A drive type that leaves the root unclassified, as a real share root can get.
         seen: list[str] = []
         fake = _FakeDlls()
-        fake.GetDriveTypeW = lambda root: (seen.append(root), 4)[1]
-        verdict = windows_acl._volume_remote_verdict(fake, Path(r"\\server\share\kiro\tasks.db"))
-        assert verdict is True
-        assert seen == ["\\\\server\\share\\"]
+        fake.GetDriveTypeW = lambda root: (seen.append(root), 1)[1]
+        assert windows_acl._volume_remote_verdict(fake, Path(path)) is True
+        assert seen == []
+
+    def test_a_device_path_to_a_drive_letter_still_asks_the_letter(self) -> None:
+        seen: list[str] = []
+        fake = _FakeDlls()
+        fake.GetDriveTypeW = lambda root: (seen.append(root), 3)[1]
+        assert windows_acl._volume_remote_verdict(fake, Path(r"\\?\C:\kiro\tasks.db")) is False
+        assert seen == ["\\\\?\\C:\\"]
 
     def test_a_mapped_drive_is_classified_from_its_letter_root(self) -> None:
         seen: list[str] = []

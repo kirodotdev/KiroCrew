@@ -20,7 +20,8 @@ export function createAgentChannelsEndpoints({ post, del, patch, j, jfetch: fetc
     channelUpdateAgent: (id: string, aid: string, updates: object) => patch('/api/channels/' + encodeURIComponent(id) + '/agents/' + encodeURIComponent(aid), updates).then(j),
     channelDismissAgent: (id: string, aid: string) => del('/api/channels/' + encodeURIComponent(id) + '/agents/' + encodeURIComponent(aid)).then(j),
     channelWakeAgent: (id: string, aid: string) => post('/api/channels/' + encodeURIComponent(id) + '/agents/' + encodeURIComponent(aid) + '/wake', {}).then(j),
-    channelApproveAgent: (id: string, aid: string, action: string, pattern?: string, approvalId?: string) => post('/api/channels/' + encodeURIComponent(id) + '/agents/' + encodeURIComponent(aid) + '/approve', { action, ...(pattern && { pattern }), ...(approvalId && { approval_id: approvalId }) }).then(j),
+    // `reason`: what the person typed with a rejection, sent only with one.
+    channelApproveAgent: (id: string, aid: string, action: string, pattern?: string, approvalId?: string, reason?: string) => post('/api/channels/' + encodeURIComponent(id) + '/agents/' + encodeURIComponent(aid) + '/approve', { action, ...(pattern && { pattern }), ...(approvalId && { approval_id: approvalId }), ...(reason && { reason }) }).then(j),
     channelClearContext: (id: string, scope: 'all' | 'agent', agentId?: string) => post('/api/channels/' + encodeURIComponent(id) + '/clear-context', scope === 'agent' ? { scope, agent_id: agentId } : { scope }).then(j),
   }
 

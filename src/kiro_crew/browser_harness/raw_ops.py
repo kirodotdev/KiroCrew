@@ -24,8 +24,9 @@ call (the browser entry in ``docs/decisions/``):
   cookies never ride along;
 * one SEL row per call: the op, a ``cdp`` method or an ``http_get`` URL cut to
   scheme, host and path. Never the expression, params, headers or result;
-* the result is JSON text, with credentials and exfiltration URLs redacted and
-  fence look-alikes neutralized, cut at :data:`RESULT_CAP` characters.
+* the result is JSON text, with cookie values masked (:func:`_mask_cookies`),
+  credentials and exfiltration URLs redacted and fence look-alikes neutralized,
+  cut at :data:`RESULT_CAP` characters.
 
 ``ops.py`` reaches this module by a call-time import.
 """
@@ -78,6 +79,32 @@ _CDP_LOCAL_PATH_METHODS = frozenset(
         "Target.exposeDevToolsProtocol",
     }
 )
+
+#: What a masked cookie value reads as in a result.
+COOKIE_MASK = "[REDACTED: cookie]"
+#: What a result becomes when masking it fails: withheld whole, never handed back raw.
+MASK_FAILED = "[REDACTED: result withheld, cookie masking failed]"
+#: ``Set-Cookie`` attributes whose value says where a cookie applies or when it expires.
+_SET_COOKIE_ATTRIBUTES = frozenset({"domain", "path", "expires", "max-age", "samesite", "priority"})
+#: Cookie metadata and CDP RemoteObject fields that cannot hold a cookie value.
+_COOKIE_RECORD_METADATA = frozenset(
+    {"name", "domain", "path", "sameSite", "priority", "sourceScheme"}
+)
+_REMOTE_OBJECT_METADATA = frozenset({"type", "subtype", "className", "objectId"})
+#: Protocol ids kept at the top level of a CDP response.
+_PROTOCOL_ID_KEYS = frozenset(
+    {
+        "searchId",
+        "requestId",
+        "executionContextId",
+        "nodeId",
+        "backendNodeId",
+        "frameId",
+        "loaderId",
+    }
+)
+#: Header names whose value is cookies, as CDP and ``http_get`` spell them in any case.
+_COOKIE_HEADERS = frozenset({"cookie", "set-cookie"})
 
 _NOT_AGENT_TAB = "only a tab you opened can be named; leave it out to run on the current tab"
 _NOT_AGENT_CONTEXT = "that browser context is another chat's; a chat drives only its own window"
@@ -172,12 +199,189 @@ def _audit(op: str, resource: str, outcome: str = "invoked") -> None:
         logger.debug("browser %s audit failed", op, exc_info=True)
 
 
-def _answer(value: Any) -> dict[str, Any]:
+def _mask_set_cookie(text: str) -> str:
+    """A ``Set-Cookie`` value with its cookie masked and its scope and expiry kept.
+
+    CDP joins several ``Set-Cookie`` headers with newlines, so each line is one header.
+    A line's first piece is the cookie, masked as a ``document.cookie`` entry is. A later
+    ``Domain``, ``Path``, ``Expires``, ``Max-Age``, ``SameSite`` or ``Priority`` keeps a
+    value with no ``=``; any other value is masked, so a second cookie that fetch joined
+    on with a comma (``a=1; Path=/, b=2``) is masked too. A bare attribute such as
+    ``HttpOnly`` is kept.
+    """
+    lines = []
+    for line in text.split("\n"):
+        first, *rest = line.split(";")
+        name, eq, value = first.partition("=")
+        masked_first = (
+            first if eq and name.strip() and not value.strip() else _mask_document_cookie(first)
+        )
+        pieces = [masked_first]
+        for piece in rest:
+            name, eq, value = piece.partition("=")
+            if eq and name.strip().lower() in _SET_COOKIE_ATTRIBUTES and "=" not in value:
+                pieces.append(piece)
+            elif eq and value.strip():
+                pieces.append(f"{name}={COOKIE_MASK}")
+            else:
+                pieces.append(piece)
+        lines.append(";".join(pieces))
+    return "\n".join(lines)
+
+
+def _mask_header_value(item: Any, header: str, cookie_read: bool) -> Any:
+    """A cookie header's value, one string or a list of them, masked.
+
+    A ``Cookie`` value has ``document.cookie``'s shape, so every entry is masked, named or not.
+    """
+    if isinstance(item, str):
+        return _mask_document_cookie(item) if header == "cookie" else _mask_set_cookie(item)
+    if isinstance(item, list):
+        return [_mask_header_value(entry, header, cookie_read) for entry in item]
+    return _mask_cookies(item, cookie_read)
+
+
+def _mask_document_cookie(text: str) -> str:
+    """*text* read as ``document.cookie``: every ``;`` entry's value masked, named or not.
+
+    A cookie set without a name reads back as a bare ``value`` entry, so an entry with no
+    ``=``, or whose ``=`` ends it or is doubled (Base64 padding such as ``abc=``), is
+    masked whole; a named entry with a value keeps its name. Nothing is parsed further,
+    so a space in a value or an odd name cannot let the jar through.
+    """
+    pieces = []
+    for piece in text.split(";"):
+        name, eq, value = piece.partition("=")
+        if eq and value.strip() and not value.startswith("="):
+            pieces.append(f"{name}={COOKIE_MASK}")
+        elif piece.strip():
+            pieces.append(piece[: len(piece) - len(piece.lstrip())] + COOKIE_MASK)
+        else:
+            pieces.append(piece)
+    return ";".join(pieces)
+
+
+def _mask_cookies(
+    value: Any,
+    cookie_read: bool,
+    cookie_record: bool = False,
+    kept_keys: frozenset[str] = frozenset(),
+    kept_children: dict[str, tuple[frozenset[str], dict[str, Any]]] | None = None,
+) -> Any:
+    """*value* with every cookie value masked; anything else is kept as it is.
+
+    A cookie is a ``name``/``value`` object with ``domain`` and ``path`` (what CDP's
+    ``Network.getCookies``, ``Storage.getCookies`` or a page's ``cookieStore`` return),
+    a ``name``/``value`` object in a ``cookies`` list, or a ``Cookie`` or
+    ``Set-Cookie`` header value, under that key or as a ``{name, value}`` header entry
+    (HAR and fetch-style header arrays). When *cookie_read* (the call's own script
+    names ``cookie``), every string is read as ``document.cookie`` unless its key is
+    explicitly kept at this protocol position. Elsewhere a ``name=value`` string is a
+    form body, a query or config text, and is kept. Credential redaction reads none of
+    these shapes as a credential, whatever the value's length.
+    """
+    if isinstance(value, str):
+        return _mask_document_cookie(value) if cookie_read else value
+    if isinstance(value, list):
+        return [_mask_cookies(item, cookie_read) for item in value]
+    if not isinstance(value, dict):
+        return value
+    name = value.get("name")
+    is_cookie = cookie_record or (
+        isinstance(name, str)
+        and isinstance(value.get("value"), str)
+        and "domain" in value
+        and "path" in value
+    )
+    header = name.lower() if isinstance(name, str) and name.lower() in _COOKIE_HEADERS else ""
+    masked: dict[Any, Any] = {}
+    children = kept_children or {}
+    for key, item in value.items():
+        child_keys, grandchildren = children.get(str(key), (frozenset(), {}))
+        if is_cookie and key == "value" and item:
+            masked[key] = COOKIE_MASK
+        elif header and key == "value":
+            masked[key] = _mask_header_value(item, header, cookie_read)
+        elif isinstance(key, str) and key.lower() in _COOKIE_HEADERS:
+            masked[key] = _mask_header_value(item, key.lower(), cookie_read)
+        elif isinstance(key, str) and key.lower() == "cookies" and isinstance(item, list):
+            masked[key] = [
+                _mask_cookies(
+                    entry,
+                    cookie_read,
+                    cookie_record=(
+                        isinstance(entry, dict)
+                        and isinstance(entry.get("name"), str)
+                        and isinstance(entry.get("value"), str)
+                    ),
+                    kept_keys=child_keys,
+                    kept_children=grandchildren,
+                )
+                for entry in item
+            ]
+        elif (
+            cookie_read
+            and isinstance(item, str)
+            and not ("=" in item or ";" in item)
+            and key in kept_keys
+        ):
+            masked[key] = item
+        else:
+            masked[key] = _mask_cookies(
+                item,
+                cookie_read,
+                kept_keys=child_keys,
+                kept_children=grandchildren,
+            )
+    return masked
+
+
+def _mask_cookie_values(value: Any, cookie_read: bool, protocol: bool = False) -> Any:
+    """*value* with cookie values masked, unless the credential pass stands down here.
+
+    A mask fails closed: if the walk raises for any reason (a value nested past the
+    recursion limit among them), the whole result is withheld rather than returned raw.
+    """
+    from kiro_crew.security.redaction_switch import credential_pass_bypassed
+
+    if credential_pass_bypassed():
+        return value
+    try:
+        if not protocol:
+            return _mask_cookies(value, cookie_read)
+        return _mask_cookies(
+            value,
+            cookie_read,
+            kept_keys=_PROTOCOL_ID_KEYS,
+            kept_children={
+                "result": (_REMOTE_OBJECT_METADATA, {}),
+                "object": (_REMOTE_OBJECT_METADATA, {}),
+                "exceptionDetails": (
+                    frozenset(),
+                    {"exception": (_REMOTE_OBJECT_METADATA, {})},
+                ),
+                "cookies": (_COOKIE_RECORD_METADATA, {}),
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - any failure withholds the result
+        # The type only: a traceback or message could quote the value being masked.
+        logger.warning("browser result withheld: cookie masking failed (%s)", type(exc).__name__)
+        return MASK_FAILED
+
+
+def _reads_cookies(script: Any) -> bool:
+    """Whether a call's script or params name ``cookie``, as a ``document.cookie`` read does."""
+    text = script if isinstance(script, str) else json.dumps(script, default=str)
+    return "cookie" in text.lower()
+
+
+def _answer(value: Any, cookie_read: bool = False, protocol: bool = False) -> dict[str, Any]:
     """The helper's return value as redacted, neutralized, capped text."""
     # Imported here: the MCP server loads ``ops`` before it answers the tool list,
     # and test_mcp_listing_import_budget caps what that list may load.
     from kiro_crew.context_assembly.markers import _neutralize_fence_markers
 
+    value = _mask_cookie_values(value, cookie_read, protocol)
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
     # Redacted whole before the cut, so a token at the cut is still caught.
     text, _ = redact_exfiltration_urls(text)
@@ -254,7 +458,7 @@ async def js(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
         after = await _refuse_named_target(ctx, target)
         if after is not None and after.get("code") == "url_blocked":
             return after
-    return _answer(value)
+    return _answer(value, _reads_cookies(expression))
 
 
 async def cdp(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -288,7 +492,11 @@ async def cdp(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
         return _ops.refusal("not_agent_tab", f"cdp browserContextId: {_NOT_AGENT_CONTEXT}")
     await _ops._step(ctx, f"Send {method} to the browser")
     _audit("cdp", f"method={method}")
-    return _answer(await ctx.helper("cdp", method=method, params=params))
+    return _answer(
+        await ctx.helper("cdp", method=method, params=params),
+        _reads_cookies(params),
+        protocol=True,
+    )
 
 
 def _headers(raw: Any) -> dict[str, str] | None | str:
@@ -380,4 +588,4 @@ async def iframe_target(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, 
     return {"ok": True, "target_id": None}
 
 
-__all__ = ["RESULT_CAP", "cdp", "http_get", "iframe_target", "js"]
+__all__ = ["COOKIE_MASK", "RESULT_CAP", "cdp", "http_get", "iframe_target", "js"]

@@ -1172,6 +1172,161 @@ async def test_a_gone_chat_kept_only_by_stopped_loops_frees_its_inbox(
         await wakes.stop()
 
 
+# ── Cut off half way ──
+
+
+@pytest.mark.asyncio
+async def test_a_resume_whose_count_was_not_written_can_be_done_again(
+    key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its reason is cleared on disk before the count: the row says it is resuming, so the
+    next resume finishes it."""
+    monkeypatch.setattr(loops, "CAP_GRACE_SECS", 0.0)
+    wakes = await _started()
+    try:
+        job_id = await _loop(wakes, max_cycles=1)
+        await _wake(wakes, job_id, chat)
+        await async_wait_until(lambda: not _job(wakes, job_id).enabled)
+        real = loops._write_counts
+
+        def full(_counts: Any, _rows: Any) -> None:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(loops, "_write_counts", full)
+        # A resume that may run and is not saved says so, so its caller can tell it.
+        with pytest.raises(OSError):
+            await wakes.loops.resume(job_id)
+        row = wakes.loops.row(job_id)
+        assert row.stopped_reason == "" and row.resuming and not _job(wakes, job_id).enabled
+        monkeypatch.setattr(loops, "_write_counts", real)
+        assert await wakes.loops.resume(job_id)
+        assert _job(wakes, job_id).enabled and wakes.loops.wakes(job_id) == 0
+        assert not wakes.loops.row(job_id).resuming
+        # Done: a plain disabled row with no reason does not resume again.
+        assert await wakes.loops.resume(job_id) is False
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_release_still_starts_the_wake_it_owes(
+    key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The release's write and the owed wake run to their end, whoever cancels the caller."""
+    wakes = await _started()
+    try:
+        job_id = await _loop(wakes)
+        await wakes.loops.hold(job_id)
+        await wakes._fire(_next_occurrence(wakes, job_id))
+        assert wakes.loops.row(job_id).owed and chat.taken == []
+        gate, entered = threading.Event(), threading.Event()
+        real_write = loops.LoopRows.write
+
+        def slow(self: Any, text: str) -> None:
+            entered.set()
+            gate.wait(default_timeout())
+            real_write(self, text)
+
+        monkeypatch.setattr(loops.LoopRows, "write", slow)
+        asked: list[str] = []
+        real_wake = loops.Loops._wake_owed
+
+        async def wake_owed(self: Any, job: str) -> None:
+            asked.append(job)
+            await real_wake(self, job)
+
+        monkeypatch.setattr(loops.Loops, "_wake_owed", wake_owed)
+        released = asyncio.ensure_future(wakes.loops.release(job_id))
+        await async_wait_until(entered.is_set)
+        released.cancel()
+        gate.set()
+        with pytest.raises(asyncio.CancelledError):
+            await released
+        # The row owes nothing now, so only this start keeps the wake.
+        await async_wait_until(lambda: asked == [job_id])
+        await async_wait_until(lambda: len(chat.taken) == 1)
+        assert not wakes.loops.row(job_id).held and not wakes.loops.row(job_id).owed
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_whose_disable_did_not_land_is_recorded_by_the_next(
+    key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first stop saved its reason and the store refused the disable: the next stop
+    turns the job off and records it once, with the first reason."""
+    from kiro_crew.cron_service.store import CronStoreBusy
+
+    wakes = await _started()
+    try:
+        job_id = await _loop(wakes)
+        assert wakes.cron is not None
+        real = wakes.cron.enable_job_async
+
+        async def busy(*_a: Any, **_k: Any) -> bool:
+            raise CronStoreBusy("busy")
+
+        monkeypatch.setattr(wakes.cron, "enable_job_async", busy)
+        with pytest.raises(CronStoreBusy):
+            await wakes.loops.stop(job_id, "stop_sentinel")
+        assert _job(wakes, job_id).enabled and _stops(home) == []
+        monkeypatch.setattr(wakes.cron, "enable_job_async", real)
+        assert await wakes.loops.stop(job_id, "cycle_cap") is False
+        assert not _job(wakes, job_id).enabled
+        assert [stop["reason"] for stop in _stops(home)] == ["stop_sentinel"]
+        assert await wakes.loops.stop(job_id, "manual") is False
+        assert len(_stops(home)) == 1
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_arm_keeps_its_row_and_its_job_together(
+    key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelled while its row is written, the arm still stores its job, so the loop can be
+    found and cancelled."""
+    wakes = await _started()
+    try:
+        gate, entered = threading.Event(), threading.Event()
+        real_write = loops.LoopRows.write
+
+        def slow(self: Any, text: str) -> None:
+            entered.set()
+            gate.wait(default_timeout())
+            real_write(self, text)
+
+        monkeypatch.setattr(loops.LoopRows, "write", slow)
+        armed = asyncio.ensure_future(_loop(wakes))
+        await async_wait_until(entered.is_set)
+        armed.cancel()
+        gate.set()
+        with pytest.raises(asyncio.CancelledError):
+            await armed
+        await async_wait_until(lambda: len(wakes.loops.jobs_of(CHAT)) == 1)
+        (job,) = wakes.loops.jobs_of(CHAT)
+        store = wakes.loops.store
+        assert store is not None and set(store.rows) == {job.id}
+        assert await wakes.loops.cancel(job.id)
+        assert store.rows == {}
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_an_arm_whose_turn_lost_its_right_meanwhile_has_none(
+    key: None, home: Path, host: Host, chat: Chat
+) -> None:
+    """*lends* is asked once the grant is signed, as a schedule's is."""
+    wakes = await _started()
+    try:
+        made = await wakes.loops.add(CHAT, "check", HOUR, follows=True, lends=lambda: False)
+        assert _job(wakes, str(made["id"])).header == wake_rights.NO_GRANT
+    finally:
+        await wakes.stop()
+
+
 # ── Into the chat ──
 
 

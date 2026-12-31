@@ -208,6 +208,14 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # The remote-dispatch preview switch (Settings → Developer → Feature previews,
     # rfc-conductor-remote-dispatch.md). Read on every call, so no restart.
     "work_ledger.remote_dispatch": {"type": "bool"},
+    # The Event and wake switches (Settings → Developer → Feature previews,
+    # ``DevSwitchesSection.tsx``). Each is read at gateway start, so a restart applies it.
+    # Resettable: the schema-derived rule they had before took ``unset``, and no
+    # guard here needs stepping around.
+    "mcp_gateway.event_subscriptions.enabled": {"type": "bool", "resettable": True},
+    "mcp_gateway.resource_subscriptions.enabled": {"type": "bool", "resettable": True},
+    "mcp_gateway.resource_subscriptions.event_service": {"type": "bool", "resettable": True},
+    "channel_servers.webhook_inbox": {"type": "bool", "resettable": True},
     # Task Runner's switch (Settings > Display > Sidebar). Every start reads it, so no restart.
     "taskrunner.enabled": {"type": "bool"},
     # Default model for new sessions. Membership can NOT be validated against a
@@ -244,6 +252,13 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "validate_fn": _validate_role_model,
     },
     "agent.role_models.optimizer": {
+        "type": "str",
+        "max_len": _MODEL_PIN_MAX_LEN,
+        "pattern": _MODEL_PIN_PATTERN,
+        "validate_fn": _validate_role_model,
+    },
+    # New Ask Kiro Crew chats. "" is the shipped preference and "auto" the chat default.
+    "agent.role_models.ask_panel": {
         "type": "str",
         "max_len": _MODEL_PIN_MAX_LEN,
         "pattern": _MODEL_PIN_PATTERN,
@@ -289,6 +304,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "agent.role_efforts.subagent": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.subagent_light": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     "agent.role_efforts.optimizer": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    "agent.role_efforts.ask_panel": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     # A Bot chat's turns that no person sent; effort-only, so no role_models row.
     "agent.role_efforts.bot_background": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
     # The task-kind roles' efforts, paired with their model rows.

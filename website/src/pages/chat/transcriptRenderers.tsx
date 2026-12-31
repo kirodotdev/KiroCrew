@@ -45,7 +45,8 @@ import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAge
 import { isFeatureRequestRow } from '../../prompts/featureRequest'
 import { feedbackTracker } from '../../feedbackTracker'
 import NoticeCard from './NoticeCard'
-import { installRemovedCanRestart, isKasSignedOut, resolveGatewayNotice, toolLimitsOpensHarnessSetting } from './gatewayNotice'
+import { installRemovedCanRestart, isKasSignedOut, isKiroProfileGone, resolveGatewayNotice, toolLimitsOpensHarnessSetting } from './gatewayNotice'
+import KiroProfileGoneChooser from './KiroProfileGoneChooser'
 import { selectErrorRuns } from './errorRuns'
 import CrewDispatchNoticeCard from './CrewDispatchNoticeCard'
 import CrewPausedNoticeCard from './CrewPausedNoticeCard'
@@ -64,6 +65,7 @@ import { joinProjectRelative } from '../../components/markdown/pathReferences'
 import { parseFileRecord } from '../../lib/fileRecord'
 import { isModelUnavailable } from '../../lib/modelUnavailable'
 import UserMessage from './UserMessage'
+import { QueuedSendLabel } from './shared-crew/QueuedSendLabel'
 import { continuesAuthorRun } from '../../api/sharedCrewUi'
 import SessionMessageCard from './SessionMessageCard'
 import { isSessionSendTool, parseSessionSend } from './sessionRelay'
@@ -185,6 +187,11 @@ export interface TranscriptRendererOptions {
    *  the very mechanics the surface hides. Off (default) the SDK's `user`
    *  entry is used unchanged. */
   hideSteerBadge?: boolean
+  /** The user row (by `ts`) that carries the Shared Crew queued line and its
+   *  Start now, chosen by `queuedLabelRow` over these same rows. Drawn by the
+   *  user entry below, so only where that entry is used (a crewmate's chat, a
+   *  steer-only surface). Omitted: no row carries it. */
+  queuedSend?: { ts: string; admissionQueued: boolean; workId?: string }
   /** Set where the surface offers Kiro Crew's own sign-in on an `auth_required`
    *  row: the row then draws the Sign in strip, which opens the sign-in dialog
    *  in place. Omitted (embed, popout, a crew window's peer rows): plain text. */
@@ -573,6 +580,13 @@ export function createTranscriptRenderers(
       render: () => null,
     },
     {
+      // Where a reset_conversation landed: the gateway's replay boundary, not a message.
+      id: 'conversation_reset',
+      roles: ['notice'],
+      match: m => m.meta?.kind === 'conversation_reset',
+      render: () => null,
+    },
+    {
       // The gateway's one-per-turn Crew Mode dispatch notice: a dispatched crew
       // member is in the Crew (Workers) tab, not the session list, so this row
       // names that tab and opens it. The gateway decides when it appears; the
@@ -770,7 +784,7 @@ export function createTranscriptRenderers(
       render: (m, ctx) => {
         const file = parseFileRecord(m.content)
         if (!file) return o.renderUnparsedFile ? o.renderUnparsedFile(m, ctx) : null
-        return ctx.row(<FileCard file={file} />)
+        return ctx.row(<FileCard file={file} onFileOpen={o.onFileOpen} />)
       },
     },
     {
@@ -1036,7 +1050,7 @@ export function createTranscriptRenderers(
         // unresolved project-changed row offers it; an older one is settled.
         const projectSwitch =
           refusal?.code === 'project_identity_changed' && newest && capabilityRefusalIsNewest(ctx.messages)
-        return ctx.row(
+        const card = (
           <ErrorCard
             content={transient ? transient.text : m.content}
             resumeContent={
@@ -1088,8 +1102,16 @@ export function createTranscriptRenderers(
             repairImages={o.repairImages}
             attempts={attempts}
             disclosureKey={ctx.key}
-          />,
+          />
         )
+        // Only where the surface acts on this gateway's own sign-in, as the sign-in button is.
+        if (!newest || !o.onOpenSignIn || !isKiroProfileGone(m)) return ctx.row(card)
+        // A later turn is past this refusal: its profile may be the one just chosen.
+        if (ctx.messages.some((_, j) => j > lastError && followsUpError(ctx.messages, lastError, j))) return ctx.row(card)
+        // Keyed by the newest attempt: the next refusal folds into this card and opens a new chooser.
+        const refused = attempts?.at(-1) ?? m
+        const id = typeof refused.meta?.mid === 'string' ? refused.meta.mid : refused.ts
+        return ctx.row(<>{card}<KiroProfileGoneChooser key={id} id={id} ts={refused.ts} /></>)
       },
     },
     // Replaces the SDK's `user` entry (same id) ONLY when the host asks for it:
@@ -1146,6 +1168,17 @@ export function createTranscriptRenderers(
                 onJumpToQuote={ctx.onJumpToQuote}
                 onJumpToQuotedText={ctx.onJumpToQuotedText}
               />
+              {o.slot && o.queuedSend && m.ts && m.ts === o.queuedSend.ts && (
+                <QueuedSendLabel
+                  slotKey={o.slot}
+                  meta={m.meta}
+                  admissionQueued={o.queuedSend.admissionQueued}
+                  admissionWorkId={o.queuedSend.workId}
+                  // No hand-off: only a Bot's pane sets `queuedSend`, and leaving it drops a staged quote.
+                  handOff={false}
+                  ownsCapabilityRead
+                />
+              )}
               {threadFooterFor(m, ctx, 'end')}
             </>,
             true,

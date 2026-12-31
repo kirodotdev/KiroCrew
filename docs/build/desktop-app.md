@@ -110,6 +110,19 @@ The electron-builder configuration lives in
   on the same Electron, so any other Electron app's rpm (and the nightly rpm)
   claims the same link paths and rpm refuses the second install, in-app
   updates included, as a file conflict.
+  In an update rpm runs the old package's removal script after the new package's
+  post-install, and electron-builder's removal script takes the
+  `/usr/bin/kirocrew-desktop` link and the AppArmor profile away without asking
+  whether this is an update. The `build.afterPack` step
+  `website/electron/scripts/rpm-update-scripts.js` therefore gives fpm two more
+  scripts. `--rpm-posttrans` runs after the old package's removal script and does
+  the post-install again when the command is gone, which also repairs an update
+  from a package without this step. `--after-upgrade` makes fpm run our own
+  removal script at an uninstall only, so a downgrade keeps the command too. A
+  deb needs neither: dpkg runs the old package's removal script before the new
+  package's post-install. `website/electron/test/rpm-update-scripts.test.js` runs
+  the scripts in rpm's order, and `scripts/smoke-linux-packages.sh` updates and
+  downgrades a real rpm.
   Both lists name libgbm (`libgbm1` / `mesa-libgbm`) because the desktop
   binary links `libgbm.so.1` and no other entry requires it: Ubuntu 24.04,
   Debian 12 and Amazon Linux 2023 bring it in only as a recommendation or weak
@@ -703,6 +716,14 @@ same way). Key details:
   (`Scripts\kirocrew.cmd` is the `bin\` shim's copy). Native executables such as
   `uv.exe` stay as they are; a frozen launcher with no script payload fails the
   build. `test/test_build_desktop_windows_launcher.py` pins both writers.
+- **Windows `bin\kirocrew.exe`** — the same script also writes this launcher
+  from pip's own distlib stub (`pip/_vendor/distlib/t64.exe`; nothing new is
+  compiled). It starts the bundled `python.exe` by full path with
+  `-s -P -m kiro_crew`, the command line the `.cmd` beside it produces, so
+  `kirocrew stop` and the desktop app recognise the gateway either way. cmd.exe
+  reads the arguments of the `.cmd` first, so a caller with free text runs the
+  `.exe`. `kirocrew.cmd` stays: the app finds the bundle by that name, and the
+  agent shells' `.cmd` forwarder runs it.
 - **macOS/Linux `bin/` console scripts are relocatable** — pip writes every
   console script in `bin/` (`httpx`, `tqdm`, `f2py`, ...) with a `#!` naming the
   build machine's absolute `bin/python3.12` (or distlib's `/bin/sh` +
@@ -1963,7 +1984,8 @@ proven Windows home-gateway check in `holder-decision.js` and the manual-quit
 takeover in `family-takeover.js`. On Windows it therefore runs `netstat -ano`
 through `windowsListenPidsRetrying` with two attempts of 5 s each, so one slow
 or failed run does not decide; a run that names no listener is not retried, and
-two failed runs still give `null`. The Windows owner probe
+two failed runs still give `null`. A row is the listener's when its foreign port is
+0, whatever host stands before it. The Windows owner probe
 (`probeGatewayPortOwner`) reads the listener the same way
 (`winListenPidsRetrying`), because the restart hand-over's successor check and
 the host-capability IPC gate refuse when it answers `unknown`; two failed runs
@@ -2551,7 +2573,7 @@ ones the packager never reads). The body is optional JSON:
 
 `relaunchPath` is for an install whose launch path changes with each version,
 such as a version-pinned payload behind a stable launch link. When the app
-relaunches after an apply (the start-time apply, or Restart now) it normally calls Electron's `app.relaunch()`, which
+relaunches after an apply (the start-time apply, or Restart now) it normally calls `app.relaunch()`, which
 re-runs the path the app was started as. A macOS app opened from the Dock is
 started as its version's own payload path, so it would come back on the version
 the apply just replaced, and the dashboard would keep offering Restart to update. With
@@ -2732,7 +2754,10 @@ the 2026-11-10 decision "updates never restart a running gateway"):
 - **Restart now is a plain relaunch.** `updateAPI.relaunch()` (the
   `update:relaunch` IPC, local dashboard only) quits and relaunches with no
   `updateCommand` of its own; an armed update is applied by the quit it
-  triggers, and the relaunch uses `relaunchPath` as above. The relaunch is
+  triggers, and the relaunch uses `relaunchPath` as above. While work is running
+  the page asks first, as **Restart gateway** does
+  (`api.confirmRestartIfWorkRunning`), and it asks too when that read fails or takes
+  over 15 seconds; a "no" there is a quiet cancel. The relaunch is
   requested before the quit, so a quit-time apply that is refused (governance,
   a newer feed, a gateway still running) still brings the app back; the feed
   lane asks for it explicitly on each of those stand-downs, because only
@@ -2747,6 +2772,19 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   a port another process forwards, say), only "Install when I quit" is
   offered. A shell without `canRelaunch` offers Restart now whenever
   `relaunch` exists.
+- **A .deb or .rpm never starts its next copy through Electron.** Electron's own
+  `app.relaunch()` sets the kernel flag `no_new_privs` on the new copy. The flag cannot be
+  taken off and every child inherits it, so `pkexec` could not become root and each later
+  update failed without a password dialog, as did `sudo` in the app's terminal.
+  `relaunchAsChild` (`relaunch-intent.js`) replaces `app.relaunch` at startup with an
+  ordinary child process that waits for this one to end. It starts through `bash`, which
+  first closes the open files and sockets that Chromium would hand on. Every caller goes
+  through it, the start that electron-updater makes after it has installed the package
+  included. An AppImage keeps Electron's, because its program is gone once the process
+  ends. A copy that has the flag all the same (an older version restarted it) refuses to
+  arm an update (`cannotBecomeRoot`, code `reopen-first`), and About says to quit the
+  app and open it from the applications menu, without a Retry button. Its quit leaves the
+  downloaded package out.
 - **Every apply is logged to `gateway-launch.log`.** `updateCommand` writes
   `[update] managed update command started (pid N)` when it spawns and
   `... ended: <outcome>, ran N ms, N bytes of output` when it ends, on quit and

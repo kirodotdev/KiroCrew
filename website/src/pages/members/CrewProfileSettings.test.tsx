@@ -846,6 +846,34 @@ describe('CrewProfileSettings harness', () => {
     ...over,
   })
 
+  /** Claude Code may run tools unasked, so its pick waits for Accept. */
+  const pickClaude = async () => {
+    pick('acp_backend', /Claude Code/)
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
+  }
+
+  it('asks before Claude Code, names the bot, and Cancel keeps the old harness', async () => {
+    readout({ acp_backend: 'kas' })
+    setup(member())
+    await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent('Kiro Agent'))
+    pick('acp_backend', /Claude Code/)
+    const dialog = await screen.findByRole('dialog', { name: 'Confirm Claude Code tool use' })
+    expect(dialog).toHaveTextContent('This applies to oncall.')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(mockApi.updateKirocrewAgent).not.toHaveBeenCalled()
+    expect(checked('acp_backend')).toHaveTextContent('Kiro Agent')
+  })
+
+  it('does not ask before Inherited or a harness that asks for its tools', async () => {
+    readout({ acp_backend: 'kas', inherited_harness: 'claude' })
+    setup(member())
+    await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent('Kiro Agent'))
+    pick('acp_backend', /Inherited/)
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { acp_backend: '' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('opens straight on the Agent harness page when a link names it', async () => {
     readout()
     const onSettingOpened = vi.fn()
@@ -880,7 +908,7 @@ describe('CrewProfileSettings harness', () => {
     readout({ acp_backend: 'kas' })
     setup(member({ model: 'claude-opus-5', reasoning_effort: 'high', worker_model: 'claude-haiku-4' }), slotKey)
     await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent('Kiro Agent'))
-    pick('acp_backend', /Claude Code/)
+    await pickClaude()
     const saved = await screen.findByTestId('crew-profile-settings-saved')
     expect(saved).toHaveTextContent("Saved. oncall's next message starts on this harness.")
     // A success is a status line, not an alert.
@@ -902,7 +930,7 @@ describe('CrewProfileSettings harness', () => {
     )
     setup(member({ model: 'claude-opus-5' }))
     await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent('Kiro Agent'))
-    pick('acp_backend', /Claude Code/)
+    await pickClaude()
     await waitFor(() => expect(within(page('acp_backend')).getByTestId('crew-profile-settings-error')).toHaveTextContent(message))
     expect(checked('acp_backend')).toHaveTextContent('Kiro Agent')
     expect(rowValue('acp_backend')).toHaveTextContent('Kiro Agent')
@@ -924,8 +952,8 @@ describe('CrewProfileSettings harness', () => {
   it.each([
     ['settings', 'Set in Settings → Agent Harness.'],
     ['legacy', 'Set by agent.member_acp_backend in config.json.'],
-    ['fallback', "Settings → Agent Harness is Claude Code, which bots can't run on, so this is Kiro Agent."],
-    ['worker_spec', "This bot's workers use settings Claude Code can't carry, so this is Kiro Agent."],
+    ['fallback', "Settings → Agent Harness is Claude Code, which bots can't run on. This is Kiro Agent instead."],
+    ['worker_spec', "This bot's workers use settings Claude Code can't carry, and this is Kiro Agent instead."],
   ])('says where Inherited comes from (%s)', async (source, text) => {
     readout({ inherited_source: source, settings_harness: 'claude' })
     setup(member())
@@ -1069,8 +1097,7 @@ describe('CrewProfileSettings harness', () => {
       : [{ model_name: 'auto' }, { model_name: 'sonnet-cc' }, { model_name: 'claude-opus-5' }]))
     setup(member({ model: 'sonnet-cc', worker_model: 'claude-opus-5' }))
     await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent('Kiro Agent'))
-    const options = open('acp_backend')
-    fireEvent.click(within(options).getByRole('radio', { name: /Claude Code/ }))
+    await pickClaude()
     // sonnet-cc is served on Claude Code, so it stays; claude-opus-5 is not, so it goes to the default.
     await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { acp_backend: 'claude', worker_model: '' }))
     expect(mockApi.harnessModels).toHaveBeenCalledWith('claude')
@@ -1093,7 +1120,7 @@ describe('CrewProfileSettings harness', () => {
     mockApi.harnessModels.mockResolvedValue([{ model_name: 'auto' }])
     setup(member({ model: 'claude-opus-5', worker_model: 'claude-haiku-4' }))
     await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent('Inherited'))
-    pick('acp_backend', /Claude Code/)
+    await pickClaude()
     await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { acp_backend: 'claude' }))
   })
 
@@ -1125,7 +1152,7 @@ describe('CrewProfileSettings harness', () => {
     setup(member({ model: 'sonnet-cc' }))
     await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent('Kiro Agent'))
     open('acp_backend')
-    expect(await screen.findByTestId('crew-profile-settings-option-models-error')).toHaveTextContent("Couldn't read the model list for OpenAI Codex")
+    expect(await screen.findByTestId('crew-profile-settings-option-models-error')).toHaveTextContent('The model list for OpenAI Codex did not load.')
   })
 
   it('keeps a model pin whose case differs from the served id, as the server does', async () => {
@@ -1138,6 +1165,7 @@ describe('CrewProfileSettings harness', () => {
     const options = open('acp_backend')
     await waitFor(() => expect(within(options).getByRole('radio', { name: /Claude Code/ })).toHaveTextContent('Keeps CLAUDE-OPUS-5.'))
     fireEvent.click(within(options).getByRole('radio', { name: /Claude Code/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
     // Both pins are served on Claude Code up to case: nothing is reset.
     await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { acp_backend: 'claude' }))
   })
@@ -1150,7 +1178,7 @@ describe('CrewProfileSettings harness', () => {
     })
     setup(member({ model: 'sonnet-cc' }))
     await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent('Kiro Agent'))
-    fireEvent.click(within(open('acp_backend')).getByRole('radio', { name: /Claude Code/ }))
+    await pickClaude()
     await screen.findByTestId('crew-profile-settings-error')
     expect(mockApi.updateKirocrewAgent).not.toHaveBeenCalled()
   })

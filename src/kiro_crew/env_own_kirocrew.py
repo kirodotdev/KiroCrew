@@ -233,8 +233,8 @@ def exe_interpreter(path: str) -> str | None:
     except (OSError, zipfile.BadZipFile, ValueError):
         return None
     line = head[head.rfind(b"#!") + 2 :].split(b"\n", 1)[0].decode("utf-8", "replace")
-    if not line.startswith('"') or '"' not in line[1:]:
-        return None
+    if not line.startswith('"') or '"' not in line[1:] or "<launcher_dir>" in line:
+        return None  # not ours: the Windows bundle's bin\\kirocrew.exe has this shape
     return line[1:].split('"', 1)[0]
 
 

@@ -378,6 +378,13 @@ class _FirstVisibleClock:
             self.visible_ms = int((self._clock() - self._visible_t0) * 1000.0)
             self._visible_t0 = None
 
+    def restart(self) -> None:
+        """Start again from now; a reading that stopped or never ran stays as it is."""
+        if self._t0 is not None:
+            self._t0 = self._clock()
+        if self._visible_t0 is not None:
+            self._visible_t0 = self._clock()
+
 
 def _turn_clock(
     slot: "_ChatSlot", t0: float | None, *, top_level: bool, recovery_turn: bool
@@ -1167,6 +1174,7 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
         # Trusted: Crew sets it from the slot's app at allocation.
         owning_app=getattr(client, "owning_app", ""),
     )
+    turn._app_turn_counted = True
     if usage_has_billing(_u):
         # Claim the turn's single usage row BEFORE the persist await
         # below, then SHIELD the write so a turn cancellation cannot

@@ -34,13 +34,13 @@ class _OpenApproval:
     row: dict[str, Any]
     meta: dict[str, Any]
     decision_id: str
-    trace: Any
-    crew_log_session: str
-    crew_log_turn: Any
+    trace: Any = None
+    crew_log_session: str = ""
+    crew_log_turn: Any = None
     #: Its copy in the linked Slack thread, and the relay to a conductor's channel.
-    slack_channel: str
-    slack_ts: str | None
-    worker_relay: Any
+    slack_channel: str = ""
+    slack_ts: str | None = None
+    worker_relay: Any = None
     #: The crew log already has this card's end (``deferred_approvals.retire``).
     log_closed: bool = False
     #: Its ``ApprovalRequested`` hook fire, and the request and session it named: the
@@ -151,6 +151,9 @@ async def _close_approval(
         from kiro_crew.autonudge import release_approval_hold_for
 
         release_approval_hold_for(slot.key, why="an approval was answered")
+        from kiro_crew.dashboard.mcp_watch_turns import approval_answered
+
+        approval_answered(slot.key)
         # The same person answer is what a worker's "waits on an approval"
         # report asked for: record it on the worker's item, so its "needs
         # you" clears without waiting for the worker's next report.

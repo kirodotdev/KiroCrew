@@ -47,6 +47,8 @@ Decided by the owner on 2026-12-22, not signed off on this page yet: Ask {{produ
 
 Decided by the owner on 2026-12-23, not signed off on this page yet: Ask {{productName}} leaves a place for a real duplex voice backend that is built elsewhere. {{productName}} builds the interface and no backend, and the agent stays the one that thinks and acts. D.10 holds the contract. This changes three earlier lines of this RFC: D.9's first choice, a Non-goal and a rejected alternative.
 
+Decided by the owner on 2026-12-28: the public edition may let the person set up a full-duplex voice of their own on AWS, and giving an AWS profile is enough. So {{productName}} builds one backend after all, Amazon Nova Sonic, on the contract of D.10, which does not change. This changes the decision of 2026-12-23 ("builds the interface and no backend"). Recorded in [`docs/decisions/2026-12-28-the-public-edition-lets-a-person-set-up-a-full-duplex-voice-in-their-own-aws-account.md`](../decisions/2026-12-28-the-public-edition-lets-a-person-set-up-a-full-duplex-voice-in-their-own-aws-account.md).
+
 Decided by the owner on 2026-12-25, not signed off on this page yet: "the Orb says it can not draw on the screen; I want it to write and draw on the whole screen". The agent draws in an ordinary turn, for D3, when the person asks it to write, draw, mark or point, or asks where something is or how to find it on the screen. This changes Part C, whose only way to draw was a move of a loop that is not built, and one Non-goal. C.0 holds the change.
 
 Decided by the owner on 2026-12-28, not signed off on this page yet: in a voice conversation, the first sentence after the person starts it needs no name, and neither does the next one after a reply, when no decision model answers. Known and accepted: words said to somebody else in that time may go to the agent. This changes D.8's fail-closed rule and one answer of D.9.
@@ -569,7 +571,7 @@ The shipped behaviour: the same section, **Who an utterance is for.** and **What
 
 #### D.10 A place for a duplex voice provider
 
-A duplex backend hears the person and speaks in one session. This part is the contract such a backend can build against. Core has the place and ships no such provider, so nobody sees a change until an edition registers one. Core reads the providers once, at boot. Without one, or when one fails, voice runs as D.1 to D.8 say.
+A duplex backend hears the person and speaks in one session. This part is the contract such a backend can build against. Core has the place and, as built, one such provider, Amazon Nova Sonic in the person's own AWS account (below). None is on until the owner picks it, so nobody hears a change before that. Core reads an edition's providers once, at boot. With none picked, or when one fails, voice runs as D.1 to D.8 say.
 
 **What stays ours.** The agent writes every word that is spoken. Core decides who an utterance is for (D.8), redacts text before it is spoken, and stops a reply (D.7). The provider gets the microphone's audio and the text to speak. It gets no tool that acts, no screen and no chat history.
 
@@ -615,6 +617,8 @@ One contract then serves both kinds of backend. One kind reads text aloud. The o
 **A normal stop.** (1) The page ends the microphone. (2) Core calls `end_audio()`. (3) The provider sends the last `Transcript` events and ends `events()`; core waits 3 seconds at most. (4) Core calls `close()`.
 
 **The provider's own work.** Its login, transport, retries and session limit stay behind the interface. When its backend limits a session, it renews without an event, at a moment when nobody speaks. It keeps no audio and no text after `close()`, and its description, one plain sentence of at most 200 characters, says where the sound goes and what the backend keeps. Settings shows it before the owner picks the provider, and one without it is not registered. An optional `learn_more_url`, https only, is linked beside it.
+
+**As built: Amazon Nova Sonic.** Core's own provider runs Amazon Nova 2 Sonic in Amazon Bedrock. Its profile, region and account are the owner's AWS confirmation, the same kind Amazon Polly and Amazon Transcribe need, and no other setting holds them. An edition can not replace it. The shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.md), **Amazon Nova Sonic**.
 
 **The person's choice.** Only the owner picks a duplex provider, by name, in Settings. The choice is kept in a record that the agent cannot write, not in `config.json`: whoever writes it decides who hears the microphone. The line beside its button says that turning it on does not start listening, and that during a conversation with the panel it hears everything the microphone picks up, other people included, and speaks in place of the voice settings. The provider's own sentence stands under it. No session is open unless the person opened one (D.6). A conversation keeps the provider it opened with. A conversation has one recognizer from its start to its end. Without Computer Use, the preview or voice input it ends.
 
@@ -689,7 +693,7 @@ The parts not built yet (C.2, D.2 to D.4, and E) add and change these modules. T
 | Website | none | the panel's step feed (C.5), the Decisions card (E.2) |
 
 - **Routes:** the parts not built add none. The built parts' routes are owner only, sit on the existing listener, and refuse app tokens and the shim credential; [`route-access.md`, "Picking an action name"](../system-specs/modules/route-access.md#picking-an-action-name) labels them.
-- **Settings:** none added beyond the feature preview's switch and the strict `desktop_text` consent scope of E.1, which the Decisions card's switch records. No other config key and no electron-store key. D.10 adds one owner-only record for the duplex provider the person picked, and its row on the setup card, drawn only when an edition registers one.
+- **Settings:** none added beyond the feature preview's switch and the strict `desktop_text` consent scope of E.1, which the Decisions card's switch records. No other config key and no electron-store key. D.10 adds one owner-only record for the duplex provider the person picked, and its row on the setup card. As built, core's own provider adds the AWS confirmation of its profile, region and account, in that row.
 - **Line caps:** `agent.py` is untouched, because no MCP server is added. A phase that grows a file toward the line cap splits it first.
 
 ### G. Amendments to the desktop RFC
@@ -946,9 +950,9 @@ The owner asked that a report is spoken or written in the chat, not shown in a n
 14. Which act threshold keeps wrong acts at zero on the Phase 3 script while taking most requests without the name? Measure on the script and on 50 labeled utterances.
 
 15. Can a speech-to-speech model read the agent's sentences as written often enough to be used (D.10)? **Answered: yes.** In 420 turns over 60 replies, Amazon Nova 2 Sonic wrote every reply word for word, and Amazon Nova 2.5 Sonic never changed one it read, but it spelled out numbers and paths in 27% of its turns and stayed silent on Chinese, which is why rule 2 reads plain sentences alone; 29% of these turns, on a set that leans to numbers and paths, go to text-to-speech.
-16. How long after the last word does a backend with `ends_utterances` end the turn, and is that slower than core's silence endpoint? If it is, use core's.
+16. How long after the last word does a backend with `ends_utterances` end the turn, and is that slower than core's silence endpoint? If it is, use core's. **Answered for Amazon Nova 2 Sonic:** 1.1 to 1.5 s. The last words come only shortly before that, so core's silence rule could not be earlier.
 17. Does a backend that stops by itself also stop for the reply's own echo (D.7)? **Answered: yes.** Amazon Nova 2.5 Sonic did with the reply back in the microphone, so `interrupted` ends one sentence and only core stops a reply.
-18. Which languages does a duplex backend hear and speak? A voice session in any other language must keep today's providers.
+18. Which languages does a duplex backend hear and speak? A voice session in any other language must keep today's providers. **Answered for Amazon Nova 2 Sonic:** Amazon lists English, French, German, Hindi, Italian, Portuguese and Spanish. It also heard Chinese, with fewer wrong characters than the local recognizer on the same 20 recordings of people (12.4% against 18.2%), and read 25 of 25 Chinese sentences as written (2026-12-28). It does not name the language it hears, so nothing switches by itself: the row lists the languages, and the person turns it off.
 
 ## Spec and doc updates (same commits as the code)
 

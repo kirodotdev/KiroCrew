@@ -17,7 +17,9 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_capabilities import CapabilityError
+from kiro_crew.agent_sdk import request_limit as request_limit_gate
 from kiro_crew.agent_sdk.host_auth import signs_in_separately
+from kiro_crew.chat_sandbox_floor import ChatBelowSandboxFloor
 from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_delivery import attachment_meta
 from kiro_crew.dashboard.chat_utils import (
@@ -78,6 +80,7 @@ if TYPE_CHECKING:
         _prompt_hooks_ran,
         _queue_recovery,
         _user_segment_to_carry,
+        _work_landed,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import _persist_partial_reply
@@ -155,6 +158,7 @@ async def _on_auth_required(turn: _ChatTurn, exc) -> None:
         item["meta"] = {**(item.get("meta") or {}), PROMPT_HOOKS_RAN_META: True}
     # A capped request ends here: its caller is told, and nothing of it runs after sign-in.
     if not turn_credit_cap.ends_on_error(turn):
+        _queued_before = len(slot._queue)
         await _requeue_auth_retry(
             slot,
             _message_without_merge_cards,
@@ -176,6 +180,9 @@ async def _on_auth_required(turn: _ChatTurn, exc) -> None:
             _prompt_depth=turn._prompt_depth,
             _message_is_typed=turn._message_is_typed,
         )
+        if len(slot._queue) > _queued_before:
+            # The input went back on the queue: the run after sign-in counts it.
+            turn._app_turn_replayed = True
     mark_signout_retained(slot)
     _auth_required = True
     turn._auth_required = _auth_required
@@ -215,7 +222,6 @@ async def _on_prompt_busy(turn: _ChatTurn) -> None:
     # re-queue only when retry-eligible; see per-branch handling below).
     _is_synthetic = turn._is_synthetic
     _message_without_merge_cards = turn._message_without_merge_cards
-    _turn_emitted = turn._turn_emitted
     logger.info("Prompt busy exhausted in slot %s — resetting session", slot.key)
     needs_session_reset = True  # checked in _turn_release_session (chat_turn/session_reset.py)
     turn.needs_session_reset = needs_session_reset
@@ -225,7 +231,7 @@ async def _on_prompt_busy(turn: _ChatTurn) -> None:
         slot,
         _message_without_merge_cards,
         _prompt_depth=_prompt_depth,
-        _turn_emitted=_turn_emitted,
+        _turn_emitted=_work_landed(turn),
         _is_synthetic=_is_synthetic,
         _provenance=turn._current_recovery_provenance,
         _queue_recovery=functools.partial(_queue_recovery, turn),
@@ -311,10 +317,14 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
     # formatted message wording); disambiguation between "poisoned
     # conversation" and "backend-wide outage/throttle" is done by the
     # CANARY PROBE below, not by classifying the error.
+    # With the request limit gate active, Kiro's per-user limit is one answer for the
+    # whole account, typed on the error, so it is no evidence against this
+    # conversation: it breaks the streak. Its wait can be shorter than the cool-down,
+    # so two such turns must not start a canary that answers once the cool-down ends.
     _escalation.record_terminal_failure(
         emitted=_turn_emitted,
         thought=_turn_thought,
-        transient=acp_error_is_transient(exc),
+        transient=acp_error_is_transient(exc) and not request_limit_gate.paces(exc),
         single_attempt=turn_credit_cap.ends_on_error(turn),
     )
     if (
@@ -456,6 +466,8 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
         # family), so this site needs no site-local re-stamp. The
         # recovery provenance is the current row's recognized owner,
         # passed explicitly rather than reconstructed from the text.
+        from kiro_crew.dashboard.recovery_replays import DISCARD_ONE_SHOT
+
         _queue_recovery(
             turn,
             0,
@@ -465,6 +477,7 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             # person's words, CONTINUATION for the runner's own text.
             payload=payload_for_replay(turn._is_synthetic),
             provenance=turn._current_recovery_provenance,
+            charged=DISCARD_ONE_SHOT,
         )
         # Fresh conversation ⇒ fresh ladder for the recovery cycle.
         slot._transient_5xx_retries = 0
@@ -924,6 +937,19 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
     state = turn.state
     _memory_preparation_admitted = turn._memory_preparation_admitted
     session_key = turn.session_key
+    if isinstance(exc, ChatBelowSandboxFloor):
+        logger.warning("Dashboard chat refused in slot %s: %s", slot.key, exc)
+        _crew_log_error = type(exc).__name__
+        turn._crew_log_error = _crew_log_error
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        # The row's text names the tier; the dashboard shows this translated notice instead.
+        # shortcut: it does not name the tier; a notice of its own would.
+        _refusal_meta = gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SESSION_STUCK)
+        _refusal_meta["code"] = exc.code
+        slot.append("error", redact(str(exc)), "msg msg-err", meta=_refusal_meta)
+        # A fixed floor cannot be repaired by retrying or resetting this process.
+        return
     if _is_pre_spawn_refusal(exc):
         # An expected refusal before any agent process ran: the reason is
         # the whole story, and a traceback would read as a crash.

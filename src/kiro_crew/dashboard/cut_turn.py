@@ -18,6 +18,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.scheduling import idle, pause_stops
+
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot
 
@@ -89,10 +91,11 @@ _CUT_KINDS = frozenset({"gateway_restart_interruption", "chat_close_interruption
 #: answer to the cut turn, and none goes on with its work.
 _WAKE_INJECT_KINDS = frozenset({"cron", "webhook", "resource"})
 
-#: How the event id of a wake-up the chat set for itself begins
-#: (``scheduling.chat_wakes``, ``scheduling.idle.ID_PREFIX``). A person's message from a
-#: chat app carries an inbox id too, so the id alone does not say "wake-up".
-_WAKE_ID_PREFIXES = ("sch_", "schq_")
+#: How the event id of a wake-up the chat set for itself begins, all that
+#: ``scheduling.chat_wakes._prefix_of`` gives. A person's message from a chat app carries an
+#: inbox id too, so an id alone does not say "wake-up". ``isWakeRow`` in
+#: ``website/src/store/chat/selectors.ts`` reads the same ones.
+_WAKE_ID_PREFIXES = ("sch_", idle.ID_PREFIX, pause_stops.ID_PREFIX)
 
 
 def _is_wake_row(row: dict[str, Any]) -> bool:
@@ -152,6 +155,18 @@ def cut_turn_end(rows: list[dict[str, Any]]) -> int | None:
                     return None
                 settled = True
     return end
+
+
+def offered_above_cut(rows: list[dict[str, Any]], end: int | None, options_ts: str) -> bool:
+    """Whether the reply that offers the choices *options_ts* is not newer than the cut turn.
+
+    *end* is :func:`cut_turn_end`. A wake-up that wrote no reply leaves that older reply as
+    the newest one, but its choices belong to the turn that waits for Resume.
+    """
+    return end is not None and not any(
+        row.get("role") == "assistant" and str(row.get("ts") or "") == options_ts
+        for row in rows[end:]
+    )
 
 
 def rows_to_continue(rows: list[dict[str, Any]], *, below_wakes: bool) -> list[dict[str, Any]]:

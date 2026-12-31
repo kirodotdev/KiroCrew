@@ -1,7 +1,7 @@
-"""The Owner route of the gateway-wide settings: ``GET /v1/crew/owner/settings``.
+"""The read of the gateway-wide settings: ``GET /v1/crew/owner/settings``.
 
-These tests serve the route the gateway registers over a real ``config.json``: the closed
-list, what each field says under each policy, which file sets a value, what waits for a
+``test_crew_api_owner_settings_change.py`` holds the tests of ``PATCH``. These serve the
+route the gateway registers over a real ``config.json``: the closed list, what each field says under each policy, which file sets a value, what waits for a
 restart, that a read reads each file once and writes nothing, that a value is the loader's
 own, a file that cannot be read, and who is refused.
 """
@@ -17,6 +17,7 @@ import operator
 import os
 import sys
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -105,7 +106,7 @@ def _get(who: str = "owner") -> tuple[int, Any]:
 def _read() -> dict[str, dict[str, Any]]:
     status, body = _get()
     assert status == 200, body
-    assert set(body) == {"settings"}
+    assert set(body) == {"version", "settings"}
     return body["settings"]
 
 
@@ -136,6 +137,8 @@ def test_the_owner_reads_the_whole_list_and_nothing_else() -> None:
         "value": "INFO",
         "saved": "INFO",
         "source": "config",
+        "writable": True,
+        "takes_effect": "now",
         "restart_pending": False,
     }
     default = next(e.default_value for e in SCHEMA_REGISTRY if e.path == "agent.max_subagents")
@@ -143,6 +146,8 @@ def test_the_owner_reads_the_whole_list_and_nothing_else() -> None:
         "value": default,
         "saved": None,
         "source": "default",
+        "writable": True,
+        "takes_effect": "now",
         "restart_pending": False,
     }
 
@@ -161,6 +166,8 @@ def test_a_setting_the_local_file_sets_says_so_and_what_config_json_stores() -> 
         "value": "Asia/Tokyo",
         "saved": "UTC",
         "source": "local_override",
+        "writable": False,
+        "takes_effect": "now",
         "restart_pending": False,
     }
 
@@ -176,6 +183,7 @@ def test_a_local_file_that_replaces_a_whole_section_is_what_sets_it(key, section
     _invalidate_config_cache()
     row = _read()[key]
     assert (row["saved"], row["source"]) == (saved, "local_override")
+    assert row["writable"] is False
     assert row["value"] != saved
 
 
@@ -212,8 +220,44 @@ def test_a_value_waits_for_a_restart_until_it_is_what_the_process_started_with(
         assert (row["value"], row["restart_pending"]) == (workers, waits)
 
 
-def test_only_the_cron_workers_wait_for_a_restart() -> None:
-    assert [k for k in settings_api.SETTINGS if requires_restart(k)] == ["cron.max_workers"]
+def test_each_setting_says_restart_exactly_when_the_schema_does() -> None:
+    told = {key: row["takes_effect"] for key, row in _read().items()}
+    assert [k for k in told if requires_restart(k)] == ["cron.max_workers"]
+    assert [k for k, when in told.items() if when == "restart"] == ["cron.max_workers"]
+
+
+def test_a_setting_this_build_fixes_is_said_not_writable(monkeypatch) -> None:
+    # No listed setting is one an LTS build fixes today, so the lock is a stand-in.
+    from kiro_crew import edition_locks
+
+    monkeypatch.setattr(edition_locks, "config_path_locked", lambda path: path == "timezone")
+    assert [k for k, row in _read().items() if not row["writable"]] == ["timezone"]
+
+
+def _version() -> str:
+    _invalidate_config_cache()
+    return _get()[1]["version"]
+
+
+@pytest.mark.parametrize("name", ["config.json", "config.local.json"])
+def test_the_version_moves_with_a_listed_setting_and_with_no_other(config, name) -> None:
+    path = config.parent / name
+    doc = SEED if name == "config.json" else {}
+    seen = [_version()]
+    for change in (
+        {"timezone": "UTC"},
+        {"timezone": "Asia/Tokyo"},
+        {"cron": {"max_workers": 7}},
+        {"cron": None},
+        {"agent": {"model": None}},
+    ):
+        path.write_text(json.dumps({**doc, **change}), encoding="utf-8")
+        seen.append(_version())
+    # In config.json a section that is null stores what a missing one does: nothing.
+    same = 1 if name == "config.json" else 0
+    assert len(set(seen)) == len(seen) - same
+    path.write_text(json.dumps({**doc, "dashboard": {"port": 1}}), encoding="utf-8")
+    assert _version() == seen[0]
 
 
 # ── each field under each policy ─────────────────────────────────────────────
@@ -235,9 +279,9 @@ _POLICIES: dict[str, tuple[Any, dict[str, str | None]]] = {
 }
 
 
-@pytest.fixture(params=list(_POLICIES))
-def runs(request, monkeypatch) -> Iterator[dict[str, str | None]]:
-    """The gateway started under each policy: what each stored harness runs as."""
+@contextmanager
+def started_under(name: str, monkeypatch) -> Iterator[dict[str, str | None]]:
+    """The gateway started under that policy: what each stored harness runs as."""
     from kiro_crew.agent_backend_governance import narrow_selectable_backends
     from kiro_crew.platform import context, governance_profiles
     from kiro_crew.platform.bootstrap import build_default_context
@@ -246,14 +290,14 @@ def runs(request, monkeypatch) -> Iterator[dict[str, str | None]]:
     def unreadable(*_a: Any, **_kw: Any) -> None:
         raise RuntimeError("policy store unreadable")
 
-    denied, answers = _POLICIES[request.param]
+    denied, answers = _POLICIES[name]
     rule = {"mode": "deny", "deny": denied}
     policy = {"version": 1, "boot": {"fail_closed": True}, "agent_backend": rule}
     base = build_default_context(KiroCrewConfig.load())
     context.set_context(
         dataclasses.replace(base, governance=parse_policy(policy) if denied else None)
     )
-    if request.param == "unreadable":
+    if name == "unreadable":
         monkeypatch.setattr(governance_profiles, "governance_permits", unreadable)
     try:
         narrow_selectable_backends()
@@ -263,6 +307,21 @@ def runs(request, monkeypatch) -> Iterator[dict[str, str | None]]:
         apply_selectable_denials(set())
         context.reset_context()
         _invalidate_config_cache()
+
+
+@pytest.fixture(params=list(_POLICIES))
+def runs(request, monkeypatch) -> Iterator[dict[str, str | None]]:
+    with started_under(request.param, monkeypatch) as answers:
+        yield answers
+
+
+def test_the_harnesses_to_choose_from_are_those_the_policy_allows(runs) -> None:
+    row = _read()["agent.acp_backend"]
+    denied = {name for name in ("kas", "claude") if runs[name] != name}
+    assert set(row["choices"]) & {"kas", "claude"} == {"kas", "claude"} - denied
+    assert row["choices"] == sorted(row["choices"])
+    # Every harness denied: no value can be taken, so none is offered.
+    assert row["writable"] is bool(row["choices"]) is (runs[""] is not None)
 
 
 @pytest.mark.parametrize("field", ["value", "saved", "source", "restart_pending"])
@@ -311,6 +370,8 @@ def test_the_policy_on_harnesses_moves_no_other_setting(runs, monkeypatch, key, 
         "value": value,
         "saved": value,
         "source": "config",
+        "writable": True,
+        "takes_effect": settings_api.SETTINGS[key],
         "restart_pending": key == "cron.max_workers",
     }
 
@@ -782,7 +843,8 @@ def test_a_hand_edit_that_waits_for_a_review_is_not_told_as_in_use(monkeypatch) 
     before = _read()
     make_config_json_pending(monkeypatch).write_text(json.dumps(_agent(log_level="ERROR")))
     _invalidate_config_cache()
-    assert _read() == before
+    # The values stay those in use; every change is refused, and writable says so.
+    assert _read() == {key: {**row, "writable": False} for key, row in before.items()}
 
 
 @pytest.mark.parametrize(
@@ -832,10 +894,11 @@ def test_nothing_is_served_while_the_audit_log_cannot_start(monkeypatch) -> None
 # ── who is refused ───────────────────────────────────────────────────────────
 
 
-def test_the_path_serves_a_read_alone_as_an_owner_row_with_a_label() -> None:
-    assert set(_routes()) == {"GET"}
-    assert ROUTES[("GET", PATH)].api_tier == OWNER
-    assert ("GET", PATH) in route_access.ROUTES
+def test_both_routes_are_owner_rows_with_a_label() -> None:
+    assert set(_routes()) == {"GET", "PATCH"}
+    for method in _routes():
+        assert ROUTES[(method, PATH)].api_tier == OWNER
+        assert (method, PATH) in route_access.ROUTES
 
 
 @pytest.mark.parametrize("who", ["app", "internal", "internal-app"])
@@ -844,14 +907,16 @@ def test_an_app_or_an_internal_caller_is_refused(who) -> None:
 
 
 def _refuse_direct(publish) -> None:
-    app = web.Application()
-    state = FakeState()
-    state.owner_id = "U_HOST_OWNER"  # type: ignore[attr-defined]
-    app["state"] = state
-    request = make_mocked_request("GET", PATH, app=app)
-    publish(request)
-    response = asyncio.run(_routes()["GET"](request))
-    _refused((response.status, json.loads(response.body)), 403, "owner_only")
+    for method, handler in _routes().items():
+        app = web.Application()
+        state = FakeState()
+        state.owner_id = "U_HOST_OWNER"  # type: ignore[attr-defined]
+        app["state"] = state
+        # No body: a route that read it first would answer something else.
+        request = make_mocked_request(method, PATH, app=app)
+        publish(request)
+        response = asyncio.run(handler(request))
+        _refused((response.status, json.loads(response.body)), 403, "owner_only")
 
 
 @pytest.mark.parametrize("who", TEAMMATES)
@@ -864,7 +929,7 @@ def test_a_shared_crew_teammate_is_refused(monkeypatch, who) -> None:
     "caller",
     [
         # The owner's own credential for a program on another machine: it reaches only
-        # the routes written out for it, and this one is not.
+        # the routes written out for it, and these two are not.
         "owner-remote:grant_1",
         # A token another issuer signed.
         "issuer:https://idp.example.com:client_1",
@@ -878,14 +943,15 @@ def test_a_credential_that_is_not_the_machine_owners_session_is_refused(caller) 
     _refuse_direct(publish)
 
 
-def test_no_scope_an_app_credential_can_hold_opens_the_route() -> None:
+def test_no_scope_an_app_credential_can_hold_opens_either_route() -> None:
     every_scope = {s for row in ROUTES.values() for s in row.scopes if isinstance(s, str)}
-    refusal = refusal_for(("GET", PATH), every_scope, ())
-    assert refusal is not None and refusal.code == "owner_only"
+    for method in _routes():
+        refusal = refusal_for((method, PATH), every_scope, ())
+        assert refusal is not None and refusal.code == "owner_only"
 
 
-def test_the_owner_is_told_of_the_route_and_an_app_is_not() -> None:
-    name = "gateway_settings"
+@pytest.mark.parametrize("name", ["gateway_settings", "gateway_settings_change"])
+def test_the_owner_is_told_of_each_route_and_an_app_is_not(name) -> None:
     assert name in instance.FEATURES and name in instance.SERVED_FEATURES
     # ``OWNER_FEATURES`` are answered ``false`` to an app (test_crew_api_instance.py).
     assert name in instance.OWNER_FEATURES

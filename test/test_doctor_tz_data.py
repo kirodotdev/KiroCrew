@@ -78,7 +78,7 @@ def test_stale_system_data_names_the_system_package(zone_data, capsys, monkeypat
     issues: list[str] = []
     install._doctor_tz_data(issues)
     out = capsys.readouterr().out
-    assert "Fix: update the operating system's timezone data" in out
+    assert "Fix: install your operating system's updates (on Linux, its" in out
     assert "PIP" not in out
     assert issues == ["timezone data out of date"]
 

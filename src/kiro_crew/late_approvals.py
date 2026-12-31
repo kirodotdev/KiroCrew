@@ -19,10 +19,11 @@ The chat's own cards have their own flow (``dashboard/chat_turn/approval_defer.p
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import logging
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Hashable
+from collections.abc import Awaitable, Callable, Coroutine, Hashable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -41,6 +42,11 @@ _Key = tuple[str, str, Hashable]
 #: Where the approver being waited on says that its card was not what a person answered.
 _answered_by_mode: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar(
     "late_approval_answered_by_mode", default=None
+)
+
+#: Where it says that a person's own answer approved the call.
+_persons_yes: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar(
+    "approval_persons_yes", default=None
 )
 
 #: Where it leaves what a later use of the yes depends on.
@@ -81,6 +87,29 @@ def answered_by_mode_note() -> Callable[[], None]:
 def note_answered_by_mode() -> None:
     """Make :func:`answered_by_mode_note`'s mark on the approval being waited on here."""
     answered_by_mode_note()()
+
+
+def note_persons_yes() -> None:
+    """Say that a person, asked for the approval being waited on here, approved it."""
+    holder = _persons_yes.get()
+    if holder is not None:
+        holder.append(True)
+
+
+@contextlib.contextmanager
+def persons_yes_watch() -> Iterator[Callable[[], bool]]:
+    """Watch one approver wait: what it yields says whether a person's own yes ended it
+    (:func:`note_persons_yes`), and no mode or yes on another card did."""
+    pressed: list[bool] = []
+    by_mode = _answered_by_mode.get()
+    if by_mode is None:
+        by_mode = []
+    tokens = (_persons_yes.set(pressed), _answered_by_mode.set(by_mode))
+    try:
+        yield lambda: bool(pressed) and not by_mode
+    finally:
+        _answered_by_mode.reset(tokens[1])
+        _persons_yes.reset(tokens[0])
 
 
 def note_yes_holds(holds: YesHolds) -> None:
@@ -352,8 +381,15 @@ class LateApprovals:
         from kiro_crew.dashboard.deferred_approvals import answer_text
 
         expired = error is not None or getattr(answer, "expired", False) is True
+        # What the person typed with their no, which this call's reject could not carry.
+        written = "" if approved else _shown(str(getattr(answer, "reason", "") or ""))
         told = answer_text(
-            card.named, approved, expired=expired, by_person=by_person, made=card.made
+            card.named,
+            approved,
+            written=written,
+            expired=expired,
+            by_person=by_person,
+            made=card.made,
         )
         news = _News(told, card.key, yes)
         self._news.append(news)
@@ -504,19 +540,22 @@ def _yes(answer: Any, holds: list[YesHolds]) -> _Yes:
     return _Yes(answer, late_answer_deadline(), holds[-1] if holds else None)
 
 
+def _shown(text: str) -> str:
+    """*text* as the agent may read it: credentials and exfiltration links redacted."""
+    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+    return redact_credentials(redact_exfiltration_urls(text)[0])[0]
+
+
 def _named(event: Any) -> str:
     """How the agent is told which call an answer is for."""
     from kiro_crew.dashboard.deferred_approvals import call_text
-    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-
-    def shown(text: str) -> str:
-        return redact_credentials(redact_exfiltration_urls(text)[0])[0]
 
     return call_text(
         event,
-        shown(getattr(event, "title", "") or ""),
-        shown(getattr(event, "tool_input", "") or ""),
-        shown,
+        _shown(getattr(event, "title", "") or ""),
+        _shown(getattr(event, "tool_input", "") or ""),
+        _shown,
     )
 
 
@@ -526,4 +565,6 @@ __all__ = [
     "card_answer",
     "card_secs",
     "note_answered_by_mode",
+    "note_persons_yes",
+    "persons_yes_watch",
 ]

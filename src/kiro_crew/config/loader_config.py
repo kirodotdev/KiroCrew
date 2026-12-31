@@ -674,6 +674,11 @@ class KiroCrewConfig:
     #: answer this for one load: its whole-config marker lasts the process.
     _overlay_unreadable: bool = field(default=False, repr=False, compare=False)
 
+    #: True when the host was too short of descriptors or memory to read one of the files
+    #: this load, so the next read can succeed with the file unchanged. Describes this
+    #: read; never serialized.
+    _host_shortage: bool = field(default=False, repr=False, compare=False)
+
     #: True when ``config.json`` or ``config.local.json`` exists as a name but read as
     #: absent this load (a link whose target is gone). Describes this read; never
     #: serialized. A default-on Feature Preview (``edition_locks._previews_unread``)
@@ -1650,6 +1655,7 @@ class KiroCrewConfig:
         """
         from kiro_crew.agent_sdk.drivers.acp import build_acp_provider
         from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
+        from kiro_crew.chat_sandbox_floor import session_tier
         from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV, uses_shared_backends
         from kiro_crew.session_work_dir import is_disposable_session_key
 
@@ -1900,7 +1906,10 @@ class KiroCrewConfig:
                         session_key or "?",
                         m,
                     )
-            _tier = harness_sandbox_mode(_backend, sandbox, harness_sandbox)
+            # Raised to the chat's own floor, when an app opened it with one.
+            _tier = session_tier(
+                harness_sandbox_mode(_backend, sandbox, harness_sandbox), session_key
+            )
             if _gw_overlay is not None and not uses_shared_backends(_backend, _tier):
                 # Fenced tighter than a shared backend: its stubs run every server per chat.
                 extra_env = {**(extra_env or {}), PER_CHAT_ENV: "1"}

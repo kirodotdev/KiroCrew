@@ -852,6 +852,7 @@ class SessionManager:
     start_in_flight = _teardown.start_in_flight
     stop_generation = _teardown.stop_generation
     note_stop = _teardown.note_stop
+    keep_stops_recordable = _teardown.keep_stops_recordable
     open_replay_gap = _teardown.open_replay_gap
     has_open_replay_gap = _teardown.has_open_replay_gap
     close_replay_gap = _teardown.close_replay_gap

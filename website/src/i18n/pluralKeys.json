@@ -38,6 +38,7 @@
   "components.agentImportFlow.category_count",
   "components.agentImportFlow.found_count",
   "components.agentImportFlow.items_selected_count",
+  "components.agentImportFlow.skills_came_over",
   "components.agentImportFlow.source_item_count",
   "components.agentSkillsEditor.mapping_unresolved_count",
   "components.agentTemplateDetail.changes_count",
@@ -532,5 +533,8 @@
   "pages.mcpServers.staged",
   "pages.mcpServers.own_add_many",
   "pages.mcpServers.own_ignored",
-  "pages.connectionsPage.copy_addresses"
+  "pages.connectionsPage.copy_addresses",
+  "components.frontmatterCard.heading",
+  "components.wakeupsList.title",
+  "components.wakeupsList.chip_count"
 ]

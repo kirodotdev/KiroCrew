@@ -298,7 +298,10 @@ conservative side.
    a disk write, so neither runs on the event loop.
 4. The slot checks run again, so a close, replacement, channel link, a
    person's rename, or a peer's, an app's or a channel's steer during the probe
-   is refused.
+   is refused. Then `_refuse_key_shaped_title(state, title, own=slot)`
+   refuses a title that is exactly another open session's key or transcript
+   name (`title_names_session`), as `rename_target` does after its gate; the
+   session's own key or stem is allowed.
    Nothing awaits between this
    check and the write. The allowed decision is audited here, before the
    write: closing the session cancels its turn, which can land during the
