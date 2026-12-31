@@ -11051,6 +11051,8 @@
         "webhook_message_waiting": "Un mensaje de webhook está en espera porque no se puede leer la configuración de webhooks. Se ejecutará cuando se pueda leer de nuevo."
       },
       "turnBlock": {
+        "agent_started": "Iniciado por el agente",
+        "agent_started_tooltip": "El agente respondió por su cuenta, por ejemplo cuando terminó una tarea en segundo plano que había iniciado.",
         "earlier_step_many": "{{count}} pasos anteriores",
         "earlier_step_one": "{{count}} paso anterior",
         "earlier_step_other": "{{count}} pasos anteriores",

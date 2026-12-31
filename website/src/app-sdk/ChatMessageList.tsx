@@ -26,7 +26,7 @@ import { useStableMessageKey } from '../chat-core/transcript/useStableMessageKey
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import CollapsibleToolGroup from '../pages/chat/CollapsibleToolGroup'
 import TurnBlock from '../pages/chat/TurnBlock'
-import { createDisplayItemReconciler, CREWMATE_MCP_APP_ROLE, hasToolStep, isSynthesisInjection, opensDisplayTurn, REASONING_ROLES } from '../pages/chat/groupDisplayItems'
+import { createDisplayItemReconciler, CREWMATE_MCP_APP_ROLE, hasToolStep, isRecoveryInjection, isSynthesisInjection, isUnansweredPrompt, itemEndsRunTurn, itemOpensAgentTurn, itemStaysWithEndedTurn, opensAgentTurn, opensDisplayTurn, REASONING_ROLES } from '../pages/chat/groupDisplayItems'
 import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
 import { isHiddenSupersededSteer } from '../pages/chat/groupDisplayItems'
 import { isJumpTarget, useJumpReveal } from '../hooks/JumpRevealContext'
@@ -328,6 +328,8 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
       if (messages[i].role === 'subagent' && !isSubagentCompletionMessage(messages[i])) continue
       if (isHiddenSupersededSteer(messages, i)) continue
       if (GROUPED_ROLES.includes(messages[i].role)) {
+        // A group never spans the start of an agent-started turn.
+        if (group.length && opensAgentTurn(messages[i])) { raw.push({ kind: 'group', msgs: group, startIdx: groupStart }); group = [] }
         if (!group.length) groupStart = i
         group.push(messages[i])
       } else {
@@ -347,15 +349,25 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
         t.kind === 'group'
       )
 
+    // Set while the open batch is a turn the agent started on its own.
+    let agentTurnOpen = false
+    // That turn opened right below a prompt with no answer yet, and has written its
+    // last row: the rows after it are the prompt's answer (groupDisplayItems).
+    let promptAboveAgentTurn = false
+    let agentTurnEnded = false
     const flushTurn = (complete: boolean) => {
       if (!turnItems.length) return
-      // A tool call wraps at any length, so a one-tool turn folds (#23017).
-      if (hasToolStep(turnItems) || (hasWorkingSteps(turnItems) && turnItems.length > 2)) {
+      // A tool call wraps at any length, so a one-tool turn folds (#23017). A
+      // turn the agent started wraps at any length too, so TurnBlock heads it.
+      if (agentTurnOpen) {
+        turns.push({ kind: 'turn', items: turnItems, complete, agentStarted: true })
+      } else if (hasToolStep(turnItems) || (hasWorkingSteps(turnItems) && turnItems.length > 2)) {
         turns.push({ kind: 'turn', items: turnItems, complete })
       } else {
         turns.push(...turnItems)
       }
       turnItems = []
+      agentTurnOpen = false
     }
 
     for (const item of raw) {
@@ -374,7 +386,19 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
         flushTurn(true)
         turns.push(item)
       } else {
+        // The first row of a turn the agent started opens it (groupDisplayItems).
+        if (itemOpensAgentTurn(item)) {
+          promptAboveAgentTurn = turnItems.length === 0 && isUnansweredPrompt(turns[turns.length - 1])
+          flushTurn(true)
+          agentTurnOpen = true
+          agentTurnEnded = false
+        } else if (agentTurnOpen && promptAboveAgentTurn && agentTurnEnded && !itemStaysWithEndedTurn(item)) {
+          flushTurn(true)
+        }
         turnItems.push(item)
+        if (agentTurnOpen) {
+          agentTurnEnded = itemEndsRunTurn(item) || (agentTurnEnded && !(item.kind === 'single' && isRecoveryInjection(item.msg)))
+        }
       }
     }
     flushTurn(!running)

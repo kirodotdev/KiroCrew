@@ -10805,6 +10805,8 @@
         "webhook_message_waiting": "एक वेबहुक संदेश इंतज़ार कर रहा है क्योंकि वेबहुक सेटिंग पढ़ी नहीं जा सकीं। जब वे फिर पढ़ी जा सकेंगी तब यह चलेगा।"
       },
       "turnBlock": {
+        "agent_started": "एजेंट ने शुरू किया",
+        "agent_started_tooltip": "एजेंट ने खुद जवाब दिया, जैसे उसके शुरू किए किसी बैकग्राउंड कार्य के पूरा होने के बाद।",
         "earlier_step_one": "{{count}} पिछला चरण",
         "earlier_step_other": "{{count}} पिछले चरण",
         "folded_message_one": "{{count}} संदेश",
