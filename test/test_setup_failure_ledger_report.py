@@ -229,6 +229,27 @@ def test_a_recovery_trace_for_a_former_worker_is_refused() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("status", "write"),
+    [
+        ("blocked", wl.apply_setup_failure_report),
+        (
+            "progress",
+            lambda *a, **k: wl.apply_recovery_report(*a, wake_at=worker_recovery._iso_in(60), **k),
+        ),
+    ],
+    ids=["failed start", "recovery trace"],
+)
+def test_a_gateway_report_is_the_items_last_report(status: str, write: Any) -> None:
+    """The next bind clears ``status``; the last report's own stays, as for every report."""
+    item_id = _bound_item()
+    wl.apply_worker_report(CONDUCTOR, item_id, status="question", summary="which one?")
+    written = write(CONDUCTOR, item_id, summary="x")
+    assert written["item"].last_report_status == status
+    stored = wl.read_work_item(CONDUCTOR, item_id)
+    assert (stored.status, stored.last_report_status) == (status, status)
+
+
 def test_every_gateway_report_names_the_worker_it_is_about() -> None:
     """Each ``record_gateway_report`` over a fabric ledger write passes ``worker_key``."""
     import ast

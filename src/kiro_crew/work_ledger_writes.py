@@ -1142,6 +1142,7 @@ def apply_setup_failure_report(
         item.wake_at = None
         item.summary = checked_summary
         item.last_report_at = _now_iso()
+        item.last_report_status = "blocked"
         item.received_at = None
         event = _commit_item_locked(slot_key, item, "report", checked_summary, status="blocked")
         return {"item": item, "event": event}
@@ -1184,6 +1185,7 @@ def apply_recovery_report(
         item.wake_at = checked_wake_at
         item.summary = checked_summary
         item.last_report_at = _now_iso()
+        item.last_report_status = "progress"
         item.received_at = None
         event = _commit_item_locked(slot_key, item, "report", checked_summary, status="progress")
         return {"item": item, "event": event}
