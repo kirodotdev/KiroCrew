@@ -670,6 +670,15 @@ async def _cron_run_single(
                 _before = provider_last_turn_usage(client)
                 _jobs_stats = _billing_stats(client)
                 _jobs_usage = _before if _jobs_usage is None else _sum_usage(_jobs_usage, _before)
+                # Fold the landed prompt into the carried total now, in the order
+                # the prompts ran: the initial turn's interrupted prompts are
+                # already there, this wake's interrupted prompts are added below,
+                # and the last prompt is added at the end. Summing the separate
+                # buckets at the end would put a wake's interrupted prompt ahead
+                # of the landed prompt before it in the request-id list.
+                _carried_usage = (
+                    _before if _carried_usage is None else _sum_usage(_carried_usage, _before)
+                )
                 # Until it ends well, a turn that fails, raises or is cut at the
                 # deadline is the run's verdict: a failure, never a success.
                 _turn_stop["reason"] = _jobs_settle.WAKE_UNFINISHED
@@ -803,8 +812,9 @@ async def _cron_run_single(
                     )
                 else:
                     _event_usage = provider_last_turn_usage(client, consume=False)
-                if _jobs_usage is not None:
-                    _event_usage = _sum_usage(_jobs_usage, _event_usage)
+                # _carried_usage already holds every earlier prompt in run
+                # order, the turns before the last wake included (folded in
+                # as each wake began), so it goes ahead of the last prompt.
                 if _carried_usage is not None:
                     _event_usage = _sum_usage(_carried_usage, _event_usage)
             record_interaction_event(client, session_key, "cron", usage=_event_usage)
@@ -879,11 +889,13 @@ async def _cron_run_single(
                 # then the last one's own figures only if it began billing: else they are
                 # still the turn already summed.
                 _last = provider_last_turn_usage(client, since=_jobs_stats)
-                _turn_usage = _sum_usage(_jobs_usage, _last)
+                _turn_usage = _last
             if _carried_usage is not None:
                 # See the sequence's site in ``cron_turn_sequence.py``: bill the interrupted
                 # prompts' snapshotted usage alongside the
-                # continuation's on a resumed turn.
+                # continuation's on a resumed turn. The carried total also
+                # holds the turns before the last wake, folded in as each wake
+                # began, in run order.
                 _turn_usage = _sum_usage(_carried_usage, _turn_usage)
             _turn_stats = turn_stats_meta(
                 int(_turn_usage.duration_ms or (time.monotonic() - _turn_t0 - _late.waited) * 1000),

@@ -400,11 +400,12 @@ async def test_a_user_limit_the_gate_paces_continues_the_run_until_it_ends(monke
         advertised=[_PRIMARY, _FALLBACK],
     )
 
-    text, credits = await _resume(session, (_FALLBACK,))
+    text, carried = await _resume(session, (_FALLBACK,))
 
     assert text == "a b c"
     refused = 3 + TRANSIENT_RETRIES
-    assert credits == refused * 1.0
+    assert carried is not None
+    assert carried.credits == pytest.approx(refused * 1.0)
     assert session.set_model_calls == []
     assert session.prompts == [
         (_PRIMARY, "sweep the week"),
