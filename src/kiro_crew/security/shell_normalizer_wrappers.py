@@ -385,7 +385,9 @@ def wrapper_payloads(
             # bare flag is already its payload.
             if allow_join and not joined:
                 words = [glued] if glued else []
-                for word in tokens[i + 1 :]:
+                # By index: a slice would copy the rest of the batch for every flag.
+                for at in range(i + 1, len(tokens)):
+                    word = tokens[at]
                     last = _ends_command(word)
                     word = word.rstrip(";&|") if last else word
                     if word:

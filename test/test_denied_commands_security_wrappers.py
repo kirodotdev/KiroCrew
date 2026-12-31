@@ -759,3 +759,20 @@ def test_written_case_wrappers_read_as_lowered_ones(
     floors pair with the lowered one finds the same payload."""
     assert wrapper_payloads(tokens) == expected
     assert wrapper_payloads([t.lower() for t in tokens]) == [e.lower() for e in expected]
+
+
+def test_a_batch_of_single_word_wrapper_calls_copies_no_tail() -> None:
+    """Each armed flag walks to its own command's end without copying the rest."""
+    copied = 0
+
+    class _Tokens(list):  # type: ignore[type-arg]
+        def __getitem__(self, key):  # type: ignore[no-untyped-def]
+            nonlocal copied
+            if isinstance(key, slice):
+                copied += len(range(*key.indices(len(self))))
+            return super().__getitem__(key)
+
+    calls = 2000
+    tokens = _Tokens(["cmd", "/c", "x;"] * calls)
+    wrapper_payloads(tokens)
+    assert copied <= 3 * len(tokens), copied
