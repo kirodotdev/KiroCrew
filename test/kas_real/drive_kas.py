@@ -208,6 +208,7 @@ def main() -> None:
             ]
         ],
         responder=responder,
+        watch=value.encode("utf-8"),
     )
     try:
         engine = engine_root.installed(Path(os.environ[engine_root.ENGINE_ROOT_ENV]))

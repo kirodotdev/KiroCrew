@@ -90,10 +90,13 @@ class FakeService:
         record_dir: Path,
         turns: list[list[tuple[str, dict[str, Any]]]],
         responder: Responder | None = None,
+        watch: bytes = b"",
     ):
         self.record_file = Path(record_dir) / "calls.jsonl"
         self._turns = list(turns)
         self._responder = responder
+        #: Bytes no request may carry; each record keeps only whether its request did.
+        self._watch = watch
         self._lock = threading.Lock()
         self.calls: list[dict[str, Any]] = []
         self._server: ThreadingHTTPServer | None = None
@@ -157,6 +160,9 @@ class FakeService:
                     "placeholder_bearer": bearer == f"Bearer {PLACEHOLDER_TOKEN}",
                     "body": body,
                 }
+                if service._watch:
+                    whole = self.requestline.encode("utf-8") + bytes(self.headers) + raw
+                    entry["carries_watch"] = service._watch in whole
                 if self.command == "POST" and operation:
                     status, content_type, reply = service.answer(operation, body)
                 else:

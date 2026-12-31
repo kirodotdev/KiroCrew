@@ -102,7 +102,7 @@ VALUE_HOLDERS = (
     "kiro/agents/*.json",
     "crew/kas-mcp-launch/*.json",
 )
-#: The fake's own record of every request; each request (path and body) is checked on its own.
+#: The fake's own record of every request; the fake checks each whole request itself.
 NOT_SEARCHED = ("logs/calls.jsonl", "out.json")
 
 
@@ -119,10 +119,12 @@ def _files_holding(root: Path, needle: bytes) -> list[str]:
     for path in sorted(root.rglob("*")):
         if path.is_file() and not path.is_symlink():
             try:
-                if needle in path.read_bytes():
-                    hits.append(path.relative_to(root).as_posix())
-            except OSError:
-                continue
+                data = path.read_bytes()
+            except OSError as exc:
+                rel = path.relative_to(root).as_posix()
+                raise RuntimeError(f"cannot read {rel} ({type(exc).__name__})") from None
+            if needle in data:
+                hits.append(path.relative_to(root).as_posix())
     return [hit for hit in hits if hit not in NOT_SEARCHED]
 
 
@@ -141,7 +143,9 @@ def findings(value: str, calls: list[dict], root: Path) -> dict:
         "env_raw_value_holders": holders,
         "env_raw_value_files": stray,
         "env_search_saw_session": any(hit.startswith("kiro/sessions/") for hit in prompt_files),
-        "env_raw_value_in_requests": any(_mentions(call, value) for call in calls),
+        "env_raw_value_in_requests": any(
+            call.get("carries_watch") or _mentions(call, value) for call in calls
+        ),
     }
 
 

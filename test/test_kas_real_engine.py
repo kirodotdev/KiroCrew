@@ -63,6 +63,20 @@ pytestmark = [
 _RUNS: dict[str, dict] = {}
 
 
+def _stop(driver: subprocess.Popen) -> tuple[str, str]:
+    """Kill the driver and everything it started, then reap it.
+
+    The engines start in sessions of their own, so a group kill would miss them:
+    the descendants are read from one snapshot before anything is killed.
+    """
+    for pid in [driver.pid, *platform_compat.process_descendants(driver.pid)]:
+        try:
+            platform_compat.kill_pid(pid, platform_compat.SIGKILL)
+        except OSError:
+            pass
+    return driver.communicate(timeout=FALLBACK_TIMEOUT_SECS)
+
+
 def _run(tmp_path_factory: pytest.TempPathFactory, scenario: str = "plain") -> dict:
     """One driver run per scenario; a failed run fails that scenario's later tests at once."""
     run = _RUNS.setdefault(scenario, {})
@@ -121,8 +135,6 @@ def _drive(tmp_path_factory: pytest.TempPathFactory, scenario: str) -> dict:
         "KAS_E2E_SCENARIO": scenario,
         engine_root.ENGINE_ROOT_ENV: configured,
     }
-    # Its own session, so a driver past its deadline takes its engines and servers
-    # down with it instead of leaving them running.
     driver = subprocess.Popen(
         [sys.executable, str(KAS_REAL / "drive_kas.py"), "kas", str(root)],
         env=env,
@@ -131,7 +143,6 @@ def _drive(tmp_path_factory: pytest.TempPathFactory, scenario: str) -> dict:
         stderr=subprocess.PIPE,
         encoding="utf-8",
         errors="replace",
-        start_new_session=platform_compat.IS_POSIX,
     )
     try:
         stdout, stderr = driver.communicate(
@@ -140,15 +151,11 @@ def _drive(tmp_path_factory: pytest.TempPathFactory, scenario: str) -> dict:
             )  # flake-ok: sized to a real engine run, under the file timeout
         )
     except subprocess.TimeoutExpired:
-        if platform_compat.IS_POSIX:
-            try:
-                platform_compat.kill_process_group(driver.pid, platform_compat.SIGKILL)
-            except ProcessLookupError:
-                pass
-        else:
-            driver.kill()
-        stdout, stderr = driver.communicate(timeout=FALLBACK_TIMEOUT_SECS)
+        stdout, stderr = _stop(driver)
         pytest.fail(f"driver past {_deadline(scenario):.0f} s\n{stdout[-3000:]}\n{stderr[-3000:]}")
+    except BaseException:
+        _stop(driver)
+        raise
     out_file = root / "out.json"
     if not out_file.exists():
         pytest.fail(
@@ -246,6 +253,7 @@ def test_a_stdio_server_gets_its_env_value_and_no_file_keeps_it(tmp_path_factory
     session file or log the engine writes, and in no request to the fake."""
     run = _run(tmp_path_factory, "stdio-env")
     assert run["ok"], run.get("traceback") or run.get("error")
+    assert "shutdown_error" not in run, run["shutdown_error"]
     assert run["server_listed"], "the user's stdio server never answered tools/list"
     assert run["env_tool_in_catalogue"], "the engine listed no env tool to the model"
     assert run["env_tool_called"], run["operations"]

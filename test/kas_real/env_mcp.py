@@ -63,7 +63,7 @@ for line in sys.stdin:
     elif method == "tools/list":
         reply(mid, {"tools": TOOLS})
         log({"ev": "listed"})
-    elif method == "tools/call":
+    elif method == "tools/call" and (msg.get("params") or {}).get("name") == TOOL:
         reply(mid, {"content": [{"type": "text", "text": f"sha256={DIGEST or 'unset'}"}]})
     elif mid is not None and method in ("resources/list", "prompts/list"):
         reply(mid, {method.split("/")[0]: []})
