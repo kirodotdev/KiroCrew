@@ -1612,7 +1612,7 @@ callers hold up a worker for 30 s and the pause before its next try. If the work
 up on a `claim` while it waited, the service still does it: the row then waits for that
 lease to end, 60 s more at most. A call that is cut off is not done, and the caller makes
 it again.
-`forget(address)` removes an empty inbox and answers `busy` while a row waits, is leased or is parked in it, on the local file and over HTTP alike. The chat wakes call it at their start and once when an inbox is refused as `full`, for each chat that is gone for good with nothing waiting, no schedule and no Event subscription row (`ChatWakes.reclaim`); otherwise an account with 1,000 inboxes makes no more: reuse a key.
+`forget(address)` removes an empty inbox and answers `busy` while a row waits, is leased or is parked in it, on the local file and over HTTP alike. The Receiver calls it at the chat wakes' start and once when `ChatWakes.send` is refused as `full`, for each chat that is gone for good with nothing waiting, no schedule and no Event subscription row (`WakeReceiver.reclaim`); otherwise an account with 1,000 inboxes makes no more: reuse a key. An Event row counts by the store itself (`events.local.addresses_in`), also while no source runs. It marks each inbox it removed, under the sends' lock: a send to it is refused (`forbidden`) while the chat is still gone, so a send on its way never makes it again. Once the chat's own transcript reads again (restored from Trash), the mark goes, also when that chat schedules; a chat still gone then sets no schedule. While that cannot be told, the send goes and the mark stays. The marks are kept in memory, at most 1,000, oldest out: a restart ends every send on its way.
 
 **Service.** `python -m kiro_crew.portable_events.http --db FILE --tokens FILE --port N`
 serves the same calls. It binds loopback only: reach it from another machine through an
@@ -1927,7 +1927,7 @@ it keeps; the time lives in cron instead of the inbox store.
   times and the sends, and knows the Receiver only as `ChatWakes.reader` (a `Reader`
   protocol), so it never imports it; `test/test_service_boundaries.py` holds what
   `scheduling/` and `events/` still import from the gateway's side to a list that only
-  shrinks. The gone checks stay on `ChatWakes` for now. It comes after the running turn, never steered, and only to its conversation.
+  shrinks. Only the Receiver reads transcripts to tell that a chat is gone (`channel_host/chat_gone.py`); then it calls `ChatWakes.forget(to)`, then the Event side's `McpEvents.forget(to)`, which ends that address's MCP event rows through the source's own cancel. Neither decides anything, each removes only that address's rows and owed sends, and a second call removes nothing, so a restart between them is finished by the next decision. The MCP source's own check before a poll asks `chat_gone.address_gone`. It comes after the running turn, never steered, and only to its conversation.
   While the tab is closed it waits, with one bell note, and is dropped once another
   conversation has the transcript's name, or a day after its time when the transcript is gone.
   The note (`channel_host/wake_notes.py`) names the chat by its title, when it has one, shows
