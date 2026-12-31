@@ -6,6 +6,7 @@ import argparse
 
 from kiro_crew import cli_knowledge
 from kiro_crew.knowledge.store import KnowledgeStore
+from kiro_crew.terminal_safe import safe_terminal_line
 
 # A clipboard write, a window title, a clear-line code, a forged line and a tab.
 _HOSTILE = "Team notes\x1b]52;c;SU5FUlQ=\x07\x1b]0;title\x07\x1b[2K\nforged\tcell"
@@ -22,8 +23,10 @@ def _library(tmp_path, monkeypatch) -> str:
 
 def test_stats_prints_a_source_name_as_one_inert_cell(tmp_path, monkeypatch, capsys):
     store = KnowledgeStore(_library(tmp_path, monkeypatch))
-    store.add_source(_HOSTILE, "folder", str(tmp_path / "docs"))
-    store.close()
+    try:
+        store.add_source(_HOSTILE, "folder", str(tmp_path / "docs"))
+    finally:
+        store.close()
 
     args = argparse.Namespace(knowledge_action="stats", json=False)
     assert cli_knowledge._knowledge(args) == 0
@@ -34,6 +37,10 @@ def test_stats_prints_a_source_name_as_one_inert_cell(tmp_path, monkeypatch, cap
     assert row.startswith(f"  {_SHOWN}  ")
     # The counts stay under their headings: the width is that of the printed name.
     assert len(row) == len(header)
+
+
+def test_a_printed_cell_stays_within_the_length_cap_after_tabs_are_spelled_out():
+    assert len(cli_knowledge._cell("A" + "\t" * 500 + "B")) == len(safe_terminal_line("x" * 3000))
 
 
 def test_dedup_prints_names_and_reason_inert(tmp_path, monkeypatch, capsys):

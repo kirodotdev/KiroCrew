@@ -42,7 +42,8 @@ _PEER_LEASE_POLL_SECS = 1.0
 
 def _cell(value: str) -> str:
     """Stored text as one terminal cell: no control codes, no line or tab break."""
-    return safe_terminal_line(value).replace("\t", "\\x09")
+    # Tabs are spelled out first, so the length cap applies to what is printed.
+    return safe_terminal_line(value.replace("\t", "\\x09"))
 
 
 def _knowledge_stats(args) -> int:
