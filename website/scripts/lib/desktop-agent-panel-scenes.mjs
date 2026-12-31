@@ -87,6 +87,36 @@ export function panelScenes(kit) {
   const quiet = { unattended: true, ...WAYS }
   const running = { state: RUNNING, running: true, rows: [REQUEST, LAUNCHED, READ, CLICKED], ...quiet }
   const ended = reason => ({ state: 'idle', reason })
+  /** In a session, a phrase and then a noise that the recognizer took for the next one: the reply
+   *  that comes after it is read aloud at once, not after the longest wait. */
+  const noiseThenReply = () => {
+    let asked = 0
+    return {
+      name: 'check-noise-then-reply', shot: false, once: true, state: agentState({}, { speak_replies: true }), streaming: true, view0: 'pill', ...WAYS,
+      routes: (path, route, method) => {
+        if (method === 'POST' && path === '/api/computer-use/desktop-agent/ask') return json(route, { slot: SLOT, session_key: `dashboard:${SLOT}`, stops: 0 }).then(() => true)
+        if (method === 'POST' && path === '/api/voice/synthesize') asked ||= Date.now()
+        return speechPosts(path, route, method)
+      },
+      act: async (page, ctl) => {
+        // A microphone that hears nothing: the fake one beeps, which is a sound to wait for.
+        await page.evaluate(() => { navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream })
+        await listen(page)
+        await sttOpened(page, ctl)
+        ctl.hear('final', { text: 'Add milk to my groceries note' })
+        ctl.hear('endpoint', { complete: true, next_began: true })
+        await page.waitForTimeout(500)
+        ctl.push('chat_message', onSlot(REQUEST))
+        await page.waitForTimeout(2_500)
+        const came = Date.now()
+        ctl.push('chat_chunk', { slot: SLOT, content: 'I added milk to your list.', seq: 1 })
+        ctl.push('chat_done', { slot: SLOT })
+        for (let waited = 0; !asked && waited < 12_000; waited += 100) await page.waitForTimeout(100)
+        console.log('check-noise-then-reply', asked ? `speech asked for ${asked - came} ms after the reply` : 'no speech asked for')
+        assert('the reply is read aloud without the longest wait', asked && asked - came < 2_000, String(asked && asked - came))
+      },
+    }
+  }
   /** A run that ends while nobody looks, and then the pointer on the icon. */
   const looked = (rows, next, ending) => ({
     // The reply comes last: a run whose reply is in reads as over.
@@ -345,5 +375,6 @@ export function panelScenes(kit) {
         console.log('check-languages', got.join(', '))
       },
     },
+    noiseThenReply(),
   ]
 }
