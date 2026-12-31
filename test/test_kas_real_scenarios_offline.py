@@ -105,10 +105,13 @@ def test_the_findings_name_every_place_the_raw_value_reached(tmp_path):
     second_home = tmp_path / "home" / ".kiro" / "crew" / "kas-mcp-launch"
     second_home.mkdir(parents=True)
     (second_home / "copy.json").write_text(value, encoding="utf-8")
+    (tmp_path / "kiro" / "agents" / "sub").mkdir(parents=True)
+    (tmp_path / "kiro" / "agents" / "sub" / "x.json").write_text(value, encoding="utf-8")
     leaked = scenario_env.findings(value, calls, tmp_path)
     assert leaked["env_raw_value_files"] == [
         "home/.cache/elsewhere.log",
         "home/.kiro/crew/kas-mcp-launch/copy.json",
+        "kiro/agents/sub/x.json",
         "kiro/sessions/one/leak.bin",
     ]
     assert not leaked["env_raw_value_in_requests"]

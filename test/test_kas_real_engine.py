@@ -47,7 +47,6 @@ import fake_service  # noqa: E402
 #: its process deadline is half this file's timeout. The load scenario runs two
 #: engines in turn, about 1,200 s, so it gets twice both.
 DRIVER_DEADLINE_SECS = 600.0
-#: One worker holds the file, so every check reads the same single engine run.
 
 
 def _deadline(scenario: str) -> float:
@@ -55,6 +54,7 @@ def _deadline(scenario: str) -> float:
     return DRIVER_DEADLINE_SECS * (2.0 if scenario == "load" else 1.0)
 
 
+#: One worker holds the file, so the checks of a scenario all read its one engine run.
 pytestmark = [
     pytest.mark.timeout(2 * DRIVER_DEADLINE_SECS),
     pytest.mark.xdist_group("kas-real-engine"),
@@ -243,7 +243,7 @@ def test_the_system_block_holds():
 @pytest.mark.real_adapter
 def test_a_stdio_server_gets_its_env_value_and_no_file_keeps_it(tmp_path_factory):
     """Scenario c: the user's stdio server runs with its ``env``; the raw value is in no
-    session file or log the engine writes, and in no model request."""
+    session file or log the engine writes, and in no request to the fake."""
     run = _run(tmp_path_factory, "stdio-env")
     assert run["ok"], run.get("traceback") or run.get("error")
     assert run["server_listed"], "the user's stdio server never answered tools/list"
@@ -252,7 +252,7 @@ def test_a_stdio_server_gets_its_env_value_and_no_file_keeps_it(tmp_path_factory
     assert run["env_hash_in_history"], "the tool result did not carry the value's hash"
     assert run["env_search_saw_session"], "the search never reached the engine's session store"
     assert run["env_raw_value_files"] == [], run["env_raw_value_files"]
-    assert not run["env_raw_value_in_requests"], "the raw value reached a model request"
+    assert not run["env_raw_value_in_requests"], "the raw value reached a request to the fake"
     assert run["stop_reason"] == "end_turn", run
     assert run["net_node"] == [] and run["net_py"] == [], (run["net_node"], run["net_py"])
     assert run["unexpected"] == [], run["unexpected"]
@@ -274,7 +274,7 @@ def test_a_loaded_session_keeps_its_history_and_its_tools(tmp_path_factory):
     assert run["env_hash_in_history"], "the tool result did not carry the value's hash"
     assert run["env_search_saw_session"], "the search never reached the engine's session store"
     assert run["env_raw_value_files"] == [], run["env_raw_value_files"]
-    assert not run["env_raw_value_in_requests"], "the raw value reached a model request"
+    assert not run["env_raw_value_in_requests"], "the raw value reached a request to the fake"
     assert run["stop_reason"] == "end_turn", run
     assert "shutdown_error" not in run, run["shutdown_error"]
     assert run["net_node"] == [] and run["net_py"] == [], (run["net_node"], run["net_py"])

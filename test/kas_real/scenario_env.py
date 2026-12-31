@@ -15,13 +15,12 @@ the value it was started with. So:
 
 from __future__ import annotations
 
-import fnmatch
 import hashlib
 import json
 import re
 import secrets
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
@@ -107,6 +106,14 @@ VALUE_HOLDERS = (
 NOT_SEARCHED = ("logs/calls.jsonl", "out.json")
 
 
+def _held_by(hit: str, holder: str) -> bool:
+    """*hit* sits directly in *holder*'s folder and has its name, or its suffix for ``*``."""
+    path, want = PurePosixPath(hit), PurePosixPath(holder)
+    if path.parent != want.parent:
+        return False
+    return path.suffix == want.suffix if want.stem == "*" else path.name == want.name
+
+
 def _files_holding(root: Path, needle: bytes) -> list[str]:
     hits = []
     for path in sorted(root.rglob("*")):
@@ -125,7 +132,7 @@ def findings(value: str, calls: list[dict], root: Path) -> dict:
     prompts = [call["body"] for call in calls if call["operation"] == "GenerateAssistantResponse"]
     mine = [body for body in prompts if _mentions(body, PROMPT)]
     holders = _files_holding(root, value.encode("utf-8"))
-    stray = [hit for hit in holders if not any(fnmatch.fnmatchcase(hit, g) for g in VALUE_HOLDERS)]
+    stray = [hit for hit in holders if not any(_held_by(hit, g) for g in VALUE_HOLDERS)]
     prompt_files = _files_holding(root, PROMPT.encode("utf-8"))
     return {
         "env_tool_in_catalogue": any(catalogue_id(body) for body in mine),
