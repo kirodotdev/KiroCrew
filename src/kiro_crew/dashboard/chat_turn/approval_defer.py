@@ -260,7 +260,7 @@ async def _decline_for_now(turn: _ChatTurn, event: Any, warning: str = "") -> No
             tool_row("refused", f"{title} ({shown})"),
             "msg msg-tool",
             meta={
-                **(_tool_meta(event) or {}),
+                **(_tool_meta(event, refusal=True) or {}),
                 HOST_DECLINE_CAUSE_META_KEY: DENY_CAUSE_APPROVAL_DEFERRED,
             },
         )

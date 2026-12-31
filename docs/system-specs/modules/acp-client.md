@@ -1654,7 +1654,12 @@ when every one of these holds: the request is under a shell call of the
 session itself (not a KAS sub-session's) whose own request this handle answered
 with a yes in this turn; `workspaceRoot` is the session's folder; and the folder
 the engine names and the call's own `cwd`, each resolved the engine's way, are
-the same folder inside it (a `cwd` with `~`, `$` or `%` is not resolved). The
+the same folder inside it (a `cwd` with `~`, `$` or `%` is not resolved). Paths
+are compared as `realpath` spells them, case included, so two spellings that
+differ only in case keep the card; the listing names the folder in that same
+spelling (`raw_tool_params`, which hooks and the gate read), and its shown
+`tool_input` goes through `redact_text` like any input the permission builder
+renders, with `tool_input_redacted` set when that changed it. The
 listing keeps every field the engine wrote (options, the consent rule, so
 `kas_managed_ask`, provenance), drops `is_shell` and keeps its classification
 settled (the engine names `list_directory`, and the folder is the call's cached
@@ -1662,7 +1667,9 @@ settled (the engine names `list_directory`, and the folder is the call's cached
 consumer keeps per call (the PostToolUse input, a sub-agent's in-flight tool and
 card row, the dashboard's tool row) keeps the command's (the dashboard draws the
 listing as a done row of its own id, `<call id>#folder`, and sends it no live
-frame, so the live view keeps the command as the running call), and no path
+frame, so the live view keeps the command as the running call; a `Refused:` row
+for the listing keeps the command's own id, `_tool_meta(..., refusal=True)`, so
+the refusal marks the command's row), and no path
 grant binds to it (`AcpEvent.path_scope_trusted` is false), so its card saves
 none and no saved one answers it. It is also the
 event the security floor in `approve_tool` judges. Every consumer then
@@ -1674,7 +1681,8 @@ a Stop that lands during the check answers the request as any late one. Every
 other folder round reaches the consumer as before: a folder outside the
 session's folder, a protected one, a link out, or a request under a call this
 turn did not approve. Pinned by `test_kas_folder_round.py`,
-`test_kas_folder_round_dashboard.py` and `test_kas_folder_round_surfaces.py`.
+`test_kas_folder_round_dashboard.py`, `test_kas_folder_round_surfaces.py` and
+`test_kas_folder_round_spelling.py`.
 
 **Crew-answered built-ins on KAS.** `kas_agents.to_client_custom_agent` records the
 shell/filesystem built-ins the spec grants (which the KAS policy keeps at `ask`), `code` aside, under
