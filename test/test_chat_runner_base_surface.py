@@ -805,9 +805,9 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_segment_row_meta",
             "function",
-            # text: keyword-only and defaulted, so every old caller keeps its shape.
+            # text and answered: keyword-only and defaulted, so every old caller keeps its shape.
             "(slot: '_ChatSlot', redactions: 'list[dict] | None' = None,"
-            " *, text: 'str | None' = None) -> 'dict | None'",
+            " *, text: 'str | None' = None, answered: 'bool' = False) -> 'dict | None'",
         ),
         ("_SEGMENT_RAW_MAX_CHARS", "value", "int"),
         (
@@ -832,7 +832,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_flush_segment",
             "function",
-            "(state: 'DashboardState', slot: '_ChatSlot', assistant_text: 'str', *, broadcast: 'bool' = True, quiet_persist: 'bool' = False, interrupted: 'bool' = False, strip_provider_banner: 'bool' = False) -> 'dict[str, Any] | None'",
+            "(state: 'DashboardState', slot: '_ChatSlot', assistant_text: 'str', *, broadcast: 'bool' = True, quiet_persist: 'bool' = False, interrupted: 'bool' = False, answered: 'bool' = False, strip_provider_banner: 'bool' = False) -> 'dict[str, Any] | None'",
         ),
         (
             "_schedule_widget_registration",

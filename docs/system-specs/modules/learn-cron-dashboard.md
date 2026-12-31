@@ -5328,6 +5328,19 @@ The cut waits for the next text because the echo can arrive before the steer's r
 is written. An echo with no text, or one fanned out to every session on the
 process, cuts nothing.
 
+Kiro Agent gives a running turn the notices about work that runs beside it the same
+way: a workflow's step or end, a background job's end or check-in. Their ids start
+with `notify-` (`kas_background_jobs.is_side_notice`, `AcpEvent.side_notice`), and the
+turn reads one only when the text before it is complete, so that text is the whole
+answer to the person. The turn holds that in `turn._answer_before_notice`; the next
+cut (`_cut_segment`, at new text or at a tool call) or a compaction's flush writes
+`meta.answer_before_notice: true` on the row. A steer or another note read after the
+notice, before new text, leaves the mark. The page keeps the first such row of a
+turn out of the "Worked through N steps" fold (`TurnBlock.findPinnedRows`), so the
+answer stays in view beside what the agent says about the notice. Each later one is
+about a notice, and folds. A person's steer and a hook's note mark nothing
+(`test_answer_before_notice.py`, `TurnBlock.answerBeforeNotice.test.tsx`).
+
 **Backend — segment cut before a stuck-turn notice.** The turn also publishes
 `slot._notice_segment_cut` (`turn_reply_seams._notice_segment_cut`, same
 lifecycle). The stuck-turn notice (`session_events._on_stuck_turn`) calls it
