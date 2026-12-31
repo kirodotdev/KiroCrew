@@ -210,7 +210,9 @@ def test_next_inventory_pass_recovers_fact_shifted_behind_saved_offset(home, mon
     assert _by_store(home)["global"] == sorted(ids.keys() - {removed})
 
 
-def test_deletion_checks_are_bounded_and_reach_both_stores(home, monkeypatch) -> None:
+def test_one_round_confirms_deletions_outside_its_inventory_slice_in_both_stores(
+    home, monkeypatch
+) -> None:
     from dataclasses import replace
 
     from kiro_crew.memory_cloud_sync import local
@@ -224,24 +226,21 @@ def test_deletion_checks_are_bounded_and_reach_both_stores(home, monkeypatch) ->
     for store in ("default", "member-alice"):
         assert BUILTIN.blocking_delete(_scope(store), ids[store, 9]).outcome == "deleted"
 
+    # The round reads one row of each store and asks about the other eleven in batches.
     monkeypatch.setattr(builtin, "CAPABILITIES", replace(builtin.CAPABILITIES, max_page=1))
     monkeypatch.setattr(local, "_PAGES_PER_STORE", 1)
-    monkeypatch.setattr(engine, "DELETE_CHECK_BATCH", 4)
-    checked = []
+    monkeypatch.setattr(local, "_TOMBSTONE_BATCH", 4)
+    asked = []
     confirm = local.InstanceLocal.confirmed_deletions
 
     async def counted(reader, missing):
-        checked.extend(missing)
+        asked.append(len(missing))
         return await confirm(reader, missing)
 
     monkeypatch.setattr(local.InstanceLocal, "confirmed_deletions", counted)
-    for _ in range(8):
-        checked.clear()
-        home.run()
-        # A checkpoint page plus at most one page of candidates to revalidate.
-        assert len(checked) <= 8
-        if len(home.bff.live(home.namespace)) == 22:
-            break
+
+    assert home.run()["pushed_removed"] == 2
+    assert asked == [22]
     kept = sorted(f"v{n}" for n in range(12) if n != 9)
     assert _by_store(home) == {"global": kept, "member:alice": kept}
 

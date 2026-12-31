@@ -651,31 +651,85 @@ def test_an_instance_that_lost_most_of_its_items_does_not_delete_them_from_the_a
     assert len(bff.live(NAMESPACE)) == engine.MASS_DELETE_MIN + 2
 
 
-def test_small_deletion_pages_cannot_bypass_the_mass_delete_brake(a, bff, monkeypatch) -> None:
-    monkeypatch.setattr(engine, "DELETE_CHECK_BATCH", 4)
-    saved = _facts(a, engine.MASS_DELETE_MIN + 2)
-    a.sync()
-    for item in saved[1:]:
-        a.memory.forget(item)
-
-    results = [a.sync() for _ in range(6)]
-
-    assert results[-1].deletions_held == len(saved) - 1
-    assert len(bff.live(NAMESPACE)) == len(saved)
-
-
-def test_a_candidate_restored_between_deletion_pages_stays_in_the_account(
-    a, bff, monkeypatch
+@pytest.mark.parametrize("uploaded", [1000, 750])
+def test_a_store_replaced_between_rounds_keeps_every_record_in_the_account(
+    a, bff, uploaded
 ) -> None:
-    monkeypatch.setattr(engine, "DELETE_CHECK_BATCH", 1)
-    saved = _facts(a, 3)
-    a.sync()
-    a.memory.forget(saved[0])
-    assert a.sync().pushed_removed == 0
-    a.memory.save(NewItem(kind="fact", text="restored", title="user.fact0"))
+    saved = _facts(a, uploaded)
+    while len(bff.live(NAMESPACE)) < uploaded:
+        a.sync()
+    quiet = a.sync()
+    assert quiet.deletions_held == quiet.pushed_removed == 0
+    for entry in saved:
+        a.memory.forget(entry)
+    a.memory.save(FACT)
 
-    assert a.sync().pushed_removed == a.sync().pushed_removed == 0
-    assert "restored" in bff.contents(NAMESPACE)
+    result = a.sync()
+
+    # Every tombstone is counted against every live record of the same round.
+    assert result.deletions_held == uploaded and result.pushed_removed == 0
+    assert not [call for call in bff.calls if call[0] == "DeleteMemory"]
+    assert len(bff.live(NAMESPACE)) == uploaded + 1
+    assert a.sync().deletions_held == uploaded
+
+
+def test_tombstone_lookups_are_batched_and_answer_as_one_lookup_per_id(
+    env, monkeypatch  # noqa: F811
+) -> None:
+    from kiro_crew.context import ContextBuilder
+    from kiro_crew.memory_cloud_sync import local as sync_local
+    from kiro_crew.memory_provider.builtin import BUILTIN
+
+    monkeypatch.setattr(
+        ContextBuilder,
+        "get_memory_for",
+        lambda memory_store=None: SimpleNamespace(vector_store=env.tiers[memory_store or ""]),
+    )
+    local = InstanceLocal(
+        [StoreLocal("", "global"), StoreLocal("member-alice", "member:alice", "alice")]
+    )
+    shared = ProviderScope("default", None, "persistent", "test")
+    private = ProviderScope("member-alice", None, "persistent", "test")
+
+    def put(scope, item, *, delete):
+        saved = BUILTIN.blocking_put(scope, item, "k")
+        assert saved.outcome == "inserted", saved
+        if delete:
+            assert BUILTIN.blocking_delete(scope, saved.id).outcome == "deleted"
+        return saved.id
+
+    facts = [
+        put(shared, NewItem(kind="fact", text=f"v{n}", title=f"user.f{n}"), delete=n < 5)
+        for n in range(7)
+    ]
+    episodes = [put(shared, EPISODE, delete=True)]
+    # A tombstone in the private store answers only for the private store's id.
+    theirs = put(private, EPISODE, delete=True)
+    missing = {f"global|{item_id}" for item_id in facts + episodes}
+    missing |= {f"global|{theirs}", f"member:alice|{theirs}", f"member:alice|{facts[0]}"}
+    missing |= {"global|fact:user.never_saved", "global|doc:preferences", "member:bob|" + facts[0]}
+    expected = {f"global|{item_id}" for item_id in facts[:5] + episodes}
+    expected.add(f"member:alice|{theirs}")
+    one_by_one = {
+        local_id for local_id in missing if asyncio.run(local.confirmed_deletions({local_id}))
+    }
+    assert one_by_one == expected
+
+    monkeypatch.setattr(sync_local, "_TOMBSTONE_BATCH", 3)
+    statements = []
+    for vectors in (env.tiers[""], env.tiers["member-alice"]):
+        for method in ("_fetch_one_locked", "_fetch_all_locked"):
+            fetch = getattr(vectors, method)
+
+            def counted(sql, params, fetch=fetch):
+                statements.append(len(params))
+                return fetch(sql, params)
+
+            monkeypatch.setattr(vectors, method, counted)
+
+    assert asyncio.run(local.confirmed_deletions(missing)) == expected
+    # Global: eight fact ids and two episode ids. Private: one of each.
+    assert sorted(statements) == [1, 1, 2, 2, 3, 3]
 
 
 def test_a_few_removals_among_many_items_are_sent(a, bff) -> None:

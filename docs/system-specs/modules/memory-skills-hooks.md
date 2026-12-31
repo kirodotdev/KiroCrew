@@ -8790,13 +8790,11 @@ offset. Once the store reaches the end and its writes drain, its next round star
 the beginning and picks up skipped rows if the listing stays stable. Absence from a page never
 deletes a record without a tombstone in its own store.
 
-Deletion checks have their own cursor in the namespace checkpoint. A round checks up to
-500 record slots in append order, using a batch of indexed lookups per store and tombstone
-kind. A sweep stops at the record count it started with, so new uploads cannot postpone its
-end. It counts every confirmed deletion for the mass-delete brake but retains at most 500
-candidate record IDs. Only a finished sweep can start cloud deletes. If it spans rounds,
-the last round rechecks the retained candidates against their included stores first. Later
-sweeps pick up remaining deletions. The checkpoint itself is still loaded and saved whole.
+The deletion check of a round covers every uploaded item the round did not read as live.
+It asks each included store for their tombstones in batched lookups: one statement reads
+up to 500 ids of one tombstone table (`local._TOMBSTONE_BATCH`), so n ids cost
+ceil(n / 500) statements. The mass-delete hold compares the deletions that one check
+confirmed with the live record count of the same round.
 
 **When a round runs** (`service.gateway_visit`, called from the gateway's memory repair
 loop after Dreaming). A round runs every 300 s, 900 s after `throttled` or

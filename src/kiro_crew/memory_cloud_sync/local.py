@@ -35,6 +35,9 @@ from kiro_crew.memory_provider.contract import (
 #: Provider pages read from each store before giving the other stores a turn.
 _PAGES_PER_STORE = 8
 
+#: Ids one tombstone lookup binds, below the 999 variables an older SQLite accepts.
+_TOMBSTONE_BATCH = 500
+
 # Where the index keeps the tombstone of a row Crew itself removed.
 _TOMBSTONES = kinds.handlers(
     "tombstone",
@@ -182,7 +185,10 @@ class StoreLocal:
         return found
 
     def confirmed_deletions(self, item_ids: set[str]) -> set[str]:
-        """The missing items whose kind keeps a tombstone, and whose tombstone is there."""
+        """The missing items whose kind keeps a tombstone, and whose tombstone is there.
+
+        One statement reads up to ``_TOMBSTONE_BATCH`` ids of one tombstone table.
+        """
         vectors = self._vectors()
         by_table: dict[str, dict[str, str]] = defaultdict(dict)
         for item_id in item_ids:
@@ -192,14 +198,17 @@ class StoreLocal:
             by_table[kind.tombstone][kind.key(item_id)] = item_id
         deleted: set[str] = set()
         for table, ids in by_table.items():
-            # Probe the unique key for each candidate; never scan the deleted index.
-            values = ",".join("(?)" for _ in ids)
-            rows = vectors._fetch_all_locked(
-                f"WITH probe(k) AS (VALUES {values}) "
-                f"SELECT k FROM probe WHERE ({_TOMBSTONES[table]}) = 1",
-                tuple(ids),
-            )
-            deleted.update(ids[row["k"]] for row in rows)
+            keys = tuple(ids)
+            for start in range(0, len(keys), _TOMBSTONE_BATCH):
+                batch = keys[start : start + _TOMBSTONE_BATCH]
+                # Probe the unique key for each candidate; never scan the deleted index.
+                values = ",".join("(?)" for _ in batch)
+                rows = vectors._fetch_all_locked(
+                    f"WITH probe(k) AS (VALUES {values}) "
+                    f"SELECT k FROM probe WHERE ({_TOMBSTONES[table]}) = 1",
+                    batch,
+                )
+                deleted.update(ids[row["k"]] for row in rows)
         return deleted
 
     async def items(self, cursor: str | None = None) -> list[LocalItem]:
