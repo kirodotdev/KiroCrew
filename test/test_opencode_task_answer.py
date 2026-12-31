@@ -7,7 +7,6 @@ import re
 import pytest
 
 from kiro_crew.acp.client_native_children import _opencode_task_answer
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.mark.parametrize(
@@ -29,7 +28,23 @@ def test_the_answer_is_the_one_the_greedy_pattern_read(text):
     assert _opencode_task_answer(text) == (found.group(1).strip() if found else "")
 
 
-@pytest.mark.timeout(FALLBACK_TIMEOUT_SECS)
-def test_repeated_openers_with_no_closer_are_read_at_once():
-    # About 2.6 MB: minutes for a pattern retried at each opener.
-    assert _opencode_task_answer("<task_result>" * 200_000) == ""
+class _CountedText(str):
+    """A ``str`` that records which searches were made of it."""
+
+    def __init__(self, _value: str) -> None:
+        self.searches: list[str] = []
+
+    def find(self, sub, *args):
+        self.searches.append(sub)
+        return super().find(sub, *args)
+
+    def rfind(self, sub, *args):
+        self.searches.append(sub)
+        return super().rfind(sub, *args)
+
+
+def test_repeated_openers_are_read_with_one_search_for_each_tag():
+    # Counted, not timed: a pattern retried at each opener makes neither call.
+    text = _CountedText("<task_result>" * 50)
+    assert _opencode_task_answer(text) == ""
+    assert text.searches == ["<task_result>", "</task_result>"]
