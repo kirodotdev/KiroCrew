@@ -1559,7 +1559,7 @@ export default function ChatPane({
         {/* The composer's notices are kept clear like the composer itself. */}
         <div data-testid="chat-pane-composer-notices" {...GUIDE_KEEP_CLEAR}>
         {/* A Bot's chat: its pins' failures, from a reply's menu or the host's Pins tab. */}
-        <PinNotices {...pinNoticeText(pinError ?? hostPinError?.error ?? null)} onDismiss={() => { clearPinError(); hostPinError?.onDismiss() }} />
+        <PinNotices opaque {...pinNoticeText(pinError ?? hostPinError?.error ?? null)} onDismiss={() => { clearPinError(); hostPinError?.onDismiss() }} />
         {/* Opaque under the warn tint, as the main chat's jump notice is: it
             floats over the transcript rows passing under the dock. */}
         {quoteJump.notice && (

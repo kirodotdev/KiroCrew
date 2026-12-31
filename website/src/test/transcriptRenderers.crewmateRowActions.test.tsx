@@ -96,6 +96,13 @@ describe("a pin that fails in a Bot's chat", () => {
     expect(screen.queryByRole('status')).toBeNull()
     expect(screen.queryByTestId('pin-error')).toBeNull()
   })
+
+  it("backs the failure in a Bot's chat, where it floats over the rows", () => {
+    const { rerender } = render(<PinNotices opaque {...pinNoticeText('pin')} onDismiss={() => {}} />)
+    expect(screen.getByTestId('pin-error').parentElement).toHaveClass('bg-bg-elevated')
+    rerender(<PinNotices opaque {...pinNoticeText(null)} onDismiss={() => {}} />)
+    expect(document.querySelector('.bg-bg-elevated')).toBeNull()
+  })
 })
 
 describe("a Bot's Pins tab whose list read failed", () => {

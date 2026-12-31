@@ -19,19 +19,24 @@ export function pinNoticeText(error: 'pin' | 'pin_limit' | 'unpin' | null): { pi
 }
 
 /** A chat's pin notices: the failure through ErrorNotice, the answer as a
- *  status line. The Sessions chat and a Bot's chat both draw this. */
-export function PinNotices({ pinError, pinStatus, onDismiss }: { pinError: string | null; pinStatus: string | null; onDismiss: () => void }) {
+ *  status line. The Sessions chat and a Bot's chat both draw this. `opaque`
+ *  backs the failure's tint where the notice floats over transcript rows (a
+ *  Bot's chat dock), as that dock's jump notice is backed. */
+export function PinNotices({ pinError, pinStatus, onDismiss, opaque }: { pinError: string | null; pinStatus: string | null; onDismiss: () => void; opaque?: boolean }) {
   // Follows a language switch for the dismiss label (a compiled parent caches this child).
   useLanguageGeneration()
+  const error = (
+    <ErrorNotice
+      message={pinError}
+      onDismiss={onDismiss}
+      askAgent
+      className={opaque ? '' : 'mx-4 mt-2 mb-0 animate-rise'}
+      testId="pin-error"
+    />
+  )
   return (
     <>
-      <ErrorNotice
-        message={pinError}
-        onDismiss={onDismiss}
-        askAgent
-        className="mx-4 mt-2 mb-0 animate-rise"
-        testId="pin-error"
-      />
+      {opaque ? pinError && <div className="mx-4 mt-2 mb-0 rounded-lg bg-bg-elevated animate-rise">{error}</div> : error}
       {pinStatus && (
         <div role="status" className="mx-4 mt-2 mb-0 bg-bg-elevated border rounded-lg pl-rail-offset-3 pr-rail-offset-3 py-3 flex items-center gap-3 animate-rise" style={{ borderColor: 'color-mix(in srgb, var(--warn) 45%, transparent)' }}>
           <span className="text-sm text-text flex-1">{pinStatus}</span>
