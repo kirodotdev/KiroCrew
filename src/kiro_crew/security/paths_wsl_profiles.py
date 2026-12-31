@@ -281,18 +281,31 @@ def _listed(users: str, devs: frozenset[int] | None) -> _Profiles:
     try:
         found = _profiles_under(users, devs)
     except (FileNotFoundError, NotADirectoryError):  # no users folder, as :func:`_folded` answers
-        _wsl_unread.discard(users)
         _recorded(users, seq, (), began)
+        _mark_unread(users, seq, False)
         raise
     except OSError:
-        _wsl_unread.add(users)
         _recorded(users, seq, None, began)
+        _mark_unread(users, seq, True)
         raise
-    if any(real is None for _p, real in found):
-        _wsl_unread.add(users)
-    else:
-        _wsl_unread.discard(users)
-    return _recorded(users, seq, found, began)
+    published = _recorded(users, seq, found, began)
+    _mark_unread(users, seq, any(real is None for _p, real in found))
+    return published
+
+
+def _mark_unread(users: str, seq: int, unread: bool) -> None:
+    """Record whether listing *seq* of *users* left a name unread, if it is the newest one.
+
+    A listing that a later one superseded says nothing about the newest listing, so it
+    changes nothing here (:func:`_recorded` keeps the newest by sequence the same way).
+    """
+    with _WSL_LISTING_LOCK:
+        if _wsl_listed.get(users, (0,))[0] != seq:
+            return
+        if unread:
+            _wsl_unread.add(users)
+        else:
+            _wsl_unread.discard(users)
 
 
 def _table_read() -> dict[str, frozenset[int] | None]:

@@ -616,7 +616,7 @@ def test_the_machine_token_is_judged_at_its_configured_spelling(tmp_path, monkey
     configured = str(tmp_path / "link" / ".." / "token")
     monkeypatch.setattr(kas_machine, "fenced_token_path", lambda: configured)
 
-    assert disk_targets._machine_token_targets_on_disk() == (configured,)
+    assert disk_targets._machine_token_targets_on_disk()[0] == configured
 
 
 def test_a_hard_link_to_a_relocated_scratch_temp_is_refused_and_a_lockfile_is_not(
@@ -776,3 +776,32 @@ def test_a_temp_under_a_case_variant_of_a_keystone_parent_is_refused(tmp_path, o
     alias = _link_out(variant / "tmpabc123.tmp", tmp_path)
 
     assert _refused(alias) is True
+
+
+def test_the_machine_token_is_also_judged_at_its_resolved_name(tmp_path, monkeypatch):
+    from kiro_crew.agent_sdk import kas_machine
+    from kiro_crew.security import disk_targets
+
+    real = tmp_path / "store" / "token"
+    real.parent.mkdir()
+    real.write_text("inert")
+    (tmp_path / "link").symlink_to(real.parent)
+    monkeypatch.setattr(kas_machine, "fenced_token_path", lambda: str(tmp_path / "link" / "token"))
+
+    assert str(real) in disk_targets._machine_token_targets_on_disk()
+
+
+def test_a_superseded_listing_does_not_mark_the_folder_read(tmp_path, monkeypatch):
+    # A newer listing that left a name unread stands; an older one finishing later
+    # must not clear it.
+    from kiro_crew.security import paths_wsl_profiles
+
+    users = tmp_path / "Users"
+    (users / "someone").mkdir(parents=True)
+    newer = (10**12, 0.0, (), 0.0)
+    monkeypatch.setitem(paths_wsl_profiles._wsl_listed, str(users), newer)
+    paths_wsl_profiles._wsl_unread.add(str(users))
+
+    paths_wsl_profiles._listed(str(users), None)
+
+    assert str(users) in paths_wsl_profiles._wsl_unread

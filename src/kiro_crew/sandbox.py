@@ -286,6 +286,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _children_hold,
         _establish_app_readonly_dirs,
         _first_linked_component_below,
+        _folded_entries,
         _hardlink_refused_leaves,
         _hidden_leaves,
         _inode_aliases_under,
