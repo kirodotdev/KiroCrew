@@ -126,6 +126,9 @@ _FULL_CHECK_MAX_AGE_SECS = 60.0
 _CLAIMS: set[Path] = set()
 #: Guards ``_CLAIMS`` and writes to ``_IDENTITY_CACHE``; never held during a check.
 _CLAIM_LOCK = threading.Lock()
+#: Failed full checks per store, so a pass that started before one is not kept.
+#: shortcut: one key per store that ever failed, never trimmed; trim it if that grows.
+_FAILURES: dict[Path, int] = {}
 _now = time.monotonic
 #: Member stores per host are few; past this many the cache starts over.
 _IDENTITY_CACHE_MAX = 1024
@@ -289,6 +292,8 @@ def _probed_identity(resolved: Path) -> tuple[str, str]:
 def _checked_identity(resolved: Path, before: tuple) -> tuple[str, str]:
     """Run the full check and keep a pass; a failure drops the kept pass and raises."""
     started = _now()
+    with _CLAIM_LOCK:
+        failures = _FAILURES.get(resolved, 0)
     try:
         db = _connect_read_only(resolved)
         try:
@@ -298,6 +303,7 @@ def _checked_identity(resolved: Path, before: tuple) -> tuple[str, str]:
     except BaseException:
         with _CLAIM_LOCK:
             _IDENTITY_CACHE.pop(resolved, None)
+            _FAILURES[resolved] = _FAILURES.get(resolved, 0) + 1
         raise
     if any(len(value) > _IDENTITY_CACHE_MAX_CHARS for value in identity):
         return identity
@@ -305,6 +311,9 @@ def _checked_identity(resolved: Path, before: tuple) -> tuple[str, str]:
     after = _file_stamp(resolved)
     if before[0] is not None and (after == before or _only_the_wal_grew(before, after)):
         with _CLAIM_LOCK:
+            # A check that failed after this one started saw newer bytes: keep nothing.
+            if _FAILURES.get(resolved, 0) != failures:
+                return identity
             if len(_IDENTITY_CACHE) >= _IDENTITY_CACHE_MAX:
                 _IDENTITY_CACHE.clear()
             _IDENTITY_CACHE[resolved] = (before, identity, before, started)
