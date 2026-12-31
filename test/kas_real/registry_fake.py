@@ -112,7 +112,10 @@ class _TlsLoopbackServer(_LoopbackServer):
         except OSError:
             return
         conn.settimeout(None)
-        super().finish_request(conn, client_address)
+        try:
+            super().finish_request(conn, client_address)
+        finally:
+            conn.close()
 
 
 class RegistryFake:
