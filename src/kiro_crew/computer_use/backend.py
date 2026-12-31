@@ -506,6 +506,14 @@ class ComputerUseBackend(abc.ABC):
         """
         return None
 
+    def as_shown_now(self, app: AppRef) -> AppRef:
+        """*app* with ``AppRef.off_screen`` as it is now, after an action that shows its window.
+
+        Unchanged when the app does not say, and by default: only macOS hands out a window
+        that is off the screen. Must never raise, since the action is done.
+        """
+        return app
+
     def app_windows(self, app: AppRef, *, max_secs: "float | None" = None) -> DriverResult:
         """*app*'s top-level windows on screen, front to back, as ``apps``.
 

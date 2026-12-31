@@ -177,7 +177,15 @@ Paths are under `src/kiro_crew/` unless they start with `src/`, `docs/` or `test
   verbs, scroll, `set_value`, `perform_action` and launch.
 - **Disclosed takes.** Only two routes take them on purpose: a `global` click or drag the model
   named, and the Windows focus route for keys (section 5). Both stay disclosed state: left where
-  the action put them, and said.
+  the action put them, and said. *As built*
+  ([decision](../decisions/2026-12-31-an-app-that-is-already-open-comes-to-the-front-when-the-person-asks-to-open-it.md)):
+  there is a third one on macOS, `perform_action` with
+  `AXRaise` on a window. It brings that window and its app to the front for a person who asked to
+  see it, and no other action or launch does ("A macOS window comes to the front when the agent
+  asks for it" in [computer-use.md](../system-specs/modules/computer-use.md)). The code does not
+  check that the person asked: only the agent's instructions (the tool descriptions, the answer to
+  a launch, the skill) say so. That it was done is in the result (`took_focus`) and in the audit
+  log.
 - **Self-activations.** An app may bring itself forward. That is a take. It is reported every time
   the call sees it (section 3) and given back only under section 4.
 

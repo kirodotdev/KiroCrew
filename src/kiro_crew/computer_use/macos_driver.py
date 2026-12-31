@@ -55,6 +55,7 @@ from kiro_crew.computer_use import (
     disabled_target,
     effect,
     floors,
+    front_macos,
     keymap,
     launch_macos,
     line_breaks,
@@ -83,7 +84,7 @@ from kiro_crew.computer_use import (
     window_name_macos,
     window_state_macos,
 )
-from kiro_crew.computer_use.backend import ComputerUseBackend
+from kiro_crew.computer_use.backend import ComputerUseBackend, RunningResult
 from kiro_crew.computer_use.backend import run_guarded as _guarded
 from kiro_crew.computer_use.backend import run_launch
 from kiro_crew.computer_use.macos_driver_texts import (  # noqa: F401 - the import path
@@ -97,6 +98,7 @@ from kiro_crew.computer_use.macos_driver_texts import (  # noqa: F401 - the impo
     _REASON_UNSUPPORTED_TARGET,
     _REFUSAL_PAGE_NEVER_DRAWN,
     _REFUSAL_PAGE_TAKES_NO_PRESS,
+    LAUNCH_STAYED,
     _action_failed,
     _ancestor_pressed_text,
     _ancestor_sent_text,
@@ -117,6 +119,7 @@ from kiro_crew.computer_use.types import (
     AX_MENU_LADDER,
     AX_PRESS_ACTION,
     AX_PRESS_LADDER,
+    AX_RAISE_ACTION,
     AX_TEXT_ROLES,
     AX_VALUE,
     CLICK_METHOD_ACCESSIBILITY,
@@ -464,7 +467,15 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 launched_unread=lambda who: _unusable(who, ERR_LAUNCHED_UNUSABLE),
             )
 
-        return _guarded("launch_app", run)
+        result = _guarded("launch_app", run)
+        if isinstance(result, RunningResult) and result.running is not None:
+            if apps_macos.is_frontmost(result.running.pid) is not True:
+                fact = result.fact + LAUNCH_STAYED
+                return replace(result, text=result.text.replace(result.fact, fact, 1), fact=fact)
+        return result
+
+    def as_shown_now(self, app: AppRef) -> AppRef:
+        return window_state_macos.as_shown_now(app)
 
     def snapshot(self, app: AppRef, req: SnapshotRequest) -> DriverResult:
         def run() -> DriverResult:
@@ -1311,6 +1322,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         *,
         budget: "SnapshotRequest | None" = None,
     ) -> DriverResult:
+        if action == AX_RAISE_ACTION and rec.role == front_macos.WINDOW_ROLE:
+            return front_macos.raise_window(app, _addressed(app, rec, budget))
+
         def run() -> DriverResult:
             press = action == AX_PRESS_ACTION
             with _for_a_press(app, rec, budget, press) as (element, page, unsure):
