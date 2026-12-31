@@ -435,6 +435,8 @@ let _silentRefreshExhausted = false
 // PANE_REFRESH_RETRY_MS, so a pane whose cause was repaired recovers without a reload.
 let _silentRefreshExhaustedAt = 0
 const PANE_REFRESH_RETRY_MS = 30_000
+// True from a pane's refresh start until its one completion callback runs.
+let _paneRefreshPending = false
 // One hub hand-off per pane DOCUMENT. Without this every 403 from every
 // background poll posts another `mc-auth-expired`, and the hub answers each one
 // with an SSH token mint (rate-limited, never stopped) — a mint storm behind a
@@ -481,6 +483,7 @@ export function attemptSilentRefresh(): Promise<boolean> {
 /** Test-only: reset module auth-recovery state between cases. */
 export function __resetAuthRecoveryStateForTests(): void {
   _silentRefreshExhausted = false
+  _paneRefreshPending = false
   _embeddedHandoffPosted = false
   _sessionExpiredShown = false
   _staleOwnerBanner = false
@@ -890,17 +893,22 @@ export function checkSessionExpired(r: Response): Response {
       // moves before the probe, so an unanswered or transient probe waits a full
       // interval. The hand-off latch stays closed while the probe is in flight and
       // opens once, for one new hub ask, only when the probe fails.
+      // One pane refresh runs at a time with one completion callback; a denial that
+      // lands while it is pending neither starts another nor notifies the hub.
+      if (_paneRefreshPending) return r
       const probeDue = _silentRefreshExhausted
         && performance.now() - _silentRefreshExhaustedAt >= PANE_REFRESH_RETRY_MS
       if (probeDue) _silentRefreshExhaustedAt = performance.now()
       if (!_silentRefreshExhausted || probeDue) {
+        _paneRefreshPending = true
         void attemptSilentRefresh().then((ok) => {
+          _paneRefreshPending = false
           if (ok) removeAuthBanner()
           else {
             if (probeDue) _embeddedHandoffPosted = false
             postAuthExpiredToHub()
           }
-        })
+        }, () => { _paneRefreshPending = false })
         return r
       }
       if (postAuthExpiredToHub()) return r

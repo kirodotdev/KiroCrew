@@ -119,6 +119,26 @@ describe('pane auth recovery', () => {
     expect(post).toHaveBeenCalledTimes(2)
   })
 
+  it('runs one completion callback per pending probe, so a later denial adds no hub ask', async () => {
+    fetchMock.mockResolvedValue(new Response('{}', { status: 401 }))
+    checkSessionExpired(authDenial())
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+
+    let settle: (r: Response) => void = () => {}
+    fetchMock.mockReturnValue(new Promise<Response>((resolve) => { settle = resolve }))
+    advance(60_000)
+    checkSessionExpired(authDenial())
+    await vi.waitFor(() => expect(refresh()).toBe(2))
+    advance(60_000)
+    checkSessionExpired(authDenial())
+    expect(refresh()).toBe(2)
+
+    settle(new Response('{}', { status: 401 }))
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+    await Promise.resolve()
+    expect(post).toHaveBeenCalledTimes(2)
+  })
+
   it('waits a full interval after a probe that gets a transient answer', async () => {
     fetchMock.mockResolvedValue(new Response('{}', { status: 401 }))
     checkSessionExpired(authDenial())
