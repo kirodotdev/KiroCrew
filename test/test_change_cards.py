@@ -87,6 +87,10 @@ def test_a_secret_card_has_no_value_field_at_all():
                 ("telemetry.enabled", False, True, "normal"),
                 ("browser.choice", "kiro_chromium", "user_chrome", "widen"),
                 ("browser.choice", "auto", "headless", "tighten"),
+                # On keeps loops waking through restarts; off gives new ones the old
+                # engine's rights: each way asks for the acknowledgement.
+                ("channel_servers.loops_on_schedule", False, True, "widen"),
+                ("channel_servers.loops_on_schedule", True, False, "widen"),
                 ("browser.live.mask_passwords", True, False, "widen"),
                 ("browser.local_network_access", False, True, "widen"),
                 ("browser.local_network_access", True, False, "tighten"),
@@ -220,7 +224,11 @@ def test_installing_or_adding_an_mcp_server_is_code_exec_and_shows_everything_it
     assert preview["risk"] == "code_exec"
     # Apply sends the env value, so the card shows it (a credential-shaped one
     # never gets this far: check_param_text refuses it at propose).
-    assert {"label": "gh env", "add": [f"TOKEN={SECRET_VALUE}"]} in preview["changes"]
+    assert {
+        "label": "gh env",
+        "add": [f"TOKEN={SECRET_VALUE}"],
+        "pair_names": [{"name": "TOKEN", "change": "added"}],
+    } in preview["changes"]
     p = catalog.validate_params("mcp.install", {"provider": "official", "id": "io.github/x"})
     preview = catalog.build_preview("mcp.install", p, {"exists": False, "name": "x"}, {})
     assert preview["risk"] == "code_exec"
@@ -254,6 +262,56 @@ def test_an_install_card_stored_without_its_enabled_row_is_kept_and_gains_it():
         assert cards.rebuild_record({**rec, "changes": forged}) is None
 
 
+def _without_entry_names(rows: list[dict]) -> list[dict]:
+    return [{k: v for k, v in r.items() if k != "pair_names"} for r in rows]
+
+
+@pytest.mark.parametrize(
+    ("kind", "params", "before"),
+    [
+        (
+            "mcp.server",
+            {
+                "action": "add",
+                "server": "notes",
+                "entry": {"command": "notes-mcp", "env": {"TOKEN": "abc"}},
+                "uses_chat_folder": False,
+            },
+            {"exists": False},
+        ),
+        (
+            "mcp.add_custom",
+            {
+                "servers": {
+                    "remote": {"url": "https://mcp.example.com/sse", "headers": {"X-Team": "a"}}
+                }
+            },
+            {"exists": {"remote": False}},
+        ),
+    ],
+)
+def test_a_server_card_stored_before_its_rows_named_their_entries_is_kept(kind, params, before):
+    p = catalog.validate_params(kind, params)
+    preview = catalog.build_preview(kind, p, before, {})
+    assert any("pair_names" in r for r in preview["changes"])
+    rec = CardStore(None, clock=Clock()).propose(
+        slot_key=SLOT,
+        session_key=SK,
+        kind=kind,
+        params=p,
+        reason="",
+        preview=preview,
+        before=before,
+        context={},
+    )
+    stored = _without_entry_names(rec["changes"])
+    rebuilt = cards.rebuild_record({**rec, "changes": stored})
+    assert rebuilt is not None, "an earlier build's card keeps its history and Undo"
+    assert rebuilt["changes"] == preview["changes"], "and shows the current rows"
+    forged = [{**r, "add": ["TOKEN=other"]} if "add" in r else r for r in stored]
+    assert cards.rebuild_record({**rec, "changes": forged}) is None
+
+
 def test_a_custom_mcp_card_shows_the_full_launch_line_headers_and_extra_fields():
     tail = [f"--flag-{i}=value-{i}" for i in range(40)] + ["--last 'quoted arg'"]
     p = catalog.validate_params(
@@ -275,7 +333,11 @@ def test_a_custom_mcp_card_shows_the_full_launch_line_headers_and_extra_fields()
     assert len(launch) > 300 and launch.endswith("'--last '\"'\"'quoted arg'\"'\"''")
     assert "…" not in launch
     assert {"label": "remote", "after": "https://mcp.example.com/sse"} in rows
-    assert {"label": "remote headers", "add": ["X-Team: infra"]} in rows
+    assert {
+        "label": "remote headers",
+        "add": ["X-Team: infra"],
+        "pair_names": [{"name": "X-Team", "change": "added"}],
+    } in rows
     assert {"label": "local timeout", "after": "30"} in rows
 
 

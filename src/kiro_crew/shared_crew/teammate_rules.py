@@ -243,6 +243,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "skills.approval_required",
             # Which dispatched agents get the work-ledger worker tools.
             "work_ledger.mount_worker_tools",
+            # Which engine new loops arm on, and so which rights their wakes run with.
+            "channel_servers.loops_on_schedule",
         ),
     ),
     OwnerRule(

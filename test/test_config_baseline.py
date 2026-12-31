@@ -104,9 +104,10 @@ class TestBaselineGenerator:
             "defaultValue",
         }
         # ``nullable`` is only emitted when True (Optional[X] dict/list values);
-        # ``requiresRestart`` only for a field marked ``restart=True``. Both are
+        # ``requiresRestart`` only for a field marked ``restart=True``, and
+        # ``restartsComponent`` only for a field marked ``component=``. All are
         # valid extra keys but never required.
-        optional_keys = {"nullable", "requiresRestart"}
+        optional_keys = {"nullable", "requiresRestart", "restartsComponent"}
 
         for entry_dict in data["entries"]:
             keys = set(entry_dict.keys())
@@ -282,8 +283,10 @@ class TestSpawnQueueWaitHelpMatchesTheDaemon:
         sites = {
             "src/kiro_crew/config/integration_sections.py": _schema_help(_SPAWN_QUEUE_WAIT_PATH),
             "config-baseline.json": _baseline_help(_SPAWN_QUEUE_WAIT_PATH),
+            # Backticked bare, so the spec's full list of restart-marked paths
+            # (`mcp_gateway.spawn_queue_wait_secs`) is not a second home.
             _SPAWN_QUEUE_WAIT_DOC: _doc_paragraph_about(
-                _SPAWN_QUEUE_WAIT_DOC, "spawn_queue_wait_secs"
+                _SPAWN_QUEUE_WAIT_DOC, "`spawn_queue_wait_secs`"
             ),
         }
         # The falsified direction, in the spellings that shipped it. A site

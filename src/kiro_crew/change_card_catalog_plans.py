@@ -172,6 +172,11 @@ def _order_risk(order: tuple[Any, ...], before: Any, after: Any) -> str:
 
 #: Listener ports where 0 is off and every other port opens a way in.
 _LISTENER_PORT_SETTINGS = frozenset({"dashboard.shared_crew.tailnet_direct_https_port"})
+#: Switches whose every change widens, each way for its own reason.
+#: ``channel_servers.loops_on_schedule``: on, Loop check-ins keep waking through
+#: restarts with no one watching; off, new ones arm on the old engine, whose wakes take
+#: the chat's mode whoever set them.
+_EITHER_WAY_WIDENS_SETTINGS = frozenset({"channel_servers.loops_on_schedule"})
 
 
 def _listener_port_risk(before: Any, after: Any) -> str:
@@ -195,6 +200,8 @@ def _setting_risk(path: str, before: Any, after: Any) -> str:
         return RISK_CODE_EXEC
     if path in _LISTENER_PORT_SETTINGS:
         return _listener_port_risk(before, after)
+    if path in _EITHER_WAY_WIDENS_SETTINGS:
+        return RISK_NORMAL if before == after else RISK_WIDEN
     order = _SETTING_ORDER.get(path)
     if path == "session.max_per_creator" and isinstance(after, float) and math.isfinite(after):
         # The route saves ``int(value)``, so a card for 449.5 writes 449: rank the
@@ -351,6 +358,8 @@ def _server_spec_rows(name: str, spec: dict[str, Any]) -> list[dict[str, Any]]:
         launch = str(spec["url"])
     else:
         launch = shlex.join([str(spec.get("command"))] + [str(a) for a in spec.get("args") or []])
+    from kiro_crew.change_card_mcp_server import PAIR_NAMES_KEY, pair_names
+
     rows: list[dict[str, Any]] = [{"label": name, "after": _display(launch)}]
     for field, sep in (("env", "="), ("headers", ": ")):
         values = spec.get(field)
@@ -359,6 +368,7 @@ def _server_spec_rows(name: str, spec: dict[str, Any]) -> list[dict[str, Any]]:
                 {
                     "label": f"{name} {field}",
                     "add": [f"{k}{sep}{_display(_plain(v))}" for k, v in sorted(values.items())],
+                    PAIR_NAMES_KEY: pair_names(values, ()),
                 }
             )
     for field in sorted(set(spec) - {"command", "args", "url", "env", "headers"}):
@@ -480,6 +490,8 @@ def build_preview(
         if before == p["value"]:
             raise _fail("no_change", f"'{label}' already has that value")
         out["title"] = f"Change {label}"
+        # The part a press restarts is added where the card is read
+        # (``CardStore.public``), not stored: a record keeps the rows it was built with.
         out["changes"] = [{"label": label, "before": before, "after": p["value"]}]
         out["risk"] = _setting_risk(_setting_risk_key(p, snapshot), before, p["value"])
         out["apply"] = [setting_write_step(p, snapshot, p["value"])]
@@ -869,6 +881,11 @@ def build_preview(
                 row if _widening_row(row, impact) else {**row, "detail": True}
                 for row in out["changes"]
             ]
+        if context.get("broker_restart"):
+            # Shown in the main view: the press restarts the MCP servers every chat shares.
+            from kiro_crew.config.component_restart import part_rows
+
+            out["changes"] += part_rows("mcp_broker", gateway_wide=True)
         out["scope"] = {"members": [label], "count": 1, "only_this_member": True}
         # An auto-approval this draft grants widens what the member runs without
         # asking, and a launch line runs third-party code. Both can be true at

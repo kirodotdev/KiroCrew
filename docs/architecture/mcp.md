@@ -751,11 +751,16 @@ sandbox. Deny tiers are unchanged, and a session in Trust or YOLO mode
 still approves what the user told it to.
 
 The gate side follows the live `hooks` section. The spec side is decided when a
-writer runs, so a grant already in `kirocrew.json` is withdrawn at the next
-rebuild (a gateway restart) or the next dashboard enable of that server. The
-schema declares `hooks.confirm_tools` with `restart=True`, so a saved change
-reports that a restart is needed rather than claiming it applied. With the key
-unset, both the spec and the gate behave as before.
+writer runs, so a saved change to `hooks.confirm_tools` (or to
+`mcp.honour_auto_approve`) rebuilds the specs at once
+(`dashboard/server_runtime/config_watch.py::_apply_tool_grants`, retried by the
+watcher when the rebuild did not write). Then it asks the gate the MCP writers ask
+(`mcp_hot_reload.sessions_apply_mcp_live`): when every open and pre-warmed chat
+applies an MCP change at its next turn, each is marked and keeps its conversation;
+otherwise every chat is reset (`reset_sessions`, off the applier, a busy one when
+its turn ends). Either way a withdrawn grant is gone from every chat at its next
+message with no restart. With the key unset, both the spec and the gate behave as
+before.
 
 When the load could not read the settings (a read that raises, a load that
 stood in defaults for an unparseable `config.json` or `config.local.json`, a
@@ -2825,7 +2830,17 @@ frame is under "Changing one server in place" in
 Calls on every other server go on, a server switched off takes no new call and one
 running on it has `DRAIN_DEADLINE_SECS` to end, and only the chats that need the change are reset, a
 busy one when its turn ends. The declaration watch applies a server added to, edited
-in or removed from `mcp.json` the same way.
+in or removed from `mcp.json` the same way. A Bot's save whose new routed server the
+running broker does not serve yet hands those names to the same in-place change
+(`overlay_refresh.restart_broker_after_agent_change` → `_apply_mcp_stub(servers=...)`).
+Only a launch the daemon cannot take in place, a second launch of a server it already
+serves (`target_replace.launches_not_taken_in_place`), restarts the broker alone, never
+the gateway, and only when an owner saw that restart in the preview: the capabilities,
+worker-kit and **Add abilities** previews return the `mcp_broker` part rows and a
+`restart_scope` row (`agent_capabilities.broker_restart_rows`). A save no owner
+previewed, an app's `members.create`, passes `may_restart_broker=False` and stays in
+place; a launch it cannot take is answered `gateway_restart_required` and waits for the
+next broker start.
 
 When the running broker cannot take the change, it is stopped and started with the
 configured set: for the first server and the last, for a changed setting that is
@@ -2862,10 +2877,10 @@ Review dialog's **Share across chats** still applies once per press.
 `response_spill_threshold_bytes` is read in the BROKER process
 (`gatewayd`), which runs no config watcher — `config.live.snapshot()` is always
 `None` there — so a per-use read of the live snapshot would be inert and the
-field stays boot-only (`RESPONSE_SPILL_THRESHOLD_BYTES`, resolved once at import:
-env pin `KIROCREW_MCP_SPILL_THRESHOLD` → config key → built-in 256 KiB), marked
-`restart=True` like the rest of the section. `read_buffer_limit_bytes` is boot-only
-for a second reason as well: it is handed to asyncio readers as `limit=` when they
+field is read once per broker process (`RESPONSE_SPILL_THRESHOLD_BYTES`, resolved
+once at import: env pin `KIROCREW_MCP_SPILL_THRESHOLD` → config key → built-in
+256 KiB), and a change restarts the broker like the rest of the section.
+`read_buffer_limit_bytes` needs a new broker for a second reason as well: it is handed to asyncio readers as `limit=` when they
 are CONSTRUCTED and cannot be changed afterwards. The stub reads no config: the
 rewriter resolves the config value (ignoring the environment) and stamps it onto
 each stub's argv as `--read-limit`, and the stub resolves its ceiling as
@@ -2883,8 +2898,17 @@ error. `socket_path`, `overlay_dir`,
 `spawn_concurrency_max`, `spawn_queue_wait_secs`, `initialize_timeout_secs`,
 `host_budget_max_procs`, `host_budget_max_rss_mb` and `host_budget_max_fds` ride
 the daemon's command line or size structures built once at spawn, so they too
-are marked `restart=True` in the config schema and apply to a broker started
-after the change.
+are fields of the `mcp_broker` part
+([config](../system-specs/modules/config.md#a-field-that-restarts-one-part-alone)),
+with `cwd_use`, `cwd_use_launch`, `keep_alive_servers`, the two buffer sizes and
+`mcp.extra_path_dirs`: a change restarts the broker alone, through the
+stop-then-start a Share press runs (`_apply_mcp_stub(restart=True)`), and the new
+daemon is spawned with it. A change to only what MCP Management writes and
+applies itself (`stub_servers`, `poolable_servers`, `stub_overrides`, `cwd_use`,
+`cwd_use_launch`) is the Share press's apply itself, so the running daemon takes
+the changed servers in place and a press is never followed by a second broker restart. A daemon this gateway
+adopted rather than spawned (one an operator runs) is not stopped: it keeps its
+settings until it is restarted, as it does across a full restart.
 
 ### What partitions the pool, and what deliberately does not
 
@@ -3573,8 +3597,11 @@ same hardened reader, the same `_rewrite_single_spec`, the same launch approvals
 and the same fingerprint and cache (the files sign as the `mate_sources` input,
 which an app overlay refresh, or the refresh a change card or Add abilities runs
 when it adds or changes a gateway-routed server on a Bot, may see change; a new
-target still makes the refresh wait for a restart, and the card or pane then
-says so). It differs
+target is routed in the running daemon when the pass only adds targets, by the
+same admission a share uses, and a target it cannot admit there restarts the
+broker alone on the saved settings, as a Share press does; only when that restart
+does not bring the server up either does the card or pane say a gateway restart is
+needed). It differs
 in five places. An enabled app's server the file names takes the launch line the
 gateway registers for it now, as the Bot's worker session does
 (`mate_worker._use_registered_app_launch_lines`), so the stub wraps the line that
@@ -5189,7 +5216,14 @@ answers `tools/list` from):
   `identity`; a session subscribes, lists and removes its own, and another
   session's id answers `not_found`.
   Behind `mcp_gateway.resource_subscriptions.enabled`, refusing as `disabled`
-  when it is off. Contract:
+  when it is off. The switch starts and stops the holder service while Kiro Crew
+  runs: on the broker, or, with no broker up and `remote_enabled` on, for remote
+  (url) subscriptions alone until a ready broker's service replaces it
+  (`mcp_broker._start_remote_only_subscriptions`). A new `wake_window_secs` or
+  `wakes_per_day` reaches the running service in place, and a new `event_service` or
+  `remote_enabled` restarts the service alone, on the same broker or with none, its
+  store kept (`dashboard/mcp_subscription_switches.py`, the `mcp_subscriptions`
+  part). Contract:
   [rfc-mcp-resource-subscriptions](../request-for-change/rfc-mcp-resource-subscriptions.md) §4.9.3)
 - **Resource wakes through the Event service:** with
   `mcp_gateway.resource_subscriptions.event_service` on (default off) and
@@ -5287,7 +5321,8 @@ answers `tools/list` from):
   server asked and not answered is `unreachable`, one not asked waits for the next page. The `events` directory is HIDDEN in every
   sandbox mode (security.md). One holder per server, so a broken server marks only its own rows
   (`retrying`, `gone`, `denied`). Listed while `mcp_gateway.event_subscriptions.enabled`
-  is on and `channel_servers.wakes` names a store. An event type whose `delivery`
+  is on and `channel_servers.wakes` names a store; the switch starts and stops the
+  holders with the broker while Kiro Crew runs (`dashboard/mcp_subscription_switches.py`). An event type whose `delivery`
   names `push` is read by `events/stream` on the holder's one connection, one stream
   per row side by side (`mcp_gateway/event_stream.py`; frames and the cursor rule are
   `channel_host/stream_frames.py`, shared with the channel host): each event is stored

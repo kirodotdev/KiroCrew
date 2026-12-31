@@ -68,16 +68,16 @@ class TaskRunnerConfig:
         metadata=_meta(
             "Test Command",
             'Argument list run after each step, no shell (e.g. ["python", "-m", '
-            '"pytest", "-q"]). Exit 0 verifies the step. Empty = not configured.',
-            restart=True,
+            '"pytest", "-q"]). Exit 0 verifies the step. Empty = not configured. '
+            "A change applies to the next run.",
         ),
     )
     require_verification: bool = field(
         default=False,
         metadata=_meta(
             "Require Verification",
-            "Fail a step unless its test command exited 0; refuse a run with none to run.",
-            restart=True,
+            "Fail a step unless its test command exited 0; refuse a run with none to run. "
+            "A change applies to the next run.",
         ),
     )
 
@@ -178,8 +178,9 @@ class CronConfig:
             f"From {CRON_MAX_WORKERS_MIN} to {CRON_MAX_WORKERS_MAX}: a value out of range "
             "is held to the nearest end, and anything that is not a whole number reads as "
             f"the default, {CRON_MAX_WORKERS_DEFAULT}. Agent crons are not counted here. "
-            "Takes effect at the next gateway start.",
-            restart=True,
+            "A change restarts the cron worker pool alone: running and waiting crons "
+            "finish on the old pool.",
+            component="cron_pool",
             min=CRON_MAX_WORKERS_MIN,
             max=CRON_MAX_WORKERS_MAX,
         ),

@@ -674,6 +674,27 @@ def guidable_settings() -> dict[str, dict[str, str]]:
     return out
 
 
+@_CachedOnSources
+def _former_setting_ids() -> dict[str, str]:
+    """A renamed setting's old id -> its id now, from the packaged registry, which takes
+    them from the dashboard's own table (``settingHighlightIds.ts``)."""
+    try:
+        former = json.loads(_REGISTRY_PATH.read_text(encoding="utf-8"))["formerIds"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    if not isinstance(former, dict):
+        return {}
+    return {old: new for old, new in former.items() if isinstance(new, str)}
+
+
+def current_setting_id(setting_id: Any) -> Any:
+    """*setting_id*, or the id its row has now when it was renamed since. Decides
+    nothing: every caller's own check then judges the id it gets."""
+    if not isinstance(setting_id, str):
+        return setting_id
+    return _former_setting_ids().get(setting_id, setting_id)
+
+
 # ── ui.show plans ──
 
 
@@ -1510,7 +1531,7 @@ def _exact_keys(params: dict[str, Any], allowed: set[str], action_id: str) -> No
 
 def _validate_settings_show(params: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     _exact_keys(params, {"setting_id"}, ACTION_SETTINGS_SHOW)
-    sid = params.get("setting_id")
+    sid = current_setting_id(params.get("setting_id"))
     if not isinstance(sid, str) or not sid or len(sid) > _SETTING_ID_MAX_CHARS:
         raise GuideCatalogError("invalid_params", "settings.show: setting_id is required")
     entry = guidable_settings().get(sid)
@@ -1742,6 +1763,7 @@ def warm_catalogs() -> None:
     stats its sources.
     """
     guidable_settings()
+    _former_setting_ids()
     ui_show_plans()
     ui_auto_tier()
     ui_build_manifest()

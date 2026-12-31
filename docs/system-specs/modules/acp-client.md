@@ -3025,7 +3025,8 @@ that way) is not it: it declares what its author gave it, servers included.
 three requests, none of which starts a server of the session's own agent:
 `session/load` with
 `kas_start_agent.parking_load` (the session's own agent without `mcpServers` and
-with `includeMcpJson: false`, an empty session-level array), `session/set_mode`
+with `includeMcpJson: false` and no `tools`, since KAS itself starts an `mcp.json`
+server that `tools` names; an empty session-level array), `session/set_mode`
 to the start agent, which makes it the stored mode, and the release verb. That
 `set_mode` is the one the runtime sends outside
 `runtime_mode_activation._activate_mode_bracketed`: the start agent is Kiro
@@ -3090,7 +3091,8 @@ kiro-cli uses the model from their own agent config file.
 the `availableModels` its own `session/new` answered as `available_models()`.
 That answer is captured once, and a lookup racing a token refresh can return the
 free tier. Two paths heal it through the runtime's `probe_advertised_models`,
-which opens a throwaway minimal session (no MCP servers, no mode) on the same
+which opens a throwaway minimal session (no MCP servers; on KAS in the start
+agent, since `vibe` starts every `mcp.json` server) on the same
 process and ends it before returning (or, when its `session/new` outlives the
 probe's budget or its caller is cancelled, once the late answer lands):
 `refresh_available_models` before an
@@ -7050,7 +7052,7 @@ re-exports every name.
 Every `AcpRuntime.spawn()` enters one gateway-wide, event-loop-affine admission
 coordinator before subprocess preparation and holds the permit through
 `initialize`. It orders spawns by start priority; see § Session-start gate. The cap is
-`agent.runtime_spawn_concurrency` (`restart=True`): `"auto"` by default, which
+`agent.runtime_spawn_concurrency` (applies with no restart): `"auto"` by default, which
 `cold_start_sizing` resolves to half the effective `session_start_concurrency`
 width, at least 2 and at most 8, so 8 once that width reaches 16; an integer is
 clamped to 1..32. `SessionManager.__init__` publishes it for the process
@@ -7058,9 +7060,12 @@ clamped to 1..32. `SessionManager.__init__` publishes it for the process
 only, so `auto` is the floor until that reading exists; the gateway's post-bind
 sizing task reads the host in a worker thread and then republishes it
 (`SessionManager.widen_cold_start_queues`), and again whenever a later re-read
-raises the `auto` width (`start_gate_widening`). Every admission lookup grows the loop's
-admission to the published width (an int compare, never a shrink), so a spawn that
-ran before the manager published does not pin the loop at the floor. `spawn()`
+raises the `auto` width (`start_gate_widening`). A saved change of any of the three
+start widths republishes it too (`SessionManager._on_config_change`). Every admission
+lookup resizes the loop's admission to the published width (an int compare;
+`PrioritySemaphore.resize`, so a narrower width admits no new spawn until fewer than it
+hold a permit and cancels none), so a spawn that ran before the manager published does
+not pin the loop at the floor. `spawn()`
 takes no await before admission, so concurrent spawns queue in arrival order. A process that built no manager (an embedder's, a
 test's) keeps `_COLD_START_MAX_CONCURRENT` (2). This is
 the common backstop for interactive, authoring, background, shared, and unpooled
@@ -7123,22 +7128,29 @@ gate** bounds the other expensive start: `session/new` on an already-running
 runtime, which blocks while the backend initializes the session's MCP servers.
 `AcpRuntime.create_session` acquires the current loop's `SessionStartGate`
 (`agent.session_start_concurrency`, default `auto`, FIFO within a start priority,
-sized per loop from config; `restart=True`; `auto` resolves in
+sized per loop from config and following a saved change on its next lookup; `auto` resolves in
 `kiro_crew/session_start_sizing.py` to `clamp(min(cpus // 4, available_GB // 3), 2, 16)`,
 with cpus the affinity count capped by a cgroup v2 `cpu.max` quota and memory from the
 `resource_status` probe; the gateway resolves it in a worker thread at boot and logs the
 value in force with its inputs, and `kirocrew doctor` prints what `auto` picks for the
-host at the time it runs; an explicit integer wins and is fixed for the loop's life.
-An `auto` gate widens and never narrows: while memory, not the cores, sets the width,
+host at the time it runs; an explicit integer wins.
+A lookup that finds the setting changed resizes the gate in place
+(`_follow_live_setting`, `SessionStartGate.resize`, `PrioritySemaphore.resize`): a
+narrower gate admits no new start until fewer than its width hold a permit, and no
+start is cancelled; a change to `auto` is sized from the cached host reading. A host
+reading only widens an `auto` gate: while memory, not the cores, sets the width,
 the boot task re-reads available memory every 60 s (`start_gate_widening`), the cached
 reading's memory figure only rises (`refresh_host_capacity`), and each gate lookup
 grows the gate to the width that reading gives (`_widen_auto_gate`,
 `SessionStartGate.widen_to`), held permits and queued starts kept. What widens is
-decided by the settings in force when the gate and the session manager were built
-(`SessionStartGate.auto`, `SessionManager._cold_start_agent`), so an edit of one of
-the three `restart=True` settings changes no width before the restart; the
-subagent startup bound, which tracks the gate width, follows it) BEFORE `session/new` goes on
-the wire and releases it as soon as the answer arrives. The gate never narrows: the adaptive
+decided by the settings the gate and the session manager's queues were last sized from
+(`SessionStartGate.auto`, `SessionManager._cold_start_agent`), which a saved change of
+one of the three start widths moves. The 60 s re-read runs only for a gateway that
+booted on `auto`; one that booted on an integer and is switched to `auto` keeps the
+reading cached by then. The subagent startup bound, which tracks the gate width,
+follows the setting through `SubagentManager.apply_limits`) BEFORE `session/new` goes on
+the wire and releases it as soon as the answer arrives. Nothing but a saved setting
+narrows the gate: the adaptive
 loop is the gatewayd spawn gate plus the execution-cap controller, and two
 loops adapting one resource both ways oscillate. It is one gate for every harness
 (kiro-cli, KAS, a later Claude host), because every backend's session start

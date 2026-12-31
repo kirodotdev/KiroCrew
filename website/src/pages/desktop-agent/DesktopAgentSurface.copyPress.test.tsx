@@ -28,8 +28,8 @@ const fn = vi.hoisted(() => ({
 type Over = Record<string, unknown>
 const panelOf = ({ handsFree, ...over }: Over = {}): DesktopAgentPanel => ({
   ...fn, open: undefined, write: undefined, live: false, run: 'idle', stopping: false, sending: false, speaking: false, listening: false, text: '', mode: 'typing',
-  voiceError: null, voiceNeedsSettings: false, feed: { steps: [{}], reply: '' }, fieldRef: () => {}, fieldInView: () => true, setText: () => {},
-  voice: { noteComposerValue: () => {}, noteUserInput: () => {} },
+  voiceError: null, voiceNeedsSettings: false, feed: { steps: [{}], reply: '' }, fieldRef: () => {}, enter: () => {}, edited: () => {},
+  voice: { noteUserInput: () => {} },
   handsFree: { open: false, level: 0, pulse: 0, ...(handsFree as Over | undefined) }, ...over,
 }) as unknown as DesktopAgentPanel
 

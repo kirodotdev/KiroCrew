@@ -42,9 +42,8 @@ watchdog kills a tool call silent for 600 s; each slice pings the session
 keepalive. ``/api/browser/handback`` itself waits at most ``HANDBACK_WAIT_S`` on
 the hub's release signal.
 
-The URL gate (public http(s) only, plus the operator's listed loopback origins)
-and the ``capabilities.browse`` governance check run in the shim BEFORE the
-post, and again in :func:`run_browser_op`, the one door every browser op goes
+The URL gate (``url_gate``) and the ``capabilities.browse`` check run in the shim
+BEFORE the post, and again in :func:`run_browser_op`, the one door every browser op goes
 through (this route and an app's ``PagePort``): the requested address is
 refused there before the browser starts, so a caller inside the gateway cannot
 skip it. The route asks ``capabilities.browse`` again itself, fail-closed (403
@@ -151,6 +150,7 @@ from kiro_crew.dashboard.handlers.browser_tab_move import (  # noqa: F401 -- re-
     _with_tab_move,
 )
 from kiro_crew.dashboard.handlers.governance_reads import read_permitted
+from kiro_crew.dashboard.named_addresses import chat_origins, how_to_open
 from kiro_crew.dashboard.state import _normalize_slot_key
 
 logger = logging.getLogger(__name__)
@@ -534,9 +534,8 @@ def committed_url_allowed(url: str, own_origins: Iterable[str] = ()) -> bool:
     The predicate the shim applies to the requested URL (``browser_harness.url_gate``),
     with the operator's loopback allowlist read fresh and the gateway's own port
     refused, plus what only the gateway knows: *own_origins*, the origins it trusts
-    as itself (:func:`_own_origins`), so this dashboard is refused under those names
-    too. Fail-CLOSED: a config read failure admits only public targets, an unknown
-    port admits no local one.
+    as itself, refused too, and the ones the owner named in this chat (``chat_origins``).
+    Fail-CLOSED: a config read failure admits only public targets, an unknown port no local one.
     """
     allowed, port = _local_origins_and_port()
     try:
@@ -1198,15 +1197,16 @@ class GatewayCaller:
 
 
 def _request_state(request: web.Request) -> Any:
-    return request.app.get("state") if hasattr(request.app, "get") else None
+    app: Any = getattr(request, "app", None)  # a GatewayCaller has none
+    return app.get("state") if hasattr(app, "get") else None
 
 
 #: Refused before the op reaches the browser: the address it asked to open is not
 #: one the navigate gate admits (:func:`committed_url_allowed`).
 URL_BLOCKED_TEXT = (
     "the browser only opens public http(s) pages other than this dashboard, plus the "
-    "local origins the user listed under Settings -> Browser -> Local preview "
-    "origins (exact host:port, such as localhost:5173 or myapp.test:80); this "
+    "local origins the user listed under Settings -> Browser -> More -> Local "
+    "addresses (exact host:port, such as localhost:5173 or myapp.test:80); this "
     "address is refused"
 )
 
@@ -1309,14 +1309,16 @@ async def run_browser_op(
     # one an in-gateway caller cannot skip. Without it a request to an internal
     # address leaves before the landing check (``_refuse_committed_url``) can refuse.
     _readable, wanted = browser_call_url({"op": op, "args": args})
-    own = _own_origins(request)
+    own = chat_origins(_own_origins(request), state, session_key)
     # Off the loop: the gate reads the operator's local-origins setting from disk.
     if isinstance(wanted, str) and (
         not await asyncio.to_thread(committed_url_allowed, wanted.strip(), own)
         or getattr(await check_listed_host(wanted.strip()), "inward", False)
     ):
         _audit(request, "denied", "url_blocked")
-        return harness_ops.refusal("url_blocked", URL_BLOCKED_TEXT), 200
+        port = (await asyncio.to_thread(_local_origins_and_port))[1]
+        how = how_to_open(wanted, own, state, session_key, port)
+        return harness_ops.refusal("url_blocked", URL_BLOCKED_TEXT + how), 200
     hub = get_live_hub()
     sites = await slot_sites(state, key, session_key, app=owner_app)
     if read_only and not sites:
@@ -1765,7 +1767,7 @@ async def _bound_op(
             await _bind_target(hub, key, supervisor, ctx.helper, read_only=ctx.read_only_app)
         return await follow_popup(hub, key, supervisor, ctx.helper, ctx.url_allowed)
 
-    own = _own_origins(request)
+    own = chat_origins(_own_origins(request), _request_state(request), caller_key)
     bound = False
     try:
         await asyncio.wait_for(_bind(), timeout=OP_TIMEOUT_S)

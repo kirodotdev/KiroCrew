@@ -88,6 +88,7 @@ import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
 import { appendSlotMessage, confirmOptimisticSend, pendingQuestionFor, resolveNativeApprovalRows, resolveOptimisticSteer, selectSendConfirmed, selectSlotMessages, selectSlotPendingApproval, selectSlotSubagentsActive, selectSlotToolLog, selectSlotTurnRunning } from '../../store/chatSlice'
 import { abortPendingSends, holdForStop, mintSendId, sendTurn, type SendReceipt, type SendReceiptStatus } from '../../chat-core/transport/sendTurn'
 import { applySteerReceipt } from '../../chat-core/transport/steerReceipt'
+import { isOwnInput, newOwnDraft, useOwnDraft } from '../../chat-core/composer/ownDraft'
 import { useComposerVoice } from '../../chat-core/composer/useComposerVoice'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useOwnSlotChat } from '../../hooks/useOwnSlotChat'
@@ -106,6 +107,7 @@ import { speakRepliesOf } from '../../lib/autoSpeakSlots'
 import { desktopAgentFeed, type DesktopAgentFeed } from './desktopAgentSteps'
 import type { TrayFace } from './orbRuling'
 import { setDuplexPicked } from '../../lib/duplexVoice'
+import { useEnterOnceShown } from './useEnterOnceShown'
 import { useHandsFreeSession } from './useHandsFreeSession'
 import { afterFieldText, beforePhrases, type ParkedPhrases } from './handsFree'
 import { opensTurn } from '../chat/RecoveryCard'
@@ -138,6 +140,7 @@ const OUT_OF_VIEW_ATTR = 'data-out-of-view'
 export const OUT_OF_VIEW = { [OUT_OF_VIEW_ATTR]: '' }
 /** That mark, or the surface's on a face that waits, unseen, for the window's room. */
 const HIDES_FIELD = `[${OUT_OF_VIEW_ATTR}], [${AWAY_ATTR}]`
+const inSight = (field: HTMLElement | null) => field !== null && !field.closest(HIDES_FIELD)
 /** The field takes the keys where it is laid out: the surface clips its face
  *  while it grows from the orb, and a focus that scrolled the field into view
  *  would slide the ghost out of the orb. */
@@ -287,6 +290,17 @@ function readUnsentWords(): string {
 
 export function useDesktopAgentPanel() {
   const bridge = desktopAgentBridge()
+  /** The panel has been in the person's view. The app also loads its page hidden, ahead of the
+   *  first shortcut: such a page opens no chat, which would mark it read on every device, and
+   *  leaves the draft stored. The page asks, since a notice sent as it loads can come late. An app
+   *  that cannot say so counts as showing it. */
+  const [seen, setSeen] = useState(!bridge?.isPanelShown)
+  useEffect(() => {
+    if (!bridge?.isPanelShown) return
+    const shown = () => setSeen(true)
+    bridge.isPanelShown().then(yes => { if (yes) shown() }, shown)
+    return bridge.onPanelShown?.(shown)
+  }, [bridge])
   const dispatch = useAppDispatch()
   const store = useAppStore()
   const queryClient = useQueryClient()
@@ -314,7 +328,7 @@ export function useDesktopAgentPanel() {
   const readRun = read?.run.state ?? (askedSlot ? 'running' : 'idle')
 
   const onSessionGone = useCallback(() => { void refetchState() }, [refetchState])
-  const own = useOwnSlotChat({ slotKey: slot || null, onSessionGone })
+  const own = useOwnSlotChat({ slotKey: slot || null, onSessionGone, active: seen })
 
   const messages = useAppSelector(s => (slot ? selectSlotMessages(s, slot) : null))
   const toolLog = useAppSelector(s => (slot ? selectSlotToolLog(s, slot) : NO_LOG))
@@ -328,8 +342,14 @@ export function useDesktopAgentPanel() {
    *  render: a render that skipped a pending update would hand back words the
    *  field already let go of. */
   const textRef = useRef(text)
+  /** The request field while one is mounted. */
+  const fieldEl = useRef<HTMLInputElement | null>(null)
+  /** The field holds a draft the page came with, also with words added to it out of sight, and
+   *  nobody may have seen it: until the field changes in the person's sight, or is emptied. */
+  const unseenDraft = useRef(text !== '')
   const setText = useCallback((next: string | ((prev: string) => string)) => {
     const value = typeof next === 'function' ? next(textRef.current) : next
+    if (value === '' || inSight(fieldEl.current)) unseenDraft.current = false
     textRef.current = value
     setTextState(value)
   }, [])
@@ -347,33 +367,37 @@ export function useDesktopAgentPanel() {
    *  waits here, or on the shell, the summon or `ask`, sends nothing and its
    *  words come back into the field. */
   const utterances = useRef<{ words: string; meant: () => boolean }[]>([])
-  // The words a previous document parked are this one's now, so no later
-  // document takes them again; this one parks its own as it goes away. A page
-  // shown again from the back/forward cache still holds them in its field.
   const freshRef = useRef(false)
   /** The panel went while its page stays: words handed back later go to the panel that
    *  came since, or are parked, before the phrases said after them, which it parked. */
   const goneRef = useRef<ParkedPhrases | null>(null)
+  // The words a previous document parked are this one's once the person sees them,
+  // so no later document takes them again; this one parks its own as it goes
+  // away. A page shown again from the back/forward cache still holds them in its
+  // field.
   useEffect(() => {
-    goneRef.current = null
+    if (!seen) return
     const take = () => {
       safeRemoveItem(UNSENT_WORDS_STORAGE_KEY)
       safeRemoveItem(UNSENT_NEW_CHAT_STORAGE_KEY)
     }
     take()
+    const unpark = (e: PageTransitionEvent) => { if (e.persisted) take() }
+    window.addEventListener('pageshow', unpark)
+    return () => window.removeEventListener('pageshow', unpark)
+  }, [seen])
+  useEffect(() => {
+    goneRef.current = null
     const park = (words: string) => {
       if (!words.trim()) return
       safeSetItem(UNSENT_WORDS_STORAGE_KEY, words)
       if (freshRef.current) safeSetItem(UNSENT_NEW_CHAT_STORAGE_KEY, '1')
     }
-    const unpark = (e: PageTransitionEvent) => { if (e.persisted) take() }
     const waiting = () => utterances.current.map(u => u.words)
     const leave = () => park(withPhrases(draftRef.current(), [...steerGoing.current.split('\n'), goingRef.current, ...waiting()]))
     window.addEventListener('pagehide', leave)
-    window.addEventListener('pageshow', unpark)
     return () => {
       window.removeEventListener('pagehide', leave)
-      window.removeEventListener('pageshow', unpark)
       // The panel can also go while its page stays: its feature preview was turned off.
       // A request on its way outlives it, and gives its words back itself.
       const said = waiting()
@@ -404,8 +428,6 @@ export function useDesktopAgentPanel() {
   /** New was pressed: the feed is empty and the next ask starts a new chat. */
   const [fresh, setFresh] = useState(() => safeGetItem(UNSENT_NEW_CHAT_STORAGE_KEY) === '1')
   freshRef.current = fresh
-  /** The request field while one is mounted. */
-  const fieldEl = useRef<HTMLInputElement | null>(null)
   /** A focus asked for the field that no field has taken yet: the face that
    *  shows the field may mount only after the ask (a summons from the mark),
    *  and then the field takes it as it mounts. */
@@ -569,10 +591,13 @@ export function useDesktopAgentPanel() {
   /** An utterance's end: the hands-free session's while one is open, else the
    *  field's send. */
   const endpointRef = useRef<(nextBegan?: boolean) => void>(() => submitRef.current())
+  const [ownDraft] = useState(newOwnDraft)
+  useOwnDraft(ownDraft, slot, text)
   const voice = useComposerVoice({
     sessionId: slot || null,
     inputRef: textRef,
     setInput: setText,
+    own: ownDraft,
     onAutoSubmit: nextBegan => endpointRef.current(nextBegan),
   })
   const { disarmForSend, stopVoice, startVoice, sendWaits } = voice
@@ -599,7 +624,12 @@ export function useDesktopAgentPanel() {
   /** The shortcut sent a capture while the field was off the screen. */
   const spokenOnlyRef = useRef(false)
   /** The person can see the field, and any draft in it. */
-  const fieldInView = useCallback(() => fieldEl.current !== null && !fieldEl.current.closest(HIDES_FIELD), [])
+  const fieldInView = useCallback(() => inSight(fieldEl.current), [])
+  const enterOnceShown = useEnterOnceShown({
+    inView: fieldInView,
+    words: useCallback(() => textRef.current, []),
+    send: useCallback(() => submitRef.current(), []),
+  })
   const sendSpokenRef = useRef<() => void>(() => {})
   endpointRef.current = nextBegan => {
     if (sessionOpen()) sessionEndpoint(nextBegan === true)
@@ -622,6 +652,18 @@ export function useDesktopAgentPanel() {
   /** Words the shortcut sent that still wait for the end of their transcript: on their way too. */
   const lastWrite = sendsHeard && !live && !listening && voice.voice.streamEnabled && !voice.editedDuringCapture ? voice.lastWrite() : null
   const waitingWords = lastWrite?.value === text ? lastWrite.words.trim() : ''
+  /** They wait for the end of their transcript, before the send itself. */
+  const wordsWait = waitingWords !== ''
+  /** Enter in the field sends its words, once the person can see them (`useEnterOnceShown`). It
+   *  sends nothing while other words stand in the field's place, nor, before the field shows,
+   *  what still holds a draft that nobody may have seen. */
+  const enter = useCallback(() => {
+    const field = fieldEl.current
+    if (!field || wordsWait) return
+    enterOnceShown.callOff()
+    if (fieldInView()) submitRef.current()
+    else if (!field.closest(`[${OUT_OF_VIEW_ATTR}]`) && !unseenDraft.current) enterOnceShown.wait(field)
+  }, [wordsWait, enterOnceShown, fieldInView])
   const liveRef = useRef(live)
   liveRef.current = live
   /** The field's next words are a request, also one that joins sub-agents at work, and no steer. */
@@ -692,6 +734,7 @@ export function useDesktopAgentPanel() {
    *  sent (`onShellStop`) is only this, since the shell sent the request. */
   const stopLocally = useCallback(() => {
     stopCountRef.current += 1
+    enterOnceShown.callOff()
     // Words still being written down stay in the field.
     if (sendWaits()) {
       stopVoice()
@@ -705,7 +748,7 @@ export function useDesktopAgentPanel() {
     if (!liveRef.current && !sendingRef.current) return
     stopPressedRef.current = true
     setStopping(true)
-  }, [endListening, slot, sendWaits, stopVoice])
+  }, [enterOnceShown, endListening, slot, sendWaits, stopVoice])
 
   /** The panel's own Stop: its one stop request. */
   const stop = useCallback(async () => {
@@ -754,8 +797,9 @@ export function useDesktopAgentPanel() {
    *  already left the voice input, so the next capture keeps running. `meant`:
    *  the listening session that heard them still holds; once it no longer
    *  does, a send still waiting sends nothing and the words come back.
-   *  `clicked`: a card's answer, not the person's own words, so the agent does it. */
-  const sendRequest = useCallback(async (message: string, fromField: boolean, opts?: { keepCapture?: boolean; meant?: () => boolean; clicked?: boolean }) => {
+   *  `clicked`: a card's answer, not the person's own words, so the agent does it.
+   *  `typed`: the person's own words, typed or spoken (`SendTurnOptions.typed`). */
+  const sendRequest = useCallback(async (message: string, fromField: boolean, opts?: { keepCapture?: boolean; meant?: () => boolean; clicked?: boolean; typed?: string }) => {
     if (!message) return
     if (sendingRef.current) {
       if (!fromField) handBack(message)
@@ -884,7 +928,7 @@ export function useDesktopAgentPanel() {
       setUnseen({ slot: target, id: sendId, stops: answer.stops })
       const onOut = (out: boolean) => { goingRef.current = out ? '' : message }
       onOut(false)
-      const receipt = await sendTurn({ message, slot: target, meta: { sendId }, stopHold, wanted: meant, onOut })
+      const receipt = await sendTurn({ message, slot: target, meta: { sendId }, stopHold, wanted: meant, onOut, typed: opts?.typed })
       onOut(true)
       // Only a late answer leaves it open.
       if (receipt.status !== 'response-late' || receipt.unsent) setUnseen(null)
@@ -1001,13 +1045,19 @@ export function useDesktopAgentPanel() {
     })
   }, [slot, store, handBack, setText, giveBackWaiting])
 
+  /** `event` left `value` in the field. */
+  const edited = (event: Event, value: string) => {
+    if (isOwnInput(event)) ownDraft.edit(textRef.current, value)
+    setText(value)
+    voice.noteComposerValue(value)
+  }
   /** The field's words: steered into the run's turn while that turn runs, so
    *  the person can guide it, and otherwise sent as a request. */
   const submit = useCallback(() => {
     const message = textRef.current.trim()
     if (message && slot && liveRef.current && selectSlotTurnRunning(store.getState(), slot)) return steer(message, true)
-    return sendRequest(message, true)
-  }, [sendRequest, steer, slot, store])
+    return sendRequest(message, true, { typed: ownDraft.of(textRef.current) })
+  }, [sendRequest, steer, slot, store, ownDraft])
   submitRef.current = () => { void submit() }
   /** The words a capture heard, without the draft they joined: taken out of a
    *  field the person could not see, and sent or steered. A field someone else
@@ -1026,7 +1076,7 @@ export function useDesktopAgentPanel() {
     }
     setText(heard.from)
     if (slot && liveRef.current && selectSlotTurnRunning(store.getState(), slot)) void steer(words, false)
-    else void sendRequest(words, false)
+    else void sendRequest(words, false, { typed: heard.polished ? undefined : words })
   }
 
   /** Phrases wait for the answer to an approval card. */
@@ -1074,7 +1124,7 @@ export function useDesktopAgentPanel() {
         })
       } else {
         utterances.current.shift()
-        void sendRequest(words, false, { keepCapture: true, meant })
+        void sendRequest(words, false, { keepCapture: true, meant, typed: words })
       }
     }
     setSaidWaits(card)
@@ -1357,11 +1407,14 @@ export function useDesktopAgentPanel() {
   }, [focusRequest, summonNow])
 
   // The panel's window hid, whatever hid it (the agent turned off, the gateway
-  // no longer the app's, the panel's own hide, macOS): with nothing on screen
-  // to end it, the listening ends as Stop listening ends it. With no session a
-  // reply plays on, as it does once a finished run's mark fades and hides the
-  // window.
-  const onPanelHidden = stopListening
+  // no longer the app's, the panel's own hide, macOS): an Enter that waited for
+  // the field is off, and with nothing on screen to end it, the listening ends as
+  // Stop listening ends it. With no session a reply plays on, as it does once a
+  // finished run's mark fades and hides the window.
+  const onPanelHidden = useCallback(() => {
+    enterOnceShown.callOff()
+    stopListening()
+  }, [enterOnceShown, stopListening])
 
   // The app's shortcut, the Ask app's summon, a stop the shell sent, and the
   // panel's window hidden.
@@ -1468,8 +1521,7 @@ export function useDesktopAgentPanel() {
     sendsHeard,
     speaking,
     sending,
-    /** They wait for the end of their transcript, before the send itself. */
-    wordsWait: waitingWords !== '',
+    wordsWait,
     saidWaits,
     stopping,
     cardsOpen,
@@ -1485,7 +1537,7 @@ export function useDesktopAgentPanel() {
     setRunOpen,
     mode,
     toggleMode,
-    fieldInView,
+    enter,
     // What the shortcut does with nothing live: the field, or in voice mode a
     // listen (the voice failed face's Retry).
     startInput,
@@ -1493,7 +1545,7 @@ export function useDesktopAgentPanel() {
     stopReply,
     closePanel,
     text,
-    setText,
+    edited,
     error: error || (controlFailed && live ? i18nT('desktopAgent.panel.action_failed') : ''),
     /** The run ended because nobody could tell whether its sub-agents still worked. */
     helpersLost: reason === 'activity_unreadable' && !live && !fresh,

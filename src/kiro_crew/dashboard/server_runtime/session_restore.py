@@ -321,9 +321,12 @@ async def _restore_dashboard_sessions(
         # so a channel conversation started while the dashboard is open still shows
         # up without a restart. The task calls the partial-list finish after each
         # complete pass; nothing on the boot path waits for that pass.
-        if cfg.dashboard.surface_channel_sessions:
+        # Read live: a change saved while the restore ran is the one in force, and
+        # the applier leaves a change made before this point to it.
+        dashboard_now = channel_slots.live_dashboard(cfg.dashboard)
+        if dashboard_now.surface_channel_sessions:
             _chan_reconciler = asyncio.create_task(
-                channel_slots.channel_slot_reconciler(state, cfg.dashboard.restore_window_minutes)
+                channel_slots.channel_slot_reconciler(state, dashboard_now.restore_window_minutes)
             )
             state._channel_slot_reconciler = _chan_reconciler  # prevent GC
             reconciler_started = True

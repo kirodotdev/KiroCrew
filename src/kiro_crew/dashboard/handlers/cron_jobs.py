@@ -1891,6 +1891,15 @@ async def api_cron_update(request: web.Request) -> web.Response:
     # job does turns it off in the same write, as the MCP ``cron_update`` tool does.
     if request.get("app") and _APP_AUTO_RESETTING_FIELDS.intersection(kwargs):
         kwargs["approval_mode"] = ""
+    from kiro_crew.dashboard.handlers.change_cards import is_admitted_card_step
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+    from kiro_crew.dashboard.owner_identity import is_host_owner_dashboard_request
+
+    # The owner's own edit of a routine's words or time leaves it their routine. An update card
+    # is an agent's edit, which the owner only allowed.
+    own_hand = not (relayed_by_pane(request) or is_admitted_card_step(request))
+    if own_hand and is_host_owner_dashboard_request(request):
+        kwargs["by_owner"] = True
     try:
         job = await _persist_holding_folder(
             state,
