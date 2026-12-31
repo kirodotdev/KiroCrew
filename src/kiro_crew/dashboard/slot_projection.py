@@ -817,7 +817,8 @@ class SlotProjection:
             # /api/mcp/probe answer questions about the host, this answers one
             # about this session, and conflating them is what let a dashboard
             # look like it had confirmed a server the session never mounted.
-            "mcp_report": slot.mcp_report_payload(),
+            # The panel's copy: a named start failure's row text and detail.
+            "mcp_report": slot.mcp_report_panel_payload(),
             "has_options": has_options,
             "options_ts": options_ts,
             "options": list(summary.options),

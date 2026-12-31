@@ -109,6 +109,7 @@ class ProcessView:
 
     children: Callable[[int], list[int]]
     cmdline: Callable[[int], bytes]
+    #: What *pid* adds to its tree's size: on Linux its share of shared pages (PSS).
     rss_mb: Callable[[int], float]
     start_id: Callable[[int], str | None]
     #: ``(pid, start_id)`` of each detached leftover, read with the session listing.
@@ -137,7 +138,8 @@ class Member:
     #: The basenames of argv0 and argv1, each cut to 15 bytes as the kernel's ``comm``
     #: is: a script run through its shebang has its own name as ``comm``.
     names: tuple[str, ...]
-    rss_mb: int
+    #: Not rounded: many small shares are summed again when a tree cannot be re-read.
+    rss_mb: float
 
 
 @dataclass(frozen=True)
@@ -212,6 +214,16 @@ def _rss_mb(pid: int) -> float:
     from kiro_crew.session_pid_rss import _process_mb
 
     return float(_process_mb(pid))
+
+
+def _linux_pss_mb(pid: int) -> float:
+    """*pid*'s proportional set size, or its resident size where that cannot be read.
+
+    A tree's members are summed, and resident pages count a page the members share once
+    in each of them, so a forked tree would read several times what stopping it frees.
+    """
+    kb = platform_compat._proc_pss_kb(pid)
+    return kb / 1024 if kb >= 0 else _rss_mb(pid)
 
 
 #: The variable kiro-cli sets on the commands its shell tool runs and on no MCP server
@@ -376,7 +388,7 @@ def host_view() -> ProcessView | None:
         return ProcessView(
             children=lambda pid: list(child_map.get(pid, ())),
             cmdline=_pid_cmdline,
-            rss_mb=_rss_mb,
+            rss_mb=_linux_pss_mb,
             start_id=platform_compat.get_process_start_id,
             leftovers=lambda root: _linux_leftovers(root, child_map),
             parent_of=platform_compat.parent_pid,
@@ -696,7 +708,7 @@ def _measure(
         heaviest = max(order, key=lambda pid: sizes[pid])
         label = _safe_label(_work_orphan_basename(cmd(heaviest)))
     members = tuple(
-        Member(pid, starts[pid] or "", _comm_names(cmd(pid)), int(sizes[pid])) for pid in order
+        Member(pid, starts[pid] or "", _comm_names(cmd(pid)), sizes[pid]) for pid in order
     )
     return Candidate(
         session_key=key,

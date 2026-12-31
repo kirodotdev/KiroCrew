@@ -215,7 +215,7 @@ export function useCommandBarOverlayActivation({
               // With the opt-out the reducer keeps the fresh slot selected atomically,
               // so the rejection needs no repair from here and stays ignored: the
               // activation held either way.
-              await dispatch(switchSlot({ key: slot.key, keepTargetOnMissing: true }))
+              await dispatch(switchSlot({ key: slot.key, keepTargetOnMissing: true, leaveSplit: true }))
                 .unwrap()
                 .catch(() => {})
               // Re-checked: the switch is another await, and the bar is still

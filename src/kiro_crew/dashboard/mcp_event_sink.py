@@ -86,6 +86,7 @@ def _permitted_for(
         *,
         audit: bool = False,
         to: Optional[str] = None,
+        tool: Optional[str] = None,
     ) -> Optional[bool]:
         """The ``mcp`` ceiling for *server* with the maker's own agent and app, the ones it
         subscribed under (*binding*), so a row is judged as its maker whatever tab is open
@@ -120,7 +121,7 @@ def _permitted_for(
         from kiro_crew.dashboard.mcp_owned_watch import owned_watch_permitted
 
         return await owned_watch_permitted(
-            state(), session_key, server, agent, app, audit=audit, to=to
+            state(), session_key, server, agent, app, audit=audit, to=to, tool=tool
         )
 
     return permitted
@@ -235,6 +236,10 @@ async def start_mcp_events(
         gone=_gone_for(lambda: orch.dashboard_state),
         async_send=inbox,
         on_watch_stop=mcp_watch_turns.stop_notice(orch),
+        on_watch_notice=mcp_watch_turns.watch_notice(orch),
+        compose_wake=mcp_watch_turns.wake_body,
+        turn_running=mcp_watch_turns.holds,
+        on_watch_ended=mcp_watch_turns.watch_ended,
     )
     holders = EventHolders(
         socket_path,
@@ -252,7 +257,11 @@ async def start_mcp_events(
     # the one observer pair the process keeps: bound first, as a start sends the wakes
     # its outbox kept.
     try:
-        await mcp_watch_turns.bind(source)
+        await mcp_watch_turns.bind(
+            source,
+            store_path(home).parent / mcp_watch_turns.ENDS_FILE,
+            mcp_watch_turns.held_notice(orch),
+        )
         await source.start()
         await bots.start()
     except BaseException:

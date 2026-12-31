@@ -506,15 +506,15 @@ def _task_dir(tid: int) -> str:
 def _redact_frame(filename: str, lineno: int, funcname: str) -> str:
     """One frame as ``file:line:func``, path-shortened and scrubbed.
 
-    Both passes matter. :func:`~kiro_crew.perf_sampler.shorten_frame_paths`
+    Both passes matter. :func:`~kiro_crew.perf_sampler.path_tail`
     removes the absolute prefix, which carries the operator's home directory and
     therefore their username; :func:`~kiro_crew.perf_sampler.sanitize_profile`
     catches a credential or URL that reached a path or a function name. A frame
     is code, so a hit is unlikely — but this output leaves the process, and the
     cost of scrubbing text this short is nil.
     """
-    raw = f"({filename}:{lineno}):{funcname}"
-    return perf_sampler.sanitize_profile(perf_sampler.shorten_frame_paths(raw))
+    raw = f"({perf_sampler.path_tail(filename)}:{lineno}):{funcname}"
+    return perf_sampler.sanitize_profile(raw)
 
 
 #: The ``security`` package's folder. A thread busy masking text shows a frame of the

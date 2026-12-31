@@ -274,6 +274,7 @@
       "runtime/update/mac-switch.py",
       "update-logger.js",
       "bundle-location.js",
+      "translocated-start.js",
       "mac-launch-services.js",
       "gateway-auth-hint.js",
       "blocking-prompt.js",

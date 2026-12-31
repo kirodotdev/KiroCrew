@@ -89,6 +89,7 @@ def add_job(
     person_owner: bool = False,
     works_in_apps: bool = False,
     owner_grant: tuple[str, str] = ("", ""),
+    hook: str = "",
 ) -> CronJob:
     """Add a new job. Provide one of ``every_secs``, ``at_ts``, or ``cron_expr``.
 
@@ -149,6 +150,7 @@ def add_job(
         timeout_secs=timeout_secs,
         auto_pause_after_failures=auto_pause_after_failures,
         alert_after_failures=alert_after_failures,
+        hook=hook,
     )
     # Only MCP ``cron_add`` knows this. A key, not a flag: a moved session_key voids it.
     if person_owner:
@@ -396,6 +398,7 @@ async def add_job_async(
     channel_type: str = "",
     target_id: str = "",
     crew_api_conversation: str = "",
+    hook: str = "",
 ) -> CronJob:
     """Event-loop-safe :meth:`add_job`: the lock+save runs off the loop.
 
@@ -449,6 +452,7 @@ async def add_job_async(
         timeout_secs=timeout_secs,
         auto_pause_after_failures=auto_pause_after_failures,
         alert_after_failures=alert_after_failures,
+        hook=hook,
     )
     # Dashboard-only template provenance. Set on the freshly-built job
     # BEFORE the off-loop persist -- the object has no other reference yet,

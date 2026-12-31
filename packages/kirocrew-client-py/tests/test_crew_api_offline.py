@@ -244,6 +244,14 @@ def test_a_success_body_off_the_spec_is_reported_as_such() -> None:
         api.list_models(crew)
 
 
+def test_settings_from_a_gateway_without_the_change_route_still_read() -> None:
+    row = {"value": "auto", "saved": None, "source": "default", "restart_pending": False}
+    crew = _crew(lambda request: httpx.Response(200, json={"settings": {"agent.model": row}}))
+    read = api.get_owner_settings(crew)
+    assert read.version is None
+    assert read.settings["agent.model"].writable is None
+
+
 def test_stream_response_asks_for_a_stream_and_parses_each_event() -> None:
     sse = (
         ": keep-alive\n\n"
@@ -361,6 +369,26 @@ def test_a_chat_message_sends_the_text_and_the_key_and_reads_the_202() -> None:
     assert (request.method, request.url.path) == ("POST", "/v1/crew/chats/chat_1/messages")
     assert request.headers["idempotency-key"] == "key-1"
     assert json.loads(request.content) == {"text": "hello"}
+
+
+def test_a_message_can_wait_and_be_taken_back() -> None:
+    seen: list[httpx.Request] = []
+    message = "msg_" + "0" * 32
+    queued = {"id": message, "chat": "chat_" + "0" * 32, "object": "chat.message"}
+    answers = [
+        httpx.Response(202, json={**queued, "status": "queued", "response_id": None}),
+        httpx.Response(200, json={"id": message, "object": "chat.queued_message", "deleted": True}),
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return answers[len(seen) - 1]
+
+    crew = _crew(handler, token="tok-1")
+    api.create_chat_message(crew, "chat_1", {"text": "hello", "when_busy": "queue"})
+    assert api.delete_queued_chat_message(crew, "chat_1", message).deleted is True
+    assert json.loads(seen[0].content) == {"text": "hello", "when_busy": "queue"}
+    assert (seen[1].method, seen[1].url.path) == ("DELETE", f"/v1/crew/chats/chat_1/queue/{message}")
 
 
 def test_an_inbound_webhook_is_created_and_rotated_and_the_secrets_are_read() -> None:

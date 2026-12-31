@@ -49,6 +49,8 @@ logger = logging.getLogger(__name__)
 POLLED_KINDS = (SOURCE_MCP, SOURCE_WATCH)
 #: Called once a watch row stops, with the row and its stopped ``MonitorState``.
 WatchStopped = Callable[[dict[str, Any], Any], Awaitable[None]]
+#: Writes one line to a watch row's chat transcript, costing no turn.
+WatchNotice = Callable[[dict[str, Any], str], Awaitable[None]]
 
 #: ``events/list`` answers the agent reads (design §12.3).
 SERVERS_PER_PAGE = 50
@@ -167,7 +169,13 @@ def unsigned_event(
 
 
 async def _always(
-    session_key: str, server: str, binding: Binding, *, audit: bool = False, to: Any = None
+    session_key: str,
+    server: str,
+    binding: Binding,
+    *,
+    audit: bool = False,
+    to: Any = None,
+    tool: Optional[str] = None,
 ) -> Optional[bool]:
     return True
 
@@ -464,9 +472,24 @@ class McpSource(WatchRows):
         clock: Callable[[], float] = time.monotonic,
         async_send: Optional[AsyncSend] = None,
         on_watch_stop: Optional[WatchStopped] = None,
+        on_watch_notice: Optional[WatchNotice] = None,
+        fetch_reading: Optional[Callable[[str], Awaitable[Any]]] = None,
+        compose_wake: Optional[Callable[[str, str], Awaitable[str]]] = None,
+        turn_running: Optional[Callable[[str, str], bool]] = None,
+        on_watch_ended: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
     ) -> None:
+        from kiro_crew.events import pr_watch_gated
+
         self._events = events
         self._on_watch_stop = on_watch_stop
+        self._on_watch_notice = on_watch_notice
+        self._fetch_reading = fetch_reading or pr_watch_gated.fetch_reading
+        #: Builds a gated wake's body; the gateway passes the loop's composer in.
+        self._compose_wake = compose_wake
+        #: Whether a watch wake's turn still runs here; the gateway passes its turn facts.
+        self._turn_running = turn_running
+        #: Told when a gated watch row ends, however it ends (``WatchRows._watch_ended``).
+        self._on_watch_ended = on_watch_ended
         self._async_send = async_send
         self._build = build_event
         self._permitted = permitted
@@ -520,7 +543,12 @@ class McpSource(WatchRows):
             monitor = pr_watch.watch_of(row["state"])
             if monitor is None:
                 return "a wake was dropped: the watch row holds no watch"
-            text = pr_watch.wake_text(row["id"], monitor, body["wake"], now=self._now())
+            given = body["wake"].get("text")
+            text = (
+                given
+                if isinstance(given, str) and given
+                else pr_watch.wake_text(row["id"], monitor, body["wake"], now=self._now())
+            )
             payload = {"server": source["server"], "event": source["event"], "watch": row["id"]}
             occurrence = str(body["wake"]["occurrence"])
         elif "notice" in body:
@@ -696,7 +724,12 @@ class McpSource(WatchRows):
             await self._end(current)
             return None
         allowed = await self._permitted(
-            session_key, server, _binding_of(current), audit=True, to=current["to"]
+            session_key,
+            server,
+            _binding_of(current),
+            audit=True,
+            to=current["to"],
+            **_tool_of(current),
         )
         if allowed is False:
             async with self._lock(current["id"]):
@@ -752,13 +785,16 @@ class McpSource(WatchRows):
 
     # -- what the agent asks ----------------------------------------------
 
-    async def _allowed(self, session_key: str, server: str, binding: Binding) -> None:
-        allowed = await self._permitted(session_key, server, binding, audit=True)
+    async def _allowed(
+        self, session_key: str, server: str, binding: Binding, *, tool: Optional[str] = None
+    ) -> None:
+        kw = {"tool": tool} if tool else {}
+        allowed = await self._permitted(session_key, server, binding, audit=True, **kw)
         if allowed is not True:
             raise Refused("denied", f"the policy does not let this session use {server!r} now")
 
     def _hold_check(
-        self, session_key: str, server: str, binding: Binding
+        self, session_key: str, server: str, binding: Binding, *, tool: Optional[str] = None
     ) -> Callable[[], Awaitable[Optional[bool]]]:
         """One call's own policy question, asked again before a holder starts or
         reconnects for it, each answer recorded in the SEL trail. Each call's is its own
@@ -766,7 +802,8 @@ class McpSource(WatchRows):
 
         async def still_allowed() -> Optional[bool]:
             # Asked only before a start or a reconnect, so each answer is recorded.
-            return await self._permitted(session_key, server, binding, audit=True)
+            kw = {"tool": tool} if tool else {}
+            return await self._permitted(session_key, server, binding, audit=True, **kw)
 
         return still_allowed
 
@@ -780,6 +817,7 @@ class McpSource(WatchRows):
         find: Optional[str] = None,
         until: Optional[Callable[[list[dict[str, Any]]], bool]] = None,
         checked: bool = False,
+        tool: Optional[str] = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         """*server*'s ``events/list`` and whether it was read to its end, read on this
         session's own holder after the policy said yes (*checked*: the caller just asked
@@ -788,9 +826,9 @@ class McpSource(WatchRows):
         With *keep* (the caller's own hold check) the holder stays held for the caller,
         which releases it with that check."""
         if not checked:
-            await self._allowed(session_key, server, binding)
+            await self._allowed(session_key, server, binding, tool=tool)
         holders = self._held()
-        check = keep or self._hold_check(session_key, server, binding)
+        check = keep or self._hold_check(session_key, server, binding, tool=tool)
         # The call's own question is asked again before the holder registers or
         # reconnects for it: a hold is no grant of its own.
         holder = await holders.ensure(session_key, server, fresh=True, hold=True, check=check)
@@ -798,7 +836,7 @@ class McpSource(WatchRows):
         try:
             await holder.wait_live(LIVE_WAIT_SECS if keep else LIST_WAIT_SECS)
             # A live holder may be another call's or a row's: this caller is asked again.
-            await self._allowed(session_key, server, binding)
+            await self._allowed(session_key, server, binding, tool=tool)
             listed = await holder.list_events(
                 find=find,
                 until=until,
@@ -928,11 +966,14 @@ class McpSource(WatchRows):
         binding: Binding,
         *,
         keep: Optional[Callable[[], Awaitable[Optional[bool]]]] = None,
+        tool: Optional[str] = None,
     ) -> dict[str, Any]:
         from kiro_crew.mcp_gateway.event_holder import NotAttached
 
         try:
-            listed, whole = await self._listing(session_key, server, binding, keep=keep, find=event)
+            listed, whole = await self._listing(
+                session_key, server, binding, keep=keep, find=event, tool=tool
+            )
         except NotAttached as exc:
             raise Refused("server_not_attached", _cut(str(exc), REASON_MAX_CHARS)) from None
         except Refused:
@@ -979,8 +1020,11 @@ class McpSource(WatchRows):
         registered; a no leaves no new row and no poll.
         """
         # Held from the listing on; released, or kept up by the row it now carries.
-        check = self._hold_check(session_key, server, binding)
-        entry = await self._entry(session_key, server, event, binding, keep=check)
+        # A watch row is judged by the tool that armed it (``mcp_owned_watch``).
+        tool = (state or {}).get("tool") if kind == SOURCE_WATCH else None
+        tool = tool if isinstance(tool, str) else None
+        check = self._hold_check(session_key, server, binding, tool=tool)
+        entry = await self._entry(session_key, server, event, binding, keep=check, tool=tool)
         try:
             return await self._subscribe(
                 session_key,
@@ -1023,6 +1067,10 @@ class McpSource(WatchRows):
         push = "push" in (entry.get("delivery") or [])
         # A watch on the same arguments is its own row, never a plain one made over.
         named = event if kind == SOURCE_MCP else f"{kind}/{event}"
+        policy = (initial or {}).get("policy")
+        if kind == SOURCE_WATCH and isinstance(policy, str) and policy:
+            # A gated watch and a typed one on the same pull request are two rows.
+            named = f"{named}/{policy}"
         row_id = row_id_of(session_key, to, server, named, digest)
         holder = await self._held().ensure(session_key, server)
         try:
@@ -1240,12 +1288,15 @@ class McpSource(WatchRows):
                 self.holders.remove(row["id"])
                 self._release_later(row)
         if source_kind(row) == SOURCE_WATCH:
-            from kiro_crew.events import pr_watch
+            from kiro_crew.events import pr_watch, pr_watch_gated
 
             pr_watch.release(row.get("state") or {})
+            pr_watch_gated.release(row.get("state") or {})
         self._checked.pop(row["id"], None)
         self._audited.pop(row["id"], None)
         self._drained.pop(row["id"], None)
+        if source_kind(row) == SOURCE_WATCH and not _terminal(row):
+            await self._watch_ended(row)
 
     # -- what the holders hand over (``EventListener``) --------------------
 
@@ -1307,11 +1358,11 @@ class McpSource(WatchRows):
             fresh or checked is None or now - self._audited.get(row_id, -1e18) >= AUDIT_RENEW_SECS
         )
         allowed = await self._permitted(
-            row["made_by"], server, _binding_of(row), audit=renew, to=row["to"]
+            row["made_by"], server, _binding_of(row), audit=renew, to=row["to"], **_tool_of(row)
         )
         if not renew and checked is not None and allowed != checked[1]:
             allowed = await self._permitted(
-                row["made_by"], server, _binding_of(row), audit=True, to=row["to"]
+                row["made_by"], server, _binding_of(row), audit=True, to=row["to"], **_tool_of(row)
             )
             renew = True
         if renew:
@@ -1414,7 +1465,43 @@ class McpSource(WatchRows):
             row = await asyncio.to_thread(self._events.get, row_id)
             if row is None or _terminal(row):
                 return True
-            if source_kind(row) == SOURCE_WATCH and (row["state"].get("accepted") or provider):
+            from kiro_crew.events import pr_watch_gated
+
+            if source_kind(row) == SOURCE_WATCH and pr_watch_gated.is_gated(row["state"]):
+                # A gated watch reads the pull request itself on each tick, so a failed
+                # poll of the server charges nothing; one that ends the subscription ends
+                # it, and a refusal of a row that never stored a page (a pull request
+                # already merged or closed) is the server's answer about the subscription.
+                if kind == ENDING:
+                    step = pr_watch_gated.ended(row["state"], f"provider_{provider or 'gone'}")
+                    if await self._apply_watch(row, step):
+                        return True
+                elif kind == REFUSED and not row["state"].get("accepted"):
+                    await self._stop(row, HEALTH_GONE, reason)
+                    pr_watch_gated.release(row["state"])
+                    return True
+                elif row["state"].get("accepted"):
+                    # Through an outage the row still ticks when due: its own read then
+                    # fails, which is the loop's fallback turn, and its runtime budget
+                    # still stops it. The holder's backoff below is kept.
+                    target = str((row["source"].get("arguments") or {}).get("url") or "")
+                    step = await pr_watch_gated.on_page(
+                        row["state"],
+                        [],
+                        target=target,
+                        now=self._now(),
+                        fetch=self._fetch_reading,
+                        compose=self._compose_wake,
+                        turn_running=self._turn_running_of(row["id"]),
+                    )
+                    if await self._apply_watch(row, step):
+                        return True
+                else:
+                    # No page was stored yet, so nothing is read; the budget still ends it.
+                    spent = pr_watch_gated.runtime_spent(row["state"])
+                    if spent is not None and await self._apply_watch(row, spent):
+                        return True
+            elif source_kind(row) == SOURCE_WATCH and (row["state"].get("accepted") or provider):
                 # A watch counts every failed read against its own provider-error
                 # budget, which decides whether it stops (``*provider*`` is the
                 # server's ``data.kind``); an error that ends the subscription is one.
@@ -1462,6 +1549,8 @@ class McpSource(WatchRows):
         if notice:
             self._send_soon(row["id"])
         self._release_later(row)
+        if source_kind(row) == SOURCE_WATCH:
+            await self._watch_ended(row)
 
     async def _polled_rows(self) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -1477,6 +1566,14 @@ class McpSource(WatchRows):
             self._spawn(
                 holders.release(row["made_by"], row["source"]["server"]), "events-mcp-release"
             )
+
+
+def _tool_of(row: dict[str, Any]) -> dict[str, str]:
+    """``{"tool": ...}`` for a watch row that names the tool that armed it, else ``{}``: a
+    row saved before a second tool could arm one is judged as ``monitor_watch``."""
+    state = row.get("state") if isinstance(row, dict) else None
+    tool = state.get("tool") if isinstance(state, dict) else None
+    return {"tool": tool} if source_kind(row) == SOURCE_WATCH and isinstance(tool, str) else {}
 
 
 def _wake_key(row: dict[str, Any]) -> str:

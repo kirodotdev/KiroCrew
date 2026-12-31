@@ -1050,6 +1050,32 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   the session took the event, and drops a re-delivered `eventId`. A gateway
   restart resumes from that cursor. When a harness speaks MCP Events the shim is
   the piece to remove; the server interface stays.
+- **Waiting messages start one turn together** (`channel_servers.join_waiting_messages`,
+  off by default; [the RFC](../../request-for-change/rfc-slack-v2-busy-chat-messages.md)).
+  On a Slack entry, a stream the shim opens at its start or after a held message
+  first asks `events/poll` (no nonce, nothing in it believed) for the ids of up to
+  `channel_servers.join_waiting_max_messages` messages that wait (5 by default, 1 to
+  50, clamped on load, read per stream open). When two or more wait, the shim
+  gathers those frames of the first read before it delivers any of them, and hands
+  them to `boot.deliver_group`; anything else on the stream (another event, a
+  heartbeat, the end) ends the gathering first, and a lone message is delivered at
+  once as before. `deliver_group` judges each message as `boot.deliver` does and
+  starts one turn with the longest run from the front that `boot._joins` lets share it:
+  one sender's messages in one thread, a conversation's top level counting as one
+  (the repository owner's ruling of 2026-12-30: one reply destination, one
+  `[SLACK SENDER]` block and one card line per turn, and no turn carries two senders'
+  permissions), with one mark, at most the count, and at most 8,000 characters of
+  message text (`shim.JOIN_TEXT_MAX`, the length after the 8,000 cut, before any
+  indent); a message over 2,000 characters (`shim.JOIN_LARGE_CHARS`) runs alone. The
+  message that would pass a bound is not cut: it starts the next turn. With the switch
+  on, a turn starts now or its messages wait in the server's queue (`admit`, never
+  the chat's own queue), and its text is `deliver.joined_text`'s: a line from the host
+  before two or more messages, and every line of a message after its first indented
+  by two spaces. The cursor moves past a turn's messages once it started; a refused
+  turn moves nothing. A message a Stop withdrew is in the shim's memory of taken
+  events, so it is left out of the turn the others start. The running turn's threads
+  are every message's own (`EventsShim._last_threads`), so a Stop in the thread of any
+  of them stops it. Off, each message starts its own turn as before.
 - **Whose message.** In plain words: while the Bot's chat is on Trust or YOLO,
   anyone on the Bot's allowed senders list can run tools with no approval, as
   the owner can from the dashboard. An id written in the list is followed
@@ -1688,6 +1714,9 @@ it keeps; the time lives in cron instead of the inbox store.
   characters each; a time once is 15 seconds to 365 days ahead. `SCHEDULE_SCHEMA` checks the
   arguments of `schedule` in the tool, and the route checks them again. Credentials and links
   that carry data out are redacted from the text before it is signed and stored.
+  The specs of the four crew conductors approve the three tools in advance
+  (`agent_parts/spec_grants.py`): they act on the caller's own chat only, and a patrol that
+  nobody watches must be able to end what it set.
   The answer of `schedule` names `cancel` and the id, because a model that loads tools by name
   has not seen `cancel` yet. For a `cron` rule it also says that the rule has no end date (one
   that names months comes back in later years) and that an end the user gave is a second,
@@ -1696,8 +1725,21 @@ it keeps; the time lives in cron instead of the inbox store.
   "remind me here" and "check this again here", once or repeating and in any language, in a
   dashboard chat to it (`mcp_cron_tool_list._wake_this_chat_hint`),
   because `schedule` starts the session's next turn in that chat, while an agent job's
-  results go to the bell or its own tab. The gateway's own
+  results go to the bell or its own tab. It names a `[Channel message]` as well (a Bot's
+  Slack conversation): "remind me in an hour" there is a `schedule` whose text names the
+  conversation, and the thread of a message in one, because a `cron_add` reminder rings the
+  bell and posts nothing in the chat app. The wake-up's own send is no reply, so
+  `reply_grant` does not cover it: on Normal it asks for a card, and on Trust it asks for
+  none only when the turn that set the schedule had the chat's Trust itself. A message its
+  server did not prove live (one read back from its own file after a restart) gives its
+  turn no such right, so a reminder set from it asks. The gateway's own
   name check of the cron tools (`_list_tool_names`) skips the config read this needs.
+- **A kept pause.** The gateway sets one such one-time schedule itself: the rest of a
+  conductor's `wait` that a queued message ended (`dashboard/kept_pause.py`,
+  [learn-cron-dashboard](learn-cron-dashboard.md), "A conductor's kept pause"). Its job is
+  named `pause …`, it is signed, sent, listed and cancelled as any other, and it counts to the
+  chat's 20. `ChatWakes.call_off` ends it for good: `quiet_state` then answers `gone`
+  for its event, so one that waits in the inbox is dropped too.
 - **When.** `scheduling/chat_wakes.py` runs a second cron engine (`CronService`) on a store of
   its own, `<data home>/channel-host/scheduling-store/`. Today's `<data home>/cron-store/crons.json` and
   its jobs are not read or written, an older build never opens the new store, and its jobs are
@@ -1855,6 +1897,21 @@ it keeps; the time lives in cron instead of the inbox store.
   chat's row carries the event id of every signed `kiro.*` event, so a store that hands it over
   again, also after its own 14-day window, starts no second turn. Other senders keep the
   delivery id, as above.
+- **Run now.** A person's Run now of a schedule (the engine's manual run, `run_trigger ==
+  "manual"`, from the nudge popover) is an occurrence of its own: its id ends in the time in
+  milliseconds (`manual_occurrence`, at or above `10**11`), which no scheduled occurrence (a
+  whole second) has, so a one-time schedule still wakes at its time and two presses in one
+  minute are two wakes. A quiet-time one comes at once (`released`), counts as a wake, and its
+  next deadline counts from its end, as a loop's Run now. While another wake of the job is
+  pending, a Run now sends no second event; when that one is a quiet-time wake still held
+  for quiet, the Run now releases it, so it comes at once. A Run now counts toward a
+  quiet-time schedule's wake limit. A one-time schedule's own time that comes while a Run now
+  of it is still pending sends that Run now again (its id, so the same delivery) and counts
+  as a skipped run before its time, so the schedule stays due for its own wake-up. A Run now's end
+  replaces the job's last ended id; a scheduled occurrence fired again after a restart then is
+  taken again by the inbox store's and the chat's dedupe, which keep the event id.
+  `ChatWakes.cancel` takes `actor` and `source` (the tool's are `agent`, `schedule tool`; the
+  popover's are the person and `dashboard`).
 - **Into the chat.** Each conversation (`Conversation`: the tab, its transcript and when that
   began) has an inbox, read by one task while something in it waits; after a start `backlog`
   says which. The reading is the Receiver's (`channel_host/wake_receiver.py`, `WakeReceiver`,
@@ -2487,8 +2544,9 @@ the base on.
 
 ## Settings
 
-The on/off switch is the Feature Preview above (default off); the section has no
-switch of its own. The config section keeps the name `channel_servers`: it
+The on/off switch is the Feature Preview above (default off). Inside it,
+`channel_servers.join_waiting_messages` (off) and `channel_servers.join_waiting_max_messages`
+(5, 1 to 50) join waiting Slack messages into one turn (Shim, above); both are read live. The config section keeps the name `channel_servers`: it
 predates the preview's rename to `slack_v2`, and live configs already carry it. `channel_servers.servers` is `restart=True`. An entry is `{command, env, account, bots, channel_type}`; `command[0]`
 must be an absolute path, names are plain (`[A-Za-z0-9._-]`, at most 64), and a
 bad entry is skipped with a warning that names the field, never a value.
@@ -2513,7 +2571,9 @@ message delivered under Trust or YOLO, its tool call at the approval card),
 sender's live message under Trust and YOLO, one not proven live, a sender heard
 only through `*`, a person or another bot, the bot turn limit, the look-alikes,
 the owner's label, the Slack line a card the turn waits on gets and the gates it asks),
-`test/test_channel_host_card_notice.py` (that line: once per card, only while its
+`test/test_channel_host_join_waiting.py` (waiting messages joined into one turn: the
+sender, thread and mark cuts, the count setting and the size bounds, the frames the
+shim gathers, a refused turn, a Stop), `test/test_channel_host_card_notice.py` (that line: once per card, only while its
 turn runs and for its own session, the title redacted and cut, the cap, a host-exec
 grant card, a question, a `request_approval` card that tells nothing),
 `test/test_bot_channels.py` (the Bots page

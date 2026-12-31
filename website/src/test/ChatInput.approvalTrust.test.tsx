@@ -8,6 +8,7 @@ import { COMMAND_WRAP } from '../components/chat-input/CuedScrollBox'
 import { renderWithProviders, renderHookWithProviders, createTestStore } from './helpers'
 import ChatInput from '../components/ChatInput'
 import { useToolApproval } from '../components/chat-input/approval'
+import { APPROVAL_FADE_LIMIT_MS, APPROVAL_SETTLE } from '../components/chat-input/ToolApprovalCard'
 import { api } from '../api/client'
 import { resolveApprovalRow, sseChatMessage } from '../store/chatSlice'
 import { SlotProvider } from '../providers/SlotContext'
@@ -1143,6 +1144,64 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(back.inert).toBe(false)
   })
 
+  it('one element fades out for every request in a row, so the last answer leaves no empty card', async () => {
+    // The presence that removes the card waits for each element that ever reported a
+    // fade-out. In a browser a replaced element reports after it is gone, and the card
+    // then never leaves. jsdom has no such late report, so what is pinned is the cause:
+    // the next request changes what the element holds, never the element.
+    const next = (n: number) => sseChatMessage({ slot: 'slot-1', role: 'permission', content: `Running: ls /${n}`, meta: { approval_id: `ap-${n}`, mid: `mid-${n}`, tool_input: `{"command":"ls /${n}"}`, is_shell: '1', full_command: `ls /${n}`, base_command: 'ls', trust_grantable: '1', tool_call_id: `tc-${n}` } })
+    const answered = (id: string) => resolveApprovalRow({ target: { origin: 'native', id: `ap-${id}`, slot: 'slot-1', mid: `mid-${id}` }, decision: 'approved' })
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    const card = screen.getByTestId('approval-card-motion')
+    await waitFor(() => expect(card).not.toHaveAttribute('data-settling'), CARD_FADE_SETTLED)
+    const first = screen.getByTestId('approval-command')
+    act(() => { store.dispatch(answered('123')) })
+    act(() => { store.dispatch(next(1)) })
+    expect(screen.getByTestId('approval-command')).toHaveTextContent('ls /1')
+    expect(screen.getByTestId('approval-card-motion')).toBe(card)
+    // The request itself is new, so it fades in from the start.
+    expect(first).not.toBeInTheDocument()
+    await waitFor(() => expect(card).not.toHaveAttribute('data-settling'), CARD_FADE_SETTLED)
+    act(() => { store.dispatch(answered('1')) })
+    await waitFor(() => expect(card).not.toBeInTheDocument(), CARD_FADE_SETTLED)
+  })
+
+  it('the card is visible exactly when it takes input, through every fade', async () => {
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    const card = screen.getByTestId('approval-card-motion')
+    const seen: string[] = []
+    const watch = new MutationObserver(() => { seen.push(`${card.style.opacity === '1'}/${!card.inert}`) })
+    watch.observe(card, { attributes: true })
+    onTestFinished(() => watch.disconnect())
+    expect([card.style.opacity, card.inert]).toEqual(['0', true])
+    await waitFor(() => expect(card).not.toHaveAttribute('data-settling'), CARD_FADE_SETTLED)
+    expect([card.style.opacity, card.inert]).toEqual(['1', false])
+    // Never a card that takes input while it is less than fully visible.
+    expect(seen).not.toContain('false/true')
+    seen.length = 0
+    act(() => { store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'mid-123' }, decision: 'approved' })) })
+    expect(card.inert).toBe(true)
+    await waitFor(() => expect(card).not.toBeInTheDocument(), CARD_FADE_SETTLED)
+    expect(seen.filter(s => s.endsWith('/true'))).toEqual([])
+  })
+
+  it('a page that runs no frames still shows a waiting card and removes an answered one', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    const card = screen.getByTestId('approval-card-motion')
+    expect([card.style.opacity, card.inert]).toEqual(['0', true])
+    act(() => { vi.advanceTimersByTime(APPROVAL_FADE_LIMIT_MS) })
+    expect([card.style.opacity, card.inert]).toEqual(['1', false])
+    act(() => { store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'mid-123' }, decision: 'approved' })) })
+    expect(card.inert).toBe(true)
+    act(() => { vi.advanceTimersByTime(APPROVAL_FADE_LIMIT_MS) })
+    expect(card).not.toBeInTheDocument()
+  })
+
   it('a queued request that takes the card in place waits for its own fade-in, so a double click cannot approve it', async () => {
     // Two requests queued: answering the first puts the second on the same
     // mounted card in the same render. The second click of a double click on
@@ -1161,6 +1220,27 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(next.inert).toBe(true)
     await waitFor(() => expect(screen.getByTestId('approval-card-motion')).not.toHaveAttribute('data-settling'), CARD_FADE_SETTLED)
     expect(screen.getByTestId('approval-card-motion').inert).toBe(false)
+  })
+
+  it('a request that takes the card just as the last fade-in is due waits for its own', async () => {
+    // The fade reads this clock, so its end is due exactly when the test says so, and
+    // the request changes before a frame reports it.
+    let now = performance.now()
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    onTestFinished(() => clock.mockRestore())
+    const state = stateWithApproval()
+    state.chat!.messages.push({ role: 'permission', content: 'Running: ls /var', meta: { approval_id: 'ap-456', request_id: 'req-456', mid: 'mid-456', tool_input: '{"command":"ls /var"}', is_shell: '1', full_command: 'ls /var', base_command: 'ls', trust_command_grantable: '1', trust_base_grantable: '1', trust_grantable: '1', tool_call_id: 'tc-2' } })
+    const store = createTestStore(state)
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    const card = screen.getByTestId('approval-card-motion')
+    await waitFor(() => { now += 10; expect(Number(card.style.opacity)).toBeGreaterThan(0) })
+    expect(card.inert).toBe(true)
+    now += APPROVAL_SETTLE.duration * 1000
+    await act(async () => { store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'mid-123' }, decision: 'approved' })) })
+    expect(screen.getByTestId('approval-command')).toHaveTextContent('ls /var')
+    expect([card.style.opacity, card.inert]).toEqual(['0', true])
+    await waitFor(() => { now += 100; expect(card.inert).toBe(false) })
+    expect(card.style.opacity).toBe('1')
   })
 
   it('the Trust menu re-cues its edge when a row grows at the menu\'s cap', () => {

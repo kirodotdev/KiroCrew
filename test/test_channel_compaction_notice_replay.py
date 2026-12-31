@@ -10,11 +10,13 @@ and one where the model then wrote text or ran a tool still gives up.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
 from channel_turn_fakes import (
     FakeSessions,
+    RecordingRenderer,
     ScriptedProvider,
     answer,
     compaction_status,
@@ -28,11 +30,13 @@ from channel_turns_helpers import spooled_fixture  # noqa: F401
 from channel_turns_helpers import _answer, _turns
 from slack_handler_helpers import _clean_approval_state  # noqa: F401
 from slack_handler_helpers import FakeSessionManager
+from test_claude_compaction_notice_once import _client, _text, _turn
 from test_slack_handler_turn_outcomes import _answered, _SequencedProvider
 
 from conftest import MockSlackClient
 from kiro_crew.acp.types import (
     EVENT_COMPACTION_STATUS,
+    EVENT_COMPLETE,
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_CALL,
     STOP_REASON_COMPACTION_FAILED,
@@ -155,3 +159,57 @@ class TestSlack:
         await handle_message(MockSlackClient(), sessions, "C1", "hello", "thread1", "msg1", "U1")
 
         assert provider.turns == 1
+
+
+#: A throttled compaction on claude-agent-acp 0.70.0, then Claude Code's own copy of
+#: its reason, which the adapter forwards under the SDK message that carried it.
+_COPY_REASON = "rate limit exceeded"
+#: What a channel posts for it: every chunk, the copy included.
+_COPY_POSTED = f"Compacting...\n\nCompacting failed: {_COPY_REASON}.{_COPY_REASON}."
+
+
+async def _claude_failure_with_its_copy() -> list[AcpEvent]:
+    """What ``ClaudeAcpClient`` yields for those frames on a session whose text named a
+    message, up to the end of the turn the backend then abandons."""
+    client = _client()
+    await _turn(client, [_text("ok", "msg_a")])  # the session's earlier answer
+    frames = [
+        _text("Compacting..."),
+        _text(f"\n\nCompacting failed: {_COPY_REASON}."),
+        _text(f"{_COPY_REASON}.", "881f0eb5-4043-4d4b-a4df-0898c8a12a10"),
+    ]
+    return [e for e in await _turn(client, frames) if e.kind != EVENT_COMPLETE]
+
+
+class TestClaudeCodesCopyOfTheReason:
+    """The copy is the command's own output, which a channel posts and counts as text
+    that landed, so the throttled compaction is not replayed."""
+
+    def test_the_channel_pipeline_posts_it_and_gives_up(self) -> None:
+        events = asyncio.run(_claude_failure_with_its_copy())
+        first = ScriptedProvider([*events, complete(STOP_REASON_COMPACTION_FAILED)], transient=True)
+        second = ScriptedProvider(answer())
+        renderer = RecordingRenderer()
+
+        _answer(_turns(FakeSessions(first, second)), renderer=renderer)
+
+        assert second.prompts == []
+        assert "".join(renderer.shown) == _COPY_POSTED
+        assert [done.stop_reason for done in renderer.done] == [STOP_REASON_COMPACTION_FAILED]
+
+    @pytest.mark.asyncio
+    async def test_slack_posts_it_and_gives_up(self) -> None:
+        abandoned = [
+            *await _claude_failure_with_its_copy(),
+            AcpEvent(kind="complete", stop_reason=STOP_REASON_COMPACTION_FAILED),
+        ]
+        provider = _SequencedProvider([abandoned, _answered()], transient=True)
+        slack = MockSlackClient()
+
+        await handle_message(
+            slack, FakeSessionManager(provider), "C1", "hello", "thread1", "msg1", "U1"
+        )
+
+        assert provider.turns == 1
+        updates = [args.get("text") for kind, args in slack.actions if kind == "update"]
+        assert updates[-1] == _COPY_POSTED

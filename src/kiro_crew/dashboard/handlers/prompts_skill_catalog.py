@@ -37,6 +37,7 @@ from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.loop_lock import LoopBoundLock
+from kiro_crew.skill_list_pool import skill_key_pool_off_loop, skill_list_pool_off_loop
 from kiro_crew.skill_trust import ReviewedProjectChanged as _ReviewedProjectChanged
 from kiro_crew.skill_trust import (
     TrustStoreFull,
@@ -61,6 +62,7 @@ from ._shared import (
     active_project_state,
     collect_skills_blocking,
     list_skill_tree,
+    project_adds_no_skills,
     read_bounded_json,
     read_skill_file,
     requesting_slot_project,
@@ -106,15 +108,31 @@ async def _assemble_skills_catalog(skills: Any, project_dir: Path | None) -> lis
     any reader wait on an unrelated catalog. That matters because assembly is not
     reliably sub-second -- it can run seconds long on large skills x agents
     catalogs -- so a shared lock would have handed a multi-project burst worse tail
-    latency than the base. A test pins the parallelism.
+    latency than the base. A test pins the parallelism. The skill list's own pool
+    is as wide as the discovery pool (``MAX_SKILL_LIST_WORKERS``).
 
     No work preservation when the leader disconnects: the assembly is awaited
     inline, so cancelling the leader makes the next waiter start over. That buys the
     removal of an in-flight task map and its cancellation bookkeeping.
 
+    A project the build would not read (:func:`project_adds_no_skills`: no
+    ``.kiro/skills`` and no agent mapping anchored in it) gets the projectless rows,
+    so it takes the projectless key. Each Bot works in its own folder, so this is
+    what lets a person clicking through their Bots share one scan, not run one each.
+    The key is settled on a pool of its own (``skill_key_executor``), never behind a
+    build, so a reader joins the build of its key already under way instead of
+    waiting for some build to end and then running its own. It is settled before
+    the build waits for a worker, so a project that gains ``.kiro/skills`` in that
+    window is served the projectless rows once; the next read settles it again.
+    Both pools are built off the event loop on first use.
+
     The rows are returned as-is, not copied, so a caller that mutates an entry in
     place must copy first.
     """
+    if project_dir is not None and await asyncio.get_running_loop().run_in_executor(
+        await skill_key_pool_off_loop(), project_adds_no_skills, project_dir
+    ):
+        project_dir = None
     key = (skills, str(project_dir) if project_dir is not None else "")
     with _catalog_lock:
         _catalog_waiters[key] = _catalog_waiters.get(key, 0) + 1
@@ -166,13 +184,15 @@ async def _assemble_skills_catalog_uncached(
     Runs the edition capability lookup async (on the loop, non-blocking), then
     offloads ALL blocking filesystem work — kirocrew ``list_skills()`` (os.walk +
     per-file frontmatter reads), package path globs, kiro per-skill resolve/read,
-    and the agent annotation — onto the dedicated DISCOVERY pool in one job. This
-    work would stall the event loop past the loop-stall watchdog (~25s) on large
-    skills×agents catalogs if run on-loop. Use the discovery pool (NOT
-    ``maintenance_executor``): this scan is browser-triggerable and can be
-    seconds-long, so the maintenance pool would let a few dashboard tabs occupy
-    the workers the orphan-reaper sweeps need to recover from a wedge (see
-    :mod:`kiro_crew.executors`).
+    and the agent annotation — onto the skill list's own pool in one job
+    (:mod:`kiro_crew.skill_list_pool`). The pool is built off the event loop on
+    first use. This work would stall the event loop past the loop-stall watchdog
+    (~25s) on large skills×agents catalogs if run on-loop. Not
+    ``maintenance_executor``: this scan is browser-triggerable and can be
+    seconds-long, so a few dashboard tabs would occupy the workers the
+    orphan-reaper sweeps need to recover from a wedge (see
+    :mod:`kiro_crew.executors`). Not the discovery pool either, whose short reads
+    (the agent catalog, agent folder checks) would wait behind a few long scans.
 
     PRESERVES THE BASE'S RECORDED DEFAULT. The base states, as a decision rather
     than an omission: "No result cache: the endpoint always reflects current
@@ -194,7 +214,7 @@ async def _assemble_skills_catalog_uncached(
         # package skills" rather than 500 the whole /api/skills endpoint.
         package_skills = []
     return await asyncio.get_running_loop().run_in_executor(
-        discovery_executor(),
+        await skill_list_pool_off_loop(),
         collect_skills_blocking,
         skills,
         package_skills,

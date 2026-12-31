@@ -325,11 +325,13 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.provider",
         "agent.reasoning_effort",
         "agent.refusal_fallback_model",
+        "agent.role_efforts.ask_panel",
         "agent.role_efforts.background",
         "agent.role_efforts.bot_background",
         "agent.role_efforts.optimizer",
         "agent.role_efforts.subagent",
         "agent.role_efforts.subagent_light",
+        "agent.role_models.ask_panel",
         "agent.role_models.background",
         "agent.role_models.optimizer",
         "agent.role_models.subagent",
@@ -1028,6 +1030,12 @@ def _connectable_slugs() -> list[str]:
 #: neither a field below nor part of what the conflict checks compare
 #: (``dashboard.change_cards_readers.comparable_state``).
 HEARTBEAT_HOURS_KEY = "heartbeat_hours"
+
+#: Where a ``crewmate.check_ins`` snapshot maps each switch it reads as off
+#: because its job is paused, not gone, to that job's id: the card's Undo
+#: pauses that job again (``hold`` on the schedules route) rather than
+#: removing it.
+PAUSED_CHECK_INS_KEY = "paused_check_ins"
 
 #: The fields a ``crewmate.check_ins`` card may set.
 CHECK_IN_FIELDS = (

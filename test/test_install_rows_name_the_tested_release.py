@@ -121,13 +121,19 @@ def test_the_pi_row_installs_the_tested_adapter_beside_the_agent(monkeypatch, fr
 def test_the_release_the_row_pins_is_inside_the_tested_range(backend, monkeypatch, fresh_probe):
     """A chat started right after following the row shows no tested-range notice.
 
-    A major-only pin (codex's ``@2``) is read as that major's first release; its
-    tested range is the whole major, so npm's pick inside it is inside too.
+    A major-only pin (codex's ``@2``) installs npm's newest release of that major,
+    which is never older than the tested release, and the tested range runs to that
+    major's end, so npm's pick is inside it.
     """
     row = _missing_row(backend, monkeypatch)
     pinned = re.search(r"(?:@|GOOSE_VERSION=)(\d+(?:\.\d+){0,2})(?:\s|$)", row)
     assert pinned, row
     parts = pinned.group(1).split(".")
+    if len(parts) == 1:
+        low, high = _TESTED_RANGES[backend]
+        assert (low[0], high) == (int(parts[0]), (int(parts[0]) + 1, 0, 0))
+        assert untested_version_issue(backend, f"{parts[0]}.999.0") == ""
+        return
     release = ".".join(parts + ["0"] * (3 - len(parts)))
     assert untested_version_issue(backend, release) == ""
 

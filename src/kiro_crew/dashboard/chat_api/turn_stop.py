@@ -681,6 +681,10 @@ async def stop_slot_turn(
             slot,
             [str(entry.get("content", "")) for entry in discarded],
         )
+        # A decision card's answer this kill discards unread opens its card again.
+        from kiro_crew.dashboard.chat_utils_injected_rows import STEER_POSSIBLY_DELIVERED_META
+
+        _unread_answers = [entry.get("meta") for entry in discarded]
         # Hard kill = "discard everything": drop unconsumed steers too, so the
         # end-of-turn requeue (`_hand_off_queue` in chat_turn/queue_cycle.py) has
         # nothing to resurrect.
@@ -711,6 +715,13 @@ async def stop_slot_turn(
             # and its receipt stops reading delivered: "discarded" when the client never sent it,
             # else "unconfirmed". One still held is told by `discard_all`.
             _admission = slot._steer_admissions.get(_discarded)
+            if _discarded not in slot._steer_rpc_in_flight:
+                # Not one still in its RPC: it is queued instead. One that may have run says so.
+                _sent = _discarded in slot._steer_possibly_delivered
+                _marks = {STEER_POSSIBLY_DELIVERED_META: True} if _sent else {}
+                _unread_answers.append(
+                    {**(slot._steer_attachment_meta.get(_discarded) or {}), **_marks}
+                )
             _unsent = _discarded in _never_sent
             _was_injected = _discarded in _injected and _discarded not in _still_held
             if _unsent:
@@ -746,6 +757,9 @@ async def stop_slot_turn(
             slot._steer_possibly_delivered.discard(_discarded)
             crew_steer_discarded(slot, _discarded)
         slot._pending_steers.clear()
+        from kiro_crew.dashboard import decision_cards_busy
+
+        decision_cards_busy.reopen_discarded(state, _unread_answers)
         # A hard stop discards held peer steers with the rest of the turn's pending work.
         # Each was never injected, so its sender is told it will not run, as a queued
         # delivery's sender is, and its receipt reads "discarded".
@@ -1254,7 +1268,12 @@ async def stop_slot_turn_for_person(
     *cron_cancel_of*, awaited between the two holds, decides ``cron_cancel``.
     """
     from kiro_crew import crew_pause
-    from kiro_crew.dashboard import mate_thread_wakes, stop_report_hold, terminal_run_wake
+    from kiro_crew.dashboard import (
+        kept_pause,
+        mate_thread_wakes,
+        stop_report_hold,
+        terminal_run_wake,
+    )
     from kiro_crew.undelivered_call_watch import person_stops
 
     if person:
@@ -1267,6 +1286,8 @@ async def stop_slot_turn_for_person(
     held = stop_report_hold.hold(state, slot) if person else None
     # So do the terminal commands the person ran: their ends start no turn.
     runs_held = terminal_run_wake.hold(state, slot) if person else []
+    # What the stopped turn, or one before it, put off with `wait` is called off too.
+    pauses = kept_pause.hold(state, slot) if person else []
     before_stop = (slot._stop_generation, slot._stop_state)
     stop = stop_slot_turn(state, slot, **stop_kwargs)
     try:
@@ -1281,15 +1302,21 @@ async def stop_slot_turn_for_person(
             if held is not None:
                 stop_report_hold.undo(slot, held)
             terminal_run_wake.undo(runs_held)
+            kept_pause.undo(state, pauses)
+        else:
+            kept_pause.drop(state, slot, pauses)
         raise
     if answer.get("compacting"):
         # The compaction declined the stop, with no await, and the turn goes on.
         if held is not None:
             stop_report_hold.undo(slot, held)
         terminal_run_wake.undo(runs_held)
+        kept_pause.undo(state, pauses)
+        pauses = []
     if held is not None and len(slot._queue) < len(held):
         # An open dashboard still shows the reports the Stop set aside as queued.
         state.push_slots_update()
+    await kept_pause.dropped(state, slot, pauses)
     return answer
 
 

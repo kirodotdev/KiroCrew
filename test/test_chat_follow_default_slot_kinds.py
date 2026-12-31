@@ -84,6 +84,10 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
         "excluded: origin=SlotOrigin.DESKTOP_AGENT at birth; the owner is also stamped as "
         "created_by"
     ),
+    ("dashboard/desktop_chat_defaults.py", "_save_mode"): (
+        "no kept model: stands for the panel's chat to come in the record of kept modes, "
+        "and is never registered or saved"
+    ),
     ("dashboard/desktop_routine.py", "_new_chat"): (
         "excluded: origin=SlotOrigin.DESKTOP_AGENT at birth, as the desktop agent's own chats"
     ),

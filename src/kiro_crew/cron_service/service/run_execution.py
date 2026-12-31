@@ -15,7 +15,7 @@ it on each call (``seams``).
 
 Instance fields written: ``_history``, ``_interrupt_alerts``, ``_timeout_alerts``.
 
-Instance fields read: ``_app_starter``, ``_dir``, ``_interrupt_alert``, ``_load_failed``, ``_on_job``,
+Instance fields read: ``_app_hook_runner``, ``_app_starter``, ``_dir``, ``_interrupt_alert``, ``_load_failed``, ``_on_job``,
 ``_push_refresh``, ``_run_ending_alert``, ``_running``, ``_runs``, ``_timeout_alert``.
 """
 
@@ -26,12 +26,14 @@ import copy
 import functools
 import logging
 from contextlib import AbstractContextManager
+from datetime import timezone
 from typing import TYPE_CHECKING
 
 from kiro_crew import cron_inflight, feature_days, platform_compat
 from kiro_crew.cron_history import CronRunRecord
 from kiro_crew.cron_service.claims import RUN_CLAIM, _RunClaim
 from kiro_crew.cron_service.execution import (
+    _hook_run_allowance,
     auto_pause_failed_one_shot,
     close_run,
     interruption_note,
@@ -58,10 +60,21 @@ logger = logging.getLogger("kiro_crew.cron")
 JOB_KIND_SCRIPT = "script"
 JOB_KIND_COMMAND = "command"
 JOB_KIND_AGENT = "agent"
+JOB_KIND_HOOK = "hook"
+
+#: The failure a hook job's run records outside the gateway, whose cron service is
+#: the only one that runs app hooks (no app starts in any other process).
+HOOK_JOB_GATEWAY_ONLY = (
+    "This job runs its app's on_schedule hook, which runs in the gateway: start Kiro Crew "
+    "and run it from the Schedule page or with `kirocrew cron trigger`"
+)
 
 
 def job_kind(job: CronJob) -> str:
-    """What a run of *job* executes: a Python script, a shell command, or an agent turn."""
+    """What a run of *job* executes: its app's hook, a Python script, a shell command, or
+    an agent turn."""
+    if job.hook:
+        return JOB_KIND_HOOK
     if job.script:
         return JOB_KIND_SCRIPT
     if job.command:
@@ -263,6 +276,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # Compared with the store's by the merge and the reaper, so a resume
         # issued mid-run is not written back over.
         job.auto_paused_at_start = job.auto_paused
+        job.routine_at_start = job.works_in_apps
         # Counted before the jitter sleep, so a run cancelled in jitter still
         # counts. ``script`` and ``command`` cost no tokens; ``agent`` does.
         kind = job_kind(job)
@@ -345,6 +359,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 exec_started_at,
                 run=claim.marker_run,
                 trigger=trigger,
+                routine=job.routine_at_start,
             )
         )
         marker_phase = "running"
@@ -427,7 +442,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             # drain an absent id, which it drops. A FAILED run is parked
             # instead, by the auto-pause in the held run record.
             if one_shot_consume_owed(terminal, self.get_job(terminal.id)):
-                self.defer_removal(terminal.id, terminal.schedule)
+                self.defer_removal(terminal.id, terminal)
         self._runs.release(job.id, claim)
         try:
             if self._push_refresh:
@@ -449,6 +464,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                         run=claim.marker_run,
                         trigger=trigger,
                         phase=marker_phase,
+                        routine=terminal.routine_at_start,
                         notice=cron_inflight.CutRunNotice(
                             dispatched=claim.outcome_reset,
                             silent=terminal.silent,
@@ -604,6 +620,7 @@ async def _execute_with_timeout(
         + seams._pool_queue_allowance(job)
         + seams._gate_budget_allowance(job)
         + seams._vet_allowance(job)
+        + _hook_run_allowance(job)
     )
     # Read by the timeout handler, so a failure is not counted twice.
     job.failure_recorded = False
@@ -732,6 +749,34 @@ def _alert_interrupt(self: CronService, job: CronJob, detail: str) -> None:
     task.add_done_callback(self._interrupt_alerts.discard)
 
 
+def _iso_utc(ts: float) -> str:
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    when = seams.datetime.fromtimestamp(ts, tz=timezone.utc)
+    return when.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def schedule_event(job: CronJob, claim: _RunClaim | None) -> dict[str, str]:
+    """The event a hook job's run hands its app's ``on_schedule(ctx, event)``.
+
+    ``scheduled_at`` is when the run was claimed (its slot, or the Run press),
+    ``fired_at`` now, after any start delay; both ISO 8601 UTC. ``run_id`` is the
+    run's id in the job's history.
+    """
+    from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
+
+    now = seams.time.time()
+    return {
+        "event": "schedule",
+        "job_id": job.id,
+        "job_name": job.name,
+        "scheduled_at": _iso_utc(claim.claimed_at if claim is not None else now),
+        "fired_at": _iso_utc(now),
+        "run_id": claim.marker_run if claim is not None else "",
+        "trigger": "manual" if claim is not None and claim.trigger == "manual" else "schedule",
+    }
+
+
 def _error_kind(exc: Exception) -> str:
     """``CronJob.last_error_kind`` for a run that raised *exc*.
 
@@ -774,7 +819,15 @@ async def _execute(self: CronService, job: CronJob, claim: _RunClaim | None = No
     # half-spent retry budget into the next run.
     retries = 0
     try:
-        if self._on_job:
+        if job_kind(job) == JOB_KIND_HOOK:
+            # Never the gateway's job callback: the run is the app's hook and nothing
+            # else, and the runner records its own failure and alert.
+            if self._app_hook_runner is None:
+                job.last_status, job.last_error = "error", HOOK_JOB_GATEWAY_ONLY
+                job.record_failure()
+            else:
+                await self._app_hook_runner(job, schedule_event(job, claim))
+        elif self._on_job:
             # The callback asks which teardown took this run (``run_teardown``).
             run_claim = RUN_CLAIM.set((job.id, claim) if claim is not None else None)
             try:

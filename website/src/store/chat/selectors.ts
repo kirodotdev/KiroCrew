@@ -449,6 +449,9 @@ const lastTurnInterrupted = (msgs: readonly ChatMessage[]): boolean => {
     // Stop: Resume would send it to the same refused model again. Mirrors
     // `is_model_unavailable_row` in state_parts/transcript_rows.py.
     if (isModelUnavailable(m) && !sawLaterOpener) return false
+    // A decision card's news is an error row (a Bot's chat draws no
+    // notice row), but no turn ended in it. Mirrors `is_turn_interrupted`.
+    if (m.role === 'error' && m.meta?.notice === 'decision_card_save_failed') continue
     if (m.role === 'error') { sawTrailingError = true; continue }
     // An inject row that DISPATCHED a turn (a queued continuation, a recovery,
     // a synthesis, a cron prompt) opens it exactly as a user row does, so one

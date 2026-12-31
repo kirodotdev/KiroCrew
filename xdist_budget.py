@@ -716,6 +716,16 @@ def resolve_workers() -> int:
     return resolved
 
 
+def expected_workers(cap: int) -> int:
+    """How many workers ``-n auto`` starts under *cap* on this machine with no other run.
+
+    For a caller that plans with the count before it starts pytest. It claims no slot.
+    """
+    memory = _read_memory()
+    capacity = _static_memory_bounded_capacity(os.cpu_count() or 1, memory)
+    return _live_memory_bounded_cap(min(capacity, cap), memory.available_mib)
+
+
 def claim_explicit_workers(requested: int) -> int:
     """Hold host slots for an explicit ``-n N`` too, and clamp N to what was free.
 
