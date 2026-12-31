@@ -891,3 +891,29 @@ class TestInstructedQuery:
         _forbid_in_process(monkeypatch)
         assert store.get_lessons_context(**_lessons_kwargs(), recall_query=query) == expected
         assert pool.spawns >= 1
+
+
+def test_the_spawn_names_the_gateway_on_the_child_command_line(monkeypatch) -> None:
+    import os
+    import subprocess
+
+    seen: list[list[str]] = []
+
+    class _Subprocess:
+        def __getattr__(self, name):
+            return getattr(subprocess, name)
+
+        def Popen(self, argv, **kwargs):  # noqa: N802 - stands in for subprocess.Popen
+            seen.append(argv)
+            raise OSError("not started")
+
+    monkeypatch.setattr(rp, "subprocess", _Subprocess())
+    with pytest.raises(ChildUnavailable):
+        rp.spawn_child(3072, free_memory_mb=lambda: 1_000_000.0)
+
+    assert seen == [
+        platform_compat.isolated_python_argv(
+            "-P", "-m", rp._CHILD_MODULE, *rp.parent_identity_argv()
+        )
+    ]
+    assert seen[0][-2] == str(os.getpid())

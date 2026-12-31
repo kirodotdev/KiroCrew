@@ -12,10 +12,10 @@ Design constraints:
 - **Sync on purpose, one process evaluates consent.** The search itself is
   a sync function under a wall-clock budget (:func:`search_remote_sources_bounded`).
   The sandboxed MCP ``local_knowledge_search`` tool does not call it
-  directly: its consent view is inode-pinned, so its remote leg POSTs the
-  gateway's internal ``/api/knowledge/remote-search`` route, which runs the
-  bounded search on a worker thread and returns raw results. Surfaces that
-  already run in the gateway process (the dashboard) call
+  directly: its consent view is inode-pinned, so the tool's whole search
+  runs in the gateway (``/api/knowledge/agent-search``,
+  ``knowledge/agent_search.py``), which calls it on a worker thread. Other
+  surfaces in the gateway process (the dashboard) call
   :func:`augment_with_remote`. The boto client itself is bounded by
   connect/read timeouts so a dead endpoint cannot hang either path.
 - **No stored secrets.** A source carries only ``kb_ids``, ``region``,
@@ -1437,12 +1437,11 @@ def augment_with_remote(
 ) -> list[dict]:
     """Bounded remote search + rank merge, as one call.
 
-    The entry for surfaces that run IN the gateway process (currently the
-    dashboard's ``search_for_context``). The sandboxed MCP server cannot use
-    it -- its consent view is inode-pinned -- so it reaches the same bounded
-    search through the gateway's internal remote-search route and merges
-    with :func:`merge_by_rank`. Fail-open: with no remote hits the local
-    results come back unchanged.
+    The entry for surfaces that run IN the gateway process (the dashboard's
+    ``search_for_context``). The agent's ``local_knowledge_search`` runs in
+    the gateway too and calls the bounded search and :func:`merge_by_rank`
+    itself (``knowledge/agent_search.py``). Fail-open: with no remote hits
+    the local results come back unchanged.
     """
     remote = search_remote_sources_bounded(store, query, limit)
     if not remote:

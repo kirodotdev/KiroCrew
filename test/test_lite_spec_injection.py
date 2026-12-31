@@ -23,6 +23,10 @@ import pytest
 
 from kiro_crew.acp.types import ACP_BACKEND_KAS
 
+#: These tests start background helper turns, which are refused while the host's
+#: memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
+
 _LITE = "kirocrew-lite"
 _SERVER = "other-tool"
 _ENTRY = {"command": "other-tool", "args": ["serve"]}
@@ -438,6 +442,12 @@ def _background_on_kas(configured: str, _agent: Any) -> str | None:
     return ACP_BACKEND_KAS if configured == "" else None
 
 
+def _background_session_model() -> str:
+    from kiro_crew.llm_helpers import background_session_model
+
+    return background_session_model()
+
+
 class TestABackgroundTurnMovedByAPolicy:
     """A registered policy moves a Kiro CLI chat's background turn onto KAS."""
 
@@ -451,7 +461,13 @@ class TestABackgroundTurnMovedByAPolicy:
         sessions = _PickSessions(on_spawn=lambda: path.write_text(injected))
 
         assert asyncio.run(_turn(sessions)) is True
-        assert sessions.created_with == [{"agent": _LITE, "backend_override": ACP_BACKEND_KAS}]
+        assert sessions.created_with == [
+            {
+                "agent": _LITE,
+                "model": _background_session_model(),
+                "backend_override": ACP_BACKEND_KAS,
+            }
+        ]
         assert "reset" not in sessions.calls
 
     def test_without_a_policy_it_stays_on_kiro_cli_and_refuses(self, monkeypatch, registered):
@@ -460,7 +476,7 @@ class TestABackgroundTurnMovedByAPolicy:
 
         with pytest.raises(RuntimeError, match="not acquired"):
             asyncio.run(_turn(sessions))
-        assert sessions.created_with == [{"agent": _LITE}]
+        assert sessions.created_with == [{"agent": _LITE, "model": _background_session_model()}]
         assert sessions.calls == ["get_or_create", "reset", "release"]
 
 

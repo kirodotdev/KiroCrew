@@ -50,6 +50,7 @@ from kiro_crew.dashboard.handlers.source_providers import (
     is_owner_dashboard_request,
     owner_view_for_request,
 )
+from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
 from kiro_crew.executors import discovery_executor
 from kiro_crew.members import (
@@ -239,28 +240,32 @@ def _session_backend(config: KiroCrewConfig, session_key: str) -> str:
     Display-only: no spawn reads this. A crewmate's own harness pin outranks the
     member route, read as the harness it runs on (a stored ``kiro`` may run on
     KAS, and a pin to a harness Bots cannot run on lands where the gate's
-    pre-check sends it: KAS, else the floor). Known pins that cannot start are
+    pre-check sends it: ``crewmate_harness.bot_fallback_backend``). Known pins that cannot start are
     shown as stored; unknown text is replaced by a placeholder.
     """
     from kiro_crew.agent_sdk.backends import (
-        ACP_BACKEND_KAS,
-        governance_floor_backend,
+        fallback_backend,
+        requested_kiro_pick,
         selectable_backends,
     )
     from kiro_crew.crewmate_harness import (
         CrewmateHarnessUnavailable,
+        bot_fallback_backend,
         bots_cannot_run_on,
         crewmate_stored_pin,
     )
+
+    def _runs(backend: str) -> str:
+        # The removed Kiro CLI id, left in a pick or a field, runs on KAS.
+        return requested_kiro_pick(backend, ()) or backend
 
     # The gate's first tier, ahead of any pin. A pick since denied reads as the
     # floor the gate degrades it to, without the gate's warning: every catalog
     # fetch reads this.
     pick = session_backend_pick(session_key)
     if pick is not None:
-        return backend_to_stored(
-            pick if pick in selectable_backends() else governance_floor_backend()
-        )
+        pick = _runs(pick)
+        return backend_to_stored(pick if pick in selectable_backends() else fallback_backend())
     pin = crewmate_stored_pin(config, session_key)
     if pin is not None:
         try:
@@ -268,15 +273,17 @@ def _session_backend(config: KiroCrewConfig, session_key: str) -> str:
         except CrewmateHarnessUnavailable:
             return pin.display_stored
         if bots_cannot_run_on(runtime):
-            # Where ``CrewBackendPin.checked`` lands it, without its log and bell
-            # notice, which belong to a start, not to a catalog read.
-            selectable = selectable_backends()
-            runtime = (
-                ACP_BACKEND_KAS if ACP_BACKEND_KAS in selectable else governance_floor_backend()
-            )
+            # Where ``CrewBackendPin.checked`` lands it (``bot_fallback_backend``),
+            # without its log and bell notice, which belong to a start, not to a
+            # catalog read. No harness here carries a Bot: the pin refuses, so it
+            # is shown as stored.
+            landed = bot_fallback_backend()
+            if landed is None:
+                return pin.display_stored
+            runtime = landed
         return backend_to_stored(runtime)
     if is_member_session_key(session_key) or is_crewmate_worker_session(session_key):
-        return backend_to_stored(config.agent.member_acp_backend)
+        return backend_to_stored(_runs(config.agent.member_acp_backend))
     return backend_to_stored(config.agent.acp_backend)
 
 
@@ -318,6 +325,10 @@ async def api_agent_catalog(request: web.Request) -> web.Response:
     if session_key == "dashboard:ui":
         session_key = ""
     project_dir = None
+    # The chat's agent, its kind and its project exactly as the slot holds them,
+    # read in the same no-await step as the scope below, so an answer and the
+    # binding it lists templates for are one set.
+    session_source: dict[str, str] = {}
     if state is not None and session_key:
         slot_name = session_key.split(":", 1)[-1]
         slot = state._slots.get(slot_name)
@@ -330,6 +341,10 @@ async def api_agent_catalog(request: web.Request) -> web.Response:
         # No single-project fallback: an unscoped chat must not acquire choices
         # that only a different conversation's working directory can resolve.
         project_dir = requesting_slot_project(state, session_key)
+        session_source = {
+            field: value if isinstance(value := getattr(slot, field, ""), str) else ""
+            for field in ("agent", "agent_kind", "project")
+        }
 
     # The reset below writes the owner's config, so only the owner's own fetch
     # may run it; anyone else's still gets a freshly scanned template list.
@@ -352,10 +367,13 @@ async def api_agent_catalog(request: web.Request) -> web.Response:
     # a read still sees every change made before it. The key holds everything the
     # answer depends on besides the config and the disk: the chat (its harness pin),
     # the directory its project agents come from, and who is reading.
+    # Whoever passes the owner gate gets the binding, a Shared Crew teammate included:
+    # GET /api/chat/slots already answers them all three. A relayed pane gets none.
+    echoed = session_source if session_key and owner and not relayed_by_pane(request) else None
     answer = await shared_board(
         "agents.catalog",
-        repr((id(state), session_key, str(scope or ""), owner, redact)),
-        lambda: _build_catalog(session_key, scope, owner, redact),
+        repr((id(state), session_key, str(scope or ""), echoed, owner, redact)),
+        lambda: _build_catalog(session_key, scope, owner, redact, echoed),
     )
     if answer.status != 200:
         return web.Response(body=answer.body, status=answer.status, content_type="application/json")
@@ -392,12 +410,19 @@ def _body(response: web.Response) -> bytes:
 
 
 async def _build_catalog(
-    session_key: str, scope: Path | None, owner: bool, redact: bool
+    session_key: str,
+    scope: Path | None,
+    owner: bool,
+    redact: bool,
+    session_source: dict[str, str] | None = None,
 ) -> BoardAnswer:
     """One build of the catalog answer.
 
     Takes plain values, never the request: the build is shared and outlives the
-    caller that started it.
+    caller that started it. *session_source*, when not ``None``, is the chat's
+    ``agent``, ``agent_kind`` and ``project`` as its slot held them when *scope*
+    was read, and is answered as ``session_source`` so a caller can pair each
+    template's ``scope`` with the agent and the directory it was listed for.
     """
     try:
         # The picker's fetch is the one moment, after boot, that an agent removed
@@ -461,7 +486,7 @@ async def _build_catalog(
     # roster's default crewmate alias. The picker's "default for new sessions"
     # row reads and writes this one.
     template = default_template(config)
-    payload = {
+    payload: dict[str, Any] = {
         "agents": rows,
         "default_agent": _roster_mask(template) if redact else template,
         # What a picker needs to badge a ``markdown_only`` row it cannot run:
@@ -487,4 +512,6 @@ async def _build_catalog(
             for agent in sorted(crew_mode.conductor_agents(config))
         ],
     }
+    if session_source is not None:
+        payload["session_source"] = session_source
     return BoardAnswer(200, _body(web.json_response(payload)))

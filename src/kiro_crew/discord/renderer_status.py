@@ -105,6 +105,16 @@ async def on_turn_start(self: DiscordRenderer) -> None:
     self._typing_task = asyncio.create_task(self._typing_loop())
 
 
+async def on_person_wait(self: DiscordRenderer) -> None:
+    # The turn is quiet until the person answers: no tool footer, no stall mark and no
+    # "typing…", and the text the throttle held back goes out now.
+    self._person_wait, self._tool = True, ""
+    if self._ladder is not None and not self._ladder_paused:
+        self._ladder_paused = True
+        self._ladder.pause_stall_watchdog()
+    await self._stream_live(force=True)
+
+
 # -- status ladder ------------------------------------------------------
 def _ensure_ladder(self: DiscordRenderer) -> PhaseReactionLadder | None:
     """Lazily arm the shared phase ladder at ``queued``.
@@ -132,6 +142,7 @@ def _ensure_ladder(self: DiscordRenderer) -> PhaseReactionLadder | None:
 
 
 def _set_phase(self: DiscordRenderer, phase: str) -> None:
+    self._person_wait = False
     ladder = self._ensure_ladder()
     if ladder is not None:
         ladder.set_phase(phase)
@@ -156,7 +167,8 @@ async def _typing_loop(self: DiscordRenderer) -> None:
     try:
         while not self._closed:
             try:
-                await self._client.send_typing(self._channel_id)
+                if not self._person_wait:
+                    await self._client.send_typing(self._channel_id)
             except Exception:
                 logger.debug("Discord: typing refresh failed", exc_info=True)
             await asyncio.sleep(_TYPING_REFRESH_S)

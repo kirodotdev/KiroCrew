@@ -2,8 +2,8 @@
 
 claude-agent-acp runs one adapter per session, so ``AcpClient`` speaks the request
 for it. The turn's own read loop reads the answer; ``injected`` is an acceptance,
-and the steer is reported consumed only when the turn ends with ``end_turn``. A
-steer that reaches the adapter after its turn settled is answered
+and the steer is reported consumed once a model cycle runs on it (see also
+``test_claude_steer_read_mark``) or when the turn ends with ``end_turn``. A steer that reaches the adapter after its turn settled is answered
 ``promptRequired`` (the request opts into it) and the caller queues the text. A
 steer that arrives while a tool call runs is held and sent once no call is open.
 """
@@ -1083,18 +1083,26 @@ def _live_steer_frames() -> list[dict[str, Any]]:
     return [json.loads(line) for line in lines[1:] if line.strip()]
 
 
+def _live_steer_version() -> str:
+    """The claude-agent-acp release the capture was taken on (its header)."""
+    header = _LIVE_STEER.read_text(encoding="utf-8").splitlines()[0]
+    return str(json.loads(header)["_meta"]["agent_version"])
+
+
 @pytest.mark.asyncio
 async def test_the_live_claude_steer_capture_replays_through_the_client():
-    """claude-agent-acp 0.115.0's own frames for a steer sent while Bash ran.
+    """The adapter's own frames for a steer sent while Bash ran.
 
     The steer is held while the call is open and sent once its completed update
     is read; the adapter's ``injected`` answer and the ``end_turn`` terminal then
-    settle it as consumed in that same turn.
+    settle it as consumed in that same turn. How Claude Code batches the steer
+    into its model requests is the release's, and is not asserted here.
     """
     frames = _live_steer_frames()
+    version = _live_steer_version()
     init = frames[0]["result"]
     assert steering_advertised(init) is True
-    assert init["agentInfo"]["version"] == "0.115.0"
+    assert init["agentInfo"]["version"] == version
     # The turn's frames: after session/new, up to the id-3 prompt terminal.
     turn_frames = [f for f in frames if f.get("id") not in (1, 2)]
     answer = next(f for f in turn_frames if f.get("id") == 4)
@@ -1110,7 +1118,7 @@ async def test_the_live_claude_steer_capture_replays_through_the_client():
     after = turn_frames[turn_frames.index(answer) + 1 : turn_frames.index(terminal)]
 
     async with _Tasks() as spawned:
-        client = _client("0.115.0")
+        client = _client(version)
         client._session_id = "claude-session-1"
         wire = _Wire(client)
         turn = await _start_turn(client, spawned)
@@ -1135,18 +1143,20 @@ async def test_the_live_claude_steer_capture_replays_through_the_client():
 
         events = await await_until(turn, what="the turn")
         kinds = [e.kind for e in events]
-        assert kinds[-2:] == [EVENT_STEER_CONSUMED, EVENT_COMPLETE]
+        assert kinds.count(EVENT_STEER_CONSUMED) == 1
+        assert kinds[-1] == EVENT_COMPLETE
         assert events[-1].stop_reason == "end_turn"
         assert "STUB-OK" in "".join(e.text or "" for e in events if e.kind == EVENT_TEXT_CHUNK)
 
 
 # A Stop after the model answered a steer. claude-agent-acp pushes an ``injected``
-# steer onto Claude Code's input at priority ``now``: Claude Code ends the running
-# model cycle (its result is the ``usage_update`` carrying ``cost``) and starts the
-# next one with the steer in the conversation. A ``session/cancel`` drops only the
-# steers Claude Code still has queued (``cancelTurns`` in the adapter); one whose
-# cycle already started stays in the conversation. Reporting nothing for it puts
-# the text back in the queue, and it runs a second time.
+# steer onto Claude Code's input, and the steer is consumed within the same prompt:
+# a model cycle's result (the ``usage_update`` carrying ``cost``) followed by more
+# output means a cycle started with the steer in the conversation. A
+# ``session/cancel`` drops only the steers Claude Code still has queued
+# (``cancelTurns`` in the adapter); one whose cycle already started stays in the
+# conversation. Reporting nothing for it puts the text back in the queue, and it
+# runs a second time.
 
 
 def _session_update(update: dict[str, Any]) -> JsonRpcMessage:
@@ -1223,12 +1233,22 @@ async def test_a_steer_the_model_answered_before_a_stop_is_reported_consumed():
     answer = next(f for f in turn_frames if f.get("id") == 4)
     terminal = next(f for f in turn_frames if f.get("id") == 3)
     after = turn_frames[turn_frames.index(answer) + 1 : turn_frames.index(terminal)]
+
+    def _update(f: dict[str, Any]) -> dict[str, Any]:
+        return f.get("params", {}).get("update", {})
+
+    result = next(
+        i
+        for i, f in enumerate(after)
+        if _update(f).get("sessionUpdate") == "usage_update" and "cost" in _update(f)
+    )
     reply = next(
         i
         for i, f in enumerate(after)
-        if f.get("params", {}).get("update", {}).get("sessionUpdate") == "agent_message_chunk"
+        if i > result and _update(f).get("sessionUpdate") == "agent_message_chunk"
     )
-    # The interrupted cycle's result, then the steered cycle's first answer.
+    # Up to the first answer after a model cycle's result: the cycle that answer opens
+    # has the steer in its conversation, however the release batched it.
     answered = [JsonRpcMessage.from_dict(f) for f in after[: reply + 1]]
     for frame in answered:
         frame.params["sessionId"] = "sess-1"
@@ -1244,7 +1264,7 @@ async def test_a_steer_the_model_answered_before_a_stop_is_reported_consumed():
 @pytest.mark.asyncio
 async def test_a_cancelled_stop_reason_alone_reports_the_steer_the_model_answered():
     events = await _stopped_turn([_cycle_result(), _answer_text()], "cancelled", cancelled=False)
-    assert [e.kind for e in events][-2:] == [EVENT_STEER_CONSUMED, EVENT_COMPLETE]
+    assert [e.kind for e in events] == [EVENT_STEER_CONSUMED, EVENT_TEXT_CHUNK, EVENT_COMPLETE]
 
 
 @pytest.mark.asyncio
@@ -1277,7 +1297,7 @@ async def test_a_stop_before_a_cycle_started_on_the_steer_reports_nothing(frames
 
 @pytest.mark.parametrize("stop_reason", ["refusal", "max_tokens"])
 @pytest.mark.asyncio
-async def test_other_unclean_endings_still_report_nothing(stop_reason):
+async def test_other_unclean_endings_report_the_steer_a_cycle_ran_once(stop_reason):
     async with _Tasks() as spawned:
         client = _client()
         wire = _Wire(client)
@@ -1288,9 +1308,8 @@ async def test_other_unclean_endings_still_report_nothing(stop_reason):
         wire.inbound.put_nowait(_answer_text())
         assert await await_until(steer, what="the steer") is True
         wire.end_turn(stop_reason)
-        assert EVENT_STEER_CONSUMED not in [
-            e.kind for e in await await_until(turn, what="the turn")
-        ]
+        kinds = [e.kind for e in await await_until(turn, what="the turn")]
+        assert kinds == [EVENT_STEER_CONSUMED, EVENT_TEXT_CHUNK, EVENT_COMPLETE]
 
 
 @pytest.mark.asyncio
@@ -1337,7 +1356,6 @@ async def test_a_held_steer_the_model_answered_before_a_stop_is_reported_consume
         wire.answer(await wire.next_steering_id(), "injected")
         wire.inbound.put_nowait(_cycle_result())
         wire.inbound.put_nowait(_answer_text())
-        await async_wait_until(lambda: client._steers_accepted)
         await async_wait_until(lambda: wire.inbound.empty())
         client._cancelled = True
         wire.end_turn("cancelled")
@@ -1381,8 +1399,10 @@ def test_claude_steer_runs_matches_each_ran_steer_once():
     runs.landed("a")
     runs.observe({"update": {"sessionUpdate": "agent_thought_chunk"}}, "s")
     # The second "a" landed after the cycle result, so no cycle has started on it.
-    assert runs.take(["a", "a"]) == ["a"]
-    assert runs.take(["a"]) == []
+    accepted = ["a", "a"]
+    assert runs.take(accepted) == ["a"]
+    assert accepted == ["a"]
+    assert runs.take(accepted) == []
 
 
 _CLIENT_LOGGER = "kiro_crew.acp.client"

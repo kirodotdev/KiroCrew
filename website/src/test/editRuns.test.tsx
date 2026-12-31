@@ -103,12 +103,13 @@ describe('selectEditRuns', () => {
     expect(selectEditRuns([a, b], replayed).followers.has(b)).toBe(true)
   })
 
-  it('keeps a row with a tool-risk badge on its own row', () => {
+  it('merges an older row stamped with a removed risk record like any other edit', () => {
+    // No reader draws anything from `meta.decisions_tool_risk`, so the key an older
+    // build wrote neither splits the run nor costs the row its place in it.
     const a = edit('a', diff(BLOG, ['x'], ['y']))
     const b = edit('b', diff(BLOG, ['x'], ['y']))
-    const risky: ChatMessage = { ...b, meta: { ...b.meta, decisions_tool_risk: { turn_id: 't1', tool: 'fs_write', tier: 'risky', p: 0.9 } } }
-    expect(selectEditRuns([a, risky], NO_LOG).followers.size).toBe(0)
-    expect(selectEditRuns([risky, a], NO_LOG).followers.size).toBe(0)
+    const stamped: ChatMessage = { ...b, meta: { ...b.meta, decisions_tool_risk: { turn_id: 't1', tool: 'fs_write', tier: 'risky', p: 0.9 } } }
+    expect(selectEditRuns([a, stamped], NO_LOG).followers.has(stamped)).toBe(true)
   })
 
   it('does not merge a diff too large or truncated for a card', () => {

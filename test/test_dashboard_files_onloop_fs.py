@@ -889,11 +889,18 @@ class TestBrowseAndReveal:
     async def test_reveal_action_runs_off_the_event_loop(
         self, a_file: Path, monkeypatch: pytest.MonkeyPatch
     ):
-        """The reveal action spawns a file-manager process, which is blocking work
-        of its own. No stat pairs with it, so there is no window to hold -- only a
-        thread to move it to."""
+        """The reveal action spawns a file-manager process, and on Windows it first
+        stats the folder it hands over, a caller-supplied path. So it runs on the
+        bounded probe pool, never the loop or the shared default executor. The
+        launcher question, which can spawn, is asked first, outside that pool."""
         seen: list[str] = []
+        asked: list[str] = []
         monkeypatch.setattr(f, "is_direct_local_request", lambda request: True)
+        monkeypatch.setattr(
+            f.platform_compat,
+            "desktop_launcher_available",
+            lambda: asked.append(threading.current_thread().name) or True,  # type: ignore[func-returns-value]
+        )
         monkeypatch.setattr(
             f.platform_compat,
             "reveal_in_file_manager",
@@ -909,7 +916,10 @@ class TestBrowseAndReveal:
             resp = await f.api_reveal_path(req)
 
         assert resp.status == 200
-        assert seen and all(t != "MainThread" for t in seen)
+        assert seen and all(t.startswith(_PROBE_THREAD_PREFIX) for t in seen), seen
+        assert len(asked) == 1, asked
+        assert asked[0] != "MainThread", "the question can spawn, so it runs off the loop"
+        assert not asked[0].startswith(_PROBE_THREAD_PREFIX), "it stays out of the probe pool"
 
     @pytest.mark.asyncio
     async def test_a_launcher_that_refuses_still_degrades_to_the_clipboard(
@@ -955,14 +965,16 @@ class TestBrowseAndReveal:
 
 @pytest.fixture
 def small_pool(monkeypatch: pytest.MonkeyPatch):
-    """One two-worker pool standing in for BOTH executors.py pools, with a short
-    admission window, so a test can saturate it in milliseconds. One pool for
-    both on purpose: the saturation tests are about the gate, and a probe and a
-    transfer must be refused the same way when their pool is full."""
+    """One two-worker pool standing in for ALL THREE executors.py pools, with a
+    short admission window, so a test can saturate it in milliseconds. One pool
+    for all on purpose: the saturation tests are about the gate, and a probe, a
+    transfer and an office parse must be refused the same way when their pool is
+    full."""
     pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix=_PROBE_THREAD_PREFIX)
     monkeypatch.setattr(f, "_PATH_PROBE_ADMIT_TIMEOUT_SECS", 0.2)
     monkeypatch.setattr(executors, "path_probe_executor", lambda: pool)
     monkeypatch.setattr(executors, "path_transfer_executor", lambda: pool)
+    monkeypatch.setattr(executors, "office_parse_executor", lambda: pool)
     release = threading.Event()
     try:
         yield pool, release
@@ -1524,12 +1536,23 @@ class TestExecutorPools:
         assert transfer._thread_name_prefix == _TRANSFER_THREAD_PREFIX
         assert probe is not executors.path_resolve_executor()
 
-    def test_shutdown_resets_both_pools(self):
+    def test_office_parses_have_a_pool_of_their_own(self):
+        """A parse may hold its worker until the deadline, so parses must never
+        queue in front of downloads and listings."""
+        office = executors.office_parse_executor()
+        assert office is executors.office_parse_executor()
+        assert office is not executors.path_transfer_executor()
+        assert office is not executors.path_probe_executor()
+        assert office._max_workers == executors._MAX_OFFICE_PARSE_WORKERS
+
+    def test_shutdown_resets_every_pool(self):
         probe = executors.path_probe_executor()
         transfer = executors.path_transfer_executor()
+        office = executors.office_parse_executor()
         executors.shutdown_maintenance_executor()
         assert executors.path_probe_executor() is not probe
         assert executors.path_transfer_executor() is not transfer
+        assert executors.office_parse_executor() is not office
 
 
 class TestFileWatch:

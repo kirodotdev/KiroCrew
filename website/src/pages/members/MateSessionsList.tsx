@@ -18,6 +18,8 @@
  */
 import { useId, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useAppSelector } from '../../store'
+import { selectSlotListRestoring } from '../../store/dashboardSlice'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight } from 'lucide-react'
 import { api } from '../../api/client'
@@ -31,6 +33,7 @@ import {
   crewRouteNotServed,
   groupCrewWorkers,
   liveMateWorkers,
+  liveWakeWorkers,
   mergeCrewWorkers,
   type CrewWorkerGroup,
 } from '../../lib/crewWorkers'
@@ -52,7 +55,7 @@ function listNotServed(error: unknown): boolean {
 
 /** The recap's session left this mate's tree (a 404 that is not the mate's own
  *  thread still restoring): stop asking. */
-function recapGone(error: unknown): boolean {
+export function recapGone(error: unknown): boolean {
   return isNotFoundError(error) && apiErrorCode(error) !== 'not_crew_mode_root'
 }
 
@@ -111,11 +114,11 @@ export function useMateSessionWorkers(root: string, liveSlots: readonly ChatSlot
   useCrewWorkersPush(root, true)
   const listed = useQuery({
     queryKey: crewWorkersQueryKey(root),
-    queryFn: () => readCrewWorkers(root),
+    queryFn: ({ signal }) => readCrewWorkers(root, signal),
     enabled: !!root,
     refetchInterval: q => (listNotServed(q.state.error) ? false : crewWorkersPollMs(root, q.state)),
   })
-  const live = useMemo(() => liveMateWorkers(liveSlots, root), [liveSlots, root])
+  const live = useMemo(() => [...liveMateWorkers(liveSlots, root), ...liveWakeWorkers(liveSlots, root)], [liveSlots, root])
   const workers = useMemo(() => mergeCrewWorkers(listed.data?.workers, live), [listed.data?.workers, live])
   return { listed, workers }
 }
@@ -123,14 +126,17 @@ export function useMateSessionWorkers(root: string, liveSlots: readonly ChatSlot
 export default function MateSessionsList({ root, mateName, liveSlots, slotsLoaded, empty, onOpen, onWatch, notice, header }: MateSessionsListProps) {
   const { t } = useTranslation()
   const { listed, workers } = useMateSessionWorkers(root, liveSlots)
+  const listRestoring = useAppSelector(selectSlotListRestoring)
   const groups = useMemo(() => groupCrewWorkers(workers), [workers])
   const [finishedOpen, setFinishedOpen] = useState(false)
   const failed = listed.isError && !crewRouteNotServed(listed.error)
   // Closed sessions the answer left out: all done, so the Done count includes them.
   const closedOmitted = listed.data?.closed_omitted ?? 0
+  // Ended app wakes past the ones the server keeps: said under Done, never loadable.
+  const wakesOmitted = listed.data?.wakes_omitted ?? 0
 
   // No root (the thread slot is still resolving) reads nothing, so it is never pending.
-  if (root && workers.length === 0 && (!slotsLoaded || listed.isPending) && !failed && !crewRouteNotServed(listed.error)) {
+  if (root && workers.length === 0 && (!slotsLoaded || listRestoring || listed.isPending) && !failed && !crewRouteNotServed(listed.error)) {
     return (
       <>
         {header}
@@ -166,7 +172,7 @@ export default function MateSessionsList({ root, mateName, liveSlots, slotsLoade
         const list = (
           <ul className="list-none m-0 p-0 rounded-2xl border border-border bg-bg overflow-hidden">
             {rows.map(w => (
-              <MateSessionRow key={w.key} worker={w} onOpen={() => onOpen(w)} onWatch={onWatch ? () => onWatch(w) : undefined} />
+              <MateSessionRow key={w.key} worker={w} onOpen={() => onOpen(w)} onWatch={onWatch && !w.woken_by ? () => onWatch(w) : undefined} />
             ))}
           </ul>
         )
@@ -180,6 +186,7 @@ export default function MateSessionsList({ root, mateName, liveSlots, slotsLoade
               </summary>
               <div className="mt-1">{list}</div>
               <CrewShowOlder root={root} omitted={closedOmitted} />
+              {wakesOmitted > 0 && <p className="m-0 mt-1 text-[11.5px] text-muted" data-testid="mate-sessions-wakes-omitted">{t('pages.membersPage.sessions_wakes_omitted', { count: wakesOmitted })}</p>}
             </details>
           )
         }
@@ -240,7 +247,7 @@ export function MateSessionRecap({ root, worker, rowTitle }: { root: string; wor
   const { t } = useTranslation()
   const recap = useQuery({
     queryKey: mateRecapQueryKey(root, worker),
-    queryFn: () => api.crewWorkerRecap(root, worker),
+    queryFn: ({ signal }) => api.crewWorkerRecap(root, worker, signal),
     // A 404 is final (the session left this mate's tree): stop asking. A 404 that
     // names the mate as no root yet (its thread still restoring) keeps polling.
     refetchInterval: q => (recapGone(q.state.error) ? false : MATE_SESSIONS_POLL_MS),

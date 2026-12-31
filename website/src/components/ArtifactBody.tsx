@@ -1,4 +1,5 @@
 import { memo, useEffect, useId, useMemo, useRef, useState, type ComponentProps } from 'react'
+import { createPortal } from 'react-dom'
 import { Download, Eye, Image as ImageIcon, ImageOff, RotateCw } from 'lucide-react'
 import { RemountOnHostMove } from './AdoptPaneHost'
 import { useTheme } from '../hooks/useTheme'
@@ -9,12 +10,17 @@ import { useSilentLoadWatch } from '../hooks/useSilentLoadWatch'
 import { useScrollMemory } from '../hooks/useScrollMemory'
 import { useCommentBridge, type IframeSelection } from '../hooks/useCommentBridge'
 import { useFrameLinkBridge } from '../hooks/useFrameLinkBridge'
+import { hasGesture } from '../hooks/useFrameOpenLink'
 import { useFrameFragmentScroll } from '../hooks/useFrameFragmentScroll'
+import { BANNER_AUTO_HIDE_MS } from '../hooks/notificationBanner'
+import { useLocalCrewHidden } from './overlayRoot'
 import { InlineCommentOverlay } from './InlineCommentOverlay'
 import { Btn } from './ui'
 import ErrorNotice from './ErrorNotice'
+import StatusNotice from './StatusNotice'
 import { buildSrcdoc, readThemeVars } from '../lib/widgetSrcdoc'
 import { artifactFrame } from '../lib/artifactFrame'
+import { offerWidgetAction } from '../lib/widgetAction'
 import {
   widgetHeightKey, getWidgetHeight, setWidgetHeight, estimateWidgetHeight,
   clampFrameHeight,
@@ -251,7 +257,7 @@ export const ArtifactBodyIframe = memo(function ArtifactBodyIframe(props: Compon
 
 function ArtifactDocumentFrame({
   artifact, slug, previewStyle, comments, onSelect, onOpenThread, scrollToCommentId, activeId, unreadRootIds,
-  heightStyle, relayWheel = false,
+  heightStyle, relayWheel = false, shown = true, chatClosed = false, noticeSlot,
 }: {
   artifact: Artifact
   slug: string
@@ -271,6 +277,13 @@ function ArtifactDocumentFrame({
    *  frame relays only once that host arms it, so a page with no swipe is
    *  unchanged. Set by the side panel, whose swipe can close it over the frame. */
   relayWheel?: boolean
+  /** False while the host keeps this frame mounted out of view: a page nobody
+   *  sees must not change the draft. */
+  shown?: boolean
+  /** The page has an Agent chat that is not open: the notice says to open it. */
+  chatClosed?: boolean
+  /** Where the host shows the notice; above the frame without one. */
+  noticeSlot?: HTMLElement | null
 }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const { theme, colorTheme, themeVersion } = useTheme()
@@ -427,16 +440,50 @@ function ArtifactDocumentFrame({
   // A frame sized to its document cannot scroll to its own `#section` links, so
   // the page around it does. A side panel's fixed-height frame scrolls itself.
   useFrameFragmentScroll(iframeRef, !heightStyle)
-  return (
-    // The side panel's heightStyle still wins outright — that surface fits a
-    // fixed pane and scrolls inside it. On the full page the wrapper takes no
-    // height of its own: the frame it contains is exactly its document's height,
-    // so a floor here would put a short artifact in a taller frame and bring
-    // back the nested scroll on a phone. The placeholder/failure box is the one
-    // case with no document to size against.
+  // Whether a chat took the last button's text. Said beside this frame: full screen
+  // or a phone's side panel covers the page's toast, and some pages have none.
+  const [action, setAction] = useState<{ taken: boolean | 'failed' } | null>(null) // an object: each press starts its time over
+  const inView = !useLocalCrewHidden() && shown
+  useEffect(() => {
+    setAction(null)
+    if (!inView) return
+    function onMessage(e: MessageEvent) {
+      if (!iframeRef.current || e.source !== iframeRef.current.contentWindow) return
+      if (e.data?.type !== 'mc-widget-action') return
+      // Only for a press in this frame; a script's message without one gets no notice either. Once somebody has
+      // pressed there, the script can still take the focus and pass with their next keys, so nothing is ever sent.
+      if (!hasGesture(iframeRef.current)) return
+      const taken = offerWidgetAction(e.data)
+      if (taken !== null) setAction({ taken })
+    }
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+  }, [inView, chatClosed, slug])
+  useEffect(() => {
+    if (action?.taken !== true) return
+    const timer = setTimeout(() => setAction(null), BANNER_AUTO_HIDE_MS)
+    return () => clearTimeout(timer)
+  }, [action])
+  // In the layout flow, so it covers none of the document.
+  const notice = action && (action.taken === 'failed' ? (
+    // No hand-off: the page's form and an unsent comment beside it would be lost.
+    <ErrorNotice className="mb-2 shrink-0" onDismiss={() => setAction(null)} message={i18nT('components.artifactBody.widget_action_no_composer')} />
+  ) : (
+    <StatusNotice tone="info" className="mb-2 shrink-0" onDismiss={() => setAction(null)}
+      message={action.taken ? i18nT('components.webPreviewPanel.annotate_added_ack')
+        : chatClosed ? i18nT('components.artifactBody.widget_action_chat_closed') : i18nT('components.artifactBody.widget_action_no_composer')} />
+  ))
+  return (<div className="flex flex-col" style={heightStyle}>
+    {noticeSlot ? createPortal(notice, noticeSlot) : notice}
+    {/* The side panel's heightStyle still wins outright — that surface fits a
+        fixed pane and scrolls inside it. On the full page the wrapper takes no
+        height of its own: the frame it contains is exactly its document's height,
+        so a floor here would put a short artifact in a taller frame and bring
+        back the nested scroll on a phone. The placeholder/failure box is the one
+        case with no document to size against. */}
     <div
       className="relative rounded-xl border border-border bg-card overflow-hidden"
-      style={heightStyle ?? {
+      style={heightStyle ? { flex: '1 1 0', minHeight: 0 } : {
         ...(blobUrl ? {} : { minHeight: NO_DOCUMENT_BOX_HEIGHT }),
         ...previewStyle,
       }}
@@ -612,7 +659,7 @@ function ArtifactDocumentFrame({
         )
       )}
     </div>
-  )
+  </div>)
 }
 
 /** The URL the image bytes stream from. The server sets Content-Type, so the

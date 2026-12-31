@@ -176,6 +176,29 @@ def _no_board_host_name_lookup(_floor_monkeypatch) -> None:
 
 
 @per_test_guard
+def _reset_board_short_home_memo():
+    """Forget the board scrubber's 8.3 short spellings of the home.
+
+    ``board.model._SHORT_HOME_MEMO`` keeps ``GetShortPathNameW``'s last answer for the
+    home, keyed by its long spellings. Tests reuse homes and stub the lookup, so an
+    answer one test left would be read by the next. Looked up in ``sys.modules`` so a
+    run that never imported the board pays nothing.
+    """
+
+    def clear() -> None:
+        module = sys.modules.get("kiro_crew.slack.code_channels.board.model")
+        memo = getattr(module, "_SHORT_HOME_MEMO", None)
+        if memo is not None:
+            memo.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_conductor_thread_notices():
     """Forget which people a Conductor thread already told it is the owner's.
 
@@ -289,6 +312,8 @@ def _enterprise_bypass(_floor_monkeypatch) -> None:
     _floor_monkeypatch.setattr("kiro_crew.slack.enterprise._validated_team_id", "TTEST")
     _floor_monkeypatch.setattr("kiro_crew.slack.enterprise._validated_enterprise_id", "ETEST")
     _floor_monkeypatch.setattr("kiro_crew.slack.enterprise._allowed_team_ids", {"TTEST"})
+    # No Slack connection is up until a test's own connect says so.
+    _floor_monkeypatch.setattr("kiro_crew.slack.enterprise._workspace_connected", False)
 
 
 @per_test_guard

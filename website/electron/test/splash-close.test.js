@@ -385,9 +385,10 @@ describe("loading.html reveals the exit on reconnect, and on a cold boot only af
   // hand-off; the marker must follow its `reconnect` option, not be constant.
   it("showLoadingThenConnect carries the marker only when reconnecting", () => {
     assert.match(fnBody("showLoadingThenConnect"), /paintLoadingScreen\(window, \{ reconnect \}\)/);
+    assert.match(fnBody("paintLoadingScreen"), /= splashPage\(window, \{ reconnect \}\);\s*await window\.webContents\.loadFile\(file, \{ query \}\);/);
     assert.match(
-      fnBody("paintLoadingScreen"),
-      /loadFile\(path\.join\(dirname, "loading\.html"\), \{\s*query: splashQuery\(window, \{ reconnect, accent: currentThemeAccent\(\) \}\),\s*\}\)/,
+      fnBody("splashPage"),
+      /file: path\.join\(dirname, "loading\.html"\),\s*query: splashQuery\(window, \{ reconnect, accent: currentThemeAccent\(\) \}\),/,
     );
   });
 

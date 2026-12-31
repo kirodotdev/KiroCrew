@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -61,7 +61,7 @@ def _strategy_jobs() -> list[tuple[str, str, dict, dict]]:
     """Yield (workflow_name, job_id, strategy, job) for every strategy block."""
     found = []
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        doc = load_yaml_file(path) or {}
         for job_id, job in (doc.get("jobs") or {}).items():
             strategy = (job or {}).get("strategy")
             if strategy is not None:

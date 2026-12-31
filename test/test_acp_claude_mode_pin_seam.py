@@ -77,8 +77,10 @@ class TestUnrequestedModePin:
         (user / "settings.json").write_text(
             json.dumps({"permissions": {"defaultMode": started_mode}}), encoding="utf-8"
         )
-        client = self._seeded(tmp_path, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
-        seeded = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
+        project = tmp_path / "project"
+        project.mkdir()
+        client = self._seeded(project, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
+        seeded = json.loads((project / ".claude" / "settings.local.json").read_text())
         assert "defaultMode" not in seeded["permissions"]
         if path == "load":
             client._resume_session_id = "s-old"

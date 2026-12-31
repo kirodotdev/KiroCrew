@@ -69,6 +69,13 @@ def _index_pass(projection) -> dict[str, int]:
     return projection.backfill_index(budget_secs=math.inf)  # flake-ok: no budget, not a wait
 
 
+def _chunk_pass(log: ConversationLog, store) -> dict[str, int]:
+    """One chunk pass with no time budget, so a slow runner cannot cut it short."""
+    return chunking.backfill_chunks(
+        log, store, _TOKENIZER, budget_secs=math.inf  # flake-ok: no budget, not a wait
+    )
+
+
 def _listing_fails_once(monkeypatch: pytest.MonkeyPatch, base: Path, code: int) -> list[int]:
     """Make the next ``scandir`` of *base* raise *code*, as a flaky disk or a full fd table does."""
     real = os.scandir
@@ -140,19 +147,19 @@ def test_a_failed_listing_keeps_every_chunk_and_vector(
     store = chunking.vector_store_for(base)
     caplog.set_level(logging.WARNING, logger=history_search.__name__)
     try:
-        assert chunking.backfill_chunks(log, store, _TOKENIZER)["indexed"] == _SESSIONS
+        assert _chunk_pass(log, store)["indexed"] == _SESSIONS
         _embed_all(store)
         vectors_before = _vectors(store)
         assert vectors_before >= _SESSIONS
 
         failed = _listing_fails_once(monkeypatch, base, code)
-        during = chunking.backfill_chunks(log, store, _TOKENIZER)
+        during = _chunk_pass(log, store)
         assert failed == [code], "the pass did not reach the failing folder read"
         warned = _warnings(caplog)
 
         held = len(store.indexed_keys())
         vectors_after = _vectors(store)
-        after = chunking.backfill_chunks(log, store, _TOKENIZER)
+        after = _chunk_pass(log, store)
     finally:
         store.close()
         log._catalog_projection.search_index.close()
@@ -175,20 +182,20 @@ def test_the_next_complete_listing_drops_what_really_left_both_stores(
     caplog.set_level(logging.WARNING, logger=history_search.__name__)
     try:
         _index_pass(projection)
-        chunking.backfill_chunks(log, store, _TOKENIZER)
+        _chunk_pass(log, store)
         (base / "chat000.jsonl").unlink()
 
         _listing_fails_once(monkeypatch, base, errno.EIO)
         assert _index_pass(projection)["dropped"] == 0
         _listing_fails_once(monkeypatch, base, errno.EIO)
-        assert chunking.backfill_chunks(log, store, _TOKENIZER)["dropped"] == 0
+        assert _chunk_pass(log, store)["dropped"] == 0
         assert "chat000" in projection.search_index.indexed_keys()
         assert "chat000" in store.indexed_keys()
         # Both passes of one worker cycle, and any later failed ones, warn once.
         assert len(_warnings(caplog)) == 1, _warnings(caplog)
 
         assert _index_pass(projection)["dropped"] == 1
-        assert chunking.backfill_chunks(log, store, _TOKENIZER)["dropped"] == 1
+        assert _chunk_pass(log, store)["dropped"] == 1
         index_keys = projection.search_index.indexed_keys()
         chunk_keys = store.indexed_keys()
     finally:
@@ -220,13 +227,13 @@ def test_an_unreadable_file_drops_only_its_own_rows(tmp_path, monkeypatch, caplo
 
     try:
         _index_pass(projection)
-        chunking.backfill_chunks(log, store, _TOKENIZER)
+        _chunk_pass(log, store)
         (base / "chat000.jsonl").unlink()
         monkeypatch.setattr(projection, "_listing_row", listing_row)
         assert projection.list_sessions_status()[1] is False
 
         assert _index_pass(projection)["dropped"] == 2
-        assert chunking.backfill_chunks(log, store, _TOKENIZER)["dropped"] == 2
+        assert _chunk_pass(log, store)["dropped"] == 2
         index_keys = projection.search_index.indexed_keys()
         chunk_keys = store.indexed_keys()
     finally:
@@ -246,13 +253,13 @@ def test_a_removed_folder_still_empties_both_stores(tmp_path, monkeypatch, no_li
     store = chunking.vector_store_for(base)
     try:
         _index_pass(projection)
-        chunking.backfill_chunks(log, store, _TOKENIZER)
+        _chunk_pass(log, store)
         # The stores stay open on their own files; only the listing looks elsewhere.
         monkeypatch.setattr(log, "_dir", tmp_path / "removed")
         assert projection.list_sessions_status() == ([], True)
 
         assert _index_pass(projection)["dropped"] == _SESSIONS
-        assert chunking.backfill_chunks(log, store, _TOKENIZER)["dropped"] == _SESSIONS
+        assert _chunk_pass(log, store)["dropped"] == _SESSIONS
         index_keys = projection.search_index.indexed_keys()
         chunk_keys = store.indexed_keys()
     finally:
@@ -268,10 +275,10 @@ def test_a_complete_listing_still_drops_a_private_session(tmp_path, no_listing_m
     log = ConversationLog(base_dir=base)
     store = chunking.vector_store_for(base)
     try:
-        chunking.backfill_chunks(log, store, _TOKENIZER)
+        _chunk_pass(log, store)
         _write(base, "chat001", "topic number 1 deployment notes", mode="incognito")
 
-        assert chunking.backfill_chunks(log, store, _TOKENIZER)["dropped"] == 1
+        assert _chunk_pass(log, store)["dropped"] == 1
         held = store.indexed_keys()
     finally:
         store.close()

@@ -37,26 +37,34 @@ def _disk_reads(owner_id: str) -> tuple[bytes, frozenset[str], bool]:
     )
 
 
-async def owner_chat_id(state: Any, slot_key: str) -> str | None:
-    """The id ``GET /v1/crew/chats`` lists to the owner for the slot *slot_key*, or
-    ``None`` when it does not list that chat. The caller checks it is the owner."""
+async def owner_chat_ids(state: Any, slot_key: str | None = None) -> dict[str, str]:
+    """The id ``GET /v1/crew/chats`` lists to the owner for each slot it lists, by slot
+    key; only for *slot_key* when given. The caller checks it is the owner."""
     from kiro_crew.dashboard.slot_list_pass import shared_slot_list
 
     # The app audience's rows, as the chat list and the chat routes read them.
     source = await shared_slot_list(state, include_check_status=False, dashboard_user=False)
-    row = next((r for r in source if r.get("key") == slot_key), None)
-    if row is None:
-        return None
+    rows = [r for r in source if slot_key is None or r.get("key") == slot_key]
+    if not rows:
+        return {}
     from kiro_crew.dashboard.crew_api_chats import owner_test
 
     owner_id = str(getattr(state, "owner_id", "") or "")
     key, owner_ids, shared = await asyncio.to_thread(_disk_reads, owner_id)
+    is_owner = owner_test(owner_ids)
     # On the loop, as the chat list does: the live slot is read where it changes.
-    if not crew_api_chat_rows.listed(
-        row, state._slots.get(slot_key), owner_test(owner_ids), shared=shared
-    ):
-        return None
-    return crew_api_chat_rows.chat_id(key, row["history_key"])
+    return {
+        row["key"]: crew_api_chat_rows.chat_id(key, row["history_key"])
+        for row in rows
+        if crew_api_chat_rows.listed(
+            row, state._slots.get(str(row.get("key") or "")), is_owner, shared=shared
+        )
+    }
+
+
+async def owner_chat_id(state: Any, slot_key: str) -> str | None:
+    """The id of the one slot *slot_key*, or ``None`` when the list leaves its chat out."""
+    return (await owner_chat_ids(state, slot_key)).get(slot_key)
 
 
 def _is_owner_own_dashboard(request: web.Request) -> bool:

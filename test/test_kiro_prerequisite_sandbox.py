@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock
 import pytest
 from kiro_prerequisite_helpers import _agents_dir_never_the_real_home  # noqa: F401
 from kiro_prerequisite_helpers import _isolate_agent_specs  # noqa: F401
+from kiro_prerequisite_helpers import _kiro_cli_runs_here  # noqa: F401
 from kiro_prerequisite_helpers import _make_executable, _no_audit
 from redaction_structured_cases import github_classic
 
@@ -102,6 +103,7 @@ class TestKiroPrerequisiteWorkflowSandbox:
         assert captured["spawn_argv"] == [
             supervised_tree.supervisor_interpreter(),
             "-I",
+            "-S",
             "-c",
             prerequisite_module._PROCESS_GROUP_SUPERVISOR_CODE,
             # Resource limits ride on the supervisor's argv, not preexec_fn.
@@ -194,9 +196,9 @@ class TestKiroPrerequisiteWorkflowSandbox:
         )
 
         assert result.ok is True
-        # 4 supervisor items (python, -I, -c, code) plus the optional --rlimits=
+        # 5 supervisor items (python, -I, -S, -c, code) plus the optional --rlimits=
         # fragment, then the resolved sandbox wrapper.
-        wrapper_index = 4 + len(prerequisite_module.resource_limit_supervisor_argv())
+        wrapper_index = 5 + len(prerequisite_module.resource_limit_supervisor_argv())
         assert captured["spawn_argv"][wrapper_index] == f"/usr/bin/{wrapper}"
 
     @pytest.mark.skipif(

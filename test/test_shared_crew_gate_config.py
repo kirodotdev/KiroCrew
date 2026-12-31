@@ -254,16 +254,19 @@ def test_concurrent_service_callers_share_initialization_across_loops(
 
 @pytest.mark.asyncio
 async def test_gateway_start_builds_the_service_before_any_restored_turn(monkeypatch):
-    """The startup restore builds admission's service before it pauses or restores.
+    """The startup restore builds admission's service before it restores a chat.
 
     A channel turn then finds a service from the first message on, so an
     enabled config gates it even before any HTTP admission call.
     """
     from unittest.mock import AsyncMock, MagicMock
 
+    from restore_window_helpers import no_pause_between_tries
+
     from kiro_crew.dashboard import server
     from kiro_crew.shared_crew import wiring
 
+    no_pause_between_tries(monkeypatch, tries=1)
     order: list[str] = []
     state = MagicMock()
 
@@ -273,8 +276,8 @@ async def test_gateway_start_builds_the_service_before_any_restored_turn(monkeyp
     async def build():
         order.append("service")
 
-    async def pause(_what):
-        order.append("pause")
+    async def restore(*_args, **_kwargs):
+        order.append("restore")
         raise _Stop
 
     def install(gateway):
@@ -283,10 +286,10 @@ async def test_gateway_start_builds_the_service_before_any_restored_turn(monkeyp
 
     monkeypatch.setattr(wiring, "install", install)
     monkeypatch.setattr(ag, "current_service", AsyncMock(side_effect=build))
-    monkeypatch.setattr(server.cautious_boot, "pause_before", pause)
+    monkeypatch.setattr(server.chat, "restore_open_slots_async", restore)
     with pytest.raises(_Stop):
         await server._restore_dashboard_sessions(state, MagicMock())
-    assert order == ["wiring", "service", "pause"]
+    assert order == ["wiring", "service", "restore"]
 
 
 def test_admission_on_builds_nothing_without_an_installed_service(monkeypatch):

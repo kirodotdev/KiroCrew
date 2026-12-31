@@ -434,8 +434,41 @@ class TestMemorySettings:
             "history_max_days": 14,
             "migrated": True,
             # Not set on this config: the field default.
-            "pinned_memory": "off",
+            "pinned_memory": "enforce",
         }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("unread", ["_base_unreadable", "_overlay_unreadable"])
+    async def test_get_reports_off_on_half_read_config(self, unread: str) -> None:
+        # A file that did not parse may hold a stored off, so the runtime reads off
+        # (pinned_memory.configured_mode); Settings must not show the default on.
+        state = _make_state()
+        cfg = _cfg()
+        # Stored on in the file that did parse: it still reads off.
+        cfg.memory.pinned_memory = "enforce"
+        setattr(cfg, unread, True)
+        with patch(f"{_MOD}.KiroCrewConfig.load", return_value=cfg):
+            resp = await mem_mod.api_memory_settings(_make_request(state))
+        assert _body(resp)["pinned_memory"] == "off"
+
+    def test_config_body_reports_off_on_a_half_read_config(self) -> None:
+        # GET /api/config/kirocrew feeds the All Settings row; it reads the mode
+        # the runtime applies, not the stored enforce beside an unparseable overlay.
+        from kiro_crew import pinned_memory
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.paths import config_dir
+        from kiro_crew.dashboard.handlers.core_config_view import _config_body
+
+        home = config_dir()
+        (home / "config.json").write_text(
+            json.dumps({"memory": {"pinned_memory": "enforce"}}), encoding="utf-8"
+        )
+        assert _config_body(KiroCrewConfig.load())["memory"]["pinned_memory"] == "enforce"
+        (home / "config.local.json").write_text("{not json", encoding="utf-8")
+        cfg = KiroCrewConfig.load()
+        assert cfg._overlay_unreadable
+        assert _config_body(cfg)["memory"]["pinned_memory"] == "off"
+        assert pinned_memory.configured_mode() == "off"
 
     @pytest.mark.asyncio
     async def test_put_rejects_invalid_json(self, tmp_path: Path) -> None:

@@ -14,7 +14,6 @@ import base64
 import hashlib
 import logging
 import re
-from collections.abc import Iterable
 
 from aiohttp import web
 
@@ -188,6 +187,10 @@ TEAMS_WEBHOOK_PATH = "/api/messaging/teams"
 #: up exempt from one control and not the other.
 AGENT_HOOK_PATH = "/api/hooks/agent"
 
+#: Its sibling for a token bound to one chat or Bot. Same scope and same reason: both
+#: handlers start with ``admit_webhook_call``, which checks the bearer and signature.
+SEND_HOOK_PATH = "/api/hooks/send"
+
 #: Method scope shared by every self-authenticating external webhook entry: POST
 #: is the only method whose handler carries its own credential check.
 _SELF_AUTH_WEBHOOK_METHODS = frozenset({"POST"})
@@ -260,7 +263,8 @@ ENTRY_TOKEN_PATH = "/v1/crew/token"
 
 #: A pod's own gateway asks this host for an access token, and whether one it was
 #: lent is refused (``dashboard.handlers.pod_host_sign_in``). POST only, and only
-#: while the ``pod_host_sign_in`` preview is on in the live configuration
+#: while the lend is on in the live configuration (the ``pod_host_sign_in`` preview, or
+#: the owner's ``pods.host_login_allowed``)
 #: (:func:`_exact_method_bypass`); off, they meet the ordinary token gate. The
 #: handler admits only this gateway's unix socket, a same-user peer whose pid is
 #: the named pod unit's main process in this gateway's namespaces, while an
@@ -315,6 +319,7 @@ def is_embed_decision_request(path: str, request: "web.Request") -> bool:
 _BYPASS_EXACT_METHODS: dict[str, frozenset[str]] = {
     **EMBED_OPEN_METHODS,
     AGENT_HOOK_PATH: _SELF_AUTH_WEBHOOK_METHODS,
+    SEND_HOOK_PATH: _SELF_AUTH_WEBHOOK_METHODS,
     LOCAL_AUTH_METADATA_PATH: frozenset({"GET"}),
     LOCAL_AUTH_AUTHORIZE_PATH: frozenset({"GET"}),
     LOCAL_AUTH_TOKEN_PATH: frozenset({"POST"}),
@@ -349,7 +354,7 @@ def _exact_method_bypass(path: str, method: str, request: "web.Request | None" =
             and "Authorization" not in request.headers
         )
     if path in POD_HOST_SIGN_IN_PATHS and method == "POST":
-        from kiro_crew.pod_host_sign_in import live_preview_on as pod_host_sign_in_on
+        from kiro_crew.pod_host_sign_in import live_lend_on as pod_host_sign_in_on
 
         return pod_host_sign_in_on()
     if path != CONNECTOR_CONNECT_PATH or method != "GET":
@@ -466,29 +471,12 @@ SPA_FALLBACK_EXCLUDED_PREFIXES = (
     # would load the dashboard inside the app.s frame.
     "/app-frame/",
     "/app-frame-fetch/",
+    # App window pages (``server_runtime/static_assets.py``), each its own document behind
+    # the session. The whole namespace, so a page this build does not have is a 404: an
+    # older desktop app opens such a page in a window without a close button that covers
+    # the display, and hides that window only on an error status.
+    "/app-windows/",
 )
-
-# App window entries (`/app-windows/<app>/<name>.html`) are their own Vite bundles, served
-# from this origin and authenticated by the same session cookie as the
-# dashboard. Without an exclusion they land in the SPA-shell fallback, which
-# answers UNAUTHENTICATED GETs so the token bootstrap can load — meaning the
-# shell would be handed out for these paths with no session at all. The set is
-# registered at startup by dashboard/server.py from the SAME filesystem
-# discovery that registers the routes, so route and exclusion cannot drift:
-# a served window entry is excluded by construction.
-_APP_WINDOW_EXCLUDED_PATHS: frozenset[str] = frozenset()
-
-
-def register_app_window_paths(paths: Iterable[str]) -> None:
-    """Exclude app window-entry paths from the SPA-shell fallback.
-
-    Called once at startup with the concrete route paths server.py registered
-    (e.g. every discovered ``/app-windows/<app>/<name>.html``). Exact-path matching, not
-    prefixes: the routes are enumerated files, so the full set is known.
-    """
-    global _APP_WINDOW_EXCLUDED_PATHS
-    _APP_WINDOW_EXCLUDED_PATHS = frozenset(paths)
-
 
 # Regex that matches /apps/ paths with real server-side handlers, which must NOT
 # be shadowed by the SPA shell. apps/routes.py registers exactly two
@@ -546,8 +534,6 @@ def is_spa_shell_path(method: str, path: str) -> bool:
         return False
     # Fast-path: most paths don't start with /apps/
     if not path.startswith("/apps/"):
-        if path in _APP_WINDOW_EXCLUDED_PATHS:
-            return False
         return not path.startswith(SPA_FALLBACK_EXCLUDED_PREFIXES)
     # /apps/ sub-namespace: exclude only the paths apps/routes.py actually
     # serves (/apps/{name}/api/..., /apps/{name}/art/... and

@@ -32,6 +32,7 @@ import ChatPage from '../pages/ChatPage'
 import ChatMessageList from '../app-sdk/ChatMessageList'
 import ToolCallLine from '../pages/chat/ToolCallLine'
 import { createTestStore, renderWithProviders } from './helpers'
+import type { RootState } from '../store'
 
 const mockAppGet = vi.fn()
 vi.mock('../app-sdk/index', async (importOriginal) => ({
@@ -310,6 +311,77 @@ describe('crew_api_data on: drawn from items', () => {
     expect((await fetchSlotDetail(SLOT, 100)).messages).toEqual(ROWS)
     expect((await fetchSlotDetail(SLOT)).messages).toEqual(ROWS)
     expect(crewRequests()).toEqual([])
+  })
+})
+
+describe('crew_api_data on: a drawn tool row finds its own row in the row indexes', () => {
+  const edit = (id: string, ts: string, path: string): ChatMessage => ({
+    role: 'tool', content: '🔧 fs_write', cls: '', ts,
+    meta: { mid: id, tool_call_id: id, kind: 'edit', input: `--- ${path}\n+++ ${path}\n@@ -1,2 +1,2 @@\n keep\n-${id}\n+${id}!`, output: 'ok', done: true },
+  })
+  const shell = (id: string, ts: string, meta: Record<string, unknown>): ChatMessage =>
+    ({ role: 'tool', content: 'Tool: shell', cls: '', ts, meta: { mid: `${id}-${ts}`, tool_call_id: id, tool_name: 'shell', done: true, ...meta } })
+  const refused = (id: string, ts: string, reason: string): ChatMessage =>
+    ({ role: 'tool', content: `Refused: shell — Blocked by security policy: ${reason}`, cls: '', ts, meta: { mid: `r-${id}`, tool_call_id: id } })
+
+  /** The store the chat page holds once `items` are published for `rows`, and the drawn rows. */
+  function published(rows: ChatMessage[], items: unknown[]) {
+    const drawn = drawFromItems(rows, items as Parameters<typeof drawFromItems>[1], false)
+    const crewItemsOverlay = drawn.flatMap((row, i) => (row === rows[i] ? [] : [[rows[i], row] as [ChatMessage, ChatMessage]]))
+    const store = createTestStore({ chat: { messages: rows, toolLog: [], slotRunning: false, crewItemsOverlay } as unknown as RootState['chat'] })
+    expect(crewItemsRows(rows, crewItemsOverlay)).toEqual(drawn)
+    return { drawn, crewItemsOverlay, store }
+  }
+
+  it('a drawn edit follower folds into its drawn lead', () => {
+    const rows = [ROWS[0], edit('e1', T(1), 'notes.md'), edit('e2', T(2), 'notes.md')]
+    const { drawn, crewItemsOverlay, store } = published(rows, [
+      call('e2', T(2), { name: 'fs_write', arguments: rows[2].meta!.input, output: 'ok, item' }),
+      call('e1', T(1), { name: 'fs_write', arguments: rows[1].meta!.input, output: 'ok, item' }),
+    ])
+    expect(drawn[1]).not.toBe(rows[1])
+    expect(drawn[2]).not.toBe(rows[2])
+    const follower = renderWithProviders(<ToolCallLine message={drawn[2]} crewItemsOverlay={crewItemsOverlay} />, { store })
+    expect(follower.container.innerHTML).toBe('')
+    follower.unmount()
+    const lead = renderWithProviders(<ToolCallLine message={drawn[1]} crewItemsOverlay={crewItemsOverlay} />, { store })
+    expect(lead.container.querySelector('[data-testid="tool-diff-chip"]')?.textContent).toContain('2 edits')
+    lead.unmount()
+  })
+
+  it('a drawn call that reused a refused call id shows no refusal', () => {
+    const rows = [ROWS[0], shell('c1', T(1), { input: 'rm a.txt' }), refused('c1', T(1), 'no rm'), shell('c1', T(2), { input: 'ls', output: 'a.txt' })]
+    const { drawn, crewItemsOverlay, store } = published(rows, [
+      call('c1', T(1), { arguments: 'ls', output: 'a.txt, item', error: 'shell — Blocked by security policy: no rm' }),
+    ])
+    expect(drawn[3]).not.toBe(rows[3])
+    const { container, unmount } = renderWithProviders(<ToolCallLine message={drawn[3]} crewItemsOverlay={crewItemsOverlay} />, { store })
+    expect(container.querySelector('.text-warn')).toBeNull()
+    expect(container.querySelector('.text-ok')).not.toBeNull()
+    unmount()
+  })
+
+  it("the pill's refusal reason is the item's error", () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ toolCallsStartExpanded: true }))
+    const rows = [ROWS[0], shell('c1', T(1), { input: 'rm a.txt' }), refused('c1', T(1), 'rule from /api')]
+    const { drawn, crewItemsOverlay, store } = published(rows, [
+      call('c1', T(1), { arguments: 'rm a.txt', error: 'shell — Blocked by security policy: rule from items' }),
+    ])
+    expect(drawn[1]).toBe(rows[1])
+    expect(drawn[2]).not.toBe(rows[2])
+    const { container, unmount } = renderWithProviders(<ToolCallLine message={drawn[1]} crewItemsOverlay={crewItemsOverlay} />, { store })
+    expect(container.textContent).toContain('rule from items')
+    expect(container.textContent).not.toContain('rule from /api')
+    unmount()
+  })
+
+  it('a selected version with no ts of its own keeps its /api text', () => {
+    const reply = (variants: ChatMessage['variants'], ts: string): ChatMessage =>
+      ({ role: 'assistant', content: 'second', cls: '', ts, variants, variant_idx: 1, meta: { mid: 'a1' } })
+    const legacy = [ROWS[0], reply([{ content: 'first', ts: T(3) }, { content: 'second' }], T(3))]
+    expect(drawFromItems(legacy, [message('assistant', 'first', T(3))] as never, false)[1]).toBe(legacy[1])
+    const own = [ROWS[0], reply([{ content: 'first', ts: T(3) }, { content: 'second', ts: T(4) }], T(4))]
+    expect(drawFromItems(own, [message('assistant', 'second, item', T(4))] as never, false)[1].content).toBe('second, item')
   })
 })
 

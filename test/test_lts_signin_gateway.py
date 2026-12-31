@@ -484,7 +484,7 @@ async def test_a_fresh_link_is_printed_before_the_last_one_expires(
 
     monkeypatch.setattr(signin, "signed_in", read)
     opened: list[str] = []
-    monkeypatch.setattr(signin.webbrowser, "open", opened.append)
+    monkeypatch.setattr(signin, "browser_open_with_user_lookup", lambda _o, url: opened.append(url))
     task = asyncio.ensure_future(signin.serve_until_signed_in(0, "", no_open=True))
     port = await await_until(task, what="the sign-in app to see the sign-in")
     out = capsys.readouterr().out
@@ -1245,7 +1245,7 @@ async def test_desktop_window_mints_its_session_and_is_told_the_app_restarts(
         lambda _request: SimpleNamespace(app=None, basis="test"),
     )
     opened: list[str] = []
-    monkeypatch.setattr(signin.webbrowser, "open", opened.append)
+    monkeypatch.setattr(signin, "browser_open_with_user_lookup", lambda _o, url: opened.append(url))
     answers = [False]
     monkeypatch.setattr(signin, "signed_in", lambda: answers[-1])
     apps: list[web.Application] = []

@@ -93,11 +93,16 @@ class FakeSessions:
     """A session manager that fails the test on anything that could start a process."""
 
     def __init__(
-        self, providers: dict[str, Any] | None = None, background: Any = None, live: str = LIVE
+        self,
+        providers: dict[str, Any] | None = None,
+        background: Any = None,
+        live: str = LIVE,
+        retiring: frozenset[str] = frozenset(),
     ) -> None:
         self._providers = providers or {}
         self._background = background
         self._live = live
+        self._retiring = retiring
 
     async def spawn_identity_reader(self) -> str:
         return self._live
@@ -107,6 +112,9 @@ class FakeSessions:
 
     def get_provider(self, key: str) -> Any:
         return self._providers.get(key)
+
+    def is_retiring(self, key: str) -> bool:
+        return key in self._retiring
 
     def peek_background_runtime(self) -> Any:
         return self._background
@@ -167,6 +175,14 @@ async def test_the_owners_personal_chat_is_borrowed(keys) -> None:
 )
 async def test_a_chat_that_is_not_the_owners_own_is_passed_over(keys, key, provider) -> None:
     assert await engine.borrow(FakeSessions({key: provider})) is None
+
+
+@pytest.mark.asyncio
+async def test_a_chat_marked_to_restart_on_the_current_sign_in_is_passed_over(keys) -> None:
+    sessions = FakeSessions(
+        {"dashboard:me": chat_provider(FakeRuntime())}, retiring=frozenset({"dashboard:me"})
+    )
+    assert await engine.borrow(sessions) is None
 
 
 @pytest.mark.asyncio

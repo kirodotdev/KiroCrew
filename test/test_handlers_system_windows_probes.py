@@ -1,4 +1,4 @@
-"""Windows sources for the System page's MCP process count and network counters.
+"""Windows sources for the System page's MCP process count, network counters and arch.
 
 Windows has no ``ps`` and no ``/proc``. These tests run on any host: the platform
 is patched to ``win32`` and the Windows readers are stubbed, and the readers'
@@ -17,14 +17,16 @@ from unittest.mock import patch
 
 import pytest
 
+from kiro_crew import diagnostics, windows_command_line
 from kiro_crew.dashboard import handlers_system, system_windows_probes
 from kiro_crew.dashboard.system_windows_probes import (
-    _command_line_from_buffer,
     _MibIfRow2,
     _sum_interface_octets,
-    _UnicodeString,
+    machine_label,
 )
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.windows_command_line import UnicodeString as _UnicodeString
+from kiro_crew.windows_command_line import command_line_from_buffer as _command_line_from_buffer
 
 
 def _collect_on_windows(
@@ -165,7 +167,7 @@ class TestProcessTableRead:
                 "_windows_process_parent_map",
                 return_value=parent_map,
             ),
-            patch.object(system_windows_probes, "_command_line_reader", return_value=table.get),
+            patch.object(windows_command_line, "command_line_reader", return_value=table.get),
         ):
             return system_windows_probes.windows_process_command_lines(signatures)
 
@@ -186,7 +188,7 @@ class TestProcessTableRead:
         assert self._read({30: None, 20: "kiro-cli.exe chat"}) == [(20, "kiro-cli.exe chat")]
 
     def test_no_signatures_reads_nothing(self) -> None:
-        with patch.object(system_windows_probes, "_command_line_reader") as reader:
+        with patch.object(windows_command_line, "command_line_reader") as reader:
             assert system_windows_probes.windows_process_command_lines(()) == []
         reader.assert_not_called()
 
@@ -197,7 +199,7 @@ class TestProcessTableRead:
                 "_windows_process_parent_map",
                 side_effect=OSError("Windows process enumeration failed"),
             ),
-            patch.object(system_windows_probes, "_command_line_reader", return_value=dict().get),
+            patch.object(windows_command_line, "command_line_reader", return_value=dict().get),
         ):
             assert system_windows_probes.windows_process_command_lines(("kiro-cli",)) is None
 
@@ -206,7 +208,7 @@ class TestProcessTableRead:
             patch.object(
                 system_windows_probes.platform_compat, "_windows_process_parent_map"
             ) as snapshot,
-            patch.object(system_windows_probes, "_command_line_reader", return_value=None),
+            patch.object(windows_command_line, "command_line_reader", return_value=None),
         ):
             assert system_windows_probes.windows_process_command_lines(("kiro-cli",)) is None
         snapshot.assert_not_called()
@@ -220,7 +222,7 @@ class TestProcessTableRead:
                 return_value={7: 4},
             ),
             patch.object(
-                system_windows_probes, "_command_line_reader", return_value={7: "kiro-cli"}.get
+                windows_command_line, "command_line_reader", return_value={7: "kiro-cli"}.get
             ),
         ):
             assert system_windows_probes.windows_process_command_lines(("kiro-cli",)) == [
@@ -294,7 +296,7 @@ class _FakeCall:
 
 
 class TestCommandLineReader:
-    """``_command_line_reader`` against fake kernel32 and ntdll, so it runs on every host."""
+    """``command_line_reader`` against fake kernel32 and ntdll, so it runs on every host."""
 
     _BUFFER_TOO_SMALL = 0xC0000023
 
@@ -323,7 +325,7 @@ class TestCommandLineReader:
         }
         dll = SimpleNamespace(**calls)
         with patch.object(ctypes, "WinDLL", lambda *_a, **_k: dll, create=True):
-            reader = system_windows_probes._command_line_reader()
+            reader = windows_command_line.command_line_reader()
         assert reader is not None
         return reader, calls
 
@@ -358,6 +360,15 @@ class TestCommandLineReader:
         assert reader(42) is None
         assert calls["NtQueryInformationProcess"].calls == []
         assert calls["CloseHandle"].calls == []
+
+    def test_read_command_line_answers_none_when_the_read_raises(self) -> None:
+        def boom(_pid: int) -> str | None:
+            raise OSError("access denied")
+
+        with patch.object(windows_command_line, "command_line_reader", return_value=boom):
+            assert windows_command_line.read_command_line(42) is None
+        with patch.object(windows_command_line, "command_line_reader", return_value=None):
+            assert windows_command_line.read_command_line(42) is None
 
 
 class TestInterfaceRowLayout:
@@ -395,3 +406,102 @@ class TestInterfaceRowLayout:
         assert octets is not None
         rx, tx = octets
         assert rx >= 0 and tx >= 0
+
+
+_IMAGE_FILE_MACHINE_UNKNOWN = 0
+_IMAGE_FILE_MACHINE_ARM64 = 0xAA64
+
+
+class TestHostMachine:
+    """``windows_host_machine`` against a fake kernel32, so it runs on every host."""
+
+    def _host_machine(self, *, ok: int = 1, native: int, last_error: int = 0) -> tuple:
+        """Answer ``IsWow64Process2`` with *native* as the host's machine, *ok* as its result."""
+
+        def is_wow64_process2(_handle, process_machine, native_machine):
+            # An x64 process on ARM64 is not a WOW64 process: its own machine is UNKNOWN.
+            process_machine._obj.value = _IMAGE_FILE_MACHINE_UNKNOWN
+            native_machine._obj.value = native
+            return ok
+
+        calls = {
+            "GetCurrentProcess": _FakeCall(lambda: -1),
+            "IsWow64Process2": _FakeCall(is_wow64_process2),
+        }
+        dll = SimpleNamespace(**calls)
+        with (
+            patch.object(ctypes, "WinDLL", lambda *_a, **_k: dll, create=True),
+            patch.object(ctypes, "get_last_error", lambda: last_error, create=True),
+        ):
+            return system_windows_probes.windows_host_machine(), calls
+
+    def test_names_an_arm64_host(self) -> None:
+        host, calls = self._host_machine(native=_IMAGE_FILE_MACHINE_ARM64)
+        assert host == "ARM64"
+        assert calls["IsWow64Process2"].calls[0][0] == -1
+
+    @pytest.mark.parametrize(
+        ("native", "name"), [(0x8664, "AMD64"), (0x014C, "x86"), (0x01C4, "ARM")]
+    )
+    def test_spells_each_machine_as_platform_machine_does(self, native: int, name: str) -> None:
+        assert self._host_machine(native=native)[0] == name
+
+    def test_an_unknown_machine_value_is_unread(self) -> None:
+        assert self._host_machine(native=0x5064)[0] is None
+
+    def test_a_failed_call_is_unread(self) -> None:
+        assert self._host_machine(ok=0, native=_IMAGE_FILE_MACHINE_ARM64, last_error=87)[0] is None
+
+    def test_a_windows_without_the_call_is_unread(self) -> None:
+        dll = SimpleNamespace(GetCurrentProcess=_FakeCall(lambda: -1))
+        with patch.object(ctypes, "WinDLL", lambda *_a, **_k: dll, create=True):
+            assert system_windows_probes.windows_host_machine() is None
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="checks the non-Windows answer")
+    def test_the_host_is_unread_off_windows(self) -> None:
+        assert system_windows_probes.windows_host_machine() is None
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="reads the real Windows host machine")
+    def test_reads_the_real_host_on_windows(self) -> None:
+        assert system_windows_probes.windows_host_machine() in {"AMD64", "ARM64", "x86", "ARM"}
+
+
+class TestMachineLabel:
+    def test_names_the_emulating_host(self) -> None:
+        assert machine_label("AMD64", "ARM64") == "AMD64 (emulated on ARM64)"
+
+    @pytest.mark.parametrize("host", ["AMD64", "amd64", None, ""])
+    def test_a_native_or_unread_host_keeps_the_process_arch(self, host: str | None) -> None:
+        assert machine_label("AMD64", host) == "AMD64"
+
+    def test_an_empty_process_arch_falls_back_to_the_host(self) -> None:
+        assert machine_label("", "ARM64") == "ARM64"
+
+
+class TestEmulatedHostOnBothSurfaces:
+    """The System page's ``arch`` and the bundle's ``machine:`` line name the host alike."""
+
+    @pytest.fixture
+    def emulated_arm64_host(self, monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+        """An x64 process on an ARM64 host, with a fresh static-info cache."""
+        monkeypatch.setattr(handlers_system, "_STATIC_SYSTEM_INFO", None)
+        monkeypatch.setattr("platform.machine", lambda: "AMD64")
+        monkeypatch.setattr(system_windows_probes, "windows_host_machine", lambda: "ARM64")
+        monkeypatch.setattr(
+            handlers_system.platform_compat, "system_memory", lambda: (8 * 1024**3, 4 * 1024**3)
+        )
+        return monkeypatch
+
+    def test_system_page_and_bundle_name_the_arm64_host_on_windows(
+        self, emulated_arm64_host: pytest.MonkeyPatch
+    ) -> None:
+        emulated_arm64_host.setattr(sys, "platform", "win32")
+        arch = handlers_system._get_static_system_info()["arch"]
+        machine = diagnostics._machine_line()
+        assert arch == machine == "AMD64 (emulated on ARM64)"
+
+    def test_off_windows_the_bundle_line_is_the_process_arch(
+        self, emulated_arm64_host: pytest.MonkeyPatch
+    ) -> None:
+        emulated_arm64_host.setattr(sys, "platform", "linux")
+        assert diagnostics._machine_line() == "AMD64"

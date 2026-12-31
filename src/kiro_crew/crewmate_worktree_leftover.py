@@ -7,16 +7,21 @@ folder can stay with no registration. Whether its ``.git`` file stays too depend
 on the order git met the entries in. A worktree made again at that path is then
 refused. :func:`clear_half_removed` removes what is left, and only in that state.
 
-The folder sits in the agent-writable workspace, so nothing here walks it by
-name: on a platform that cannot pin a tree walk (Windows) only the folder itself
-is removed, by ``os.rmdir`` once git has emptied it, and a folder that still
-holds anything is reported as partly removed.
+The folder sits in the agent-writable workspace, so :func:`clear_half_removed`
+never walks it by name: on a platform that cannot pin a tree walk (Windows) only
+the folder itself is removed, by ``os.rmdir`` once git has emptied it, and a
+folder that still holds anything is reported as partly removed. A Bot's such
+folder is recorded as it stood before its removal was checked
+(:func:`record_half_removed`), and the Bot made again at that
+path empties it by name only through the worktree route's receipt check, each
+entry matched against the record before it goes (:func:`reclaim`).
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import time
 from typing import Any
 
 from kiro_crew.jsonl_util import open_regular_nofollow
@@ -31,6 +36,11 @@ FOREIGN = "partly removed by git, and another folder now stands at its path"
 #: Largest ``.git`` file read; git writes one ``gitdir:`` line.
 _MAX_GIT_FILE_BYTES = 64 * 1024
 
+#: The ``branch`` of a receipt :func:`record_half_removed` writes. A Bot's worktree
+#: path comes from the Bot's name, not from a branch, and no branch name holds a
+#: space, so the worktree route never takes such a receipt for one of its own.
+_RECEIPT_BRANCH = "bot worktree"
+
 
 def folder_identity(dest: str) -> Any:
     """The identity of the folder *dest* that :func:`clear_half_removed` checks.
@@ -44,6 +54,17 @@ def folder_identity(dest: str) -> Any:
         return None if _git_link_is_dead(dest) else leftovers.dir_identity(dest)
     except OSError:
         return None
+
+
+def folder_entries(dest: str) -> list | None:
+    """The entries under *dest* that :func:`record_half_removed` may record, or ``None``.
+
+    Read before the removal is checked, so nothing saved after the check is ever
+    recorded (:func:`worktree_leftovers.snapshot_tree`, which never raises).
+    """
+    from kiro_crew.dashboard.handlers import worktree_leftovers as leftovers
+
+    return leftovers.snapshot_tree(dest)
 
 
 def _git_link_is_dead(dest: str) -> bool:
@@ -127,3 +148,40 @@ def _rmdir_if_same(dest: str, identity: Any) -> str:
     except OSError:
         return PARTLY_REMOVED
     return ""
+
+
+def record_half_removed(repo: str, dest: str, identity: Any, entries: list | None) -> None:
+    """Record the folder *dest* that :func:`clear_half_removed` kept as partly removed.
+
+    The receipt goes to the crew-home leaf every sandbox seals read-only, where the
+    worktree route records its own leftovers
+    (:func:`worktree_leftovers.write_receipt`): the folder's *identity*, read before
+    git ran, and *entries*, read before the removal was checked
+    (:func:`folder_entries`). ``None`` entries record nothing.
+    """
+    from kiro_crew.dashboard.handlers import worktree_leftovers as leftovers
+
+    if entries is None:
+        logger.warning(
+            "Bot worktree %s unrecorded: its contents could not be listed, or it holds "
+            "more than %d entries",
+            dest,
+            leftovers.SNAPSHOT_MAX_ENTRIES,
+        )
+        return
+    leftovers.write_receipt(repo, _RECEIPT_BRANCH, dest, identity, now=time.time(), entries=entries)
+
+
+def reclaim(wt, repo: str, dest: str) -> bool:
+    """Whether the folder at *dest*, which git does not register, is now removed.
+
+    Only a folder a :func:`record_half_removed` receipt names goes, while its
+    identity and every entry in it still match that receipt, as the worktree
+    route's own retry removes its leftover (:func:`worktree._reclaim`): on Windows
+    by name under a handle that keeps the folder from being renamed, each entry
+    checked against the receipt first and a link or junction removed as itself
+    (:func:`worktree_leftovers.remove_leftover` names what that walk leaves open).
+    ``False``: nothing vouched for the folder, it changed since, or a file in it
+    is still held.
+    """
+    return bool(wt._reclaim(repo, _RECEIPT_BRANCH, dest)[0] == "gone")

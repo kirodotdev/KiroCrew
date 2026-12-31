@@ -118,6 +118,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         can_inherit_skills,
         child_skill_globs,
         inherited_skill_globs,
+        is_whole_catalog_template,
         mate_conductor_scope,
         served_provider_label,
         session_skill_globs,

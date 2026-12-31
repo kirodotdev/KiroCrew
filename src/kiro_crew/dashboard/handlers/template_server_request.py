@@ -11,7 +11,7 @@ Three routes, split the way the change cards are:
   refused with the reason, so no card waits where nobody sees it. A crewmate
   asks with ``request_capabilities`` instead. The server is resolved by the
   gateway (:func:`member_capability_catalog.resolve_server`): a server this
-  gateway already runs, or the official registry's install plan -- never a
+  gateway already runs, or an MCP source's install plan -- never a
   launch line from the request. On a backend where an addition cannot reach the
   template's sessions (:func:`template_mcp_additions.addition_support`) the
   request is refused with that reason. The card is proposed through

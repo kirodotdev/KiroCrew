@@ -14,6 +14,7 @@ from autonudge_helpers import svc_fixture  # noqa: F401
 from kiro_crew import autonudge as _an
 from kiro_crew import autonudge_authz as _autonudge_mod
 from kiro_crew.autonudge import AutoNudgeService, NudgeLoop
+from kiro_crew.autonudge_service import subject_reads
 from kiro_crew.dashboard.handlers.autonudge import render_nudge_message
 
 #: Lost-run ceiling for synchronization the test itself must release. It is a
@@ -170,12 +171,10 @@ async def test_rearm_backoff_escalates_on_consecutive_failures(svc, monkeypatch)
     so a never-delivering loop backs off instead of hammering."""
     import asyncio
 
-    import kiro_crew.autonudge as _an
-
     sleep_calls: list[float] = []
     real_sleep = asyncio.sleep
 
-    async def _sleep(secs):
+    async def _sleep(secs, _due=0.0):
         sleep_calls.append(secs)
         if len(sleep_calls) >= 5:
             raise asyncio.CancelledError  # halt the chain; _timer returns cleanly
@@ -185,7 +184,7 @@ async def test_rearm_backoff_escalates_on_consecutive_failures(svc, monkeypatch)
         # chain is scheduled; the yield keeps the mock a faithful stand-in.
         await real_sleep(0)
 
-    monkeypatch.setattr(_an.asyncio, "sleep", _sleep)
+    monkeypatch.setattr(subject_reads, "_nap", _sleep)
     _freeze_clock(monkeypatch)
 
     async def on_fire_skip(loop):
@@ -222,13 +221,13 @@ async def test_failure_log_rate_limited_to_once_per_streak(svc, monkeypatch):
 
     sleep_calls: list[float] = []
 
-    async def _sleep(secs):
+    async def _sleep(secs, _due=0.0):
         sleep_calls.append(secs)
         if len(sleep_calls) >= 4:
             raise asyncio.CancelledError
         return None
 
-    monkeypatch.setattr(_an.asyncio, "sleep", _sleep)
+    monkeypatch.setattr(subject_reads, "_nap", _sleep)
     exc_calls: list[tuple] = []
     monkeypatch.setattr(_an.logger, "exception", lambda *a, **k: exc_calls.append(a))
 
@@ -260,17 +259,15 @@ async def test_failure_streak_resets_on_delivery(svc, monkeypatch):
     backoff ramp fresh."""
     import asyncio
 
-    import kiro_crew.autonudge as _an
-
     sleep_calls: list[float] = []
 
-    async def _sleep(secs):
+    async def _sleep(secs, _due=0.0):
         sleep_calls.append(secs)
         if len(sleep_calls) >= 5:
             raise asyncio.CancelledError
         return None
 
-    monkeypatch.setattr(_an.asyncio, "sleep", _sleep)
+    monkeypatch.setattr(subject_reads, "_nap", _sleep)
     _freeze_clock(monkeypatch)
 
     results = [False, False, True]  # third fire delivers

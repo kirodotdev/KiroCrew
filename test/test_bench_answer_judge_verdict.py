@@ -10,6 +10,7 @@ import asyncio
 import json
 
 import pytest
+from named_cases_helpers import named_cases
 
 from kiro_crew.eval.bench.answer import Budget, answer_query
 from kiro_crew.eval.bench.item_corpus import ItemQuery
@@ -50,7 +51,8 @@ def _verdict(reply: str, *, scorer: str = "retrieval", query: ItemQuery = _QUERY
     return answered
 
 
-@pytest.mark.parametrize(
+_MARKED_UP_YES = named_cases(
+    "test_a_marked_up_yes_is_correct",
     "reply",
     [
         "**Yes**",
@@ -65,11 +67,8 @@ def _verdict(reply: str, *, scorer: str = "retrieval", query: ItemQuery = _QUERY
         "\u2018yes\u2019.",
     ],
 )
-def test_a_marked_up_yes_is_correct(reply: str) -> None:
-    assert _verdict(reply).correct is True
-
-
-@pytest.mark.parametrize(
+_YES_AFTER_THE_JUDGE_LABEL = named_cases(
+    "test_a_yes_after_the_judge_label_is_correct",
     "reply",
     [
         "Correct: yes",
@@ -83,7 +82,13 @@ def test_a_marked_up_yes_is_correct(reply: str) -> None:
         "__Correct__ (yes or no): Yes",
     ],
 )
-def test_a_yes_after_the_judge_label_is_correct(reply: str) -> None:
+_PLAIN_YES = named_cases(
+    "test_a_plain_yes_is_unchanged", "reply", ["yes", "Yes", "Yes.", "YES", "  yes, it matches"]
+)
+
+
+@pytest.mark.parametrize("reply", [*_MARKED_UP_YES, *_YES_AFTER_THE_JUDGE_LABEL, *_PLAIN_YES])
+def test_a_marked_up_labelled_or_plain_yes_is_correct(reply: str) -> None:
     assert _verdict(reply).correct is True
 
 
@@ -99,11 +104,6 @@ def test_a_yes_after_the_judge_label_is_correct(reply: str) -> None:
 )
 def test_a_yes_after_the_rubric_label_is_correct(reply: str) -> None:
     assert _verdict(reply, scorer="rubric", query=_RUBRIC_QUERY).correct is True
-
-
-@pytest.mark.parametrize("reply", ["yes", "Yes", "Yes.", "YES", "  yes, it matches"])
-def test_a_plain_yes_is_unchanged(reply: str) -> None:
-    assert _verdict(reply).correct is True
 
 
 @pytest.mark.parametrize(

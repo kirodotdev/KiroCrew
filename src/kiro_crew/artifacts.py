@@ -97,6 +97,12 @@ from kiro_crew.artifact_source import is_verifiable_root  # noqa: F401 - facade 
 from kiro_crew.artifact_store import comments as _threads  # noqa: F401 - facade surface
 from kiro_crew.artifact_store import dashboard_package as _dashboard  # noqa: F401 - facade surface
 from kiro_crew.artifact_store import (  # noqa: F401 - loads owner
+    dashboard_refresh as _dashboard_refresh,
+)
+from kiro_crew.artifact_store import (  # noqa: F401 - loads owner
+    dashboard_summaries as _dashboard_summaries,
+)
+from kiro_crew.artifact_store import (  # noqa: F401 - loads owner
     dashboard_widgets as _dashboard_widgets,
 )
 from kiro_crew.artifact_store import records as _records
@@ -386,7 +392,7 @@ class ArtifactStore:
     _write_text = _artifacts_disk._write_text
     _read_bytes = _artifacts_disk._read_bytes
     _read_image_asset_bytes = _artifacts_disk._read_image_asset_bytes
-    _refuse_write_outside_root = _artifacts_disk._refuse_write_outside_root
+    _refuse_outside_root = _artifacts_disk._refuse_outside_root
     _write_bytes = _artifacts_disk._write_bytes
     _prune_versions = _artifacts_disk._prune_versions
     _iter_meta_paths = _artifacts_disk._iter_meta_paths

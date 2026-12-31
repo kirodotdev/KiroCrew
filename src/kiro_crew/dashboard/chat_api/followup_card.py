@@ -98,7 +98,7 @@ async def api_chat_slot_followup(request: web.Request) -> web.Response:
     try:
         cleaned = validate_tool_args(body, SUGGEST_FOLLOWUP_SCHEMA)
     except ValidationError as exc:
-        return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"error": str(exc), "code": "validation_error"}, status=400)
     items = [_redact_followup_item(item) for item in cleaned.get("items") or []]
     if not items:
         return web.json_response({"error": "items must not be empty"}, status=400)

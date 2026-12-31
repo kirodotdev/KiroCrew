@@ -1,0 +1,2 @@
++31
+On WSL, `paths_wsl_profiles._profiles_under` resolves a profile link once and hands its folder to the floor, which resolves each entry under that folder instead of through the link, so Windows' own `All Users` and `Default User` links stop costing one walk per entry over the mounted drive and stop holding the target set's expiry at its floor. `_child_realpath._realpath_sharing_folders` keeps the prefixes a batch found missing and reads nothing below them. The docstrings say why.

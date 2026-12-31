@@ -11,8 +11,8 @@
  * page is visible, is treated as dead and replaced.
  *
  * This is the ONE implementation of that rule. The dashboard's own socket
- * (`useWebSocket`) and the two app sockets (`apps/mochi/panel/panelBridge`,
- * `apps/crew-companion/sessionWatch`) all drive it, so the three cannot drift in
+ * (`useWebSocket`) and Mochi's (`apps/mochi/panel/panelBridge`) both drive it, so
+ * the two cannot drift in
  * their timing constants or their hidden-time bookkeeping. The host supplies only
  * the two things that differ per socket: how to read whether the socket is
  * currently OPEN (`isOpen`), and how to replace it (`onDead`).

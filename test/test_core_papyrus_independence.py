@@ -163,7 +163,7 @@ def test_an_unrelated_builtin_import_is_not_flagged(tmp_path, monkeypatch) -> No
     target = root / "kiro_crew" / "a.py"
     target.parent.mkdir(parents=True)
     target.write_text(
-        "from kiro_crew.apps.builtins import BUILTIN_NAMES\n"
+        "from kiro_crew.apps.builtins import _MIGRATED_BUILTINS\n"
         "import kiro_crew.apps.builtins.papyrusish\n",
         encoding="utf-8",
     )

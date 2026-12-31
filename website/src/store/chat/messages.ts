@@ -11,6 +11,7 @@ import { permissionRowTarget, sameApprovalTarget } from '../../types/approvalTar
 import { SEND_ATTEMPTS_PER_SLOT_MAX, type ChatState, type SendAttempt } from './state'
 import { isUnsafeKey, normalizeQueueEntries, safeKey } from './wire'
 import { hydrateQueuedBubbles } from './queue'
+import { isResourceSteerNudge } from '../../pages/chat/groupDisplayItems'
 import { ensureMsgId, finalizeTrailingStreaming, floorForGen, isRedeliveredMessage, mintMsgId, raiseChunkSeq, rowIdentities, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, withoutFinalizedFold } from './transcript'
 import { isOutOfBandRow, isTurnBoundaryUser, mergePreservedThinking, reinsertThinkingOrphans } from './thinking'
 import { retainServerTotal, setPagingCursor, writeSlotPage } from './slotCache'
@@ -712,10 +713,26 @@ export const messageReducers = {
       const idx = mid
         ? msgs.findIndex(m => m.meta?.mid === mid)
         : msgs.findIndex(m => m.ts === ts)
-      if (idx < 0) return
-      const target = msgs[idx]
+      // The reply a turn ended at may be one this page built from chunks, with no id yet. That
+      // turn sends no other sign of its end while a queued message waits. It is the newest row
+      // but for the ones that wait; any other row there is not the one that is named.
+      const last = idx < 0 && meta?.turn_end === true ? msgs.findLastIndex(m => m.role !== 'queued' && !m.meta?.queuedEntryId) : -1
+      const at = last >= 0 && (msgs[last].role === 'streaming' || msgs[last].role === 'assistant') && !msgs[last].meta?.mid ? last : idx
+      if (at < 0) return
+      const target = msgs[at]
       if (meta) target.meta = { ...(target.meta || {}), ...meta }
       if (content !== undefined) target.content = content
+      // Client-only, never from the frame: a resource steer the turn left stays
+      // drawn while its wake drains, until its `inject` row lands and the row is
+      // superseded, so the row becomes that `inject` row as one element
+      // (`resourceWakeLayoutId`) and its queue card is not drawn meanwhile
+      // (`appendQueuedMessage`). A reload has no mark, so a requeued row whose
+      // wake was then dropped stays hidden there.
+      // shortcut: a wake that never drains leaves the row drawn until a reload; a
+      // server-sent drop on the patch would end the wait without the mark.
+      if (meta?.steerState === 'requeued' && target.role === 'nudge' && target.meta?.steer === true && isResourceSteerNudge(target)) {
+        target.meta = { ...target.meta, awaitingInject: true }
+      }
     }
     if (slot === state.activeSlot) apply(state.messages)
     const cached = state.slotMessages[slot]

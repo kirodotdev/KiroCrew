@@ -550,18 +550,25 @@ async def test_a_released_linked_lease_pushes_the_tab_without_the_reconciler(sta
     of its own when it ends, so the release observer pushes it."""
     from unittest.mock import MagicMock
 
+    from kiro_crew import crew_pause
+
     state.sessions._fold_key = lambda key: key
     state.wire_session_release_listener()
-    state.get_or_create_slot("cron-nightly", linked_session_key="cron:nightly")
+    slot = state.get_or_create_slot("cron-nightly", linked_session_key="cron:nightly")
     state.push_slots_update = MagicMock()
+    state._test_busy.add("cron:nightly")
+    crew_pause.note_stop(slot)
 
     state.sessions.on_session_released("cron:other")
     await asyncio.sleep(0)
     state.push_slots_update.assert_not_called()
+    assert crew_pause.stopping(slot)
 
     state.sessions.on_session_released("cron:nightly")
     await asyncio.sleep(0)
     state.push_slots_update.assert_called_once_with()
+    # A person's Stop named that turn, not the one the session runs next.
+    assert crew_pause.stop_pressed(slot) and not crew_pause.stopping(slot)
 
 
 @pytest.mark.parametrize("owner", [True, False], ids=["owner", "non-owner"])

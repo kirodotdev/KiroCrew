@@ -56,7 +56,8 @@ async def workflow(ctx):
     max_dry = ctx.args.get("max_dry_rounds", 2)
 
     while dry < max_dry:
-        # budget is a HARD ceiling; remaining() is inf if no target was set.
+        # A budget_total above 0 only warns: nothing charges the budget, so the
+        # run goes on. remaining() is inf if no target was set.
         if ctx.budget.total and ctx.budget.remaining() < 50_000:
             ctx.log("Budget nearly exhausted — stopping early (NOT a full sweep)")
             break

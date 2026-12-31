@@ -15,6 +15,7 @@ import {
 import type { SkillAllowanceSource, SkillBudgetResponse, SkillBudgetRow } from '../../types'
 import { fmtBytes, fmtCompact, fmtNumber, fmtPercent, joinSentences } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { titleWords } from '../../utils/titleWords'
 
 type SortKey = 'cost' | 'size' | 'recent'
 
@@ -39,8 +40,7 @@ const projectAllowanceText = (chars: number, source: SkillAllowanceSource) => {
  *  Deliberately identical to `SkillsTab`'s helper, applied to the same field:
  *  deriving this from `row.key` instead dropped the category segment, so one
  *  skill read differently in the browse list and here. */
-const displayName = (name: string) =>
-  name.replace(/[-_]/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
+const displayName = (name: string) => titleWords(name.replace(/[-_]/g, ' '))
 
 /** Measured 30-day cost. null (an `always: true` skill, injected every turn but
  *  never recorded in the ledger) contributes nothing to sums or ordering. */

@@ -113,7 +113,7 @@ describe('the facade composition', () => {
   // row-status store; the outer layer (`useStableKeySet`, `useRowStatusStore`) owns it.
   const CALL_ORDER = [
     'useRowStatusSelect', 'useSearchScopeState', 'useSessionSources', 'useDebouncedSessionSearchState', 'useSessionRename', 'useSessionAutoTitle', 'useSessionSort', 'useSidebarLane',
-    'useSessionFilterState', 'useSessionStatusFilters', 'useSharedCrewListView', 'useHistoryPane', 'useRowStatusSelect', 'useSessionCleanup', 'useBulkModelSwitch', 'useResumeAll', 'usePinnedSessionOrder',
+    'useSessionFilterState', 'useSessionStatusFilters', 'useSharedCrewListView', 'useHistoryPane', 'useRowStatusSelect', 'useSessionCleanup', 'useRowStatusSelect', 'useBulkModelSwitch', 'useResumeAll', 'usePinnedSessionOrder',
     'useNativeSessionDrag', 'useRowStatusSelect', 'useUnreadFirst', 'useManualSessionOrder',
     'useStaleCollapse', 'useFolderSort', 'useUnfiledAboveFolders', 'useFolderRename', 'useSearchScope', 'useSidebarTags',
     'useSidebarModels', 'useSidebarCreators', 'useBoardColumns', 'useSidebarResize', 'useFullTitlesOnScrollSetting', 'useNeedsMeHoverCardSetting', 'usePinnedOrderAuthority', 'useColumnPopover', 'useBoardColumnMutations',
@@ -124,7 +124,7 @@ describe('the facade composition', () => {
     'useFolderDropOps',
     'useFolderTree', 'useSidebarReveal', 'useSidebarMoveUndo', 'useRowStatusSelect', 'useSidebarDragHandlers',
     'useFolderChatCreate', 'useSessionCreate', 'usePinnedKeyboardReorder', 'useManualKeyboardReorder', 'useActiveRowAmong',
-    'useRootFolderLanes', 'useStableKeySet', 'useRowStatusStore',
+    'useRootFolderLanes', 'useStableKeySet', 'useStableKeySet', 'useRowStatusStore',
   ]
 
   it('calls every owner hook once, in the pinned order', () => {

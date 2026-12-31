@@ -21,6 +21,8 @@ import { i18nT } from '../../i18n/t'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { usePersistedString } from '../../hooks/usePersistedString'
 import { parseWholeNumber } from '../../utils/wholeNumber'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 
 /** `PUT /api/config/default-agent` answering that the name is not a configured
  *  alias: a 400 whose body carries `code: "default_agent_not_alias"`. Duck-typed
@@ -47,7 +49,7 @@ interface KiroCrewCfg {
   default_workspace: string
   memory_stores: Record<string, MemoryStoreCfg>
   default_memory_store: string
-  agent: { default_agent: string; provider: string; model: string; approval_mode: string; sandbox: string; subagent_max_turns?: number; max_subagents?: number; subagent_auto_max?: number; tool_search?: boolean; max_channels: number; max_channel_agents: number }
+  agent: { default_agent: string; provider: string; model: string; approval_mode: string; sandbox: string; max_subagents?: number; subagent_auto_max?: number; tool_search?: boolean; max_channels: number; max_channel_agents: number }
   session: { timeout_secs: number; pool_size: number; pool_agent: string; pool_ttl_secs: number }
   memory: { embedding_provider: string }
   /** Absent reads as on, as the backend's default. */
@@ -174,7 +176,7 @@ function CfgRow({ label, hint, ok, settingId, children }: { label: string; hint?
   )
 }
 
-function CfgSelect({ label, path, value, options, hint, labels, settingId, onSave }: { label: string; path: string; value: string; options: string[]; hint?: string; labels?: Record<string, string>; settingId?: string; onSave: (p: string, v: string) => void }) {
+function CfgSelect({ label, path, value, options, hint, labels, settingId, disabled, onSave }: { label: string; path: string; value: string; options: string[]; hint?: string; labels?: Record<string, string>; settingId?: string; disabled?: boolean; onSave: (p: string, v: string) => void }) {
   const [local, setLocal] = useState(value)
   const { ok, markDirty } = useDirtyTrack(value)
   useEffect(() => { setLocal(value) }, [value])
@@ -192,6 +194,7 @@ function CfgSelect({ label, path, value, options, hint, labels, settingId, onSav
         options={options}
         optionLabels={options.map(o => labels?.[o] ?? o)}
         value={local}
+        disabled={disabled}
         onChange={v => { markDirty(); setLocal(v); onSave(path, v) }}
       />
     </CfgRow>
@@ -239,6 +242,7 @@ function CfgToggle({ label, path, value, hint, onSave }: { label: string; path: 
 }
 
 export default function KiroCrewCfgTab() {
+  const sandboxHeld = useOwnerOnlyAction('config.security')
   const queryClient = useQueryClient()
   const dispatch = useAppDispatch()
   const { data: cfg = null, error: queryErr } = useQuery<KiroCrewCfg>({
@@ -508,10 +512,16 @@ export default function KiroCrewCfgTab() {
           <CfgNumber key={`timeout-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.session_timeout')} path="session.timeout_secs" value={cfg.session.timeout_secs} suffix={i18nT('pages.hooksPage.s')} min={60} max={86400} hint={i18nT('pages.overview.kiroCrewCfgTab.takes_effect_on_next_session_range_60_86400s')} onSave={save} />
           {/* Anchored for Settings → Session Environments' strict-sandbox link (AGENT_SANDBOX_PATH). */}
           <div data-setting-key={AGENT_SANDBOX_HIGHLIGHT_ANCHOR}>
-          <CfgSelect key={`sandbox-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.sandbox')} path="agent.sandbox" value={cfg.agent.sandbox} options={['auto', 'strict', 'off']} hint={i18nT('pages.overview.kiroCrewCfgTab.applies_to_sessions_started_after_the_change')} onSave={save} />
+          {sandboxHeld && <OwnerOnlyNotice />}
+          <CfgSelect key={`sandbox-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.sandbox')} path="agent.sandbox" value={cfg.agent.sandbox} options={['auto', 'strict', 'off']} disabled={sandboxHeld} hint={i18nT('pages.overview.kiroCrewCfgTab.applies_to_sessions_started_after_the_change')} onSave={save} />
+          {cfg.agent.sandbox === 'off' && (
+            <p data-testid="sandbox-off-warning" className="m-0 mt-1 text-[12px] text-warn-text leading-relaxed">
+              {i18nT('components.notifications.systemNote.sandbox_off_body')}
+            </p>
+          )}
           </div>
           <div className={readonlyCls}><span className="text-muted"><Lock className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.embedding_provider')}</span><span className="text-text font-mono text-[13px]">{cfg.memory.embedding_provider}</span></div>
-          <CfgToggle key={`autoupdate-${rev}`} label={i18nT('pages.settings.aboutPanel.overnight_update')} path="overnight_update" value={cfg.overnight_update ?? true} hint={i18nT('pages.overview.kiroCrewCfgTab.next_update_check_cycle')} onSave={save} />
+          <CfgToggle key={`autoupdate-${rev}`} label={i18nT('pages.settings.aboutPanel.overnight_update')} path="overnight_update" value={cfg.overnight_update ?? false} hint={i18nT('pages.overview.kiroCrewCfgTab.next_update_check_cycle')} onSave={save} />
           <CfgToggle key={`toolsearch-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.mcp_tool_search')} path="agent.tool_search" value={cfg.agent.tool_search ?? true} hint={i18nT('pages.overview.kiroCrewCfgTab.enable_dynamic_mcp_tool_discovery_via_kiro_cli_t')} onSave={save} />
           <div className={readonlyCls}><span className="text-muted">{i18nT('pages.overview.kiroCrewCfgTab.max_channels')}</span><span className="text-text font-mono text-[13px]">{cfg.agent.max_channels}</span></div>
           <div className={readonlyCls}><span className="text-muted">{i18nT('pages.overview.kiroCrewCfgTab.max_channel_agents')}</span><span className="text-text font-mono text-[13px]">{cfg.agent.max_channel_agents}</span></div>
@@ -571,7 +581,6 @@ export function AgentRunSettings() {
 }
 
 function SubagentSettings({ cfg, onSaved }: { cfg: KiroCrewCfg; onSaved: () => void }) {
-  const [maxTurns, setMaxTurns] = useState(cfg.agent.subagent_max_turns ?? 100)
   const [maxSubs, setMaxSubs] = useState(cfg.agent.max_subagents ?? 3)
   const [autoMax, setAutoMax] = useState(cfg.agent.subagent_auto_max ?? 16)
   const hardCap = autoMax
@@ -582,16 +591,14 @@ function SubagentSettings({ cfg, onSaved }: { cfg: KiroCrewCfg; onSaved: () => v
   // Resync from the stored subagent values only. Keyed on the whole config, any
   // unrelated write on the same tab (a harness switch, a warm-pool edit) hands
   // in a new object and would silently reset an unsaved draft here.
-  const storedTurns = cfg.agent.subagent_max_turns
   const storedSubs = cfg.agent.max_subagents
   const storedAutoMax = cfg.agent.subagent_auto_max
   useEffect(() => {
-    setMaxTurns(storedTurns ?? 100)
     setMaxSubs(storedSubs ?? 3)
     setAutoMax(storedAutoMax ?? 16)
-  }, [storedTurns, storedSubs, storedAutoMax])
+  }, [storedSubs, storedAutoMax])
 
-  const dirty = maxTurns !== (cfg.agent.subagent_max_turns ?? 100) || maxSubs !== (cfg.agent.max_subagents ?? 3) || autoMax !== (cfg.agent.subagent_auto_max ?? 16)
+  const dirty = maxSubs !== (cfg.agent.max_subagents ?? 3) || autoMax !== (cfg.agent.subagent_auto_max ?? 16)
   // The drafts live only in local state until Save. On Settings > Agent Harness
   // the backend picker's error notices can hand off to the chat, which unmounts
   // this card; the guard asks before any navigation drops an unsaved draft.
@@ -600,7 +607,7 @@ function SubagentSettings({ cfg, onSaved }: { cfg: KiroCrewCfg; onSaved: () => v
   const save = async () => {
     setSaving(true); setSaved(false); setSaveErr('')
     try {
-      const res = await api.saveKirocrewConfig({ subagent_max_turns: maxTurns, max_subagents: maxSubs, subagent_auto_max: autoMax })
+      const res = await api.saveKirocrewConfig({ max_subagents: maxSubs, subagent_auto_max: autoMax })
       if (res.error) setSaveErr(res.error)
       else { setSaved(true); onSaved() }
     } catch (e) { setSaveErr(saveFailureText(e, e instanceof Error ? e.message : String(e))) }
@@ -611,11 +618,6 @@ function SubagentSettings({ cfg, onSaved }: { cfg: KiroCrewCfg; onSaved: () => v
     <Card>
       <CardTitle><Bot className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.subagent_settings')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.controls_how_many_subagents_can_run_concurrently')} /></CardTitle>
       <div className="grid grid-cols-1 gap-y-2 [&>*:last-child]:border-b-0">
-        <label htmlFor="subagent-max-turns" data-setting-id="agent.max-turns-per-subagent" className="flex justify-between items-center gap-3 py-1.5 border-b border-border text-sm">
-          <span className="text-muted inline-flex items-center gap-1">{i18nT('pages.overview.kiroCrewCfgTab.max_turns_per_subagent')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.tool_call_budget_per_subagent_1_1000_default_100')} /></span>
-          <input id="subagent-max-turns" aria-label={i18nT('pages.overview.kiroCrewCfgTab.max_turns_per_subagent')} type="number" min={1} max={1000} value={maxTurns} onChange={e => setMaxTurns(parseInt(e.target.value) || 1)}
-            className="w-20 px-2 py-1 rounded border border-border bg-bg-elevated text-text font-mono text-[13px] text-right" />
-        </label>
         <label htmlFor="subagent-max-concurrent" data-setting-id="agent.max-concurrent-subagents" className="flex justify-between items-center gap-3 py-1.5 border-b border-border text-sm">
           <span className="text-muted inline-flex items-center gap-1">{i18nT('pages.overview.kiroCrewCfgTab.max_concurrent_subagents')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.maximum_subagents_running_at_once', { cap: hardCap })} /></span>
           <span className="inline-flex items-center gap-2">

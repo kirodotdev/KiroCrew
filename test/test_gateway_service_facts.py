@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Callable
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -29,15 +31,21 @@ from kiro_crew.testing.synthetic_credentials import github_classic
 UNIT = "kirocrew.service"
 LABEL = "dev.kirocrew.gateway"
 STAMP = "123456789"
-PID = 4242
+#: This gateway's own pid: what a manager that runs it reports.
+PID = os.getpid()
 MANUAL = "kirocrew restart"
 
 IS_ACTIVE = ("systemctl", "--user", "is-active")
 SHOW = ("systemctl", "--user", "show")
 CAT = ("systemctl", "--user", "cat")
 PRINT = ("launchctl", "print")
-#: A loaded user unit that is running.
-RUNNING = {CAT: (0, "[Service]\n", ""), IS_ACTIVE: (0, "active\n", "")}
+MAIN_PID = (*SHOW, UNIT, "--property=MainPID")
+#: A loaded user unit that is running this gateway.
+RUNNING = {
+    CAT: (0, "[Service]\n", ""),
+    IS_ACTIVE: (0, "active\n", ""),
+    MAIN_PID: (0, f"MainPID={PID}\n", ""),
+}
 #: ``launchctl print`` of a loaded agent that is running.
 AGENT = {PRINT: (0, f"{LABEL} = {{\n\tstate = running\n\tpid = {PID}\n}}\n", "")}
 
@@ -76,6 +84,9 @@ def _hermetic_host(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Pa
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(home))
     _floor_monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     _floor_monkeypatch.delenv("KIROCREW_SERVICE_MANAGED", raising=False)
+    # It asks the host's own service manager.
+    identity = service.gateway_identity
+    _floor_monkeypatch.setattr(identity, "restart_hits_another_gateway", lambda: False)
     return home
 
 
@@ -174,9 +185,57 @@ async def test_a_running_user_unit_answers_systemd_with_its_start_stamp(
         "reason": None,
         "manual_restart_command": MANUAL,
     }
-    # The cutover's check (loaded, then running), then the start stamp.
-    assert [call[:3] for call in tools.calls] == [list(CAT), list(IS_ACTIVE), list(SHOW)]
+    # The cutover's check (loaded, running, running this process), then the start
+    # stamp and whose it is.
+    assert [call[2] for call in tools.calls] == ["cat", "is-active", "show", "show", "show"]
     _no_secret(answer, str(_hermetic_host))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+async def test_a_service_that_runs_another_gateway_is_manual_with_no_start_identity(
+    monkeypatch, tmp_path, platform
+) -> None:
+    """A second gateway (Dev Mode) neither offers the live service's restart nor
+    hands out its start identity, which would not change when this one restarts."""
+    _launchd_agent(monkeypatch, tmp_path)
+    other = 2**22 + 1  # above Linux's largest pid, so never this process
+    tools = _Tools(
+        {
+            **RUNNING,
+            MAIN_PID: (0, f"MainPID={other}\n", ""),
+            SHOW: (0, f"{STAMP}\n", ""),
+            PRINT: (0, f"\tpid = {other}\n", ""),
+        }
+    )
+    _host(monkeypatch, platform, tools)
+    answer = await facts_mod.facts()
+    assert (answer["manager"], answer["active"], answer["start_id"]) == (None, False, None)
+    assert answer["reason"] == plan._make_live_status_error("not_live_gateway")
+    assert "second gateway" in answer["reason"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "hits_other", "command"),
+    [
+        ("not_live_gateway", False, None),
+        ("no_user_unit", True, None),  # the live gateway is a system-wide service
+        ("no_user_unit", False, MANUAL),
+        ("user_unit_inactive", False, MANUAL),
+    ],
+)
+async def test_no_command_is_given_that_would_restart_another_gateway(
+    monkeypatch, status, hits_other, command
+) -> None:
+    """``kirocrew restart`` restarts the live service, whichever gateway shows it."""
+    _host(monkeypatch, "linux", _Tools())
+    monkeypatch.setattr(service, "_live_user_unit_status", AsyncMock(return_value=status))
+    identity = service.gateway_identity
+    monkeypatch.setattr(identity, "restart_hits_another_gateway", lambda: hits_other)
+    answer = await facts_mod.facts()
+    assert (answer["active"], answer["manual_restart_command"]) == (False, command)
+    assert ("live gateway's dashboard" in answer["reason"]) is (status == "not_live_gateway")
 
 
 @pytest.mark.asyncio
@@ -239,6 +298,39 @@ async def test_a_running_agent_the_cutover_would_not_bounce_answers_manual(
     # The start identity is reported either way: a page watching a manual restart reads it.
     assert answer["start_id"] == str(PID)
     _no_secret(answer, str(tmp_path))
+
+
+@pytest.mark.asyncio
+async def test_a_pods_agent_is_not_told_to_repair_the_live_agent(monkeypatch, tmp_path) -> None:
+    """No live agent is installed: its missing plist says nothing about the pod."""
+    monkeypatch.setenv("KIROCREW_POD", "1")
+    monkeypatch.setattr(backends, "PLIST_PATH", tmp_path / "absent.plist")
+    _host(monkeypatch, "darwin", _Tools(AGENT))
+    answer = await facts_mod.facts()
+    assert answer == {
+        "manager": None,
+        "active": False,
+        "start_id": str(PID),
+        "reason": plan._make_live_status_error("pod"),
+        "manual_restart_command": None,
+    }
+    assert "is a pod" in answer["reason"] and "service install" not in answer["reason"]
+    # The pod CLI looks the name up in the plane its own shell's settings name, and writes
+    # that shell's data home into the pod's agent.
+    assert "same KIROCREW_POD_* settings, and the same KIROCREW_HOME" in answer["reason"]
+    assert "not this pod's" in answer["reason"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("in_pod", "by"), [(True, "systemd"), (True, None), (None, "systemd")])
+async def test_a_pod_never_offers_the_hosts_restart(monkeypatch, in_pod, by) -> None:
+    """Not while its own unit is fine, nor when the check fails (*by* is ``None``)."""
+    _host(monkeypatch, "linux", _Tools(RUNNING))
+    monkeypatch.setattr(service, "_in_pod", lambda: in_pod)
+    if by is None:
+        monkeypatch.setattr(service, "_live_user_unit_status", AsyncMock(side_effect=OSError))
+    answer = await facts_mod.facts()
+    assert (answer["manager"], answer["manual_restart_command"]) == (by, None)
 
 
 @pytest.mark.asyncio
@@ -327,10 +419,10 @@ async def test_a_windows_gateway_answers_manual_without_asking_any_manager(
         "active": False,
         "start_id": None,
         "reason": plan._make_live_status_error("no_systemd"),
-        "manual_restart_command": MANUAL,
+        "manual_restart_command": None,
     }
     assert tools.calls == []
-    _no_secret(answer, str(pod))
+    assert str(pod) not in str(answer["reason"])
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the real Windows wiring")
@@ -399,7 +491,9 @@ async def test_concurrent_reads_share_one_probe(monkeypatch) -> None:
     _host(monkeypatch, "linux", tools)
     answers = await asyncio.gather(*(facts_mod.facts() for _ in range(3)))
     assert all(answer["manager"] == "systemd" for answer in answers)
-    assert sorted(call[2] for call in tools.calls) == ["cat", "is-active", "show"]
+    # One verdict (loaded, running, whose) and one start identity (stamp, whose).
+    verbs = sorted(call[2] for call in tools.calls)
+    assert verbs == ["cat", "is-active", "show", "show", "show"]
 
 
 # ── the start identity is a number or nothing ─────────────────────────────────

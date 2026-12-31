@@ -232,6 +232,12 @@ class TestAttachmentAdapter:
         ((att, _),) = to_attachments(body)
         assert att.size == 0
 
+    @pytest.mark.parametrize("raw", [float("inf"), float("-inf"), float("nan"), -5])
+    def test_an_infinite_nan_or_negative_size_reads_as_unknown(self, raw: float) -> None:
+        body = {"msgtype": "file", "file": {"url": "u", "aeskey": "k", "filesize": raw}}
+        ((att, _),) = to_attachments(body)
+        assert att.size == 0
+
 
 class _FakeContent:
     """Response body: *count* chunks of *size* bytes."""

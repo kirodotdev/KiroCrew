@@ -162,7 +162,7 @@ def _split_table_rows(rows: list[str], limit: int) -> list[str]:
     cur = [header, sep]
     cur_len = head_len
     for row in rows[2:]:
-        row_cost = len(row) + 1  # + the joining newline
+        row_cost = len(f"{row}\n")
         if cur_len + row_cost > limit and len(cur) > 2:
             chunks.append("\n".join(cur))
             cur = [header, sep]

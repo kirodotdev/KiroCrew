@@ -24,9 +24,10 @@ import logging
 import os
 import platform
 import sys
+import tempfile
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from typing import Any, Awaitable, Callable, Coroutine, Protocol, runtime_checkable
+from typing import IO, Any, Awaitable, Callable, Coroutine, Protocol, runtime_checkable
 
 from kiro_crew import platform_compat, update_ownership
 from kiro_crew.edition_locks import locked_off
@@ -44,45 +45,53 @@ logger = logging.getLogger(__name__)
 
 
 #: Ceiling on how much of an update command's output is kept. A version string
-#: is tens of bytes and an error summary is logged truncated anyway, while a
-#: chatty package manager can emit megabytes per package. ``communicate()``
-#: buffers everything in the gateway's own memory with no bound, so a verbose
-#: command could exhaust it before the timeout fires.
+#: is tens of bytes and an error summary is logged truncated anyway.
 _MAX_CAPTURED_OUTPUT = 64 * 1024
 
 
-async def _read_bounded_output(
-    proc: asyncio.subprocess.Process, *, timeout: float, want_stdout: bool
+async def _wait_and_read(
+    proc: asyncio.subprocess.Process, out: IO[bytes], err: IO[bytes], *, timeout: float
 ) -> tuple[bytes, bytes]:
-    """Wait for *proc*, its exit included, for at most *timeout*.
+    """Wait for *proc* to exit, for at most *timeout*, then read its stdout and stderr.
 
-    Keeps at most :data:`_MAX_CAPTURED_OUTPUT` per stream.
-
-    Drains both pipes concurrently so a full pipe buffer cannot deadlock the
-    child, but stops accumulating past the cap and discards the rest. ``apply``
-    passes ``want_stdout=False``: its stdout is installer chatter nobody reads,
-    and only a bounded stderr is kept for the log.
+    The command writes stdout to *out* and stderr to *err*, unlinked temporary
+    files, not pipes. So the wait ends when the
+    command exits, whatever it left running: a process it started (``sleep 30 &``,
+    an installer helper) can go on writing to the same file, and is never ended by
+    a pipe that closed under it (``SIGPIPE``). The exit status stays the verdict.
+    Keeps the first :data:`_MAX_CAPTURED_OUTPUT` bytes of each; ``os.pread`` leaves
+    the file offset alone, so a leftover's own writes are not moved. The files
+    themselves are not capped: their space is freed once the command and whatever
+    it left close them.
+    The read runs off the event loop, like the file's creation and close
+    (:func:`_open_sink`, :func:`_close_sink`), so a stalled temp filesystem cannot
+    stall the gateway.
     """
+    await asyncio.wait_for(proc.wait(), timeout=timeout)
+    return await asyncio.to_thread(lambda: (_read_head(out), _read_head(err)))
 
-    async def _drain(stream: asyncio.StreamReader | None, keep: bool) -> bytes:
-        if stream is None:
-            return b""
-        buf = bytearray()
-        while True:
-            chunk = await stream.read(8192)
-            if not chunk:
-                return bytes(buf)
-            if keep and len(buf) < _MAX_CAPTURED_OUTPUT:
-                buf.extend(chunk[: _MAX_CAPTURED_OUTPUT - len(buf)])
 
-    async def _run() -> tuple[bytes, bytes]:
-        out, err = await asyncio.gather(_drain(proc.stdout, want_stdout), _drain(proc.stderr, True))
-        await proc.wait()
-        return out, err
+def _read_head(sink: IO[bytes]) -> bytes:
+    """The first :data:`_MAX_CAPTURED_OUTPUT` bytes of *sink*.
 
-    # The exit is inside the bound too: a command that closes or redirects its
-    # own stdio ends the drain at once and would otherwise run unbounded.
-    return await asyncio.wait_for(_run(), timeout=timeout)
+    ``os.pread`` where there is one, so a leftover still writing keeps its offset.
+    Windows has none, and never runs an update command (``_shell_exec_args``), so a
+    plain seek and read serves its tests.
+    """
+    if hasattr(os, "pread"):
+        return os.pread(sink.fileno(), _MAX_CAPTURED_OUTPUT, 0)
+    sink.seek(0)
+    return sink.read(_MAX_CAPTURED_OUTPUT)
+
+
+async def _open_sink() -> IO[bytes]:
+    """An unlinked temporary file for one of a command's streams, made off the event loop."""
+    return await asyncio.to_thread(tempfile.TemporaryFile)
+
+
+async def _close_sink(sink: IO[bytes] | None) -> None:
+    if sink is not None:
+        await asyncio.to_thread(sink.close)
 
 
 async def _kill_and_reap(proc: asyncio.subprocess.Process) -> None:
@@ -378,6 +387,49 @@ _INJECTABLE_LOADER_VARS: tuple[str, ...] = (
 )
 
 
+#: How much of a command's own output one log line carries.
+_LOGGED_OUTPUT_CHARS = 300
+
+
+def _redacted_output(data: bytes) -> str:
+    """*data* decoded, redacted and stripped, still whole: callers cut it after.
+
+    Redaction goes through the CONTEXT, not `security.redact` directly: an
+    update command's output is prime territory for a host-specific credential
+    shape (an internal registry cookie, an SSO token in a fetch URL), and those
+    live in a loaded companion's regexes rather than in the OSS baseline. The
+    `_log_` spelling is the one that cannot raise -- see its docstring.
+
+    Redact BEFORE truncating. Slicing first can cut a credential in half, and
+    half a token does not match the redactors' patterns (an AWS key needs its
+    full 20 chars to match), so the surviving fragment would reach gateway.log
+    and /api/logs verbatim. A cap is for log volume, so it belongs last.
+
+    The log line's own shape pass (``log_redaction.redact_log_shapes``) runs here
+    too, unconditionally and on the whole output: a bare ``Bearer <token>``
+    matches only with its scheme in view, and a cut can keep the value and drop
+    the scheme.
+    """
+    from kiro_crew.log_redaction import redact_log_shapes
+    from kiro_crew.platform.context import redact_log_via_context
+
+    text = redact_log_via_context((data or b"").decode(errors="replace"))
+    return redact_log_shapes(text).strip()
+
+
+def _log_check_reason(returncode: int | None, stderr: bytes) -> None:
+    """Log what a check that offers no update wrote on stderr, if anything.
+
+    Stderr is the command's only way to say why (updates paused, a version
+    withheld, the update service unreachable), and the verdict carries none of
+    it. Logged on every such check, not once per run: checks are hours apart,
+    and a once-only line can rotate out of gateway.log before a person looks.
+    """
+    reason = _redacted_output(stderr)[:_LOGGED_OUTPUT_CHARS]
+    if reason:
+        logger.info("CommandProvider.check: no update (rc=%s): %s", returncode, reason)
+
+
 # ---------------------------------------------------------------------------
 # Command provider (the one operator-supplied implementation)
 # ---------------------------------------------------------------------------
@@ -465,11 +517,15 @@ class CommandProvider:
             return UpdateCheckResult(error="no trusted PATH for the update command")
 
         proc: asyncio.subprocess.Process | None = None
+        out: IO[bytes] | None = None
+        err: IO[bytes] | None = None
         try:
+            out = await _open_sink()
+            err = await _open_sink()
             proc = await asyncio.create_subprocess_exec(
                 *argv,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                stdout=out,
+                stderr=err,
                 env=env,
                 # Own session so the whole pipeline is one killable group and
                 # cannot signal back into the gateway's group.
@@ -480,7 +536,7 @@ class CommandProvider:
                 # agent-writable checkout. Operator commands name absolute paths.
                 cwd="/",
             )
-            stdout, _stderr = await _read_bounded_output(proc, timeout=60, want_stdout=True)
+            stdout, stderr = await _wait_and_read(proc, out, err, timeout=60)
         except asyncio.CancelledError:
             if proc is not None:
                 await _kill_and_reap(proc)
@@ -494,9 +550,13 @@ class CommandProvider:
             # raises a different OSError, and a manual update must get an error
             # verdict back rather than an exception escaping the provider.
             return UpdateCheckResult(error="could not start check_command")
+        finally:
+            await _close_sink(out)
+            await _close_sink(err)
 
         if proc.returncode != 0:
             # Non-zero = no update available (not an error)
+            _log_check_reason(proc.returncode, stderr)
             return UpdateCheckResult(available=False)
 
         version = (stdout or b"").decode(errors="replace").strip()
@@ -505,6 +565,7 @@ class CommandProvider:
         # would make apply() run and the gateway restart to the SAME version,
         # forever — an infinite update-restart loop. Fail the check instead.
         if not version:
+            _log_check_reason(0, stderr)
             return UpdateCheckResult(error="check_command produced no version")
         # Sanitize: version should be a short string, no shell metacharacters
         if len(version) > 128:
@@ -536,12 +597,16 @@ class CommandProvider:
 
         logger.info("CommandProvider.apply: running apply command")
         proc: asyncio.subprocess.Process | None = None
+        out: IO[bytes] | None = None
+        err: IO[bytes] | None = None
         try:
+            out = await _open_sink()
+            err = await _open_sink()
             proc = await _start_installer(
                 asyncio.create_subprocess_exec(
                     *argv,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
+                    stdout=out,
+                    stderr=err,
                     env=env,
                     # Own session so the whole pipeline is one killable group and
                     # cannot signal back into the gateway's group.
@@ -553,9 +618,7 @@ class CommandProvider:
                     cwd="/",
                 )
             )
-            _stdout, stderr = await _read_bounded_output(
-                proc, timeout=_APPLY_TIMEOUT_SECS, want_stdout=False
-            )
+            stdout, stderr = await _wait_and_read(proc, out, err, timeout=_APPLY_TIMEOUT_SECS)
         except asyncio.CancelledError:
             if proc is not None:
                 await _stop_installer(proc)
@@ -570,36 +633,34 @@ class CommandProvider:
             # OSError, not just FileNotFoundError (see check() above).
             logger.exception("CommandProvider.apply: could not start the command")
             return False
+        finally:
+            await _close_sink(out)
+            await _close_sink(err)
 
         if proc.returncode != 0:
             # Redact credentials AND token-bearing URLs before logging stderr,
             # so neither an inline token nor a presigned/token URL enters the
             # persistent ring buffer or the /api/logs dashboard stream.
-            #
-            # Through the CONTEXT, not `security.redact` directly: an installer
-            # error is prime territory for a host-specific credential shape (an
-            # internal registry cookie, an SSO token in a fetch URL), and those
-            # live in a loaded companion's regexes rather than in the OSS
-            # baseline. Reading the baseline here would scan a companion host's
-            # stderr with the weaker pass and log what it missed. The `_log_`
-            # spelling is the one that cannot raise -- see its docstring.
-            from kiro_crew.platform.context import redact_log_via_context
-
-            # Redact BEFORE truncating. Slicing first can cut a credential in
-            # half, and half a token does not match the redactors' patterns
-            # (an AWS key needs its full 20 chars to match), so the surviving
-            # fragment would reach gateway.log and /api/logs verbatim. The
-            # 500-char cap is for log volume, so it belongs last.
-            err_text = redact_log_via_context((stderr or b"").decode(errors="replace"))
-            err_text = err_text[:500]
             logger.error(
                 "CommandProvider.apply: failed (rc=%d): %s",
                 proc.returncode,
-                err_text,
+                _redacted_output(stderr)[:500],
             )
             return False
 
-        logger.info("CommandProvider.apply: succeeded")
+        if len(stdout) >= _MAX_CAPTURED_OUTPUT:
+            # Only the first 64 KiB is kept, so its end may not be the output's
+            # end, and the cap can cut a credential in half where no redactor
+            # matches.
+            logger.info(
+                "CommandProvider.apply: succeeded; its output reached %d KiB and is not logged",
+                _MAX_CAPTURED_OUTPUT // 1024,
+            )
+        elif said := _redacted_output(stdout)[-_LOGGED_OUTPUT_CHARS:]:
+            # The end of an install's output is where it says what it installed.
+            logger.info("CommandProvider.apply: succeeded; its output ends: %s", said)
+        else:
+            logger.info("CommandProvider.apply: succeeded")
         return True
 
 
@@ -691,7 +752,7 @@ __all__ = [
     "resolve_provider",
     "_current_platform_key",
     "_kill_and_reap",
-    "_read_bounded_output",
+    "_wait_and_read",
     "_shell_exec_args",
     "_trusted_path_env",
 ]

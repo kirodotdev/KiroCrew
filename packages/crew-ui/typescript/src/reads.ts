@@ -46,7 +46,7 @@ export function useGrant(): GrantState {
   const loaded = useLoad(load);
   // A revoked grant cannot read itself: that read is refused 401 token_revoked.
   const fromStatus: ConnectionProblem | undefined = loaded.data?.status === 'paused' ? 'paused' : undefined;
-  return { ...loaded, problem: connectionProblem(loaded.error) ?? fromStatus };
+  return { ...loaded, problem: connectionProblem(loaded.error) ?? (loaded.error ? undefined : fromStatus) };
 }
 
 /** Every item of one conversation, oldest first (`GET /v1/conversations/{id}/items`). */

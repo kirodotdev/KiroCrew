@@ -71,6 +71,7 @@ _RFC_ROWS = {
         "win+e",
         "win+r",
         "win+s",
+        "win+q",
         "win+x",
         "win+i",
         "win+a",
@@ -192,6 +193,27 @@ class TestTheClosedSet:
             assert _refusal("ctrl+s", PLATFORM_MACOS) is None
         finally:
             policy._session_chord_effects.cache_clear()
+
+
+class TestWinQOpensSearchLikeWinS:
+    """``win+q`` opens Windows Search, the surface the refused ``win+s`` opens."""
+
+    def test_win_q_is_refused_on_windows_as_a_system_surface(self) -> None:
+        refusal = _refusal("win+q")
+        assert refusal is not None
+        assert "would open a system surface over the user's app," in refusal
+        assert _refusal("win+Q") is not None
+
+    @pytest.mark.parametrize("platform", [PLATFORM_MACOS, PLATFORM_LINUX, "fake"])
+    def test_win_q_off_windows_is_unchanged(self, platform) -> None:
+        assert _refusal("win+q", platform) is None
+
+    @pytest.mark.parametrize(
+        "spec",
+        ["win+left", "win+up", "win+right", "win+down", "ctrl+q", "ctrl+c", "ctrl+s", "q"],
+    )
+    def test_snaps_and_an_apps_own_shortcuts_still_pass(self, spec) -> None:
+        assert _refusal(spec) is None
 
 
 class _WindowsFake(FakeComputerUseBackend):

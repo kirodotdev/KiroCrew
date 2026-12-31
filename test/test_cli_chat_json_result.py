@@ -10,7 +10,6 @@ from kiro_crew import cli_chat, cli_chat_result
 from kiro_crew.acp.client import _TOOL_INTERRUPTED_MARKER, AcpError, AcpTimeoutError
 from kiro_crew.acp.transport_errors import AcpSandboxInitFailed
 from kiro_crew.acp.types import TurnUsage
-from kiro_crew.agent_sdk import backends
 from kiro_crew.config import KiroCrewConfig, loader
 from kiro_crew.config.sections import KiroCrewAgentConfig
 from kiro_crew.providers import base
@@ -33,7 +32,6 @@ def _done(stop_reason="end_turn", **kwargs):
 
 def _provider(monkeypatch, tmp_path, events=(), *, served="", start_error=None, cfg=None):
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-    monkeypatch.setattr(backends, "ensure_kiro_cli_kas_verdict", lambda: None)
 
     async def feed(message, **_kw):
         for item in events:

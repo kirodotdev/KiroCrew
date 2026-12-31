@@ -32,7 +32,7 @@ from kiro_crew.history import (
     transcript_stem,
 )
 from kiro_crew.history_search import search_candidate_cap, search_coverage
-from kiro_crew.search_shown_text import shown_text
+from kiro_crew.search_shown_text import installed_text, rules_added, shown_text
 from kiro_crew.security import redact
 from kiro_crew.validation import sanitize_string
 
@@ -178,6 +178,7 @@ def message_hits(
             continue
         count += 1
         if len(hits) < max_hits:
+            text = installed_text(content) if rules_added() else text
             anchor = history_search.tiered_first_hit([text], query.tiers)
             pos, needle = (anchor[1], anchor[2]) if anchor else (0, "")
             # What matched is looked for in the message with the gate's own needles: what a
@@ -287,7 +288,7 @@ def _redacted(rows: Iterable[dict]) -> None:
     """Redact each row's title; hit excerpts are cut from redacted text already."""
     for row in rows:
         if row.get("title"):
-            row["title"] = redact(row["title"])
+            row["title"] = installed_text(row["title"]) if rules_added() else redact(row["title"])
 
 
 async def api_sessions_search_messages(request: web.Request) -> web.Response:

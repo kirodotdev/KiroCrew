@@ -31,7 +31,7 @@ export interface SourceGroupProps {
   selectedItems: Set<string>
   onSelect: (id: string, checked: boolean) => void
   /** Filters currently applied to the list, forwarded to the scoped fetch. */
-  filters: { type?: string; status?: string; namespace?: string }
+  filters: { type?: string; status?: string; namespace?: string; audience?: string }
   /**
    * Reports the items this group currently renders, or null when it renders
    * none (collapsed or unmounted). The page uses this to bound selection-wide
@@ -84,6 +84,9 @@ export function SourceGroup({
       if (filters.type) params.set('type', filters.type)
       if (filters.status) params.set('status', filters.status)
       if (filters.namespace) params.set('namespace', filters.namespace)
+      // The page's audience picker, as /source-counts reads it, so an expanded
+      // group lists what its badge counts.
+      if (filters.audience) params.set('audience', filters.audience)
       return knowledgeApi<{ items: KnowledgeItem[]; total: number }>(`/items?${params}`)
     },
     // Lazy: nothing is requested until the user opens the row.

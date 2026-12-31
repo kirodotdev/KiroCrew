@@ -11,7 +11,7 @@ derived here, on the gateway, from data this build ships:
   catalog at all, so an agent cannot even point at them.
 * ``crewmate.create`` pre-fills the create-a-crewmate flow. The crewmate is created
   only by the human's own click on the existing owner-only ``POST /api/agents``.
-* ``mcp.open_add`` points at the existing MCP servers tab and its Add Custom
+* ``mcp.open_add`` points at the existing MCP Servers page and its Add
   button. It pre-fills nothing and saves nothing: it completes when the user
   reaches the existing add form, never when a server is installed.
 * ``ui.show`` points at one indexed UI location (``chat.older-sessions``). The id
@@ -70,6 +70,7 @@ from pathlib import Path
 from typing import Any, Callable, Generic, Iterable, TypeVar
 from urllib.parse import parse_qs
 
+from kiro_crew import served_dist
 from kiro_crew.apps.manifest_names import APP_NAME_MAX_LENGTH
 
 logger = logging.getLogger(__name__)
@@ -141,7 +142,7 @@ _REGISTRY_PATH = Path(__file__).resolve().parent / "docs" / "settings-registry.g
 _UI_INDEX_PATH = Path(__file__).resolve().parent / "docs" / "ui-index.generated.json"
 #: The build-time auto tier, shipped in the dashboard bundle and never committed
 #: (the same file :data:`kiro_crew.ui_index.AUTO_INDEX_PATH` names).
-_UI_AUTO_INDEX_PATH = Path(__file__).resolve().parent / "static" / "dist" / "ui-index.auto.json"
+_UI_AUTO_INDEX_PATH = served_dist.dist_dir() / "ui-index.auto.json"
 #: Ceiling on the auto tier file this module reads (the find_ui loader's own).
 _UI_AUTO_MAX_BYTES = 8 * 1024 * 1024
 _T = TypeVar("_T")
@@ -201,6 +202,10 @@ _EXCLUDED_SETTING_IDS = frozenset(
         "skills.require-approval-before-generated-skills-go-live",
         # Reads by default: every plain New chat auto-approves read-only tools.
         "chat.approval-mode-for-new-chats",
+        # The mode new chats start on, Trust included, and moving every open chat.
+        "chat.default-approval-mode",
+        # Its card publishes the dashboard and makes a sign-in code.
+        "instances.phone-access",
     }
 )
 
@@ -412,9 +417,9 @@ ACTIONS: dict[str, ActionDef] = {
         id=ACTION_MCP_OPEN_ADD,
         title="Open the add-MCP-server page",
         description=(
-            "Take the user to the existing MCP servers tab, point at its Add "
-            "Custom button, then at the form's server JSON box, where the "
-            "command, args and env go. Nothing is pre-filled or saved: the user "
+            "Take the user to the existing MCP Servers page, point at its Add "
+            "button, then at the Add your own form's box, which takes an address, "
+            "a command or JSON. Nothing is pre-filled or saved: the user "
             "fills in and saves the existing form themselves. Completion means the "
             "add form was reached, never that a server was installed."
         ),

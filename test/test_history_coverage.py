@@ -530,7 +530,7 @@ class TestListSessions:
             _jsonl(
                 {
                     "_type": "metadata",
-                    "created_at": "2026-01-01T00:00:00",
+                    "created_at": "2026-01-01T00:00:00+00:00",
                     "title": "Titled",
                     "agent": "kirocrew",
                     "memory_mode": "ephemeral",
@@ -544,7 +544,7 @@ class TestListSessions:
         assert row["agent"] == "kirocrew"
         assert row["memory_mode"] == "ephemeral"
         assert row["folder_id"] == "f1"
-        assert row["created"] == "2026-01-01T00:00:00"
+        assert row["created"] == "2026-01-01T00:00:00+00:00"
 
     def test_metadata_cache_hit_is_used(self, tmp_path: Path) -> None:
         log = _log(tmp_path)

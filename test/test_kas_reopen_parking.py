@@ -552,6 +552,53 @@ class TestAReopenAPersonWaitsOn:
         assert wire.stored == _OTHER_AGENT
 
     @pytest.mark.asyncio
+    async def test_the_parks_replay_is_counted_apart_from_the_loads_own(
+        self, tmp_path, monkeypatch
+    ):
+        """The park's ``session/load`` replays the conversation too, before any queue
+        is registered: the reader counts it as replay (``_load_replay_frames``), and
+        the load proper starts its own count, which ``require_replay`` reads."""
+        rt = _runtime(tmp_path)
+        wire = _Wire()
+        _resumable(rt, monkeypatch, wire)
+        counting: list[int | None] = []
+
+        async def _replaying(method: str, params: dict[str, Any], timeout=None, **_kw) -> dict:
+            if method == METHOD_SESSION_LOAD:
+                counting.append(rt._load_replay_frames.get(_SID))
+                # One replayed turn per load, as the reader would count it.
+                if _SID in rt._load_replay_frames:
+                    rt._load_replay_frames[_SID] += 1
+            return await wire(method, params, timeout=timeout)
+
+        monkeypatch.setattr(rt, "_send_and_await", _replaying)
+
+        handle = await rt.load_session(
+            "", _SID, cwd=str(tmp_path), agent=_AGENT, start_priority=FOREGROUND
+        )
+
+        assert wire.methods()[0] == METHOD_SESSION_LOAD and wire.methods()[3] == METHOD_SESSION_LOAD
+        # Both loads were counted from zero: the park's replay is not the load's own.
+        assert counting == [0, 0]
+        assert handle.holds_engine_state is True
+        assert rt._load_replay_frames == {}
+
+    @pytest.mark.asyncio
+    async def test_a_park_the_host_refused_drops_its_replay_count(self, tmp_path, monkeypatch):
+        """A park whose load failed leaves no count behind either."""
+        rt = _runtime(tmp_path)
+        wire = _Wire()
+        _resumable(rt, monkeypatch, wire)
+        wire.fail[METHOD_SESSION_LOAD] = AcpRuntimeError("session not found")
+
+        with pytest.raises(AcpRuntimeError, match="session not found"):
+            await rt.load_session(
+                "", _SID, cwd=str(tmp_path), agent=_AGENT, start_priority=FOREGROUND
+            )
+
+        assert rt._load_replay_frames == {}
+
+    @pytest.mark.asyncio
     async def test_a_parked_copy_that_was_not_freed_refuses_the_next_load_on_this_process(
         self, tmp_path, monkeypatch
     ):
