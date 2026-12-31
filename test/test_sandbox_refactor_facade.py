@@ -232,7 +232,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         credential_alias_refused _name_check_targets _same_entry _tree_holds
         _may_have_another_name _ALIAS_SCAN_SLOTS _ALIAS_SCAN_DEADLINE_SECS _bounded_alias_scan
         _alias_scan AliasCheckUnavailable _spellings_on_disk _SpellingsUnknown _children_hold
-        _matching_entries _owned_by_this_user _spelling_memo _with_resolved
+        _matching_entries _spelling_memo _with_resolved
         """.split()),
     "kiro_crew.sandbox_staging": tuple("""
         _materialize_maskable_dirs _materialize_declared_mask_dirs _materialize_live_target_mask_target
