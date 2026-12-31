@@ -147,8 +147,9 @@ function installBridge(page, bridge) {
       // The shell answers once the window has the size, as `invoke` does.
       setPanelSize: async size => {
         sizes.push(size)
-        // A window that has not made room yet (`check-press-through-the-copy`).
-        return window.__desktopAgentFixture.holdsSize ? new Promise(() => {}) : true
+        // A window that makes room only once the scene lets it (`check-early-enter`).
+        const shell = window.__desktopAgentFixture
+        return shell.holdsSize ? new Promise(done => { shell.makeRoom = () => { shell.holdsSize = false; done(true) } }) : true
       },
       getMicStatus: async () => cfg.mic,
       askMic: async () => cfg.askMic,
