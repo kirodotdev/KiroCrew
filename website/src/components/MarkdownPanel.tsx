@@ -582,9 +582,10 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
    *  close, a discard, another file or no panel at all) and stops, leaving the
    *  decision to whatever replaced it. */
   const closeGenRef = useRef(0)
-  /** Which saves still stand. A confirmed discard, a close, a path change or an
-   *  unmount moves it on, and a save queued behind a write still in flight that
-   *  sees another number does not start: the user let that text go, or the
+  /** Which saves still stand. A confirmed discard, a close that got past its
+   *  file-edit prompt (even one cancelled or declined after that), a path change
+   *  or an unmount moves it on, and a save queued behind a write still in flight
+   *  that sees another number does not start: the user let that text go, or the
    *  panel that queued it (and the chat it saves for) is gone. */
   const saveGenRef = useRef(0)
   useEffect(() => () => { closeGenRef.current++; saveGenRef.current++ }, [filePath])
@@ -1350,8 +1351,11 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
         confirmLabel: i18nT('components.markdownPanel.discard_changes_button'),
       }))) return
     }
-    // The edits are let go here, so a queued save must not start while the
-    // comment prompt or the host's own close still waits.
+    // From here the close keeps no file edit: the buffer was clean, or the user
+    // just let the edits go. A queued save must not start while the comment
+    // prompt or the host's own close still waits. If the comment prompt is
+    // cancelled or the host declines, the queued save stays dropped: the buffer
+    // keeps the edits, and the next save the user asks for writes them.
     saveGenRef.current++
     const closeDraftSnapshot = snapshotCloseDrafts()
     const commentDraftAtStake = hasCommentDraft() || hasKeptImageDraftText() || Object.keys(closeDraftSnapshot).length > 0

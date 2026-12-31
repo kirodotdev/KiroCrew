@@ -130,6 +130,29 @@ describe('MarkdownPanel: a save refused as file_changed', () => {
     expect(onSave).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps the queued save dropped when the host declines the close, and a new save writes the edits', async () => {
+    const finishers: (() => void)[] = []
+    const onSave = vi.fn<OnSave>(() => new Promise<void>(r => { finishers.push(r) }))
+    let decline!: (v: boolean) => void
+    const onClose = vi.fn(() => new Promise<boolean>(r => { decline = r }))
+    const setContent = await renderDirty(onSave, onClose)
+    fireEvent.keyDown(document, { key: 's', metaKey: true })
+    await act(async () => { setContent('mine2') })
+    fireEvent.keyDown(document, { key: 's', metaKey: true })
+    fireEvent.keyDown(document, { key: 'Escape' })
+    const dialog = await screen.findByRole('dialog')
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Discard changes' })) })
+    // The host keeps the panel open.
+    await act(async () => { decline(false) })
+    await act(async () => { finishers[0]() })
+    // The save queued before the discard stayed dropped.
+    expect(onSave).toHaveBeenCalledTimes(1)
+    await act(async () => { setContent('mine3') })
+    fireEvent.keyDown(document, { key: 's', metaKey: true })
+    expect(onSave.mock.calls.map(c => c[1])).toEqual(['mine', 'mine3'])
+    await act(async () => { finishers[1]() })
+  })
+
   it('still runs a save asked for after the discard, once the write in flight lands', async () => {
     const finishers: (() => void)[] = []
     const onSave = vi.fn<OnSave>(() => new Promise<void>(r => { finishers.push(r) }))
