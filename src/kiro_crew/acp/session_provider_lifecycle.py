@@ -271,7 +271,7 @@ def is_responsive(self, stale_threshold: float = 600.0) -> bool:
     return self._handle.is_responsive(stale_threshold)
 
 
-async def cancel_session(self, grace_secs: float = 0.0) -> None:
+async def cancel_session(self, grace_secs: float = 0.0, *, recovery: bool = False) -> None:
     """Cancel the current session turn (alias for cancel()).
 
     Accepts grace_secs for signature parity with AcpClient.cancel_session —
@@ -287,7 +287,10 @@ async def cancel_session(self, grace_secs: float = 0.0) -> None:
     poison even when the notification fails.
     """
     try:
-        await self._handle.cancel(grace_secs=grace_secs)
+        if recovery:
+            await self._handle.cancel(grace_secs=grace_secs, recovery=True)
+        else:
+            await self._handle.cancel(grace_secs=grace_secs)
     except Exception:
         logger.debug(
             "AcpSessionProvider.cancel_session: cancel notification failed "

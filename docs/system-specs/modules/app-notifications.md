@@ -368,10 +368,10 @@ writes. Approval bodies use
 `website/src/lib/approvalNotificationBody.ts::approvalNotificationBody` to combine
 a formatted source label with a literal command in a fence longer than any
 backtick run in that command (minimum three). Empty input adds no fence. The
-live WebSocket event appends its optional purpose; reconciliation keeps its
-source-and-command-only content. This preserves balanced globs, home paths,
-redirects and command backticks in both previews. The feed slices the flattened
-text to 80/140 characters, so wrapper fences do not consume its excerpt budget;
+call's optional purpose follows, in the note of a live WebSocket event and in
+that of a request the page reads on connect alike. This preserves balanced
+globs, home paths, redirects and command backticks in both previews. The feed
+slices the flattened text to 80/140 characters, so wrapper fences do not consume its excerpt budget;
 the detail panel renders the fenced input as one code block, behind the
 Formatted view above when it is a JSON object. That body is the
 only surface naming the requesting system: the detail panel's metadata row
@@ -382,7 +382,7 @@ The shared contracts live in `website/src/test/notifMeta.stripMd.test.ts` (with
 the code-region scan in `website/src/test/notifMeta.codeScan.test.ts`) and
 `website/src/test/approvalNotificationBody.test.tsx`; native banner formatting is
 pinned in `website/integration/AppNotification.integration.test.tsx`. WebSocket
-producer coverage pins the differing purpose policies, and the feed tests pin
+producer coverage pins that both notes name the purpose, and the feed tests pin
 both excerpt lengths.
 
 ## Localized copy (client)

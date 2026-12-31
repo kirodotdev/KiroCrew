@@ -95,7 +95,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "available_models": ("function", False, "92d6193dbe19", "acp"),
     "background_launch": ("function", False, "d85112f1c4e4", "acp"),
     "billing_stats": ("function", False, "8a5937500587", "acp"),
-    "cancel": ("function", True, "c25facc6ab96", "acp_turns"),
+    "cancel": ("function", True, "18f56ed8ec7e", "acp_turns"),
     "capabilities": ("property", False, "83534fc4b1b5", "acp"),
     "capability_projection_gaps": ("property", False, "9d5ab4ea1828", "acp"),
     "change_effort": ("function", True, "581451d2b011", "acp_model_effort"),
