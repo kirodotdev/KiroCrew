@@ -567,3 +567,66 @@ class TestTheVocabulary:
     )
     def test_slash_command_detection_follows_the_adapter(self, params, expected):
         assert _dispatch.prompt_is_adapter_command(params) is expected
+
+
+# A failed credential export, captured: codex-acp 2.15.0 over codex 0.177.4 and
+# 0.179.0 (linux-x64), Crew's client capabilities (no ``sessionFailure``), and
+# ``aws.credential_export`` set to a command that exits 3 or never answers.
+# Both codex versions sent these frames; the retries 2/5 to 4/5 are left out.
+
+_EXPORT_EXITED = (
+    "stream disconnected before completion: failed to load AWS credentials: "
+    "AWS credential export command exited with exit status: 3"
+)
+_EXPORT_TIMED_OUT = (
+    "stream disconnected before completion: failed to load AWS credentials: "
+    "AWS credential export command timed out after 30000 ms"
+)
+
+
+def _info(meta: dict) -> JsonRpcMessage:
+    update = {"sessionUpdate": "session_info_update", "_meta": {"codex": meta}}
+    return JsonRpcMessage(method="session/update", params={"sessionId": _SID, "update": update})
+
+
+def _captured_export_failure(reason: str) -> list[JsonRpcMessage]:
+    def retry(n: int) -> JsonRpcMessage:
+        return _info(
+            {
+                "error": {
+                    "message": f"Reconnecting... {n}/5",
+                    "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}},
+                    "additionalDetails": reason,
+                    "misalignment": None,
+                    "turnId": "01a2bfac-d8e0-7753-b752-a39170862d52",
+                    "willRetry": True,
+                }
+            }
+        )
+
+    return [
+        _chunk(
+            "Warning: Model metadata for `openai.gpt-oss-120b-1:0` not found. Defaulting to "
+            "fallback metadata; this can degrade performance and cause issues.\n\n"
+        ),
+        _info({"threadStatus": {"type": "active", "activeFlags": []}}),
+        retry(1),
+        retry(5),
+        _info({"threadStatus": {"type": "systemError"}}),
+        _chunk(f"{reason}\n\n"),
+        END_TURN,
+    ]
+
+
+class TestACapturedCredentialExportFailure:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reason", [_EXPORT_EXITED, _EXPORT_TIMED_OUT], ids=["exit", "hang"])
+    async def test_the_turn_fails_with_the_exports_reason(self, reason):
+        events, exc = await _run(_handle(_captured_export_failure(reason)))
+
+        assert isinstance(exc, AcpError)
+        assert reason in str(exc)
+        assert _completes(events) == []
+        assert all(reason not in text for text in _texts(events))
+        # The retry counter is codex's progress line, never the failure.
+        assert "Reconnecting" not in str(exc)

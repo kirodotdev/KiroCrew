@@ -137,8 +137,9 @@ graph LR
    client-sent relay header is dropped. Just outer to both, `contract_refusals_middleware`
    (`dashboard/crew_api_contract_refusals.py`) rewrites the error of any inner layer into the
    Crew API's shape, on `POST /v1/crew/chats`,
-   `POST /v1/crew/chats/{chat_id}/messages`, and
-   the same chat's `/cancel`, `/close` and `/reopen` alone. A `Host` that `parse_app_host` or
+   `POST /v1/crew/chats/{chat_id}/messages`, the same chat's `/cancel`, `/close` and `/reopen`,
+   `DELETE /v1/crew/chats/{chat_id}/queue/{message_id}` and
+   `POST /v1/crew/chats/{chat_id}/queue/{message_id}/run` alone. A `Host` that `parse_app_host` or
    `parse_relay_host` takes keeps the answer of that web origin's own router, and a request
    aiohttp itself refuses reaches no layer
 3. The host barriers and CSRF reject a wrong `Host` and a cross-origin mutating
@@ -159,7 +160,9 @@ graph LR
    Just outer to it, `card_turn_delegation_middleware` (`dashboard/card_send.py`,
    dashboard only) answers 403 `card_turn_delegation_refused` on a delegation route
    called from a session running a Dashboard card's turn, and `remote_credential_caller`
-   on the same routes from a remote credential's, also after it has ended; the matching
+   on the same routes from a remote credential's, also after it has ended, and
+   `app_turn_delegation_refused` from a local grant's session
+   (`crew_api_app_turn.grant_of_request`); the matching
    `card_turn_arrival_middleware`, just inside route latency, records whether that
    session ran a card turn as the request arrived.
 7. `_workflow_ready` (`_register_workflow_lifecycle`) answers 503 on `/api/workflows`
@@ -450,10 +453,39 @@ guard as setup, accepts only the four fields setup can name, and deletes exactly
 those keys from `config.local.json` under the config write lock and changes no
 other key there.
 An explicit effective `qr_session_until_restart=false` remains the supported
-timed-session opt-out and is reported as a successful non-persistent setup. A
-retry after removing an override also compares the running gateway's immutable
-tailnet-trust snapshot and still requests a restart when the files no longer
-changed but this process has not loaded the effective identity settings yet.
+timed-session opt-out and is reported as a successful non-persistent setup.
+The six `dashboard.tailscale` settings setup writes apply to the running gateway
+(`dashboard/tailnet_live.py`): after a write the endpoint runs one config-watcher
+cycle (`_hot_apply_after_write`) before it answers, so the trust in force
+(`tailnet_live.current_trust`, not the one the setup request was admitted under)
+already carries the new identity settings, and turning `enabled` on has made one
+attempt to trust this machine's tailnet origin. It requests a restart only when a
+persistent session still cannot be enforced by that trust: no watcher runs in this
+process, or a degraded `dashboard` section deferred the change. The card reads the
+setup status back after a setup that needs no restart, so the step it continues
+from is the one the applied settings produced.
+
+**Live tailnet trust.** Both entrypoints hold the governance-filtered trust in one
+`TailnetTrustHolder` (`tailnet_live.install`), built by the same
+`_resolve_tailnet_trust` at start and on every change to `trust_identity`,
+`allowed_logins`, `pin_scope` or `bind_refresh_chains`. Token auth and the
+handlers it admits read it with `tailnet_live.request_trust`, which pins one value
+to a request the first time it asks, so a request running across a change is judged
+by one trust from start to end. A connection the new trust refuses (a forwarded
+tailnet peer whose login the new trust does not allow, or one admitted with no
+verified peer once identity is enforced) has its transport closed, so a WebSocket or
+event stream does not outlive its person's access; loopback and direct-listener
+requests are not forwarded requests and stay. `enabled` off withdraws the tailnet
+origin (kept when `dashboard.url` or `KIROCREW_CORS_ORIGINS` also names it); a new
+`https_port` moves it after the governance check; either way a connection opened
+from the origin it withdrew is closed too (`TailnetTrustHolder.close_from`: its
+`Origin` is that origin, or its `Host` names a host no longer trusted), so its
+page reconnects and is judged as a new request. `enabled` on makes one attempt and
+leaves background recovery running when the daemon is not ready. A degraded
+`dashboard` or `dashboard.tailscale` section defers every one of these, so the trust
+and origin in force stay until the document validates. Under the Shared Crew preview
+a tailnet path turned on live installs the derived access set, as one on at start
+does, and `access.renote_tailnet` records the path again.
 
 All three are CLAIM-GATED: a token without the claim is not checked against any
 mechanism, so existing sessions and every default path are unaffected.
@@ -629,6 +661,54 @@ Request flow:
 8. Publish the Shared Crew actor (`shared_crew.identity.publish_actor`) under `request[ACTOR_REQUEST_KEY]`, after every decision above and before the handler, on each path that admits a request: the relay branch (right after `admit_relay_caller`), the internal-secret grant, both mixed-internal cookie branches and the main path. It is attribution only. It runs only for an admitted request, never raises (a failure publishes the Unknown principal), and its daemon lookup for a directly connected tailnet peer (`tailnet.resolve_direct_peer`) is not consulted by the pin or the allowlist, so it can neither admit nor refuse anything. Bypassed routes publish no actor and read as Unknown. Derivation rules are in [shared-crew.md](shared-crew.md) section 2.
 9. Return 403 with JSON for `/api/*`, HTML for pages — **except** non-API `GET`/`HEAD` navigations, which are served the public SPA shell (see below)
    The JSON `code` is `forbidden` for a refused token, with one exception: a `?token=` query link (not the cookie, not a Crew API bearer) that is not an app token, refused because its signature does not verify (`token_auth_tokens.INVALID_SIGNATURE_REASON`), answers `code: "invalid_signature"` (a Crew API path refuses a query token before this step). The status, `X-Auth-Required`, the `error` reason and the SEL row are unchanged, and a session cookie beside the link that authenticates still wins. The sign-in banner reads that code to tell a link another install signed, or one cut short, from one this gateway can re-mint (`test_token_auth_query_refusal_log.py`). For that code it also names the serving gateway by the first 8 characters of its gateway id when `/api/health` gives the browser one, so the reader can compare it with the id `kirocrew token` printed beside the URL ([cli](cli.md), Token Command Output Streams).
+
+#### A change card's channel press
+
+The owner presses Apply, Decline or Undo on a change card a Slack thread or a
+Discord conversation shows
+([messaging § Change cards in a channel](messaging.md#change-cards-in-a-channel)).
+The gateway turns the press into one request to its own loopback listener, the
+owner's decision on the card, `POST /v1/crew/owner/cards/{card_id}/decision`
+(`change_card_channel_press.press`), carrying a press token in `X-Card-Press`.
+That header is decided by its own arm, the first one after the relay arm in
+`_token_flow` (`change_card_press_gate`), and by nothing else: a request that
+carries it is admitted only when every check holds, and refused `403
+card_press_refused` with a `denied` SEL row (`change_card.channel_press`)
+otherwise. It never falls through to another credential.
+
+- The request came over loopback TCP, not the agent socket, with no forwarding
+  header, and carries no `X-Internal-Secret`.
+- It is a `POST` that the router matched to the decision route, for the card its
+  `X-Card-Id` names. `X-Card-Revision` and `X-Card-Step` are ASCII digits
+  (`str.isdigit` alone also passes a superscript or another script's digit,
+  which `int` then refuses), else the request is refused as malformed.
+- The token is one this process minted and still holds
+  (`change_card_press_token.check`). A token is a random nonce; the gateway keeps
+  the request it was minted for beside it (the card id, revision, op, step,
+  method, path, the body's SHA-256, the owner's press it was minted for and a
+  60 s expiry), at most 256 at a time, and the first check pops it and compares
+  every field. Nothing outside the gateway's memory can make or read one, so it
+  carries no signature: a token answers once, in this process, and not after a
+  restart.
+
+A verified press is the machine owner: the arm publishes `request["user"]` as the
+owner id (`local-app` when none is set), `request["app"] = ""`,
+`is_dashboard_user`, an empty `auth_token`, and the grant under
+`request["card_press"]`, then the Shared Crew actor, as the cookie arm does. Its
+`allowed` SEL row names the press (`presser=slack:<user id>` or
+`discord:<user id>`). The
+decision route's own owner gate (`owner_route`, `_host_owner_twin`) and every
+later middleware judge it as the owner's own decision; the route runs each plan
+step in process through `change_card_middleware`, and a step does not inherit the
+`X-Card-Press` header (`crew_api_owner_cards._DROPPED_HEADERS`).
+
+This adds a credential and tightens none, so no client outside this repository
+changes: a token is minted only by the gateway, for its own listener.
+Pinned by `test_change_card_press_token.py` (replay, another step, card, revision,
+op, method or path, an expired token, an edited body, a token this process never
+minted or no longer holds, a non-ASCII-digit card header, the internal secret, a
+non-loopback peer, another route), `test_change_card_channel_slack.py` and
+`test_change_card_channel_discord.py`.
 
 #### Crew API paths: the `Authorization` header
 
@@ -858,13 +938,14 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      change it is a 4xx alone: nothing was changed, so the refusal in its place hides no
      change. A change that was made is answered as made, never as a refusal, so the app
      does not repeat it. A change's 5xx is not judged: it is a fixed sentence with
-     nothing read in it, and the change may have been made. Four answers of a change
+     nothing read in it, and the change may have been made. Five answers of a change
      leave content out when the app may no longer read it: a turn's and a turn cancel's
      output and the text of its error (`crew_api_turn_withdrawal`,
      `crew_api_response_cancel`), and the output of a `gh` command, which also takes that
      the App may still make this very call (`crew_api_github_commands`), and the error text
      of a workflow run cancelled because its app lost access while it started
-     (`crew_api_workflows`). A workflow start is judged a last time right before its run
+     (`crew_api_workflows`), and the result and error text of the run a workflow cancel
+     answers with (`crew_api_workflows`). A workflow start is judged a last time right before its run
      starts, after the context capture, the Shared Crew admission and the key's write: an app
      that lost access by then starts nothing, gives the admitted slot back, is answered as its
      next start would be and keeps nothing under its key. A workflow start whose grant record cannot be read
@@ -873,9 +954,11 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      Once the run is registered, a grant record that cannot be read or a start that
      cannot be recorded cancels the run, and the start is answered 202 with it, so its
      `Idempotency-Key` keeps that run.
-     Two answers are not judged again as they leave: the kept
-     result a retried `Idempotency-Key` gets (`crew_api_idempotency`; a kept turn's scopes
-     are asked again once, after its read) and the run a workflow cancel answers with (`crew_api_workflows`).
+     The kept result a retried `Idempotency-Key` gets is judged as it leaves too, by the
+     route's row and the check the route left on the request: after its audit row is
+     written (`crew_api_idempotency._replayed`). A streamed turn is judged that way as it
+     starts, and by its two scopes before each write (`crew_api_response_reads.replay_turn`). A refusal leaves the result kept, so the same
+     key answers it once access is back.
 
      A route that needs more than its row, a Bot, a folder, a switch or an entitlement
      of the grant, leaves that check on the request (`crew_api_scopes.LAST_CHECK_KEY`),
@@ -1163,7 +1246,10 @@ their handlers ask for the machine owner.
 under `crew_api.chats.messages.create`. It then calls the dashboard's own `POST /api/chat`
 handler on a clone of the request that keeps the caller's identity and `request.remote`,
 so a caller the Kiro relay named is still a remote one there.
-
+`GET /v1/crew/chats/{chat_id}/queue`, `DELETE .../queue/{message_id}` and
+`POST .../queue/{message_id}/run` (`crew_api_chat_queue`) have the same two checks under
+`crew_api.chats.queue.list`, `.delete` and `.run`; the last two call the dashboard's own
+queue handlers on such a clone.
 `POST /v1/crew/chats/{chat_id}/cancel` (`crew_api_chat_cancel`) has the same two checks
 under `crew_api.chats.turn.cancel`.
 
@@ -2039,6 +2125,19 @@ The switches that turn auto-open off are `--no-open` and
 the desktop app's sign-in fallback opens the browser whatever they say. How to
 avoid it on a shared host is in the security model's
 [posture guide](../../../src/kiro_crew/docs/security-model.md#choosing-a-posture-for-your-host).
+
+On Windows the same auto-opens go through the same helper
+(`browser_open_with_user_lookup`). It calls `webbrowser.open` in the calling
+process, or in a child Python that gets the link on stdin and not on its command
+line. On Windows `webbrowser.open` by default passes the link to
+`os.startfile`. What Windows then does with it was measured once (#58293), on
+Windows 11 with Chrome as the registered browser and not yet running: Windows
+started the browser, the browser's main process had the link on its command
+line, its child processes did not, and the test that started the browser read
+it there. No other browser was measured, and a read from a second account was
+not run; on that host an unelevated session could read the command line of 1 of
+the 275 processes that other accounts owned. The 5-minute window bounds a
+Windows link in the same way, and the same switches turn the auto-open off.
 
 Making the link single-use was considered and not adopted (a maintainer
 decision). For the gateway's startup link the cost is the printed link: a

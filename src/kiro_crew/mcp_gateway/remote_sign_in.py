@@ -43,6 +43,11 @@ class SignInProvider:
     #: exception is a sign-in that cannot be had right now: the holder backs off
     #: and asks again rather than pausing.
     mint: Callable[[], Awaitable[Optional[Minted]]]
+    #: Optional. Names the account the next :attr:`mint` would sign in as (any stable,
+    #: non-secret string), or ``None`` when it cannot be read right now. A provider that
+    #: leaves it unset cannot tell one account from another, so a bearer it mints is
+    #: never shared across agent runtimes (:mod:`kiro_crew.mcp_gateway.remote_share`).
+    account: Optional[Callable[[], Awaitable[Optional[str]]]] = None
 
 
 #: The env var a ``headersHelper`` is run with: the url its headers will be sent to,

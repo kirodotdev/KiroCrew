@@ -259,6 +259,12 @@ class ResourceSource:
 
     # -- life -------------------------------------------------------------
 
+    def set_timing(self, window_secs: float, wakes_per_day: int) -> None:
+        """Take a new window and daily limit for the windows armed from now; one already
+        armed fires on the delay it was armed with."""
+        self._window = window_secs
+        self._limit = wakes_per_day
+
     async def start(self) -> None:
         """After a restart, once the holders are loaded: end the rows they do not hold,
         then send what was written ahead and re-arm every owed window."""

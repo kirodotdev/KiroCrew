@@ -262,6 +262,9 @@ declare global {
     registered?: string
     /** Whether the app's menu bar icon is shown. Absent in an app that predates it. */
     menuBarIcon?: boolean
+    /** The shortcut or the menu bar can stop a run while the panel is hidden, and the app brings
+     *  such a panel back once neither can. Not said by an app from before that. */
+    stopsOutside?: boolean
   }
 
   /** Why the app refused a shortcut: `reserved` when another owner holds it,
@@ -302,8 +305,10 @@ declare global {
      *  `askFirst`: only sub-agents of the run work and its field is not on
      *  screen, so the shortcut opens it (`onOpenField`) and stops at the next press.
      *  An app that predates it stops at the first. */
-    reportState: (state: { live: boolean; listening: boolean; tray?: DesktopAgentTrayFace; askFirst?: boolean }) => Promise<boolean>
-    hidePanel: () => void
+    reportState: (state: { live: boolean; listening: boolean; tray?: DesktopAgentTrayFace; askFirst?: boolean; show?: boolean }) => Promise<boolean>
+    /** *toDashboard*: the person goes on in the main window, so the app they came
+     *  from is not brought forward. An app that predates it takes no notice. */
+    hidePanel: (toDashboard?: boolean) => void
     /** Clicks go to what lies under the panel's window (true) while the pointer is
      *  over one of its clear corners. Absent in an app that predates it. */
     passClicks?: (on: boolean) => void
@@ -320,6 +325,9 @@ declare global {
     /** The panel is in the person's view again: its window shows and no lock
      *  covers it. Absent in an app that predates it. */
     onPanelShown?: (cb: () => void) => () => void
+    /** Whether the panel is in the person's view now: the app also loads its page hidden,
+     *  before the person opens it. Absent in an app that predates it. */
+    isPanelShown?: () => Promise<boolean>
     /** Where the click that activated the panel's window went down (`down`), then came
      *  up, in CSS pixels: the page gets no event of the press. Absent in an app that
      *  predates it. */
@@ -339,6 +347,9 @@ declare global {
      *  older app, whose window keeps its top edge and center: the page there
      *  grows from the center. */
     pinsPanelOrigin?: boolean
+    /** `true` where the shell shows a hidden panel with `reportState({ show: true })` and says
+     *  whether it is on the screen. Absent in an older app, whose yes says nothing of that. */
+    bringsUpRuns?: boolean
     /** Bring up a route of the dashboard, a session's own included, in the
      *  app's window. Resolves true
      *  once the window shows it, false at or past `expiresAt` (epoch ms) and once the
@@ -525,7 +536,7 @@ declare global {
     installHandoff?: 'windows-installer' | 'automatic-relaunch'
     // On the feed lane's `installing`: the stage of the quit-time install, and
     // whether the app comes back by itself afterwards. Absent from an older shell.
-    // On `downloading`, `preparing`: the bytes are here and Windows unpacks them.
+    // On `downloading`, `preparing`: the bytes are here and are unpacked (Windows, macOS).
     stage?: 'checking' | 'stopping' | 'preparing' | 'closing'
     reopens?: boolean
     laneVersion?: string

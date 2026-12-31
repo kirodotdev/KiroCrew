@@ -176,11 +176,10 @@ async def test_two_gateways_on_one_home_wake_the_chat_once(
         assert same is not None
         await asyncio.wait_for(one._wakes._fire(job), default_timeout())
         # The second gateway's fire of the same occurrence sends the same event, which the
-        # inbox already holds as taken: no second turn, and its own run ends skipped.
+        # inbox already holds as finished: no second turn, and its wait sees that it ended.
         same.timeout_secs = 1
         await asyncio.wait_for(two._wakes._fire(same), default_timeout())
         assert chat.taken == [f"sch_{job.id}_{int(job.schedule.at_ts)}"]
-        assert same.run_skipped is True
     finally:
         await one._wakes.stop()
         await two._wakes.stop()
@@ -316,10 +315,10 @@ async def test_a_first_schedule_during_shutdown_leaves_nothing_running(
     engine_start = wakes._start_engine
     exits: list[asyncio.Task[None]] = []
 
-    async def start_while_stopping() -> None:
+    async def start_while_stopping(**kw: Any) -> None:
         exits.append(asyncio.create_task(wakes.stop()))  # the gateway's exit, meanwhile
         await async_wait_until(lambda: wakes._stopping)
-        await engine_start()
+        await engine_start(**kw)
 
     monkeypatch.setattr(wakes, "_start_engine", start_while_stopping)
     with pytest.raises(ValueError, match="stopping"):

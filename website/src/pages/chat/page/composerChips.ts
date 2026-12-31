@@ -34,7 +34,7 @@ interface ComposerChipsOptions {
   selectionCapabilitiesQ: {
     isError: boolean
     error?: unknown
-    data?: { models_backend?: string; effort_supported?: boolean | null; effort_levels?: string[]; effort_unapplied?: string; effort_running?: string; effort_inherited?: boolean; pin_row?: { pin: string; row: string } }
+    data?: { models_backend?: string; effort_supported?: boolean | null; effort_levels?: string[]; effort_unapplied?: string; effort_running?: string; effort_inherited?: boolean; effort_harness_default?: string; pin_row?: { pin: string; row: string } }
   }
   dispatch: AppDispatch
   queryClient: QueryClient
@@ -202,7 +202,8 @@ export function useComposerChips({
   // default — the backend applies `slot.reasoning_effort or agent.reasoning_effort`
   // — so the composer must show the inherited value rather than a bare
   // "Default", which read as "the model decides" and hid the real setting.
-  const defaultEffort = useDefaultEffort(provider.capabilities.reasoningEffort)
+  // With none configured, a level the harness chose itself is that default.
+  const defaultEffort = useDefaultEffort(provider.capabilities.reasoningEffort) || effortCaps?.effort_harness_default || ''
   // Effort actually in force for the active slot: per-slot override, else the
   // configured default, else what runs when the model does not offer that
   // level. Display only — the slot's raw value still drives the picker so "no

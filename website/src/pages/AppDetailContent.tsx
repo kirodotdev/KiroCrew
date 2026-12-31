@@ -25,12 +25,12 @@ import AppDetailLinks, { appRepoLinks } from './AppDetailLinks'
 import AppDetailTags from './AppDetailTags'
 import {
   AppDetailAgentTools, BrowserRecipesBox, BrowserVerbsBox, ChatLaunchBox, ChatSlotsBox,
-  DesktopCapabilitiesBox, FlagGrantBoxes, HarnessRequirementsBox, HiddenSessionsBox, KiroOperationsBox, UserSessionReachBox,
+  ConnectionCallsBox, DesktopCapabilitiesBox, FlagGrantBoxes, HarnessRequirementsBox, HiddenSessionsBox, KiroOperationsBox, UserSessionReachBox,
   WebhookConnectionsBox, WebhookSourceBox, WorkerAutoApproveBox, knownBrowserVerbs, knownDesktopCapabilities, reachVerbs,
 } from './AppDetailGrantBoxes'
 
 type AppDetailContentApp = RegistryApp
-  & Pick<StagedGrantRows, 'agentToolsGrant' | 'browserGrant' | 'browserRecipesGrant' | 'kiroOperationsGrant' | 'harnessRequirementsGrant' | 'crewApiGrant' | 'ownerActionsGrant' | 'membersGrant' | 'unattendedGrant' | 'slackGrant' | 'podsGrant' | 'pullRequestsGrant' | 'hostsGrant'>
+  & Pick<StagedGrantRows, 'agentToolsGrant' | 'browserGrant' | 'browserRecipesGrant' | 'kiroOperationsGrant' | 'connectionCallsGrant' | 'harnessRequirementsGrant' | 'crewApiGrant' | 'ownerActionsGrant' | 'membersGrant' | 'unattendedGrant' | 'slackGrant' | 'podsGrant' | 'pullRequestsGrant' | 'hostsGrant'>
   & Partial<Pick<InstalledApp, 'installedAt' | 'source'>> & {
     manifest?: Pick<InstalledApp['manifest'], 'agents' | 'skills' | 'crons' | 'repo' | 'minKiroCrewVersion'> & {
       permissions?: InstalledApp['manifest']['permissions'] & { memory?: boolean | string }
@@ -328,6 +328,7 @@ export default function AppDetailContent({
               <DesktopCapabilitiesBox declared={knownDesktopCapabilities(app.manifest.permissions.desktopCapabilities)} staged={stagedDesktopCapabilities} />
               <BrowserVerbsBox declared={knownBrowserVerbs(app.manifest.permissions.browser)} staged={stagedBrowser} preview={app.browserGrant?.preview} />
               <KiroOperationsBox grant={app.kiroOperationsGrant} />
+              <ConnectionCallsBox grant={app.connectionCallsGrant} />
               <HarnessRequirementsBox grant={app.harnessRequirementsGrant} />
               <BrowserRecipesBox grant={app.browserRecipesGrant} appName={app.name} enabled={app.enabled} onChanged={onGrantsChanged} />
               {app.manifest.permissions.webhookSource === true && <WebhookSourceBox source={app.name} />}

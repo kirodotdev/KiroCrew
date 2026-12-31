@@ -183,9 +183,6 @@ _INITIALIZE_TIMEOUT = INITIALIZE_TIMEOUT_SECS
 # admission. The two together fit the window, within one admission poll
 # interval, so the watchdog ordering above holds unchanged.
 _SCOPE_ADMISSION_RESERVE = 30.0
-#: How long the one connection-view read may take. It runs beside the start, not
-#: in it, so a slow answer only delays the chat picker's hiding.
-_SHARED_PICKER_READ_TIMEOUT = 10.0
 _SCOPE_ADMISSION_TIMEOUT = _INITIALIZE_TIMEOUT - _SCOPE_ADMISSION_RESERVE
 
 
@@ -1488,7 +1485,8 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     An unreadable spec grants nothing (fail closed: ``enabled: false``).
     ``secretStorage`` is added first, when :func:`_with_mcp_sign_in_storage` says so,
     then ``mcpApps``, when :func:`_with_mcp_apps` says so,
-    and ``codeIntelligence`` carries kiro-cli's own ``chat.enableCodeIntelligence``.
+    ``codeIntelligence`` carries kiro-cli's own ``chat.enableCodeIntelligence`` and
+    ``knowledge`` its ``chat.enableKnowledge``.
     """
     base = self._harness.client_capabilities
     base = kas_approve_for_me.with_checks_auto_approvals(
@@ -1529,6 +1527,11 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
             kas_cli_settings.kiro_cli_code_intelligence_enabled, self._work_dir
         )
         base = with_client_meta_settings(base, {"codeIntelligence": {"enabled": code_intel_on}})
+        # Read once per process, as ``codeIntelligence`` is, so it is judged on no spec.
+        knowledge_on = await asyncio.to_thread(
+            kas_cli_settings.kiro_cli_knowledge_enabled, self._work_dir
+        )
+        base = with_client_meta_settings(base, {"knowledge": {"enabled": knowledge_on}})
         # Background jobs on. Each session's own start states it again for itself
         # (``kas_background_jobs.session_gets_jobs``).
         base = with_client_meta_settings(base, kas_background_jobs.jobs_settings(True))
@@ -1855,7 +1858,7 @@ def _start_shared_model_picker_read(runtime: AcpRuntime) -> None:
     """
     if not kas_shared_model_picker.serves_shared_picker(runtime._agent_capabilities):
         return
-    runtime._account_read_hung = asyncio.Event()
+    runtime._account_read_hung = kas_hung_start.AccountRead()
     task = asyncio.ensure_future(_read_shared_model_picker(runtime))
     runtime._answer_tasks.add(task)
     task.add_done_callback(runtime._answer_tasks.discard)
@@ -1877,22 +1880,20 @@ async def _read_shared_model_picker(runtime: AcpRuntime) -> None:
     # request) is in flight is newer, and keeps precedence over the answer.
     seq = kas_model_catalog.next_hidden_models_seq()
     identity = await asyncio.to_thread(kas_model_catalog.spawn_identity, runtime._harness)
-    hung = runtime._account_read_hung or asyncio.Event()
-    late = asyncio.get_running_loop().call_later(kas_hung_start.HUNG_AFTER_SECS, hung.set)
+    read = runtime._account_read_hung or kas_hung_start.AccountRead()
+    read.asked()
     try:
         response = await runtime._send_and_await(
             kas_shared_model_picker.GET_STATE_METHOD,
             kas_shared_model_picker.request_params(),
-            timeout=_SHARED_PICKER_READ_TIMEOUT,
+            timeout=kas_hung_start.LAST_HUNG_AFTER_SECS,  # beside the start, not in it
         )
     except Exception as exc:  # noqa: BLE001 - the picker then hides nothing from the account
         logger.info("KAS shared model picker: the connection view could not be read (%s)", exc)
         if not isinstance(exc, AcpRequestTimeout):
-            hung.clear()  # an answer; with none, a start still in the queue sees it later
+            read.refused()
         return
-    finally:
-        late.cancel()
-    hung.clear()
+    read.known = True
     settings = response.get("settings") if isinstance(response, dict) else None
     hidden = kas_shared_model_picker.hidden_models_from_settings(settings)
     if hidden is None:

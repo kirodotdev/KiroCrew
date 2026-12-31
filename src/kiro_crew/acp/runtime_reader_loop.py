@@ -31,15 +31,24 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import kas_registry_loopback
-from kiro_crew.acp import kas_agent_config_error, kas_background_jobs
+from kiro_crew.acp import (
+    kas_agent_config_error,
+    kas_background_jobs,
+)
 from kiro_crew.acp import kas_mcp_apps as _kas_mcp_apps
 from kiro_crew.acp import kas_mcp_lazy_sign_in as _lazy_sign_in
-from kiro_crew.acp import kas_secret_storage, kas_shared_model_picker
+from kiro_crew.acp import (
+    kas_secret_storage,
+    kas_shared_model_picker,
+    kas_wait_notices,
+    tool_commands,
+)
 from kiro_crew.acp._frame_record import record_frame
 from kiro_crew.acp.client import _loggable_request_id
 from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.harness import NotificationAliases
 from kiro_crew.acp.kas_agent_config_error import METHOD_KAS_CUSTOM_AGENT_CONFIG_ERROR
+from kiro_crew.acp.kas_hung_start import session_answered
 from kiro_crew.acp.runtime_frame_accounting import (
     _DROP_NO_SESSION,
     _ROSTER_OVERFLOW_REJECT_REASON,
@@ -63,6 +72,7 @@ from kiro_crew.acp.transport_framing import (
 )
 from kiro_crew.acp.types import (
     METHOD_AGENT_SWITCHED,
+    METHOD_KAS_MCP_STATUS,
     METHOD_KAS_OPEN_EXTERNAL_URL,
     METHOD_REQUEST_PERMISSION,
     JsonRpcMessage,
@@ -609,9 +619,13 @@ async def _reader_loop(self: AcpRuntime) -> None:
             if self._launch_cwd_roots:
                 self._map_launch_cwd_paths(data)
             msg = JsonRpcMessage.from_dict(data)
+            if tool_commands.is_tool_call_frame(data):
+                tool_commands.note_tool_call(self)
 
-            # Route responses
-            if msg.id is not None and (msg.result is not None or msg.error is not None):
+            # Route responses: a frame with an id and a ``result`` member or an
+            # error. A success may carry ``"result": null``, which parses to None
+            # like an absent result, so the member is read off the frame itself.
+            if msg.id is not None and ("result" in data or msg.error is not None):
                 # JSON-RPC allows string ids, and this runtime only ever
                 # issues int ids — but the id in the response is agent-
                 # controlled. int("req-1") / int([...]) raises ValueError/
@@ -805,6 +819,8 @@ async def _reader_loop(self: AcpRuntime) -> None:
             _progress = getattr(self, "mcp_connect_progress", None)
             if _progress is not None:
                 _progress.observe(msg)
+            if msg.is_method(METHOD_KAS_MCP_STATUS):
+                session_answered(self)
             if session_id:
                 # The session's MCP report follows the frame HERE, once, whoever
                 # reads it off the session's queue later and whether or not a
@@ -814,6 +830,8 @@ async def _reader_loop(self: AcpRuntime) -> None:
                     # Kept here: these arrive before the session they name is
                     # registered, and its start reads them if its servers fail.
                     kas_registry_loopback.note_sandbox_frame(msg.method, msg.params)
+            # Counted here, once a frame: it names no session, so each session gets it.
+            kas_wait_notices.count_wait(msg)
             if msg.id is None and msg.method == METHOD_KAS_CUSTOM_AGENT_CONFIG_ERROR:
                 # An agent file kiro-cli skipped. It arrives before the
                 # session/new response, while the session it names is not
@@ -1113,9 +1131,9 @@ async def _reader_loop(self: AcpRuntime) -> None:
             # broadcasting. Broadcasting would hand it to EVERY registered
             # session's dispatch loop, each of which replies -32601 on the
             # shared stdin: one id, N responses — a JSON-RPC protocol
-            # violation that widens with session sharing. Frames with an id
-            # but NO method are responses (e.g. a result of null slips past
-            # the result/error check above); their handling is unchanged.
+            # violation that widens with session sharing. A frame with an id
+            # but no method, result or error is no request, so it takes the
+            # broadcast below.
             if msg.id is not None and msg.method is not None:
                 # Same volume bound as the permission auto-answers: each
                 # reply can block on stdin drain() against a backend that

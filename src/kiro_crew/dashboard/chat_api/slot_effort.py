@@ -45,8 +45,8 @@ if TYPE_CHECKING:
         approve_for_me_keys,
         approve_for_me_offered_on,
         approve_for_me_permitted,
+        approve_for_me_picker_shows,
         approve_for_me_profile_binds,
-        approve_for_me_reads_on,
         approve_for_me_refresh_engine_support,
         cap_effort_capability_levels,
         deny_app_slot_access,
@@ -300,6 +300,7 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
     unapplied = (
         provider.effort_left_unapplied(stored_effort) if supported and stored_effort else None
     )
+    harness_default = provider.harness_default_effort() if supported else None
     ultracode = provider.ultracode_enabled()
     fast = provider.fast_mode_enabled()
     auto_mode = provider.auto_mode_enabled()
@@ -317,6 +318,9 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
             # (or the inherited one), because this model does not offer it: that
             # level and the one that runs (``""``: the model's own, no name).
             **_effort_unapplied_fields(unapplied, inherited=not slot.reasoning_effort),
+            # The level Default runs when the harness chose it itself; absent when it
+            # chose none, where the composer says the model decides.
+            **({"effort_harness_default": harness_default} if harness_default in levels else {}),
             # Each present only while the session advertises that switch.
             **({} if ultracode is None else {"ultracode": ultracode}),
             **({} if fast is None else {"fast": fast}),
@@ -945,7 +949,7 @@ def _approve_for_me_field(state: DashboardState, slot: _ChatSlot, backend: str) 
     ):
         # An engine not known to send its verdict to Crew gets no row at all.
         return {}
-    return {"approve_for_me": approve_for_me_reads_on(state, effective_session_key(slot))}
+    return {"approve_for_me": approve_for_me_picker_shows(state, effective_session_key(slot))}
 
 
 async def _restart_for_approve_for_me(
@@ -958,9 +962,14 @@ async def _restart_for_approve_for_me(
     The record is already changed, so the turn's next settle holds the option off,
     every verdict the engine sends meanwhile takes the card (the owner check now says
     no), and the restart waits for an idle session.
+
+    With no session yet there is nothing to end, but the chat's background start may
+    be on its way with the switch as it was: the count makes that start end itself
+    (``eager_spawn._slot_binding``), so the next message starts an engine with this pick.
     """
     provider = state.sessions.get_provider(session_key)
     if provider is None:
+        slot._approve_for_me_missed_restarts += 1
         return True
     if _switch_target_busy(state, slot, session_key, provider):
         return False
@@ -1089,6 +1098,7 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
                 resource=slot.key,
             )
         from kiro_crew.dashboard import chat_trust_restart, mode_scope
+        from kiro_crew.dashboard.crewmate_approval import seed_before_pick
 
         if enabled and await mode_scope.overtaken(request, state, slot, mode):
             return mode_scope.superseded_response()
@@ -1100,13 +1110,15 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         # Before this pick's first write: an All chats press in flight yields to it.
         undo_pick = mode_scope.begin_pick(state, slot, own=enabled)
         await mode_scope.until_kept_is_read(state)
+        if enabled:
+            await seed_before_pick(state, [slot])
         keys = approve_for_me_keys(state)
         was_on = session_key in keys
         if was_on == enabled:
             # Already so: nothing changes, so a running turn is no reason to refuse.
             # A pick of it is still this chat's own (All chats then leaves it alone).
             if enabled:
-                await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
+                await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick, mode=mode)
                 state.push_slots_update()
             else:
                 # The one it kept over a restart can still be on its way back to it.
@@ -1185,7 +1197,9 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
     from kiro_crew.dashboard import mode_scope
 
     # A pick in this chat: its own, recorded for a restart, and it ends its own YOLO.
-    await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
+    await mode_scope.after_pick(
+        state, slot, owner_set=True, pick=undo_pick, mode=mode if enabled else "normal"
+    )
     state.push_slots_update()
     logger.info("Slot %s approve_for_me switched to %s", name, enabled)
     return web.json_response({"ok": True, "approve_for_me": enabled})

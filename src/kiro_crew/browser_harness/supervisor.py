@@ -855,15 +855,15 @@ class HarnessSupervisor:
             if await browse_governance.browse_denied_async(browse_governance.HOST_KEY):
                 raise browse_governance.BrowsingDenied()
             # Before the daemon: no agent op can reach the browser until this returns.
-            await local_network.grant_if_on(relay, choice.kind, self._config_reader, "")
-            await self._apply_credentials(relay, choice, "start")
+            async with chromium_stderr.naming_exit(browser_proc, self._chromium_exit_detail):
+                await local_network.grant_if_on(relay, choice.kind, self._config_reader, "")
+                await self._apply_credentials(relay, choice, "start")
             daemon = await self._start_daemon(state.python, relay_url, browser_proc)
             handle = HarnessHandle(choice, relay, daemon, None, browser_proc, loopback_names=names)
             handle.worker = await self._start_worker(handle)
         except asyncio.CancelledError:
-            # The daemon too: started before the worker, it would otherwise outlive
-            # a cancelled ensure() holding the hidden socket until a later start
-            # happens to reap it as a stray.
+            # The daemon too: started before the worker, it would otherwise outlive a
+            # cancelled ensure(), holding the hidden socket until a later start reaps it.
             await self._abandon_start(relay, browser_proc, daemon)
             self._set(DISCONNECTED, "")
             raise
@@ -897,9 +897,10 @@ class HarnessSupervisor:
         key = await self._credential_key(provider)
         if relay is not self._credentials_relay:  # a new browser holds none of them
             self._placed = credentials.PlacedCookies()
-        # One pull for the default context and every open per-chat context: the
-        # whole apply runs under one navigation budget (``NAV_REFRESH_BUDGET_SECS``).
-        contexts = ("", *relay.session_context_ids())
+        # One pull for the default context and every open per-chat context but a read-only
+        # app's (``session_contexts.prepare_bare``), under one ``NAV_REFRESH_BUDGET_SECS``.
+        bare = getattr(relay, "bare_contexts", ())
+        contexts = ("", *(c for c in relay.session_context_ids() if c not in bare))
         self._placed.retain(contexts)
         self._credentials = await credentials.apply(
             relay,
@@ -939,9 +940,7 @@ class HarnessSupervisor:
 
         The same cookies and settings the default context got, so a chat isolated by
         ``browser.isolation`` still starts signed in where the edition signs it in.
-        Bounded by :data:`NAV_REFRESH_BUDGET_SECS`, as a re-pull before a navigation
-        is: past it the context is kept unseeded (it browses, signed out) rather than
-        let a hung provider eat the op's whole budget on every first op of the chat.
+        Bare contexts receive only the configured local-network permission.
         Never raises for a provider failure.
         """
         handle = self._handle
@@ -953,6 +952,8 @@ class HarnessSupervisor:
             return
         choice = handle.choice
         await local_network.grant_if_on(relay, choice.kind, self._config_reader, browser_context_id)
+        if browser_context_id in getattr(relay, "bare_contexts", ()):
+            return
         target = credentials.Target(kind=choice.kind, headless=choice.headless, reason="context")
         provider = self._provider()
         try:
@@ -1369,11 +1370,11 @@ class HarnessSupervisor:
         # ``PYTHONPATH`` off ``sys.path``, so the launcher's ``browser_harness.daemon``
         # resolves to the package in the venv (installed from the lock or copied from
         # the runtime), never to a ``browser_harness/`` directory in the gateway's
-        # working directory. On Linux the relay URL goes on its stdin, never in its
-        # environment.
+        # working directory. On Linux and macOS the relay URL goes on its stdin, never
+        # in its environment.
         proc: asyncio.subprocess.Process | None = None
         try:
-            if platform_compat.IS_LINUX:
+            if platform_compat.IS_LINUX or platform_compat.IS_MACOS:
                 launcher = Path(__file__).with_name("daemon_launch.py")
                 # Both socket hops run off the loop, to the end: a cancel cannot lose the fd.
                 made = asyncio.ensure_future(asyncio.to_thread(relay_url_stdin, relay_url))
@@ -1386,8 +1387,8 @@ class HarnessSupervisor:
                     if not made.cancelled() and made.exception() is None:
                         await _to_the_end(asyncio.to_thread(os.close, made.result()))
             else:
-                # shortcut: macOS and Windows still read the URL from the daemon's own
-                # environment; move them to the launcher once each has had a real run.
+                # shortcut: Windows still reads the URL from the daemon's own
+                # environment; move it to the launcher once it has had a real run.
                 env[CDP_URL_ENV] = relay_url
                 proc = await self._spawn_venv_python(
                     [str(python), "-I", "-m", "browser_harness.daemon"], env=env, pipes=False

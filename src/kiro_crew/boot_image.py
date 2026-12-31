@@ -49,7 +49,9 @@ from typing import Any, Iterator
 
 import _imp
 
-from kiro_crew import boot_prefetch, docstring_drop
+from kiro_crew import boot_prefetch, docstring_drop, packed_modules
+from kiro_crew.helper_codegen import _PATTERN_FLAGS, _PatternCache
+from kiro_crew.helper_codegen import codegen_key as _codegen_key
 
 try:
     from _blake2 import blake2b  # hashlib's own, without the OpenSSL libraries hashlib loads
@@ -73,13 +75,6 @@ _REFRESH_CODEGEN = 400
 
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 _PACKAGE_PARENT = os.path.dirname(_PACKAGE_DIR)
-
-
-def _codegen_key(kind: bytes, text: "str | bytes", flags: int = 0) -> bytes:
-    """The image's key for one dataclass text or one pattern."""
-    raw = text.encode("utf-8", "surrogatepass") if isinstance(text, str) else text
-    tag = kind + (b"s" if isinstance(text, str) else b"b") + flags.to_bytes(4, "little")
-    return blake2b(raw, digest_size=16, person=tag[:16]).digest()
 
 
 def source_digest(source: bytes) -> bytes:
@@ -382,6 +377,8 @@ class _ImageLoader(docstring_drop._Loader):
     image: BootImage
 
     def get_code(self, fullname: str) -> types.CodeType | None:
+        if packed_modules.in_use():
+            packed_modules.teach_linecache()
         try:
             # nosemgrep: python.lang.security.audit.marshal.marshal-usage -- the image lies beside the .pyc files and has their trust
             code = marshal.loads(self.image.raw(self.entry.offset, self.entry.length))
@@ -398,11 +395,35 @@ class _ImageLoader(docstring_drop._Loader):
         self.image.served.add(fullname)
         return code
 
+    def get_data(self, path: str) -> bytes:
+        try:
+            return super().get_data(path)
+        except FileNotFoundError:
+            # A traceback, or a start that cannot read the image: a desktop build keeps the
+            # source of most modules in an archive.
+            source = packed_modules.source(path)
+            if source is None:
+                raise
+            return source
+
+    def path_stats(self, path: str) -> dict[str, Any]:
+        try:
+            return dict(super().path_stats(path))
+        except FileNotFoundError:
+            stats = packed_modules.stats(path)
+            if stats is None:
+                raise
+            return stats
+
 
 def _image_loader(image: BootImage, name: str, entry: _Entry) -> _ImageLoader:
     loader = _ImageLoader(name, entry.path)
     loader.entry, loader.image = entry, image
     return loader
+
+
+#: The path finder's own loaders of a module that has a source.
+_SOURCE_LOADERS = (importlib.machinery.SourceFileLoader, packed_modules.PackedLoader)
 
 
 class _Finder:
@@ -422,11 +443,7 @@ class _Finder:
         # A top-level name, or a folder with other entries than it had: Python decides
         # which file the name is, and the image has the code when it is the same one.
         spec = importlib.machinery.PathFinder.find_spec(name, path, target)
-        if (
-            spec is None
-            or type(spec.loader) is not importlib.machinery.SourceFileLoader
-            or spec.origin != entry.path
-        ):
+        if spec is None or type(spec.loader) not in _SOURCE_LOADERS or spec.origin != entry.path:
             return None
         spec.loader = _image_loader(self.image, name, entry)
         return spec
@@ -458,34 +475,6 @@ class _Finder:
         self.image.forget_folders()
 
 
-#: The flags an imaged pattern may have. ``DEBUG`` prints and ``TEMPLATE`` warns while
-#: they compile, and ``LOCALE`` reads the process's locale.
-_PATTERN_FLAGS = (re.A | re.I | re.M | re.S | re.U | re.X).value
-
-
-class _PatternCache(dict):  # type: ignore[type-arg]
-    """``re``'s own cache of compiled patterns, answered from the image on a miss.
-
-    ``re`` asks its cache with ``pop`` before it compiles, so the image answers there: a
-    pattern it lacks is compiled with no frame of ours in between, and a warning about it
-    names the module that holds it.
-    """
-
-    def __init__(self, held: dict[Any, Any], codegen: "_Codegen") -> None:
-        super().__init__(held)
-        self._codegen = codegen
-
-    def pop(self, key: Any, *default: Any) -> Any:
-        found = super().pop(key, None)
-        if found is None and type(key) is tuple and len(key) == 3:
-            found = self._codegen.pattern(*key)
-        if found is None:
-            if default:
-                return default[0]
-            raise KeyError(key)
-        return found
-
-
 class _Codegen:
     """Answers ``dataclasses`` and ``re`` from the image, and notes what it lacked."""
 
@@ -497,7 +486,7 @@ class _Codegen:
 
     def install(self) -> None:
         dataclasses.exec = self._exec  # type: ignore[attr-defined]
-        re._cache = _PatternCache(re._cache, self)  # type: ignore[attr-defined]
+        re._cache = _PatternCache(re._cache, self.pattern)  # type: ignore[attr-defined]
 
     def uninstall(self) -> None:
         self.recording = False

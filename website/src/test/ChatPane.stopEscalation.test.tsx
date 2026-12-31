@@ -358,7 +358,7 @@ describe('ChatPane Stop: parity with the main chat', () => {
     const { getByTestId, queryByTestId } = mount(store)
     await act(async () => { fireEvent.click(getByTestId('stop-button-armed')) })
     const notice = queryByTestId('chat-pane-stop-error')?.textContent ?? ''
-    expect(notice).toContain("This chat wasn't found, so nothing was stopped. Reload the page.")
+    expect(notice).toContain("This chat wasn't found. Reload the page.")
     expect(notice).not.toContain('not found)')
     expect(notice).not.toContain("Couldn't stop this turn")
   })

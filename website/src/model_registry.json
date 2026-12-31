@@ -5,7 +5,7 @@
     "description": "Amazon agentic coding model, text input only",
     "window": 1000000,
     "released_at": "2026-12-01",
-    "supports_effort": true,
+    "supports_effort": false,
     "supports_image": false,
     "aliases": ["amazon-ergo"],
     "providers": { "acp": "amazon-ergo" }

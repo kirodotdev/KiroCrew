@@ -389,6 +389,29 @@ class TestRunRefine:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
+        ("ends_in", "kept"), [("items[", "items["), ("items [STEERING steer-1: I", "items ")]
+    )
+    @pytest.mark.parametrize(
+        ("raised", "status"),
+        [(asyncio.CancelledError(), "cancelled"), (RuntimeError("gone"), "error")],
+        ids=["cancelled", "failed"],
+    )
+    async def test_a_stopped_refine_keeps_the_text_a_note_could_have_begun_in(
+        self, ends_in: str, kept: str, raised: BaseException, status: str
+    ) -> None:
+        async def _stream(_msg: str) -> Any:
+            yield AcpEvent(kind=EVENT_TEXT_CHUNK, text=f"Use {ends_in}")
+            raise raised
+
+        state = _refine_state()
+        state.sessions = self._sessions([])
+        state.sessions.get_or_create.return_value[0].stream = _stream
+        await _run_refine(state, "x")
+        assert state._refine_status == status
+        assert state.broadcast_ws.call_args.args[1]["text"] == f"Use {kept}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
         ("stop_reason", "told"),
         [
             ("timeout", "did not finish the turn"),

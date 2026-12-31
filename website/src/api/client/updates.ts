@@ -7,12 +7,27 @@
 import type { UpdateCheckResult } from '../../types'
 import { askAppConfirm } from '../../lib/appConfirm'
 import { clearGatewayRestart, noteGatewayRestart } from '../../lib/gatewayRestart'
+import { withDeadline } from '../../lib/withDeadline'
 import { i18nT } from '../../i18n/t'
 import { asWorkInFlight, WorkConfirmDeclined, workInFlightNotice, type WorkInFlight } from '../../utils/workInFlight'
+import { withChatTitles, type BotRow } from '../../utils/workHolderTitles'
 import { ApiError } from '../apiError'
 import type { ClientTransport } from './transport'
 
-export function createUpdatesEndpoints({ get, post, del, j, jfetch: fetch }: ClientTransport) {
+/**
+ * What no answer from the gateway is read as: one item of "work that could not be checked".
+ * The count of 1 is on purpose: the gateway itself counts work it cannot read as one
+ * active item, so the dialog says the same whichever side could not read it.
+ */
+const NO_ANSWER = { status: 'deferred', busy: 1, holders: [{ kind: 'unreadable', count: 1 }] }
+
+/** The lists the restart question takes its chat titles and Bot names from. */
+export interface WorkNameLists {
+  chats: () => Promise<unknown>
+  bots: () => Promise<{ members?: BotRow[] }>
+}
+
+export function createUpdatesEndpoints({ get, post, del, j, jfetch: fetch }: ClientTransport, names: WorkNameLists) {
   /**
    * The one confirmation for a restart that would cut running work. Every
    * caller of `restartGateway` gets it from here: the gateway answers with what
@@ -21,9 +36,10 @@ export function createUpdatesEndpoints({ get, post, del, j, jfetch: fetch }: Cli
    * cancel, not an error.
    */
   const confirmRestartUnderWork = async (work: WorkInFlight): Promise<void> => {
+    const holders = await withChatTitles(work.holders, names)
     const ok = await askAppConfirm({
       title: i18nT('components.updateFoundModal.work_running_title'),
-      body: workInFlightNotice(work),
+      body: workInFlightNotice({ ...work, holders }),
       confirmLabel: i18nT('components.updateFoundModal.restart_anyway'),
       layer: 'top',
     })
@@ -70,11 +86,17 @@ export function createUpdatesEndpoints({ get, post, del, j, jfetch: fetch }: Cli
    * gateway's refusal (its policy file cannot be read) and is thrown: the new
    * gateway would not start. Read again after a "yes", as the file can break while
    * the question is open; work that runs is not asked about twice.
+   * With `answerWithinMs` no answer is asked about too: a read that fails, and one that
+   * takes longer. A connection that breaks while a script runs looks the same as a
+   * gateway that is gone.
    */
-  const confirmRestartIfWorkRunning = async (): Promise<void> => {
-    const read = () => get('/api/restart').then(j).catch((err: unknown) => {
+  const confirmRestartIfWorkRunning = async (answerWithinMs?: number): Promise<void> => {
+    const ask = (signal?: AbortSignal) => get('/api/restart', undefined, signal).then(j)
+    // `keepRefusal`: a 409 whose body never ends is still the refusal.
+    const read = () => (answerWithinMs === undefined ? ask()
+      : withDeadline(answerWithinMs, undefined, ask, { keepRefusal: true })).catch((err: unknown) => {
       if (err instanceof ApiError && err.status === 409) throw err
-      return null
+      return answerWithinMs === undefined ? null : NO_ANSWER
     })
     const work = asWorkInFlight(await read())
     if (!work) return

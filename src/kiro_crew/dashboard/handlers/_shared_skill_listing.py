@@ -618,6 +618,72 @@ def collect_skills_blocking(
         return _collect_skills_in_view(skills_loader, package_skills, project_dir)
 
 
+def project_adds_no_skills(project_dir: Path) -> bool:
+    """Whether :func:`collect_skills_blocking` gives *project_dir* the projectless rows.
+
+    True when the project is nowhere in the build: it has no ``.kiro/skills``
+    entry (the only folder its rows come from), and every agent's ``skill://``
+    mapping expands the same with and without it and lands outside it, so no
+    workspace-relative glob anchors there and no canonical spelling skips a
+    prefix inside it. A Bot's own workspace is the usual case. False for
+    anything this cannot settle: a relative path (the build expands ``~``, so it
+    may read another folder), an unreadable path, or a ``.kiro`` that is a
+    link or a file. ``.kiro`` is opened once, without following a link, and
+    ``skills`` is looked up in the folder that open returned, so nothing is
+    looked through between the two (the build's confined walk follows no link
+    either, and a link target can be a UNC path). On a platform that cannot
+    safely traverse a project tree, this answers False before touching the
+    project.
+
+    Every branch of the build that reads *project_dir* is one of those three,
+    so a new read of it there must add its condition here. The build's trust
+    check and its package-row qualifier take it too, and they reach only
+    project rows or the ``.kiro/skills`` root.
+    """
+    # Imported here: every module-level name of this family is served by the
+    # ``_shared`` facade, and these are not part of that surface.
+    from kiro_crew.platform_compat import pin_directory
+    from kiro_crew.skill_trust import project_skill_traversal_supported
+
+    if not project_skill_traversal_supported() or not os.path.isabs(project_dir):
+        return False
+
+    try:
+        try:
+            kiro = pin_directory(project_dir / ".kiro")
+        except FileNotFoundError:
+            pass
+        else:
+            try:
+                os.stat("skills", dir_fd=kiro, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                return False
+            finally:
+                os.close(kiro)
+        project = os.path.normcase(os.path.abspath(project_dir))
+        agents = _load_parsed_agents()
+    except (OSError, ValueError):
+        return False
+    inside = os.path.join(project, "")
+    for _name, data, agent_path in agents:
+        resources = data.get("resources") or []
+        if not isinstance(resources, list):
+            continue
+        for uri in resources:
+            if not isinstance(uri, str):
+                continue
+            glob = expand_skill_uri(uri, agent_path, project_dir=project_dir)
+            if glob != expand_skill_uri(uri, agent_path):
+                return False
+            if glob:
+                spelled = os.path.normcase(os.path.abspath(glob))
+                if spelled == project or spelled.startswith(inside):
+                    return False
+    return True
+
+
 def _collect_skills_in_view(
     skills_loader: Any,
     package_skills: list[dict[str, Any]],

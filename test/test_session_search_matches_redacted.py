@@ -218,3 +218,15 @@ def test_the_message_list_matches_the_redacted_text():
     # An excluded term only inside the redacted text excludes nothing.
     hits, count = message_hits(rows, message_query(f"plum -{TOKEN[-8:-2]}"), ROLES)
     assert count == 2
+
+
+def test_the_epoch_reads_its_sources_on_every_call(monkeypatch):
+    """The epoch's modules are imported once, but each call still reads them."""
+    from kiro_crew import search_shown_text
+    from kiro_crew.security import redaction
+
+    first = search_shown_text.redaction_epoch()
+    monkeypatch.setattr(
+        redaction, "_token_param_exempt_prefixes", lambda: ("https://exempt.example/",)
+    )
+    assert search_shown_text.redaction_epoch() != first

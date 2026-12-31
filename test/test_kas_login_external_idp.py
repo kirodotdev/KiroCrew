@@ -8,6 +8,7 @@ a scripted fake session, so no test touches a real IdP or Kiro's servers.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 import urllib.parse
@@ -18,6 +19,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew import http_proxy
 from kiro_crew.auth import refresh
 from kiro_crew.auth.login import external_idp, portal
 from kiro_crew.auth.login.external_idp import ExternalIdpAuthError, PortalIdpHandoff
@@ -100,6 +102,11 @@ def loopback_shape(monkeypatch):
     monkeypatch.delenv("KIRO_AUTH_INSTALL_SHAPE", raising=False)
     # Ephemeral port, never one of the shared Cognito-allowlisted ports.
     monkeypatch.setattr(portal, "bind_allowed_port", _bind_ephemeral)
+    # The machine's own proxy settings never decide a test.
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {})
 
 
 def _bind_ephemeral() -> tuple[socket.socket, int]:
@@ -621,6 +628,58 @@ async def test_external_idp_two_leg_sign_in_saves_the_token(tmp_path, loopback_s
     assert stored.region == "us-east-1"
 
 
+class _NoAnswer:
+    """A request that gets no answer: aiohttp raises where the response would start."""
+
+    async def __aenter__(self):
+        raise asyncio.TimeoutError()  # aiohttp's own total timeout carries no text
+
+    async def __aexit__(self, *a):
+        return False
+
+
+async def _both_legs(service) -> dict:
+    begin = await service.begin_loopback("external_idp", region="us-east-1")
+    state = _query(begin["auth_url"])["state"]
+    _, location = await _get(begin["port"], "/signin/callback", _portal_leg(state))
+    idp = _query(location)
+    await _get(begin["port"], "/oauth/callback", {"code": "c", "state": idp["state"]})
+    return await _poll_until_terminal(service, begin["login_id"])
+
+
+@pytest.mark.asyncio
+async def test_external_idp_signs_in_when_the_first_control_plane_does_not_answer(
+    tmp_path, loopback_shape
+):
+    session = _happy_session()
+    listed = session._posts[1]
+    session._posts[1:] = [_NoAnswer(), listed]
+    result = await _both_legs(_service(tmp_path, session))
+    assert result == {"status": "authorized", "provider": "ExternalIdp"}
+
+
+@pytest.mark.asyncio
+async def test_external_idp_says_why_when_no_control_plane_answers(tmp_path, loopback_shape):
+    session = _happy_session()
+    session._posts[1:] = [_NoAnswer(), _NoAnswer()]
+    result = await _both_legs(_service(tmp_path, session))
+    assert (result["status"], result["code"]) == ("error", "loopback_failed")
+    assert result["error"] == "The sign-in service did not answer in time."
+    assert TokenStore(tmp_path).load("external_idp") is None
+
+
+@pytest.mark.asyncio
+async def test_external_idp_names_a_proxy_it_cannot_use(tmp_path, loopback_shape, monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "socks5://alice:secret@proxy.example:1080")
+    service = _service(tmp_path, _happy_session())
+    begin = await service.begin_loopback("external_idp", region="us-east-1")
+    state = _query(begin["auth_url"])["state"]
+    await _get(begin["port"], "/signin/callback", _portal_leg(state))
+    result = await _poll_until_terminal(service, begin["login_id"])
+    assert "socks5://proxy.example:1080" in result["error"]
+    assert "secret" not in result["error"]
+
+
 @pytest.mark.asyncio
 async def test_external_idp_asks_the_relay_viewer_control_plane_first(
     tmp_path, loopback_shape, monkeypatch
@@ -701,8 +760,8 @@ async def test_external_idp_portal_state_is_refused_on_the_idp_leg(tmp_path, loo
     status, _ = await _get(port, "/signin/callback", _portal_leg(state))
     assert status == 302
     await _get(port, "/oauth/callback", {"code": "c", "state": state})
-    result = await _poll_until_terminal(service, begin["login_id"])
-    assert result["status"] == "error"
+    assert await service.poll_device(begin["login_id"]) == {"status": "pending"}
+    await service.cancel(begin["login_id"])
     assert TokenStore(tmp_path).load("external_idp") is None
 
 
@@ -912,6 +971,7 @@ async def test_handler_threads_the_organization_hints(owner):
                 "external_idp_start_url": "https://kiro.dev/start/K-1",
                 "region": "us-east-1",
             },
+            headers={"Origin": "http://localhost:5476"},
         )
         assert resp.status == 200
     finally:
@@ -921,9 +981,11 @@ async def test_handler_threads_the_organization_hints(owner):
             "external_idp",
             {
                 "replaces": "",
+                "start_url": "",
                 "external_idp_domain": "example.com",
                 "external_idp_start_url": "https://kiro.dev/start/K-1",
                 "region": "us-east-1",
+                "page_origin": "http://localhost:5476",
             },
         )
     ]
