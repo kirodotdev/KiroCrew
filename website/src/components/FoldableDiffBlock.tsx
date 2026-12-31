@@ -127,7 +127,7 @@ export default memo(function FoldableDiffBlock({ code, complete, onFileOpen, pat
   ].join(' · ')
 
   return (
-    <div data-testid={warning ? 'unclosed-diff' : undefined}>
+    <div data-testid={warning ? 'unclosed-diff' : undefined} className="mc-md-chrome">
       {warning && (
         <p role="note" className="my-1 flex items-center gap-1.5 text-[12px] font-medium text-warn">
           <AlertTriangle size={12} className="shrink-0" aria-hidden />

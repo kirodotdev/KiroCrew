@@ -198,7 +198,7 @@ export function useMarkdownTableColumns(tableRef: React.RefObject<HTMLTableEleme
     ? edges.map((e, i) => {
       const { min, max } = boundsFor(baseline?.[i] ?? e.width)
       return (
-      <div key={i} ref={el => { overlayRefs.current[i] = el }} className="absolute" data-testid="table-column-grip"
+      <div key={i} ref={el => { overlayRefs.current[i] = el }} className="mc-md-chrome absolute" data-testid="table-column-grip"
         style={{ left: e.right - GRIP_PX, top: e.top, width: GRIP_PX, height: e.height }}>
         <ColumnResizer column={e.label} value={active?.[i] ?? e.width} min={min} max={max}
           tabIndex={i === current ? 0 : -1} onFocus={() => setFocusIndex(i)} onNavigate={dir => navigate(i, dir)}

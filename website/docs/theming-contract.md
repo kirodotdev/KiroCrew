@@ -478,6 +478,50 @@ refuses the pack with an explainable error, and the runtime scoper is the positi
 allowlist that is the actual enforced boundary. A rule that slips past the former
 still gets dropped by the latter.
 
+## Markdown hooks
+
+> Styled by packs once `styles/markdown.css` ships (the theme Markdown styles
+> RFC, [#61340](https://github.com/kirodotdev/KiroCrew/pull/61340), phase 2).
+> Until then no pack CSS reaches them; `overrides.css` still cannot.
+
+The rendered Markdown in the **file preview** (the Markdown panel) carries the
+hooks below. They are API like the six class hooks: do not rename or drop one
+when refactoring the renderer.
+
+| Hook | What it is |
+|---|---|
+| `:scope` | the preview root, `.mc-markdown`: body size, line height, colour |
+| `h1`–`h6`, `p`, `a`, `strong`, `em`, `del`, `hr` | text |
+| `ul`, `ol`, `li`, `input[type=checkbox]` (task lists) | lists |
+| `table`, `thead`, `tbody`, `tr`, `th`, `td` | tables |
+| `blockquote` | quotes |
+| `code` (inline), `pre` (authored HTML only) | code; a fenced block is product chrome, styled through `overrides.css`'s `.code-block` |
+| `img`, `figure`, `figcaption` | images |
+| `.mc-md-footnotes` | the footnote list: `rehypeMarkdownHooks` adds it to the footnote `<section>` that `remark-gfm` emits, after the sanitizer |
+
+Where they come from (`components/markdown/themeHooks.ts`):
+
+- **`mc-markdown`** is on the root of `MarkdownRenderer` only when its
+  `themeScope` prop is set, and only `MarkdownPanel` sets it (through
+  `ContentRenderer`). A chat reply and an artifact (`ArtifactBody`) never carry
+  it. The root sits inside a product-owned `<div class="mc-md-frame">`, which is
+  outside the scope.
+- **`mc-md-chrome`** marks the root of every product control drawn inside a
+  rendered document: code, diff, Mermaid, PlantUML and Excalidraw blocks, path,
+  session, folder and reference chips, link cards and chips, image and media
+  controls, the table copy row and column grips (not the table), the quote's
+  copy and jump buttons (not the quote), widgets, and the credential and
+  blocked-link chips. A pack rule will stop at it. The product rule in
+  `styles/markdown-hooks.css` gives every chrome root inside the preview its own
+  inherited text properties and `position: relative; z-index: 1`, at zero
+  specificity (`:where()`), so a chrome root's own utilities, an `absolute`
+  included, still win.
+- **Both scope classes are reserved.** `rehypeSanitize` strips `mc-markdown` and
+  `mc-md-chrome` from authored HTML on every surface (`keepInFlow`), and
+  `stripReservedClasses` (`mermaidSanitize.ts`) strips them from a rendered
+  Mermaid diagram, where a `classDef` name becomes a node class. Content can
+  neither open a scope root nor mark itself as chrome.
+
 ## Chat loader
 
 The loading indicator in the chat footer (shown while a turn is running) supports

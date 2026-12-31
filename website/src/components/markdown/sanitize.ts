@@ -1,5 +1,6 @@
 import { pairedCloseIndices, singleTagName } from '../../utils/htmlTagGrammar'
 import { isGuideMarkerAttr } from '../../guide/guideMarkers'
+import { RESERVED_SCOPE_CLASSES } from './themeHooks'
 
 /**
  * Rehype plugin: ALLOWLIST-based HTML sanitization of the HAST tree.
@@ -161,11 +162,17 @@ export function escapesFlow(token: string): boolean {
   return /^(fixed|sticky|absolute)$/.test(base) || /^z-/.test(base) || FIXED_PRODUCT_CLASSES.has(base)
 }
 
+/** A class token authored content may not carry: one that escapes the message
+ *  box, or a Markdown theme scope class, which only the renderer writes. */
+function droppedClass(token: string): boolean {
+  return escapesFlow(token) || RESERVED_SCOPE_CLASSES.has(token)
+}
+
 /** `className` as hast stores it (an array) or as a string, minus the tokens
- *  that escape the message box. Every other token is kept in order. */
+ *  `droppedClass` refuses. Every other token is kept in order. */
 function keepInFlow(val: unknown): unknown {
-  if (Array.isArray(val)) return val.filter(t => typeof t !== 'string' || !escapesFlow(t))
-  if (typeof val === 'string') return val.split(/\s+/).filter(t => t && !escapesFlow(t)).join(' ')
+  if (Array.isArray(val)) return val.filter(t => typeof t !== 'string' || !droppedClass(t))
+  if (typeof val === 'string') return val.split(/\s+/).filter(t => t && !droppedClass(t)).join(' ')
   return val
 }
 

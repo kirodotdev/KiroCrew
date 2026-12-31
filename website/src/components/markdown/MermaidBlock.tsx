@@ -9,7 +9,7 @@ import ErrorNotice from '../ErrorNotice'
 import DiagramLightbox from '../DiagramLightbox'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { i18nT } from '../../i18n/t'
-import { MERMAID_DOMPURIFY_CONFIG } from './mermaidSanitize'
+import { MERMAID_DOMPURIFY_CONFIG, stripReservedClasses } from './mermaidSanitize'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 function isDarkTheme(): boolean {
@@ -368,8 +368,12 @@ export const MermaidBlock = memo(function MermaidBlock({ code }: { code: string 
       const range = document.createRange()
       range.selectNodeContents(ref.current)
       range.deleteContents()
-      ref.current.appendChild(range.createContextualFragment(result.svg))
-      setRendered({ svg: result.svg, code })
+      const fragment = range.createContextualFragment(result.svg)
+      const changed = stripReservedClasses(fragment)
+      const svgEl = changed ? fragment.querySelector('svg') : null
+      const clean = svgEl ? new XMLSerializer().serializeToString(svgEl) : result.svg
+      ref.current.appendChild(fragment)
+      setRendered({ svg: clean, code })
     }
     const fail = () => {
       if (!live || !ref.current) return
@@ -432,7 +436,7 @@ export const MermaidBlock = memo(function MermaidBlock({ code }: { code: string 
   }, [code, id])
 
   return (
-    <div data-fills-bubble="" className="relative group my-3">
+    <div data-fills-bubble="" className="mc-md-chrome relative group my-3">
       {/* No hand-off: this renderer is embedded in hosts that hold unsaved
           drafts and cannot tell which — the file panel's editor buffer and the
           composer's markdown preview among them — so the navigation could

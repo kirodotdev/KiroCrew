@@ -1,0 +1,26 @@
+/* ── Markdown hooks (website/docs/theming-contract.md, "Markdown hooks") ──
+   The product's own rule for the classes the Markdown renderer writes: the
+   base rule for in-document product chrome (`mc-md-chrome`) inside the file
+   preview (`mc-markdown`). */
+
+/* Chrome base rule. Each chrome root inside the preview declares the inherited
+   text properties it relies on, so a value set on a document element around it
+   stops at the chrome root, plus its own stacking. `:where()` keeps the rule at
+   zero specificity: a chrome root's own utilities win, so one that is already
+   `absolute` (a table column grip, a quote's copy button) stays absolute, and
+   one that sets its own size or colour keeps it. */
+:where(.mc-markdown) :where(.mc-md-chrome) {
+  color: var(--text);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  letter-spacing: normal;
+  word-spacing: normal;
+  font-weight: 400;
+  font-style: normal;
+  text-transform: none;
+  text-shadow: none;
+  cursor: auto;
+  visibility: visible;
+  position: relative;
+  z-index: 1;
+}

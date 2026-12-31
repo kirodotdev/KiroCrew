@@ -147,7 +147,7 @@ function BrokenImage({ path, alt, probeUrl, media }: { path: string; alt?: strin
   // transcript itself can offer, copying the on-disk path.
   return (
     <>
-    <span className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 align-baseline">
+    <span className="mc-md-chrome inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 align-baseline">
       <span
         className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-bg-elevated px-2 py-1 text-sm text-muted cursor-pointer hover:text-text"
         role="button"
@@ -331,7 +331,7 @@ export function LocalMedia({ kind, src, label, title, compact, onError, autoPlay
     el?.play()?.catch(() => {})
   }, [autoPlay])
   return (
-    <span className="block my-2">
+    <span className="mc-md-chrome block my-2">
       {kind === 'video'
         ? (
           // eslint-disable-next-line jsx-a11y/media-has-caption -- local files carry no track sidecar; captions are out of scope
@@ -569,7 +569,7 @@ export function ImgWithFallback({
         type="button"
         onClick={(e) => { e.preventDefault(); e.stopPropagation(); setRemoteApproved(true) }}
         title={src}
-        className={REMOTE_MEDIA_CHIP_CLASS}
+        className={`mc-md-chrome ${REMOTE_MEDIA_CHIP_CLASS}`}
       >
         <ImageIcon size={14} aria-hidden="true" className="shrink-0" />
         <span className="font-medium text-text transition-colors group-hover/remote-media:text-accent">
@@ -657,7 +657,7 @@ export function ImgWithFallback({
       {!loaded && !isSvg && (
         <span
           aria-hidden="true"
-          className={`pointer-events-none absolute top-0 ${compact ? 'end-0' : 'start-0'} flex items-center justify-center overflow-hidden rounded-md border border-border bg-bg-accent ${learned ? reservedImageClass(compact) + ' ' : ''}${compact ? 'max-w-[240px] max-h-[180px]' : 'max-w-[min(100%,760px)] max-h-[60vh]'}`}
+          className={`mc-md-chrome pointer-events-none absolute top-0 ${compact ? 'end-0' : 'start-0'} flex items-center justify-center overflow-hidden rounded-md border border-border bg-bg-accent ${learned ? reservedImageClass(compact) + ' ' : ''}${compact ? 'max-w-[240px] max-h-[180px]' : 'max-w-[min(100%,760px)] max-h-[60vh]'}`}
           style={learned ? reservedImageStyle(learned) : pendingImageBoxStyle(compact)}
         >
           <span className="absolute inset-0 animate-pulse bg-bg-hover" />
@@ -741,7 +741,7 @@ export function ImgWithFallback({
           reader coming back to the conversation, or reading it with a screen
           reader, has no way to tell that this chart was fetched from the
           network. The same one-key sentence the chip used, in a muted caption. */}
-      {isRemoteMediaUrl(url) && <RemoteHostFact remotes={[url]} loaded className="mt-1 block text-[11px] leading-relaxed text-muted" />}
+      {isRemoteMediaUrl(url) && <RemoteHostFact remotes={[url]} loaded className="mc-md-chrome mt-1 block text-[11px] leading-relaxed text-muted" />}
     </span>
   )
 }

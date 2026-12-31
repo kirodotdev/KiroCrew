@@ -407,7 +407,7 @@ function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey,
     <div
       ref={containerRef}
       data-fills-bubble=""
-      className={`group my-2 transition-colors ${expanded ? 'fixed inset-4 z-[100] flex flex-col rounded-xl border border-border bg-card overflow-hidden shadow-2xl' : ''}`}
+      className={`mc-md-chrome group my-2 transition-colors ${expanded ? 'fixed inset-4 z-[100] flex flex-col rounded-xl border border-border bg-card overflow-hidden shadow-2xl' : ''}`}
     >
       {!buildable ? (
         /* Skeleton — mirrors the visible layout (same header bar + a reserved

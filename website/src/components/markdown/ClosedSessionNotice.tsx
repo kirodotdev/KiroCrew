@@ -27,7 +27,7 @@ export function ClosedSessionNotice({ failure, name }: { failure?: ClosedSession
   const notice = (
     // Narrow first: inside the message width it wraps, so the actions are never
     // clipped. From `sm` up it holds one line.
-    <span className="my-1 flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 sm:flex-nowrap sm:whitespace-nowrap" data-closed-session-notice="">
+    <span className="mc-md-chrome my-1 flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 sm:flex-nowrap sm:whitespace-nowrap" data-closed-session-notice="">
       {/* askAgent on: a transcript chip or link holds no draft; the host
           composer's draft is persisted per slot. */}
       <ErrorNotice
