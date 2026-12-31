@@ -1176,14 +1176,6 @@
       "guidable": true
     },
     {
-      "id": "chat.history-expanded",
-      "label": "History Expanded",
-      "tab": "chat",
-      "route": "/settings/chat/sessions?highlight=chat.history-expanded",
-      "searchWords": "expand history, history section open, show history by default",
-      "guidable": true
-    },
-    {
       "id": "chat.idle-compaction-minimum-context",
       "label": "Idle Compaction Minimum Context (%)",
       "tab": "chat",
