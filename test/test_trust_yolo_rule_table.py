@@ -485,6 +485,26 @@ async def test_an_ordinary_call_and_a_browser_script_ask_nobody(chat_of, kind, m
 
 
 @pytest.mark.asyncio
+async def test_a_routine_on_normal_asks_before_every_call(chat_of):
+    """Its Trust is :data:`ROUTINE` under ``trust`` in every other row, and YOLO is the same."""
+    chat = chat_of(ROUTINE, NORMAL)
+    session = effective_session_key(chat.slot)
+    browser: list[bool] = []
+    await chat.turn(
+        _edit(1),
+        lambda: browser.extend(
+            browser_card_ask.trusts_all_tools(chat.state, session, op)
+            for op in sorted(browser_card_ask.OPS)
+        ),
+        shell(2, CHMOD),
+        answers={"req-1": "approved", "req-2": "approved"},
+    )
+    assert list(chat.cards) == ["req-1", "req-2"]
+    assert browser and not any(browser)
+    assert not chat.slot._trust
+
+
+@pytest.mark.asyncio
 async def test_a_hidden_job_wake_on_normal_asks_its_person(chat_of):
     """The hidden turn Kiro Crew starts for a job's end, on neither mode: an
     ordinary call draws its card, as a typed turn's does, and the gateway

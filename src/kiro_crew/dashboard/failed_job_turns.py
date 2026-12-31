@@ -42,41 +42,44 @@ def _waiting(state: Any) -> dict[str, Any]:
     return waiting
 
 
+def _discards(state: Any) -> dict[str, int]:
+    """How many times each chat's waiting hidden turn has been dropped, by slot key."""
+    discards: dict[str, int] = dash_bt._registry(state).setdefault(
+        "failed_job_turn_discards", {}
+    )
+    return discards
+
+
 def stamp(state: Any, slot: Any, turn: Any) -> None:
-    """Bind *turn* to the session generation it starts in.
+    """Bind *turn* to its chat's discard epoch.
 
-    A committed conversation discard advances that generation at the pop,
-    before provider shutdown, while a refused discard leaves it untouched.
-    Reading it back at registration and at dispatch therefore keeps a failed
-    wake's hidden turn out of the fresh conversation without losing the
-    recovery when a discard is refused.
+    Only :func:`drop` advances that epoch: a Stop in the idle chat, or a
+    committed discard of the conversation (a typed ``/clear``, a pending
+    reset, a clear status). A session claim or a provider recycle keeps the
+    conversation and never calls :func:`drop`, so it leaves the epoch -- and
+    a failed wake's recovery -- untouched, unlike the session generation,
+    which every claim advances. Reading the epoch back at registration keeps
+    the hidden turn out of a fresh conversation when the discard lands in
+    the failed turn's tail, before :func:`note_turn_end` registers it; a
+    discard while it waits is already covered by :func:`drop` removing the
+    waiting entry. A refused discard never calls :func:`drop`, so the
+    recovery stands.
     """
-    turn._failed_job_session_generation = _generation(state, slot)
-
-
-def _generation(state: Any, slot: Any) -> Any:
-    sessions = getattr(state, "sessions", None)
-    generation = getattr(sessions, "session_generation", None)
-    if generation is None:
-        return None
-    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
-
-    try:
-        return generation(effective_session_key(slot))
-    except Exception:  # noqa: BLE001 -- an unreadable generation reads as moved
-        return object()
+    turn._failed_job_discard_epoch = _discards(state).get(slot.key, 0)
 
 
 def _discarded(state: Any, slot: Any, turn: Any) -> bool:
-    """Whether *turn*'s conversation was discarded after it started."""
-    bound = getattr(turn, "_failed_job_session_generation", None)
-    return bound is not None and _generation(state, slot) != bound
+    """Whether *turn*'s chat was dropped or discarded after it started."""
+    bound = getattr(turn, "_failed_job_discard_epoch", None)
+    return bound is not None and _discards(state).get(slot.key, 0) != bound
 
 
 def drop(state: Any, slot_key: str) -> None:
     """Start no hidden turn in *slot_key* for a turn that ended before now: a person pressed
     Stop in the idle chat, or gave it a fresh conversation."""
     _waiting(state).pop(slot_key, None)
+    discards = _discards(state)
+    discards[slot_key] = discards.get(slot_key, 0) + 1
 
 
 def note_turn_end(state: Any, slot: Any, turn: Any) -> None:
@@ -139,12 +142,7 @@ async def _go_on(state: Any, slot: Any, turn: Any) -> None:
         waiting = _waiting(state)
         if waiting.get(slot.key) is not turn:
             return  # a later turn's end took it over, or it was dropped
-        if (
-            state._slots.get(slot.key) is not slot
-            or slot.is_closing
-            or _stopped(turn)
-            or _discarded(state, slot, turn)
-        ):
+        if state._slots.get(slot.key) is not slot or slot.is_closing or _stopped(turn):
             del waiting[slot.key]
             return
         if turn_in_flight(slot) or holds_sendable_entry(slot._queue):

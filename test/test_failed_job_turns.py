@@ -223,43 +223,44 @@ async def test_past_the_wake_cap_only_the_caps_own_notice_is_written(chat, monke
 
 @pytest.mark.asyncio
 async def test_a_discard_during_the_failed_wake_starts_no_hidden_turn(chat):
-    """The discard lands in the turn's tail, before ``note_turn_end``: the
-    generation the turn was stamped with has moved, so nothing registers."""
+    """The discard lands in the turn's tail, before ``note_turn_end``: ``drop``
+    advances the discard epoch the turn was stamped with, so nothing registers."""
     from kiro_crew.dashboard import failed_job_turns
 
-    generation = [0]
-    chat.state.sessions = SimpleNamespace(session_generation=lambda _key: generation[0])
     turn = _turn()
     failed_job_turns.stamp(chat.state, chat.slot, turn)
-    generation[0] += 1  # a committed discard advances it at the pop
+    failed_job_turns.drop(chat.state, chat.slot.key)  # a committed discard
     await _end(chat, turn)
     assert chat.turns == chat.notices == []
 
 
 @pytest.mark.asyncio
 async def test_a_discard_while_the_hidden_turn_waits_starts_none(chat):
-    """An idle discard commits while the hidden turn settles: dispatch reads
-    the generation back and stands down instead of speaking in the fresh chat."""
+    """An idle discard commits while the hidden turn settles: ``drop`` removes
+    the waiting entry, so dispatch stands down instead of speaking in the
+    fresh chat."""
+    from kiro_crew.dashboard import failed_job_turns
+
+    turn = _turn()
+    failed_job_turns.stamp(chat.state, chat.slot, turn)
+    await _end(chat, turn, settle=False)
+    failed_job_turns.drop(chat.state, chat.slot.key)
+    await asyncio.gather(*list(chat.state._background_tasks))
+    assert chat.turns == chat.notices == []
+
+
+@pytest.mark.asyncio
+async def test_a_session_recycle_leaves_the_recovery_intact(chat):
+    """A session claim or provider recycle advances the session generation
+    but keeps the conversation and never calls ``drop``, so the discard
+    epoch is unchanged and the hidden turn still starts. A refused discard
+    likewise never calls ``drop``."""
     from kiro_crew.dashboard import failed_job_turns
 
     generation = [0]
     chat.state.sessions = SimpleNamespace(session_generation=lambda _key: generation[0])
     turn = _turn()
     failed_job_turns.stamp(chat.state, chat.slot, turn)
-    await _end(chat, turn, settle=False)
-    generation[0] += 1
-    await asyncio.gather(*list(chat.state._background_tasks))
-    assert chat.turns == chat.notices == []
-
-
-@pytest.mark.asyncio
-async def test_a_refused_discard_leaves_the_recovery_intact(chat):
-    """A refused discard does not advance the generation, so the hidden turn
-    still starts for the conversation that is still there."""
-    from kiro_crew.dashboard import failed_job_turns
-
-    chat.state.sessions = SimpleNamespace(session_generation=lambda _key: 0)
-    turn = _turn()
-    failed_job_turns.stamp(chat.state, chat.slot, turn)
+    generation[0] += 2  # claim + release, or a deferred provider reset
     await _end(chat, turn)
     assert chat.turns == [("chat-1", background_settle.FAILED_WAKE_PROMPT)]
