@@ -81,14 +81,12 @@ class TestTheTwoWritePolicies:
     def test_an_app_folder_under_an_operator_read_only_folder_stays_read_only(
         self, home, backend, monkeypatch
     ):
-        from kiro_crew import sandbox_argv
+        from kiro_crew import sandbox
         from kiro_crew.sandbox_app_layer import AppLayer
 
         projects = home / "projects"
         (projects / "cache").mkdir(parents=True)
-        monkeypatch.setattr(
-            sandbox_argv, "configured_readonly_layer", lambda: ((str(projects),), ())
-        )
+        monkeypatch.setattr(sandbox, "configured_readonly_layer", lambda: ((str(projects),), ()))
         plan = _plan(backend, app_layer=AppLayer(write_dirs=(str(projects / "cache"),)))
         assert str(projects) in plan.operator_readonly
         assert str(projects / "cache") not in plan.operator_writable
@@ -97,13 +95,13 @@ class TestTheTwoWritePolicies:
     def test_an_operator_exception_opens_only_what_the_app_also_lists(
         self, home, backend, monkeypatch
     ):
-        from kiro_crew import sandbox_argv
+        from kiro_crew import sandbox
         from kiro_crew.sandbox_app_layer import AppLayer
 
         data = home / "data"
         (data / "open").mkdir(parents=True)
         monkeypatch.setattr(
-            sandbox_argv,
+            sandbox,
             "configured_readonly_layer",
             lambda: ((str(data),), (str(data / "open"),)),
         )
