@@ -263,6 +263,11 @@ export interface SendTurnOptions {
    *  running slot leaves it unset, so Stop keeps the follow-up the gateway
    *  queues. */
   stopHold?: AbortController
+  /** Asked before each POST: once false, nothing (more) leaves and the receipt is `unsent`. */
+  wanted?: () => boolean
+  /** Told true as a POST leaves, and false once a refusal says that nothing of it was taken
+   *  and the same send waits to be made again. */
+  onOut?: (out: boolean) => void
 }
 
 /** Each slot's sends that would start a turn (`holdForStop`) and whose POST
@@ -363,7 +368,9 @@ export async function sendTurn(opts: SendTurnOptions): Promise<SendReceipt> {
   // Whether a POST is out, or was answered with anything but that refusal.
   let left = false
   const post = async (): Promise<SendReceipt & { loading?: true }> => {
+    if (opts.wanted?.() === false) throw new DOMException('No longer wanted', 'AbortError')
     left = true
+    opts.onOut?.(true)
     timeout = setTimeout(() => controller.abort(), opts.steer ? STEER_SEND_ABORT_MS : SEND_ABORT_MS)
     const r = await wire(
       {
@@ -385,7 +392,10 @@ export async function sendTurn(opts: SendTurnOptions): Promise<SendReceipt> {
     if (outcome === 'refused') {
       const reason = typeof body.error === 'string' ? body.error : undefined
       const loading = saysSessionLoading(body)
-      if (loading) left = false
+      if (loading) {
+        left = false
+        opts.onOut?.(false)
+      }
       return { status: 'refused', body, reason, ...(loading ? { loading: true as const } : {}) }
     }
     // readSendReceipt deliberately converts an unreadable accepted body into

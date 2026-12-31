@@ -707,8 +707,6 @@ def _dispatch(
             agent=agent,
             app_label="" if target is None else target.label,
         )
-    if desktop:
-        desktop_agent.acting()
     if desktop and target is not None:
         # The takeover poll watches the app the run last acted on.
         desktop_agent.note_target(target.name, target.pid)
@@ -751,9 +749,6 @@ def _dispatch(
         return _refusal_with_state(
             exc, svc, target, session_key=session_key, agent=agent, app=app, tool_name=tool_name
         )
-    finally:
-        if desktop:
-            desktop_agent.acting()  # what was drawn while the act was on its way
 
 
 def _run(

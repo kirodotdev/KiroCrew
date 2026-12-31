@@ -1,11 +1,10 @@
 /**
  * The desktop agent panel's feed: which rows are steps, what each step says,
- * where the current request starts, which steps were not done, and which steps
- * in a row read the same and show as one row with a count.
+ * where the current request starts and which steps were not done.
  */
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage, ToolActivity } from '../../types'
-import { computerToolNamed, desktopAgentFeed, isToolErrorOutput, stepFromRow, stepLabel, stepRows, type DesktopAgentStep } from './desktopAgentSteps'
+import { computerToolNamed, desktopAgentFeed, isToolErrorOutput, stepFromRow, stepLabel } from './desktopAgentSteps'
 
 const tool = (title: string, meta: Record<string, unknown> = {}): ChatMessage =>
   ({ role: 'tool', content: `Tool: ${title}`, cls: 'msg msg-t', meta })
@@ -225,10 +224,10 @@ describe('a step of another tool', () => {
     )).toEqual([])
   })
 
-  it('stands among the app steps in order, and in a row it is one with its count', () => {
+  it('stands among the app steps in order', () => {
     const read = (id: string) => tool('Reading', { tool_call_id: id, kind: 'read', done: true })
     const { steps } = desktopAgentFeed([user('go'), read('a'), read('b'), tool('computer_click', { tool_call_id: 'c', input: { app: 'Notes' } })])
-    expect(stepRows(steps).map(row => [stepLabel(row), row.count])).toEqual([['Read a file', 2], ['Click in Notes', 1]])
+    expect(steps.map(stepLabel)).toEqual(['Read a file', 'Read a file', 'Click in Notes'])
   })
 
   it('is not done when it was denied, and not for an answer that starts as an error does', () => {
@@ -304,49 +303,5 @@ describe('stepLabel', () => {
   it('falls back when the step named no app or key', () => {
     expect(stepLabel({ id: '1', tool: 'computer_click', app: '', key: '' })).toBe('Click in an app')
     expect(stepLabel({ id: '1', tool: 'computer_press_key', app: 'Notes', key: '' })).toBe('Press a key in Notes')
-  })
-})
-
-describe('stepRows', () => {
-  const step = (id: string, extra: Partial<DesktopAgentStep> = {}): DesktopAgentStep =>
-    ({ id, tool: 'computer_click', app: 'Notes', key: '', done: true, failed: false, ...extra })
-
-  it('makes steps in a row that read the same one row with their count, keeping the first one\'s id', () => {
-    const rows = stepRows([step('a'), step('b'), step('c')])
-    expect(rows).toEqual([{ ...step('a'), count: 3 }])
-  })
-
-  it('starts a new row on another tool, app, key or mark', () => {
-    const steps = [
-      step('a'),
-      step('b', { tool: 'computer_scroll' }),
-      step('c', { tool: 'computer_scroll', app: 'Safari' }),
-      step('d', { tool: 'computer_press_key', app: 'Safari', key: '3' }),
-      step('e', { tool: 'computer_press_key', app: 'Safari', key: '4' }),
-      step('f', { tool: 'computer_press_key', app: 'Safari', key: '4', failed: true }),
-      step('g', { tool: 'computer_press_key', app: 'Safari', key: '4', failed: true, done: false }),
-    ]
-    expect(stepRows(steps).map(row => [row.id, row.count])).toEqual([['a', 1], ['b', 1], ['c', 1], ['d', 1], ['e', 1], ['f', 1], ['g', 1]])
-  })
-
-  it('folds only steps next to each other', () => {
-    const rows = stepRows([step('a'), step('b'), step('c', { app: 'Safari' }), step('d'), step('e')])
-    expect(rows.map(row => [row.id, row.app, row.count])).toEqual([['a', 'Notes', 2], ['c', 'Safari', 1], ['d', 'Notes', 2]])
-  })
-
-  it('folds two steps with a cross, whichever of the two reasons gave it', () => {
-    expect(stepRows([step('a', { failed: true }), step('b', { error: true }), step('c')]).map(row => [row.id, row.count])).toEqual([['a', 2], ['c', 1]])
-  })
-
-  it('keeps a step still out as its own row until it returns', () => {
-    expect(stepRows([step('a'), step('b'), step('c', { done: false })]).map(row => [row.id, row.count, row.done]))
-      .toEqual([['a', 2, true], ['c', 1, false]])
-  })
-
-  it('is empty for no steps, and leaves the steps it read as they were', () => {
-    expect(stepRows([])).toEqual([])
-    const steps = [step('a'), step('b')]
-    stepRows(steps)
-    expect(steps).toEqual([step('a'), step('b')])
   })
 })

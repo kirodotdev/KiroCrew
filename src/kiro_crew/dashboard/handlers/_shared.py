@@ -161,6 +161,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers._shared_session_memory import (  # noqa: F401
         _METADATA_HEAD_MAX_BYTES,
         _blocks_reads_session,
+        _closed_dashboard_session_mode,
         _is_restricted_session,
         _persisted_session_memory_mode,
         _persisted_session_path,
@@ -171,6 +172,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_session_key,
         _session_has_persisted_history,
         closed_dashboard_session_blocks_reads,
+        closed_dashboard_session_keeps_nothing,
         inherited_session_memory_mode,
         is_restricted_session_key,
         live_session_memory_mode,

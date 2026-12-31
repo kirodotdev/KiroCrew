@@ -547,6 +547,34 @@ test("closing the panel or navigating its main frame during a run stops it; an i
   assert.deepEqual(labels(h), SHOWN, "the window stayed on screen");
 });
 
+test("the gateway hears whether a stop is the person's or the shell's own for a lost panel", BOUNDED, async () => {
+  const stopped = { body: { run: { state: "stopped" } } };
+  const lost = (call) => call.url.searchParams.get("lost");
+  const pressed = await liveRun();
+  pressed.press();
+  const own = await pressed.h.gateway.next();
+  assert.equal(lost(own), null, "a press is the person's");
+  own.respond(stopped);
+  await pressed.h.agent.whenStopSettled();
+
+  const { h, press, win } = await liveRun();
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  const first = await h.gateway.next();
+  assertSignedIn(first, "POST", STOP_PATH);
+  assert.equal(lost(first), "1");
+  // Two presses while that one is out are one stop of the person's, sent after it.
+  press();
+  press();
+  assert.equal(h.gateway.seen().length, 1);
+  first.respond(stopped);
+  const second = await h.gateway.next();
+  assertSignedIn(second, "POST", STOP_PATH);
+  assert.equal(lost(second), null);
+  second.respond(stopped);
+  await h.agent.whenStopSettled();
+  assert.equal(h.gateway.seen().length, 2);
+});
+
 test("a panel that goes away with nothing live sends nothing", BOUNDED, async () => {
   const { h, press } = await turnedOn();
   press();
@@ -583,7 +611,7 @@ async function heldAtGate() {
   return { h, press, win, holding, release };
 }
 
-test("a live report is answered once the shell holds the run: a crash right after sends one stop, and Stop stays until it settles", BOUNDED, async () => {
+test("a live report is answered once the shell holds the run: a crash right after stops it, and Stop stays until that settles", BOUNDED, async () => {
   const { h, win, holding, release } = await heldAtGate();
   let answered = false;
   const took = h.invoke("desktop-agent:state", win.webContents, { live: true, listening: false }).then((value) => {
@@ -602,12 +630,13 @@ test("a live report is answered once the shell holds the run: a crash right afte
   const stop = await h.gateway.next();
   assertSignedIn(stop, "POST", STOP_PATH);
   assert.deepEqual(labels(h), LIVE, "Stop stays until the stop settles");
-  // The tray's Stop while that stop is out joins it.
-  const joined = h.agent.trayItems()[1].click();
-  stop.respond({ body: { run: { state: "stopped", reason: "person", target_app: "Notes" } } });
-  await joined;
-  await h.agent.whenStopSettled();
-  assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`], "one stop request");
+  // The tray's Stop while that stop is out is the person's own, and goes out once it settled.
+  const pressed = h.agent.trayItems()[1].click();
+  const stopped = { body: { run: { state: "stopped", reason: "person", target_app: "Notes" } } };
+  stop.respond(stopped);
+  (await h.gateway.next()).respond(stopped);
+  await pressed;
+  assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`, `POST ${STOP_PATH}`]);
   assert.deepEqual(labels(h), IDLE);
 });
 
@@ -689,6 +718,133 @@ test("a stop that could not reach the gateway tries again once this app serves i
   (await h.gateway.next()).respond({ body: { run: { state: "stopped" } } });
   await h.agent.whenStopSettled();
   assert.deepEqual(labels(h), IDLE);
+});
+
+for (const pressed of [true, false]) {
+  test(`the stop tried again is ${pressed ? "the person's once they pressed" : "the shell's own without a press"}`, BOUNDED, async () => {
+    const { h, win } = await liveRun();
+    h.state.token = "";
+    win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    await h.agent.whenStopSettled();
+    if (pressed) await h.agent.trayItems()[1].click();
+    assert.deepEqual(labels(h), LIVE, "neither stop reached the gateway");
+    h.state.token = "minted-token";
+    await h.agent.refresh();
+    (await h.gateway.next()).respond({ body: { run: { state: "running" } } });
+    const retried = await h.gateway.next();
+    assertSignedIn(retried, "POST", STOP_PATH);
+    assert.equal(retried.url.searchParams.get("lost"), pressed ? null : "1");
+    retried.respond({ body: { run: { state: "stopped" } } });
+    await h.agent.whenStopSettled();
+    assert.deepEqual(labels(h), IDLE);
+  });
+}
+
+for (const gone of ["before the press", "after the failed try"]) {
+  test(`a Stop the person pressed ends what is drawn though its run ended by itself: panel gone ${gone}`, BOUNDED, async (t) => {
+    const clock = { now: 5_000 };
+    t.mock.method(Date, "now", () => clock.now);
+    const { h, press, win } = await liveRun();
+    const over = { body: { run: { state: "idle" }, timed_stop: true } };
+    const crash = () => win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    h.state.token = "";
+    if (gone === "before the press") {
+      crash();
+      await h.agent.whenStopSettled();
+      await h.agent.trayItems()[1].click();
+    } else {
+      press();
+      await h.agent.whenStopSettled();
+      crash();
+      await h.agent.whenStopSettled();
+    }
+    clock.now = 9_000;
+    assert.equal(h.gateway.seen().length, 0, "no stop reached the gateway");
+    h.state.token = "minted-token";
+    await h.agent.refresh();
+    // The run is over, so the retry stops nothing.
+    (await h.gateway.next()).respond(over);
+    await h.agent.whenStopSettled();
+    assert.deepEqual(labels(h), IDLE);
+    (await h.gateway.next()).respond(over);
+    const first = await h.gateway.next();
+    const asked = first.url.searchParams;
+    assert.equal(first.url.pathname, STOP_PATH);
+    assert.equal(asked.get("drawn"), "1");
+    assert.equal(asked.get("pressed"), "5000", "when it was pressed");
+    first.respond({ ok: false });
+    // Not taken: asked again at the next read, for the same moment.
+    await new Promise(setImmediate);
+    await h.agent.refresh();
+    (await h.gateway.next()).respond(over);
+    const again = await h.gateway.next();
+    assert.equal(again.url.searchParams.get("pressed"), "5000");
+    again.respond(over);
+    await new Promise(setImmediate);
+    const sent = h.gateway.calls.length;
+    await h.agent.refresh();
+    assert.equal(h.gateway.calls.length, sent, "taken once, and not sent again");
+  });
+}
+
+test("a new press says its own moment, not that of one that failed before", BOUNDED, async (t) => {
+  const clock = { now: 5_000 };
+  t.mock.method(Date, "now", () => clock.now);
+  const { h, press } = await liveRun();
+  const wc = h.panel().webContents;
+  h.state.token = "";
+  press();
+  await h.agent.whenStopSettled();
+  // The next run, before the first press was sent again.
+  await report(h, wc, { live: false, listening: false });
+  await report(h, wc, { live: true, listening: false });
+  h.state.token = "minted-token";
+  clock.now = 9_000;
+  press();
+  const stop = await h.gateway.next();
+  assertSignedIn(stop, "POST", STOP_PATH);
+  assert.equal(stop.url.searchParams.get("pressed"), null, "the first try stops whatever goes on");
+  // Pressed again meanwhile: the answer is that of the press before.
+  clock.now = 9_500;
+  press();
+  stop.respond({ body: { run: { state: "stopped" }, timed_stop: true } });
+  await h.agent.whenStopSettled();
+  await report(h, wc, { live: false, listening: false });
+  await h.agent.refresh();
+  (await h.gateway.next()).respond({ body: { run: { state: "stopped" }, timed_stop: true } });
+  assert.equal((await h.gateway.next()).url.searchParams.get("pressed"), "9500");
+});
+
+test("a gateway that knows no late Stop gets none for what is drawn", BOUNDED, async () => {
+  const { h, press } = await liveRun();
+  h.state.token = "";
+  press();
+  await h.agent.whenStopSettled();
+  await report(h, h.panel().webContents, { live: false, listening: false });
+  h.state.token = "minted-token";
+  await h.agent.refresh();
+  (await h.gateway.next()).respond({ body: { run: { state: "idle" } } });
+  await new Promise(setImmediate);
+  await h.agent.refresh();
+  assert.deepEqual(h.gateway.seen(), [`GET ${STATE_PATH}`]);
+});
+
+test("a Stop that did not reach the gateway goes out again while its panel and its run go on", BOUNDED, async () => {
+  const { h, press } = await liveRun();
+  h.state.token = "";
+  press();
+  await h.agent.whenStopSettled();
+  h.state.token = "minted-token";
+  await h.agent.refresh();
+  (await h.gateway.next()).respond({ body: { run: { state: "running" }, timed_stop: true } });
+  const again = await h.gateway.next();
+  assertSignedIn(again, "POST", STOP_PATH);
+  assert.equal(again.url.searchParams.get("lost"), null);
+  assert.ok(Number(again.url.searchParams.get("pressed")) > 0);
+  again.respond({ body: { run: { state: "stopped" }, timed_stop: true } });
+  await h.agent.whenStopSettled();
+  await h.agent.refresh();
+  assert.equal(h.gateway.seen().length, 2, "answered, so it is not sent once more");
 });
 
 test("turning the agent off during a lost panel's run keeps Stop in the tray", BOUNDED, async () => {

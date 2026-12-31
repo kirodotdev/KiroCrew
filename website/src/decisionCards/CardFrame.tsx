@@ -36,6 +36,8 @@ const HEIGHT_MAX = 2000
 /** A page not measured yet is taken for this tall. */
 const HEIGHT_FIRST = 160
 const TALLEST = { height: HEIGHT_MAX }
+/** A drawing that grows with the card, its text too: an open card may draw it a little smaller (`CardScroll`). */
+const SCALES = /<svg\b[^>]*\sviewBox\s*=/i
 
 /** What the page says in words: what it shows, and the words that name its pictures. */
 export function pageWords(html: string): string {
@@ -135,7 +137,7 @@ function CardDocumentFrame({ html, look, title, inPage }: CardFrameProps) {
     // In a chat, tallest until the effect above gives its height, before anything is painted. With none, a layout read
     // in that commit would cut a chat that stands at its end shorter, and leave it above its end. Not in the tray: there
     // it would bring a scrollbar, and the effect would read a width that is not the card's.
-    <div ref={holder} data-testid="decision-card-drawing" className="w-full overflow-hidden" style={inPage ? TALLEST : undefined}>
+    <div ref={holder} data-testid="decision-card-drawing" data-scales={SCALES.test(html) ? '' : undefined} className="w-full overflow-hidden" style={inPage ? TALLEST : undefined}>
       {url && (
         <iframe
           ref={frame}

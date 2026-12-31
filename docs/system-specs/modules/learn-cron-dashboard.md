@@ -6083,7 +6083,8 @@ click. The call runs after the steer RPC returns, so
 the backend already holds the steer when the rejection wakes the runner. A
 peer's, an app's, a channel's or an automation's steer leaves the card open,
 and so does a Shared Crew teammate's, who cannot decide approvals on the card
-either. A steer already consumed never settles a card opened after it, and a
+either. A hands-free phrase of the desktop agent (`meta.spoken`) leaves an approval card
+open and cancels only a question. A steer already consumed never settles a card opened after it, and a
 steer taken back after it was written leaves its card settled. The rejection
 covers the rest of the batch the card was in, and no later call: the group ends
 when the backend reports the steer read (`EVENT_STEER_CONSUMED`) and no call of
@@ -7025,7 +7026,8 @@ this sends no `preview` and opens at once. **A page over 300px tall is refused**
 `decision_card_checks.EVIDENCE_MAX`) before anything is saved, so there is no card and no draft, and the refusal says how
 tall it is and how much to take out. A drawing is measured in its picture, at a phone's width and at a computer's, on
 every open, the second one and one without `preview` too; `DRAWN_SLACK` (8px) allows for the other fonts of the person's
-browser. A drawing with no picture cannot be measured, so it opens and scrolls inside the card. A plain page is refused
+browser. The whole drawn card is measured there too, its question and answers laid out with the tray's sizes: over
+680px (`CARD_MAX`, the tray's `OPEN_MAX_H`) and the same 8px it is refused, and the refusal says what each part takes. A drawing with no picture cannot be measured, so it opens and scrolls inside the card. A plain page is refused
 by a height worked out from its lines, with 40px allowed (`PLAIN_SLACK`). Pictures, a chart and what the answers say
 have limits of their own and are not measured. A stored card is never measured again. Tests:
 `test_decision_card_picture.py`, `test_decision_card_height.py`.
@@ -7646,6 +7648,12 @@ than 420) and the card on it, so the
 cards beside it move in the same frames; a card the row's end would cut scrolls the row,
 pushing the cards on its left to the left. On a narrow phone it stands centred, an edge of the card before and
 after it showing at 0.94; on a wider one the next card stands whole beside it (`phoneRow`, `phoneCentre`).
+An open card is at most 680 px high (`OPEN_MAX_H`) and stays under the page's title. Its share of the window follows the
+window's height (`openShare`): 62% up to 640 px, 85% from 800 px on, and evenly between.
+On a phone an open card keeps the window it opened in while the browser's bars come and go (`TrayStand.openHeight`), and
+takes the new one when the phone is turned or a keyboard makes the window shorter. A drawing with a `viewBox` that
+misses that room by a little is drawn up to a tenth smaller, never smaller than on the narrowest card (`CardScroll`), so
+it shows whole; past that, and in a card with no more room than a low window gives, it scrolls at its own size.
 In a window too short for a card's answers, such as a phone on its side, the card is 336 px high
 (`OPEN_ANSWERS_H`), over the page's title too. On a phone a switch to a card further away than
 the one beside slides the whole row through the cards between, each drawn as its open face
@@ -7790,8 +7798,8 @@ person unless the card marks an answer `recommended`; that answer is picked firs
 the name's room. The name keeps the chip's full width and wraps to two lines before it is
 cut; a screen reader reads the whole name. A stored card longer than
 the limits still draws and can be answered. An open card grows to at most
-`min(62vh, 540px)` and the room above the row, and scrolls inside with the answer row in
-view.
+680px, its share of the window (`openShare`) and the room above the row, and scrolls inside
+with the answer row in view.
 
 An answer goes to the card's own chat and Bot from any page, whether or not that chat is
 open: the `POST /api/chat` send above. The gateway answers only into a thread it holds, so a

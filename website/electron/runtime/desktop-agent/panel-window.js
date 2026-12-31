@@ -71,14 +71,14 @@ const { createTokenRetryHandler, dashboardUrlFor, loadDashboardWithToken } = req
 const { EXTERNAL_URLS } = require("../../external-scheme");
 const { placeOrigin, rememberInset, PANEL_ORB_SIZE } = require("./panel-placement");
 
-/** The widest the panel gets, main's cap. The page holds its own faces to
- *  340 pt; an older page's pill is 480 pt wide. */
+/** The widest the panel gets, main's cap. The page's widest is 472 pt, the orb and
+ *  the widest pill beside it; an older page's pill is 480 pt wide. */
 const PANEL_MAX_WIDTH = 480;
-/** The narrowest the panel gets: the orb. */
-const PANEL_MIN_WIDTH = PANEL_ORB_SIZE;
-/** The shortest the panel gets: the orb, as tall as every face's first row. */
-const PANEL_MIN_HEIGHT = PANEL_ORB_SIZE;
-/** The most the island grows to; past it, its step list and reply scroll. */
+/** The narrowest and the shortest the panel gets: the orb of a page from before
+ *  it grew, whose window would else take clicks beside it. */
+const PANEL_MIN_WIDTH = 36;
+const PANEL_MIN_HEIGHT = 36;
+/** The most the panel grows to; past it, a card's body scrolls. */
 const PANEL_MAX_HEIGHT = 360;
 /** The panel's first size: the orb. */
 const PANEL_FIRST_SIZE = Object.freeze({ width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE });

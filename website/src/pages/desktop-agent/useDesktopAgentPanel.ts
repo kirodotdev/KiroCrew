@@ -39,8 +39,8 @@
  *   shortcut press never asks macOS for the microphone: without the grant the
  *   panel shows the Allow microphone step.
  * - Command+D switches voice and typing. Escape and the panel's close button
- *   (`hidePanel`) hide the panel while nothing runs; neither stops a run. In a
- *   hands-free session the button hides at once, where Escape takes two presses
+ *   (`hidePanel`) hide the panel, Escape only while nothing runs; neither stops a
+ *   run. In a hands-free session the button hides at once, where Escape takes two presses
  *   to end the listening: a key can be a stray one, a click on it is not. It
  *   also stops a reply being read, which Escape leaves playing (`closePanel`).
  * - The panel never listens while its window is hidden: whatever hid it, the
@@ -67,7 +67,7 @@
  *   or a reload parks them (`UNSENT_WORDS_STORAGE_KEY`), and the next panel
  *   document starts with them in its field, once. With a hands-free session
  *   open, the session says which words those are (`draft`): never an
- *   utterance in progress, which nothing has judged yet.
+ *   utterance in progress, which is still being said.
  * - An approval card shows only while the gateway can still hold it: a Stop
  *   the person made rejected it, and a run that ended waits on nothing, so the
  *   chat's own row is settled then, as an `approval_resolved` frame would.
@@ -107,7 +107,8 @@ import { desktopAgentFeed, type DesktopAgentFeed } from './desktopAgentSteps'
 import type { TrayFace } from './orbRuling'
 import { setDuplexPicked } from '../../lib/duplexVoice'
 import { useHandsFreeSession } from './useHandsFreeSession'
-import { afterFieldText } from './handsFree'
+import { afterFieldText, beforePhrases, type ParkedPhrases } from './handsFree'
+import { opensTurn } from '../chat/RecoveryCard'
 import { i18nT } from '../../i18n/t'
 
 export type DesktopAgentInputMode = 'voice' | 'typing'
@@ -251,8 +252,13 @@ function unhandledReceipt(status: never): never {
 /** What a late-answered send turned out to be: the gateway took it, or nobody can say. */
 export type LateSendVerdict = 'admitted' | 'unknown'
 
-/** Gives words to the field of the panel on the page now, or null while there is none. */
-let openField: ((words: string) => void) | null = null
+/** Gives words to the field of the panel on the page now, before the phrases said *behind*
+ *  them that it may hold, or null while there is none. */
+let openField: ((words: string, behind: ParkedPhrases) => void) | null = null
+
+/** *draft* with *said* after it, in order. */
+const withPhrases = (draft: string, said: readonly string[]): string =>
+  said.reduce((all, words) => (words ? afterFieldText(all, words) : all), draft)
 
 /** The refusal of words that would have to wait in the chat, and what the person can end. */
 const NOT_TAKEN = 'desktop_agent_not_taken'
@@ -328,45 +334,59 @@ export function useDesktopAgentPanel() {
     setTextState(value)
   }, [])
   /** The field as a draft to keep past this document: the hands-free
-   *  session's answer (`HandsFreeSession.draft`), which leaves out words no
-   *  check has judged yet. */
+   *  session's answer (`HandsFreeSession.draft`), which leaves out words still
+   *  being said. */
   const draftRef = useRef<(switchedOff?: boolean) => string>(() => '')
+  /** The words of a request, and of a steer with phrases, that are neither in the field nor
+   *  with the gateway: not posted yet, or refused and waiting to be posted again. */
+  const goingRef = useRef('')
+  const steerGoing = useRef('')
+  /** The utterances that are still to go, in the order they
+   *  were said, each with the session that heard it: that session owns it until
+   *  it is sent. Once it ends (Stop listening, a hide, a screen lock), one that
+   *  waits here, or on the shell, the summon or `ask`, sends nothing and its
+   *  words come back into the field. */
+  const utterances = useRef<{ words: string; meant: () => boolean }[]>([])
   // The words a previous document parked are this one's now, so no later
   // document takes them again; this one parks its own as it goes away. A page
   // shown again from the back/forward cache still holds them in its field.
   const freshRef = useRef(false)
   /** The panel went while its page stays: words handed back later go to the panel that
-   *  came since, or are parked. */
-  const goneRef = useRef(false)
+   *  came since, or are parked, before the phrases said after them, which it parked. */
+  const goneRef = useRef<ParkedPhrases | null>(null)
   useEffect(() => {
-    goneRef.current = false
+    goneRef.current = null
     const take = () => {
       safeRemoveItem(UNSENT_WORDS_STORAGE_KEY)
       safeRemoveItem(UNSENT_NEW_CHAT_STORAGE_KEY)
     }
     take()
-    const park = (switchedOff?: boolean) => {
-      const words = draftRef.current(switchedOff)
+    const park = (words: string) => {
       if (!words.trim()) return
       safeSetItem(UNSENT_WORDS_STORAGE_KEY, words)
       if (freshRef.current) safeSetItem(UNSENT_NEW_CHAT_STORAGE_KEY, '1')
     }
     const unpark = (e: PageTransitionEvent) => { if (e.persisted) take() }
-    const leave = () => park()
+    const waiting = () => utterances.current.map(u => u.words)
+    const leave = () => park(withPhrases(draftRef.current(), [...steerGoing.current.split('\n'), goingRef.current, ...waiting()]))
     window.addEventListener('pagehide', leave)
     window.addEventListener('pageshow', unpark)
     return () => {
       window.removeEventListener('pagehide', leave)
       window.removeEventListener('pageshow', unpark)
       // The panel can also go while its page stays: its feature preview was turned off.
-      goneRef.current = true
-      park(true)
+      // A request on its way outlives it, and gives its words back itself.
+      const said = waiting()
+      const draft = draftRef.current(true)
+      const words = withPhrases(draft, said)
+      const behind = withPhrases('', said)
+      goneRef.current = { said: behind, at: words.length - behind.length }
+      utterances.current = []
+      park(words)
     }
   }, [])
-  /** The words of a send still on its way, or empty: the Sending face shows
-   *  them beside Stop until the send is answered. */
-  const [sendingWords, setSendingWords] = useState('')
-  const sending = sendingWords !== ''
+  /** A send is still on its way. */
+  const [sending, setSending] = useState(false)
   const sendingRef = useRef(false)
   const [error, setError] = useState('')
   /** A Pause or Resume of the live run did not go through. */
@@ -556,16 +576,13 @@ export function useDesktopAgentPanel() {
     onAutoSubmit: nextBegan => endpointRef.current(nextBegan),
   })
   const { disarmForSend, stopVoice, startVoice, sendWaits } = voice
-  /** Words a hands-free session judged meant for the agent. */
+  /** Words said in a hands-free session. */
   const deliverRef = useRef<(words: string) => void>(() => {})
-  const feedRef = useRef(feed)
-  feedRef.current = feed
   const handsFree = useHandsFreeSession({
     voice,
     textRef,
     setText,
     deliver: words => deliverRef.current(words),
-    lastLine: () => feedRef.current.reply.trim().split('\n').filter(Boolean).at(-1) ?? '',
     available: !state || (state.available && state.preview && state.voice_input !== false),
     onLost: longest => {
       setListeningEnded(longest ? 'longest' : true)
@@ -623,7 +640,7 @@ export function useDesktopAgentPanel() {
   /** The menu bar item's face, as the page rules it (`orbRuling.ts`
    *  `trayFace`): sent with every state report. */
   const [tray, setTray] = useState<TrayFace>('rest')
-  /** The opened run, with the field or a card, is on screen, as the page rules it. */
+  /** The run's card, with the field, or a card it waits on, is on screen, as the page rules it. */
   const [runOpen, setRunOpen] = useState(false)
   const capturingRef = useRef(capturing)
   capturingRef.current = capturing
@@ -647,9 +664,12 @@ export function useDesktopAgentPanel() {
    *  the field the focus, so a bare Enter sends them again: what held it at the
    *  send (the pill's field, Send) left the page as the send went out. */
   const handBack = useCallback((words: string) => {
-    if (goneRef.current) {
-      if (openField) openField(words)
-      else safeSetItem(UNSENT_WORDS_STORAGE_KEY, afterFieldText(safeGetItem(UNSENT_WORDS_STORAGE_KEY) ?? '', words))
+    const behind = goneRef.current
+    if (behind) {
+      if (openField) openField(words, behind)
+      else safeSetItem(UNSENT_WORDS_STORAGE_KEY, beforePhrases(readUnsentWords(), words, behind))
+      // What is given back next goes after these words.
+      goneRef.current = { ...behind, at: behind.at + words.length + 1 }
       return
     }
     // While a hands-free session is open it owns the field between utterances.
@@ -657,9 +677,15 @@ export function useDesktopAgentPanel() {
     focusField()
   }, [setText, focusField, sessionHandBack])
   useEffect(() => {
-    openField = handBack
-    return () => { if (openField === handBack) openField = null }
-  }, [handBack])
+    const take = (words: string, behind: ParkedPhrases) => {
+      if (!sessionHandBack(words, behind)) setText(prev => beforePhrases(prev, words, behind))
+      focusField()
+    }
+    openField = take
+    return () => { if (openField === take) openField = null }
+  }, [setText, focusField, sessionHandBack])
+  /** What the waiting phrases followed did not go: they come back behind it. */
+  const giveBackWaiting = useCallback(() => { for (const { words } of utterances.current.splice(0)) handBack(words) }, [handBack])
 
   /** What every Stop does in the panel itself: listening and unanswered sends
    *  end, nothing is spoken, and the status reads Stopping. A stop the shell
@@ -726,7 +752,7 @@ export function useDesktopAgentPanel() {
    *  utterance) leave the field as it is, and come back into it when they are
    *  not sent. `keepCapture`: the words are a hands-free utterance's, which
    *  already left the voice input, so the next capture keeps running. `meant`:
-   *  the listening session that judged them still holds; once it no longer
+   *  the listening session that heard them still holds; once it no longer
    *  does, a send still waiting sends nothing and the words come back.
    *  `clicked`: a card's answer, not the person's own words, so the agent does it. */
   const sendRequest = useCallback(async (message: string, fromField: boolean, opts?: { keepCapture?: boolean; meant?: () => boolean; clicked?: boolean }) => {
@@ -747,7 +773,9 @@ export function useDesktopAgentPanel() {
     /** The words did not go: put them back after whatever the field holds now,
      *  unless they never left it, and give the field the focus either way;
      *  returns the field before and after, or null. */
+    let gaveBack = false
     const giveBack = (): { before: string; after: string } | null => {
+      gaveBack = true
       if (spent && settled) showContext(NOTHING_GOES)
       if (fromField && !taken) {
         focusField()
@@ -759,7 +787,8 @@ export function useDesktopAgentPanel() {
     }
     if (!opts?.keepCapture) disarmForSend()
     sendingRef.current = true
-    setSendingWords(message)
+    if (!fromField) goingRef.current = message
+    setSending(true)
     setError('')
     setUnconfirmed(false)
     setMicBlocked(false)
@@ -778,7 +807,7 @@ export function useDesktopAgentPanel() {
       // this report.
       const took = await shellTookLive(bridge, listeningRef.current)
       if (!holdIsOurs() || !meant()) {
-        // A Stop, or the end of the session that judged the words, while the
+        // A Stop, or the end of the session that heard the words, while the
         // shell's answer was out: nothing is asked for.
         giveBack()
         return
@@ -794,7 +823,7 @@ export function useDesktopAgentPanel() {
       // answer in time.
       const summoned = await summonAnsweredInTime(summon)
       if (!holdIsOurs() || !meant()) {
-        // A Stop, or the end of the session that judged the words, while the
+        // A Stop, or the end of the session that heard the words, while the
         // summon was out: nothing is asked for.
         giveBack()
         return
@@ -828,7 +857,7 @@ export function useDesktopAgentPanel() {
         return
       }
       if (!meant()) {
-        // The session that judged the words ended while `ask` was out: nothing
+        // The session that heard the words ended while `ask` was out: nothing
         // is sent.
         giveBack()
         readAgain()
@@ -853,7 +882,10 @@ export function useDesktopAgentPanel() {
         message: { role: 'user', content: message, cls: 'msg msg-u', ts: new Date().toISOString(), meta: { optimistic: true, sendId } },
       }))
       setUnseen({ slot: target, id: sendId, stops: answer.stops })
-      const receipt = await sendTurn({ message, slot: target, meta: { sendId }, stopHold })
+      const onOut = (out: boolean) => { goingRef.current = out ? '' : message }
+      onOut(false)
+      const receipt = await sendTurn({ message, slot: target, meta: { sendId }, stopHold, wanted: meant, onOut })
+      onOut(true)
       // Only a late answer leaves it open.
       if (receipt.status !== 'response-late' || receipt.unsent) setUnseen(null)
       /** This request's row goes: nothing runs for it here. */
@@ -907,6 +939,7 @@ export function useDesktopAgentPanel() {
             setUnseen(null)
             dispatch(confirmOptimisticSend({ slot: target, sendId }))
             setUnconfirmed(false)
+            gaveBack = false
             if (field && textRef.current === field.after) setText(field.before)
             break
           }
@@ -925,9 +958,11 @@ export function useDesktopAgentPanel() {
       notSent()
     } finally {
       sendingRef.current = false
-      setSendingWords('')
+      goingRef.current = ''
+      if (gaveBack) giveBackWaiting()
+      setSending(false)
     }
-  }, [bridge, disarmForSend, fresh, queryClient, dispatch, handBack, focusField, setText, notSent, lateSendVerdict, summonForAsk, summonNow, showContext, sessionOpen])
+  }, [bridge, disarmForSend, fresh, queryClient, dispatch, handBack, focusField, setText, notSent, lateSendVerdict, summonForAsk, summonNow, showContext, sessionOpen, giveBackWaiting])
   /** Steer *message* into the desktop chat's running turn: the person guiding
    *  the run, or a native question card's answer. `fromField`: the words are
    *  the field's, which empties now. Every steer goes through here, and its
@@ -935,23 +970,36 @@ export function useDesktopAgentPanel() {
    *  for the chat's own steers: a steer whose echo the gateway already sent
    *  stays sent however late or failed its answer, and one with no echo comes
    *  back, with the error or the line. The turn it steers into holds the run,
-   *  so there is no hold to release. The panel draws no bubble of its own. */
-  const steer = useCallback(async (message: string, fromField: boolean) => {
+   *  so there is no hold to release. The panel draws no bubble of its own.
+   *  `meant`: they are hands-free phrases, which leave an approval card open, and go only
+   *  while the session that heard them holds. */
+  const spokenSteers = useRef<{ words: string; sendId: string }[]>([])
+  const steer = useCallback(async (message: string, fromField: boolean, meant?: () => boolean) => {
     setError('')
     setControlFailed(false)
     setUnconfirmed(false)
     if (fromField) setText('')
     const sendId = mintSendId()
-    const receipt = await sendTurn({ slot, message, steer: true, meta: { sendId } })
+    const spoken = meant !== undefined
+    const onOut = (out: boolean) => { steerGoing.current = out ? '' : message }
+    if (spoken) onOut(false)
+    // A Stop ends a phrase that has not left yet.
+    const receipt = await sendTurn({ slot, message, steer: true, meta: { sendId, ...(spoken ? { spoken } : {}) }, ...(spoken ? { stopHold: holdForStop(slot), wanted: meant, onOut } : {}) })
+    if (spoken) onOut(true)
+    if (spoken && receipt.body?.steered === true) spokenSteers.current.push({ words: message, sendId })
     applySteerReceipt(receipt, {
       echoReconciled: () => selectSendConfirmed(store.getState(), slot, sendId),
-      restore: () => handBack(message),
+      // Phrases sent together are lines, and the field holds one.
+      restore: () => {
+        for (const words of spoken ? message.split('\n') : [message]) handBack(words)
+        if (spoken) giveBackWaiting()
+      },
       reportFailure: reason => setError(reason || i18nT('desktopAgent.panel.send_failed')),
-      warnUnconfirmed: () => setUnconfirmed(true),
+      warnUnconfirmed: () => { if (!receipt.unsent) setUnconfirmed(true) },
       resolveBubble: () => undefined,
       stashDemoted: () => undefined,
     })
-  }, [slot, store, handBack, setText])
+  }, [slot, store, handBack, setText, giveBackWaiting])
 
   /** The field's words: steered into the run's turn while that turn runs, so
    *  the person can guide it, and otherwise sent as a request. */
@@ -981,20 +1029,62 @@ export function useDesktopAgentPanel() {
     else void sendRequest(words, false)
   }
 
-  /** An utterance meant for the agent: steered into the run's turn while that
-   *  turn runs, as the field's words are, and otherwise a request. The session
-   *  that judged it owns it until it is sent: once that session ends (Stop
-   *  listening, a hide, a screen lock), a request still waiting on the shell,
-   *  the summon or `ask` sends nothing and the words come back into the field. */
-  const deliverUtterance = useCallback(async (words: string) => {
-    const meant = sessionStamp()
-    if (slot && liveRef.current && selectSlotTurnRunning(store.getState(), slot)) {
-      await steer(words, false)
-      return
+  /** Phrases wait for the answer to an approval card. */
+  const [saidWaits, setSaidWaits] = useState(false)
+  /** A steer with phrases is on its way; the count moves as one is answered. */
+  const steeringRef = useRef(false)
+  const [steered, setSteered] = useState(0)
+  /** Send the utterances: steered into the run's turn while that turn runs, as the
+   *  field's words are, and otherwise as a request. One said while a request is on its
+   *  way, or before that request's turn has begun, waits for that turn; a paused run whose
+   *  turn is over begins none. One said while
+   *  this turn asks for an approval waits for its answer: it was not said to the card. A
+   *  card of a turn before holds nothing back.
+   *  Once the run is over it waits no more, also under a card that outlives the turn: a
+   *  request answers no card. What waits for a turn goes in as one steer, a line each, and
+   *  the next steer only after its answer: two at once can arrive in either order, and the
+   *  gateway holds a repeated one for a later turn. */
+  const deliverNext = useCallback(() => {
+    let card = false
+    while (utterances.current.length > 0 && !sendingRef.current && !steeringRef.current) {
+      const { words, meant } = utterances.current[0]
+      const now = store.getState()
+      const turn = !!slot && selectSlotTurnRunning(now, slot)
+      const rows = selectSlotMessages(now, slot)
+      const thisTurn = rows.slice(rows.findLastIndex(m => !m.meta?.steer && opensTurn(m)) + 1)
+      card = meant() && (turn || (liveRef.current && run !== 'paused')) && selectSlotPendingApproval(now, slot) !== null
+        && thisTurn.some(m => m.role === 'permission' && !!m.meta?.approval_id && !m.meta.resolved)
+      if (card || (meant() && !turn && !asksRef.current && run !== 'paused')) break
+      if (!meant()) {
+        utterances.current.shift()
+        handBack(words)
+      } else if (turn && liveRef.current) {
+        const ends = utterances.current.findIndex(u => !u.meant())
+        const lines = utterances.current.slice(0, ends < 0 ? undefined : ends).map(u => u.words)
+        const text = lines.join('\n')
+        // The gateway takes no second steer with the words of one the turn has not read yet.
+        // Its row can come after its answer.
+        if (thisTurn.some(m => m.meta?.steerState === 'written' && m.content === text)
+          || spokenSteers.current.some(s => s.words === text && !selectSendConfirmed(now, slot, s.sendId))) break
+        utterances.current.splice(0, lines.length)
+        steeringRef.current = true
+        void steer(text, false, meant).finally(() => {
+          steeringRef.current = false
+          setSteered(n => n + 1)
+        })
+      } else {
+        utterances.current.shift()
+        void sendRequest(words, false, { keepCapture: true, meant })
+      }
     }
-    await sendRequest(words, false, { keepCapture: true, meant })
-  }, [slot, store, steer, sendRequest, sessionStamp])
-  deliverRef.current = words => { void deliverUtterance(words) }
+    setSaidWaits(card)
+  }, [slot, run, store, steer, sendRequest, handBack])
+  useEffect(() => { if (!turnRunning) spokenSteers.current = [] }, [turnRunning])
+  useEffect(deliverNext, [deliverNext, sending, steered, turnRunning, asks, handsFree.open, pendingCard, live, messages])
+  deliverRef.current = words => {
+    utterances.current.push({ words, meant: sessionStamp() })
+    deliverNext()
+  }
 
   /** A question card's answer that resolves no wait (the card's `onDirectSend`).
    *  A native card's own turn is still running and waits on the answer, so it
@@ -1193,18 +1283,18 @@ export function useDesktopAgentPanel() {
 
   /** The person hides the panel: its close button (`closePanel`), and Escape
    *  with no session open. Listening, or a start of it still out, ends as Stop listening ends
-   *  it, and the field keeps its draft. A live run keeps its
-   *  panel, and so do words that go by themselves once written down. Whether it hid. */
-  const hidePanel = useCallback((): boolean => {
-    if (liveRef.current || sendWaits()) return false
+   *  it, and the field keeps its draft. A live run keeps its panel but for the button
+   *  (*live*), and so do words that go by themselves once written down. Whether it hid. */
+  const hidePanel = useCallback((live = false): boolean => {
+    if ((liveRef.current && !live) || sendWaits()) return false
     stopListening()
     bridge?.hidePanel()
     return true
   }, [stopListening, bridge, sendWaits])
   /** The close button: what it says it does, Stop and hide, holds for a reply
    *  being read with no session too. */
-  const closePanel = useCallback(() => {
-    if (hidePanel()) stopSpeaking()
+  const closePanel = useCallback((live = false) => {
+    if (hidePanel(live)) stopSpeaking()
   }, [hidePanel])
 
   /** Stop reading, the same control while a reply is read aloud: only the reply
@@ -1378,9 +1468,9 @@ export function useDesktopAgentPanel() {
     sendsHeard,
     speaking,
     sending,
-    sendingWords: sendingWords || waitingWords,
     /** They wait for the end of their transcript, before the send itself. */
     wordsWait: waitingWords !== '',
+    saidWaits,
     stopping,
     cardsOpen,
     summons,

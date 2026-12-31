@@ -432,8 +432,11 @@ async def steer_into_running_turn(
     wire_automation: bool = False,
     card_meta: dict | None = None,  # a decision card answer's marks: its row and any requeue
     still_may: Callable[[], bool] | None = None,
+    spoken: bool = False,
 ) -> str:
     """Inject *message* into the slot's RUNNING turn; return a ``STEER_*`` outcome.
+
+    ``spoken`` says a hands-free phrase, not typed text: it leaves an approval card open.
 
     ``wire_automation`` tells the harness the host wrote the text (KAS's steer
     ``origin``) and requeues it as a ``cron`` turn: a script cron's steer.
@@ -1421,7 +1424,7 @@ async def steer_into_running_turn(
         # Still held, so a card open now is the one it was typed over. Without
         # this the steer waits behind the card until someone clicks it. Text the
         # owner did not type answers no card: it waits for the owner's own click.
-        reject_approvals_superseded_by_steer(state, slot)
+        reject_approvals_superseded_by_steer(state, slot, spoken=spoken)
     return STEER_STEERED
 
 
