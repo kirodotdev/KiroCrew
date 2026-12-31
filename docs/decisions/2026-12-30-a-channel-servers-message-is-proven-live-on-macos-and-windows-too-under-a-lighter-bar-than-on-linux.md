@@ -1,6 +1,6 @@
 # A channel server's message is proven live on macOS and Windows too, under a lighter bar than on Linux
 
-Decided by: Zezhen Xu (maintainer, @CrysisDeu)
+Decided by: Zezhen Xu (maintainer, @CrysisDeu), as recorded by the maintainer's agent
 Date: 2026-12-30
 Summary: A message that the channel server Kiro Crew itself started received from Slack or WeCom in its current run counts as proven live on Linux, macOS and Windows; macOS and Windows use a lighter check, which does not cover a program that attacks the server's memory.
 
@@ -8,7 +8,9 @@ Summary: A message that the channel server Kiro Crew itself started received fro
 
 A message that the channel server process Kiro Crew itself started received from Slack or WeCom in its current run counts as proven live on Linux, macOS and Windows, with a lighter check on macOS and Windows than on Linux.
 
-The maintainer's own words, on the pull request that adds this entry: OWNER-COMMENT-LINK-PENDING
+On 2026-12-31 the agent put three points to the maintainer in chat: live Slack and WeCom messages follow the chat's Trust on macOS and Windows too; the check there is lighter, so a program that can change the server's memory could pose as a listed person; and the risk is higher on Windows, where ordinary chats have no sandbox. The maintainer told the agent to add the record. The agent took that as a yes to all three. Its comment on the pull request holds the points and the quote: https://github.com/kirodotdev/KiroCrew/pull/62667#issuecomment-8255262728
+
+That comment is the agent's. When this entry was written there was no comment in the maintainer's own words, which rule 4 of this directory's README asks for.
 
 The rule, as an agent wrote it down on the issue:
 
@@ -36,7 +38,7 @@ These are the reasons the agent gave for the rule, not words of the maintainer:
 
 ## Evidence
 
-- OWNER-COMMENT-LINK-PENDING -- the maintainer's comment on the pull request.
-- https://github.com/kirodotdev/KiroCrew/issues/62585#issuecomment-8206661647 -- the rule as written down on the issue by the maintainer's agent (its rule 2).
+- https://github.com/kirodotdev/KiroCrew/pull/62667#issuecomment-8255262728 -- the three points and the maintainer's answer, recorded by the maintainer's agent.
+- https://github.com/kirodotdev/KiroCrew/issues/62585#issuecomment-8206661647 -- the rule, recorded by the maintainer's agent on the issue (its rule 2).
 - `docs/guides/windows-install.md` -- what an unconfined chat on Windows can reach.
 - `docs/system-specs/modules/channel-host.md`, "What the proof covers on each system".
