@@ -98,6 +98,8 @@ _BACKEND: Final = "agent.acp_backend"
 _SUBAGENTS: Final = "agent.max_subagents"
 _CRON_WORKERS: Final = "cron.max_workers"
 _LOG_LEVEL: Final = "agent.log_level"
+_MODEL: Final = "agent.model"
+_ROUTED: Final = "agent.model_jev_route"
 #: Every setting these routes read and write, and when a change reaches the running
 #: gateway. A test holds ``restart`` to ``config.schema.requires_restart``.
 SETTINGS: Final[Mapping[str, str]] = {
@@ -587,6 +589,13 @@ async def _checked(request: web.Request, settings: dict[str, Any]) -> dict[str, 
         )
         if isinstance(checked, _ConfigValueRefusal):
             raise _Refused(checked.status, checked.code or "invalid_request", checked.message, key)
+        if checked.jev_route:
+            raise _Refused(
+                400,
+                "invalid_request",
+                "Choose Auto (decision model) in Settings. This API does not set it.",
+                key,
+            )
         out[key] = checked.value
         if key == _BACKEND:
             new_backend = _new_backend(checked.value)
@@ -687,6 +696,8 @@ def _save(request: web.Request, version: str, values: Mapping[str, Any]) -> _Sav
             in_config, saved = _entry(doc, key)
             if not (in_config and _same_json(saved, value)):
                 done.changes[key] = (saved, value)
+        if _MODEL in done.changes and _overrides(overlay, _ROUTED):
+            raise _overlay_owned(_ROUTED)
         # Asked again here: the sandbox's mode is not in the version.
         if _BACKEND in done.changes:
             if refusal := _acp_backend_sandbox_refusal(values[_BACKEND]):
@@ -699,7 +710,10 @@ def _save(request: web.Request, version: str, values: Mapping[str, Any]) -> _Sav
         _record_request(request, version, {**done.changes, **done.logger_change})
         for key, (_before, value) in done.changes.items():
             parts = key.split(".")
-            _config_leaf_section(doc, parts)[parts[-1]] = value
+            section = _config_leaf_section(doc, parts)
+            section[parts[-1]] = value
+            if key == _MODEL:
+                section.pop(_ROUTED.rpartition(".")[2], None)
             ack_explicit_write_tree(key, value)
         return doc if done.changes else None
 

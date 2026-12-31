@@ -325,6 +325,7 @@ class _CheckedConfigValue:
 
     value: Any
     clamp_notice: dict | None
+    jev_route: bool | None = None
 
 
 async def _check_config_value(
@@ -586,7 +587,7 @@ async def _check_config_value(
         refusal = await asyncio.to_thread(_acp_backend_sandbox_refusal, value)
         if refusal:
             return _deny(refusal, f"{path_key}={value}", 409, code="acp_backend_sandbox_refused")
-    return _CheckedConfigValue(value, clamp_notice)
+    return _CheckedConfigValue(value, clamp_notice, default_jev_route)
 
 
 def _config_leaf_section(data: dict, parts: list[str]) -> dict:
@@ -718,7 +719,7 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
     checked = await _check_config_value(request, path_key, spec, value, unset=unset)
     if isinstance(checked, _ConfigValueRefusal):
         return _deny(checked.message, checked.resources, checked.status, code=checked.code)
-    value, clamp_notice = checked.value, checked.clamp_notice
+    value, clamp_notice, default_jev_route = checked.value, checked.clamp_notice, checked.jev_route
 
     # ── Governance: refuse a write an enterprise ceiling has pinned ──
     # Only re-ENABLING is refused. Writing `false` is always allowed even under a
