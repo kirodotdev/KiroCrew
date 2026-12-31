@@ -242,11 +242,15 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   ([2026-12-20](docs/decisions/2026-12-20-a-slack-message-a-channel-server-read-from-slack-in-its-current-run-is-proven-live.md)).
   A wake-up that such a turn sets for its chat runs as such a turn
   ([2026-12-28](docs/decisions/2026-12-28-a-wake-up-a-listed-slack-senders-turn-sets-follows-the-chats-trust.md)).
+  The same holds on a Bot connected to WeCom through a channel server, for a one-to-one
+  message its server received from WeCom in its current run, from a sender whose id is
+  written in the list; `*` admits nobody there
+  ([2026-12-30](docs/decisions/2026-12-30-a-listed-senders-live-wecom-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md)).
   An override card, confirm-only ask or Approve-for-me answered on that turn, a new
   "Always allow" saved by anything but the owner's own click in the dashboard, and a
   grant for what those entries keep untrusted (under `*`: a bot or an app's post, a
   one-to-one direct message, a Bot that lists no conversation; a message not proven
-  live, an MCP event wake, every Slack turn under the `--approval yolo` launch
+  live, an MCP event wake, every Slack or WeCom turn under the `--approval yolo` launch
   grant), is still a defect.
   One reply asks nobody in every mode: a text reply into the conversation a
   message from someone the Bot listens to came from

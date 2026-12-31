@@ -329,6 +329,10 @@ class DashboardState:
     # without mistaking a transient preparation fence for a failed turn.
     memory_startup_task: "asyncio.Task[None] | None" = None
 
+    # Gateway-owned built-in skill sync. Whole exports and Replace imports wait
+    # for it because both read or remove the skills tree after the page is ready.
+    builtin_skills_sync_task: "asyncio.Future[list[tuple[str, Path]]] | None" = None
+
     resume_channel_agents: "Callable[[], None] | None" = None
 
     def __init__(
@@ -354,6 +358,7 @@ class DashboardState:
         # defer restored channel agents until its memory task completes.
         self.ready: bool = False
         self.memory_startup_task: "asyncio.Task[None] | None" = None
+        self.builtin_skills_sync_task: "asyncio.Future[list[tuple[str, Path]]] | None" = None
         # Wired by server.py after the gateway-owned prerequisite service is
         # constructed. The central chat runner reads this latch so every turn
         # entry path is protected, including task/workflow continuations.
