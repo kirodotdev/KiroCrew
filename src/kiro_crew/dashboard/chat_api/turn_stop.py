@@ -1268,7 +1268,12 @@ async def stop_slot_turn_for_person(
     *cron_cancel_of*, awaited between the two holds, decides ``cron_cancel``.
     """
     from kiro_crew import crew_pause
-    from kiro_crew.dashboard import mate_thread_wakes, stop_report_hold, terminal_run_wake
+    from kiro_crew.dashboard import (
+        kept_pause,
+        mate_thread_wakes,
+        stop_report_hold,
+        terminal_run_wake,
+    )
     from kiro_crew.undelivered_call_watch import person_stops
 
     if person:
@@ -1281,6 +1286,8 @@ async def stop_slot_turn_for_person(
     held = stop_report_hold.hold(state, slot) if person else None
     # So do the terminal commands the person ran: their ends start no turn.
     runs_held = terminal_run_wake.hold(state, slot) if person else []
+    # What the stopped turn, or one before it, put off with `wait` is called off too.
+    pauses = kept_pause.hold(state, slot) if person else []
     before_stop = (slot._stop_generation, slot._stop_state)
     stop = stop_slot_turn(state, slot, **stop_kwargs)
     try:
@@ -1295,15 +1302,21 @@ async def stop_slot_turn_for_person(
             if held is not None:
                 stop_report_hold.undo(slot, held)
             terminal_run_wake.undo(runs_held)
+            kept_pause.undo(state, pauses)
+        else:
+            kept_pause.drop(state, slot, pauses)
         raise
     if answer.get("compacting"):
         # The compaction declined the stop, with no await, and the turn goes on.
         if held is not None:
             stop_report_hold.undo(slot, held)
         terminal_run_wake.undo(runs_held)
+        kept_pause.undo(state, pauses)
+        pauses = []
     if held is not None and len(slot._queue) < len(held):
         # An open dashboard still shows the reports the Stop set aside as queued.
         state.push_slots_update()
+    await kept_pause.dropped(state, slot, pauses)
     return answer
 
 
