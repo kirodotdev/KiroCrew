@@ -81,6 +81,9 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+// The page asks for the browser's status only once the dashboard's own policy has come.
+const CHAINED_QUERIES = { timeout: 5000 }
+
 describe('primaryState', () => {
   it('reports an install job first, whatever else the status says', () => {
     expect(primaryState(status({ install_job: { status: 'running', stage: 'venv' } }))).toBe('installing')
@@ -343,15 +346,10 @@ describe('BrowserPanel - main card', () => {
     expect(screen.queryByText(new RegExp('click Install'))).toBeNull()
   })
 
-  it('the explanation is an info tip on the title, not a line on the card', async () => {
+  it('the card reports and explains nothing: no info tip on it', async () => {
     renderWithProviders(<BrowserPanel />)
     const card = await screen.findByTestId('browser-status-card')
-    expect(within(card).queryByText(/Kiro works only in tabs it opened/)).toBeNull()
-    const tip = within(card).getByRole('button', { name: 'More information' })
-    expect(tip.getAttribute('title')).toMatch(/Kiro works only in tabs it opened/)
-    fireEvent.focus(tip)
-    const bubble = await screen.findByRole('tooltip')
-    expect(tip.getAttribute('aria-describedby')).toBe(bubble.id)
+    expect(within(card).queryByRole('button', { name: 'More information' })).toBeNull()
   })
 
   it('the removed pieces stay removed: no step list, no fallback chips, no Test, no Mask switch', async () => {
@@ -362,7 +360,7 @@ describe('BrowserPanel - main card', () => {
     expect(screen.queryByTestId('browser-chip-user_chrome')).toBeNull()
     expect(screen.queryByTestId('browser-test')).toBeNull()
     expect(screen.queryByRole('switch', { name: /Mask password/ })).toBeNull()
-    expect(screen.getByTestId('browser-privacy-footer').textContent).toContain('Nothing is uploaded')
+    expect(screen.getByRole('link', { name: 'Learn more' }).getAttribute('href')).toMatch(/\/docs\/browser-control\.md$/)
   })
 })
 
@@ -386,7 +384,7 @@ describe('BrowserPanel - controls and More', () => {
     expect(screen.getByRole('switch', { name: 'Run with no window' })).toBeTruthy()
   })
 
-  it('every control writes ONE config path; no explanation renders inline', async () => {
+  it('every control writes ONE config path; no row carries an explanation', async () => {
     renderWithProviders(<BrowserPanel />)
     await screen.findByTestId('browser-status-card')
     fireEvent.click(screen.getByRole('switch', { name: 'Show the live view in chat' }))
@@ -394,11 +392,20 @@ describe('BrowserPanel - controls and More', () => {
     await openMore()
     fireEvent.click(screen.getByRole('switch', { name: 'Run with no window' }))
     await waitFor(() => expect(mocked.patchConfig).toHaveBeenCalledWith('browser.choice', 'headless'))
-    // Descriptions are tips (on `title` while closed), never body text.
-    for (const text of [/When Kiro uses the browser, the turn shows a live card/, /Auto adapts frame rate/, /60 is the most this machine streams/, /For previewing your own dev server only/]) {
-      expect(screen.queryByText(text)).toBeNull()
-    }
-    expect(screen.getAllByRole('button', { name: 'More information' }).length).toBeGreaterThanOrEqual(7)
+    expect(screen.queryByRole('button', { name: 'More information' })).toBeNull()
+  })
+
+  it.each([
+    ['Which browser', 'Automatic', ['Your browser where possible, else Kiro’s own.', 'Can use your logins, except in isolated chats.', 'Its own profile, apart from your Chrome.']],
+    ['Browser isolation', 'Shared browser', ['Chats share its logins.', 'Forgets its logins when the chat ends.']],
+  ])('%s says what each option means for logins in the open menu, not on the page', async (name, picked, lines) => {
+    renderWithProviders(<BrowserPanel />)
+    const picker = await screen.findByRole('combobox', { name }, CHAINED_QUERIES)
+    for (const line of lines) expect(screen.queryByText(line)).toBeNull()
+    fireEvent.click(picker)
+    for (const line of lines) expect(await screen.findByText(line)).toBeTruthy()
+    // The closed control keeps the picked name alone.
+    expect(picker.textContent).toBe(picked)
   })
 
   it('the no-window switch is on for a headless config, and off writes Kiro’s Chromium', async () => {
@@ -440,12 +447,16 @@ describe('BrowserPanel - controls and More', () => {
     expect(screen.getByText('localhost:5173')).toBeTruthy()
     const input = screen.getByPlaceholderText('localhost:5173') as HTMLInputElement
     fireEvent.change(input, { target: { value: 'http://127.0.0.1:3000/' } })
+    expect(screen.queryByTestId('browser-origin-agent-only')).toBeNull()
     fireEvent.click(screen.getByTestId('browser-origin-add'))
     await waitFor(() => expect(mocked.patchConfig).toHaveBeenCalledWith('dashboard.browser_local_origins', ['localhost:5173', '127.0.0.1:3000']))
     expect(input.value).toBe('')
 
     // A dev name that answers loopback (Valet, lvh.me), typed by the owner.
     fireEvent.change(input, { target: { value: 'MyApp.Test:80' } })
+    // Said before it is added, and for such a name only.
+    expect(screen.getByTestId('browser-origin-agent-only')).toHaveTextContent('Only Kiro’s browser can open this address, not the Preview tab.')
+    expect(input).toHaveAccessibleDescription('Only Kiro’s browser can open this address, not the Preview tab.')
     fireEvent.click(screen.getByTestId('browser-origin-add'))
     await waitFor(() => expect(mocked.patchConfig).toHaveBeenCalledWith('dashboard.browser_local_origins', ['localhost:5173', 'myapp.test:80']))
 
@@ -538,17 +549,16 @@ describe('BrowserPanel - sign-in for Kiro’s Chromium', () => {
     expect(await screen.findByText('The sign-in from Acme SSO has run out. Renew it there.')).toBeTruthy()
   })
 
-  it('an apply that set no cookie leaves the row with no status line; a count above zero keeps one', async () => {
+  it('the row says what its cookies are worth, and an apply that set none adds no status line', async () => {
     mocked.getBrowserStatus.mockResolvedValue(status({ credentials: cred({ applied: 0 }) }))
     const none = renderWithProviders(<BrowserPanel />)
-    const bare = await screen.findByRole('switch', { name: 'Use Acme SSO sign-in' })
-    expect(bare).toHaveAttribute('aria-checked', 'true')
-    expect(bare).not.toHaveAttribute('aria-describedby')
+    expect(await screen.findByRole('switch', { name: 'Use Acme SSO sign-in' }, CHAINED_QUERIES)).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText('The agent may be able to read the sign-in’s cookies.')).toBeTruthy()
+    expect(screen.queryByText(/cookies? applied/)).toBeNull()
     none.unmount()
     mocked.getBrowserStatus.mockResolvedValue(status({ credentials: cred({ applied: 2 }) }))
     renderWithProviders(<BrowserPanel />)
-    const counted = await screen.findByRole('switch', { name: 'Use Acme SSO sign-in' })
-    expect(counted).toHaveAttribute('aria-describedby')
+    expect(await screen.findByText('2 cookies applied', undefined, CHAINED_QUERIES)).toBeTruthy()
   })
 
   it('an unset switch reads the edition default the status reports', async () => {

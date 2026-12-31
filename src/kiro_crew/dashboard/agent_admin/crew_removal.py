@@ -399,9 +399,9 @@ async def _remove_member_leftovers(
     ``DELETE /api/agents/{name}`` and ``kirocrew agent delete``: the avatar, the
     goal check-in schedules, its own schedules, which are paused and kept (both
     skipped when *crons* is ``None``), its pinned
-    thread's sessions and Bot pause records (skipped when *sessions*, the gateway's
-    session manager, is ``None``: only the process that holds the map and the pause
-    state in memory may rewrite them), the open sessions its threads still manage
+    thread's sessions, Bot pause records and the loops on its chat (skipped when
+    *sessions*, the gateway's session manager, is ``None``: only the process that
+    holds the map, the pause state and the loops in memory may rewrite them), the open sessions its threads still manage
     (:func:`_close_member_thread_workers`, before the worktrees, which a live worker
     keeps), the git
     worktrees its workers ran in, and its private template copy. *cfg* is the config
@@ -413,10 +413,10 @@ async def _remove_member_leftovers(
     Every step runs whatever the one before it did. Returns one
     ``(outcome, kind, detail)`` per thing touched: *outcome* is ``"removed"``,
     ``"kept"`` (a worktree :func:`remove_crewmate_worktrees` keeps on purpose),
-    ``"paused"`` (a schedule) or
+    ``"paused"`` (a schedule, or a monitor stopped with its record kept) or
     ``"failed"``; *kind* is ``"avatar"``, ``"goal check-in"``, ``"page refresh job"``,
     ``"schedule"``, ``"thread session"``,
-    ``"pause"``, ``"worker report"``, ``"worktree"`` or ``"private template copy"``; *detail* names the item,
+    ``"pause"``, ``"loop"``, ``"worker report"``, ``"worktree"`` or ``"private template copy"``; *detail* names the item,
     empty for a failure.
     """
     report: list[tuple[str, str, str]] = []
@@ -485,6 +485,57 @@ async def _remove_member_leftovers(
             logger.warning("crew delete: could not remove the pause of %r", name, exc_info=True)
             return None
 
+    # The thread slot outlives the delete, so a loop left on the Bot's chat (the
+    # conductor patrol among them) keeps firing, and each cycle fails before dispatch
+    # with ``memory_unavailable``, which no failure streak counts. Its chat keys are
+    # the pause's. A loop is removed; a monitor still running is retired and keeps its
+    # record, and a finished one keeps its outcome. With no live service (the startup
+    # prune runs before AutoNudge starts, or AutoNudge is off) the saved store is
+    # swept through the maintenance view, serialized with startup.
+    async def _loops() -> list[tuple[str, str]] | None:
+        from kiro_crew import autonudge, members
+        from kiro_crew.autonudge_service.model import is_structured_monitor_loop
+
+        async def sweep(store: Any, remove: Any, stop_monitor: Any) -> list[tuple[str, str]]:
+            rows: list[tuple[str, str]] = []
+            for loop in list(store.list_all()):
+                if loop.slot_key != root and not loop.slot_key.startswith(prefix):
+                    continue
+                try:
+                    if not is_structured_monitor_loop(loop):
+                        if await remove(loop.id) is not False:
+                            rows.append(("removed", loop.slot_key))
+                        elif any(left.id == loop.id for left in store.list_all()):
+                            rows.append(("failed", ""))
+                    elif loop.monitor is not None and loop.monitor.outcome is None:
+                        await stop_monitor(loop.id)
+                        rows.append(("paused", loop.slot_key))
+                except Exception:
+                    logger.warning(
+                        "crew delete: could not remove loop %s of %r", loop.id, name, exc_info=True
+                    )
+                    rows.append(("failed", ""))
+            return rows
+
+        try:
+            slug = members.member_slug(name, cfg)
+            if await asyncio.to_thread(_member_slug_is_claimed, slug):
+                return []
+            root = members.member_slot_key(slug)
+            prefix = root + members.MEMORY_STORE_SLOT_SUFFIX
+            svc = autonudge.get_instance()
+            if svc is not None:
+                return await sweep(
+                    svc,
+                    lambda loop_id: svc.remove(loop_id, stop_reason="bot_deleted"),
+                    svc.retire_monitor_for_session_close,
+                )
+            async with autonudge.AutoNudgeService.maintenance_service() as view:
+                return await sweep(view, view.remove, view.retire_monitor_for_session_close)
+        except Exception:
+            logger.warning("crew delete: could not remove the loops of %r", name, exc_info=True)
+            return None
+
     if sessions is not None:
         keys = await _destroy_member_thread_sessions(sessions, name, cfg)
         if keys is None:
@@ -494,6 +545,10 @@ async def _remove_member_leftovers(
         if roots is None:
             report.append(("failed", "pause", ""))
         report.extend(("removed", "pause", root) for root in roots or ())
+        looped = await _loops()
+        if looped is None:
+            report.append(("failed", "loop", ""))
+        report.extend((outcome, "loop", slot) for outcome, slot in looped or ())
     # A worker's close never removes the Bot's shared worktree, so one kept for a
     # worker this teardown closes later would stay for good.
     closed = await _close_member_thread_workers(state, name, cfg)

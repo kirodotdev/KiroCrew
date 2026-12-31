@@ -672,6 +672,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # turn. A hook process is not an audience: nothing is emitted to a reader here.
         "cron_service/turn_hooks.py",
         "cli_chat_spec_hooks.py",
+        # A workflow step's Stop fire scrubs the reply before a local hook script reads
+        # it on stdin, as cron_service/turn_hooks.py does for a cron turn. A hook
+        # process is not an audience: nothing is emitted to a reader here.
+        "workflows/step_hooks.py",
         # ``autonudge_service/store_loader.py``'s ``_load`` credential-scrubs a persisted
         # ``banner`` in memory and attempts to persist the masked value back, so a banner
         # written to the store out-of-band (a hand-edited file, or a direct
@@ -829,6 +833,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "acp/session_handle_native_children.py",
         "acp/session_handle_permissions.py",
         "acp/session_handle_turn.py",
+        # Redacts the shown input of the listing a KAS folder round becomes, as the
+        # permission builder redacts an input it renders; the event reaches people
+        # through the permission request's sinks, which are registered.
+        "acp/kas_folder_round.py",
         # Redacts the tool title of the security-event row for a call KAS approved
         # on its own; the row goes to the security event log, not to an output.
         "acp/kas_approve_for_me.py",
@@ -1184,6 +1192,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/handlers/taskrunner.py",
         "dashboard/handlers/terminal.py",
         "dashboard/handlers/themes.py",
+        "dashboard/handlers/themes_install.py",
         "dashboard/handlers/webapp_preview.py",
         "dashboard/handlers_project.py",
         # The spawn and Slack workspace owners composed into ``dashboard/handlers/messaging.py``:

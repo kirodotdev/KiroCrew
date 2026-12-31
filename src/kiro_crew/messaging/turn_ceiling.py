@@ -583,6 +583,7 @@ def gate(
     inner: Optional[Callable[[], None]] = None,
     *,
     ceiling: Optional[ConversationTurnCeiling] = None,
+    admitted: Optional[Callable[[], None]] = None,
 ) -> Callable[[], None]:
     """Compose the ceiling onto a channel's existing pre-stream gate.
 
@@ -596,6 +597,9 @@ def gate(
     only the FIRST such gate in that span: see :data:`_generated_turn` for why a
     span-wide pass would also exempt a queue drain's replayed inbound messages.
 
+    *admitted* runs last, once both have let the turn through (``Asker.admitted``), so
+    a refused turn never reaches it.
+
     Yield-free, because the gate it replaces must not await: the gate, monitor
     acceptance, and the stream's turn registration are one event-loop span.
     """
@@ -603,10 +607,12 @@ def gate(
     def _gate() -> None:
         if inner is not None:
             inner()
-        if _spend_generated_turn():
-            return
-        (ceiling or _SHARED).check(session_key)
+        if not _spend_generated_turn():
+            (ceiling or _SHARED).check(session_key)
+        if admitted is not None:
+            admitted()
 
-    # For a turn that sends its message again (``retry_refused_model``): it is counted already.
+    # For a turn that sends its message again (``retry_refused_model``): it is counted
+    # already, and it was admitted already.
     setattr(_gate, "again", inner)
     return _gate

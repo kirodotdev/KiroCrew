@@ -461,6 +461,10 @@ def main() -> None:
         if args.list_chats:
             cli_chat_runs.print_runs()
             return
+        if args.message == "":
+            # `_chat` takes an empty message for none and would open the interactive chat.
+            print("Error: the message is empty; nothing was sent", file=sys.stderr)
+            sys.exit(_headless_usage)
         try:
             message = resolve_chat_message(args.message)
         except StdinMessageError as exc:

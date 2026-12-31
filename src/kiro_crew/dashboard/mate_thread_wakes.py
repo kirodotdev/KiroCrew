@@ -1182,16 +1182,19 @@ async def _flush(state: Any, key: str) -> bool:
             # What the user did with the crewmate's cards or commands: its own
             # turn, before any worker report, so a report never reads as news
             # the user's answer already made stale.
+            from kiro_crew.dashboard.handlers import guide_turn_origin as turn_origin
             from kiro_crew.dashboard.mate_user_actions import prompt as user_action_prompt
 
             _user_actions(state).pop(key, None)
             not_listed = _user_action_drops(state).pop(key, 0)
-            dispatch_hidden_turn(
+            answered = turn_origin.take_answered_cards(state, key)
+            if dispatch_hidden_turn(
                 state,
                 slot,
                 with_language(user_action_prompt(actions, not_listed), language, in_thread=True),
                 human_seen=False,
-            )
+            ):
+                turn_origin.note_card_answer_turn(state, slot, answered)
             logger.info("user action note started on %s (%d line(s))", key, len(actions))
             continue
         if _idle(slot) and owner and not reports:

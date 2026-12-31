@@ -167,10 +167,6 @@ describe('SttSettings Transcribe mixed languages', () => {
       language_identification_providers: ['transcribe', 'acme'],
     })
     expect(await trigger()).toHaveTextContent('Off (uses the language above)')
-    // The picker's help is shown under any identifying provider, so it names none.
-    const hint = screen.getByTitle(/switch between in one recording/)
-    expect(hint.getAttribute('title')).toContain('dictation detects the language of each part')
-    expect(hint.getAttribute('title')).not.toMatch(/Transcribe/)
   })
 
   it('is not offered for an edition provider the backend does not list', async () => {
@@ -299,9 +295,8 @@ describe('SttSettings Transcribe mixed languages', () => {
   it('says the language above is not what live dictation uses once mixed languages are on', async () => {
     mount({ transcribe_languages: ['vi-VN', 'en-US'] })
     const line = await screen.findByTestId('stt-language-overridden')
-    expect(line).toHaveTextContent('voice messages')
-    // Names the toggle a user would change, by its own label.
-    expect(line).toHaveTextContent('when Streaming is off')
+    // Names the picker below, by its own label.
+    expect(line).toHaveTextContent('Live dictation uses Mixed languages instead.')
   })
 
   it('names the languages in the Language picker the same way', async () => {

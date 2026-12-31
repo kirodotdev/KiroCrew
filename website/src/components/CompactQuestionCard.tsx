@@ -1,5 +1,5 @@
 /**
- * The compact `ask_question` card, as the desktop agent's panel shows it: 340
+ * The compact `ask_question` card, as the desktop agent's panel shows it: 352
  * pt wide, on the panel's columns (the slot at 40 pt, the words at 72 pt).
  *
  * - The head row: the host's `lead` (the run's Stop, which the host follows
@@ -122,8 +122,8 @@ function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismi
     measureBoxes()
   }, [page, measureBody, measureQuestion, measureBoxes])
   return (
-    <div ref={press.ref} className="flex min-h-0 w-85 max-w-full flex-col" {...CARD_ROOT} data-testid="compact-question-card" data-armed={press.armed ? 'true' : 'false'}>
-      {head && <div className="flex h-9 shrink-0 items-center justify-between gap-2 pr-2 pl-10" data-testid="compact-question-head">
+    <div ref={press.ref} className="flex min-h-0 w-88 max-w-full flex-col" {...CARD_ROOT} data-testid="compact-question-card" data-armed={press.armed ? 'true' : 'false'}>
+      {head && <div className="flex h-(--da-row) shrink-0 items-center justify-between gap-2 pr-2 pl-(--da-slot)" data-testid="compact-question-head">
         <span className="inline-flex h-6 min-w-0 items-center">{lead}</span>
         {paged && (
           <span className="inline-flex shrink-0 items-center gap-0.5 text-[12px] text-muted">
@@ -162,7 +162,7 @@ function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismi
           content has); past that the box around both scrolls. */}
       <div ref={attachBody} data-page-scroll="" className={`min-h-12 overflow-y-auto ${edgeMask(bodyEdges)}`} {...edgeAttrs(bodyEdges)} data-testid="compact-question-body">
         <div ref={attachBodyContent}>
-          <p ref={attachQuestion} data-page-scroll="" className={`${head ? '' : 'pt-2.25 '}max-h-24 overflow-y-auto pr-2.5 pl-18 text-[13px] leading-4.5 font-medium break-words text-text-strong ${edgeMask(questionEdges)}`} {...edgeAttrs(questionEdges)} data-testid="compact-question-text">
+          <p ref={attachQuestion} data-page-scroll="" className={`${head ? '' : 'pt-[calc((var(--da-row)-20px)/2)] '}max-h-24 overflow-y-auto pr-2.5 pl-(--da-words) text-[14px] leading-5 font-medium break-words text-text-strong ${edgeMask(questionEdges)}`} {...edgeAttrs(questionEdges)} data-testid="compact-question-text">
             <span ref={attachQuestionContent} className="block">
               {q.header && <span className="mr-1.5 text-[11px] font-medium tracking-[.04em] text-muted uppercase" data-testid="compact-question-header">{q.header}</span>}
               <span id={questionTextId}>{q.question}</span>
@@ -172,7 +172,7 @@ function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismi
               choice says its state with aria-pressed. The panel's carried keys
               land on the group (`CARD_FOCUS`), outside the Tab order. Boxes stand
               one under the other, as on the chat's card. */}
-          <div role="group" tabIndex={-1} aria-labelledby={questionTextId} aria-describedby={selectionRuleId} className={`flex gap-1.5 pt-1.5 pr-2.5 pl-18 ${multi ? 'flex-col items-start' : 'flex-wrap'}`} {...CARD_FOCUS} data-testid="compact-question-choices">
+          <div role="group" tabIndex={-1} aria-labelledby={questionTextId} aria-describedby={selectionRuleId} className={`flex gap-1.5 pt-1.5 pr-2.5 pl-(--da-words) ${multi ? 'flex-col items-start' : 'flex-wrap'}`} {...CARD_FOCUS} data-testid="compact-question-choices">
             <span id={selectionRuleId} className="sr-only">
               {multi ? i18nT('components.questionCard.select_many_rule') : i18nT('components.questionCard.select_one_rule')}
             </span>
@@ -210,7 +210,7 @@ function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismi
       </div>
       {/* The answer row and the lines under it, pinned under the body. */}
       <div ref={attachAnswers} className="shrink-0" data-testid="compact-question-answers">
-        <div className="flex items-center justify-end gap-1 py-2 pr-2 pl-18">
+        <div className="flex flex-wrap items-center justify-end gap-1 py-2 pr-2 pl-(--da-words)">
           {!q.choicesOnly && (
             <Input
               ref={card.bindCustomInput}
@@ -224,7 +224,7 @@ function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismi
               readOnly={busy}
               {...card.composition}
               onKeyDown={card.onCustomKeyDown}
-              className="h-7 min-w-24 flex-1 rounded-[14px] border-border-strong bg-bg-accent px-3 py-0 text-[13px] placeholder:text-muted read-only:opacity-30 disabled:opacity-30"
+              className="h-7 min-w-24 flex-1 rounded-[14px] border-border-strong bg-bg-accent px-3 py-0 text-[14px] placeholder:text-muted read-only:opacity-30 disabled:opacity-30"
               data-testid="compact-question-answer"
             />
           )}
@@ -254,18 +254,18 @@ function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismi
           </ArmFade>
         </div>
         {paged && isLast && unansweredCount > 0 && (
-          <p className="-mt-1 pr-2 pb-2 pl-18 text-[12px] leading-4 text-muted" data-testid="compact-question-unanswered">
+          <p className="-mt-1 pr-2 pb-2 pl-(--da-words) text-[12px] leading-4 text-muted" data-testid="compact-question-unanswered">
             {i18nT('components.questionCard.n_still_unanswered', { count: unansweredCount })}
           </p>
         )}
         {/* Always mounted, so the live region is there before the count lands in it. */}
-        <p aria-live="polite" className="-mt-1 pr-2 pb-2 pl-18 text-[12px] leading-4 text-muted empty:hidden" data-testid="custom-answer-chars-left">
+        <p aria-live="polite" className="-mt-1 pr-2 pb-2 pl-(--da-words) text-[12px] leading-4 text-muted empty:hidden" data-testid="custom-answer-chars-left">
           {atLimit
             ? i18nT('components.questionCard.answer_at_limit', { count: answerLimit })
             : showCharsLeft && i18nT('components.questionCard.chars_left', { count: answerLimit - customLength })}
         </p>
         {onDismiss && !closed && (
-          <p id={dismissHintId} className="-mt-1 pr-2.5 pb-2 pl-18 text-[12px] leading-4 text-muted" data-testid="compact-question-dismiss-hint">
+          <p id={dismissHintId} className="-mt-1 pr-2.5 pb-2 pl-(--da-words) text-[12px] leading-4 text-muted" data-testid="compact-question-dismiss-hint">
             {questions.length > 1
               ? i18nT('components.questionCard.dismiss_hint_short_all', { count: questions.length, n: fmtNumber(questions.length) })
               : i18nT('components.questionCard.dismiss_hint_short')}

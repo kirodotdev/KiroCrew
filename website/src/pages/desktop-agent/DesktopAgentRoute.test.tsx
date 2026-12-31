@@ -10,7 +10,7 @@ import { AWAY_ATTR } from '../../components/pressArm'
 import type { DesktopAgentState } from '../../api/client/browserAndComputerUse'
 import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import { useDesktopAgentState } from '../../hooks/useDesktopAgent'
-import { bridge, calls, endDesktopAgentPageCase, fx, openIsland, panelHidden, panelShown, reply, resetDesktopAgentPageCase, sendDispatched, shortcut, SLOT, state, type } from '../../test/desktopAgentPageSetup'
+import { bridge, calls, endDesktopAgentPageCase, fx, panelHidden, panelShown, reply, resetDesktopAgentPageCase, sendDispatched, shortcut, SLOT, state, type, viewIs } from '../../test/desktopAgentPageSetup'
 import { createTestStore, renderWithProviders } from '../../test/helpers'
 import { appendSlotMessage, settleStopNotRunning, startServerTurn } from '../../store/chatSlice'
 import { cachePreviewFlag, PREVIEW_ASK_KIRO_CREW } from '../../utils/previewFlags'
@@ -197,7 +197,7 @@ describe('desktop agent route: the feature preview', () => {
 
   it.each([false, true])('words steered into a run that ends before the chat refuses them are kept for the next panel (already open: %s)', async reopened => {
     const { now, store } = open(state('running', OFF))
-    await openIsland()
+    await viewIs('island')
     act(() => { store.dispatch(startServerTurn({ slot: SLOT, epoch: 0 })) })
     let answer = (_receipt: Record<string, unknown>) => {}
     fx.sendTurn.mockImplementation(() => new Promise(resolve => { answer = resolve }))

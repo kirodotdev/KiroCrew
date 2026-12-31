@@ -542,6 +542,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         EVENTS_WATCH_SERVER,
         _binding,
         _default_cycle_cap,
+        _gated_initial,
         _keeps_stopped_loop,
         _monitor_watch_events,
         _no_loop_message,
@@ -550,6 +551,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _structured_binding,
         _structured_monitor_update,
         _structured_stop_reason,
+        _typed_initial,
     )
     from kiro_crew.dashboard.session_directive_apply_outcome import (  # noqa: F401
         ARM_REFUSAL_NOTICE_KIND,

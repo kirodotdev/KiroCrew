@@ -24,8 +24,14 @@ at most one every :data:`SPACING_SECS` while the cap applies, so a recovering li
 sees a ramp and not the whole queue. A turn a person typed waits out the cool-down
 but is never held by the cap: a person waits only while Kiro refuses everyone.
 Each :data:`GROW_SECS` with no throttle, while the cap holds work back, the cap
-rises by one (additive increase). After :data:`OPEN_AFTER_SECS` with no throttle and
-nobody waiting, the gate forgets the cap and counts only.
+rises by half of itself. After :data:`OPEN_AFTER_SECS` with no throttle and nobody
+waiting, the gate forgets the cap and counts only.
+
+The times are short because the limit clears in seconds. The engine retries a refused
+request after 3 s and most of those retries go through, so a prompt fails only when
+its retries run out, some 6 s after the refusal. By then other prompts have ended, and
+the cap can be learned from a handful. A cap that is too low costs every waiter time
+until it grows; one that is too high costs one more cool-down.
 
 The cap is soft: a prompt it alone has held for :data:`MAX_CAP_HOLD_SECS` starts
 over it, because a turn in flight can be waiting on a sub-agent that waits here.
@@ -76,10 +82,11 @@ _PRIORITY_NAMES = {
 
 #: The lowest cap a throttle sets.
 FLOOR = 2
-#: The first cool-down; it doubles for each throttled window in a row.
-COOL_BASE_SECS = 30.0
+#: The first cool-down; it doubles for each throttled window in a row. About the time
+#: the engine itself waits before it retries a refused request.
+COOL_BASE_SECS = 5.0
 #: The longest cool-down drawn.
-COOL_MAX_SECS = 120.0
+COOL_MAX_SECS = 30.0
 #: The longest wait taken from a throttle that states one. A longer figure is read as
 #: this, so one odd frame cannot hold every prompt in the gateway for days.
 STATED_WAIT_MAX_SECS = 3600.0
@@ -93,12 +100,12 @@ _COOL_SCHEDULE = LayerPolicy(
     base_secs=COOL_BASE_SECS,
     max_secs=COOL_MAX_SECS,
 )
-#: A clean interval that grows the cap by one and ends a throttled streak.
-GROW_SECS = 60.0
+#: A clean interval that grows the cap by half and ends a throttled streak.
+GROW_SECS = 10.0
 #: No throttle for this long, and nobody waiting: the cap is dropped.
-OPEN_AFTER_SECS = 900.0
+OPEN_AFTER_SECS = 120.0
 #: While the cap applies, at most one non-interactive start per this many seconds.
-SPACING_SECS = 2.0
+SPACING_SECS = 0.5
 #: A hold this long tells the turn's listener once (a chat appends one notice row).
 NOTICE_AFTER_SECS = 3.0
 #: The cap is soft: a prompt the cap alone has held this long starts over it, in
@@ -610,7 +617,7 @@ class RequestLimitGate:
             self._last_grow_at = now
             held = any(w.priority != PRIORITY_INTERACTIVE for w in self._waiters)
             if held or self.in_flight >= self.limit:
-                self.limit += 1
+                self.limit += max(1, self.limit // 2)
             if now - last >= GROW_SECS:
                 self.streak = 0
 

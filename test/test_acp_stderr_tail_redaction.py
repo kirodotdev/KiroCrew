@@ -31,6 +31,20 @@ def test_a_secret_wrapped_across_two_lines_is_withheld(sep):
     assert _KEY[18:] not in out
 
 
+@pytest.mark.parametrize("sep", ["; ", " | ", "\n"])
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["auth failed key=" + _KEY[:18], "    " + _KEY[18:] + " rejected"],
+        ["auth failed key=" + _KEY[:18] + "  ", _KEY[18:] + " rejected"],
+        ["auth failed key=" + _KEY[:18] + " ", "\t" + _KEY[18:] + " rejected"],
+    ],
+    ids=["indented-continuation", "trailing-space", "both"],
+)
+def test_a_secret_wrapped_with_whitespace_at_the_break_is_withheld(lines, sep):
+    assert safe_stderr_tail(lines, sep) == STDERR_WITHHELD
+
+
 def test_a_contiguous_secret_is_withheld_too():
     assert safe_stderr_tail([f"token {_KEY} rejected"], "; ") == STDERR_WITHHELD
 

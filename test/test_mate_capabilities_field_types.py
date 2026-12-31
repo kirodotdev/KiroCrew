@@ -456,3 +456,15 @@ def test_a_parent_templates_bad_field_is_not_blamed_on_the_bots_file():
         agent_capabilities.resolve_effective({}, parent, intent, {})
 
     assert (caught.value.code, getattr(caught.value, "detail", "")) == ("invalid_spec", "")
+
+
+def test_a_grant_is_not_written_while_the_revocations_cannot_be_read(bot):
+    path, write = bot
+    spec = {"name": "pixel", "mcpServers": {"t": {"command": "t"}}}
+    before = write(spec)
+    mate_approval_revocations._path().write_text("{", encoding="utf-8")
+
+    with pytest.raises(mate_approval_revocations.RevocationsUnreadable):
+        _save(spec, {"section": "autoApprove", "id": "@t/read", "action": "set", "value": True})
+
+    assert path.read_bytes() == before

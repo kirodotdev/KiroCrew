@@ -765,6 +765,10 @@ async def api_cron_history_all(request: web.Request) -> web.Response:
     names = {j.id: j.name for j in state.crons.list_jobs(include_disabled=True)}
     for run in runs:
         run["job_name"] = history_job_name(run, names)
+        # A Bot's check-ins are live jobs that ``GET /api/crons`` does not list.
+        # A plain yes or no from the jobs loaded now, the same that name the run: with
+        # an unreadable store ``GET /api/crons`` fails, and the page says so.
+        run["job_exists"] = run.get("job_id") in names
         for key in ("job_name", "summary", "trace", "error"):
             if run.get(key):
                 run[key] = redact_credentials(redact_exfiltration_urls(run[key])[0])[0]

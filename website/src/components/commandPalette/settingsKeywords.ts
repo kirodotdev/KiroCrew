@@ -272,11 +272,11 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.your-role': ['my role', 'job title', 'developer or manager', 'who i am'],
 
   // Computer use
-  'computer-use.attach-screenshots': ['screen capture', 'screenshot', 'pixels', 'window image'],
+  'computer-use.automatic-screenshots-in-chats': ['attach screenshots', 'screen capture', 'screenshot', 'pixels', 'window image'],
   'computer-use.enable-computer-use': ['accessibility', 'desktop', 'click', 'keyboard', 'screenshot', 'a11y', 'automation', 'gui', 'control my computer'],
   'computer-use.live-view-of-the-agent-s-window': ['watch the agent work', 'stream the desktop', 'live desktop stream', 'see what the agent clicks', 'watch my screen live'],
   'computer-use.max-frame-rate': ['desktop fps', 'desktop stream frame rate', 'live desktop fps', 'smoother desktop stream'],
-  'computer-use.max-tree-nodes': ['accessibility tree size', 'ui tree limit', 'element limit'],
+  'computer-use.controls-read-per-window': ['max tree nodes', 'accessibility tree size', 'ui tree limit', 'element limit'],
   'computer-use.private-desktop': ['virtual display', 'hidden desktop', 'headless desktop', 'xvfb', 'computer use on a server', 'desktop without a monitor'],
   'computer-use.screenshot-width': ['screenshot size', 'screenshot resolution', 'image width'],
   'computer-use.show-cursor-motion': ['show the mouse', 'cursor animation', 'pointer movement'],
@@ -314,6 +314,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.chat-on-a-crew': ['remote crew chat', 'chat on another machine', 'connected crew'],
   'developer.connected-computers': ['my laptop folder', 'work on my computer', 'local folder from server', 'remote computer'],
   'developer.decisions': ['decision model', 'jev', 'auto decisions'],
+  'developer.decision-cards': ['decision cards', 'bot questions', 'cards at the bottom of the page', 'answer a bot'],
   'developer.let-dev-fleet-test-machines-use-this-computer-s-sign-in': ['dev fleet pod login', 'dev fleet sign in', 'pod kiro account', 'kiro account for pods', 'pod login', 'pod sign in', 'test pod sign in', 'pod uses host login', 'pod kas login', 'borrow my sign in'],
   'developer.earlier-conversation-one-decision-may-carry-in-characters': ['decision context size', 'jev context characters', 'how much conversation jev sees'],
   'developer.explore': ['explore menu', 'try features', 'experimental features', 'explore in top bar'],
@@ -342,6 +343,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.tell-a-chat-when-a-file-or-page-it-follows-changes': ['mcp resource subscriptions', 'watch a file for changes', 'resource updates wake a chat', 'follow a page'],
   'developer.file-and-page-updates-wait-safely-for-a-busy-chat': ['durable resource wakes', 'event service inbox', 'keep updates after restart'],
   'developer.messages-from-other-programs-wait-safely-for-a-busy-chat': ['webhook inbox', 'durable webhook messages', 'keep webhook messages after restart', 'queued webhook messages'],
+  'developer.keep-a-chat-s-loop-check-ins-running-through-a-restart': ['loops on schedule', 'nudge loop survives restart', 'monitor loop quiet time', 'autonudge schedule'],
 
   // General: the agent import and the Back up & restore configuration card.
   'general.back-up-restore-configuration': ['import', 'import configuration', 'import settings', 'import config', 'restore', 'restore settings', 'backup', 'export', 'export settings', 'snapshot', 'config snapshot', 'settings snapshot'],
@@ -494,6 +496,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // Voice. Dictation (speech to text) rows come from sttSettings, read-aloud
   // (text to speech) rows from voicePanel; a "-2" id is the second of two
   // settings that share a label.
+  'voice.animation-while-recording': ['dictation panel', 'dictation window', 'transcript panel', 'show what i said'],
   'voice.auto-speak-only-replies-to-dictated-messages': ['speak after dictation', 'read aloud after dictation', 'only speak when i dictate', 'quiet when typing', 'silent for typed messages'],
   'voice.auto-speak-responses': ['tts', 'speak', 'read aloud', 'narrate', 'text-to-speech', 'automatic speech', 'auto read', 'read replies aloud', 'speak every answer', 'turn off read aloud'],
   'voice.auto-submit-when-i-finish-speaking': ['send after speaking', 'auto send dictation', 'hands free'],
@@ -504,7 +507,6 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'voice.custom-model-file': ['whisper model file', 'own speech model', 'local model file'],
   'voice.custom-vocabulary': ['dictation words', 'names dictation gets wrong', 'transcription vocabulary', 'custom words'],
   'voice.decode-threads': ['dictation cpu threads', 'whisper threads', 'transcription speed'],
-  'voice.dictation-panel': ['dictation window', 'transcript panel', 'show what i said'],
   'voice.enabled': ['dictation', 'turn on dictation', 'turn off dictation', 'voice input', 'speech to text on'],
   'voice.engine': ['speech engine', 'tts engine', 'read aloud engine'],
   'voice.file-fingerprint-sha-256': ['model checksum', 'sha256', 'verify model file'],
@@ -520,16 +522,14 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'voice.provider-2': ['text to speech provider', 'amazon polly', 'tts provider', 'built-in voice'],
   'voice.send-when-i-stop-recording': ['send when recording stops', 'auto send voice message'],
   'voice.shortcut-key': ['voice hotkey', 'dictation hotkey', 'push to talk key', 'right option key', 'mic shortcut'],
-  'voice.slide-up-and-right-to-send': ['swipe to send voice', 'slide to send', 'mobile voice gesture'],
-  'voice.speed': ['speech speed', 'talk faster', 'talk slower', 'reading speed'],
-  'voice.speed-2': ['tts speed', 'read aloud speed', 'speech rate'],
-  'voice.streaming': ['live transcription', 'words appear as i talk', 'streaming dictation'],
+  'voice.show-words-while-i-speak': ['streaming', 'live transcription', 'words appear as i talk', 'streaming dictation'],
+  'voice.slide-to-send-on-the-phone': ['slide up and right to send', 'swipe to send voice', 'mobile voice gesture'],
+  'voice.speed': ['speech speed', 'talk faster', 'talk slower', 'reading speed', 'tts speed', 'read aloud speed', 'speech rate'],
   'voice.tap-vs-hold-cutoff': ['tap or hold', 'tap time', 'hold threshold'],
   'voice.tell-the-agent-this-was-dictated': ['mark dictated messages', 'voice message note', 'tell the agent i spoke'],
   'voice.tidy-up-transcripts-with-ai': ['clean up dictation', 'fix transcript', 'remove filler words', 'polish dictation'],
   'voice.use-a-key-to-start-dictation': ['dictation shortcut', 'turn off the dictation key', 'option key asks for microphone', 'keyboard dictation'],
-  'voice.voice': ['voice choice', 'pick a voice', 'speaker voice', 'tts voice'],
-  'voice.voice-2': ['read aloud voice', 'narrator voice', 'polly voice'],
+  'voice.voice': ['voice choice', 'pick a voice', 'speaker voice', 'tts voice', 'read aloud voice', 'narrator voice', 'polly voice'],
 }
 
 /**
@@ -541,4 +541,18 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
  */
 export const GUIDE_ONE_WORD_TERMS: Record<string, string[]> = {
   'display.theme': ['colors', 'colours', 'appearance'],
+}
+
+/**
+ * The name a renamed row had before, as a catalog key, so that a search for the old
+ * name finds the row in the reader's own language too. The words above are English.
+ */
+export const FORMER_NAME_KEYS: Record<string, string> = {
+  'computer-use.automatic-screenshots-in-chats': 'settings.formerNames.attach_screenshots',
+  'computer-use.controls-read-per-window': 'settings.formerNames.max_tree_nodes',
+  // A button the switch replaced, not a rename.
+  'computer-use.enable-computer-use': 'settings.formerNames.computer_use_step',
+  'voice.animation-while-recording': 'settings.formerNames.dictation_panel',
+  'voice.show-words-while-i-speak': 'settings.formerNames.streaming',
+  'voice.slide-to-send-on-the-phone': 'settings.formerNames.slide_to_send',
 }

@@ -414,6 +414,13 @@ TYPES: tuple[EntryType, ...] = (
             Field("created_at", JSON_STRING, note="The item's committed creation stamp."),
             Field("last_report_at", JSON_STRING, note="The item's committed last-report stamp."),
             Field(
+                "last_report_status",
+                JSON_STRING,
+                enum=WORK_WORKER_STATUSES,
+                enum_closed=True,
+                note="On a baseline entry: the status of the item's last report, which a bind keeps.",
+            ),
+            Field(
                 "received_at",
                 JSON_STRING,
                 note=(

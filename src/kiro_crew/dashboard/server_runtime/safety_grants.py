@@ -58,7 +58,9 @@ def _apply_startup_yolo(state: DashboardState, cfg: Any, approval_mode: str | No
     startup rather than persisted. An enterprise policy can forbid a
     never-expiring grant (the ``yolo_duration`` governance scope), in which case
     it falls back to the ad-hoc duration. Picking another approval mode still
-    clears it immediately.
+    clears it immediately. A later change of the setting applies at once
+    (``approval_mode_live.follow_declared_grant``, which the orchestrator registers
+    for every gateway mode).
 
     Ad-hoc grants are untouched: Slack, the dashboard picker and the API all
     expire on the single ``agent.yolo_duration`` value (default 6h).
