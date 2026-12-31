@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
 import pytest
+from node_vm_child import require_node
 from skill_script_helpers import load_skill_script
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -140,8 +140,7 @@ def test_the_count_says_1_job_and_2_jobs_in_both_the_readout_and_the_value_text(
     count call it instead of writing "jobs" after the number by hand."""
     found = re.findall(r"^\s*(const jobs = \(count\) => .*;)$", example, re.M)
     assert len(found) == 1, f"found {len(found)} jobs() definitions, not one; update this test"
-    node = shutil.which("node")
-    assert node is not None, "node is needed to run the example's jobs() helper; install Node.js"
+    node = require_node()
     done = subprocess.run(
         [node, "-"],
         input=f"{found[0]}\nconsole.log(JSON.stringify([0, 1, 2, 30].map(jobs)));\n",

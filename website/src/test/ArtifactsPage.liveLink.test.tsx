@@ -6,6 +6,9 @@ import { renderWithProviders } from './helpers'
 import { namedCeiling } from './namedCeiling'
 import { api } from '../api/client'
 import { PREVIEW_ARTIFACT_DEPLOY } from '../utils/previewFlags'
+import { friendlyErrText } from '../api/apiError'
+import { noteTransportResponse } from '../api/transportHealth'
+import ConnectionBanner from '../components/ConnectionBanner'
 import type { Artifact } from '../types'
 
 vi.mock('../api/client')
@@ -73,6 +76,7 @@ beforeEach(() => {
 afterEach(() => {
   document.removeEventListener('click', noNavigation, true)
   vi.unstubAllGlobals()
+  vi.useRealTimers()
   localStorage.clear()
 })
 
@@ -143,6 +147,32 @@ describe.each([['phone', true], ['desktop', false]] as const)('ArtifactsPage —
     expect(await screen.findByText('Could not check which artifacts are on the public web', {}, namedCeiling('ARTIFACTS_THEN_SITE_LISTING_NOTICE', LISTING_CHAIN_MS))).toBeInTheDocument()
     expect(screen.getByText(/gateway unreachable/)).toBeInTheDocument()
     expect(screen.getByText('Launch Notes')).toBeInTheDocument()
+  })
+
+  it('hides its Retry while the notice is the wait line, and brings it back with the card', async () => {
+    const RELAY_429 = '{"reason":"rate_limited","message":"Too many requests. Slow down."}'
+    const NOW = new Date('2026-01-01T00:00:00Z').getTime()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    const m = seed([mk('launch-notes', 'Launch Notes')], [])
+    m.deploySites = vi.fn().mockRejectedValue(new Error(`${friendlyErrText(429, RELAY_429)} Waiting for your Crew to answer.`))
+    renderWithProviders(<><ConnectionBanner covered={false} /><ArtifactsPage /></>, { route: '/artifacts' })
+    const title = await screen.findByText('Could not check which artifacts are on the public web', {}, namedCeiling('ARTIFACTS_THEN_SITE_LISTING_NOTICE', LISTING_CHAIN_MS))
+    const notice = title.closest('.mb-4') as HTMLElement
+    expect(within(notice).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+
+    await act(async () => {
+      await noteTransportResponse('/api/deploy/list', new Response(RELAY_429, { status: 429, headers: { 'Retry-After': '30' } }), NOW)
+    })
+    expect(within(notice).getByTestId('transport-wait')).toBeInTheDocument()
+    expect(within(notice).queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Retry now' })).toBeVisible()
+
+    await act(async () => {
+      await noteTransportResponse('/api/deploy/list', new Response('{}', { status: 200 }), NOW + 1_000)
+    })
+    expect(within(notice).queryByTestId('transport-wait')).toBeNull()
+    expect(within(notice).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
   })
 
   it('shows no notice on a host where deploy cannot run', async () => {

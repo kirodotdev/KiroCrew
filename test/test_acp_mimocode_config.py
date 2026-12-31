@@ -441,7 +441,8 @@ def test_a_probe_that_does_not_finish_refuses_as_a_check(monkeypatch, tmp_path, 
     with pytest.raises((OSError, mimocode_mod.subprocess_mod.SubprocessError)):
         mimocode_mod._mimocode_reported_version(client, ["/opt/bin/mimo", "--version"])
     (issue, remedy), calls, unlinked = _version_refusal(monkeypatch, tmp_path, run)
-    assert issue == f"{_VERSION_UNCHECKED}, so it cannot confirm it is the tested 0.1 release"
+    assert issue.startswith(f"{_VERSION_UNCHECKED} (")
+    assert issue.endswith("), so it cannot confirm it is the tested 0.1 release")
     assert "Send the message again to retry" in remedy and "@mimo-ai/cli@0.1" in remedy
     assert [call["argv"] for call in calls] == [[*_SANDBOX, "/opt/bin/mimo", "--version"]]
     assert unlinked == [_VERSION_CLEANUP], "the probe's launcher leaked on refusal"

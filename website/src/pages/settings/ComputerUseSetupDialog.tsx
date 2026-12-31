@@ -6,11 +6,9 @@ import { Btn } from '../../components/ui'
 import AgentSpecNotRewrittenNotice, { agentSpecNotRewritten } from '../../components/AgentSpecNotRewrittenNotice'
 import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
-import RestartButton from '../../components/RestartButton'
 import { api, ApiError } from '../../api/client'
 import type { ComputerUseConfigData, ComputerUseSetupAction, ComputerUseSetupDoc, ComputerUseSetupStep } from '../../api/client'
 import type { ComputerUseSessionCause } from '../../api/client/browserAndComputerUse'
-import { withReason } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { COMPUTER_USE_SETUP_QK, useComputerUseSetupAction, useComputerUseSetupQuery } from '../../hooks/useComputerUseSetup'
 import { useRestartRefusal } from '../../hooks/useRestartRefusal'
@@ -18,6 +16,7 @@ import { useAppSelector } from '../../store'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { RestartGatewayButton } from './AboutPanelUpdateFlow'
 import {
+  namesRetiredDriver,
   sessionKindKey,
   setupPollInterval,
   stepLabelKey,
@@ -25,10 +24,10 @@ import {
   viewFor,
   waitExpired,
   waitingState,
-  blockedKey,
   checkFailedKey,
   grantPollInterval,
   grantStep,
+  holderName,
   openScreenRecordingWatch,
   openSystemSettings,
   permissionStep,
@@ -37,14 +36,14 @@ import {
   retriesCheck,
   sawScreenRecordingTurnOn,
   watchScreenRecording,
-  SETUP_INSTALL_POLL_MAX_MS,
   SETUP_POLL_MAX_MS,
+  ASK_LABEL,
   STEP_ACTION_LABEL,
   type PermissionAction,
   type SetupPane,
   type SetupView,
 } from './computerUseSetup'
-import { GrantAnswerLine, useAccessibilityAsk } from './ComputerUseSetupStatus'
+import { GrantAnswerLine, useGrantAsk } from './ComputerUseSetupStatus'
 
 const CONFIG_QK = ['computer-use-config']
 
@@ -102,9 +101,10 @@ const PRIVATE_PROBLEM_TITLE_KEY: Record<string, string> = {
   private_desktop_stuck: 'pages.settings.computerUsePrivateDesktop.stuck_title',
 }
 
-/** The restart a stuck private desktop's text names: the same `POST /api/restart`
- *  and two-step button the About tab uses. A failure goes to the dialog's own error
- *  line through `onError`, which an empty string clears. */
+/** The restart of Kiro Crew that a stuck private desktop's text, and a refusal that
+ *  waits on it, name: the same `POST /api/restart` and two-step button the About tab
+ *  uses. A failure goes to the dialog's own error line through `onError`, which an
+ *  empty string clears. */
 function RestartGatewayAction({ onError }: { onError: (message: string) => void }) {
   const [restarting, setRestarting] = useState(false)
   const failed = i18nT('pages.settings.aboutPanel.restart_failed')
@@ -146,15 +146,13 @@ interface PrivateDesktopViewProps {
   checkAgainBtn: ReactNode
   /** Shows a restart's failure on the dialog's error line; an empty string clears it. */
   onActionError: (message: string) => void
-  /** Reads the setup document again. */
-  reread: () => void
 }
 
 /** The view while the private desktop of a Linux gateway with no desktop session
  *  decides the document: Start, or why it cannot run. Of the setup actions it posts
  *  only Start; the document that answers it, and each read while it starts, is what
  *  shows next. */
-function privateDesktopView({ doc, problem, busy, pending, run, close, checkAgainBtn, onActionError, reread }: PrivateDesktopViewProps): {
+function privateDesktopView({ doc, problem, busy, pending, run, close, checkAgainBtn, onActionError }: PrivateDesktopViewProps): {
   title: string
   /** What the title names, for the tip beside it; none when the title says enough. */
   hint?: string
@@ -163,12 +161,10 @@ function privateDesktopView({ doc, problem, busy, pending, run, close, checkAgai
 } {
   const code = doc.problem?.code ?? ''
   const on = doc.private_desktop !== undefined && doc.private_desktop.state !== 'off'
-  // A refusal that waits on a restart, which its reason asks for, offers that restart
-  // first and as the one primary, since Start is refused again until it ran: the chat
-  // sessions' (Settings › Connections' Apply & Restart, after which the document is read
-  // again), or Kiro Crew's, as for a stuck desktop.
-  const restart = code === 'private_desktop_failed' ? doc.private_desktop?.restart : ''
-  const restarts = restart === 'sessions' || restart === 'gateway'
+  // A refusal that waits on a restart of Kiro Crew, which its reason asks for, offers
+  // that restart first and as the one primary, as for a stuck desktop, since Start is
+  // refused again until it ran.
+  const restarts = code === 'private_desktop_failed' && doc.private_desktop?.restart === 'gateway'
   // A start that runs is only waited on: a second Start would ask for the same start.
   const startBtn = privateDesktopStarting(doc) ? checkAgainBtn : (
     <Btn type="button" primary={!restarts} onClick={() => run('start_private_desktop')} disabled={busy} busy={pending === 'start_private_desktop'} data-testid="cu-private-start">
@@ -214,7 +210,7 @@ function privateDesktopView({ doc, problem, busy, pending, run, close, checkAgai
   if (restarts) {
     actions = (
       <>
-        {restart === 'sessions' ? <RestartButton onRestarted={reread} /> : <RestartGatewayAction onError={onActionError} />}
+        <RestartGatewayAction onError={onActionError} />
         {actions}
       </>
     )
@@ -255,8 +251,8 @@ export interface ComputerUseSetupDialogProps {
  * point loses nothing and reopening it lands on the same step.
  *
  * Two rules this component keeps, each pinned by a test:
- *  - every wait is bounded. A moving state (installing, validating, or the
- *    private desktop starting or stuck) polls for a fixed time, then says it is
+ *  - every wait is bounded. A moving state (validating, or the private
+ *    desktop starting or stuck) polls for a fixed time, then says it is
  *    taking longer than expected and offers Check again. No spinner runs forever;
  *  - "ready" is shown only when the document says `ready`.
  */
@@ -321,14 +317,13 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
   const step = doc ? grantStep(doc, permissions, screenRecordingTurnedOn) : null
   // A new permission step is a new wait.
   useEffect(() => setGrantSince(Date.now()), [step])
-  const grantAsk = useAccessibilityAsk(() => setGrantSince(Date.now()))
-  // The step's title, line, hint and buttons, from one table.
-  const permission = step ? permissionStep(step, permissions?.responsible, grantAsk.offered) : null
-
-  const blockedTextKey = doc ? blockedKey(doc) : null
-  const blockedMessage = blockedTextKey ? i18nT(blockedTextKey, { how: doc?.blocked ?? '' }) : null
+  const pane: SetupPane = step === 'screen_recording' ? 'screen_recording' : 'accessibility'
+  const grantAsk = useGrantAsk(pane, () => setGrantSince(Date.now()))
   const checkFailedTextKey = doc ? checkFailedKey(doc) : null
-  const problem = doc ? problemText(doc, blockedMessage, checkFailedTextKey ? i18nT(checkFailedTextKey) : null) : null
+  // The step's title, line, hint and buttons, from one table.
+  const permission = step ? permissionStep(step, permissions?.responsible, grantAsk.offered, { checkFailed: checkFailedTextKey !== null, ownsGateway: grantAsk.ownsGateway }) : null
+
+  const problem = doc ? problemText(doc, step, checkFailedTextKey ? i18nT(checkFailedTextKey) : null) : null
   /** True when the view's own body already shows `problem`, so it is not repeated. */
   let bodyShowsProblem = false
   const state = doc?.state
@@ -357,8 +352,7 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
   // "taking longer than expected" even though the poll has stopped.
   useEffect(() => {
     if (!open || !wait) return
-    const bound = wait === 'installing' ? SETUP_INSTALL_POLL_MAX_MS : SETUP_POLL_MAX_MS
-    const left = since + bound - Date.now()
+    const left = since + SETUP_POLL_MAX_MS - Date.now()
     if (left <= 0) return
     const timer = window.setTimeout(() => setNow(Date.now()), left + 50)
     return () => window.clearTimeout(timer)
@@ -396,10 +390,6 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
     setNow(t)
     actionMut.mutate(action, {
       onError: () => setActionError(i18nT('pages.settings.computerUseSetup.action_failed')),
-      // Switching driver changes what the Settings page reports as supported.
-      onSuccess: () => {
-        if (action === 'use_builtin_driver') void qc.invalidateQueries({ queryKey: CONFIG_QK })
-      },
     })
   }
   // A desktop check that did not pass is cleared only by a new check, so on a held
@@ -432,17 +422,6 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
   }
   const close = () => onOpenChange(false)
 
-  /** The open-source driver was chosen on a Mac, where it is not offered. */
-  const macosUpstream = doc?.platform === 'macos' && doc.driver.kind === 'upstream'
-
-  // The upstream driver was blocked at launch: offer the built-in driver as the way
-  // forward (the error text names it).
-  const builtinBtn =
-    blockedMessage ? (
-      <Btn type="button" primary onClick={() => run('use_builtin_driver')} disabled={busy} busy={actionMut.isPending && actionMut.variables === 'use_builtin_driver'} data-testid="cu-use-builtin">
-        {i18nT('pages.settings.computerUseSetup.use_builtin_action')}
-      </Btn>
-    ) : null
   const checkAgainBtn = (
     <Btn type="button" onClick={checkAgain} disabled={busy} busy={reading || (actionMut.isPending && actionMut.variables === 'verify')}>
       {i18nT(rerunsCheck ? 'pages.settings.computerUseSetup.verify_action' : 'pages.settings.computerUseSetup.check_again')}
@@ -484,54 +463,17 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
       )
       break
     }
-    case 'install':
-      title = i18nT('pages.settings.computerUseSetup.install_title')
-      actions = (
-        <Btn type="button" primary onClick={() => run('install')} disabled={busy} busy={actionMut.isPending}>
-          {i18nT('pages.settings.computerUseSetup.install_action')}
-        </Btn>
-      )
-      break
-    case 'installing':
-      title = i18nT('pages.settings.computerUseSetup.installing_title')
-      body = expired ? slowLine : waitingLine(i18nT('pages.settings.computerUseSetup.installing_body'))
-      actions = expired ? (
-        <>
-          {checkAgainBtn}
-          <Btn type="button" primary onClick={() => run('install')} disabled={busy}>{i18nT('pages.settings.computerUseSetup.retry_install')}</Btn>
-        </>
-      ) : null
-      break
-    case 'install_failed':
-      title = i18nT('pages.settings.computerUseSetup.install_failed_title')
-      // One message: the specific reason (or the block), then the hosts to allow.
-      body = <ErrorNotice askAgent message={blockedMessage || withReason(problem, i18nT('pages.settings.computerUseSetup.install_failed_body'))} />
-      bodyShowsProblem = true
-      actions = (
-        <>
-          <Btn type="button" primary={!builtinBtn} onClick={() => run('install')} disabled={busy} busy={actionMut.isPending && actionMut.variables === 'install'}>
-            {i18nT('pages.settings.computerUseSetup.retry_install')}
-          </Btn>
-          {builtinBtn}
-        </>
-      )
-      break
     case 'verify': {
       const running = checking
       title = i18nT('pages.settings.computerUseSetup.verify_title')
-      // The check's picture is what makes macOS, or a Wayland desktop with the
-      // downloaded driver, ask about sharing the screen, and an unanswered question
-      // fails the check. The built-in driver captures nothing on Wayland.
+      // The check's picture is what makes macOS ask about capturing the screen, and
+      // an unanswered question fails the check. The built-in driver captures nothing
+      // on Wayland, so nothing asks there.
       body = (
         <>
           {doc?.platform === 'macos' && doc.driver.kind === 'native' && (
             <p className="m-0" data-testid="cu-verify-allow-macos">
               {i18nT('pages.settings.computerUseSetup.verify_allow_macos')}
-            </p>
-          )}
-          {doc?.session.kind === 'wayland' && doc.driver.kind !== 'native' && (
-            <p className="m-0" data-testid="cu-verify-allow-wayland">
-              {i18nT('pages.settings.computerUseSetup.wayland_note')}
             </p>
           )}
           {running || (state === 'validating' && !expired)
@@ -555,23 +497,29 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
     case 'permission': {
       // `viewFor` picks this view only for a step, so the table has one here.
       if (!permission) break
-      const pane: SetupPane = step === 'screen_recording' ? 'screen_recording' : 'accessibility'
       title = i18nT(permission.title.key, permission.title.vars)
       hint = permission.hint ? i18nT(permission.hint) : null
-      // A step that asks for a restart is the fix for a check that failed here, and
-      // it offers no check, so a failed check's step is not repeated under it.
-      bodyShowsProblem = permission.need !== 'grant'
-      body =
-        permission.line === 'restart_cost' ? (
-          <p className="m-0 text-muted" data-testid="cu-permission-restart-cost">
-            {i18nT('pages.settings.computerUseSetup.restart_cost')}
-          </p>
-        ) : permission.line === 'grant_answer' && grantAsk.answer ? (
-          // The dialog holds no draft, so the hand-off cannot lose anything.
-          <GrantAnswerLine answer={grantAsk.answer} handoff testId="cu-permission-grant-answer" className="text-[13px]" />
-        ) : null
+      // A step that asks for a restart offers no check, so no notice there asks for one.
+      bodyShowsProblem = permission.need !== 'grant' && checkFailedTextKey !== null
+      body = (
+        <>
+          {permission.instead && (
+            <p className="m-0 mb-2 last:mb-0 text-muted" data-testid="cu-permission-instead">
+              {i18nT(permission.instead)}
+            </p>
+          )}
+          {permission.line === 'restart_cost' ? (
+            <p className="m-0 text-muted" data-testid="cu-permission-restart-cost">
+              {i18nT('pages.settings.computerUseSetup.restart_cost')}
+            </p>
+          ) : permission.line === 'grant_answer' && grantAsk.answer ? (
+            // The dialog holds no draft, so the hand-off cannot lose anything.
+            <GrantAnswerLine answer={grantAsk.answer} handoff button={i18nT(ASK_LABEL[pane])} holder={holderName(permissions?.responsible)} testId="cu-permission-grant-answer" className="text-[13px]" />
+          ) : null}
+        </>
+      )
       const button = (action: PermissionAction, primary: boolean) => {
-        const label = i18nT(STEP_ACTION_LABEL[action])
+        const label = i18nT(action === 'ask' ? ASK_LABEL[pane] : STEP_ACTION_LABEL[action])
         switch (action) {
           case 'run_check':
             // The readings are advisory, so the check itself says whether the grants work.
@@ -598,7 +546,7 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
             )
           case 'ask':
             return (
-              <Btn key={action} type="button" primary={primary} onClick={grantAsk.ask} disabled={grantAsk.asking} busy={grantAsk.asking} data-testid="cu-permission-ask-accessibility">
+              <Btn key={action} type="button" primary={primary} onClick={grantAsk.ask} disabled={grantAsk.asking} busy={grantAsk.asking} data-testid={`cu-permission-ask-${pane}`}>
                 {label}
               </Btn>
             )
@@ -628,21 +576,10 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
       )
       break
     case 'unavailable':
-      // A launch the system blocked is not a driver that stopped answering.
-      title = i18nT(blockedMessage ? 'pages.settings.computerUseSetup.blocked_title' : 'pages.settings.computerUseSetup.unavailable_title')
-      body = blockedMessage ? <ErrorNotice askAgent message={blockedMessage} /> : null
-      bodyShowsProblem = Boolean(blockedMessage && problem === blockedMessage)
-      // Two actions at most: when the driver was blocked at launch, Restart driver
-      // is the one retry and the built-in driver is the way forward.
-      actions = (
-        <>
-          {!builtinBtn && checkAgainBtn}
-          <Btn type="button" primary={!builtinBtn} onClick={() => run('restart_driver')} disabled={busy} busy={actionMut.isPending && actionMut.variables === 'restart_driver'}>
-            {i18nT('pages.settings.computerUseSetup.restart_action')}
-          </Btn>
-          {builtinBtn}
-        </>
-      )
+      // A status read that did not answer in time, or a gateway that is stopping:
+      // the problem says which, and a later read is the one way on.
+      title = i18nT('pages.settings.computerUseSetup.error_title')
+      actions = checkAgainBtn
       break
     case 'session0':
       // The heading is the fix, so the server's sentence is not repeated under it;
@@ -660,9 +597,9 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
       title = i18nT('pages.settings.computerUseSetup.no_desktop_title')
       // The body says what to do in the reader's language and replaces the
       // server's sentence: on a Mac one body per cause (with no cause the notice
-      // gives the sentence), on Windows and for the downloaded Linux driver one
-      // body. The built-in Linux driver's sentence names the cause (no DISPLAY,
-      // the bus turned off), so there the notice is the body.
+      // gives the sentence), on Windows one body. The built-in Linux driver's
+      // sentence names the cause (no DISPLAY, the bus turned off), so there the
+      // notice is the body.
       const bodyKey =
         doc?.platform === 'macos'
           ? doc.session.cause
@@ -670,9 +607,7 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
             : undefined
           : doc?.platform === 'windows'
             ? 'pages.settings.computerUseSetup.no_desktop_body_windows'
-            : doc?.problem && doc.driver.kind === 'native'
-              ? undefined
-              : 'pages.settings.computerUseSetup.no_desktop_body_linux'
+            : undefined
       body = bodyKey ? (
         <p className="m-0" data-testid="cu-no-desktop-body">
           {i18nT(bodyKey)}
@@ -683,46 +618,33 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
       break
     }
     case 'unsupported':
-      // On a Mac the platform works; only the driver choice is refused, so the
-      // heading names that rather than saying Computer Use is unavailable.
-      title = i18nT(macosUpstream ? 'pages.settings.computerUseSetup.upstream_not_offered_macos_title' : 'pages.settings.computerUseSetup.unsupported_title')
-      // The open-source driver is not offered on macOS: the body says so in the
-      // reader's language, and the way forward is the built-in driver, one click away.
-      body = macosUpstream ? <p className="m-0">{i18nT('pages.settings.computerUseSetup.upstream_not_offered_macos')}</p> : null
-      bodyShowsProblem = macosUpstream
-      actions =
-        macosUpstream ? (
-          <>
-            <Btn type="button" onClick={close}>
-              {i18nT('pages.settings.computerUseSetup.close')}
-            </Btn>
-            <Btn type="button" primary onClick={() => run('use_builtin_driver')} disabled={busy} busy={actionMut.isPending && actionMut.variables === 'use_builtin_driver'} data-testid="cu-use-builtin">
-              {i18nT('pages.settings.computerUseSetup.use_builtin_action')}
-            </Btn>
-          </>
-        ) : (
-          <Btn type="button" onClick={close}>
-            {i18nT('pages.settings.computerUseSetup.close')}
-          </Btn>
-        )
+      title = i18nT('pages.settings.computerUseSetup.unsupported_title')
+      actions = (
+        <Btn type="button" onClick={close}>
+          {i18nT('pages.settings.computerUseSetup.close')}
+        </Btn>
+      )
       break
     case 'error':
       title = i18nT('pages.settings.computerUseSetup.error_title')
+      // An older gateway beside this page waits for the restart that ends its update.
       // A Mac check that failed, or had not ended, reads its one step
       // (`checkFailedKey`); the check's own reason stays in the card's Diagnostics.
       body = (
         <ErrorNotice
           askAgent
-          message={problem || i18nT('pages.settings.computerUseSetup.error_body')}
+          message={problem || i18nT(doc && namesRetiredDriver(doc) ? 'desktopAgent.permissions.restart_app' : 'pages.settings.computerUseSetup.error_body')}
           testId={checkFailedTextKey ? (doc?.problem?.code === 'verify_waiting' ? 'cu-verify-waiting-macos' : 'cu-verify-failed-macos') : undefined}
         />
       )
       bodyShowsProblem = true
-      // Reset removes the open-source driver's install; the built-in driver has
-      // none, so there it would change nothing.
+      // Reset clears the desktop check's record. On the built-in driver a check
+      // that did not pass is replaced by the next one, so Reset is offered only on a
+      // document that names no driver, never on an older gateway's, whose Reset
+      // removes the driver itself.
       actions = (
         <>
-          {doc?.driver.kind !== 'native' && (
+          {doc?.driver.kind === 'none' && !namesRetiredDriver(doc) && (
             <Btn type="button" onClick={() => run('reset')} disabled={busy} data-testid="cu-reset">
               {i18nT('pages.settings.computerUseSetup.reset_action')}
             </Btn>
@@ -732,7 +654,7 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
       )
       break
     case 'private_desktop': {
-      // Its own view: Start where Reset and Restart driver cannot help.
+      // Its own view: Start where Reset cannot help.
       if (!doc) break
       const shown = privateDesktopView({
         doc,
@@ -743,7 +665,6 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
         close,
         checkAgainBtn,
         onActionError: setActionError,
-        reread: () => void setupQ.refetch(),
       })
       title = shown.title
       hint = shown.hint ?? null

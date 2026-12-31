@@ -302,6 +302,8 @@ LOCAL_ONLY_CORE_TOOLS: frozenset[str] = frozenset(
         "workflow_run",
         "workflow_rerun_subtree",
         "aws_access",  # hands out this machine's AWS setup to a session running here
+        "screen_draw",  # draws on this machine's screen
+        "screen_clear",  # and takes that away
     }
 )
 #: Whole servers that act on the gateway machine: computer use drives its desktop,
@@ -396,9 +398,9 @@ _known_placement: ContextVar[tuple[str, bool] | None] = ContextVar(
 def known_placement(session_key: str, runs_remotely: bool) -> Iterator[None]:
     """Answer :func:`session_runs_remotely` for ``session_key`` from ``runs_remotely``.
 
-    The gateway replays a directive tool on its event loop; reading the choices
-    store there would block every other task, so the handler looks placement up in
-    a thread first and the replay's guard reads that answer instead.
+    The gateway looks placement up in a thread before it replays a local-only
+    directive tool, and the replay's guard reads that answer instead of the
+    choices store.
     """
     token = _known_placement.set((session_key, runs_remotely))
     try:

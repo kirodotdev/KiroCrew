@@ -432,6 +432,35 @@ def test_the_whole_text_read_takes_a_chain_whole_and_every_leading_piece(
     assert allowed_commands.denied_text_match([spanning], "fetch a; b; c; d") is None
 
 
+def test_the_whole_only_read_is_anchored_at_both_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``whole_only`` reads the text as kiro-cli reads an entry against a command
+    line, ``\\A{entry}\\z``: no leading piece, and the same unknowns."""
+    read = allowed_commands.denied_text_match
+    assert read([r"(fetch|grab) [a-z]+ .*run"], "fetch x | run", whole_only=True) is True
+    assert read([".*touch x.*"], "(touch x)", whole_only=True) is True
+    assert read([r"^tool push(\s|$)"], "tool push origin", whole_only=True) is False
+    assert read(["make clean"], "make clean now", whole_only=True) is False
+    assert read([r"(touch|mkdir) \w+"], "(touch caf\u00e9)", whole_only=True) is None
+    too_long = "x" * (allowed_commands.MAX_COMMAND_LENGTH + 1)
+    assert read([".*"], too_long, whole_only=True) is None
+    monkeypatch.setattr(allowed_commands, "_MAX_MATCH_STEPS", 10)
+    assert read([r".*\btouch\b.*"], "(touch kc2rx.txt)", whole_only=True) is None
+
+
+@pytest.mark.parametrize("whole_only", [True, False])
+def test_a_literal_plus_wildcard_entry_never_crosses_a_newline(whole_only: bool) -> None:
+    """A literal-plus-``.*`` entry takes the direct match, whose ``.*`` crosses no
+    newline, as Rust's ``.`` and the automaton's do not."""
+    read = allowed_commands.denied_text_match
+    for entry in (".*git push.*", "echo .*", ".*done"):
+        parsed = parse(entry)
+        assert parsed is not None and parsed.segments is not None
+    assert read([".*git push.*"], "echo a\ngit push", whole_only=whole_only) is False
+    assert read(["echo .*"], "echo a\nb", whole_only=whole_only) is (not whole_only)
+    assert read([".*done"], "a\ndone", whole_only=whole_only) is False
+    assert read([r".*git\spush.*"], "echo a\ngit push", whole_only=whole_only) is False
+
+
 @pytest.mark.parametrize("unjudged", [r"make \w+", r"make \p{L}"])
 def test_a_deny_that_cannot_judge_never_hides_one_that_matches(unjudged: str) -> None:
     """A deny entry that cannot judge a command (ASCII-read against a non-ASCII

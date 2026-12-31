@@ -178,6 +178,13 @@ describe('CommandBarOverlay contributed commands', () => {
     return screen.getByRole('combobox') as HTMLInputElement
   }
 
+  /** An argument check reads as the field's own text, never as an alert. */
+  async function expectArgumentHint(text: string | RegExp, invalid: boolean) {
+    await waitFor(() => expect(screen.getByRole('combobox')).toHaveAccessibleDescription(text))
+    expect(screen.getByRole('combobox').getAttribute('aria-invalid')).toBe(invalid ? 'true' : null)
+    expect(screen.queryByRole('alert')).toBeNull()
+  }
+
   it('renders a command an installed app contributed', () => {
     mountWithApps([appWith([APPROVE_ALL])])
     const row = optionByTitle(/Approve all PRs/)
@@ -349,12 +356,32 @@ describe('CommandBarOverlay contributed commands', () => {
     const onClose = mountWithApps([appWith([APPROVE_ALL])])
     const input = enterCommand(/Approve all PRs/)
     fireEvent.change(input, { target: { value: 'https://gitlab.com/g/p/-/merge_requests/1' } })
+    // The live region exists, empty, before the hint lands in it, or nothing is spoken.
+    const hint = document.getElementById('command-bar-argument-hint')
+    expect(hint).toBeEmptyDOMElement()
+    expect(hint).toHaveAttribute('aria-live', 'polite')
     fireEvent.keyDown(input, { key: 'Enter' })
     // The app supplies the message, because only the app knows what shape it wanted.
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Not a GitHub link.'))
+    await expectArgumentHint('Not a GitHub link.', true)
+    expect(document.getElementById('command-bar-argument-hint')).toBe(hint)
+    expect(document.getElementById('command-bar-argument-hint')).toHaveClass('[overflow-wrap:anywhere]')
     expect(dispatch).not.toHaveBeenCalledWith({ type: 'createSlot', arg: expect.objectContaining({ activate: false }) })
     expect(onClose).not.toHaveBeenCalled()
     expect(input.value).toBe('https://gitlab.com/g/p/-/merge_requests/1')
+  })
+
+  it('reports a failed session create through ErrorNotice, not as the field hint', async () => {
+    dispatch.mockImplementation((action: { type?: string }) => ({
+      unwrap: () =>
+        action?.type === 'createSlot' ? Promise.reject(new Error('gateway down')) : Promise.resolve('ok'),
+    }))
+    mountWithApps([appWith([APPROVE_ALL])])
+    const input = enterCommand(/Approve all PRs/)
+    fireEvent.change(input, { target: { value: LINK } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect((await screen.findByRole('alert')).textContent).toContain('Could not complete Approve all PRs')
+    expect(input.getAttribute('aria-invalid')).toBeNull()
+    expect(input.getAttribute('aria-describedby')).toBeNull()
   })
 
   it('refuses to fire a command whose app was disabled while the field was open', async () => {
@@ -384,9 +411,7 @@ describe('CommandBarOverlay contributed commands', () => {
     )
 
     fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
-    await waitFor(() =>
-      expect(screen.getByRole('alert').textContent).toContain('no longer available'),
-    )
+    await expectArgumentHint(/no longer available/, false)
     expect(dispatch).not.toHaveBeenCalledWith({ type: 'createSlot', arg: expect.objectContaining({ activate: false }) })
   })
 
@@ -419,7 +444,7 @@ describe('CommandBarOverlay contributed commands', () => {
     )
 
     fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('changed'))
+    await expectArgumentHint(/changed/, false)
     expect(dispatch).not.toHaveBeenCalledWith({ type: 'createSlot', arg: expect.objectContaining({ activate: false }) })
     // The refreshed preview shows the new text, so the next Enter is informed.
     expect(screen.getByText(/Delete every branch behind https/)).toBeTruthy()
@@ -481,6 +506,7 @@ describe('CommandBarOverlay contributed commands', () => {
         type: 'switchSlot',
         key: 'slot-new',
         keepTargetOnMissing: true,
+        leaveSplit: true,
       }),
     )
     // The rejection is survivable: the seed still happens, on the slot just created.
@@ -562,7 +588,7 @@ describe('CommandBarOverlay contributed commands', () => {
     )
 
     fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('changed'))
+    await expectArgumentHint(/changed/, false)
     expect(dispatch).not.toHaveBeenCalledWith({ type: 'createSlot', arg: expect.objectContaining({ activate: false }) })
   })
 
@@ -635,7 +661,7 @@ describe('CommandBarOverlay contributed commands', () => {
     expect(screen.queryByText(/WILL SEND/i)).toBeNull()
 
     fireEvent.keyDown(input, { key: 'Enter' })
-    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
+    await expectArgumentHint('That value is not accepted by this command.', true)
     expect(dispatch).not.toHaveBeenCalledWith({ type: 'createSlot', arg: expect.objectContaining({ activate: false }) })
   })
 
@@ -856,6 +882,7 @@ describe('CommandBarOverlay contributed commands', () => {
         type: 'switchSlot',
         key: 'slot-new',
         keepTargetOnMissing: true,
+        leaveSplit: true,
       }),
     )
     // `autoSend=1` and NOT `newSession=1`: the session already exists.
@@ -902,6 +929,27 @@ describe('CommandBarOverlay contributed commands', () => {
     fireEvent.change(input, { target: { value: LINK } })
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(navigate).toHaveBeenCalledWith('/chat'))
+  })
+
+  it.each([
+    ['gives the message box the caret', undefined, false],
+    ['gives it for a command that sends at once too', undefined, true],
+    ['leaves the caret alone when the page refuses to leave', false, false],
+  ])('%s', async (_what, left, autoSend) => {
+    dispatch.mockReturnValue({ unwrap: () => Promise.resolve({ key: 'slot-new' }) })
+    navigate.mockReturnValueOnce(left)
+    storeState.chat.activeSlot = 'slot-new'
+    const box = document.body.appendChild(document.createElement('textarea'))
+    box.setAttribute('data-composer-input', '')
+    onTestFinished(() => box.remove())
+    mountWithApps([appWith([{ ...APPROVE_ALL, autoSend }])])
+    const input = enterCommand(/Approve all PRs/)
+    fireEvent.change(input, { target: { value: LINK } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith(autoSend ? '/chat?autoSend=1' : '/chat'))
+    input.blur()
+    for (let n = 0; n < 3; n++) await new Promise(done => requestAnimationFrame(done))
+    expect(document.activeElement === box).toBe(left !== false)
   })
 
   it('Escape leaves the command before it closes the bar', () => {

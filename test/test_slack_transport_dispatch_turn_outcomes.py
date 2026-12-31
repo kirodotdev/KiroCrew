@@ -35,6 +35,7 @@ from kiro_crew.acp.types import (
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TIMEOUT,
 )
+from kiro_crew.messaging.empty_turn_copy import GATEWAY_EXIT_TURN_NOTICE
 from kiro_crew.messaging.link import canonical_key
 from kiro_crew.slack import handler as _handler
 from kiro_crew.slack import transport_dispatch
@@ -962,7 +963,57 @@ def test_a_cancelled_turn_still_shows_the_text_it_was_holding(monkeypatch):
     # Everything the driver released; its redactor's last held run ("answer.")
     # dies with the driver, on this path as on the exception path.
     assert "The first half of the" in shown, slack.transcript
+    assert GATEWAY_EXIT_TURN_NOTICE not in shown
     assert sessions.calls["failure"] == 1
+
+
+def test_a_turn_cut_by_the_gateways_exit_says_so_after_its_text(monkeypatch):
+    # A service stop sets the event, then cancels the turn's task; no person stopped it.
+    class _CutByExit(ScriptedProvider):
+        async def stream(self, message: str):
+            yield make_event(EVENT_TEXT_CHUNK, text="The first half of the answer.")
+            monkeypatch.setattr(
+                transport_dispatch, "process_shutdown_requested", lambda _sessions: True
+            )
+            raise asyncio.CancelledError()
+
+    slack = RecordingSlackClient()
+    sessions = _VerdictSessions(_CutByExit([]))
+
+    with pytest.raises(asyncio.CancelledError):
+        _run_verdict_turn(monkeypatch, slack, sessions)
+
+    shown = " ".join(
+        p.get("text", "") for m, p in slack.transcript if m in ("append_stream", "update_message")
+    )
+    assert "The first half of the" in shown and shown.strip().endswith(
+        GATEWAY_EXIT_TURN_NOTICE
+    ), slack.transcript
+
+
+@pytest.mark.parametrize("exiting", [True, False])
+def test_a_turn_a_restart_cancels_ends_with_the_notice_and_a_stopped_one_does_not(
+    monkeypatch, exiting
+):
+    # An in-place restart closes the sessions, and the backend answers the cancel.
+    slack = RecordingSlackClient()
+    sessions = _VerdictSessions(
+        ScriptedProvider(
+            [
+                make_event(EVENT_TEXT_CHUNK, text="Half a story."),
+                make_event(EVENT_COMPLETE, stop_reason="cancelled"),
+            ]
+        )
+    )
+    sessions.final_drain_started = exiting
+
+    _run_verdict_turn(monkeypatch, slack, sessions)
+
+    shown = " ".join(
+        p.get("text", "") for m, p in slack.transcript if m in ("append_stream", "update_message")
+    )
+    assert "Half a story." in shown, slack.transcript
+    assert (GATEWAY_EXIT_TURN_NOTICE in shown) is exiting, slack.transcript
 
 
 class _NoTerminalProvider(ScriptedProvider):

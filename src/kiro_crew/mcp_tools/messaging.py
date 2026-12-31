@@ -25,7 +25,9 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import mcp_core
-from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes
+from kiro_crew.hooks import FileTooLargeError
+from kiro_crew.install_liveness import is_pooled_backend
+from kiro_crew.mcp_sent_file import NOT_OPENED_HINT, NotCopiedError, read_chat_file
 from kiro_crew.mcp_tools.catalog.messaging import (  # noqa: F401
     _CHANNEL_SESSIONS,
     _SESSION_TARGETS,
@@ -54,6 +56,14 @@ _SLACK_ONLY_FIELDS: tuple[str, ...] = (
     "reply_broadcast",
     "unfurl_links",
     "unfurl_media",
+)
+
+
+#: Said when Smart notification held the only copy of a send: the caller must not read it
+#: as seen (``notifications.inbox``).
+_HELD_SENTENCE = (
+    " But the user has Smart notification on, so it is stored and NOT shown to them. If they "
+    "must act on it or asked to be told, send it again with waits_on_person=true."
 )
 
 
@@ -117,6 +127,8 @@ def send_message(name: str, args: dict[str, Any]) -> str:
     # resolves the caller identity and builds the URL, so no session key is sent.
     if args.get("include_session_link"):
         payload["include_session_link"] = True
+    if args.get("waits_on_person") is True:
+        payload["waits_on_person"] = True
     if session:
         payload["session"] = session
     # Always tell the gateway when the caller is a cron — even on a bare
@@ -296,23 +308,25 @@ def send_message(name: str, args: dict[str, Any]) -> str:
     # was intended (explicit session=slack or a channel session, or a cron —
     # which defaults to Slack) so the caller can detect the miss and retry
     # instead of reading a success string for a notification-only send.
+    held = _HELD_SENTENCE if resp.get("held") is True else ""
     if session == "slack":
         return (
             "Warning: Slack unavailable — delivered as dashboard notification only (NOT in Slack)."
+            + held
         )
     if session in _CHANNEL_SESSIONS:
         return (
             f"Warning: {session} unavailable (not connected, or no configured DM target) — "
-            f"delivered as dashboard notification only (NOT in {session})."
+            f"delivered as dashboard notification only (NOT in {session})." + held
         )
     if session:
-        return "Session injection unavailable — delivered as notification."
+        return "Session injection unavailable — delivered as notification." + held
     if is_cron:
         return (
             "Warning: Cron send reached the dashboard notification only — NOT posted to Slack "
-            "(owner DM unavailable: no Slack client or owner_id). Verify Slack delivery."
+            "(owner DM unavailable: no Slack client or owner_id). Verify Slack delivery." + held
         )
-    return "Notification delivered."
+    return "Notification delivered." + held
 
 
 def send_notification(name: str, args: dict[str, Any]) -> str:
@@ -547,6 +561,10 @@ def read_slack_history(name: str, args: dict[str, Any]) -> str:
     if gov_chan:
         _audit("denied")
         return f"Error: {gov_chan}"
+    oldest = args.get("oldest")
+    if oldest and "." not in oldest:
+        # Whole Unix seconds, which the schema admits: the route takes Slack's ts form.
+        args = {**args, "oldest": f"{oldest}.000000"}
     resp = mcp_core._post("/api/slack-history", args, session_key=caller)
     if resp.get("error"):
         _audit("error")
@@ -668,14 +686,14 @@ def file_send(name: str, args: dict[str, Any]) -> str:
     # legs still receive the full ``desc`` above.
     echo_desc = desc if len(desc) <= 120 else desc[:117] + "..."
     try:
-        raw = safe_read_file_bytes(str(src))
-    except FileTooLargeError as e:
+        raw = read_chat_file(str(src))
+    except (FileTooLargeError, NotCopiedError) as e:
         mcp_core.sel().log_tool_invocation(
             session_key="mcp_core",
             source="mcp",
             tool_name="file_send",
             outcome="denied",
-            error=f"file_too_large: {e}",
+            error=f"{'file_too_large' if isinstance(e, FileTooLargeError) else 'not_copied'}: {e}",
         )
         return f"Error: {e}"
     if raw is None:
@@ -686,7 +704,8 @@ def file_send(name: str, args: dict[str, Any]) -> str:
             outcome="denied",
             error=f"path_not_allowed: {src}",
         )
-        return f"Error: file not found or access denied: {src}"
+        hint = f". {NOT_OPENED_HINT}" if is_pooled_backend() else ""
+        return f"Error: file not found or access denied: {src}{hint}"
     clean_name = src.name
     if refuses(clean_name, redact):
         mcp_core.sel().log_tool_invocation(

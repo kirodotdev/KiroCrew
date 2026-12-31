@@ -16,12 +16,15 @@ its request carries then names which of that engine's sessions is calling.
 Who gets in. A request is served only when the kernel says its TCP peer socket
 belongs to a KAS engine process this gateway spawned and recorded, and that
 process hosts exactly one session (``platform_compat.get_tcp_peer_pid``,
-:func:`kiro_crew.kas_registry_loopback.resolve`). Every request is attested,
-not only ``initialize``, and an MCP session stays bound to the pid that opened
-it. Everything else is answered 403 with no detail: another local process, a
-child the engine spawned (a shell tool has its own pid), a request relayed by a
-local proxy or tunnel (its peer is the proxy), a shared engine process, a
-session already torn down.
+:func:`kiro_crew.kas_registry_loopback.resolve`). The pid the lookup names is
+taken for that engine only while its start id is the one recorded for the
+engine (:func:`_engine_behind`): a pid is a number the host reuses. Every
+request is attested, not only ``initialize``, and an MCP session stays bound to
+the pid that opened it. Everything else is answered 403 with no detail: another
+local process, a later process that was given an engine's pid, a child the
+engine spawned (a shell tool has its own pid), a request relayed by a local
+proxy or tunnel (its peer is the proxy), a shared engine process, a session
+already torn down.
 
 The port is bound only where ``agent.mcp_registry_mode`` or the security policy's
 ``mcp_registry_mode`` declares registry mode (:func:`start`), and sessions are marked
@@ -60,8 +63,9 @@ SESSION_HEADER = "Mcp-Session-Id"
 _ATTEST_CONCURRENCY = 4
 _ATTEST_TIMEOUT_SECS = 3.0
 _ATTEST_SLOTS = asyncio.Semaphore(_ATTEST_CONCURRENCY)
-#: TCP connection -> the engine pid its one lookup found; dropped with the connection.
-_ATTESTED: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
+#: TCP connection -> the engine its one lookup found, as pid and start id; dropped
+#: with the connection.
+_ATTESTED: weakref.WeakKeyDictionary[Any, tuple[int, str]] = weakref.WeakKeyDictionary()
 #: Largest single JSON-RPC line read from a child (tool results can be large).
 _LINE_LIMIT = 32 * 1024 * 1024
 #: Server-initiated messages kept for a GET stream that is not open yet.
@@ -204,30 +208,50 @@ def _forbidden() -> web.Response:
     return web.Response(status=403, text="forbidden")
 
 
-def _launch(pid: int, server: str, token: str) -> reg.Launch | None:
-    """The launch for *server*: the session *token* names, else the engine's one session."""
-    return reg.resolve_token(pid, token, server) if token else reg.resolve(pid, server)
+def _launch(engine: tuple[int, str], server: str, token: str) -> reg.Launch | None:
+    """The launch for *server*: the session *token* names, else the engine's one session.
+
+    *engine* is the attested pid and start id. The table is asked for both, so a
+    pid recorded for a later process since the attest gets no launch.
+    """
+    pid, started = engine
+    if token:
+        return reg.resolve_token(pid, token, server, started)
+    return reg.resolve(pid, server, started)
 
 
-def _engine_behind(server: tuple[str, int], peer: tuple[str, int]) -> int | None:
-    """The recorded engine that owns the connection *peer* -> *server*, else None."""
+def _engine_behind(server: tuple[str, int], peer: tuple[str, int]) -> tuple[int, str] | None:
+    """The recorded engine that owns the connection *peer* -> *server*, else None.
+
+    Answered as its pid and start id. The lookup reads the process table after
+    the engines were checked, and by then the pid it names may belong to another
+    process: the host hands a pid on once its process ends. So the owner counts
+    only while its start id, read after the lookup, is the one recorded for
+    that engine. A process keeps its start id for life, so equal ids after the
+    lookup mean the pid named that engine throughout. A start id that cannot be
+    read, recorded or live, refuses.
+    """
     engines = reg.candidate_pids()
     if not engines:
         return None
     owner = platform_compat.get_tcp_peer_pid(server, peer)
-    return owner if owner in engines else None
+    if owner is None:
+        return None
+    started = engines.get(owner)
+    if started is None or platform_compat.get_process_start_id(owner) != started:
+        return None
+    return owner, started
 
 
-async def _lookup(server: tuple[str, int], peer: tuple[str, int]) -> int:
-    """:func:`_engine_behind` off the loop; ``0`` (no process) when it finds none."""
-    pid = await asyncio.get_running_loop().run_in_executor(
+async def _lookup(server: tuple[str, int], peer: tuple[str, int]) -> tuple[int, str] | None:
+    """:func:`_engine_behind` off the loop."""
+    return await asyncio.get_running_loop().run_in_executor(
         subprocess_executor(), _engine_behind, server, peer
     )
-    return pid or 0
 
 
-async def _attest(request: web.Request) -> int | None:
-    """The engine pid behind *request*, or None (refuse).
+async def _attest(request: web.Request) -> tuple[int, str] | None:
+    """The engine behind *request* as its pid and start id, or None (refuse).
 
     Off the event loop: the lookup reads the process table and, on macOS, runs
     ``lsof``. Bounded so a local process that opens connections cannot stall the
@@ -244,9 +268,10 @@ async def _attest(request: web.Request) -> int | None:
     if not peer or not sock or peer[0] != reg.LOOPBACK_HOST:
         return None
     if transport in _ATTESTED:
-        pid = _ATTESTED[transport]
-        # The engine may have ended or been pruned since: still a recorded engine?
-        return pid if pid in reg.recorded_engines() else None
+        pid, started = _ATTESTED[transport]
+        # The engine may have ended or been pruned since, and its pid recorded
+        # again for a later process: still the recorded engine it was?
+        return (pid, started) if reg.recorded_engines().get(pid) == started else None
     try:
         await asyncio.wait_for(_ATTEST_SLOTS.acquire(), _ATTEST_TIMEOUT_SECS)
     except asyncio.TimeoutError:
@@ -259,14 +284,14 @@ async def _attest(request: web.Request) -> int | None:
     )
     work.add_done_callback(lambda _done: _ATTEST_SLOTS.release())
     try:
-        pid = await asyncio.wait_for(asyncio.shield(work), _ATTEST_TIMEOUT_SECS)
+        engine = await asyncio.wait_for(asyncio.shield(work), _ATTEST_TIMEOUT_SECS)
     except asyncio.TimeoutError:
         logger.warning("registry loopback: the peer lookup did not answer in time; refusing")
         return None
-    if not pid:
+    if engine is None:
         return None
-    _ATTESTED[transport] = pid
-    return pid
+    _ATTESTED[transport] = engine
+    return engine
 
 
 async def _sse(
@@ -294,9 +319,10 @@ async def _sse(
 async def _handle(request: web.Request) -> web.StreamResponse:
     server = request.match_info["server"]
     token = request.headers.get(reg.TOKEN_HEADER, "")
-    pid = await _attest(request)
-    if pid is None:
+    engine = await _attest(request)
+    if engine is None:
         return _forbidden()
+    pid = engine[0]
     sid = request.headers.get(SESSION_HEADER)
     bridge = _BRIDGES.get(sid) if sid else None
     if bridge is not None and bridge.unread():
@@ -307,7 +333,7 @@ async def _handle(request: web.Request) -> web.StreamResponse:
         # client start over with initialize, which is attested afresh.
         return web.Response(status=404 if bridge is None else 403)
     if bridge is not None:
-        current = _launch(pid, server, token)
+        current = _launch(engine, server, token)
         if current is None or current.token != bridge.launch.token:
             # The session is gone, or the engine now hosts more than one: every
             # request is attested against the one-session rule, not only initialize.
@@ -347,7 +373,7 @@ async def _handle(request: web.Request) -> web.StreamResponse:
     if bridge is None:
         if not any(m.get("method") == "initialize" for m in messages):
             return web.Response(status=400, text="missing session")
-        launch = _launch(pid, server, token)
+        launch = _launch(engine, server, token)
         if launch is None:
             return _forbidden()
         bridge = _Bridge(server=server, pid=pid, launch=launch)

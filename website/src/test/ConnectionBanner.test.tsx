@@ -6,9 +6,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
 import ConnectionBanner from '../components/ConnectionBanner'
-import ErrorNotice from '../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import { friendlyErrText } from '../api/apiError'
 import { getTransportOutage, noteTransportRejection, noteTransportResponse } from '../api/transportHealth'
+import { noteGatewayRestart } from '../lib/gatewayRestart'
 
 const RELAY_429 = '{"reason":"rate_limited","message":"Too many requests. Slow down."}'
 const PANELS = ['Could not load folders', 'Could not load board columns', 'Folder order could not be read', 'Could not load the milestones']
@@ -53,6 +54,13 @@ describe('ConnectionBanner', () => {
     expect(screen.getAllByRole('button', { name: ASK })).toHaveLength(PANELS.length + 1)
   })
 
+  it.each([[true, 'Restarting…'], [false, 'The network connection to your Crew dropped.']])('names a restart this tab asked for (%s)', async (asked, said) => {
+    if (asked) noteGatewayRestart(NOW)
+    render(<ConnectionBanner covered={false} />)
+    await act(async () => { noteTransportRejection('/api/sessions', new TypeError('Failed to fetch'), NOW) })
+    expect(screen.getByTestId('connection-banner')).toHaveTextContent(said)
+  })
+
   it('N failing panels yield one banner naming the relay, a wait line each, and no hand-off', async () => {
     render(<Page />)
     for (const p of PANELS) await relayRefusal(`/api/${p.length}`)
@@ -84,6 +92,28 @@ describe('ConnectionBanner', () => {
     })
     expect(screen.queryByTestId('connection-banner')).toBeNull()
     expect(screen.queryAllByTestId('transport-wait')).toHaveLength(0)
+  })
+
+  it("a page's Retry beside a waiting notice leaves with its card and comes back with it", async () => {
+    render(
+      <>
+        <ConnectionBanner covered={false} />
+        <ErrorNotice title="Could not load people" message={readMessage()} />
+        <HiddenWhileWaiting message={readMessage()}><button type="button">Try again</button></HiddenWhileWaiting>
+        <ErrorNotice title="Save failed" message="Name is already taken." />
+        <HiddenWhileWaiting message="Name is already taken."><button type="button">Save again</button></HiddenWhileWaiting>
+      </>,
+    )
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+    await relayRefusal('/api/people')
+    expect(screen.getByTestId('transport-wait')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Save again' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Retry now' })).toBeTruthy()
+    await act(async () => {
+      await noteTransportResponse('/api/b', new Response('{}', { status: 200 }), NOW + 1_000)
+    })
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
   })
 
   it('a window with no banner (a pop-out) keeps each card, without the hand-off', async () => {

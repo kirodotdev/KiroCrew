@@ -11,6 +11,7 @@ import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from apps_registry_helpers import CommunicatedProc
 from external_registry_helpers import _catalog_absent  # noqa: F401
 from external_registry_helpers import _explicit_registry_execution_admission  # noqa: F401
 
@@ -26,7 +27,7 @@ class TestCloneFailureDiagnostics:
     def _fake_wrap_argv(argv, mode="standard", **_kwargs):
         return list(argv), None
 
-    class _FailProc:
+    class _FailProc(CommunicatedProc):
         returncode = 128  # git clone failure
 
         async def communicate(self):
@@ -135,7 +136,7 @@ class TestCloneFailureDiagnostics:
 # reaches the banner.
 
 
-class _FailingCloneProc:
+class _FailingCloneProc(CommunicatedProc):
     """A clone subprocess that exits nonzero with *output* on its merged
     stdout/stderr stream (the real clone runs with ``stderr=STDOUT``)."""
 
@@ -158,8 +159,7 @@ async def _run_index_clone_failure(
     """Drive ``_git_clone_or_pull`` down the fresh-clone path to a nonzero exit
     whose merged output is *output*; return the result dict. ``index_originated``
     selects the confused-deputy (credential-free) posture path (True, default)
-    vs the owner-designated path (False) whose only failure shape is the bare
-    ``git clone failed`` body."""
+    vs the owner-designated path (False)."""
     from kiro_crew.apps import registry as reg
 
     def _fake_wrap_argv(argv, mode="standard", **_kwargs):
@@ -389,9 +389,8 @@ class TestIndexOriginatedCloneFailureHintIsGated:
     @pytest.mark.asyncio
     async def test_owner_designated_clone_failure_body_carries_code(self, tmp_path):
         # The owner-designated (index_originated=False) path never runs the
-        # credential-posture classifier — its sole failure shape is the outer
-        # bare body. It, too, must carry the machine-readable `code` (the second
-        # bare return site).
+        # credential-posture classifier: an unrecognized failure gets the bare
+        # body, which must carry the machine-readable `code` too.
         result = await _run_index_clone_failure(
             tmp_path,
             b"fatal: something weird happened\n",
@@ -444,7 +443,7 @@ _SSH_NAME_UNRESOLVED = (
 )
 
 
-class _ScriptedGitProc:
+class _ScriptedGitProc(CommunicatedProc):
     """A git subprocess that exits with *returncode* and prints *output*."""
 
     def __init__(self, returncode: int, output: bytes = b"") -> None:
@@ -673,6 +672,68 @@ class TestStrictSshRouteRefusal:
             assert "git.example.test" not in banner
         else:
             assert banner == checkout._STRICT_SSH_ROUTE_ERROR
+
+
+# The lines ssh-transport git prints after any refusal from the far end.
+_SSH_ACCESS_HELP = (
+    b"fatal: Could not read from remote repository.\n"
+    b"\n"
+    b"Please make sure you have the correct access rights\n"
+    b"and the repository exists.\n"
+)
+_SSH_READ_REFUSAL = (
+    b"You (alice) do not have sufficient permissions to read from this repository\n"
+    + _SSH_ACCESS_HELP
+)
+_NO_READ_ACCESS_ERROR = "Git clone failed: this account has no read access to the repository."
+
+
+class TestCloneReadAccessRefusal:
+    """A clone the git host refuses for want of read access says so; nearby failures do not."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("output", "index_originated", "error"),
+        [
+            pytest.param(_SSH_READ_REFUSAL, True, _NO_READ_ACCESS_ERROR, id="refusal-index-entry"),
+            pytest.param(_SSH_READ_REFUSAL, False, _NO_READ_ACCESS_ERROR, id="refusal-owner-repo"),
+            pytest.param(
+                b"remote: " + _SSH_READ_REFUSAL,
+                False,
+                "git clone failed",
+                id="refusal-on-a-remote-line",
+            ),
+            pytest.param(
+                b"ERROR: Repository does not exist or you do not have permission to access it\n"
+                + _SSH_ACCESS_HELP,
+                False,
+                "git clone failed",
+                id="missing-or-no-permission",
+            ),
+            pytest.param(
+                _SSH_NAME_UNRESOLVED,
+                False,
+                "git clone failed: could not reach the remote; "
+                "check your network and proxy settings (HTTPS_PROXY, NO_PROXY)",
+                id="host-not-found",
+            ),
+            pytest.param(
+                b"git@git.example.com: Permission denied (publickey).\n" + _SSH_ACCESS_HELP,
+                False,
+                "git clone failed",
+                id="ssh-key-refused",
+            ),
+        ],
+    )
+    async def test_only_a_read_access_refusal_is_named(
+        self, tmp_path, output, index_originated, error
+    ):
+        result = await _run_index_clone_failure(
+            tmp_path, output, git_url=_SSH_APP_URL, index_originated=index_originated
+        )
+        assert result is not None and result["ok"] is False
+        assert result["code"] == "git_clone_failed"
+        assert result["error"] == error
 
 
 class TestCloneLocaleIsPinnedForDeterministicClassifier:

@@ -215,7 +215,7 @@ async def test_the_first_baseline_day_still_counts_after_the_clocks_go_back(
             ):
                 at = datetime.fromisoformat(stamp).replace(tzinfo=timezone.utc)
                 row = {"_type": "tokens", "ts": at.isoformat(), "credits": credits}
-                day = usage_mod._parse_row_day(row["ts"])
+                day = usage_mod._parse_row_day(row["ts"], None)
                 (shard_dir / f"{day}.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
             with cfg([], 3.0), patch.object(plan_credit_alerts, "_today", lambda: "2026-11-08"):
                 await plan_credit_alerts.notify_if_crossed(

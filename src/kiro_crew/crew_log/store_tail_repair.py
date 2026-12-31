@@ -23,9 +23,22 @@ from kiro_crew.crew_log.schema import (
     require_entry_line,
     serialize,
 )
-from kiro_crew.crew_log.store_paths import _lock_path, _open_lock, logger
-from kiro_crew.crew_log.store_segment_reads import _parses_to_object, _scan_tail
-from kiro_crew.crew_log.store_segment_writes import _append_line, _truncate
+from kiro_crew.crew_log.store_paths import (
+    _lock_path,
+    _open_lock,
+    _segment_first_seq,
+    logger,
+    newest_segment,
+    oldest_segment,
+    segment_path_for,
+)
+from kiro_crew.crew_log.store_segment_reads import (
+    _check_segment_provenance,
+    _parses_to_object,
+    _read_header_line,
+    _scan_tail,
+)
+from kiro_crew.crew_log.store_segment_writes import _append_line, _settle_residue, _truncate
 from kiro_crew.jsonl_util import UnreadableRecord, strict_raw_records
 
 
@@ -399,14 +412,27 @@ def _closer_entries(tail: _OpenTail, first_seq: int) -> list[Entry]:
     return entries
 
 
+def _check_numbered_provenance(path: Path, kind: str, unit_id: str) -> None:
+    """Refuse to repair a numbered segment that is not this unit's own."""
+    if (_segment_first_seq(path) or 1) <= 1:
+        return
+    oldest = oldest_segment(path.parent)
+    raw = _read_header_line(oldest) if oldest is not None else None
+    version = (_parses_to_object(raw) or {}).get("version") if raw else None
+    if isinstance(version, int):
+        _check_segment_provenance(path, kind=kind, unit_id=unit_id, version=version)
+
+
 def _close_interrupted_tail(
     kind: str,
     unit_id: str,
     path: Path,
     *,
     child_gone: "Callable[[str], bool] | None" = None,
-) -> int:
+) -> int | None:
     """Append closers for an interrupted tail. Returns how many were written.
+
+    ``None`` means the repair refused to act on this file.
 
     Session logs only, and RESUME ONLY. A crash, a SIGKILL or a pod eviction
     leaves openers unbalanced, and every later reader then has to carry the same
@@ -445,19 +471,28 @@ def _close_interrupted_tail(
     if kind != KIND_SESSION:
         return 0
     with _open_lock(_lock_path(kind, unit_id)):
+        # Another handle may have started a new segment since the caller chose *path*;
+        # the closers must follow the newest one or they reuse its seqs.
+        path = newest_segment(path.parent, nonempty=True) or path
+        if _settle_residue(path):
+            path = newest_segment(path.parent, nonempty=True) or path
         tail = _scan_tail(path)
+        target = segment_path_for(path.parent, tail.last_seq + 1)
+        _settle_residue(target)
         if tail.empty:
             return 0
+        _check_numbered_provenance(path, kind, unit_id)
         if tail.torn_offset is not None:
             _truncate(path, tail.torn_offset)
             tail = _scan_tail(path)
         # Check the fold before any content-aware repair. A damaged completion can
         # look exactly like an open turn once the ordinary reader skips it, and a
         # closer appended from that fold would state an outcome no writer observed.
+        # Rolls happen at turn boundaries, so the interrupted turn is here.
         opened, skipped = _open_tail(path, child_gone=child_gone)
         if skipped is not None:
             _refuse_content_repair(unit_id, skipped)
-            return 0
+            return None
         orphan = _orphan_chunk_offset(path)
         # A chunk group whose citing entry never landed. Dropped BEFORE the closers,
         # so the closers do not sit on top of lines nothing can reach, and before the
@@ -477,7 +512,7 @@ def _close_interrupted_tail(
             opened, skipped = _open_tail(path, child_gone=child_gone)
             if skipped is not None:
                 _refuse_content_repair(unit_id, skipped)
-                return 0
+                return None
         if opened is None:
             return 0
         needs_newline = tail.needs_newline

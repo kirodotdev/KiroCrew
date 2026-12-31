@@ -151,6 +151,9 @@ export interface AppSdkContextValue {
   navigate: (path: string) => void
   /** Whether the host surface is on screen right now; absent on hosts that do not say. */
   isActive?: () => boolean
+  /** `isActive`, and false for good once the app's page has left the document: a page can
+   *  be unmounted without a render as inactive first. */
+  isOnScreen?: () => boolean
   notify: (message: string, opts?: { type?: 'info' | 'success' | 'error' }) => void
   /** The host's per-slot change signal; absent when the host has none (see slotPush.ts). */
   slotPush?: SlotPush
@@ -505,6 +508,8 @@ export function AppScopedApiProvider({
   // Read at call time, so a navigate an app kept from an earlier render is fenced too.
   const activeRef = React.useRef(active)
   activeRef.current = active
+  const mountedRef = React.useRef(false)
+  React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
   const navigate = React.useCallback((path: string) => {
     if (navigationHeldWhileHidden(activeRef.current, resolvedName, path)) return
     navigateFn(path)
@@ -531,6 +536,7 @@ export function AppScopedApiProvider({
     subscribe: subscribeFn,
     navigate,
     isActive: () => activeRef.current,
+    isOnScreen: () => mountedRef.current && activeRef.current,
     notify: notifyFn,
     slotPush,
     launchChat: createChatLauncher(resolvedName, sessionKey, appDisplayName || resolvedName, spotCaller),

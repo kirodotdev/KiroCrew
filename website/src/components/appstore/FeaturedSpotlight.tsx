@@ -60,6 +60,7 @@ function FeaturedAppRow({
   secondary,
   busy,
   connected,
+  connecting = false,
   onOpen,
   onGet,
   onEnable,
@@ -71,6 +72,8 @@ function FeaturedAppRow({
   busy?: boolean
   /** The gateway connection flag: offline, Enable is refused. */
   connected: boolean
+  /** With `connected` false: the page's first socket is still opening (`useGatewayConnecting()`). */
+  connecting?: boolean
   /** Omit when an ancestor already opens this app, so the row stays inert. */
   onOpen?: (e?: React.MouseEvent | React.KeyboardEvent) => void
   onGet: () => void
@@ -147,7 +150,7 @@ function FeaturedAppRow({
               disabled={busy || !connected}
               onClick={onEnable}
               aria-describedby={needsDesktopApp(app) ? desktopHintId : undefined}
-              {...offlineProps(connected, i18nT('utils.offline.manage_apps'), i18nT('components.appstore.featuredSpotlight.enable'))}
+              {...offlineProps(connected, i18nT('utils.offline.manage_apps'), i18nT('components.appstore.featuredSpotlight.enable'), connecting)}
             >
               <Power size={13} /> {i18nT('components.appstore.featuredSpotlight.enable')}
             </Btn>
@@ -186,6 +189,7 @@ export default function FeaturedSpotlight({
   onEnable,
   busyName,
   connected,
+  connecting = false,
 }: {
   /** Which shape this is. `app` carries one entry in `apps`; `collection` two or more. */
   type: 'app' | 'collection'
@@ -252,6 +256,8 @@ export default function FeaturedSpotlight({
   busyName?: string | null
   /** The gateway connection flag: offline, each row's Enable is refused. */
   connected: boolean
+  /** With `connected` false: the page's first socket is still opening (`useGatewayConnecting()`). */
+  connecting?: boolean
 }) {
   // The lead app anchors the fallback art and the single-app heading. For a
   // collection it is only the art fallback: the heading is the curator's theme,
@@ -445,6 +451,7 @@ export default function FeaturedSpotlight({
             }
             busy={busyName === a.name}
             connected={connected}
+            connecting={connecting}
             /* Only a collection's rows are interactive; on a single-app card the
                card itself is the target, so passing a handler here would open
                the app twice. */
@@ -572,6 +579,7 @@ export default function FeaturedSpotlight({
                     secondary={appDescription(a)}
                     busy={busyName === a.name}
                     connected={connected}
+                    connecting={connecting}
                     onOpen={e => onOpenApp(a.name, e)}
                     onGet={() => onGet(a.name)}
                     onEnable={() => onEnable(a.name)}

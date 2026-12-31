@@ -111,6 +111,13 @@ _FEATURES = frozenset(
         # Owner views only: sent through the owner-gated /api/telemetry/app-view.
         "kirocrew.app.opened",
         "kirocrew.app.foreground_time",
+        # At most one per app per UTC day or ISO week (metrics/app_days.py);
+        # `use` is first/again.
+        "kirocrew.app.active",
+        "kirocrew.app.viewer_active",
+        "kirocrew.app.active_week",
+        # One finished turn of an app's session; outcome is TURN_OUTCOME_VALUES.
+        "kirocrew.app.turns",
         "kirocrew.channel.message.received",
         # One per admitted dashboard chat turn; `mode` is a tuple-backed enum
         # of the approval-mode ids with `other` as the remainder.
@@ -170,6 +177,7 @@ _RECOMMENDATIONS = frozenset(
     {
         "kirocrew.tips.feedback",
         "kirocrew.tips.context_pick",
+        "kirocrew.tips.arm",
         "kirocrew.feature_video.status",
         "kirocrew.milestone.panel_opened",
         "kirocrew.milestone.starter_clicked",
@@ -202,6 +210,18 @@ _CHAT_RUNTIME_SHARE = frozenset(
     }
 )
 
+# Decision calls (metrics/decision_calls.py): the sustained rate and the
+# one-second bursts a hosted decision provider sizes per-user capacity from.
+# `point` is a shipped decision point, `lane`, `provider_kind`, `outcome` and
+# `at_least` are tuple-backed enums, each with `other` as the remainder. No
+# session key, model id, endpoint, refusal reason or text is an attribute.
+_DECISIONS = frozenset(
+    {
+        "kirocrew.decisions.calls",
+        "kirocrew.decisions.burst",
+    }
+)
+
 #: The v1 export allowlist: every metric a product destination may receive.
 PRODUCT_METRICS: "frozenset[str]" = (
     _SESSIONS
@@ -212,6 +232,7 @@ PRODUCT_METRICS: "frozenset[str]" = (
     | _VOICE
     | _RECOMMENDATIONS
     | _CHAT_RUNTIME_SHARE
+    | _DECISIONS
 )
 
 #: Names held back from EVERY network destination until a privacy sign-off
@@ -246,6 +267,8 @@ HELD_FROM_EXPORT: "frozenset[str]" = frozenset()
 #     histogram, and this allowlist takes counters and gauges only. It joins
 #     when the export path carries native histograms; until then the outcome
 #     mix is read from kirocrew.turn.completed.
+#   kirocrew.decisions.latency -- the same: closed attributes, histogram kind.
+#     The call rate and outcome mix are read from kirocrew.decisions.calls.
 #
 # Held on a missing instrument -- a name here with no instrument would export
 # nothing while reading as if it did:

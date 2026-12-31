@@ -41,6 +41,7 @@ __all__ = [
     "flatten_pipe_tables",
     "open_table_start",
     "open_thinking_start",
+    "strip_thinking_after",
     "strip_thinking_tags",
 ]
 
@@ -131,6 +132,30 @@ def strip_thinking_tags(
     if strip_whitespace:
         cleaned = cleaned.strip()
     return cleaned, "\n\n".join(thinking_parts)
+
+
+def strip_thinking_after(sent: str, text: str) -> str:
+    """*text*, the part of a reply that follows *sent*, less its ``<thinking>`` blocks.
+
+    For a channel that sends a reply in parts it cannot take back. The blocks are
+    those of the whole reply so far, read as :func:`strip_thinking_tags` reads it, so
+    a fence or inline code *sent* opened still makes a tag in *text* code. A block
+    *sent* opened is on screen up to there: of the rest of it, only a pair *text*
+    holds whole goes, as when each part was read alone. The text after such a block
+    is read as if the block were gone.
+    """
+    whole = sent + text
+    pieces: list[str] = []
+    at = len(sent)
+    for start, end in _thinking_blocks(whole)[0]:
+        if end <= at:
+            continue
+        if start < at:
+            inner = _THINKING_OPENER_RE.search(whole, at, end)
+            start = inner.start() if inner else end
+        pieces.append(whole[at:start])
+        at = end
+    return "".join(pieces) + whole[at:]
 
 
 def open_thinking_start(text: str) -> int | None:
@@ -286,6 +311,10 @@ _GRAPH_EDGE_RE = re.compile(
 )
 # sequenceDiagram messages: ``Actor->>Actor: message``. A ``+`` or ``-`` before
 # the target activates or deactivates it; it is not part of the target's name.
+# On a line without a colon its time grows with the square of the length, so it
+# reads the first characters alone: both names, the arrow and the colon stand
+# there. It gets one character more, as it needs the first one of the message.
+_SEQ_HEAD_CHARS = 1000
 _SEQ_RE = re.compile(r"(\S+?)\s*(->>|-->>|->|-->)\s*[+-]?(\S+?):\s*(.+)")
 
 #: Indent every flattened edge carries, so the diagram reads as a block under
@@ -406,10 +435,12 @@ def _sequence_arrows(body: str) -> str:
     """A ``sequenceDiagram`` body as one indented message per line, or ``""``."""
     lines: list[str] = []
     for line in body.split("\n")[1:]:  # the first line is the diagram declaration
-        match = _SEQ_RE.match(line.strip())
+        line = line.strip()
+        match = _SEQ_RE.match(line[: _SEQ_HEAD_CHARS + 1])
         if not match:
             continue
         src, arrow_type, dst, message = match.groups()
+        message += line[_SEQ_HEAD_CHARS + 1 :]
         # Mermaid arrows read left-to-right, so every glyph points at dst. ">>" is
         # a solid arrowhead and "--" a dashed (reply) line; keeping the four types
         # visually distinct is what stops a dashed reply and a dashed open arrow

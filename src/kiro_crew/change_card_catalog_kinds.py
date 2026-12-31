@@ -28,6 +28,7 @@ from kiro_crew import change_card_hook as _hook_kind
 from kiro_crew import change_card_mcp_server as _mcp_server_kind
 from kiro_crew import change_card_memory as _memory_kind
 from kiro_crew import change_card_memory_send as _memory_send_kind
+from kiro_crew import change_card_owner_kinds as _owner_kinds
 from kiro_crew import change_card_project_mcp as _project_mcp_kind
 from kiro_crew import mate_capability_catalog as _mate_catalog
 from kiro_crew import member_goals as _goals
@@ -39,7 +40,7 @@ from kiro_crew.config.sections import (
     MEMBER_APPROVAL_MODES,
     TASK_KINDS,
 )
-from kiro_crew.terminal_safe import _is_invisible
+from kiro_crew.terminal_safe import _is_invisible, escape_hidden_characters  # noqa: F401
 
 KIND_SETTING_CHANGE = "setting.change"
 KIND_SCHEDULE_CREATE = "schedule.create"
@@ -71,6 +72,10 @@ KIND_MCP_SERVER = _mcp_server_kind.KIND_MCP_SERVER
 KIND_HOOK_CREATE = _hook_kind.KIND_HOOK_CREATE
 #: Start one server of a folder's own MCP file (:mod:`kiro_crew.change_card_project_mcp`).
 KIND_PROJECT_MCP_SERVER = _project_mcp_kind.KIND_PROJECT_MCP_SERVER
+#: Owner action cards, all in :mod:`kiro_crew.change_card_owner_kinds`.
+KIND_OWNER_ACTION = _owner_kinds.KIND_OWNER_ACTION
+KIND_OWNER_ACTION_GRANT = _owner_kinds.KIND_GRANT
+KIND_OWNER_ACTION_REVOKE = _owner_kinds.KIND_REVOKE
 KIND_CONNECTION_CONNECT = "connection.connect"
 KIND_SECRET_SAVE = "secret.save"
 KIND_TRUST_APP = "trust.app"
@@ -110,6 +115,7 @@ GATEWAY_RESOLVED_KINDS = frozenset(
         KIND_MCP_SERVER,
         KIND_MCP_ADD_CUSTOM,
         KIND_PROJECT_MCP_SERVER,
+        *_owner_kinds.GATEWAY_ONLY,
         # The scope it offers is the gateway's, from the asking chat.
         KIND_HOOK_CREATE,
     }
@@ -233,7 +239,7 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     "dashboard.tailscale.pin_scope": ("node", "login"),
     "instances.enabled": (False, True),
     # On, an agent may add documents to the knowledge library
-    # (``knowledge_add_document``); off, that tool refuses.
+    # (``knowledge_add_document``); off, only a bot's own library takes one.
     "knowledge.auto_add_documents": (False, True),
     # On, a personal KAS chat may read the memories other Kiro clients saved.
     "agent.orchestrator_memory": (False, True),
@@ -245,6 +251,11 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     "dashboard.shared_crew.admission_enabled": (True, False),
     # On, the dashboard also listens on this machine's tailnet addresses.
     "dashboard.shared_crew.tailnet_direct": (False, True),
+    # The direct listener's HTTPS port; 0 is off. A tailnet ACL may let a person reach
+    # this port and not the plain one, so turning it on or moving it widens and 0
+    # tightens. Ranked by ``change_card_catalog_plans._listener_port_risk``, not by
+    # this order, since any port is "on".
+    "dashboard.shared_crew.tailnet_direct_https_port": (0,),
     # On, the dashboard also listens on a loopback port for AWS SSM port forwards.
     "dashboard.shared_crew.ssm": (False, True),
     "skills.approval_required": (True, False),
@@ -266,6 +277,12 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     # On, a conductor may run sessions on a connected remote crew (``crew=``) and
     # this crew answers its headroom and takes bound work items.
     "work_ledger.remote_dispatch": (False, True),
+    # On, MCP events and resource updates wake a chat unattended, and a waiting wake
+    # or webhook message survives a restart and still starts its turn.
+    "mcp_gateway.event_subscriptions.enabled": (False, True),
+    "mcp_gateway.resource_subscriptions.enabled": (False, True),
+    "mcp_gateway.resource_subscriptions.event_service": (False, True),
+    "channel_servers.webhook_inbox": (False, True),
     # How many live sessions one creator may hold: a higher number lets an agent
     # that opens sessions hold more of them without asking.
     "session.max_per_creator": tuple(range(MAX_PER_CREATOR_MIN, MAX_PER_CREATOR_MAX + 1)),
@@ -290,6 +307,12 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         ),
         "agent.completion_keep",
         "agent.completion_keep_chars",
+        # Which notifications announce themselves: display only, never what a chat can reach.
+        "dashboard.smart_notification",
+        "dashboard.smart_notification_remote_crews",
+        # Whether a long call moves to a background job on its own: when a call
+        # runs, never what a chat can reach.
+        "agent.kas_auto_background",
         "agent.fallback_model",
         "agent.model",
         # How Optimize prompt rewrites a draft. The optimizer runs no tools. One
@@ -299,10 +322,13 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.provider",
         "agent.reasoning_effort",
         "agent.refusal_fallback_model",
+        "agent.role_efforts.ask_panel",
         "agent.role_efforts.background",
+        "agent.role_efforts.bot_background",
         "agent.role_efforts.optimizer",
         "agent.role_efforts.subagent",
         "agent.role_efforts.subagent_light",
+        "agent.role_models.ask_panel",
         "agent.role_models.background",
         "agent.role_models.optimizer",
         "agent.role_models.subagent",
@@ -334,6 +360,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # Which surface the quick-search shortcut opens; both show only what the
         # dashboard already shows this person.
         "dashboard.command_bar_enabled",
+        # Whether a page load starts in focus mode: it only hides the shell's own
+        # chrome behind hover and shows nothing new.
+        "dashboard.focus_mode_default",
         # Only whether Channels has a sidebar row; its page and `/api/channels`
         # are served either way.
         "dashboard.channels_enabled",
@@ -346,6 +375,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         *(f"dashboard.feature_previews.{_name}" for _name in FEATURE_PREVIEW_FLAGS),
         "dashboard.folder_sort",
         "dashboard.mcp_probe_timeout_secs",
+        # Only whether a Bot's notes offer answers and follow learned rules: a rule
+        # changes how a note is delivered, never what an agent may run or reach.
+        "dashboard.note_feedback",
         "dashboard.prevent_sleep",
         "dashboard.recent_tint_count",
         # An allowlist id that picks the local editor a link opens; no value
@@ -398,8 +430,15 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "knowledge.sweep_chunk_budget",
         "monitoring.prefer_structured_arming",
         "power.on_battery",
+        # One bell note when the host's battery runs low: a reminder to the owner,
+        # which reads nothing an agent can reach and grants nothing.
+        "power.low_battery_pct",
         "session.autocompact_pct",
+        # Background compaction only decides how a long chat's history is shortened;
+        # it spends credits but grants nothing.
+        "session.background_compaction",
         "session.compact_wait_secs",
+        "session.compaction_method",
         # Idle compaction only decides whether an idle chat is summarised before
         # its prompt cache expires; it spends credits but grants nothing.
         "session.idle_compaction",
@@ -425,6 +464,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # The weekly repeated-failures bell note: a reminder to the owner, which
         # writes no memory and grants nothing.
         "memory.repeated_failures_notice",
+        # The chat line naming a lesson the contradiction sweep removed: display
+        # only; the sweep and the agent's own notice run either way.
+        "memory.show_lesson_sweep_notice",
         # How long the idle embedding model stays loaded: memory use only, grants nothing.
         "memory.embedding_idle_evict_secs",
         # Local recording only: the write route refuses the enable on a host
@@ -489,6 +531,9 @@ _CODE_EXEC_SETTINGS: frozenset[str] = frozenset(
         # The provider and model a Strands session runs: where its conversation goes.
         "agent.strands_provider",
         "agent.strands_model",
+        # The user's own providers: each entry names a vault secret and the base
+        # URL that secret is sent to.
+        "agent.strands_providers",
     }
 )
 
@@ -809,6 +854,7 @@ KINDS: dict[str, KindDef] = {
             _project_mcp_kind.params_schema(),
             (),
         ),
+        *(KindDef(*row) for row in _owner_kinds.rows()),
         KindDef(
             KIND_TEMPLATE_MCP_SERVER,
             "Add one MCP server to an agent template, for every session on it. Raised "
@@ -982,6 +1028,12 @@ def _connectable_slugs() -> list[str]:
 #: (``dashboard.change_cards_readers.comparable_state``).
 HEARTBEAT_HOURS_KEY = "heartbeat_hours"
 
+#: Where a ``crewmate.check_ins`` snapshot maps each switch it reads as off
+#: because its job is paused, not gone, to that job's id: the card's Undo
+#: pauses that job again (``hold`` on the schedules route) rather than
+#: removing it.
+PAUSED_CHECK_INS_KEY = "paused_check_ins"
+
 #: The fields a ``crewmate.check_ins`` card may set.
 CHECK_IN_FIELDS = (
     "daily",
@@ -1098,30 +1150,6 @@ def _clean_at(params: dict[str, Any]) -> str:
     except ValueError:
         raise _fail("invalid_at", "'at' is not a real date and time") from None
     return parsed.isoformat(timespec="minutes" if parsed.second == 0 else "seconds")
-
-
-def escape_hidden_characters(text: str) -> str:
-    """*text* with every character that draws as nothing, or out of place, spelled out.
-
-    Format characters (``Cf``: bidi controls, zero-width characters), line and
-    paragraph separators (``Zl``/``Zp``), control characters but tab (``Cc``,
-    U+0085 among them) and Default_Ignorable_Code_Points read as ``\\uXXXX``
-    (``\\UXXXXXXXX`` past U+FFFF). A card shows a removed diff line this way: that
-    line comes from a revision saved earlier, which never passed the card's own
-    character checks, and drawn raw it could split in two or reorder.
-    """
-
-    def spelled(ch: str) -> str:
-        if (
-            unicodedata.category(ch) in ("Cf", "Zl", "Zp")
-            or (unicodedata.category(ch) == "Cc" and ch != "\t")
-            or _is_invisible(ch)
-        ):
-            cp = ord(ch)
-            return f"\\u{cp:04X}" if cp <= 0xFFFF else f"\\U{cp:08X}"
-        return ch
-
-    return "".join(spelled(ch) for ch in text)
 
 
 #: Longest source line a card accepts, in characters. A longer line scrolls past
@@ -1766,7 +1794,7 @@ def validate_params(kind: str, params: Any) -> dict[str, Any]:
         origin = p.get("origin")
         if not isinstance(origin, dict):
             raise _fail("invalid_param", "'origin' must be an object")
-        _only(origin, {"source", "registry_id"}, "origin")
+        _only(origin, {"source", "registry_id", "registry_name"}, "origin")
         source = origin.get("source")
         if source not in TEMPLATE_SERVER_SOURCES:
             raise _fail("invalid_param", "'origin.source' must be gateway or registry")
@@ -1775,11 +1803,13 @@ def validate_params(kind: str, params: Any) -> dict[str, Any]:
                 "source": source,
                 "registry_id": _clean_str(origin, "registry_id", max_len=200),
             }
+            if origin.get("registry_name"):
+                out_srv["origin"]["registry_name"] = _clean_str(origin, "registry_name", max_len=60)
         else:
-            if "registry_id" in origin:
+            if len(origin) > 1:
                 raise _fail(
                     "invalid_param",
-                    "'origin.registry_id' is only for a registry server",
+                    "'origin.registry_id' and 'origin.registry_name' are only for a registry server",
                 )
             out_srv["origin"] = {"source": source}
         return out_srv
@@ -1814,6 +1844,8 @@ def validate_params(kind: str, params: Any) -> dict[str, Any]:
         return _hook_kind.clean_params(p)
     if kind == KIND_PROJECT_MCP_SERVER:
         return _project_mcp_kind.clean_params(p)
+    if kind in _owner_kinds.KINDS:
+        return _owner_kinds.clean(kind, p)
     if kind == KIND_CREWMATE_MEMORY:
         return _memory_kind.clean_params(p)
     if kind == KIND_MEMORY_SEND:

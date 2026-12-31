@@ -25,15 +25,14 @@ from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
-from kiro_crew import probes, shutdown_event
+from kiro_crew import shutdown_event
+from kiro_crew.autonudge_service import schedule_bridge
 from kiro_crew.autonudge_service.gate import (
     _WAKE_FOLLOWUP_TICKS,
     _delivery_basis,
     _DeliveryBasis,
     _failure_streak,
     _note_ledger_wake,
-    _record_delivered_reading,
-    _record_delivered_revision,
 )
 from kiro_crew.autonudge_service.memory_hold import holds_for_critical_memory
 from kiro_crew.autonudge_service.model import (
@@ -71,6 +70,7 @@ from kiro_crew.autonudge_service.timers import (
     _drained_bookkeeping,
 )
 from kiro_crew.metrics import monitor_loops as monitor_loop_metrics
+from kiro_crew.monitoring import gated_rules as _rules
 
 if TYPE_CHECKING:
     from kiro_crew.autonudge import AutoNudgeService
@@ -95,6 +95,67 @@ async def _tick_update(svc: AutoNudgeService, loop_id: str, **changes: Any) -> N
         return await svc.update(loop_id, **changes)
     finally:
         _ACTING_TIMER.reset(token)
+
+
+async def _stand_down_failed_cycles(svc: AutoNudgeService, loop: NudgeLoop) -> bool:
+    """Stop *loop* on its failed-cycle streak; whether the tick ends here.
+
+    ``_timer`` read the streak without the lock. The stop re-takes the threshold
+    on the live row under the lock ``update`` holds, the same lock
+    ``notify_cycle_failed`` writes its charge under, so only a charge the store
+    took can stop the loop. Three answers:
+
+    * the recheck found the streak below the threshold: ``False``, and the tick
+      goes on toward delivery;
+    * the stop committed (the recheck passed on an active loop, and ``update``
+      left it inactive with ``consecutive_failures``): ``expired`` goes out and
+      the tick ends;
+    * anything else (a maintenance hold refused the mutation, the row is gone, a
+      pause or another bound got there first): the tick ends with no ``expired``,
+      since no stop of this bound was committed for the notice to describe.
+    """
+    below = False
+    was_active = False
+
+    def _still_failing(live: NudgeLoop) -> bool:
+        nonlocal below, was_active
+        below = live.consecutive_failed_cycles < _CONSECUTIVE_FAILURE_STANDDOWN_AFTER
+        was_active = live.active
+        return not below
+
+    stopped = await _tick_update(
+        svc,
+        loop.id,
+        active=False,
+        stopped_reason=CONSECUTIVE_FAILURE_REASON,
+        precondition=_still_failing,
+    )
+    if below:
+        return False
+    committed = (
+        was_active
+        and stopped is not None
+        and not stopped.active
+        and stopped.stopped_reason == CONSECUTIVE_FAILURE_REASON
+    )
+    if not committed:
+        logger.info(
+            "AutoNudge: loop %s failed-cycle stand-down not applied (refused or "
+            "already stopped); ending the tick without an expiry notice",
+            loop.id,
+        )
+        return True
+    logger.warning(
+        "AutoNudge: loop %s stood down — %d consecutive cycles failed with "
+        "nothing landing between them, so cycle %d would spend a turn to fail "
+        "the same way; it stays inspectable and can be resumed once the cause "
+        "clears",
+        loop.id,
+        loop.consecutive_failed_cycles,
+        loop.cycle_count + 1,
+    )
+    svc._emit("expired", loop)
+    return True
 
 
 async def _timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = None) -> None:
@@ -318,18 +379,10 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     # transient errors through. One landed turn clears the streak; stand-down
     # deactivates and emits ``expired`` like the other bounds.
     if loop.consecutive_failed_cycles >= _CONSECUTIVE_FAILURE_STANDDOWN_AFTER:
-        logger.warning(
-            "AutoNudge: loop %s stood down — %d consecutive cycles failed with "
-            "nothing landing between them, so cycle %d would spend a turn to fail "
-            "the same way; it stays inspectable and can be resumed once the cause "
-            "clears",
-            loop.id,
-            loop.consecutive_failed_cycles,
-            loop.cycle_count + 1,
-        )
-        await _tick_update(self, loop.id, active=False, stopped_reason=CONSECUTIVE_FAILURE_REASON)
-        self._emit("expired", loop)
-        return
+        if await _stand_down_failed_cycles(self, loop):
+            return
+        # The streak fell below the threshold under the lock (a turn landed since
+        # this read), so the cycle goes ahead as if the read had come later.
     # Fire. Update state only if the callback reports actual delivery —
     # otherwise skipped nudges (e.g. slot mid-turn) inflate cycle_count and
     # prematurely trip max_cycles. Missing callback → nothing to deliver.
@@ -629,8 +682,7 @@ async def _settle_fire_cycle(
         # like a return, after the terminal write drains, so the finished loop's
         # last turn would go uncounted.
         self._rearm_fail_count.pop(loop.id, None)
-        loop.cycle_count += 1
-        loop.last_fire_ts = time.time()
+        _rules._charge_delivered_turn(loop, time.time())
         # What this turn's ledger looked like, read at the top of its tick: the
         # person-wait hold compares later ticks against it. Read BEFORE the turn,
         # so a write that lands during it counts as news for the next tick.
@@ -644,13 +696,10 @@ async def _settle_fire_cycle(
         # marked delivered in any of those cases would be handed the actions of
         # whatever turn finishes next.
         self._confirm_judge_delivery(loop)
-        if loop.judge_wake_pending:
-            # The owed judge wake landed, so the doubt it carried across the fire is
-            # discharged -- here and nowhere earlier, because a refused fire settles
-            # nothing and must leave the turn owed. A debounced write is enough: this
-            # process survived, and a lost clear costs one extra fire rather than a
-            # missed one, which is the direction to be wrong in.
-            loop.judge_wake_pending = False
+        if _rules._discharge_judge_wake(loop):
+            # A debounced write is enough: this process survived, and a lost clear
+            # costs one extra fire rather than a missed one, which is the direction to
+            # be wrong in.
             self._persist_soon()
     else:
         # The re-arm below only promises a fresh countdown, so a claim left on disk here
@@ -674,14 +723,10 @@ async def _settle_fire_cycle(
         settlement.result()
         if settle_cancelled:
             raise asyncio.CancelledError
-    if delivered and loop.monitor is not None and loop.monitor.terminal_pending:
-        # Delivery and settlement are separate durable states. Move the owed outcome
-        # into ``terminal_delivered`` and persist it before the shared helper's single
-        # provider re-probe, so a restart can finish settlement without repeating the
-        # channel turn, and a gateway that predates the field reads nothing owed.
-        monitor = loop.monitor
-        monitor.terminal_delivered = monitor.terminal_pending
-        monitor.terminal_pending = ""
+    if delivered and loop.monitor is not None and _rules._mark_terminal_delivered(loop.monitor):
+        # Persisted before the shared helper's single provider re-probe, so a restart
+        # can finish settlement without repeating the channel turn, and a gateway that
+        # predates the field reads nothing owed.
         # A fresh delivery earns its own settlement-only re-probes.
         self._terminal_reprobe_unknowns.pop(loop.id, None)
         try:
@@ -692,44 +737,20 @@ async def _settle_fire_cycle(
                 "keeping the delivered marker in memory for the cycle persist",
                 loop.id,
             )
-    if claimed_wake and delivered and loop.monitor is not None:
-        # The turn happened, so it is a wake, and only now does the agent own
-        # work the probe cannot see -- which is what the follow-up allowance
-        # protects. A refused fire falls through here uncharged.
-        #
+    if delivered and loop.monitor is not None:
         # No persist call of its own: the delivered path below reaches
         # ``await self._persist_locked()`` with no await in between, so these
         # counters are already in the state that write serialises -- and that
         # write is the stronger one, since it holds the lock and cannot be
         # clobbered by a concurrent update()'s snapshot.
-        loop.monitor.wakes += 1
-        # Not for a work-ledger watch. Its next news is a worker's report, and that
-        # report pulls the loop forward by itself, so a free tick here only buys an
-        # idle turn. The gate re-delivers instead when this woken turn fails.
-        if loop.monitor.kind != probes.WORK_LEDGER:
-            loop.monitor.followup_ticks = _WAKE_FOLLOWUP_TICKS
-        else:
+        if _rules._settle_delivered_monitor(
+            loop,
+            loop.monitor,
+            delivery_basis,
+            claimed_wake=claimed_wake,
+            claimed_floor=claimed_floor,
+        ):
             _note_ledger_wake(self, loop, sent_streak)
-    if delivered and claimed_floor and loop.monitor is not None:
-        # The floor's turn happened. No follow-up allowance goes with it: the floor
-        # exists to break a silence, not to protect work the agent had already
-        # started, so there is nothing in progress for a bypassed tick to shield.
-        loop.monitor.floor_ticks += 1
-        # And the durable debt is discharged HERE and nowhere earlier, because this
-        # is the one place the turn is known to have landed. A refused fire keeps it
-        # owed alongside the re-taken claim above, and so does a process that never
-        # reaches this line -- which is the case the in-memory claim alone cannot
-        # carry. The clear may ride the delivered path's own write: losing it costs
-        # one extra fire, which is the direction to be wrong in.
-        loop.monitor.floor_fire_pending = False
-    if delivered and loop.monitor is not None:
-        # A work-ledger watch remembers the revision this turn was delivered at, so
-        # a later quiet floor can tell whether the ledger moved since. Rides the
-        # delivered path's own write, like the counters above.
-        _record_delivered_revision(loop.monitor)
-        # And a pull-request watch remembers the short reading this turn carried, if
-        # any, so a repeat of it can be held instead of delivering again.
-        _record_delivered_reading(loop, delivery_basis)
     if not delivered:
         # If the fire path already removed the loop (e.g. slot missing →
         # remove()), or a reload replaced it, do NOT resurrect it with a fresh
@@ -895,7 +916,9 @@ async def _pull_remote_reports(self: AutoNudgeService, loop: NudgeLoop) -> None:
 
     The injected puller (``remote_puller.on_patrol_tick``) is bounded per board and
     decides itself whether the board needs a pull; the probe cannot reach a peer. It
-    also sweeps retired peer slots to close (``remote_puller.sweep_closes``).
+    also sweeps retired peer slots to close (``remote_puller.sweep_closes``). Its
+    answer, True when the board needed a pull, is kept in ``_remote_patrols`` until the
+    next tick, for the stranded-loop reconciler.
     """
     pull = self._remote_report_puller
     if pull is None or not loop.active or not self._observes_work_ledger(loop):
@@ -910,13 +933,20 @@ async def _pull_remote_reports(self: AutoNudgeService, loop: NudgeLoop) -> None:
     if held:
         self._firing.add(loop.id)
     try:
-        await pull(loop.slot_key)
+        pulled = await pull(loop.slot_key)
     except Exception:  # noqa: BLE001 - a failed pull must never fail the tick
+        pulled = False
         logger.debug("AutoNudge: remote report pull failed for loop %s", loop.id, exc_info=True)
     finally:
         if held:
             self._firing.discard(loop.id)
             self._pulled_forward.discard(loop.id)
+    # Only a ``True`` answer marks the patrol remote; a loop removed during the pull
+    # is not marked again, since its removal already cleared the mark.
+    if pulled is True and loop.id in self._loops:
+        self._remote_patrols.add(loop.id)
+    else:
+        self._remote_patrols.discard(loop.id)
 
 
 async def _holds_for_person_wait(self: AutoNudgeService, loop: NudgeLoop) -> bool:
@@ -1297,6 +1327,11 @@ async def fire_now(
     already accepts. The countdown reset still happens: a delivered cycle clears
     ``next_due_ts`` in :meth:`_run_fire_cycle`.
     """
+    bridge = schedule_bridge.by_id(self, loop_id)
+    if bridge is not None:
+        if not schedule_bridge.admitted(self):
+            return None, SERVICE_SHUTTING_DOWN_MESSAGE, 503
+        return await schedule_bridge.drained(self, bridge.fire_now(loop_id))
     loop = self.get_by_id(loop_id)
     if loop is None:
         return None, "loop not found", 404

@@ -10,6 +10,7 @@ import asyncio
 from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.chat_utils import _broadcast_expired_oauth_banners
+from kiro_crew.dashboard.conversation_reset_mark import ConversationResetMark
 from kiro_crew.dashboard.slack_reconnect_wait import (
     TURN_END_NOTICE,
     slack_reply_client,
@@ -23,6 +24,8 @@ if TYPE_CHECKING:
         SUBAGENT_COMPLETION_KIND,
         DashboardState,
         _ChatSlot,
+        _overflow_superseded,
+        claude_image_strip,
         effective_session_key,
         expire_slack_options,
         idle_slot_admits_drain,
@@ -33,6 +36,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.directives import _report_unclaimed_directives
     from kiro_crew.dashboard.chat_turn.eager_spawn import schedule_eager_spawn
+    from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _on_kiro_agent
     from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import (
         _cancel_mirror_stream_renewal,
         _stop_mirror_stream_renewal,
@@ -296,13 +300,20 @@ def _a_completion_is_queued(slot: "_ChatSlot") -> bool:
 
 
 def _session_runs_in_slot_project(state: DashboardState, slot: _ChatSlot, key: str) -> bool:
-    """Whether the live session under *key* runs in *slot*'s project; False when unknown."""
+    """Whether the live Kiro Agent session under *key* runs in *slot*'s project.
+
+    False when unknown, and for a session on any other harness: only a Kiro Agent
+    session can hold a Kiro Workflows run the teardown would stop, so every other
+    harness tears down on a project change as it always did.
+    """
     project = slot.project
     if not project:
         return False
     try:
         provider = state.sessions.get_provider(key)
-        cwd = provider.cwd if provider is not None else ""
+        if provider is None or not _on_kiro_agent(provider):
+            return False
+        cwd = provider.cwd
     except Exception:  # noqa: BLE001 -- an unreadable session keeps the reset owed
         return False
     return isinstance(cwd, str) and cwd == project
@@ -332,6 +343,24 @@ def _owed_teardown_stops_session(state: DashboardState, slot: _ChatSlot) -> bool
         getattr(slot, "_pending_reset_project_only", False)
         and _session_runs_in_slot_project(state, slot, pending_key)
     )
+
+
+async def _strip_session_images(sid: str) -> None:
+    """Take the images out of an oversized claude transcript (best effort)."""
+
+    def _strip() -> int:
+        path = claude_image_strip.transcript_path(sid)
+        return claude_image_strip.strip_images(path) if path is not None else 0
+
+    try:
+        count = await asyncio.to_thread(_strip)
+    except (OSError, UnicodeError):
+        logger.warning("Could not take the images out of session %s", sid, exc_info=True)
+    else:
+        if count:
+            logger.info("Took %d images out of session %s", count, sid)
+        else:
+            logger.warning("Took no images out of session %s", sid)
 
 
 async def _consume_pending_reset(
@@ -544,6 +573,8 @@ async def _consume_pending_reset(
                         _arm_pending_reset_retry(state, slot)
     if allow_discard and slot._pending_discard_conversation_key:
         discard_key = slot._pending_discard_conversation_key
+        # Before the checks below, which must stay the last awaits before the discard.
+        await ConversationResetMark.prepare(state, slot, discard_key)
         if await subagents_attached_async(state, slot, discard_key, "consume_pending_discard"):
             # Left armed on purpose: releasing the shared runtime now would kill
             # children that are still running, queued, or delivering a result.
@@ -600,11 +631,13 @@ async def _consume_pending_reset(
             # the transcript into the fresh conversation returns most of what the
             # reset reclaimed. The flag exists on the manager for the HTTP route,
             # which does let a caller choose.
+            mark = ConversationResetMark(slot, discard_key)
             discarded = await state.sessions.discard_conversation(
                 discard_key,
                 replay=False,
                 skip_if_busy=True,
                 refuse_if=lambda: _a_foreign_turn_owns_the_slot(slot, own_turn=own_turn),
+                on_discarded=mark.stage,
             )
             if not discarded:
                 logger.debug(
@@ -626,10 +659,13 @@ async def _consume_pending_reset(
             slot._pending_subagent_failures.clear()
             if notices:
                 settle_drained_subagent_notices(state, slot, notices)
-            from kiro_crew.dashboard import stop_report_hold
+            from kiro_crew.dashboard import stop_report_hold, terminal_run_output
 
             # So are the sub-agent reports a Stop held for it.
             stop_report_hold.drop(state, slot)
+            terminal_run_output.drop(state, slot)
+            # And what a fast desktop run did for the old conversation.
+            slot._desktop_run = ()
             if slot._pending_discard_drops_plan:
                 # A /clear's discard: the completion turn it waited on may have re-sent
                 # the old conversation's plan, which goes with it as at a landed /clear.
@@ -646,6 +682,7 @@ async def _consume_pending_reset(
             # Freshness push for open tabs (verdict-driven — see
             # _broadcast_expired_oauth_banners).
             _broadcast_expired_oauth_banners(state, slot)
+            await mark.persist(state)
         except Exception:
             logger.warning(
                 "Failed to consume pending conversation discard for slot %s",
@@ -784,6 +821,13 @@ async def _turn_release_session(turn: _ChatTurn) -> None:
                     await state.sessions.reset(session_key)
             except Exception:
                 logger.warning("Failed to reset session %s after agent switch", session_key)
+            else:
+                if turn.strip_images_sid:
+                    if _overflow_superseded(turn):
+                        # The replay is cancelled, so the images stay.
+                        slot._overflow_images_stripped = False
+                    else:
+                        await _strip_session_images(turn.strip_images_sid)
             # Freshness push for open tabs. Unconditional where the old
             # write-time retirement needed an outcome gate: the helper
             # re-resolves the live child at call time, so a swallowed

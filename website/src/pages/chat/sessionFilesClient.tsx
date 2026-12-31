@@ -25,6 +25,22 @@ export const DASHBOARD_SESSION_FILES_CLIENT: SessionFilesClient = {
   sessionFileDiff: (...args) => api.sessionFileDiff(...args),
 }
 
+/** The recorded change is held as stored whole sides: the gateway says
+ *  `snapshot`, or names a side's blob. Only the dashboard can open them,
+ *  through the paged diff's `snapshot` base. Beside them `before` / `after` are
+ *  the record's excerpt windows when `available`, else no text at all, so no
+ *  consumer may draw an empty pair (an empty `before` would read as a new file). */
+export function isSnapshotBackedDiff(diff: SessionFileDiffPayload): boolean {
+  return diff.snapshot === true || !!diff.before_blob || !!diff.after_blob
+}
+
+/** The identity of one recorded change held as stored sides: when it was
+ *  recorded (the Edited row's `ts`) and the blobs it names. A newer edit of
+ *  the same file differs in both, so a view keyed by it reads that edit. */
+export function recordedChangeId(changedAt: string | undefined, diff: SessionFileDiffPayload): string {
+  return [changedAt ?? '', diff.before_blob ?? '', diff.after_blob ?? ''].join('|')
+}
+
 const SessionFilesClientContext = createContext<SessionFilesClient | null>(null)
 
 export function SessionFilesClientProvider({ client, children }: { client: SessionFilesClient; children: ReactNode }) {

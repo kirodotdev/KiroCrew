@@ -23,6 +23,7 @@ import { GUIDE_BUILD_DIGEST, GUIDE_CAUTION_LOCATIONS, GUIDE_PLANS } from '../uiL
 import type { UiGuidePlan } from '../uiLocations/types'
 import { isSensitiveSetting, isTrustRootLocationId, isTrustRootPath } from './findTargetPolicy'
 import { guideClaimPlacements, resolveGuideAction } from './guideActions'
+import { resolveLegacyHighlightId } from '../hooks/useSettingHighlight'
 import { parseGuideLink, type GuideLinkKind } from './guideLinkHref'
 import { isLinkGuidableSetting } from './guideLinkRule'
 
@@ -41,7 +42,10 @@ function settingEntry(id: string): SettingEntry | undefined {
   return SETTINGS_REGISTRY.find(e => e.id === id)
 }
 
-function resolveSetting(id: string): GuideLinkResolution {
+function resolveSetting(linkId: string): GuideLinkResolution {
+  // A link saved before a label rename names the old id; open its row as a
+  // `?highlight=` link does.
+  const id = resolveLegacyHighlightId(linkId)
   const entry = settingEntry(id)
   if (!entry) return { ok: false, reason: 'unknown' }
   if (!isLinkGuidableSetting(entry) || isSensitiveSetting(entry)) return { ok: false, reason: 'refused' }

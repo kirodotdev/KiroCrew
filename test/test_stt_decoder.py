@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew import asset_downloader
 from kiro_crew import platform_compat as _pc
 from kiro_crew import transcribe
 from kiro_crew.stt import decoder
@@ -418,7 +419,9 @@ class TestDownloadInto:
         """The age rule is turned off here, so only the running fetch's lock keeps its file."""
         artifact, meanwhile = _artifact(), []
         target = tmp_path / artifact.filename
-        monkeypatch.setattr(stt_models, "_STALE_STAGING_SECS", -3600)  # flake-ok: age rule off
+        monkeypatch.setattr(
+            asset_downloader, "_STALE_STAGING_SECS", -3600
+        )  # flake-ok: age rule off
         _serve(monkeypatch, _PAYLOAD)
 
         def _another_fetch(_done, _total):

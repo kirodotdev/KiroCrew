@@ -48,6 +48,9 @@ export function AgentStatusBadge({
   if (notOffered) {
     return <Badge variant="muted">{i18nT('pages.developer.agentBackendTab.word_not_offered')}</Badge>
   }
+  if (probe.policy_denied === true) {
+    return <Badge variant="warn">{i18nT('components.kiroPrerequisiteGate.agent_policy_denied')}</Badge>
+  }
   if (refused) return <SandboxPill off={refused === 'setting'} />
   if (probe.installed === 'missing') {
     // The binary is there, on a release the gateway refuses to start: a fault to

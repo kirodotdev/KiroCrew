@@ -114,6 +114,7 @@ async def test_the_lifecycle_script_spawn_hides_every_secret_file(
     monkeypatch.setattr(lifecycle_scripts, "wrap_argv", _wrap)
     monkeypatch.setattr(lifecycle_scripts, "cgroup_scope_argv", lambda argv: argv)
     monkeypatch.setattr(lifecycle_scripts.platform_compat, "IS_POSIX", True)
+    monkeypatch.setattr(lifecycle_scripts, "hook_bash", lambda: "/bin/bash")
     monkeypatch.setattr(lifecycle_scripts, "create_subprocess_limited", _spawn)
 
     await lifecycle_scripts.run_lifecycle_script("demo-app", "true")

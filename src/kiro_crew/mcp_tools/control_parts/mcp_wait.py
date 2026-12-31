@@ -87,13 +87,15 @@ _SETTLED_TEXT = {
 }
 #: No report names the server. That is not proof it is absent: some hosts report
 #: none of their servers, and a name may be misspelt. So the text sends the model
-#: to its tool list and never says the server is missing.
+#: to its tool list and never says the server is missing. A host that loads tools
+#: on demand lists none of them until loaded, hence the load step (in both texts).
 _UNKNOWN_TEXT = (
     "Kiro Crew has no report of an MCP server named {server} in this session{hint}. "
     "That does not mean it is missing: {why}. Check your tool list: if the server's "
-    "tools are there, use them. If the name was misspelt, call this again with the "
-    "right one. Otherwise tell the user you cannot see that server in this session. "
-    "Do not say it does not exist."
+    "tools are there, use them; if your tool list lacks them, load them as the "
+    "[TOOL NAMES] block says first. If the name was misspelt, call this again with "
+    "the right one. Otherwise tell the user you cannot see that server in this "
+    "session. Do not say it does not exist."
 )
 #: Why no report names the server: the host may report none, or (the second) Kiro
 #: Crew kept some of its reports out at its bound and says how many.
@@ -103,14 +105,18 @@ _UNKNOWN_LEFT_OUT = (
     "{count} of its reports were left out, and this server may be one of them"
 )
 _TIMED_OUT_TEXT = (
-    "MCP server {server} is still not ready after {secs:g} s. Tell the user so "
-    "plainly, do what you can of the task without it, and say they can ask again "
-    "in a moment. Do not call this again in this turn."
+    "MCP server {server} is still not ready after {secs:g} s. It may be slow, or "
+    "wait its turn behind other servers that do not answer: a few start at a time. "
+    "Tell the user so plainly, say that the MCP page shows which servers fail and "
+    "can switch them off, do what you can of the task without it, and say they can "
+    "ask again in a moment. Do not call this again in this turn."
 )
 _UNREADABLE_TEXT = (
     "Kiro Crew could not read this session's MCP servers{why}. Check your tool "
-    "list: if the server's tools are there, use them; if not, tell the user the "
-    "server is not ready yet and that they can ask again in a moment."
+    "list: if the server's tools are there, use them; if your tool list lacks "
+    "them, load them as the [TOOL NAMES] block says first; if they are still not "
+    "there, tell the user the server is not ready yet and that they can ask again "
+    "in a moment."
 )
 
 

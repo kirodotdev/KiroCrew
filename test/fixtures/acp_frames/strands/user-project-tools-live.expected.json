@@ -8,7 +8,7 @@
         "image": true
       }
     },
-    "agent_version": "0.6.0",
+    "agent_version": "0.7.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -99,13 +99,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": " I'll"
+        "text": " I'll create the file with the count"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " I'll",
+      "text": " I'll create the file with the count",
       "thinking": false
     }
   },
@@ -114,13 +114,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": " create the file with"
+        "text": " \""
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " create the file with",
+      "text": " \"",
       "thinking": false
     }
   },
@@ -129,13 +129,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": " the count:"
+        "text": "3\":"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " the count:",
+      "text": "3\":",
       "thinking": false
     }
   },
@@ -206,13 +206,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "Ret"
+        "text": "The"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "Ret",
+      "text": "The",
       "thinking": false
     }
   },
@@ -221,13 +221,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "rying the"
+        "text": " file"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "rying the",
+      "text": " file",
       "thinking": false
     }
   },
@@ -236,13 +236,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": " file_editor call as"
+        "text": " creation"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " file_editor call as",
+      "text": " creation",
       "thinking": false
     }
   },
@@ -251,13 +251,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": " instruct"
+        "text": " was"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " instruct",
+      "text": " was",
       "thinking": false
     }
   },
@@ -266,13 +266,88 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "ed:"
+        "text": " denied."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "ed:",
+      "text": " denied.",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": " Let"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " Let",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": " me retry it"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " me retry it",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": " once"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " once",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": " as"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " as",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": " requested:"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " requested:",
       "thinking": false
     }
   },

@@ -32,6 +32,7 @@ import { i18nT } from '../../i18n/t'
 import { compareText } from '../../i18n/format'
 import { parseErrorCode, parseErrorField } from '../../utils/errorReport'
 import ErrorNotice from '../ErrorNotice'
+import { specFieldErrorText } from './workerKitErrors'
 
 /** How a grant participates in the server/verb hierarchy. */
 type GrantKind =
@@ -394,7 +395,7 @@ export default function CrewApprovalsEditor({
     // No hand-off: the approvals read failing leaves no unsaved draft to lose,
     // and the hand-off would navigate away from the open editor, discarding the
     // enclosing crew fields — so keep it off explicitly.
-    return <ErrorNotice message={i18nT('crewApprovalsEditor.load_error')} askAgent={false} testId="next-approvals-error" />
+    return <ErrorNotice message={specFieldErrorText(query.error) ?? i18nT('crewApprovalsEditor.load_error')} askAgent={false} testId="next-approvals-error" />
   }
   if (!view.template.available) {
     // No hand-off: a removed/unresolvable parent template is a read-side
@@ -438,11 +439,11 @@ export default function CrewApprovalsEditor({
   // show, and repeats that refusal until the file is put back, so its notice
   // names the file to fix rather than offering a retry.
   const driftFile = unreviewableDriftFile(save.error)
-  const opErrorMessage = prepare.error
+  const opErrorMessage = specFieldErrorText(prepare.error ?? save.error) ?? (prepare.error
     ? i18nT('crewApprovalsEditor.preview_failed')
     : driftFile
       ? i18nT('crewApprovalsEditor.unreviewableDrift', { member, file: driftFile })
-      : i18nT('crewApprovalsEditor.save_failed')
+      : i18nT('crewApprovalsEditor.save_failed'))
 
   return (
     <div className="flex min-h-0 flex-col gap-4" data-testid="next-approvals">

@@ -314,6 +314,18 @@ describe('AgentTemplatesTab roster', () => {
     expect(screen.queryByText(/No custom agents match/)).toBeNull()
   })
 
+  // #62953: a space behind the word, as a phone keyboard adds, hides nothing.
+  it('ignores the spaces around the filter text', async () => {
+    mockApi.agentTemplates.mockResolvedValue({
+      templates: [MINE, row({ name: 'weather-helper', filename: 'weather-helper.json', description: 'helps with forecasts', mcp_servers: [] })],
+    })
+    renderTab()
+    await screen.findByRole('option', { name: /^weather-helper/ })
+    fireEvent.change(screen.getByPlaceholderText(/filter/i), { target: { value: ' weather ' } })
+    await waitFor(() => expect(screen.queryByRole('option', { name: /^reviewer/ })).toBeNull())
+    expect(screen.getByRole('option', { name: /^weather-helper/ })).toBeInTheDocument()
+  })
+
   it('says plainly when no mate runs a template', async () => {
     renderTab()
     await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'))
@@ -626,7 +638,7 @@ describe('AgentTemplatesTab actions', () => {
     await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'))
     const items = await openMore()
     fireEvent.click(items.find(i => i.textContent === 'Delete')!)
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('only its file is removed from “/srv/kiro-home/agents”;'))
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('from “/srv/kiro-home/agents”? Chats that used it keep their history.'))
     fireEvent.click(screen.getByRole('button', { name: /New custom agent/ }))
     const dialog = await screen.findByRole('dialog', { name: 'New custom agent' })
     expect(dialog).toHaveTextContent('Saved to /srv/kiro-home/agents/<name>.json and offered in the chat picker right away.')
@@ -845,7 +857,7 @@ describe('AgentTemplatesTab actions', () => {
     renderTab()
     const add = await screen.findByTestId('tpl-allow-every-tool', {}, EDITOR_CHAIN)
     expect(add).toHaveTextContent(/^Allow every tool$/)
-    const noToolsHint = "This agent lists no tools, so it can't run commands or work with files."
+    const noToolsHint = "This agent lists no tools. It can't run commands or read and write files."
     const addedToolsHint = 'This agent file lists no tools of its own. Its sessions still get tools from added MCP servers.'
     expect(screen.getByText(session_lists_tools ? addedToolsHint : noToolsHint)).toBeInTheDocument()
     expect(screen.queryByText(session_lists_tools ? noToolsHint : addedToolsHint)).toBeNull()
@@ -1181,14 +1193,15 @@ describe('AgentTemplatesTab — the default custom agent bar (#18411)', () => {
     // bar without a second request, and a pick seeds that same entry.
     mockApi.defaultAgent.mockImplementation(() => new Promise(() => {}))
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    qc.setQueryData<DefaultAgentReadout>(defaultAgentQuery.queryKey, { default_agent: 'default', default_template: 'atlas', overridden: false })
+    qc.setQueryData<DefaultAgentReadout>(defaultAgentQuery.queryKey, { default_agent: 'default', default_template: 'atlas', default_template_stamp: 'atlas', overridden: false })
     render(<QueryClientProvider client={qc}><MemoryRouter><AgentTemplatesTab /></MemoryRouter></QueryClientProvider>)
     await waitFor(() => expect(trigger()).toHaveTextContent('atlas'))
     expect(mockApi.defaultAgent).not.toHaveBeenCalled()
     await pick('reviewer')
     await waitFor(() => expect(screen.getByTestId('default-template-saved')).toBeInTheDocument())
-    // The refetch never answers: the seeded shared entry is what the select shows.
-    expect(qc.getQueryData<DefaultAgentReadout>(defaultAgentQuery.queryKey)).toEqual({ default_agent: 'default', default_template: 'reviewer', overridden: false })
+    // The refetch never answers: the seeded shared entry is what the select shows,
+    // and its stamp moved with it, so Save as favorite meanwhile reads the new default.
+    expect(qc.getQueryData<DefaultAgentReadout>(defaultAgentQuery.queryKey)).toEqual({ default_agent: 'default', default_template: 'reviewer', default_template_stamp: 'reviewer', overridden: false })
     expect(trigger()).toHaveTextContent('reviewer')
     const defaultKeys = qc.getQueryCache().getAll().map(q => q.queryHash).filter(h => h.includes('default'))
     expect(defaultKeys).toEqual([JSON.stringify(defaultAgentQuery.queryKey)])
@@ -1304,12 +1317,26 @@ describe('AgentTemplatesTab — the default custom agent bar (#18411)', () => {
     expect(within(screen.getByTestId('default-template-bar')).queryByRole('button', { name: 'Retry' })).toBeNull()
   })
 
+  it('keeps the read failure line up, and the picker disabled, while the failed read re-reads', async () => {
+    // A re-read of a readout that never loaded clears `error` while it runs
+    // (the failed read re-reads every 30s, and Retry starts one too).
+    mockApi.defaultAgent.mockRejectedValue(new StubApiError(500, 'boom', { code: 'config_unreadable' }))
+    renderTab()
+    await screen.findByTestId('default-template-error', {}, { timeout: 5000 })
+    const calls = mockApi.defaultAgent.mock.calls.length
+    mockApi.defaultAgent.mockImplementation(() => new Promise(() => {}))
+    fireEvent.click(within(screen.getByTestId('default-template-bar')).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(mockApi.defaultAgent).toHaveBeenCalledTimes(calls + 1))
+    expect(screen.getByTestId('default-template-error')).toHaveTextContent(/^Couldn’t read which custom agent new sessions use\.$/)
+    expect(trigger()).toBeDisabled()
+  })
+
   it('says a config.local.json pin up front and disables the picker before any pick', async () => {
     mockApi.defaultAgent.mockResolvedValue({ default_agent: 'default', default_template: 'atlas', overridden: true, override_path: '/home/u/.kiro/crew/config.local.json' })
     renderTab()
     const note = await screen.findByTestId('default-template-overridden')
     // The fact leads; the file is a second, smaller line under it.
-    expect(note.firstElementChild).toHaveTextContent(/^Set by a local config file, so it can’t be changed here\. New sessions use atlas\.$/)
+    expect(note.firstElementChild).toHaveTextContent(/^A local config file sets this\. New sessions use atlas\.$/)
     expect(within(note).getByTestId('default-template-overridden-file')).toHaveTextContent(/^File: \/home\/u\/\.kiro\/crew\/config\.local\.json$/)
     expect(trigger()).toBeDisabled()
     expect(mockApi.setDefaultAgent).not.toHaveBeenCalled()

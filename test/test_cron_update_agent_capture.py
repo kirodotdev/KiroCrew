@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gateway_integration_helpers import _make_gw_for_llm, _make_llm_job, _run_llm_callback
 
-from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, _session_work_dir
 from kiro_crew.cron import CronService, resolve_cron_memory
-from kiro_crew.cron_service.identity import rebind_cron_session_template
+from kiro_crew.cron_service.identity import cron_run_session_key, rebind_cron_session_template
 from kiro_crew.execution_context import (
     ExecutionContext,
     MemoryStoreRef,
@@ -177,6 +178,74 @@ def test_a_dashboard_agent_switch_on_the_cron_tab_does_not_wedge_the_schedule(tm
     _fire_rebind(_reloaded(tmp_path, job.id))
 
     assert read_session_execution(key) == _capture(_reloaded(tmp_path, job.id))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live_agent", ["gamma", None], ids=["its-session-lives", "it-ended"])
+@pytest.mark.parametrize("picked", ["gamma", "alpha"])
+async def test_a_job_fires_and_leaves_its_chat_to_the_picked_agent(picked, live_agent):
+    gw = _make_gw_for_llm()
+    job = _make_llm_job(agent_id="alpha", hide_in_chat=True)
+    chat = f"cron:{job.id}"
+    bind_session_execution(
+        chat, ExecutionContext(None, MemoryStoreRef("default"), "template", "alpha")
+    )
+    _switch_tab_agent(chat, picked)
+    record = read_session_execution(chat)
+    live = {chat: live_agent and picked}
+    gw.sessions._get_session_agent = MagicMock(side_effect=live.get)
+    gw._deliver_cron_agent_result = AsyncMock(return_value="done")
+
+    with patch("kiro_crew.slack.gateway.context_meter_reading", return_value={"pct": 40.0}):
+        await _run_llm_callback(gw, job)
+
+    beside = picked != "alpha"
+    key = f"{chat}:alpha" if beside else chat
+    (claim,) = gw.sessions.get_or_create.call_args_list
+    assert (claim.args[0], claim.kwargs["agent"]) == (key, "alpha")
+    assert claim.kwargs["cwd"] == (str(_session_work_dir(chat)) if beside else None)
+    assert gw.cron_svc.register_active_session_key.call_args.args == (job.id, key)
+    reading = gw._deliver_cron_agent_result.await_args.args[5]
+    assert reading == (None if beside else {"pct": 40.0})
+    if beside:
+        gw.cron_svc.clear_active_session_key.assert_any_call(job.id, chat)
+        assert chat not in [call.args[0] for call in gw.sessions.reset.call_args_list]
+        assert read_session_execution(chat) == record
+
+
+_JOB = ExecutionContext(None, MemoryStoreRef("default"), "template", "alpha")
+_PICKED = replace(_JOB, selection_name="alpha", selection_revision="r1")
+_BOT = replace(_PICKED, selection_kind="member", selection_name="scout")
+
+
+@pytest.mark.parametrize(
+    ("current", "dispatched", "beside"),
+    [
+        pytest.param(replace(_PICKED, template_id="gamma"), "alpha", True, id="other-template"),
+        pytest.param(replace(_BOT, template_id="gamma"), "alpha", True, id="shared-memory-bot"),
+        pytest.param(_BOT, "alpha", True, id="shared-memory-bot-on-the-job-s-template"),
+        pytest.param(replace(_PICKED, template_id="dflt"), "dflt", True, id="the-default"),
+        pytest.param(_PICKED, "dflt", True, id="the-stored-agent-under-a-default"),
+        pytest.param(None, "alpha", False, id="never-ran"),
+        pytest.param(_PICKED, "alpha", False, id="own-agent"),
+        pytest.param(replace(_JOB, template_id="gamma"), "alpha", False, id="before-an-update"),
+        pytest.param(
+            replace(_BOT, store=MemoryStoreRef("elsewhere")), "alpha", False, id="other-store"
+        ),
+    ],
+)
+def test_a_run_steps_aside_only_for_another_pick(current, dispatched, beside):
+    key = "cron:0a1b2c3d"
+    with patch("kiro_crew.execution_context.read_session_execution", return_value=current):
+        got = cron_run_session_key(key, _JOB, dispatched)
+    assert got == (f"{key}:{dispatched}" if beside else key)
+
+
+def test_a_run_leaves_an_unreadable_record_to_dispatch():
+    with patch(
+        "kiro_crew.execution_context.read_session_execution", side_effect=UnknownMemoryStore("x")
+    ):
+        assert cron_run_session_key("cron:0a1b2c3d", _JOB, "alpha") == "cron:0a1b2c3d"
 
 
 def test_a_session_record_on_another_store_is_left_alone(tmp_path):

@@ -69,6 +69,7 @@ from kiro_crew.atomic_write import (
     replace_with_retry,
 )
 from kiro_crew.config.paths import data_home
+from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
 
 logger = logging.getLogger(__name__)
 
@@ -427,7 +428,9 @@ def _write_document(path: Path, teams: list[Team]) -> None:
         # Refused before anything lands: a document the read would refuse must
         # never be written, or every later route answers ``teams_unreadable``.
         raise TeamError("teams_too_large", "the team list is too large to store")
-    atomic_write(path, encoded, fsync=True)
+    # An explicit mode: ``teams_path()`` is resolved, so under a linked home it
+    # misses the lexical owner-only check and would take the umask's mode.
+    atomic_write(path, encoded, fsync=True, mode=OWNER_ONLY_FILE_MODE)
     # The rename that publishes the file and, on first save, the directory's own
     # entry live in directory metadata a power-off can still lose. BEST-EFFORT:
     # the rename above has already committed the write, so a failing directory

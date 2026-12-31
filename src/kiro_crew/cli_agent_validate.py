@@ -3,7 +3,8 @@
 ``kirocrew agent validate [path]`` reads one spec file, or every spec in a
 directory (the user-level agents directory when no path is given), and reports
 what :func:`kiro_crew.agent_spec_schema.check_spec` finds: unknown fields, a
-field of the wrong shape and a malformed ``tools`` / ``allowedTools`` entry.
+field of the wrong shape, a malformed ``tools`` / ``allowedTools`` entry and a
+JSON spec that sets both ``includeMcpJson`` and its older spelling.
 Whether an ``@server`` ref resolves is ``kirocrew doctor``'s check, which judges
 it per backend. It exits 1 when any problem is found, so a script or an editor
 task can gate on it. Nothing is written and no session, gateway or kiro-cli is
@@ -99,10 +100,14 @@ def _spec_files(target: Path) -> list[Path]:
 
 
 def _problems_for(path: Path, *, allow_unknown: bool) -> list[tuple[str, str]]:
+    from kiro_crew.agent_spec_format import is_markdown_spec
+
     spec, unreadable = _load_spec(path)
     if unreadable:
         return [("", unreadable)]
-    return agent_spec_schema.check_spec(spec, allow_unknown=allow_unknown)
+    return agent_spec_schema.check_spec(
+        spec, allow_unknown=allow_unknown, markdown=is_markdown_spec(path)
+    )
 
 
 def agent_validate(args: argparse.Namespace) -> None:

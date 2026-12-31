@@ -25,7 +25,7 @@ import pytest
 from named_cases_helpers import named_cases
 
 from kiro_crew import _spawn_exec_shim as shim
-from kiro_crew import sandbox
+from kiro_crew import sandbox, supervised_tree
 from kiro_crew.sandbox import (
     RLIMIT_PROFILE_NONE,
     RLIMIT_PROFILE_TOOL,
@@ -72,7 +72,7 @@ class TestCttyArgvContract:
     def test_ctty_request_makes_the_no_limits_profile_carry_a_prefix(self):
         prefix = spawn_shim_argv(RLIMIT_PROFILE_NONE, ctty_fd=0)
         assert prefix, "a ctty request must not be dropped as 'nothing to do'"
-        assert prefix[0] == sys.executable
+        assert prefix[0] == supervised_tree.supervisor_interpreter()
         assert prefix[1:4] == ("-I", "-S", "-c")
         assert "--ctty-fd=0" in prefix
         assert prefix[-1] == "--"

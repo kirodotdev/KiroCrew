@@ -23,7 +23,7 @@ from kiro_crew.imessage.transport_dispatch import IMessageDispatcher
 from kiro_crew.testing.wait import await_until
 
 _FOLDED = "⏳ Folded into the reply in progress."
-_RESEND = "⏳ Still working on the previous message — please resend in a moment."
+_RESEND = "⏳ Still working on the previous message — please resend in a minute."
 
 
 class _HeldCompact(FakeProvider):
@@ -47,7 +47,7 @@ def _manual(d: IMessageDispatcher, _key: str, _provider: Any) -> Awaitable[None]
 def _hard_threshold(d: IMessageDispatcher, key: str, provider: Any) -> Awaitable[None]:
     # 99 % is past the 95 % hard threshold: the answered turn's notice compacts at once.
     d.sessions.usage_pct = 99.0  # type: ignore[attr-defined]
-    return d._maybe_notice(_inbound("hello"), key, provider)
+    return d._maybe_notice(_inbound("hello"), key, provider, gen=d._conv.current_gen(HANDLE))
 
 
 _Start = Callable[[IMessageDispatcher, str, Any], Awaitable[None]]

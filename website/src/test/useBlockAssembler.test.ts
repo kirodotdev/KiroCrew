@@ -16,6 +16,13 @@ describe('parseBlocks', () => {
     expect(blocks[2].type).toBe('markdown')
   })
 
+  it('closes a fence with a longer run of backticks, as CommonMark does', () => {
+    const blocks = parseBlocks('before\n```js\nconst x = 1\n````\nafter', false)
+    expect(blocks.map(b => b.type)).toEqual(['markdown', 'code', 'markdown'])
+    expect(blocks[1].content).toBe('const x = 1')
+    expect(blocks[2].content).toBe('after')
+  })
+
   it('detects diff content', () => {
     const blocks = parseBlocks('```\n@@ -1,3 +1,4 @@\n-old\n+new\n```', false)
     expect(blocks).toHaveLength(1)

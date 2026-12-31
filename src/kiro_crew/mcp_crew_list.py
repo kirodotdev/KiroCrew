@@ -44,6 +44,18 @@ def _more(row: dict[str, Any], key: str) -> str:
     return f" (+{count} more not listed: the list is capped)"
 
 
+def _default_model(row: dict[str, Any]) -> str:
+    """The model a session with no agent and no model starts on there, and the fallback;
+    ``unread`` for a default the hub left out beside a fallback it read; "" when it has neither."""
+    model, fallback = row.get("default_model"), row.get("fallback_model")
+    if not isinstance(model, str) and not isinstance(fallback, str):
+        return ""
+    text = (model or "auto (the backend picks)") if isinstance(model, str) else "unread"
+    if isinstance(fallback, str):
+        text += f" (fallback {fallback or 'off'})"
+    return text
+
+
 def _line(row: dict[str, Any]) -> str:
     name, cid = row.get("name") or "", row.get("id") or ""
     head = f"- `{name}` (crew=`{cid}`): {row.get('crew_state') or 'unknown'}"
@@ -101,6 +113,9 @@ def _line(row: dict[str, Any]) -> str:
     models = [m for m in row.get("models") or [] if isinstance(m, str)]
     if models:
         parts.append(f"  models: {', '.join(models)}")
+    default = _default_model(row)
+    if default:
+        parts.append(f"  default model: {default}")
     missing = [m for m in row.get("unavailable") or [] if isinstance(m, str)]
     if missing:
         parts.append(f"  unread: {', '.join(missing)}")

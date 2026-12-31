@@ -161,13 +161,17 @@ def default_resources_opt_out(work_dir: str | os.PathLike[str] | None) -> Path |
     agent started in *work_dir*, or ``None`` when that agent inherits them.
 
     The file is the workspace's when its own value decides, else the global one.
-    Settings that cannot be read keep inheritance.
+    Settings that cannot be read keep inheritance. A workspace on a mapped network
+    drive is stored as the share the drive is linked to, so its file is read in
+    the drive letter's spelling, the one the file gate admits.
     """
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
+
     local_path = None if work_dir is None else Path(work_dir) / ".kiro" / "settings" / "cli.json"
     try:
         global_path = kiro_home() / "settings" / "cli.json"
         global_settings = _settings(global_path)
-        local = _settings(local_path) if local_path is not None else {}
+        local = _settings(Path(_share_as_drive(str(local_path)))) if local_path is not None else {}
     except _UNREADABLE_SETTINGS_ERRORS:
         logger.warning(
             "skill projection: Kiro settings unreadable; keeping inherited resources",

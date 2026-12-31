@@ -410,6 +410,19 @@ async def test_a_failed_harness_install_opens_the_start_gate_again(sel, sup, mon
     assert routes._job(req.app["state"]).status == routes.STATUS_FAILED
     assert during == [True]
     assert sup.installing_harness is False
+    assert routes._job(req.app["state"]).error == f"{harness_install.STAGE_CREATING_VENV}: boom"
+
+
+@pytest.mark.asyncio
+async def test_a_plain_install_failure_is_shown_without_its_stage(sel, sup, monkeypatch) -> None:
+    async def failing_install(home, progress, *, components, refresh=False, before_clear=None):
+        raise harness_install.InstallError("downloading_browser", "Couldn't download.", plain=True)
+
+    monkeypatch.setattr(harness_install, "install", failing_install)
+    req = _owner("/api/browser/install", sup, body={"components": ["chromium"]})
+    assert (await routes.api_browser_harness_install(req)).status == 202
+    await asyncio.wait_for(req.app["state"]._browser_harness_install_task, timeout=30)
+    assert routes._job(req.app["state"]).error == "Couldn't download."
 
 
 @pytest.mark.asyncio

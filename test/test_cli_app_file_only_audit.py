@@ -19,7 +19,7 @@ from kiro_crew import cli_commands as cc
 
 
 def _result(ok: bool, *, error: str = "nope", error_code: str = "") -> Any:
-    return SimpleNamespace(ok=ok, message="done", error=error, error_code=error_code, name="demo")
+    return SimpleNamespace(ok=ok, warnings=(), error=error, error_code=error_code, name="demo")
 
 
 def _registration(**kw: Any) -> Any:

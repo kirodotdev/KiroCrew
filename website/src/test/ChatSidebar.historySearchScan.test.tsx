@@ -51,7 +51,7 @@ Object.defineProperty(window, 'matchMedia', {
 globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({}) }) as unknown as typeof fetch
 
 import ChatSidebar from '../pages/ChatSidebar'
-import { sessionSearchScan } from '../pages/chat-sidebar/search'
+import { sessionSearchRange, sessionSearchScan } from '../pages/chat-sidebar/search'
 import type { ChatSlot, ChatHistoryItem } from '../types'
 import type { RootState } from '../store'
 
@@ -228,6 +228,25 @@ describe('ChatSidebar – history search by meaning', () => {
     await screen.findByText('Platypus plan')
     expect(screen.queryByTestId('history-search-semantic-note')).toBeNull()
     expect(screen.queryByTestId('session-search-related')).toBeNull()
+  })
+})
+
+describe('sessionSearchRange', () => {
+  it('keeps a past-the-end start once the whole store was searched', () => {
+    expect(sessionSearchRange({ scan: { start: 4000, searched: 3000, total: 3000 } })).toEqual({
+      start: 4000,
+      searched: 3000,
+      total: 3000,
+      local: false,
+    })
+  })
+
+  it('drops a start beyond an incomplete search', () => {
+    expect(sessionSearchRange({ scan: { start: 4000, searched: 2000, total: 3000 } })).toEqual({
+      searched: 2000,
+      total: 3000,
+      local: false,
+    })
   })
 })
 

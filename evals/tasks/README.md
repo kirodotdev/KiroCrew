@@ -121,7 +121,8 @@ agent, the served models, `git show --stat` of the tip, `git diff --stat` from
 the base and `git status --short` of what the run left;
 for a Crew run also prompt hashes, never prompt text, and per-turn
 `turn_timing`; RFC §14 lists each field); the batch writes
-`eval_<ts>.md` and `eval_<ts>.json` with one row per harness and tier.
+`eval_<ts>.md` and `eval_<ts>.json` (`eval_<ts>_2`, `_3`, ... when another batch took
+that name in `--out`) with one row per harness and tier.
 
 ## Case layout
 

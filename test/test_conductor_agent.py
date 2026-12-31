@@ -235,7 +235,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
     def test_core_grants_are_named_verbs_never_the_whole_server(self, tmp_path, monkeypatch):
         """Both directions of the core narrowing, because only one of them can rot.
 
-        The positive half — the 14 verbs the charter needs are granted — passes
+        The positive half — the verbs the charter needs are granted — passes
         just as well against the server-wide ``@kirocrew-core`` this replaced, so
         on its own it is vacuous on the thing being changed. The negative half is
         the real assertion: the verbs the charter never names must be DENIED, and
@@ -258,8 +258,14 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert core == {
             "@kirocrew-core/monitor_start",
             "@kirocrew-core/monitor_update",
+            "@kirocrew-core/monitor_watch",
+            "@kirocrew-core/monitor_inspect",
+            "@kirocrew-core/monitor_stop",
             "@kirocrew-core/autonudge_stop",
             "@kirocrew-core/wait",
+            "@kirocrew-core/schedule",
+            "@kirocrew-core/list",
+            "@kirocrew-core/cancel",
             "@kirocrew-core/resource_status",
             "@kirocrew-core/list_sessions",
             "@kirocrew-core/session_ledger_read",
@@ -482,6 +488,8 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         )
         assert "keep only the entries whose item is currently `status: done`" in ref
         assert "Never pipe the unfiltered document" in ref
+        assert "(no `compact`, `item_id`, `state` or `since`)" in ref
+        assert "Keep an entry only when a row in that read has its `item_id`" in ref
 
     def test_prompt_and_skill_settle_a_pass_with_one_write(self, tmp_path, monkeypatch):
         """A pass is recorded and closed by one ``close`` that carries the verdict,
@@ -586,7 +594,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             assert "goal_concurrency_cap_reached" in text
             assert "concurrency_cap=<N>" in text
             assert "`resource_status` decides the wave" in text
-            # Whole words, so "at most 600 characters" elsewhere is not the old bound.
+            # Whole words.
             words = [w.strip(".,;:()`*") for w in text.split()]
             triples = {tuple(words[i : i + 3]) for i in range(len(words) - 2)}
             assert ("at", "most", "6") not in triples
@@ -673,13 +681,24 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             assert "only the plan text moves now" not in text
 
     def test_the_worker_splits_independent_parts_and_reports_a_large_line(self):
-        """A worker runs independent read-only or one-PR parts with a bounded bare
-        ``spawn_run`` batch, and hands a line that needs its own PR back as a
-        ``question`` the conductor decides, never as a person's ask."""
-        worker = " ".join(agent._WORKER_SYSTEM_PROMPT.split())
-        assert "one `spawn_run(tasks=[...])` batch: at most 3 tasks" in worker
-        assert "spawned bare (no `agent`) with `model` pinned" in worker
-        assert "report `question` without `needs_human`" in worker
+        """A worker hands independent parts to sub-agents and hands a line that needs
+        its own PR back as a ``question`` the conductor decides, never as a person's
+        ask. Parts are independent by the result question; readers run freely, and no
+        two writers share a file or a checkout (one checkout is one git index, under
+        either sub-agent tool). The rule names no tool: under the ``kas_subagents``
+        preview the worker's ``spawn_run`` is switched off for the engine's own tool,
+        and each tool's own description carries how to call it."""
+        rule = agent._LEDGER_WORKER_RULES["split_line"]
+        flat = " ".join(rule.split())
+        assert (
+            "neither needs the other's result; readers run freely,"
+            " no two writers share a file or a checkout." in flat
+        )
+        assert "Hand such parts to sub-agents at once" in flat
+        assert "report `question` without `needs_human`" in flat
+        for tool in ("spawn_run", "spawn_sub_agents", "invoke_sub_agent"):
+            assert tool not in rule, tool
+        assert rule in agent._WORKER_SYSTEM_PROMPT
 
     def test_prompt_names_its_own_skill_and_not_the_deprecated_alias(self, tmp_path, monkeypatch):
         """The procedure lives in ``goal-conductor``. ``goal-ledger-conductor`` is a
@@ -814,8 +833,14 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "report",
             "tool_search",
             "@kirocrew-core/monitor_update",
+            "@kirocrew-core/monitor_watch",
+            "@kirocrew-core/monitor_inspect",
+            "@kirocrew-core/monitor_stop",
             "@kirocrew-core/autonudge_stop",
             "@kirocrew-core/wait",
+            "@kirocrew-core/schedule",
+            "@kirocrew-core/list",
+            "@kirocrew-core/cancel",
             "@kirocrew-core/resource_status",
             "@kirocrew-core/list_sessions",
             "@kirocrew-core/session_ledger_read",
@@ -856,12 +881,18 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         core_resources = [
             "kirocrew-core/ask_question",
             "kirocrew-core/autonudge_stop",
+            "kirocrew-core/cancel",
+            "kirocrew-core/list",
             "kirocrew-core/list_sessions",
+            "kirocrew-core/monitor_inspect",
             "kirocrew-core/monitor_start",
+            "kirocrew-core/monitor_stop",
             "kirocrew-core/monitor_update",
+            "kirocrew-core/monitor_watch",
             "kirocrew-core/nothing_to_do",
             "kirocrew-core/reset_conversation",
             "kirocrew-core/resource_status",
+            "kirocrew-core/schedule",
             "kirocrew-core/select_crew",
             "kirocrew-core/send_message",
             "kirocrew-core/send_notification",
@@ -933,7 +964,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert data["permissions"] == {"rules": []}
         assert data["allowedTools"] == []
 
-    def test_the_permissions_field_is_gated_on_the_installed_kiro_cli(self, tmp_path, monkeypatch):
+    def test_the_permissions_field_ignores_the_installed_kiro_cli(self, tmp_path, monkeypatch):
         """Written on an accepting release, withheld on a refusing or unknown one.
 
         The generated conductor spec gates its ``permissions`` write on the
@@ -951,9 +982,11 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         )
         assert accepting["allowedTools"], "the grant list is never withheld"
 
+        # No harness runs kiro-cli, so an old or unknown one left installed is not
+        # a reader: the block is written whatever it reports.
         for refusing in ("refuses", "unknown"):
             data = self._install(tmp_path, monkeypatch, cli_version=refusing)
-            assert "permissions" not in data, f"{refusing} CLI must get no block"
+            assert data["permissions"] == accepting["permissions"]
             assert data["allowedTools"], "the grant list is never withheld"
 
     def test_withholding_a_grant_is_audit_logged(self, tmp_path, monkeypatch):
@@ -1013,8 +1046,14 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "tool_search",
             "@kirocrew-core/monitor_start",
             "@kirocrew-core/monitor_update",
+            "@kirocrew-core/monitor_watch",
+            "@kirocrew-core/monitor_inspect",
+            "@kirocrew-core/monitor_stop",
             "@kirocrew-core/autonudge_stop",
             "@kirocrew-core/wait",
+            "@kirocrew-core/schedule",
+            "@kirocrew-core/list",
+            "@kirocrew-core/cancel",
             "@kirocrew-core/resource_status",
             "@kirocrew-core/list_sessions",
             "@kirocrew-core/session_ledger_read",
@@ -1079,6 +1118,12 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "`session_stop` (it discards the target's in-flight work), `execute_bash`"
             " and every other core tool prompt"
         ) in text
+        # Its list of core verbs is the spec's own, name for name.
+        verbs = re.search(r"these `@kirocrew-core` verbs only: (.+?)\. ", text)
+        assert verbs is not None
+        assert {f"@kirocrew-core/{verb}" for verb in re.findall(r"`(\w+)`", verbs[1])} == set(
+            agent._CONDUCTOR_CORE_GRANTS
+        )
         # The checks run as granted tools; only their shell fallback prompts.
         assert "`accept_eval` tool" in text
         assert "so every shell call prompts" in text

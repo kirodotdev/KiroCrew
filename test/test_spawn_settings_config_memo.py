@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import load_memo, paths
 from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
 from kiro_crew.llm_helpers_parts.model_fallback import configured_fallback_chain
@@ -62,7 +63,7 @@ def _write_config(home: Path, agent: dict) -> None:
     """Replace ``config.json`` the way an editor does: stage a file, then rename it over."""
     staged = home / "config.json.tmp"
     staged.write_text(json.dumps({"agent": agent}), encoding="utf-8")
-    staged.replace(home / "config.json")
+    replace_with_retry(staged, home / "config.json")
 
 
 def _warm(home: Path, **agent) -> None:

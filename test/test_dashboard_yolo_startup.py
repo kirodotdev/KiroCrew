@@ -54,7 +54,7 @@ def test_declared_yolo_does_not_expire() -> None:
     # Drive time past every deadline that would end it.
     base = time.monotonic()
     with patch(
-        "kiro_crew.safety_override.time.monotonic",
+        "kiro_crew.platform_compat.deadline_now",
         return_value=base + SafetyOverride._MAX_TTL + 3600,
     ):
         assert so.is_active() is True, "declared YOLO must not expire"
@@ -213,11 +213,11 @@ def test_gateway_approval_yolo_is_refused_when_its_audit_fails() -> None:
 
 def test_gateway_approval_yolo_expires_at_the_time_cap(monkeypatch) -> None:
     """``yolo_max_seconds`` turns the flag's grant into a timed one that lapses."""
-    from kiro_crew import safety_override_grant
+    from kiro_crew import platform_compat
     from kiro_crew.testing.clock import ManualClock
 
     clock = ManualClock()
-    clock.install(monkeypatch, safety_override_grant)
+    monkeypatch.setattr(platform_compat, "deadline_now", clock.monotonic)
     with patch("kiro_crew.safety_override.yolo_ttl_cap", return_value=60):
         state = _launch("yolo")
     assert safety_override().is_permanent is False

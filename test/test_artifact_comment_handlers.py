@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp import web
 from body_stream_helpers import attach_json_body
 
 from kiro_crew import artifacts as art_mod
@@ -751,6 +753,278 @@ class TestCommentIdentityFromRequest:
         assert any("ignoring body author" in m for m in debug)
         # The claimed author string itself is not written to the log.
         assert not any("someone-else" in m for m in debug)
+
+
+def _app_req(
+    app: str = "notes",
+    *,
+    body: dict | None = None,
+    match: dict | None = None,
+    extra_marks: dict | None = None,
+) -> MagicMock:
+    """A request an installed app's own app token authenticated: token auth
+    publishes the verified app claim and the token, and no ``internal_auth``."""
+    r = _req(body=body, match=match)
+    marks = {"app": app, "auth_token": "the-app-token", **(extra_marks or {})}
+    r.get = lambda key, default=None: marks.get(key, default)
+    return r
+
+
+async def _listed(slug: str, **query: str) -> list[tuple]:
+    """The owner's GET of the comments with *query*: body, ``from_app`` and author."""
+    req = _req(match={"slug": slug})
+    req.query = query
+    resp = await h.api_artifact_comments(req)
+    assert resp.status == 200, _j(resp)
+    return [(c["body"], c["from_app"], c["author"]) for c in _j(resp)["comments"]]
+
+
+def _who(store: ArtifactStore) -> list[tuple]:
+    return [(c.author, c.is_agent, c.created_by_grant) for c in store.list_comments("doc")]
+
+
+_OWNERS = ("the owner's", False, "owner-login")
+
+
+class TestAppTokenCommentIsTheApps:
+    """A comment an installed app's own app token posts or replies with is stored
+    as the app's (``created_by_grant``), never under the owner's login: it is left
+    out of the default list, labelled ``from_app`` in the full one, and so never
+    sent to a chat as the person's feedback. The app is not refused."""
+
+    @pytest.fixture(autouse=True)
+    def owner_login(self, _floor_monkeypatch):
+        from kiro_crew.dashboard.handlers.artifacts_parts import artifact_comments as mod
+
+        _floor_monkeypatch.setattr(mod.getpass, "getuser", lambda: "owner-login")
+
+    @pytest.mark.asyncio
+    async def test_post_is_the_apps_and_left_out_of_the_default_list(self, store):
+        await _post("doc", text="the owner's")
+        resp = await h.api_artifact_post_comment(
+            _app_req(body={"text": "the app's"}, match={"slug": "doc"})
+        )
+        assert resp.status == 201, _j(resp)
+        assert _who(store) == [("owner-login", False, ""), ("app", False, "app:notes")]
+        assert await _listed("doc") == [_OWNERS]
+        # What Submit sends to a chat as the person's feedback.
+        assert await _listed("doc", exclude_resolved="1") == [_OWNERS]
+        assert await _listed("doc", include_app_comments="1") == [
+            _OWNERS,
+            ("the app's", True, "app"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_reply_is_the_apps_and_left_out_of_the_default_list(self, store):
+        root = await _post("doc", text="the owner's")
+        resp = await h.api_artifact_reply_comment(
+            _app_req(body={"text": "the app's"}, match={"slug": "doc", "comment_id": root["id"]})
+        )
+        assert resp.status == 201, _j(resp)
+        assert _who(store) == [("owner-login", False, ""), ("app", False, "app:notes")]
+        assert await _listed("doc") == [_OWNERS]
+        assert await _listed("doc", include_app_comments="1") == [
+            _OWNERS,
+            ("the app's", True, "app"),
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body, headers",
+        [
+            ({"author": "owner-login", "is_agent": True, "created_by_grant": ""}, {}),
+            # The header alone is not the verified internal transport (``internal_auth``).
+            ({}, {"X-Internal-Secret": "not-checked"}),
+        ],
+    )
+    async def test_no_body_field_or_header_changes_who_wrote_it(self, store, body, headers):
+        req = _app_req(body={"text": "the app's", **body}, match={"slug": "doc"})
+        req.headers = {"X-Session-Key": "dashboard:test", **headers}
+        resp = await h.api_artifact_post_comment(req)
+        assert resp.status == 201, _j(resp)
+        assert _who(store) == [("app", False, "app:notes")]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "claim, marks, stored",
+        [
+            # An app installed under a name that new installs refuse.
+            ("library", {}, ("app", False, "app:library")),
+            # Any other non-empty claim the gate admits on is not the person's either.
+            ("local-grant:grt_x", {"auth_token": None}, ("app", False, "app:local-grant:grt_x")),
+            # The loopback transport of an agent in an app's session, with a derived claim.
+            ("notes", {"internal_auth": True, "auth_token": None}, ("agent", True, "")),
+        ],
+    )
+    async def test_every_admitted_app_claim_is_stamped(self, store, claim, marks, stored):
+        resp = await h.api_artifact_post_comment(
+            _app_req(claim, body={"text": "hi"}, match={"slug": "doc"}, extra_marks=marks)
+        )
+        assert resp.status == 201, _j(resp)
+        assert _who(store) == [stored]
+
+    @pytest.mark.asyncio
+    async def test_mark_review_answers_an_app_token(self, store):
+        # Pinned so a change to what an app token may do on this route is a visible choice.
+        root = await _post("doc", text="root")
+        resp = await h.api_artifact_mark_review(
+            _app_req(match={"slug": "doc", "comment_id": root["id"]})
+        )
+        assert (resp.status, store.list_comments("doc")[0].status) == (200, "review")
+
+
+_CAP = 3
+
+
+class TestAppTokenCommentOnAFullArtifact:
+    """An app's comment never pushes out one it did not write: on a full artifact with
+    none of its own to drop, the request is 403 ``comment_limit_reached`` and nothing
+    is written, as on the Crew API's comment route."""
+
+    @pytest.fixture(autouse=True)
+    def small_cap(self, _floor_monkeypatch):
+        # Through the facade, which reaches every module of the family that binds it.
+        _floor_monkeypatch.setattr(art_mod, "MAX_COMMENTS_PER_ARTIFACT", _CAP)
+
+    @staticmethod
+    async def _owners(count: int) -> list[str]:
+        return [(await _post("doc", text=f"the owner's {n}"))["id"] for n in range(count)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reply", [False, True])
+    async def test_403_and_the_owners_comments_stay(self, store, reply):
+        owners = await self._owners(_CAP)
+        handler = h.api_artifact_reply_comment if reply else h.api_artifact_post_comment
+        resp = await handler(
+            _app_req(body={"text": "one more"}, match={"slug": "doc", "comment_id": owners[0]})
+        )
+        assert (resp.status, _j(resp)["code"]) == (403, "comment_limit_reached")
+        assert [c.id for c in store.list_comments("doc")] == owners
+
+    @pytest.mark.asyncio
+    async def test_another_apps_comment_is_not_pushed_out(self, store):
+        made = await h.api_artifact_post_comment(
+            _app_req("other-app", body={"text": "another app's"}, match={"slug": "doc"})
+        )
+        owners = await self._owners(_CAP - 1)
+        resp = await h.api_artifact_post_comment(
+            _app_req(body={"text": "one more"}, match={"slug": "doc"})
+        )
+        assert (made.status, resp.status) == (201, 403)
+        assert [c.id for c in store.list_comments("doc")] == [_j(made)["comment"]["id"], *owners]
+
+
+class TestAppTokenCommentStaysLocal:
+    """An app's comment or reply is stored private and never pushed to a publish
+    provider, as on the Crew API's route, so no copy of it comes back from one
+    without its grant. A dashboard caller's is pushed."""
+
+    @pytest.fixture
+    def provider(self, store, monkeypatch) -> SimpleNamespace:
+        """``doc`` published to a provider that keeps what it is sent and serves it back."""
+        from kiro_crew.artifacts import ArtifactPublication
+        from kiro_crew.publish_provider import Capability, RemoteComment
+
+        store.set_publication(
+            "doc",
+            ArtifactPublication(artifact_id="EXT1", view_url="https://x/EXT1", provider="fakeprov"),
+        )
+        held: list[RemoteComment] = []
+
+        def keep(body: str, parent: str | None = None) -> RemoteComment:
+            rid = f"r{len(held)}"
+            held.append(RemoteComment(rid, parent or rid, "a-reader", body, parent_id=parent))
+            return held[-1]
+
+        prov = MagicMock()
+        prov.capabilities.return_value = {Capability.COMMENTS_READ, Capability.COMMENTS_WRITE}
+        prov.post_comment = AsyncMock(side_effect=lambda **kw: keep(kw["body"]))
+        prov.reply_comment = AsyncMock(
+            side_effect=lambda **kw: keep(kw["body"], kw["parent_remote_id"])
+        )
+        prov.fetch_comments = AsyncMock(side_effect=lambda **kw: list(held))
+        monkeypatch.setattr(h, "get_provider", lambda name: prov)
+        monkeypatch.setattr(h, "_publish_governance_denied", lambda request, name: None)
+        return SimpleNamespace(held=held, keep=keep)
+
+    @staticmethod
+    async def _app_posts(text: str, comment_id: str = "") -> web.Response:
+        handler = h.api_artifact_reply_comment if comment_id else h.api_artifact_post_comment
+        return await handler(
+            _app_req(
+                body={"text": text, "scope": "shared"},
+                match={"slug": "doc", "comment_id": comment_id},
+            )
+        )
+
+    @staticmethod
+    def _shapes(store: ArtifactStore) -> list[tuple]:
+        return [
+            (c.origin, c.scope, c.sync_state, c.target_external_id, bool(c.created_by_grant))
+            for c in store.list_comments("doc")
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("teammate", [False, True])
+    async def test_a_dashboard_callers_shared_comment_and_reply_are_pushed(
+        self, store, provider, monkeypatch, teammate
+    ):
+        # A Shared Crew teammate is a dashboard session the owner gate admits.
+        monkeypatch.setattr(h, "require_owner_dashboard_request", AsyncMock(return_value=None))
+        req = (lambda **kw: _app_req("", **kw)) if teammate else _req
+        root = await h.api_artifact_post_comment(
+            req(body={"text": "root", "scope": "shared"}, match={"slug": "doc"})
+        )
+        resp = await h.api_artifact_reply_comment(
+            req(body={"text": "re"}, match={"slug": "doc", "comment_id": _j(root)["comment"]["id"]})
+        )
+        assert (root.status, resp.status) == (201, 201)
+        assert [(rc.body, rc.parent_id) for rc in provider.held] == [("root", None), ("re", "r0")]
+        assert self._shapes(store) == [
+            ("fakeprov:r0", "shared", "synced", "EXT1", False),
+            ("fakeprov:r1", "shared", "synced", "EXT1", False),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_an_apps_shared_comment_and_reply_are_stored_private_and_not_pushed(
+        self, store, provider
+    ):
+        provider.keep("a reader's")
+        await _listed("doc")  # the fetch-on-view mirrors the reader's comment in
+        (mirror,) = store.list_comments("doc")
+        for resp in (await self._app_posts("root"), await self._app_posts("re", mirror.id)):
+            assert (resp.status, _j(resp)["comment"]["sync_state"]) == (201, "local_only")
+        assert [rc.body for rc in provider.held] == ["a reader's"]
+        assert self._shapes(store)[1:] == [("local", "private", "local_only", None, True)] * 2
+
+    @pytest.mark.asyncio
+    async def test_a_refused_comment_on_a_full_artifact_reached_no_provider(
+        self, store, provider, monkeypatch
+    ):
+        monkeypatch.setattr(art_mod, "MAX_COMMENTS_PER_ARTIFACT", 1)
+        await _post("doc", text="the owner's")
+        assert (await self._app_posts("the app's")).status == 403
+        assert provider.held == []
+
+    @pytest.mark.asyncio
+    async def test_a_comment_the_cap_dropped_does_not_come_back_as_a_persons(
+        self, store, provider, monkeypatch
+    ):
+        monkeypatch.setattr(art_mod, "MAX_COMMENTS_PER_ARTIFACT", 1)
+        for text in ("the app's first", "the app's second"):
+            assert (await self._app_posts(text)).status == 201
+        assert await _listed("doc") == []
+        assert await _listed("doc", include_app_comments="1") == [("the app's second", True, "app")]
+
+    @pytest.mark.asyncio
+    async def test_no_provider_reply_to_an_apps_comment_is_listed_as_a_thread(
+        self, store, provider
+    ):
+        assert (await self._app_posts("the app's")).status == 201
+        # A reader of the published copy replies to every comment the provider holds.
+        for rc in list(provider.held):
+            provider.keep("a reader's reply", rc.remote_id)
+        assert await _listed("doc") == []
 
 
 class TestCommentLifecycleEvents:

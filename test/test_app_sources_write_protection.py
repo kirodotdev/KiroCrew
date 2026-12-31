@@ -1,10 +1,11 @@
 """App-sources checkouts are write-protected against agent tools.
 
 ``~/.kiro/crew/app-sources/{name}`` is the persistent registry checkout an install
-or update clones, builds and copies from; the gateway runs the installed copy under
-``apps/{name}/``. Writes must be refused at the agent file-edit gate; reads must
-keep working, because app source carries no secret and the dashboard file
-viewer, knowledge indexing and ordinary debugging all read it.
+or update clones, builds and copies from; the gateway runs a gateway-managed app's
+installed copy under ``apps/{name}/``, and a self-managed app's ``openCommand`` may
+start code from the checkout. Writes must be refused at the agent file-edit gate;
+reads must keep working, because app source carries no secret and the dashboard
+file viewer, knowledge indexing and ordinary debugging all read it.
 """
 
 from __future__ import annotations

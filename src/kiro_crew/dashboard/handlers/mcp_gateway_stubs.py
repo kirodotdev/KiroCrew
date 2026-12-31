@@ -327,8 +327,8 @@ async def _apply_deferred_stubs(request: web.Request) -> web.Response:
 
     Writes nothing: each write it covers was recorded by its own request. It
     brings the broker to the saved set (``_apply_mcp_stub`` with no
-    ``launch_approved``), so it restarts only when that set differs from what
-    the broker serves. Under ``_MCP_GATEWAY_APPLY_LOCK``, so it queues behind a
+    ``launch_approved``), so it changes something only when that set differs from
+    what the broker serves. Under ``_MCP_GATEWAY_APPLY_LOCK``, so it queues behind a
     write still in flight.
     """
     state: DashboardState = request.app["state"]
@@ -446,10 +446,11 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
     ``{"names": ["a-mcp", "b-mcp"], "stub": true}`` for several.  Adds or
     removes those names from ``mcp_gateway.stub_servers`` in config.json
     (same config lock + atomic write as the enable toggle).  The change is
-    applied at once by restarting the broker, never the gateway
-    (``mcp_broker._apply_mcp_stub``); a chat already open picks a newly routed
-    server up when it restarts, because its MCP toolset is fixed at
-    ``session/new``.  With no gateway wired into this process the allowlist is
+    applied at once to the running broker, which is restarted only when it cannot
+    take the change in place; the gateway never is
+    (``mcp_broker._apply_mcp_stub``). A chat already open picks a newly routed
+    server up at its next turn, or when it is reset after its turn, by its
+    backend.  With no gateway wired into this process the allowlist is
     persisted only and the answer carries ``restart_required``.
 
     The batch form exists because the UI's "toggle all" would otherwise issue
@@ -485,9 +486,9 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
     its plan; ``expected_launch`` still independently checks freshness.
 
     ``defer_apply: true`` (single form, ``stub: true``) records the write and
-    skips the broker restart and chat reset, answering ``apply_deferred``. A
+    skips the broker change and chat reset, answering ``apply_deferred``. A
     later ``{"apply": true}``, sent alone, applies every write deferred before
-    it at once, so one gesture that shares N servers restarts the broker once.
+    it at once, so one gesture that shares N servers changes the broker once.
     """
     # Body-scope import, like the sibling gates in this package
     # (``connections.py``, ``mcp_apps.py``, ``files.py``): ``source_providers``
@@ -724,6 +725,28 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
             {"error": "invalid expected_entry", "code": "expected_entry_invalid"}, status=400
         )
 
+    # A remote server the gateway shares has no launch: its switch back on needs no approval.
+    if stub is True and not batch and cwd_answer is None:
+        from kiro_crew.mcp_gateway import remote_share
+
+        remote_rows = await asyncio.to_thread(_collect_server_rows)
+        kept = await asyncio.to_thread(folder_use.edition_per_chat, names)
+        if name in remote_rows and remote_share.row_shareable(name, remote_rows[name], kept):
+            from kiro_crew.dashboard.handlers.mcp_remote_share_switch import drop_remote_opt_out
+
+            # The shortcut is for an unpinned toggle only. A confirmation pins a launch
+            # that was shown, and the declaration is a remote one now: refused as stale.
+            if expected_launch is not None:
+                _log_stub_rejection("launch_changed_since_display")
+                return web.json_response(
+                    {
+                        "error": "the launch changed after it was shown; refresh before approving",
+                        "code": "launch_changed_since_display",
+                    },
+                    status=409,
+                )
+            return await drop_remote_opt_out(request, name)
+
     # The toggle approves a NAME; what that name launches is approved by content
     # (``mcp_gateway.launch_approval``). Resolve it NOW, from the inputs the
     # gateway's own rewrite reads, and approve exactly that: the rewrite that
@@ -744,6 +767,8 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
     # Read with the scan the write is bound to, like the roots facts: the
     # rewriter keeps these names per chat on every start.
     labelled = declarations.labelled_among(names)
+    # The rewriter keeps these per chat on every start too.
+    edition_kept = await asyncio.to_thread(folder_use.edition_per_chat, names)
     gw_cfg = (await asyncio.to_thread(KiroCrewConfig.load)).mcp_gateway
     folder_free = await asyncio.to_thread(folder_use.edition_folder_free)
     asked_roots = await asyncio.to_thread(folder_use.roots_requesting, gw_cfg.socket_path)
@@ -795,9 +820,27 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
             status=409,
         )
 
-    # The label first: it keeps the server per chat whatever the folder
-    # answer, so the roots refusal's folder question could not help.
-    refusal = _label_refusal() or _roots_refusal()
+    def _edition_refusal() -> web.Response | None:
+        # Same reason as the label: an override recorded here would approve a
+        # launch the rewriter never shares.
+        if not stub or resolve_eligibility or not edition_kept:
+            return None
+        _log_stub_rejection("edition_per_chat")
+        return web.json_response(
+            {
+                "error": (
+                    "this edition keeps this server in each chat, so it is never "
+                    "shared. Nothing was changed."
+                ),
+                "code": "edition_per_chat",
+            },
+            status=409,
+        )
+
+    # The label and the edition's list first: each keeps the server per chat
+    # whatever the folder answer, so the roots refusal's folder question could
+    # not help.
+    refusal = _label_refusal() or _edition_refusal() or _roots_refusal()
     if refusal is not None:
         return refusal
     launches: dict[str, list[Any]] = {}
@@ -816,7 +859,7 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
             )
         declarations = await asyncio.to_thread(_folder_declarations)
         labelled = declarations.labelled_among(names)
-        refusal = _label_refusal() or _roots_refusal()
+        refusal = _label_refusal() or _edition_refusal() or _roots_refusal()
         if refusal is not None:
             return refusal
         over_cap = [n for n in names if n in getattr(launches, "over_cap", ())]
@@ -1033,8 +1076,9 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
             # answered ``not_used``.
             if declarations.folder_users((name,), folder_free, answers, bindings):
                 return False
-            # And a server that opted into the per-session label, on every start.
-            if declarations.labelled_among((name,)):
+            # And a server that opted into the per-session label, or that the
+            # edition keeps per chat, on every start.
+            if declarations.labelled_among((name,)) or name in edition_kept:
                 return False
             return not declarations.per_chat((name,), asked_roots, folder_free, answers, bindings)
 
@@ -1067,13 +1111,14 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
                 return data
             written = list(names)
             if stub:
-                # Peeled before the folder filter, so a labelled server is
-                # reported for the label rather than as an unanswered folder.
+                # Peeled before the folder filter, so a labelled or edition-kept
+                # server is reported for that rather than as an unanswered folder.
                 label_skipped = [n for n in written if n in labelled]
                 if label_skipped and not resolve_eligibility:
                     refused["code"] = "session_label"
                     return None
-                written = [n for n in written if n not in labelled]
+                edition_skipped = [n for n in written if n in edition_kept and n not in labelled]
+                written = [n for n in written if n not in labelled and n not in edition_kept]
                 # Routing runs the server in one fixed folder outside the
                 # project, so only a server the operator said does not use the
                 # folder is routed. Read here, under the lock, from the same deep
@@ -1106,6 +1151,7 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
                 written = [n for n in written if n not in unconfirmed]
                 resolved["cwd_skipped"] = [
                     *({"name": n, "reason": "session_label"} for n in label_skipped),
+                    *({"name": n, "reason": "edition_per_chat"} for n in edition_skipped),
                     *({"name": n, "reason": "cwd_unconfirmed"} for n in unconfirmed),
                 ]
             if resolve_eligibility and stub:
@@ -1288,10 +1334,12 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
             applied = {"applied": False, "restart_required": False, "apply_deferred": True}
         elif apply is not None and not nothing_written:
             try:
-                # An answer that adds a routed name restarts the broker even when
-                # the configured set is unchanged: only roots kept it per chat.
+                # An answer that adds a routed name is applied even when the
+                # configured set is unchanged: only roots kept it per chat.
+                approved_now = stub is True or bool(resolved.get("routing_added"))
                 applied = await apply(
-                    launch_approved=stub is True or bool(resolved.get("routing_added"))
+                    launch_approved=approved_now,
+                    servers=(decided or names) if approved_now else (),
                 )
             except Exception as exc:
                 sel().log_api_access(

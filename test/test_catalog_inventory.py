@@ -12,6 +12,7 @@ import pathlib
 from typing import Any
 
 import pytest
+from apps_registry_helpers import CommunicatedProc
 
 from kiro_crew.apps import official_catalog as oc
 from kiro_crew.apps import registry as reg
@@ -1518,7 +1519,7 @@ class TestAFailedInstallRestoresThePreviousCheckout:
         def boom(*a, **k):
             raise OSError("locked")
 
-        monkeypatch.setattr(pathlib.Path, "rename", boom)
+        monkeypatch.setattr(reg, "rename_with_retry", boom)
         logs: list[str] = []
         reg._restore_moved_aside(aside, pkg, logs, "the install step failed")
         assert (aside / "my-edit.py").exists(), "the copy must survive for manual recovery"
@@ -1571,7 +1572,7 @@ class TestRestorationIsScopedToSameRepositoryMoves:
         monkeypatch.setattr(reg, "_clone_origin_url", _async_return("https://other.example/x"))
 
         async def fake_clone(*a, **k):
-            class _P:
+            class _P(CommunicatedProc):
                 returncode = 0
 
                 async def communicate(self):

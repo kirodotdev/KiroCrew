@@ -22,13 +22,16 @@ import { useOpenKiroSignIn } from '../developer/useOpenKiroSignIn'
 import { DecisionsHostedKeyField } from './DecisionsHostedKeyField'
 import {
   DECISIONS_PROVIDER_QUERY_KEY,
+  DECISIONS_RUNTIME_QUERY_KEY,
   PRESET_HOSTED,
   PRESET_NONE,
+  RUNTIME_BUSY,
   allModelsRefused,
   isRefusedHostedDefault,
   isRefusedSageMaker,
   providerPermitted,
   savedEntryNotAnswering,
+  refreshDecisionsReads,
   stillSendingSentence,
 } from './decisionsProviderQuery'
 
@@ -216,8 +219,6 @@ function SageMakerFields({
 const RAM_REPORT_SLACK_GB = 1.5
 /** How often the card re-reads the runtime while a model is being prepared. */
 export const RUNTIME_POLL_MS = 2000
-/** States in which the runtime is still working toward `running`. */
-const RUNTIME_BUSY = new Set(['downloading', 'installing', 'starting'])
 
 export { DECISIONS_PROVIDER_QUERY_KEY, PRESET_NONE }
 
@@ -437,7 +438,7 @@ export function DecisionsProviderPicker({
   // read, so nothing is polled on a gateway that is not preparing anything.
   const providerBusy = RUNTIME_BUSY.has(providerQ.data?.runtime?.state ?? '')
   const runtimeQ = useQuery<DecisionsLocalRuntimeData>({
-    queryKey: [...DECISIONS_PROVIDER_QUERY_KEY, 'runtime'],
+    queryKey: DECISIONS_RUNTIME_QUERY_KEY,
     queryFn: () => api.getDecisionsLocalRuntime(),
     enabled: providerBusy,
     retry: false,
@@ -470,12 +471,7 @@ export function DecisionsProviderPicker({
     },
     // The endpoint moved, so the consent row's "sent to" line and the config read
     // both change with it.
-    onSettled: () =>
-      Promise.all([
-        qc.invalidateQueries({ queryKey: DECISIONS_PROVIDER_QUERY_KEY }),
-        qc.invalidateQueries({ queryKey: ['decisionsConsent'] }),
-        qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }),
-      ]),
+    onSettled: () => refreshDecisionsReads(qc),
   })
   const removeMut = useMutation({
     mutationFn: (id: string) => api.removeDecisionsLocalModel(id),
@@ -839,8 +835,9 @@ export function DecisionsProviderPicker({
           disabled={frozen || saveMut.isPending || blockedId(PRESET_SAGEMAKER)}
           available={sageMakerAvailable}
           // Only once saved, and only while the fields still show that saved
-          // endpoint: an unsaved draft is not "this endpoint" yet.
-          notSending={!consentOn && data.active === PRESET_SAGEMAKER && sameSageMaker(smValue, data.sagemaker)}
+          // endpoint: an unsaved draft is not "this endpoint" yet. Not where the administrator
+          // refuses it: the step the line gives, turning the switch on, is held there.
+          notSending={!consentOn && !blockedId(PRESET_SAGEMAKER) && data.active === PRESET_SAGEMAKER && sameSageMaker(smValue, data.sagemaker)}
         />
       )}
       {entries.filter(e => e.position !== 'first').map(entryOption)}

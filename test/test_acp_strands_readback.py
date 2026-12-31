@@ -51,6 +51,31 @@ def test_a_successful_or_missing_session_new_answer_quotes_nothing() -> None:
     assert readback.session_new_error(b"", _SESSION_ID) == ""
 
 
+def test_a_marker_module_is_the_same_file_whatever_its_case() -> None:
+    """The plugin reports __file__'s on-disk case; the sealed path is normcased.
+
+    Windows folds the case (``/Sealed/Agent.py`` -> ``\\sealed\\agent.py``); Linux
+    and macOS keep the spelling, as ``os.path.normcase`` does there.
+    """
+    marker = {"module": "/Sealed/Agent.py", "plugin": strands_mod.STRANDS_GATE_NAME}
+    assert strands_mod._same_file_marker(marker) == {
+        "module": os.path.normcase("/Sealed/Agent.py"),
+        "plugin": strands_mod.STRANDS_GATE_NAME,
+    }
+    assert strands_mod._same_file_marker(None) is None
+
+
+def test_a_marker_module_is_folded_without_being_resolved(monkeypatch) -> None:
+    """The child writes the marker, so the gateway never opens the path it names."""
+
+    def _no_resolve(*_args: object, **_kwargs: object) -> str:
+        raise AssertionError("the marker's module path was resolved")
+
+    monkeypatch.setattr(strands_mod.pi_mod, "_same_file_spelling", _no_resolve)
+    unc = r"\\attacker\share\agent.py"
+    assert strands_mod._same_file_marker({"module": unc}) == {"module": os.path.normcase(unc)}
+
+
 def test_an_error_carrying_a_credential_is_withheld() -> None:
     stdout = _answer(_SESSION_ID, {"message": f"bad key {github_classic()}"})
 
@@ -75,6 +100,38 @@ def test_the_stderr_tail_keeps_the_last_lines_and_withholds_a_credential() -> No
     leaky = "\n".join([f"token {github_classic()}", *lines]).encode()
     assert readback.stderr_tail(leaky) == STDERR_WITHHELD
     assert readback.stderr_tail(b"\n \n") == ""
+
+
+def test_a_credential_wrapped_onto_an_indented_stderr_line_is_withheld() -> None:
+    token = github_classic()
+    half = len(token) // 2
+    stderr = f"error: bad token {token[:half]}\n    {token[half:]}\n".encode()
+
+    assert readback.stderr_tail(stderr) == STDERR_WITHHELD
+
+
+def test_the_stderr_tail_spells_out_control_characters_before_its_bound() -> None:
+    assert readback.stderr_tail("a\x1b[2Kb\x07\tc\u00a0d\n".encode()) == (
+        "a\\u001B[2Kb\\u0007\\u0009c\\u00A0d"
+    )
+
+    cap = readback.READBACK_ERROR_MAX_CHARS
+    tail = readback.stderr_tail(b"\x1b" * cap + b"END\n")
+    assert tail == "\\u001B" * ((cap - 3) // 6) + "END"
+
+
+def test_the_session_new_error_spells_out_control_characters_before_its_bound() -> None:
+    details = "a\x1b[2Kb\ud800d"
+    stdout = _answer(_SESSION_ID, {"message": "Internal error", "data": {"details": details}})
+    assert readback.session_new_error(stdout, _SESSION_ID) == (
+        "Internal error: a\\u001B[2Kb\\uD800d"
+    )
+
+    cap = readback.READBACK_ERROR_MAX_CHARS
+    long_error = _answer(_SESSION_ID, {"message": "\x1b" * cap + "END"})
+    assert (
+        readback.session_new_error(long_error, _SESSION_ID) == "\\u001B" * ((cap - 3) // 6) + "END"
+    )
 
 
 def test_a_capture_keeps_a_bounded_head_or_a_tail_starting_on_a_whole_line() -> None:

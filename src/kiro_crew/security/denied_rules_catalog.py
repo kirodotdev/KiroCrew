@@ -44,8 +44,9 @@ class DeniedCommandRule:
     instead. ``description`` is written for the Settings reader, so it is not
     reused here. When a rule has a note, :func:`kiro_crew.deny_guidance.remediation_for`
     returns it in place of the category's remediation prose. It changes only
-    the refusal text, never what the rule matches. Every built-in row leaves it
-    empty. It is the field an edition rule uses to name the edition's own
+    the refusal text, never what the rule matches. A built-in row sets it only
+    when its category's prose would leave out an allowed route. It is also the
+    field an edition rule uses to name the edition's own
     sanctioned route, which the core must not name.
     """
 
@@ -1360,6 +1361,83 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "existing data on the target device."
         ),
     ),
+    # The Windows tools with the effect of mkfs, dd and a system-folder chmod. Each is
+    # matched on its argv (``argv_rules_windows``), so the pattern is the row's statement.
+    DeniedCommandRule(
+        id="local-destructive-win-format",
+        pattern="format <drive letter>:",
+        category="local-destructive",
+        description="Blocks format on a drive letter (format D:), which erases the volume.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-diskpart",
+        pattern="diskpart <fed clean, format, delete or convert>",
+        category="local-destructive",
+        description=(
+            "Blocks diskpart when the text piped into it names clean, format, delete or "
+            "convert, which erase disks and partitions. A /s script file is not read."
+        ),
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-clear-disk",
+        pattern="Clear-Disk <any arguments>",
+        category="local-destructive",
+        description="Blocks Clear-Disk, which removes every partition and volume from a disk.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-format-volume",
+        pattern="Format-Volume <any arguments>",
+        category="local-destructive",
+        description="Blocks Format-Volume, which formats a volume and erases its data.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-cipher-wipe",
+        pattern="cipher /w:<folder>",
+        category="local-destructive",
+        description="Blocks cipher /w, which overwrites free space so deleted files are gone.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-vssadmin-delete",
+        pattern="vssadmin delete shadows",
+        category="local-destructive",
+        description=(
+            "Blocks vssadmin delete, which removes Volume Shadow Copies, the restore "
+            "points of earlier file versions."
+        ),
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-wmic-shadowcopy-delete",
+        pattern="wmic shadowcopy delete",
+        category="local-destructive",
+        description="Blocks wmic shadowcopy delete, which removes Volume Shadow Copies.",
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-bcdedit-change",
+        pattern="bcdedit /set <boot setting>",
+        category="local-destructive",
+        description=(
+            "Blocks bcdedit /delete and /import, a /set that turns recovery or boot-failure "
+            "handling off, or a /set of the boot device, which can stop Windows starting."
+        ),
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-icacls-system",
+        pattern="icacls <Windows system folder> /grant",
+        category="local-destructive",
+        description=(
+            "Blocks icacls permission changes on C:\\, a Program Files folder itself, or the "
+            "Windows folder and what is under it except Windows\\Temp. Reading them still runs."
+        ),
+    ),
+    DeniedCommandRule(
+        id="local-destructive-win-takeown-system",
+        pattern="takeown /f <Windows system folder>",
+        category="local-destructive",
+        description=(
+            "Blocks takeown on C:\\, a Program Files folder itself, or the Windows folder "
+            "and what is under it except Windows\\Temp."
+        ),
+    ),
     DeniedCommandRule(
         id="reverse-shell-nc",
         pattern=_NETCAT_EXEC_PATTERN,
@@ -1494,13 +1572,20 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
         ),
         category="self-protection",
         description=(
-            "Blocks an interpreter payload that runs 'kirocrew grants approve' or 'kirocrew "
-            "grants resume' through a library call rather than as a shell command -- the "
+            "Blocks an interpreter payload that runs 'kirocrew grants approve', 'kirocrew "
+            "grants resume', 'kirocrew grants create-remote' or 'kirocrew grants "
+            "renew-remote' through a library call rather than as a shell command -- the "
             "CLI name, 'grants' and the verb as adjacent QUOTED arguments, as in "
             "`python -c \"subprocess.run(['kirocrew','grants','approve','greq_1'])\"`, or "
             "all three in one quoted string handed to a call that executes it (an "
             '`os.system` call given "kirocrew grants approve greq_1"). A quoted string with '
-            "no executing call (a regex literal, prose) is not matched."
+            "no executing call (a regex literal, prose) is not matched. A search, commit "
+            "message or pull-request text that holds the quoted words is refused too."
+        ),
+        note=(
+            "These are the machine owner's commands: tell the user the exact command to "
+            "run in their own terminal. To look for these words, use the file reading and "
+            "search tools, not a shell command."
         ),
     ),
     DeniedCommandRule(

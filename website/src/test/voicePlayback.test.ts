@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { VoicePcmPlayer, voiceBoundary, createVoiceRequestId } from '../lib/voicePlayback'
+import { VoicePcmPlayer, voiceBoundary, voiceSentences, createVoiceRequestId } from '../lib/voicePlayback'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -16,6 +16,26 @@ describe('speech boundaries', () => {
     const text = 'Value 3.14 stays intact.\n```js\nconst x = 2.0;\n```\nReady!'
     expect(voiceBoundary(text.slice(0, text.indexOf('```\nReady')), 0)).toBe(25)
     expect(voiceBoundary(text, 0)).toBe(text.length)
+  })
+  it('cuts a text at the end of each sentence and fence, keeping decimals, tables, links and clauses whole', () => {
+    expect(voiceSentences('I found three windows. Open Safari.')).toEqual(['I found three windows.', 'Open Safari.'])
+    expect(voiceSentences('你好。请继续！还有尾巴')).toEqual(['你好。', '请继续！', '还有尾巴'])
+    expect(voiceSentences('Value 3.14 stays intact.\n```js\nconst x = 2.0;\n```\nReady!')).toEqual(['Value 3.14 stays intact.', '```js\nconst x = 2.0;\n```', 'Ready!'])
+    expect(voiceSentences('  ')).toEqual([])
+    expect(voiceSentences('| Tab | Title |\n| --- | --- |\n| 1 | Notes |')).toEqual(['| Tab | Title |\n| --- | --- |\n| 1 | Notes |'])
+    expect(voiceSentences('See https://example.com/a?b=1 for it. Then go!')).toEqual(['See https://example.com/a?b=1 for it.', 'Then go!'])
+    expect(voiceSentences('Here are your tabs.\n| Tab | Title |\n| 1 | Open Notes. Then Mail |\nSee https://example.com/a?b=1 for more. Done!')).toEqual(['Here are your tabs.', '| Tab | Title |\n| 1 | Open Notes. Then Mail |', 'See https://example.com/a?b=1 for more.', 'Done!'])
+    const long = 'I opened Notes, found the list you asked for, sorted it by date, and kept the old copy'
+    expect(voiceSentences(long)).toEqual([long])
+  })
+  it('by sentence, cuts a flush only where a sentence or a table has ended, never at text still arriving', () => {
+    expect(voiceBoundary('See https://example.com/a?b', 0, true)).toBe(0)
+    expect(voiceBoundary('See https://example.com/a?b=1 for it.', 0, true)).toBe(0)
+    expect(voiceBoundary('See https://example.com/a?b=1 for it. Then', 0, true)).toBe('See https://example.com/a?b=1 for it.'.length)
+    expect(voiceBoundary('Tabs:\n| 1 | Open Notes. Then Mail |\n', 0, true)).toBe(0)
+    const table = 'Tabs:\n| 1 | Open Notes. Then Mail |\nDone'
+    expect(voiceBoundary(table, 0, true)).toBe(table.indexOf('Done'))
+    expect(voiceBoundary('One. Two. Three', 'One. '.length, true)).toBe('One. Two.'.length)
   })
   it('bounds the wait for a long clause without chopping a word', () => {
     const text = '这是需要尽快播放的内容'.repeat(7) + '，接下来'
@@ -42,8 +62,33 @@ describe('PCM streaming playback', () => {
     const playing = vi.fn()
     const error = vi.fn()
     const listener = { paused: false }
-    return { nodes, playing, error, listener, player: new VoicePcmPlayer(playing, error, () => listener.paused) }
+    const audible = vi.fn()
+    return { nodes, playing, error, listener, audible, player: new VoicePcmPlayer(playing, error, () => listener.paused, audible) }
   }
+
+  it('reports the request of the chunk that plays, not of the newest one queued', async () => {
+    const { player, nodes, audible } = setup()
+    player.enqueue(new ArrayBuffer(2), 'first')
+    player.enqueue(new ArrayBuffer(4), 'second')
+    player.enqueue(new ArrayBuffer(6), 'third')
+    await vi.waitFor(() => expect(nodes).toHaveLength(3))
+    expect(audible.mock.calls).toEqual([['first']])
+    nodes[0].onended?.()
+    expect(audible).toHaveBeenLastCalledWith('second')
+    nodes[1].onended?.()
+    nodes[2].onended?.()
+    expect(audible.mock.calls).toEqual([['first'], ['second'], ['third'], [null]])
+    player.close()
+  })
+
+  it('reports nothing playing once stopped', async () => {
+    const { player, nodes, audible } = setup()
+    player.enqueue(new ArrayBuffer(2), 'first')
+    await vi.waitFor(() => expect(nodes).toHaveLength(1))
+    player.stop()
+    expect(audible).toHaveBeenLastCalledWith(null)
+    player.close()
+  })
 
   it('schedules adjacent chunks without a media-element loading gap', async () => {
     const { player, nodes, playing, error } = setup()

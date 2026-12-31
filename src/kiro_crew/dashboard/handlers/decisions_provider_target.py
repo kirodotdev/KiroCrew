@@ -3,12 +3,17 @@
 The route (``handlers/decisions.py``) writes an endpoint, a model and a timeout,
 and takes none of them from the body: the body names a decision model by its id,
 and this module builds the three values for it. That is what keeps a URL out of
-the route.
+the route. It also holds the route's refusal of a pick ``config.local.json`` would
+override, and the runtime drive that follows the write.
 
 Split from ``handlers/decisions.py`` for its size.
 """
 
 from __future__ import annotations
+
+import asyncio
+
+from aiohttp import web
 
 
 def provider_target(body: object) -> tuple[str, str, int] | None:
@@ -55,3 +60,52 @@ def provider_target(body: object) -> tuple[str, str, int] | None:
     else:
         port = free_port(model.default_port)
     return local_models.endpoint_for(port), model.model, model.timeout_ms
+
+
+async def overlay_refusal(request: web.Request, endpoint: str) -> web.Response | None:
+    """409 when ``config.local.json`` sets the address or model this switch writes.
+
+    Nothing is written and no runtime is started: the overlay merges over
+    ``config.json``, so the pick would not take effect (the Settings save's answer,
+    ``core_config_patch``). A ``timeout_ms`` it sets leaves the pick in force, so
+    that key does not refuse. "No model" uses no model, so only an endpoint the
+    overlay sets keeps it from taking effect. ``None`` when nothing refuses.
+    """
+    from kiro_crew.config.loader import overlay_pins
+    from kiro_crew.dashboard.handlers.decisions import OP_PROVIDER_PUT, _audit
+    from kiro_crew.decisions.local_models import ENDPOINT_NONE
+
+    for leaf in ("endpoint",) if endpoint == ENDPOINT_NONE else ("endpoint", "model"):
+        if await asyncio.to_thread(overlay_pins, "decisions", "provider", leaf):
+            await _audit(
+                request,
+                operation=OP_PROVIDER_PUT,
+                outcome="denied",
+                error="config_overlay_owned",
+                resources=f"decisions.provider.{leaf}",
+            )
+            return web.json_response(
+                {
+                    "error": f"decisions.provider.{leaf} is set in config.local.json, which "
+                    "overrides this setting. Change or remove it there.",
+                    "code": "config_overlay_owned",
+                    "overlay_override": True,
+                },
+                status=409,
+            )
+    return None
+
+
+def _drive_runtime(endpoint: str, model: str) -> None:
+    """Run the preset the provider now names, or stop the one that ran."""
+    from urllib.parse import urlsplit
+
+    from kiro_crew.decisions import local_models
+    from kiro_crew.decisions.local_runtime import get_runtime
+
+    preset = local_models.get(local_models.active_id(endpoint, model))
+    port = urlsplit(endpoint).port
+    if preset is None or port is None:
+        get_runtime().deactivate()
+    else:
+        get_runtime().activate(preset, port)
