@@ -1,4 +1,4 @@
-+162
++146
 The Windows reading of a lone carriage return as a PowerShell statement end
 (#52034): a 121-line module holding a quoting-only PowerShell lexer (strings
 with doubling and backtick escapes, $( ) code, here-strings, comments) and the

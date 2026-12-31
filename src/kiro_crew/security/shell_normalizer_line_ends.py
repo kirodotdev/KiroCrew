@@ -14,22 +14,6 @@ _HERE_OPENER_TAIL = re.compile(r"[ \t]*[\r\n]")
 # PowerShell reads the typographic quotes as quotes too, each the same as its ASCII one.
 _SINGLE = frozenset("'\u2018\u2019\u201a\u201b")
 _DOUBLE = frozenset('"\u201c\u201d\u201e')
-# A ``#`` after these, back to a token start, is inside a plain word (``fix#12``,
-# ``core.commentChar=#``): PowerShell starts a comment only where a token starts.
-_BAREWORD = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.=:/\\+-")
-_TOKEN_START = frozenset(" \t\r\n;|&")
-
-
-def _mid_bareword(text: str, at: int) -> bool:
-    """Whether the ``#`` at *at* follows a plain word with no quote, ``$`` or escape in it."""
-    j = at - 1
-    while j >= 0 and text[j] in _BAREWORD:
-        j -= 1
-    # The word must start with a letter, as a command-mode word does: PowerShell reads
-    # one whole to the next blank, ``#`` included. One led by a digit, ``.`` or an
-    # operator can be an expression (``$a = 1+#``, ``$a =#``), where ``#`` does start
-    # a comment, so it stays one.
-    return j < at - 1 and (j < 0 or text[j] in _TOKEN_START) and text[j + 1].isalpha()
 
 
 def _here_opens(text: str, at: int) -> bool:
@@ -83,7 +67,7 @@ def _statement_cuts(text: str) -> "list[int] | None":
                 cuts.append(i)
             elif c == "`" and nxt != "\r":
                 i += 1
-            elif c == "#" and not _mid_bareword(text, i):
+            elif c == "#":
                 while i + 1 < n and text[i + 1] not in "\r\n":
                     i += 1
             elif c == "<" and nxt == "#":
