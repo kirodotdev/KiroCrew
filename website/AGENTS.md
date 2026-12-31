@@ -126,8 +126,9 @@ there needs no RFC.
   `../docs/decisions/` pins stay visible.
   Ask the questions in
   [frontend-conventions § UI copy](docs/frontend-conventions.md#ui-copy-show-dont-describe)
-  for every string you add. `src/i18n/uiCopyLength.test.ts` refuses a new
-  English value over 40 words. The blocking `AUTOSDE.yaml` rule
+  for every string you add, and write what stays by
+  [How to write UI text](docs/frontend-conventions.md#how-to-write-ui-text) there.
+  `src/i18n/uiCopyLength.test.ts` refuses a new English value over 40 words. The blocking `AUTOSDE.yaml` rule
   `ui-copy-shows-not-describes` and the UX Review lane (lens 2) check the
   rest.
 - **Typography:** no `text-xs`, and no text below 10px.
