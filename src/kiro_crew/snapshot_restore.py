@@ -1772,7 +1772,7 @@ def _restore_everything_from_rollback(
                 # recorded before the save, and a DIRECTORY at a core file's path is never
                 # saved, so the type is the evidence: this run would have created a FILE.
                 # A directory there is left and reported as a failure, not deleted.
-                if target.is_dir() and not platform_compat.is_link_or_junction(target):
+                if not platform_compat.is_link_or_junction(target) and target.is_dir():
                     if rel in CORE_FILES_FLAT:
                         failed.append(
                             f"{rel} (a directory is standing where this component's FILE "

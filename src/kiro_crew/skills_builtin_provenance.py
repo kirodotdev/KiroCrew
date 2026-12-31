@@ -113,7 +113,8 @@ def _tree_entries(
                 dirnames.remove(dname)
                 try:
                     yield rel, "link", os.readlink(entry)
-                except OSError:
+                except (OSError, ValueError):
+                    # ValueError: a WSL-made LX link, whose target Windows cannot read.
                     yield rel, "unreadable", ""
             else:
                 # Permission bits, like file modes below: a chmod on an

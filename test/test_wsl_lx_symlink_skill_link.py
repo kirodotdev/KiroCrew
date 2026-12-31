@@ -101,3 +101,57 @@ def test_reconcile_keeps_a_stale_link_whose_target_cannot_be_read(tmp_path, app_
     bridges.reconcile_app_skills("tapp", relink=False)
 
     assert namespaced.is_file() and flat.is_file()
+
+
+def test_deregister_removes_a_readable_link_when_only_its_flat_link_is_unreadable(
+    tmp_path, app_home, monkeypatch
+):
+    """Deregistration is the revoke path: a link this OS can follow must not survive it."""
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    namespaced = _skills_dir() / "tapp" / "old"
+    namespaced.parent.mkdir(parents=True, exist_ok=True)
+    platform_compat.symlink_or_junction(str(skill), str(namespaced))
+    flat = _skills_dir() / "old"
+    _stand_in_lx_links(monkeypatch, flat)
+
+    assert bridges._deregister_skills("tapp") == 1
+
+    assert not platform_compat.is_link_or_junction(namespaced) and not namespaced.exists()
+    assert flat.is_file()
+
+
+def test_the_leaf_screen_refuses_a_link_whose_target_cannot_be_read(monkeypatch):
+    from kiro_crew import hooks
+
+    leaf = os.path.join("C:\\", "Users", "u", "skills", "lx")
+    monkeypatch.setattr(platform_compat, "first_linked_ancestor", lambda _p: None)
+    monkeypatch.setattr(platform_compat, "is_link_or_junction", lambda p: str(p) == leaf)
+
+    def readlink(_p, *a, **k):
+        raise ValueError("not a symbolic link")
+
+    monkeypatch.setattr(os, "readlink", readlink)
+
+    errors: list[OSError] = []
+    assert hooks._screen_windows_links(leaf, errors) is None
+    assert errors == []
+
+
+def test_the_builtin_fingerprint_reads_an_unreadable_link_as_unreadable(tmp_path, monkeypatch):
+    from kiro_crew import skills_builtin_provenance
+
+    (tmp_path / "lx").mkdir()
+    real_is_link = skills_builtin_provenance.is_link_or_junction
+    monkeypatch.setattr(
+        skills_builtin_provenance,
+        "is_link_or_junction",
+        lambda p: Path(p).name == "lx" or real_is_link(p),
+    )
+
+    def readlink(_p, *a, **k):
+        raise ValueError("not a symbolic link")
+
+    monkeypatch.setattr(os, "readlink", readlink)
+
+    assert ("lx", "unreadable", "") in list(skills_builtin_provenance._tree_entries(tmp_path))

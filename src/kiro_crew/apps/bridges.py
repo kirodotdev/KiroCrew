@@ -213,6 +213,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _RESERVED_SKILL_DIRS,
         _cleanup_left_to_other_os,
         _deregister_skills,
+        _flat_link_points_at,
         _holds_exactly,
         _links_to,
         _register_skills,
