@@ -104,7 +104,7 @@ def hold(state: Any, slot: Any) -> str | None:
 
 def undo(state: Any, held: str | None) -> None:
     if held is not None:
-        state._wakes.stops.release(held, None)
+        state._wakes.stops.release(held, took=False)
 
 
 def drop(state: Any, slot: Any, held: str | None) -> asyncio.Task[Any] | None:
@@ -116,7 +116,7 @@ def drop(state: Any, slot: Any, held: str | None) -> asyncio.Task[Any] | None:
     wakes = state._wakes
     chat = conversation_in(held)
     ids = [job.id for job in wakes.kept_pauses(chat, off=True)] if chat is not None else []
-    if not wakes.stops.release(held, time.time()):
+    if not wakes.stops.release(held, took=True):
         return None  # The chat never had one.
     logger.info("kept pause: those of %s called off", slot.key)
 
@@ -237,7 +237,7 @@ async def _keep(
     if _calling_slot(state, session_key) is not slot or crew_pause.stopping(slot):
         return False  # The turn a person's Stop is ending still pings until it is over.
     turn, follows = slot.task, wake_rights.setter_follows(slot)
-    now = time.time()
+    now, began = time.time(), wakes.stops.now()
     own = conversation_of(slot)
     if own is not None:
         wakes.stops.expect(own.inbox)  # Before anything is awaited: a Stop from here on counts.
@@ -267,9 +267,9 @@ async def _keep(
         {"at_ts": due},
         follows=follows,
         lends=lambda: slot.task is turn and wake_rights.setter_follows(slot) == follows,
-        pause_began=now,
+        pause_began=began,
     )
-    if wakes.stops.cover(chat.inbox, now):
+    if wakes.stops.cover(chat.inbox, began):
         # A person's Stop came while it was stored. Pause all is none: Resume all brings it.
         _remove(wakes, [made["id"]], chat.tab)
         return False

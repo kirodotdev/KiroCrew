@@ -375,6 +375,28 @@ async def test_a_stop_holds_over_a_restart_when_the_store_was_busy(world, taken,
 
 
 @pytest.mark.asyncio
+async def test_a_pause_and_a_stop_in_one_tick_of_the_clock_keep_their_order(world, monkeypatch):
+    # The Windows clock can stand still for 15 ms.
+    still = SimpleNamespace(time=lambda at=time.time(): at)
+    wakes = await _start(world)
+    monkeypatch.setattr(kept_pause, "time", still)
+    monkeypatch.setattr(pause_stops, "time", still, raising=False)
+    try:
+        await _ping(world)
+        await _stop(world)
+        await _removed()
+        assert wakes._jobs_of(CHAT) == []
+        _waits_again(world, "a newer step")
+        assert (await _ping(world))["end_wait_kept"] is True
+        assert len(wakes.kept_pauses(CHAT)) == 1
+        await _stop(world)
+        await _removed()
+        assert wakes._jobs_of(CHAT) == []
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("signed", [True, False], ids=["signed", "no signing key"])
 @pytest.mark.parametrize("restart", ["never", "before the stop", "after the stop"])
 async def test_a_stop_drops_a_wake_that_waits_in_the_inbox(

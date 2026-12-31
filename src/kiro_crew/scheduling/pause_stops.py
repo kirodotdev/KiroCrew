@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
+import time
 from pathlib import Path
 from typing import Iterable
 
@@ -40,6 +42,7 @@ class PauseStops:
         #: The Stops still under way, one entry each.
         self._held: list[str] = []
         self._writing = asyncio.Lock()
+        self._last = 0.0
 
     def load(self, directory: Path) -> None:
         """Blocking."""
@@ -53,6 +56,13 @@ class PauseStops:
         for inbox, at in data.items() if isinstance(data, dict) else ():
             if isinstance(at, (int, float)):
                 self._at[inbox] = max(float(at), self._at.get(inbox, 0.0))
+                self._last = max(self._last, self._at[inbox])
+
+    def now(self) -> float:
+        """The time, and later than any time given before: a pause and a Stop within one tick
+        of the clock keep their order."""
+        self._last = max(time.time(), math.nextafter(self._last, math.inf))
+        return self._last
 
     async def save(self, directory: Path) -> None:
         """Raises ``OSError`` when the disk does not take it."""
@@ -72,13 +82,13 @@ class PauseStops:
         """A Stop begins: until :meth:`release` no kept pause of *inbox* runs."""
         self._held.append(inbox)
 
-    def release(self, inbox: str, took_at: float | None) -> bool:
-        """The Stop ended: it took at *took_at*, or not (None). Whether there is something new
+    def release(self, inbox: str, *, took: bool) -> bool:
+        """The Stop ended, and it *took* or not. Whether there is something new
         to save: not for a chat that never had a kept pause."""
         self._held.remove(inbox)
-        if took_at is None or inbox not in self._at:
+        if not took or inbox not in self._at:
             return False
-        self._at[inbox] = max(took_at, self._at[inbox])
+        self._at[inbox] = self.now()
         return True
 
     def cover(self, inbox: str, began: float) -> bool:
