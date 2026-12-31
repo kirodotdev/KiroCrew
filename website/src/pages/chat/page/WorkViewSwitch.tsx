@@ -1,4 +1,4 @@
-import { createPortal } from 'react-dom'
+import { OverlayPortal } from '../../../components/overlayRoot'
 import SegmentedControl from '../../../components/SegmentedControl'
 import { i18nT } from '../../../i18n/t'
 import { GAP_PX } from '../workLayout'
@@ -19,7 +19,8 @@ export default function WorkViewSwitch({ value, onChange, left, width }: {
   left: number
   width: number
 }) {
-  return createPortal(
+  return (
+    <OverlayPortal>
     <div
       data-testid="work-view-switch"
       className="fixed z-[70]"
@@ -39,7 +40,7 @@ export default function WorkViewSwitch({ value, onChange, left, width }: {
           ariaLabel={i18nT('components.crewLayout.element.chat')}
         />
       </div>
-    </div>,
-    document.body,
+    </div>
+    </OverlayPortal>
   )
 }
