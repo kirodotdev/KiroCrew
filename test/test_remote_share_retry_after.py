@@ -31,11 +31,14 @@ def test_an_http_date_retry_after_counts_from_the_servers_own_date():
     assert remote_share._retry_after_secs(naive, date) == 90
 
 
-def test_without_a_date_header_the_local_clock_is_the_reference():
-    assert remote_share._retry_after_secs(_date(time.time() + 600)) == pytest.approx(600, abs=5)
-    assert remote_share._retry_after_secs(_date(time.time() + 600), "junk") == pytest.approx(
-        600, abs=5
-    )
+@pytest.mark.parametrize("date", [None, "junk"])
+def test_without_a_date_header_the_local_clock_is_the_reference(date):
+    """Bounded by the clock read before and after the call, so a pause cannot fail it."""
+    until = int(time.time()) + 600  # an HTTP-date has whole seconds
+    before = time.time()
+    secs = remote_share._retry_after_secs(_date(until), date)
+    after = time.time()
+    assert until - after <= secs <= until - before
 
 
 def test_an_http_date_retry_after_holds_sends_until_that_date(monkeypatch):
