@@ -829,6 +829,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "acp/session_handle_native_children.py",
         "acp/session_handle_permissions.py",
         "acp/session_handle_turn.py",
+        # Redacts the shown input of the listing a KAS folder round becomes, as the
+        # permission builder redacts an input it renders; the event reaches people
+        # through the permission request's sinks, which are registered.
+        "acp/kas_folder_round.py",
         # Redacts the tool title of the security-event row for a call KAS approved
         # on its own; the row goes to the security event log, not to an output.
         "acp/kas_approve_for_me.py",
