@@ -1797,6 +1797,45 @@ symlink or a copy, never a hard link. Only a REGULAR FILE can carry a second har
 `link(2)` refuses a directory — so every directory leaf is outside this decision by shape
 rather than by judgement.
 
+The gateway's own readers sit outside every mask, so the dashboard file API carries the
+same rule on the descriptor it opened. `_open_checked_file`, the open prefix the file
+read, download, raw, sheet, Office preview, deck, slide, editor and diff readers share, asks `sandbox.credential_alias_refused()` whether the
+opened file is another name of a file the name check refuses, and refuses a yes as a
+sensitive path. The comparison runs only when the file may have another name: two links
+at the fstat, or the opened path gone, replaced or at two links when looked up again
+(which catches an alias unlinked between the open and the fstat). A single-link file still
+at its path costs one `lstat`. The refused files come from the read gate itself,
+`security.read_gate_disk_targets()`: `_SENSITIVE_HOME_DIRS` and the installed apps'
+credential-mask rows under every root the gate anchors them (both home spellings,
+`KIROCREW_HOME`, the adapter and kiro-cli overrides, each WSL Windows profile,
+`KIROCREW_OS_HOME`), the machine token file, and the keystone artifact parents, plus the
+spawn-time leaves. So `.local_secret`, `security_policy.json`, `~/.npmrc`, `~/.kube/config`
+and any later entry are covered with no second list, and a parity test fails when the
+gate anchors a target this list lacks. A file target matches by inode (a symlinked leaf
+such as a dotfile-managed `.env` by its referent), a directory target (`~/.ssh`, `~/.aws`,
+an app's mask directory) is walked completely, and an artifact parent's `.tmp` / `.lock`
+children are compared. Every doubt refuses: an unreadable source list, a target that
+exists but cannot be stat'ed, a directory that cannot be listed, a WSL users folder whose
+profiles could not be listed. The comparison runs on a thread of its own with a deadline
+and at most four at once, so a target on a mount that does not answer holds that thread,
+not a dashboard file worker: a comparison past its deadline, one with no free slot, or
+one whose thread cannot start leaves the file unserved with a retryable busy answer
+(`file_busy`, 503) rather than a sensitive-path refusal, and a late comparison stops at its
+next filesystem call. The check runs on the path's stat BEFORE the open, so a refused
+second name is never opened: closing any descriptor of a file drops every record lock the
+process holds on it, and a database the gateway holds open would lose its SQLite locks.
+It runs again on the opened descriptor, whose verdict decides what is served. Each refused
+path, artifact parent and scratch temp parent is matched component by component against
+its folders' entry names with the name gate's fold, so `~/.NPMRC` on a case-sensitive
+volume is a target. Artifact and temp children and the scratch index files are compared
+by identity and never walked. Refused folders are listed afresh on every read; no listing
+is kept, since a kept one would have to be proved current, so a read beside a large
+refused tree (`crew-log`) costs a walk and refuses with the busy answer past the deadline.
+The fixed WSL users folder is listed once more for this check, and that listing supplies its profiles; a failure there, or a profile link it could not resolve, refuses. A folder on a refused path that cannot be listed keeps the literal name only (#63274). Each refused path is taken as written and as it resolves, and each folder's listing keeps only the names a refused path asks for. An
+ordinary hard-linked project file shares no inode with a target and is still served. Content search (`/api/file-grep`) does not open through this prefix and
+is not covered by this check; its hits pass the name fence and the redactor. Pinned by
+`test/test_dashboard_file_read_hardlinked_credential.py`.
+
 Nothing here is silent, and that is part of the decision rather than an accident: a
 tolerated leaf is VISITED and logged, because excluding it from the walk would reproduce on
 the credential leaf exactly the silence the pass exists to end. The warnings are emitted by
