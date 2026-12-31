@@ -22,6 +22,6 @@ export function useInterruptedRowLabel(s: Slot): string {
   const remote = slotIsRemoteBound(s)
   const what = i18nT(s.interrupted_by_sign_in && !remote
     ? 'pages.chatSidebar.sign_in_needed'
-    : s.interrupted_by_error ? 'pages.chatSidebar.message_failed' : 'pages.chatSidebar.message_interrupted')
+    : s.interrupted_by_error || s.interrupted_by_sign_in ? 'pages.chatSidebar.message_failed' : 'pages.chatSidebar.message_interrupted')
   return waiting && !remote ? `${what} · ${i18nT('pages.chatSidebar.resume_all_waiting')}` : what
 }

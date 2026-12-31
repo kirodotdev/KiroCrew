@@ -40,6 +40,10 @@ describe('useInterruptedRowLabel', () => {
     expect(label({ interrupted_by_sign_in: true, interrupted_by_error: true, executor: 'remote' })).toBe('Message failed')
   })
 
+  it('keeps a remote sign-in failure label from an older gateway', () => {
+    expect(label({ interrupted_by_sign_in: true, executor: 'remote' })).toBe('Message failed')
+  })
+
   it('says it is waiting when the gateway marks the row as held by a resume run', () => {
     expect(label({ resume_waiting: true })).toBe('Message interrupted · Waiting to resume')
   })

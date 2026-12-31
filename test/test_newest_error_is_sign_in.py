@@ -62,6 +62,22 @@ def test_the_slot_summary_tells_an_error_from_a_restart_or_a_close(row, failed) 
     assert summary["interrupted_by_error"] is failed
 
 
+def test_the_slot_summary_keeps_the_cut_turn_label_after_a_wake_fails() -> None:
+    from kiro_crew.dashboard.cut_turn import cut_turn_end
+
+    slot = _ChatSlot("chat-1")
+    slot.messages = [
+        {"role": "user", "content": "hello"},
+        {"role": "error", "content": "cut", "meta": {"kind": "gateway_restart_interruption"}},
+        {"role": "inject", "content": "scheduled check", "meta": {"injectKind": "cron"}},
+        {"role": "error", "content": "Connection dropped."},
+    ]
+    assert cut_turn_end(slot.messages) == 2
+    summary = slot.to_dict()
+    assert summary["interrupted"] is True
+    assert summary["interrupted_by_error"] is False
+
+
 def test_the_cut_off_kinds_are_the_ones_a_restart_and_a_close_write() -> None:
     from kiro_crew.dashboard import cut_turn
 

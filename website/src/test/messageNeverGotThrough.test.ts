@@ -7,6 +7,7 @@ const row = (role: string, content: string, meta?: Record<string, unknown>) => (
 const ask = row('user', 'check the notes')
 const failed = (notice: string) => row('error', 'x', { notice })
 const blocked = failed('organization_blocked')
+const replay = row('inject', ask.content, { injectKind: 'user_replay' })
 const press = row('inject', '[Continue — requested by the user]\nContinue from where you left off.', { injectKind: 'recovery' })
 
 describe('messageNeverGotThrough', () => {
@@ -17,6 +18,9 @@ describe('messageNeverGotThrough', () => {
   it.each<[string, ChatMessage[], boolean]>([
     ['a session that did not start', [ask, row('error', 'x', { kind: 'session_start_failed' })], true],
     ['a second try that failed the same way', [ask, blocked, press, blocked], true],
+    ['a resend of the original message was refused again', [ask, blocked, replay, blocked], true],
+    ['work before the first refusal and a refused resend', [ask, row('tool', 'read'), blocked, replay, blocked], false],
+    ['an earlier uncertain failure and a refused resend', [ask, failed('connection_lost_give_up'), replay, blocked], false],
     ['work on an earlier message only', [ask, row('assistant', 'done'), row('user', 'and now?'), blocked], true],
     ['a reply had begun', [ask, row('assistant', 'Looking'), blocked], false],
     ['a tool had run', [ask, row('tool', 'read'), blocked], false],

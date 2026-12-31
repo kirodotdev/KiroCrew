@@ -624,7 +624,7 @@ class SlotProjection:
         # after the cut turn, failed or not, is no use of the chat: the cut turn's age counts.
         interrupted_stale = interrupted and is_interruption_stale(rows[:cut_end], time.time())
         # Ended in an error, or cut off by a restart or a close: the row says which.
-        interrupted_by_error = interrupted and newest_error_is_failure(rows)
+        interrupted_by_error = interrupted and newest_error_is_failure(rows[:cut_end])
         # The row then names the sign-in first, as the composer's hint does.
         interrupted_by_sign_in = interrupted and newest_error_is_sign_in(rows)
 

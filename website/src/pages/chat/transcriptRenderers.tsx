@@ -468,8 +468,9 @@ export function authRequiredIsNewest(messages: readonly ChatMessage[]): boolean 
 /** True when the newest error stopped the message before the agent got it: the
  *  error is one of a refused start or sign-in, and no row since the message shows
  *  work. The card and the composer then say Retry; otherwise the agent had begun,
- *  and they say Resume. A Resume press and another such error are looked through,
- *  so a second try reads the same. Any row this does not know counts as work. */
+ *  and they say Resume. A Resume press, a replay of the original message and another
+ *  such error are looked through, so a second try reads the same. Any row this does
+ *  not know counts as work. */
 export function messageNeverGotThrough(messages: readonly ChatMessage[]): boolean {
   const idx = lastErrorIndex(messages)
   if (idx < 0) return false
@@ -480,6 +481,8 @@ export function messageNeverGotThrough(messages: readonly ChatMessage[]): boolea
     const row = messages[j]
     if (row.role === 'error') {
       if (!isNeverSentNotice(row) && !isSessionStartFailed(row)) return false
+    } else if (row.role === 'inject' && row.meta?.injectKind === 'user_replay') {
+      continue
     } else if (opensTurn(row)) {
       return true
     } else if (row.role !== 'notice' && row.role !== 'system' && !isResumePress(row) && !isSystemNoticeRow(row) && !isGatewaySubagentCard(row)) {
