@@ -1233,8 +1233,6 @@ async def _route_message(
         if _stop_target != session_key and active_task is not None:
             # A guest stops only a turn they started: the thread's router task may be
             # the owner's or another person's turn, which their !stop must not end.
-            from kiro_crew.slack.events_queue import _router_task_openers
-
             if _router_task_openers.get(active_task) != sender_id:
                 active_task = None
         if has_session or active_task:
