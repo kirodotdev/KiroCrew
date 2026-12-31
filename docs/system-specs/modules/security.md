@@ -1831,7 +1831,7 @@ volume is a target. Artifact and temp children and the scratch index files are c
 by identity and never walked. Refused folders are listed afresh on every read; no listing
 is kept, since a kept one would have to be proved current, so a read beside a large
 refused tree (`crew-log`) costs a walk and refuses with the busy answer past the deadline.
-A fixed WSL users folder whose newest listing did not read every profile refuses. An
+The fixed WSL users folder is listed once more for this check, and that listing supplies its profiles; a failure there, or a profile link it could not resolve, refuses. A folder on a refused path that cannot be listed refuses too, except the folders the home sits under. Each refused path is taken as written and as it resolves, and each folder's listing keeps only the names a refused path asks for. An
 ordinary hard-linked project file shares no inode with a target and is still served. Content search (`/api/file-grep`) does not open through this prefix and
 is not covered by this check; its hits pass the name fence and the redactor. Pinned by
 `test/test_dashboard_file_read_hardlinked_credential.py`.
