@@ -78,7 +78,7 @@ export function Card({ children, className = '', ...rest }: Omit<React.Component
   const ownsY = owned.some((c) => /^(?:p|py)-/.test(c))
   const inset = [ownsX ? '' : 'px-2 md:px-5', ownsY ? '' : 'py-5'].filter(Boolean).join(' ')
   return (
-    <div className={twMerge(`card-glow border border-border bg-card rounded-lg ${inset} mb-4 animate-rise shadow-sm transition-all`, className)} {...rest}>
+    <div className={twMerge(`card-glow border border-border bg-card rounded-[var(--container-radius)] ${inset} mb-4 animate-rise transition-all`, className)} {...rest}>
       {children}
     </div>
   )

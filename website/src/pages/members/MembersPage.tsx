@@ -910,7 +910,7 @@ export default function MembersPage() {
 
       {/* DM thread */}
       {/* The Bot: its thread (header tabs and chat) and its side panel are ONE container, the way a session chat and its panel are. */}
-      <div data-container="bot" className="flex flex-1 min-w-0 min-h-0 md:bg-card md:border md:border-border md:rounded-xl md:shadow-sm md:overflow-hidden">
+      <div data-container="bot" className="flex flex-1 min-w-0 min-h-0 md:bg-card md:border md:border-border md:rounded-[var(--container-radius)] md:overflow-hidden">
       <MembersPageThreadColumn
         rosterRead={rosterRead} crewEditing={crewEditing} teamsRead={teamsRead} layout={layout}
         profileCard={profileCard} drawers={drawers} rosterView={rosterView} thread={thread}

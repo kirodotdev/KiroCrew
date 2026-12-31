@@ -247,7 +247,6 @@
    the actbar slot. */
 #activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] {
   margin: var(--g) var(--g) var(--g) 0; border-width: 1px; border-radius: 0 var(--container-radius) var(--container-radius) 0; background-color: var(--card);
-  box-shadow: var(--shadow-sm);
 }
 #activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] [data-testid="side-panel-strip"] { border-top-left-radius: 0; border-top-right-radius: var(--container-radius); }
 [data-testid="dashboard-shell"]:has(#activity-bar-slot [data-panel-docked="right"]) {
