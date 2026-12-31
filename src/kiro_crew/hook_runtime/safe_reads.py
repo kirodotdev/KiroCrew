@@ -147,7 +147,7 @@ def screen_file_path(
         # so on an untrusted UNC path the walk itself would be the probe.
         # `abspath` never strips UNC-ness, so this single screen covers the
         # expanded form too. Mirrors the both-forms screening in
-        # dashboard/handlers/themes.py::_resolve_local_source.
+        # dashboard/handlers/themes_install.py::_resolve_local_source.
         if is_unc_shape(target) and not unc_probe_allowed(target):
             return PathDecline.REFUSED
         link_read_errors: list[OSError] = []

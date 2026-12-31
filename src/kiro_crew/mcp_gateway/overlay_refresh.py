@@ -13,9 +13,15 @@ serves a broker. Three callers run their spec write as the refresh's
 ``register`` step: the app lifecycle, when it registers agents, and the
 capabilities save and the worker-kit add (``save_and_refresh_overlays`` in
 ``dashboard/handlers/agent_capabilities.py``), which ask for a rewrite only when
-the write gave a Bot that owns its file a gateway-routed server; that change
-card, or the Add abilities pane, says a restart is needed unless the refresh
-applied and its ``serving_stub_servers`` holds every such server. With no
+the write gave a Bot that owns its file a gateway-routed server. When the
+refresh did not publish every such server as a stub (it needs a target the running
+daemon does not hold), the Bot's save has the broker take those servers through the
+hook the broker registers beside the refresh
+(:func:`restart_broker_after_agent_change`): in place when it can, so every other
+server keeps running, and by a restart of the broker only when the save's preview
+named one (:func:`launches_restarting_broker`). That change card, or the Add
+abilities pane, says a gateway restart is needed only when neither brought the
+server up. With no
 broker running nothing is registered and the call does nothing: there is no
 overlay to keep current, and the next broker start builds it from scratch.
 """
@@ -24,7 +30,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Collection, Mapping
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.launch_approval import LaunchApprovals
@@ -33,6 +39,10 @@ logger = logging.getLogger(__name__)
 
 _Refresher = Callable[[Callable[[], Awaitable[bool]]], Awaitable[Any]]
 _refresher: _Refresher | None = None
+#: The running broker's ``_apply_mcp_stub``, registered beside the refresh.
+_restarter: Callable[..., Awaitable[Any]] | None = None
+#: The running broker's target map, registered beside the refresh.
+_targets: Callable[[], Mapping[str, str]] | None = None
 
 #: Fingerprint inputs a refresh is EXPECTED to differ in: the agent specs it
 #: exists to pick up, the crewmate files beside them (``mate_sources``), the
@@ -61,6 +71,12 @@ _REFRESH_VOLATILE_INPUTS = frozenset(
 )
 
 
+#: Rewrite inputs that apply with no restart and that the stub only carries, so a
+#: pass after one changed still matches the broker's start: ``agent.approval_mode``
+#: is wire ballast in the stub args (``mcp_gateway/pool.py``) that no daemon reads.
+#: Both the ``rewrite_kwargs`` key and the fingerprint key carry this name.
+LIVE_REWRITE_INPUTS = frozenset({"approval_mode"})
+
 #: Rewrite inputs that decide only WHICH servers get a stub: the routed set, and each
 #: server's "does it use the chat's folder" answer. Their whole effect on the daemon is
 #: which targets it holds, which a change of the routed set in place compares entry by
@@ -72,8 +88,10 @@ _ROUTED_SET_POLICY = frozenset({"stub_servers", "managed_control_plane", "folder
 
 
 def same_start_inputs(started: Mapping[str, Any], now: Mapping[str, Any]) -> bool:
-    """Whether two ``rewrite_kwargs`` differ at most in which servers get a stub."""
-    return _without(started, _ROUTED_SET_INPUTS) == _without(now, _ROUTED_SET_INPUTS)
+    """Whether two ``rewrite_kwargs`` differ at most in which servers get a stub and in
+    :data:`LIVE_REWRITE_INPUTS`."""
+    names = _ROUTED_SET_INPUTS | LIVE_REWRITE_INPUTS
+    return _without(started, names) == _without(now, names)
 
 
 def same_start_policy(started: Mapping[str, Any] | None, now: Mapping[str, Any] | None) -> bool:
@@ -81,17 +99,70 @@ def same_start_policy(started: Mapping[str, Any] | None, now: Mapping[str, Any] 
     never the same."""
     if started is None or now is None:
         return False
-    return _without(started, _ROUTED_SET_POLICY) == _without(now, _ROUTED_SET_POLICY)
+    names = _ROUTED_SET_POLICY | LIVE_REWRITE_INPUTS
+    return _without(started, names) == _without(now, names)
 
 
 def _without(inputs: Mapping[str, Any], names: frozenset[str]) -> dict[str, Any]:
     return {k: v for k, v in inputs.items() if k not in names}
 
 
-def set_overlay_refresher(refresher: _Refresher | None) -> None:
-    """Register (or clear, with ``None``) the running broker's overlay refresh."""
-    global _refresher
+def set_overlay_refresher(
+    refresher: _Refresher | None,
+    restarter: Callable[..., Awaitable[Any]] | None = None,
+    targets: Callable[[], Mapping[str, str]] | None = None,
+) -> None:
+    """Register (or clear, with ``None``) the running broker's overlay refresh.
+
+    *restarter* is the broker's ``_apply_mcp_stub``, which
+    :func:`restart_broker_after_agent_change` calls, and *targets* reads the target
+    map the broker's daemon serves (:func:`launches_restarting_broker`); both are
+    cleared with the refresh.
+    """
+    global _refresher, _restarter, _targets
     _refresher = refresher
+    _restarter = restarter if refresher is not None else None
+    _targets = targets if refresher is not None else None
+
+
+def launches_restarting_broker(entries: Mapping[str, object]) -> list[str]:
+    """The routed servers in *entries* the running broker can take only by a restart.
+
+    *entries* are the gateway-routed server entries a Bot's save gives its own file
+    (``routed_entries``). Empty with no broker. A preview names the broker restart
+    for these, and only then may the save run one. BLOCKING.
+    """
+    from kiro_crew.mcp_gateway.target_replace import launches_not_taken_in_place
+
+    targets = _targets
+    return launches_not_taken_in_place(targets(), entries) if targets is not None else []
+
+
+async def restart_broker_after_agent_change(
+    servers: Collection[str], *, in_place_only: bool = False
+) -> Any:
+    """Have the running broker take *servers*, routed servers an agent change gave a spec.
+
+    In place first (``_apply_mcp_stub`` with *servers* named): the daemon takes their
+    targets and every other server keeps running. When it cannot, the broker restarts
+    on the saved settings, the stop-then-start a Share press runs for an approved
+    launch: every open chat is reset at its turn end and keeps its conversation, and
+    the gateway keeps running. With *in_place_only* there is no restart, and the result
+    says the servers are not applied. Never raises. Returns the apply's result, or
+    ``None`` with no broker.
+    """
+    restarter = _restarter
+    if restarter is None:
+        return None
+    try:
+        return await restarter(
+            launch_approved=True, servers=sorted(servers), in_place_only=in_place_only
+        )
+    except Exception:  # noqa: BLE001 - the save is done; the card then names a restart
+        logger.warning(
+            "mcp-gateway: restarting the broker after an agent change failed", exc_info=True
+        )
+        return None
 
 
 async def refresh_after_agent_change(register: Callable[[], Awaitable[bool]]) -> Any:

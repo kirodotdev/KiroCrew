@@ -177,10 +177,13 @@ PERSON_REQUEST_META_KEY = "personRequest"
 #: one of them: it states a fact true when it was sent (the gateway checks that at
 #: dispatch), and a rerun would dispatch the stored text with no such check. A
 #: terminal run's row is another: what the command printed is not in it. So is the
-#: answer to an approval card: the approval was for one call, which may have run.
+#: answer to an approval card: the approval was for one call, which may have run. And
+#: a change card's outcome: the results it answered were told once, and are not in it
+#: (a restart card's note was for the moment the restart ended).
 _RERUN_INJECT_KINDS = frozenset({*GATEWAY_PROMPT_INJECT_KINDS.values(), "synthesis"}) - {
     "subagent_health",
     "terminal_run",
+    "card_result",
     "approval_answered",
 }
 

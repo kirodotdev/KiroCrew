@@ -80,7 +80,7 @@ describe('KiroSignInPrompt', () => {
     renderWithProviders(<KiroSignInPrompt />)
     const hint = await screen.findByTestId('kiro-sign-in-prompt-api-key-ignored', {}, { timeout: CHAIN_TIMEOUT_MS })
     expect(hint).toHaveTextContent(
-      'KIRO_API_KEY is set, but Kiro Agent is not using it. To sign in with the key, set agent.kas_api_key_sign_in to true and restart Kiro Crew.',
+      'KIRO_API_KEY is set, but Kiro Agent is not using it. To sign in with the key, set agent.kas_api_key_sign_in to true.',
     )
     // The sign-in stays offered beside it.
     expect(screen.getByTestId('kiro-sign-in-prompt')).toHaveTextContent('Sign in to Kiro Crew once')

@@ -1,10 +1,12 @@
 """A page too tall to see at one look is refused, before anything is saved.
 
-A drawing is measured in its picture (a fake one here: this suite needs no browser), a plain
-page by its lines. What cannot be measured opens, and a stored card is never measured again.
+A drawing and the whole card round it are measured in its picture (a fake one here: this suite
+needs no browser), a plain page by its lines. What cannot be measured opens, and a stored card is never measured again.
 """
 
 from __future__ import annotations
+
+from pathlib import Path
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -82,9 +84,9 @@ async def test_a_taller_one_leaves_no_card_and_no_draft(measured, card, phone, c
         status, reply = await _open(client, card)
         assert (status, reply["code"]) == (400, "invalid_card")
         for part in (
-            f"{phone}px on a phone",
-            f"{computer}px on a computer",
-            f"the limit is {LIMIT}px on both",
+            f"{phone}px high in the narrowest card",
+            f"{computer}px in the widest",
+            f"the limit is {LIMIT}px in both",
             f"Take out at least {max(phone, computer) - LIMIT}px",
         ):
             assert part in reply["error"]
@@ -146,6 +148,40 @@ def test_the_bot_is_told_to_mend_it_and_call_again():
         assert part in text
 
 
+WHOLE = 680  # px, as the RFC has it
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("over, status", [(decision_card_checks.DRAWN_SLACK, 200), (30, 400)])
+@pytest.mark.parametrize("width", ["phone", "computer"])
+async def test_a_low_drawing_in_a_card_that_is_too_tall_is_refused(measured, width, over, status):
+    state, app, sizes = measured
+    sizes.update(phone_card=500, computer_card=500, phone_words=130, computer_words=130)
+    sizes.update({width: 240, f"{width}_card": WHOLE + over})
+    async with TestClient(TestServer(app)) as client:
+        got, reply = await _open(client, CARD)
+        assert got == status and len(await _mine(client)) == (status == 200)
+    if status == 400:
+        for part in (
+            "the whole card is too tall",
+            f"the limit is {WHOLE}px in both",
+            "at least 30px",
+            "title and subtitle take 130px, the drawing 240px and the answers with the rest 340px",
+        ):
+            assert part in reply["error"]
+        assert "the drawing in body_html is too tall" not in reply["error"]
+
+
+def test_both_faults_are_told_at_once():
+    told = decision_card_checks.too_tall({"phone": 400, "computer": 1, "phone_card": 800})
+    assert "the drawing in body_html is too tall" in told and "the whole card is too tall" in told
+
+
+def test_the_limit_is_the_trays_own_most():
+    source = Path(__file__).parents[1] / "website/src/decisionCards/tray/constants.ts"
+    assert f"export const OPEN_MAX_H = {WHOLE}\n" in source.read_text(encoding="utf-8")
+
+
 def test_no_measure_is_no_fault():
     assert decision_card_checks.too_tall({}) == ""
 
@@ -165,7 +201,11 @@ def test_a_plain_page_is_refused_by_its_lines():
     # 26px around the code and 18px a line: 17 lines are 332px, 18 are 350px.
     assert _faults(body_html=_pre(17)) == ""
     told = _faults(body_html=_pre(18))
-    for part in ("about 350px on a phone", "an estimate from its lines", "at least 50px"):
+    for part in (
+        "about 350px high on a narrow phone",
+        "an estimate from its lines",
+        "at least 50px",
+    ):
         assert part in told
 
 
@@ -194,3 +234,4 @@ def test_a_chart_and_what_the_answers_say_are_not_measured():
 
 def test_the_tool_names_the_gateways_limit():
     assert mcp_mate_decision_cards.EVIDENCE_MAX == LIMIT
+    assert mcp_mate_decision_cards.CARD_MAX == decision_card_checks.CARD_MAX == WHOLE

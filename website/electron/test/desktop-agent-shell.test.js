@@ -282,7 +282,7 @@ test("the registrar's gate admits the panel while it is admitted, and no other w
 
 const API_METHODS = [
   "getConfig", "setConfig", "openAskApp", "onShortcut", "onSummon", "onOpenField", "reportState", "hidePanel", "passClicks",
-  "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onPanelShown", "onFirstClick", "onStopOtherVoice", "claimMic",
+  "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onPanelShown", "isPanelShown", "onFirstClick", "onStopOtherVoice", "claimMic",
   "setPanelSize", "openInApp",
 ];
 
@@ -341,6 +341,7 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
   await api.reportState({ live: true, listening: false, tray: "done" });
   await api.reportState({ live: true, tray: 3 });
   api.hidePanel("extra");
+  api.hidePanel(true);
   api.passClicks(true);
   api.passClicks("yes");
   await api.getMicStatus("extra");
@@ -352,6 +353,7 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
   for (const size of notSizes) assert.equal(await api.setPanelSize(size), false, String(JSON.stringify(size)));
   assert.equal(await api.setPanelSize({ width: 160.5, height: 140, x: 3 }), "answer:desktop-agent:panel-size");
   await api.setPanelSize({ width: 0, height: 0 }, "extra");
+  assert.equal(await api.isPanelShown("extra"), "answer:desktop-agent:is-panel-shown");
   assert.deepEqual(calls, [
     ["invoke", "desktop-agent:get-config"],
     ["invoke", "desktop-agent:set-config", { enabled: true, hotkey: "Cmd+Shift+Space" }],
@@ -362,7 +364,8 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
     ["invoke", "desktop-agent:state", { live: false, listening: false }],
     ["invoke", "desktop-agent:state", { live: true, listening: false, tray: "done" }],
     ["invoke", "desktop-agent:state", { live: true, listening: false }],
-    ["send", "desktop-agent:hide"],
+    ["send", "desktop-agent:hide", false],
+    ["send", "desktop-agent:hide", true],
     ["send", "desktop-agent:pass-clicks", true],
     ["send", "desktop-agent:pass-clicks", false],
     ["invoke", "desktop-agent:mic-status"],
@@ -371,6 +374,7 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
     ["send", "desktop-agent:claim-mic"],
     ["invoke", "desktop-agent:panel-size", { width: 160.5, height: 140 }],
     ["invoke", "desktop-agent:panel-size", { width: 0, height: 0 }],
+    ["invoke", "desktop-agent:is-panel-shown"],
   ]);
 });
 
@@ -482,6 +486,8 @@ test("main.js composes the owner after the registrar and before the first window
   assert.match(main, /trayExtraItems: \(\) => desktopAgent\?\.trayItems\(\) \|\| \[\],/);
   const quit = main.slice(main.indexOf('app.on("will-quit"'));
   assert.match(quit.slice(0, quit.indexOf("});")), /desktopAgent\?\.dispose\(\);/);
+  assert.match(main, /onTrayRemoved: \(\) => \{ void desktopAgent\?\.refresh\(\); \},/);
+  assert.match(read("window-lifecycle.js"), /tray = null;\s*onTrayRemoved\(\);/);
   assert.match(read("window-lifecycle.js"), /createCloseHideWiring\(\{[\s\S]*?trayExtraItems,[\s\S]*?\}\)/);
 });
 

@@ -41,17 +41,23 @@ def subagent_credit_parts(slots: Iterable[str]) -> tuple[dict[str, float | None]
     for slot in slots:
         parts[slot] = None
         try:
-            log_slot = _crew_log_slot(slot)
-            if not log_slot or log_slot in claimed:
-                continue
-            claimed.add(log_slot)
-            value, priming = _read_usage(log_slot)
+            log_slots = _crew_log_slots(slot)
         except Exception:
             logger.debug("usage fold unreadable for slot %s", slot, exc_info=True)
             continue
-        pending = pending or priming
-        if value is not None:
-            parts[slot] = _bucket_credits(value)
+        for log_slot in log_slots:
+            if log_slot in claimed:
+                continue
+            claimed.add(log_slot)
+            try:
+                value, priming = _read_usage(log_slot)
+            except Exception:
+                logger.debug("usage fold unreadable for slot %s", log_slot, exc_info=True)
+                continue
+            pending = pending or priming
+            credits = _bucket_credits(value)
+            if credits is not None:
+                parts[slot] = (parts[slot] or 0.0) + credits
     return parts, pending
 
 
@@ -68,6 +74,10 @@ def _read_usage(log_slot: str) -> tuple[object | None, bool]:
         return projection.read_slot_projection(log_slot, "usage", cold=False).value, False
     except projection.SlotFoldNotReady:
         pass
+    if projection.slot_fold_over_ceiling(log_slot, "usage"):
+        # Its last fold was too big to keep, so a prime would leave nothing warm to
+        # read: asking again would refold every unit on each request, for no value.
+        return None, False
     if slot_prime.schedule(log_slot, "usage", for_reader=True):
         return None, True
     if slot_prime.is_priming(log_slot, "usage"):
@@ -78,22 +88,47 @@ def _read_usage(log_slot: str) -> tuple[object | None, bool]:
         return None, False
 
 
-def _crew_log_slot(slot: str) -> str:
-    """The slot name *slot*'s crew log is filed under, or ``""`` when it has none.
+def cron_run_has_tab(key: str) -> bool:
+    """Whether a per-run cron conversation has a live or persisted tab of its own."""
+    from kiro_crew.history import ConversationLog
+    from kiro_crew.session_surface import has_dashboard_surface
+
+    return (
+        key.startswith("cron:")
+        and key.count(":") >= 2
+        and (
+            has_dashboard_surface(key)
+            or ConversationLog().get_metadata(key).get("cron_run") == "tab"
+        )
+    )
+
+
+def _crew_log_slots(slot: str) -> tuple[str, ...]:
+    """Every name with units under which *slot*'s crew logs are filed.
 
     A usage row records the session key's own spelling (``cron:<job>``, a bare
     ``chat-<n>-<epoch>``), while a crew-log writer may file the same session under
     another name (``cron-<job>`` for a cron tab). ``crew_log_slots_for`` owns that
-    list; the first name with a unit is the one the fold reads.
+    list. Outside cron its names are spellings of one conversation (a workflow result
+    tab published for a chat, then the chat's own name), so every one with units is
+    read. A cron key's later names fall back to the job tab's log, another
+    conversation when the run has a tab of its own, so a cron key reads only the
+    first name with units, excluding the job's names when the run has its own tab.
+    Existence uses the slot listing, without reading unit succession records.
     """
     from kiro_crew.crew_log import projection
     from kiro_crew.dashboard.chat_utils import crew_log_slots_for
     from kiro_crew.dashboard.handlers.usage import spend_key_for_slot
 
-    for name in crew_log_slots_for(spend_key_for_slot(slot)):
-        if projection.units_in_succession(name):
-            return name
-    return ""
+    key = spend_key_for_slot(slot)
+    job_names = crew_log_slots_for(":".join(key.split(":")[:2])) if cron_run_has_tab(key) else ()
+    names: list[str] = []
+    for name in crew_log_slots_for(key):
+        if name not in job_names and projection.session_units_for_slot(name):
+            names.append(name)
+            if key.startswith("cron:"):
+                break
+    return tuple(names)
 
 
 def _bucket_credits(value: object) -> float | None:

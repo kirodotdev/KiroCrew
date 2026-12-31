@@ -272,6 +272,7 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
                   loading={serversQ.isPending}
                   sessionReport={sessionReport}
                   renderSignIn={renderSignIn}
+                  menuItem={DropdownMenuItem}
                 />
                 {signInFailure && (
                   <>

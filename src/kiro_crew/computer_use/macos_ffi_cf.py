@@ -116,6 +116,14 @@ def cf_string_value(ref: Any) -> str:
     return buf.value.decode("utf-8", "replace")
 
 
+def cf_string_units(ref: Any) -> int:
+    """How long a CFString is in UTF-16 units. :func:`cf_string_value` ends at a NUL, and answers
+    ``""`` for what it cannot decode, so a caller that writes a text back compares with this."""
+    if not ref or not cf_is(ref, type_ids().string):
+        return 0
+    return int(_frameworks().cf.CFStringGetLength(ref))
+
+
 def cf_is(ref: Any, type_id: int) -> bool:
     """True when *ref* is non-NULL and its ``CFTypeID`` equals *type_id*.
 

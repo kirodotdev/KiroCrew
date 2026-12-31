@@ -14,7 +14,10 @@ from __future__ import annotations
 from typing import Any, Final
 
 from kiro_crew.mcp_tools import GIVEN_DOMAINS
-from kiro_crew.validation_parts.input_bounds import MAX_SCREEN_DRAW_ITEMS, MAX_SCREEN_DRAW_SECONDS
+from kiro_crew.validation_parts.input_bounds import (
+    MAX_SCREEN_CLEAR_IDS,
+    MAX_SCREEN_DRAW_ITEMS,
+)
 
 TOOL_NAMES: Final = GIVEN_DOMAINS["desktop_screen"]
 DRAW_TOOL, CLEAR_TOOL = TOOL_NAMES
@@ -86,15 +89,18 @@ def schemas() -> list[dict[str, Any]]:
                 "Write and draw on the person's screen, over every app: text, lines, arrows, "
                 "circles, boxes, freehand paths, and a ring around an element. Use it only when "
                 "the person asks you to write, draw, mark or point, or asks where something is or "
-                "how to find it on the screen. Items appear one after another, as "
-                "drawn by hand. The person's clicks go through, and your screenshots do not show "
-                "it. An action of yours on an app (any computer_* call but a read) clears the "
-                "drawing, so draw last. What is placed on an app's window goes when that window "
-                "moves or is covered, and when the person scrolls, clicks or types anywhere. The answer "
-                "says how many items are on the screen, and which were cut or refused and why. A "
-                "call adds to what is shown: clear first to start again. "
-                "Text is not written over System Settings, and nothing is drawn while a password "
-                "field has the focus or a macOS permission window is open."
+                "how to find it on the screen. Items appear one after another, as drawn by hand. "
+                "The person's clicks go through, and your screenshots do not show it. It stays "
+                "until you clear it: no click, scroll, action of yours, other chat or end of a turn "
+                "ends it. Besides screen_clear only these do: the person's Stop, Computer Use or "
+                "Ask Kiro Crew turned off, this chat closed, Kiro Crew quit, `seconds` if given, "
+                "and for an item on a display that display unplugged. Promise no more than that. "
+                "What is on an app's window moves with it, but not with a scroll in it, and is "
+                "hidden while the window is away or covered there. All is hidden while a password "
+                "field has the focus or a macOS permission window is open, and comes back (`hidden` "
+                "in the answer). Text is not written over System Settings. The answer gives the "
+                "`ids` of the new items, and says which were cut or refused and why. A "
+                "call adds to what is shown."
             ),
             "inputSchema": {
                 "type": "object",
@@ -120,9 +126,9 @@ def schemas() -> list[dict[str, Any]]:
                     "seconds": {
                         "type": "integer",
                         "minimum": 1,
-                        "maximum": MAX_SCREEN_DRAW_SECONDS,
-                        "description": "How long all that is shown stays, from now. Default 15. For "
-                        f"until cleared, give {MAX_SCREEN_DRAW_SECONDS}, the most.",
+                        "description": "Leave it out, and the items stay until cleared. Give it only "
+                        "when the person asked for a time, or for a short pointer of no use later, "
+                        "and then tell them the time.",
                     },
                 },
                 "required": ["items"],
@@ -131,7 +137,28 @@ def schemas() -> list[dict[str, Any]]:
         },
         {
             "name": CLEAR_TOOL,
-            "description": "Take everything you drew off the screen now.",
-            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            "description": (
+                "Take what you drew off the screen now, all of it or the items in `ids`. Do it when "
+                "the person says so. One they gave a time, or asked to keep, stays until then or "
+                "until they say otherwise. Clear the others by your own judgement when they no "
+                "longer help: the marked step is done, the marked thing is gone or moved, or a new "
+                "drawing replaces it. Nothing else takes them away, so when a new request begins, "
+                "think of what you drew before (your answers have the ids) and clear what does not "
+                "help any more. Not merely because a turn or an action begins. If you clear sooner "
+                "than you said, say so. It never touches another chat's drawing."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_SCREEN_CLEAR_IDS,
+                        "items": {"type": "string"},
+                        "description": "Item ids from screen_draw's answer. Without it, all.",
+                    },
+                },
+                "additionalProperties": False,
+            },
         },
     ]

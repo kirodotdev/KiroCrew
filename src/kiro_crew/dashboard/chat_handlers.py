@@ -85,9 +85,11 @@ from kiro_crew.dashboard.approve_for_me import (  # noqa: F401
     owner_allows as approve_for_me_owner_allows,
 )
 from kiro_crew.dashboard.approve_for_me import (  # noqa: F401
+    picker_shows as approve_for_me_picker_shows,
+)
+from kiro_crew.dashboard.approve_for_me import (  # noqa: F401
     profile_binds as approve_for_me_profile_binds,
 )
-from kiro_crew.dashboard.approve_for_me import reads_on as approve_for_me_reads_on  # noqa: F401
 from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 from kiro_crew.dashboard.channel_slots import channel_slot_name, note_slot_closed  # noqa: F401
@@ -486,6 +488,7 @@ from kiro_crew.dashboard.chat_api.slot_settings import (  # noqa: F401
     _save_dropping_commit_on_cancel,
     _slot_agent_autocompact_fields,
     _slot_harness_managed_backend,
+    _slot_manual_compact_unsupported_backend,
     _slot_next_agent_autocompact_default,
     _turn_timeout_body_value,
     _turn_timeout_payload,
@@ -1311,6 +1314,7 @@ _TURN_OPENING_INJECT_KINDS = frozenset(
         "resource",
         "subagent_health",
         "terminal_run",
+        "card_result",
         "approval_answered",
         "webhook",
     }
