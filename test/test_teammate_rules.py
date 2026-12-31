@@ -324,6 +324,7 @@ def test_a_similar_path_is_not_covered() -> None:
         ("agent.deepseek_env", "config.security"),
         ("agent.strands_env", "config.security"),
         ("agent.strands_providers", "config.security"),
+        ("channel_servers.webhook_wake_inbox", "config.security"),
         ("telemetry.enabled", "data_sharing.consent"),
         ("telemetry.beacon_enabled", "data_sharing.consent"),
         ("dashboard.feature_previews.workflows", None),

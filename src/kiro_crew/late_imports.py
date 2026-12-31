@@ -76,6 +76,7 @@ BEHIND_READY = (
     "kiro_crew.channel_host.wake_receiver",
     "kiro_crew.scheduling.default_store",
     "kiro_crew.dashboard.webhook_inbox",
+    "kiro_crew.dashboard.webhook_wake_inbox_boot",
     "kiro_crew.computer_use.driver_removal_migration",
     # A step before ready has loaded these in most starts; they cost nothing then.
     "kiro_crew.dashboard.crew_work",

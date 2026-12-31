@@ -1783,6 +1783,43 @@ it keeps; the time lives in cron instead of the inbox store.
   `webhook_connection` action `remove`, the one agent path that ends a connection;
   `cancel` takes no connection id and answers a `wht_` id as any unknown id. Delivery is
   not touched.
+- **Webhook messages (`channel_servers.webhook_wake_inbox`, off by default).** A choice under
+  `channel_servers.webhook_inbox`: in force only while both are on
+  (`webhook_wake_inbox_boot.switched_on`, the one test the start and its mark make). With both on,
+  `POST /api/hooks/send` writes each message for a chat or Bot to this inbox (only a local
+  `{path, account}` entry; any other takes the old path) as a `kiro.webhook.message` row
+  signed with no right (`follows=False`, `own=False`) whose `text` is a fixed line and whose
+  data names only the id, the connection's `wht_` id, its cut mark and, under
+  `held_text.HELD_KEY`, a reference of kind `webhook` to its own id. That kind is registered
+  with `held_text` as handing its rows over itself (`webhook_wake_inbox_boot.register_held`,
+  at every gateway start, whatever the switches say), so the shared readers never read, hold
+  or show such a row; one they let go with no hand-over takes its text with it, only for the
+  inbox it was kept for. The text, label,
+  frame and admission sit first in `webhooks/wake-texts.db`, hidden with the tokens
+  (`dashboard/webhook_wake_inbox.py`). The Receiver and the Bot handler hand such a row to
+  that module before anything else (`webhook_wake_inbox_boot.takes`), which settles it by
+  the webhook inbox's rules (queue card, transcript, drops, connection, bell), through the
+  one settle routine both stores use (`dashboard/webhook_settle.settle`; each store passes
+  only its text lookup, its let go, its slot opening, its is-it-this-chat test and what a
+  missing text means), and delivers
+  it with today's webhook frame and rights; the row never shares a turn (`Row.alone`), is
+  never folded or counted as a wake, and at the head of a busy chat goes in as its webhook
+  card (`Batcher._webhook_card`). The batch never drops one as already run: the chat's row
+  in memory is no proof it is saved, so the hand-over saves it before it lets the row go.
+  A row that cannot be checked (the signing key is unreadable) waits. A Bot's message
+  needs the Bot handler, so this module joins one when MCP event subscriptions did not
+  (`ensure_bot_reader`). Any wait of such a row holds only the webhook rows behind it
+  (`Row.holds_kind`, `WEBHOOK_KIND`), never a schedule, nudge loop or event of the same
+  signed kind, on the idle look, a hand-over that raised included (set aside, its tries
+  counted, parked at the last); a look in which only such a wait held a webhook row answers
+  False, so the reader retries with its short backoff. The busy look hands over only a row
+  `takes` accepts. A texts file that cannot be read is not gone: only a missing one is. With
+  its side not up and no `wake-texts.db` at all, a row ends once, recorded lost. A row
+  acked with no hand-over (`Batcher._drop`, a deleted Bot's `BotInbox._drop_all`) takes
+  its text with it (`webhook_wake_inbox_boot.texts_gone`). The connection and cut mark a
+  row is delivered under are the hidden record's; the row's unsigned copies only name it.
+  An older build shows the fixed line, untrusted. Tests: `test/test_webhook_wake_inbox.py`,
+  `test/test_wake_batch.py`.
 - **A kept pause.** The gateway sets one such one-time schedule itself: the rest of a
   conductor's `wait` that a queued message ended (`dashboard/kept_pause.py`,
   [learn-cron-dashboard](learn-cron-dashboard.md), "A conductor's kept pause"). Its job is
@@ -2658,7 +2695,15 @@ the base on.
   one-time setup is done. Show me how", linking the configuration docs' "Chat inbox for
   events" command, which names the inbox the local schedules already use
   (`schedule-wakes.db`, account `crew`); while the status read is pending or failed those
-  two rows take no "on" and show no setup line; or, on an LTS build, which starts no chat
+  two rows take no "on" and show no setup line. The webhook messages row
+  (`channel_servers.webhook_wake_inbox`) is drawn nested under the webhook inbox row as a
+  choice under it: held while that one is off ("Needs “Messages from other programs wait
+  safely for a busy chat” on", or saved on, "Saved on, but off until … is on"), the waiting-
+  updates row's pattern, and showing only that first missing step. It reads its own status,
+  `dev_switches_local_wake_inbox` (`webhook_wake_inbox_boot.local_inbox`, the test its start
+  makes: a chat inbox on this computer, the lazy default included, schedules on), and shows
+  the same setup line, once, while it is false (or, while an inbox runs on another
+  computer, "Not with this chat inbox: it works only with one on this computer."); or, on an LTS build, which starts no chat
   inbox, no webhook inbox and no quiet-time schedule, "Not in this edition: this edition
   does not run it." on the four rows that need one (1, 3, 4 and 5). An LTS row is drawn locked like the dependent row; saved
   on, it says "Not in this edition: this edition does not run it. It is still saved on;
