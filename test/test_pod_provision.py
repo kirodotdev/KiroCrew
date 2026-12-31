@@ -647,12 +647,18 @@ class TestProbePythonAgainstRealProcesses:
         assert reason is not None and reason.startswith("exit 1")
         assert f"lib{module}.so.6" in reason
 
+    @pytest.mark.parametrize("missing_ensurepip", [False, True])
     def test_an_interpreter_below_the_floor_is_refused(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, missing_ensurepip: bool, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(
-            prov, "_PROBE_SNIPPET", prov._PROBE_SNIPPET.replace("(3, 12)", "(9, 99)")
-        )
+        snippet = prov._PROBE_SNIPPET.replace("(3, 12)", "(9, 99)")
+        if missing_ensurepip:
+            snippet = (
+                "import sys, sysconfig\n"
+                "sysconfig.get_scheme_names = lambda: ('deb_system',)\n"
+                "sys.modules['ensurepip'] = None\n"
+            ) + snippet
+        monkeypatch.setattr(prov, "_PROBE_SNIPPET", snippet)
         assert prov._probe_python(sys.executable) == "older than 3.12"
 
     def test_a_missing_file_is_refused_not_raised(self, tmp_path: Path) -> None:

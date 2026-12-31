@@ -195,18 +195,20 @@ _PROBE_DROPPED_ENV = ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONHOME", "PYT
 #: does not ship, and the C extensions the gateway imports at boot. Those link
 #: libraries outside libpython (``libffi``, ``libssl``, ``libsqlite3``) that a
 #: relocatable build may find only through its launcher's library path.
-_PROBE_SNIPPET = """\
+_PROBE_SNIPPET = f"""\
 import sys
+if sys.version_info[:2] < {MIN_PYTHON!r}:
+    sys.exit(3)
 try:
     import ensurepip
 except ModuleNotFoundError as exc:
     import sysconfig
     if exc.name != "ensurepip" or "deb_system" not in sysconfig.get_scheme_names():
         raise
-    version = f"{sys.version_info.major}.{sys.version_info.minor}"
-    sys.exit(f"{exc} (apt install python{version}-venv)")
+    version = f"{{sys.version_info.major}}.{{sys.version_info.minor}}"
+    sys.exit(f"{{exc}} (apt install python{{version}}-venv)")
 import ctypes, ssl, sqlite3
-""" f"sys.exit(0 if sys.version_info[:2] >= {MIN_PYTHON!r} else 3)"
+"""
 
 
 def _python_in(venv_dir: Path) -> Path:
