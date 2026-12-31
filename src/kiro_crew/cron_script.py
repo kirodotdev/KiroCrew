@@ -223,8 +223,10 @@ def _sharing_kiro_sign_in() -> bool:
             read_config_for_update(config_path()),
             read_config_for_update(config_local_path()),
         ):
-            cron = doc.get("cron")
-            if isinstance(cron, dict) and "share_kiro_sign_in" in cron:
+            cron = doc.get("cron", {})
+            if not isinstance(cron, dict):
+                return False  # a section this read cannot interpret: off
+            if "share_kiro_sign_in" in cron:
                 value = cron["share_kiro_sign_in"]
     except ConfigReadError:
         return False
@@ -418,7 +420,11 @@ def run_script_sandboxed(
     )
     # The owner-shared model credential travels over stdin, as a grant's secrets do,
     # so it is never in the launcher's startup environment (/proc/<pid>/environ).
-    shared_key = _shared_kiro_api_key(dict(os.environ))
+    # A grant that names KIRO_API_KEY wins, so its value is the one the run scrubs, and
+    # the owner's key is not sent at all. A job env block cannot name it: the credential
+    # filter in ``_overlay_job_env`` drops it.
+    own_key = _SHARED_KEY in resolved_secret_env
+    shared_key = "" if own_key else _shared_kiro_api_key(dict(os.environ))
     key_line = json.dumps({"kiro_api_key": shared_key}) if shared_key else None
     # Every exact value this run must scrub from what it reports.
     scrub_env = {**resolved_secret_env, **({_SHARED_KEY: shared_key} if shared_key else {})}
@@ -488,7 +494,7 @@ def run_script_sandboxed(
         # Read from the byte buffer, which the text and body reads below go on from.
         f"_kc_key = json.loads(sys.stdin.buffer.readline()) if {bool(key_line)!r} else None\n"
         "if _kc_key:\n"
-        f"    os.environ[{_SHARED_KEY!r}] = _kc_key['kiro_api_key']\n"
+        f"    os.environ.setdefault({_SHARED_KEY!r}, _kc_key['kiro_api_key'])\n"
         # A granted run receives {body_b64, secrets} over STDIN, before any
         # other work: the verified bytes are executed directly (no pathname to
         # swap between verification and exec), and the secrets enter

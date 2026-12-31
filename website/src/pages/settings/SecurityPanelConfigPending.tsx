@@ -98,11 +98,14 @@ const SECURITY_RULES: ReadonlyArray<{
     key: 'agent.sandbox_allow_unsandboxed_exec',
     hint: c => c.after === true ? i18nT('pages.settings.securityPanel.configPending.hint_unsandboxed_exec') : null,
   },
-  // On, every script and command cron job gets the stored KIRO_API_KEY.
+  // On, every script and command cron job gets the stored KIRO_API_KEY. A removed
+  // value falls back to the other file's, which can be `true`, so it is named too.
   {
     file: 'config',
     key: 'cron.share_kiro_sign_in',
-    hint: c => c.after === true ? i18nT('pages.settings.securityPanel.configPending.hint_share_kiro_sign_in') : null,
+    hint: c => c.after === true || !kept(c)
+      ? i18nT('pages.settings.securityPanel.configPending.hint_share_kiro_sign_in')
+      : null,
   },
   {
     file: 'config',

@@ -226,8 +226,15 @@ def test_the_switch_is_off_by_default():
             False,
         ),
         ({"config.local.json": {"cron": {"share_kiro_sign_in": True}}}, True),
+        (
+            {
+                "config.json": {"cron": {"share_kiro_sign_in": True}},
+                "config.local.json": {"cron": None},
+            },
+            False,
+        ),
     ],
-    ids=["absent", "on", "not-a-bool", "local-turns-off", "local-turns-on"],
+    ids=["absent", "on", "not-a-bool", "local-turns-off", "local-turns-on", "local-cron-null"],
 )
 def test_the_switch_is_read_from_both_files_at_launch(_isolated_home, documents, on):
     for name, doc in documents.items():
@@ -395,3 +402,45 @@ def test_a_script_that_never_runs_kiro_cli_gets_no_key_without_the_switch(
         "def run(ctx):\n    raise Report(repr(os.environ.get('KIRO_API_KEY')))\n", tmp_path
     )
     assert result == {"status": "report", "message": "None"}
+
+
+@pytest.mark.parametrize("kind", ["script", "command"])
+def test_a_job_env_block_cannot_set_its_own_key(
+    kind, _isolated_home, monkeypatch, spawn_env, tmp_path
+):
+    """The credential-name filter drops a job's own KIRO_API_KEY, so it never
+    competes with the shared one or escapes the scrub."""
+    _store_key(_isolated_home, monkeypatch)
+    _share_key(monkeypatch, on=False)
+    env = _spawned_env(kind, spawn_env, tmp_path, job_env={"KIRO_API_KEY": "job-key"})
+    assert "KIRO_API_KEY" not in env
+
+
+def test_a_grant_that_names_the_key_wins_over_the_shared_one(_isolated_home, monkeypatch):
+    """The granted value is the one the script runs with, so it is not overridden by the
+    owner's key and stays in the scrub set."""
+    _store_key(_isolated_home, monkeypatch)
+    _share_key(monkeypatch)
+    monkeypatch.setattr(
+        cron_script,
+        "_shared_kiro_api_key",
+        lambda env: pytest.fail("the owner's key was read for a run whose grant names it"),
+    )
+    seen = {}
+
+    def fake_precheck(secret_env, pin, *a, **k):
+        seen["called"] = True
+        return {"KIRO_API_KEY": "granted-key"}, None
+
+    monkeypatch.setattr(cron_script, "_secret_env_precheck", fake_precheck)
+    monkeypatch.setattr(
+        cron_script, "popen_limited", lambda *a, **k: (_ for _ in ()).throw(OSError("no child"))
+    )
+    spec = _script("def run(ctx):\n    pass\n")
+    try:
+        run_script_sandboxed(
+            spec, "grantjob", secret_env={"KIRO_API_KEY": "kiro"}, secret_env_pin="p"
+        )
+    except OSError:
+        pass
+    assert seen.get("called")
