@@ -181,17 +181,17 @@ def test_honour_auto_approve_is_in_the_schema_registry():
     assert entry.label
 
 
-def test_honour_auto_approve_requires_a_restart():
-    """Turning it OFF must not read as retracting a grant already on disk.
+def test_honour_auto_approve_applies_with_no_restart():
+    """Turning it OFF retracts a grant already on disk at once.
 
-    The spec is rebuilt at startup, so a live true->false edit leaves the emitted
-    `autoApprove` in the file. Marking the field restart-requiring is what tells the
-    operator that, instead of leaving them to believe the bypass is closed.
+    The dashboard's config watcher rewrites the agent specs when it changes
+    (``test_config_live_tool_grants.py``), so no restart mark is needed to keep the
+    operator from believing a bypass is closed while the emitted ``autoApprove`` stays.
     """
     from kiro_crew.config import schema
 
     entry = next(e for e in schema.SCHEMA_REGISTRY if e.path == "mcp.honour_auto_approve")
-    assert entry.requires_restart is True
+    assert entry.requires_restart is False
 
 
 def test_section_is_in_the_schema_registry():
@@ -218,34 +218,18 @@ def test_distinct_from_mcp_gateway():
     assert isinstance(KiroCrewConfig().mcp, McpConfig)
 
 
-def test_the_setting_is_restart_marked():
-    """The contribution is not live for every consumer, and the mark is how the UI
+def test_a_change_restarts_the_broker():
+    """The contribution is not live for every consumer, and the part is how the UI
     says so.
 
     Resolution callers read the snapshot each call, but the broker daemon gets a PATH
-    baked by ``manager._spawn_once``, and adoption never compares PATH. That is the
-    case ``config.live._refuse_restart_marked`` names.
+    baked by ``manager._spawn_once``, and adoption never compares PATH, so a change
+    restarts the broker (the ``mcp_broker`` part), whose new daemon is spawned with it.
     """
-    from kiro_crew.config.schema import requires_restart
+    from kiro_crew.config.schema import requires_restart, restarts_component
 
-    assert requires_restart("mcp.extra_path_dirs")
-
-
-def test_a_config_applier_on_the_setting_is_refused():
-    """The mark is enforced, not decorative.
-
-    Without this the field could gain an applier that refreshes the resolution
-    snapshot while every already-spawned daemon and backend keeps the old PATH --
-    a field the UI calls boot-only and the watcher treats as hot.
-    """
-    from kiro_crew.config.live import ConfigWatch
-
-    w = ConfigWatch()
-    with pytest.raises(ValueError, match="restart-marked"):
-        w.subscribe("mcp.extra_path_dirs", callback=lambda c: None, name="bad")
-    with pytest.raises(ValueError, match="restart-marked"):
-        w.bind("mcp.extra_path_dirs", lambda v: None)
-    assert list(w.subscriptions()) == []
+    assert restarts_component("mcp.extra_path_dirs") == "mcp_broker"
+    assert not requires_restart("mcp.extra_path_dirs")
 
 
 def test_the_help_states_the_spawned_process_effect():

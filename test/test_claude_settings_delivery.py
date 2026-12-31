@@ -106,8 +106,9 @@ def test_after_a_refusal_every_envelope_starts_behind_a_launcher_that_adds_setti
 
 
 def test_a_refusal_holds_only_for_the_session_that_met_it(tmp_path, monkeypatch):
-    """Each session tries stdin itself: one refused session takes the flag, and every
-    other session, a later one included, still sends its settings over stdin."""
+    """With no named CLI to remember (test_claude_stdin_settings_memo), each session
+    tries stdin itself: one refused session takes the flag, and every other session, a
+    later one included, still sends its settings over stdin."""
     refused, other = _plain(tmp_path), _plain(tmp_path)
     assert _start_with(refused, monkeypatch, [AcpError(_FLAG_CONFLICT)]) == [False, True]
     assert _options(refused)["settingsDelivery"] == "argv"

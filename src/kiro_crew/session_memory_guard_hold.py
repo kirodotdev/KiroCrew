@@ -282,7 +282,7 @@ def _without(c: guard.Candidate, chosen: guard.Candidate) -> guard.Candidate:
     return replace(
         c,
         label=label,
-        rss_mb=sum(m.rss_mb for m in kept),
+        rss_mb=int(sum(m.rss_mb for m in kept)),
         procs=len(kept),
         members=kept,
         targets=tuple(t for t in c.targets if t not in gone),

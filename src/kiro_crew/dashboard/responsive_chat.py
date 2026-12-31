@@ -290,12 +290,14 @@ def _put_back_row(slot: Any, consumed: list[dict]) -> dict | None:
 
 def withdraw_put_backs(state: Any, slot: Any, cut_rows: set[int]) -> None:
     """Cancel each put-back whose row an edit cut, as its card's Cancel would."""
+    from kiro_crew.dashboard import decision_cards_busy
     from kiro_crew.dashboard import session_control as sc
 
     for item in [q for q in slot._queue if id(q.get("_responsive_row")) in cut_rows]:
         if item.get(PUT_BACK_KEY) and slot.queue_remove_by_id(item["id"]) is not None:
             kw = {"entry_meta": item.get("meta"), "target_slot": slot, "text": item["content"]}
             sc.notify_send_origin_discarded(state, cause=sc.SEND_DISCARD_QUEUE_CANCEL, **kw)
+            decision_cards_busy.reopen_discarded(state, [item.get("meta")])
             state.broadcast_ws("queue_cancel", {"slot": slot.key, "queue_id": item["id"]})
 
 
@@ -703,6 +705,7 @@ async def accept(
     *answers*: the wait the send answers, if it named one (``_wait_over_refusal``).
     """
     from kiro_crew.dashboard.chat_handlers import late_wait_over_refusal
+    from kiro_crew.shared_crew.send_race import ON_ACCEPTED_REQUEST_KEY
 
     state = request.app["state"]
     turn = turn_state(slot)
@@ -714,6 +717,8 @@ async def accept(
             request, state, slot, turn, message, meta, text_injected=text_injected
         )
         if steered is not None:
+            if steered.get("steered"):
+                request.pop(ON_ACCEPTED_REQUEST_KEY, None)  # it is for a turn of its own only
             return web.json_response(steered)
     # Shared Crew: a queued responsive send is admitted and charged to its
     # sender like any other queued send (``chat_send``'s queue path), and the
@@ -728,6 +733,8 @@ async def accept(
     if queued_admission.rejected:
         return queued_admission.refusal_response()
     if queued_admission.replayed:
+        # Accepted once already: what that did is not done again.
+        request.pop(ON_ACCEPTED_REQUEST_KEY, None)
         return _sc_entry.chat_replay_response(queued_admission, slot_key=slot.key)
     if (closed := await _sc_entry.refuse_if_slot_closed(state, slot, queued_admission)) is not None:
         return closed

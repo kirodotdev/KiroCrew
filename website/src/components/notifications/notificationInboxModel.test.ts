@@ -86,6 +86,12 @@ describe('buildInboxItems', () => {
       expect(items.map(i => i.id)).toEqual(['session-approval:s1'])
       expect(items[0].kind === 'attention' && items[0].attention.approval).toBeUndefined()
       expect(items[0].kind === 'attention' && items[0].attention).not.toHaveProperty('crewCard')
+      // One of them flagged: the one item of the chat says so, whichever came first.
+      const flagged: AttentionItem = { ...one('a3'), approval: { ...one('a3').approval!, safety_flagged: '1' } }
+      for (const attention of [[one('a1'), flagged], [flagged, one('a1')]]) {
+        expect(build({ slots: [slot('s1')], attention })).toMatchObject([{ attention: { safety_flagged: '1' } }])
+      }
+      expect(items[0].kind === 'attention' && items[0].attention.safety_flagged).toBeUndefined()
     })
 
   it("keeps the conductor a Crew Mode worker's request is answered with", () => {
@@ -255,7 +261,7 @@ describe("fleetSources: a Bot's sessions in the bell's inbox", () => {
   it('leaves the All Dashboards scope exactly as it was', () => {
     const slots = [thread, slot('w', { created_by: 'member-scout', mate_root: 'member-scout', pending_approval: true }),
       slot('root', { crew_mode_root: true }), slot('worker', { crew_root: 'root', pending_approval: true })]
-    expect(fleetSources(slots)).toEqual({ slots: crewModeView(slots), crewWaiting: crewWaitingApprovals(slots), mateWaiting: mateWaitingThreads(slots) })
+    expect(fleetSources(slots)).toEqual({ slots: crewModeView(slots), crewWaiting: crewWaitingApprovals(slots), mateWaiting: mateWaitingThreads(slots), flaggedBehind: {} })
     const before = buildCommandCenter({ root: null, subagents: {}, workflows: [], questions: [], approvals: [],
       slots: crewModeView(slots), crewWaiting: crewWaitingApprovals(slots), mateWaiting: mateWaitingThreads(slots) }, 0)
     expect(buildCommandCenter({ root: null, subagents: {}, workflows: [], questions: [], approvals: [], ...fleetSources(slots) }, 0)).toEqual(before)

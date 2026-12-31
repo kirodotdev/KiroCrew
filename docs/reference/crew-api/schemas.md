@@ -681,7 +681,7 @@ What became of a message sent to a chat. Amendment, 2026-12-23, proposed.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes | The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream. |
+| `id` | string | yes | The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream. It is not the id of the message's item in GET /v1/crew/chats/{chat_id}/items. |
 | `object` | `chat.message` | yes |  |
 | `chat` | string | yes | The chat the message was sent to. |
 | `status` | string | yes | An open set; a client reads a value it does not know as accepted. started: a turn opened for the message. steered: it joined the running turn; outside a Bot's own chat, an approval that turn was waiting on is declined. In a Bot's own chat that turn is stopped when its agent does not confirm the message within 3 seconds, and the next turn takes it. queued: it waits in the chat's queue for a later turn, whether or not a turn runs now. no_turn: it is settled and no turn will ever open for it, such as /clear answered by Kiro Crew itself, a turn that failed before it started, or a chat that refused to run it. Kiro Crew's own answer is in the chat's items; the error of the other two is only in the chat's own record in the dashboard. Do not send the message again for it. accepted: it was taken, and no turn is confirmed to have opened for it; one can still open. response_id is then null: wait on the chat's stream for the turn whose crew.message_ids hold id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. The status is what was true when the gateway looked at the chat, right after its last save of the message; the chat's stream and items tell what happens later. |
@@ -693,7 +693,19 @@ The message to send. Amendment, 2026-12-23, proposed.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `text` | string | yes | The message, as typed in the dashboard. Not only white space. |
+| `text` | string | yes | The message, as typed in the dashboard. Not empty and not only white space, unless files is given. |
+| `files` | array of string | no | The ids of files the machine owner uploaded with POST /v1/files, to attach to the message. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529. |
+| `when_busy` | string: `steer`, `queue` | no | What the message does while a turn runs. steer, also when the field is absent, it joins that turn as the dashboard's default does. queue, it waits for a later turn and leaves the running one alone; 409 chat_busy when a scheduled job holds the chat's session as the gateway takes the send. |
+
+## ChatQueue
+
+The messages that wait in a chat for a later turn. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [QueuedChatMessage](schemas.md#queuedchatmessage) | yes | The waiting messages sent with POST /v1/crew/chats/{chat_id}/messages, in the order of the queue. |
+| `other_waiting` | integer (at least 0) | yes | How many other entries wait in the same queue. They are not described. |
 
 ## ChatReopened
 
@@ -1789,6 +1801,12 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `stall_after_seconds` | integer | yes | How long a turn may go without progress before stalled is true. |
 | `turn` | object or null | yes | null when no turn runs. |
 
+## OwnerBotMcpPendingWorkers
+
+The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends.
+
+Type: integer (at least 0).
+
 ## OwnerBotMcpServer
 
 | Field | Type | Required | Description |
@@ -1802,6 +1820,33 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `url` | string | no | Only on a URL server. |
 | `headers` | object | no | Only on a URL server. |
 | `status` | [OwnerBotMcpServerStatus](schemas.md#ownerbotmcpserverstatus) | yes |  |
+
+## OwnerBotMcpServerCreate
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes | Not . or .., and not a word the engine keeps for itself, such as builtin, mcp or sandbox. |
+| `revision` | string | yes |  |
+| `command` | string or null | no |  |
+| `args` | array or null | no |  |
+| `env` | object or null | no | Write only. No answer carries a value. |
+| `url` | string or null | no |  |
+| `headers` | object or null | no | Write only. No answer carries a value. |
+| `disabled` | boolean or null | no |  |
+| `disabledTools` | array or null | no |  |
+| `timeout` | number or null | no |  |
+| `autoApprove` | array or null | no | The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays. |
+
+## OwnerBotMcpServerDeleted
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `deleted` | `true` | yes |  |
+| `revision` | string | yes |  |
+| `stopped` | boolean | yes | Whether nothing runs the server any more. True exactly when the status is 200. |
+| `pending_workers` | [OwnerBotMcpPendingWorkers](schemas.md#ownerbotmcppendingworkers) | yes | The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends. |
 
 ## OwnerBotMcpServerList
 
@@ -1818,6 +1863,39 @@ What is known about the server. No route tries it, so nothing here says that it 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `state` | string | yes | Open enum: values will be added, and a client must treat one it does not know as not known. disabled: the Bot's file turns the server off. not_checked: nothing has checked the server; it does not mean the server works. |
+
+## OwnerBotMcpServerUpdate
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `revision` | string | yes |  |
+| `command` | string or null | no |  |
+| `args` | array or null | no |  |
+| `env` | object or null | no | Write only. No answer carries a value. |
+| `url` | string or null | no |  |
+| `headers` | object or null | no | Write only. No answer carries a value. |
+| `disabled` | boolean or null | no |  |
+| `disabledTools` | array or null | no |  |
+| `timeout` | number or null | no |  |
+| `autoApprove` | array or null | no | The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays. |
+
+## OwnerBotMcpServerWritten
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `revision` | string | yes | The agent file's revision; a write sends it back. |
+| `command` | string | no | Only on a command server. |
+| `args` | array of string | no | Only on a command server. |
+| `env` | object | no | Only on a command server. |
+| `url` | string | no | Only on a URL server. |
+| `headers` | object | no | Only on a URL server. |
+| `status` | [OwnerBotMcpServerStatus](schemas.md#ownerbotmcpserverstatus) | yes |  |
+| `newly_auto_approved` | array of string | yes | Each approval the server has now and did not have before, as @server, @server/tool or a pattern that covers it. |
+| `withheld_approvals` | array of string | yes | Each approval the request asked for that the policy did not allow, so the tool still asks. An approval for a server that an app starts is always one. |
+| `pending_workers` | [OwnerBotMcpPendingWorkers](schemas.md#ownerbotmcppendingworkers) | yes | The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends. |
+| `gateway_restart_required` | boolean | yes | Whether a server the MCP gateway shares changes only when the gateway restarts. |
 
 ## OwnerBotRegister
 
@@ -2036,7 +2114,10 @@ One gateway-wide setting.
 | `value` | string or integer or null | yes | The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override. |
 | `saved` | any | yes | What config.json stores, in the version the gateway accepted; null when it stores nothing for this setting. A change made to the file by hand that waits for the owner's review is not in use, and no field shows it. A number that JSON has no form for, such as NaN, is given as text. |
 | `source` | `default`, `config`, `local_override` | yes | Which file sets it. config is config.json. local_override is config.local.json, which wins over config.json, also when it replaces the whole section the setting is in. default means that neither does. |
-| `restart_pending` | boolean | yes | True when the running gateway still uses the value it started with, until it is restarted. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart. |
+| `writable` | boolean | no | False when a change is refused whatever its value, because config.local.json decides the setting, this build fixes it, or config.json cannot take a change now (an edit waits for review, a value is nested too deeply, or its section is not an object). For the harness, also when no allowed one can start on this machine. |
+| `takes_effect` | `now`, `new_sessions`, `restart` | no | When a change reaches the running gateway. new_sessions is for new chats; an open chat that has no pick of its own can move to it later. |
+| `restart_pending` | boolean | yes | True when the running gateway does not use the saved value yet. For cron.max_workers that lasts until the cron worker pool restarts with the new size, which a running gateway does by itself after the save. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart. |
+| `choices` | array of string | no | On agent.acp_backend only, the harnesses this machine's policy allows. |
 
 ## OwnerSettings
 
@@ -2044,7 +2125,29 @@ The gateway-wide settings the Owner API serves.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `version` | string | no | Send it with a change. It moves when config.json or config.local.json holds another value for a setting on the list, and only then. |
 | `settings` | object | yes | One entry per setting on the list, by its key, such as agent.model. |
+
+## OwnerSettingsUpdate
+
+A change to one or more gateway-wide settings.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `version` | string | yes | The version of the last read. |
+| `settings` | object | yes | The new value of each setting to change, by its key. |
+
+## QueuedChatMessage
+
+One waiting message. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes | The id the send answered; crew.message_ids of the turn that takes the message holds it. |
+| `object` | `chat.queued_message` | yes |  |
+| `text` | string | yes | The message as the dashboard's queue shows it, with each attached file given by its name, never by its path. After a restart of the gateway, secrets in it are redacted here; the agent still gets the message as sent. |
+| `held` | boolean | yes | Whether the message waits for the owner. The gateway restarted while it waited, and no turn takes it now; it runs when the owner runs it. Resume all or Continue also runs the first one, when Pause all had stopped the chat's turn and nothing newer waits. On a Shared Crew gateway with Fair Admission on, a message that waited normally runs by itself after the restart. |
+| `deletable` | boolean | yes | Whether it can be taken back. False when the chat already shows it, as far as the gateway holds the chat's messages in memory, and while POST /v1/crew/chats/{chat_id}/queue/{message_id}/run runs it. |
 
 ## Quota
 

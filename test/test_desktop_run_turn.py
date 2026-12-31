@@ -296,7 +296,7 @@ async def test_an_ask_is_only_for_the_owners_own_words(held, armed, runs, words:
     assert slots[0]._desktop_ask.send_id == SEND
 
 
-def test_an_ask_is_found_in_its_own_chat_only_and_once() -> None:
+def test_an_ask_is_found_in_its_own_chat_only() -> None:
     mine, other = _ChatSlot("desk-1"), _ChatSlot("desk-2")
     mine._desktop_ask = desktop_run.Ask(None, SEND, (0, 0), 0.0)
     row = {"meta": {"sendId": SEND}}
@@ -306,7 +306,28 @@ def test_an_ask_is_found_in_its_own_chat_only_and_once() -> None:
 
     assert desktop_run._asked(words(other)) is None
     assert desktop_run._asked(words(mine)) is not None
-    assert desktop_run._asked(words(mine)) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", [False, True])
+async def test_an_ask_stays_on_its_chat_until_its_run_has_started(
+    held, armed, runs, monkeypatch: pytest.MonkeyPatch, newer: bool
+) -> None:
+    """Who looks meanwhile sees that a request is about to work. A newer ask stays."""
+    slots: "list[Any]" = []
+    seen: "list[Any]" = []
+    judged = panel.DesktopAgent.judged
+
+    async def looks(agent: Any, ask: Any) -> Any:
+        seen.append(slots[0]._desktop_ask)
+        if newer:
+            slots[0]._desktop_ask = desktop_run.Ask(None, "desktop-2", (0, 0), 0.0)
+        return await judged(agent, ask)
+
+    monkeypatch.setattr(panel.DesktopAgent, "judged", looks)
+    await _turn(setup=_asked(also=lambda ctx: slots.append(ctx.slot)))
+    assert seen[0].send_id == SEND and held.snapshot().run_id == 1
+    assert (slots[0]._desktop_ask is not None) is newer
 
 
 @pytest.mark.asyncio

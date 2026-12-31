@@ -156,6 +156,7 @@ def _tool_stall_recovery_message(turn: _ChatTurn) -> str:
 async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
     """Recover from the stop reasons the turn can retry on its own."""
     from kiro_crew.dashboard import gateway_notice as gn
+    from kiro_crew.dashboard.failed_job_turns import cut_by_engine_death
 
     _is_synthetic = turn._is_synthetic
     _prompt_depth = turn._prompt_depth
@@ -522,6 +523,14 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     **_rc_args,
                 )
                 turn.died_notice = "chat_stopped_agent_restarting"
+        elif cut_by_engine_death(turn):
+            _emit_error(
+                turn,
+                f"⟳ Connection lost{_rc_suffix} — retrying...",
+                will_retry=True,
+                notice=gn.GATEWAY_NOTICE_CONNECTION_LOST_RETRYING,
+                **_rc_args,
+            )
         else:
             _emit_error(
                 turn,
@@ -529,10 +538,9 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 notice=gn.GATEWAY_NOTICE_CONNECTION_LOST_GIVE_UP,
                 **_rc_args,
             )
-            # No bell here: this arm runs only for a NESTED turn
-            # (_prompt_depth > 0) whose parent turn is still live and may
-            # absorb the death, so ringing would report a stop the operator
-            # does not yet own.
+            # No bell here: a NESTED turn (_prompt_depth > 0) has a parent turn that is
+            # still live and may absorb the death, so ringing would report a stop the
+            # operator does not yet own.
         return _Flow.END
     return None
 

@@ -164,6 +164,8 @@ function populatedBundle(overrides: Record<string, unknown> = {}) {
 describe('CrewLogTab', () => {
   beforeEach(() => {
     vi.spyOn(api, 'sessionCrewLogProjections').mockResolvedValue(read(populatedBundle()))
+    // The Spend section's own read; its behaviour is pinned in ChatSpendSection.test.tsx.
+    vi.spyOn(api, 'usageChatSpend').mockResolvedValue(null as never)
   })
   afterEach(() => {
     vi.restoreAllMocks()

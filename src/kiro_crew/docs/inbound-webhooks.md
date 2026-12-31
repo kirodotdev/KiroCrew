@@ -117,7 +117,9 @@ chat with its whole conversation.
 A connection an agent makes always sends to that agent's own chat. It ends after
 7 days unless the agent asks for another time (1 hour to 30 days), and one chat
 holds at most 5. The agent can list, rotate and remove only its own, and you see
-them all in Settings > Webhooks. A sub-agent, an Incognito or Temporary chat, and
+them all in Settings > Webhooks. The chat's `list` tool also shows every connection
+that sends to the chat (or, in a Bot's own thread, to the Bot), yours included, with
+no token. A sub-agent, an Incognito or Temporary chat, and
 a turn that does not follow the chat's own approval mode (one a messaging channel
 or an app started) cannot make one.
 
@@ -338,7 +340,8 @@ plain text: neither is loaded.
 the chat has the message, not that the agent has finished. A queued message is
 held in memory: if Kiro Crew restarts before its turn starts, it is lost, so send
 again anything that must arrive. To keep it across a restart, turn on the webhook
-inbox and restart Kiro Crew:
+inbox and restart Kiro Crew. The switch is "Messages from other programs wait safely for a busy chat" in Settings > Developer >
+Feature previews > Chats that act on their own, or run:
 
 ```bash
 kirocrew config set channel_servers.webhook_inbox true

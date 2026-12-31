@@ -210,6 +210,21 @@ class TestProviderErrors:
         result = provider.probe((_URL,))[_URL]
         assert result.observation.provider_error is ProviderErrorKind.RATE_LIMITED
 
+    def test_a_refusal_without_a_sign_in_is_retryable_and_names_the_sign_in(self) -> None:
+        def runner(argv: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(
+                args=["gh"],
+                returncode=1,
+                stdout="",
+                stderr="HTTP 403: API rate limit exceeded. (But here's the good news: "
+                "Authenticated requests get a higher rate limit.)",
+            )
+
+        provider = GitHubWorkflowRunProvider(resolver=lambda: "/usr/bin/gh", runner=runner)
+        observation = provider.probe((_URL,))[_URL].observation
+        assert observation.provider_error is ProviderErrorKind.RATE_LIMITED
+        assert observation.reason_code == "provider_authentication"
+
     def test_a_timeout_is_transient(self) -> None:
         def runner(argv: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
             raise subprocess.TimeoutExpired(cmd="gh", timeout=30.0)

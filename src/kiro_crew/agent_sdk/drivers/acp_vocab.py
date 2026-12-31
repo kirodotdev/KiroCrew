@@ -47,6 +47,7 @@ from kiro_crew.acp.harness_notices import (
     title_ends_sentence,
 )
 from kiro_crew.acp.install_removed import is_own_install_removed
+from kiro_crew.acp.kas_wait_notices import NOTICE_KIND_ENGINE_WAIT
 from kiro_crew.acp.liveness import InFlightToolTracker
 from kiro_crew.acp.raw_sdk_tasks import (
     END_COMPLETED,
@@ -120,6 +121,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
     EVENT_ELICITATION_REQUEST,
+    EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
     EVENT_TODO_UPDATE,
@@ -140,6 +142,7 @@ __all__ = [
     "EVENT_COMPLETE",
     "EVENT_ELICITATION_REQUEST",
     "EVENT_MODEL_FALLBACK",
+    "EVENT_PERMISSION_REQUEST",
     "EVENT_STRUCTURED_STATUS",
     "EVENT_SUBAGENT_ACTIVITY",
     "EVENT_SUBAGENT_LIST",
@@ -210,6 +213,8 @@ __all__ = [
     "NOTICE_KIND_ADAPTER",
     "NOTICE_KIND_MODE",
     "SEVERITY_WARNING",
+    # Kiro's engine waiting to send a limited request again (``acp/kas_wait_notices.py``).
+    "NOTICE_KIND_ENGINE_WAIT",
     "title_ends_sentence",
     # Claude Code's background work (``acp/raw_sdk_tasks.py``): the kinds of the two
     # notices it makes, how a task ended, the row types of an Agent's card (which also says

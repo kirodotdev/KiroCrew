@@ -47,7 +47,8 @@ main. Every other harness is out of scope and keeps today's path unchanged.
 | `codex` | codex | yes, `/compact`, inline | only with `model_auto_compact_token_limit` set | inferred | no | out of scope |
 | `opencode`, `goose`, `pi`, `copilot`, `mimocode` | the harness | yes, inline | not recorded | inferred | no | out of scope |
 | `deepseek` | nobody | no | no | yes: Crew recycles it (`ACP_BACKENDS_CONTEXT_RECYCLE`) with a text replay and no summary | recycle only | out of scope |
-| `strands`, `antigravity` | in no compaction set | no | unknown | unknown | no | out of scope |
+| `strands` | Crew's gate module inside the Strands worker | yes, inline | the project's own context manager, not recorded | inferred | no | out of scope |
+| `antigravity` | in no compaction set | no | unknown | unknown | no | out of scope |
 
 On every out-of-scope backend, and on KAS whenever any condition in section 4.3 fails,
 compaction is exactly today's: Crew's threshold `/compact`, the harness's own

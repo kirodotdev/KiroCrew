@@ -22,7 +22,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import aclosing
 from typing import TYPE_CHECKING, Any, cast
 
-from kiro_crew.acp import relaunch_reload, stale_compaction
+from kiro_crew.acp import relaunch_reload, request_limit_gate, stale_compaction
 from kiro_crew.acp.client import AcpClient, AcpError
 from kiro_crew.acp.launch_tuning import switch_barrier
 from kiro_crew.acp.session_provider import AcpSessionProvider
@@ -127,6 +127,9 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # Dropping this would let trust answer KAS's ask on an organisation's web
         # rule when the policy record is missing (``web_ask_rule``).
         kas_managed_ask=e.kas_managed_ask,
+        # Dropping this would let the folder's path replace the command a call's
+        # PostToolUse hooks are shown (``AcpEvent.folder_round``).
+        folder_round=e.folder_round,
         # Dropping it hides the reason box on a KAS card, and the reason with it.
         takes_rejection_reason=e.takes_rejection_reason,
         # Dropping this would leave every spec-granted KAS built-in prompting on
@@ -172,6 +175,8 @@ def _to_llm_event(e: Any) -> LLMEvent:
         child_calls_marked=e.child_calls_marked,
         # Dropping this would put every approve-for-me verdict on a card (fail closed).
         kas_auto_approval=e.kas_auto_approval,
+        # Dropping this would let a rule approve a call the engine found unsafe.
+        kas_flagged=e.kas_flagged,
         # Dropping this would refuse every name grant behind a profile (fail closed).
         shell_loads_no_profile=e.shell_loads_no_profile,
         # Dropping this would refuse every deepseek read on a side turn.
@@ -195,10 +200,14 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # the answer a backend produced after compacting, and without
         # ``control_notice`` it counts the adapter's "Compacting..." notice
         # as the turn's reply, which shadows the post-compaction
-        # continuation and leaves the request unanswered.
+        # continuation and leaves the request unanswered. Without
+        # ``notice_proven`` the notice text shows beside the compaction card.
         synthesized=e.synthesized,
         control_notice=e.control_notice,
+        notice_proven=e.notice_proven,
         job_notice=e.job_notice,
+        # Dropping this would fold the answer such a notice follows (``TurnBlock``).
+        side_notice=e.side_notice,
         # The fork point a later rewind cuts the native conversation at.
         message_id=e.message_id,
         runtime_global=e.runtime_global,
@@ -489,7 +498,18 @@ async def compact(self: AcpProvider, context: str = "") -> None:
 
 
 async def cancel(self: AcpProvider, *, wait_ack_timeout: float = 0.0) -> CancelOutcome:
-    """Cancel in-flight operation via ACP session/cancel."""
+    """Cancel in-flight operation via ACP session/cancel.
+
+    A prompt still waiting at the request limit gate is ended there, with nothing
+    sent; the stream then ends on a cancelled completion, which is the ack.
+    """
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+
+    # The prompt's owner at the gate: the shared handle, or this direct client.
+    client: Any = self._client
+    owner = client._handle if isinstance(client, AcpSessionProvider) else client
+    if request_limit_gate.abort_waiting(owner):
+        return "acked"
     if not self._client.has_active_turn():
         from kiro_crew.acp.session_provider import AcpSessionProvider
 

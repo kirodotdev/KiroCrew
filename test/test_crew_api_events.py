@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from test_crew_api_approvals import _decision, _native
 from test_crew_api_conversations import (
     NOT_IDS,
@@ -26,6 +25,7 @@ from test_crew_api_conversations import (
 )
 from test_crew_api_responses import AS_OWNER, ASK, CALLERS, SPEC_DIR, _ask, _valid
 from test_crew_api_responses import client as _responses_client
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_approval_records as approval_records
 from kiro_crew.dashboard import crew_api_conversations as conversations
@@ -46,9 +46,7 @@ def _hermetic_home(tmp_path, _floor_monkeypatch):
 
 PATH = "/v1/crew/events"
 ITEMS = "/v1/conversations/{}/items"
-OPERATION = yaml.safe_load((SPEC_DIR / "crew-public.yaml").read_text(encoding="utf-8"))["paths"][
-    PATH
-]["get"]
+OPERATION = load_yaml_file(SPEC_DIR / "crew-public.yaml")["paths"][PATH]["get"]
 CONV = "conv_" + "1" * 32
 RESP = "resp_" + "2" * 32
 QUOTA = ["X-Crew-Quota-Limit", "X-Crew-Quota-Remaining", "X-Crew-Quota-Reset"]

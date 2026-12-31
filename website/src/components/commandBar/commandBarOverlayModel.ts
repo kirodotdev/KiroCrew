@@ -100,6 +100,8 @@ function groupLabel(group: RootGroup): string {
       return i18nT('apps.commandBar.group_commands')
     case 'apps':
       return i18nT('apps.commandBar.group_apps')
+    case 'customize':
+      return i18nT('nav.agent_capabilities')
     case 'settings':
       return i18nT('apps.commandBar.group_settings')
   }
@@ -138,6 +140,7 @@ export function kindLabel(
   if (row.group === 'recent') return queryActive ? groupLabel('recent') : null
   if (row.kind === 'view') return i18nT('apps.commandBar.kind.view')
   if (row.group === 'apps') return i18nT('apps.commandBar.kind.app')
+  if (row.group === 'customize') return groupLabel('customize')
   if (row.group === 'settings') return i18nT('apps.commandBar.kind.setting')
   const kind = i18nT('apps.commandBar.kind.command')
   // Provenance ahead of the kind for a contributed row. Composed with the separator this

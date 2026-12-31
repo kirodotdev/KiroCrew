@@ -177,6 +177,11 @@ def widen_cold_start_semaphore(sem: PrioritySemaphore, width: int) -> None:
     sem.widen_to(width + FOREGROUND_COLD_START_RESERVE)
 
 
+def resize_cold_start_semaphore(sem: PrioritySemaphore, width: int) -> None:
+    """Make *sem* *width* background permits plus the reserve, wider or narrower."""
+    sem.resize(width + FOREGROUND_COLD_START_RESERVE)
+
+
 @dataclass(slots=True)
 class SessionRegistryState:
     """Mutable state exclusively owned by the allocation boundary."""

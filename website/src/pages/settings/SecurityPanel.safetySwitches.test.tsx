@@ -105,21 +105,18 @@ describe('SecurityPanel - safety switches', () => {
     await waitFor(() => expect(honourSwitch()).toHaveAttribute('aria-checked', 'true'))
   })
 
-  it('the ask row always says it applies after a restart; the protect row does not', async () => {
+  it('neither row says a change waits for a restart: both switches apply while Kiro Crew runs', async () => {
     mock(api.safetySwitches).mockResolvedValue(state(true, true))
     mock(api.setSafetySwitch).mockResolvedValue(state(false, true))
     render()
     await screen.findByTestId('safety-switches-rows')
-    const askRow = screen.getByTestId('safety-switch-honour')
-    expect(within(askRow).getByTestId('safety-switch-restart-note')).toBeTruthy()
-    // An info icon, not a reload arrow: the line is a fact, not an action.
-    expect(within(askRow).getByTestId('safety-switch-restart-note').querySelector('svg.lucide-info')).not.toBeNull()
-    expect(within(screen.getByTestId('safety-switch-protect')).queryByTestId('safety-switch-restart-note')).toBeNull()
-    // Not tied to the last change: flipping the OTHER switch keeps it.
+    for (const row of [screen.getByTestId('safety-switch-honour'), screen.getByTestId('safety-switch-protect')]) {
+      expect(within(row).queryByTestId('safety-switch-restart-note')).toBeNull()
+    }
     mock(api.safetySwitches).mockResolvedValue(state(false, true))
     fireEvent.click(protectSwitch())
     await waitFor(() => expect(protectSwitch()).toHaveAttribute('aria-checked', 'false'))
-    expect(within(screen.getByTestId('safety-switch-honour')).getByTestId('safety-switch-restart-note')).toBeTruthy()
+    expect(within(screen.getByTestId('safety-switch-honour')).queryByTestId('safety-switch-restart-note')).toBeNull()
   })
 
   it('a teammate whose read succeeds still gets both toggles disabled, under one notice', async () => {

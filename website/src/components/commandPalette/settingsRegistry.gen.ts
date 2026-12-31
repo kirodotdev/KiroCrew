@@ -151,7 +151,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "browser.browser-isolation",
     "label": "Browser isolation",
     "labelKey": "pages.settings.browserPanel.isolation_label",
-    "hint": "Isolated gives each chat its own browser, with cookies and storage no other chat sees, discarded when the chat ends. Shared lets every chat use one browser.",
     "tab": "browser",
     "type": "select",
     "occurrence": 1,
@@ -161,7 +160,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "browser.max-frame-rate",
     "label": "Max frame rate",
     "labelKey": "pages.settings.browserPanel.max_fps_label",
-    "hint": "Nothing is sent while the card is off screen.",
     "tab": "browser",
     "type": "select",
     "occurrence": 1,
@@ -171,7 +169,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "browser.quality",
     "label": "Quality",
     "labelKey": "pages.settings.browserPanel.quality_label",
-    "hint": "On a slow link, Auto lowers the frame rate before the sharpness.",
     "tab": "browser",
     "type": "select",
     "occurrence": 1,
@@ -181,7 +178,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "browser.run-with-no-window",
     "label": "Run with no window",
     "labelKey": "pages.settings.browserPanel.headless_label",
-    "hint": "For a machine with no display. Off shows Kiro’s Chromium in a window.",
     "tab": "browser",
     "type": "toggle",
     "occurrence": 1
@@ -190,7 +186,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "browser.show-the-live-view-in-chat",
     "label": "Show the live view in chat",
     "labelKey": "pages.settings.browserPanel.live_enabled_label",
-    "hint": "When Kiro uses the browser, the turn shows a live card. Click the picture to take over.",
     "tab": "browser",
     "type": "toggle",
     "occurrence": 1,
@@ -200,7 +195,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "browser.which-browser",
     "label": "Which browser",
     "labelKey": "pages.settings.browserPanel.choice_label",
-    "hint": "Automatic tries your Chrome, then Edge on Windows, then Kiro’s Chromium. A hand pick skips that order.",
     "tab": "browser",
     "type": "select",
     "occurrence": 1,
@@ -2666,20 +2660,27 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "computer-use.attach-screenshots",
-    "label": "Attach screenshots",
+    "id": "computer-use.automatic-screenshots-in-chats",
+    "label": "Automatic screenshots in chats",
     "labelKey": "pages.settings.computerUsePanel.attach_screenshots",
-    "description": "Windows with a password field are never captured.",
-    "hint": "Also captures the target window and gives the agent its file path. The agent reads the window's controls first. A window with a password field is never captured.",
+    "description": "Pictures go to the AI model.",
     "tab": "computer-use",
     "type": "toggle",
+    "occurrence": 1
+  },
+  {
+    "id": "computer-use.controls-read-per-window",
+    "label": "Controls read per window",
+    "labelKey": "pages.settings.computerUsePanel.controls_per_window",
+    "hint": "A higher number uses more tokens.",
+    "tab": "computer-use",
+    "type": "input",
     "occurrence": 1
   },
   {
     "id": "computer-use.enable-computer-use",
     "label": "Enable computer use",
     "labelKey": "pages.settings.computerUsePanel.enable_computer_use",
-    "hint": "Lets the agent read desktop app windows and use their controls. An agent cannot turn it on.",
     "tab": "computer-use",
     "type": "toggle",
     "occurrence": 1
@@ -2688,8 +2689,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "computer-use.keep-the-screen-awake-while-computer-use-runs",
     "label": "Keep the screen awake while Computer Use runs",
     "labelKey": "pages.settings.computerUsePanel.keep_the_screen_awake_while_computer_use_runs",
-    "description": "Also stops the screen saver and screen lock from starting, including one your organization sets on a Mac.",
-    "hint": "Keeps the display on while the agent drives your desktop, and for up to five minutes after its last action.",
     "tab": "computer-use",
     "type": "toggle",
     "occurrence": 1
@@ -2698,7 +2697,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "computer-use.live-view-of-the-agent-s-window",
     "label": "Live view of the agent's window",
     "labelKey": "pages.settings.computerUsePanel.live_view",
-    "description": "Teammates never see it.",
     "tab": "computer-use",
     "type": "toggle",
     "occurrence": 1,
@@ -2712,15 +2710,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "configKey": "computer_use.live.max_fps"
-  },
-  {
-    "id": "computer-use.max-tree-nodes",
-    "label": "Max tree nodes",
-    "labelKey": "pages.settings.computerUsePanel.max_tree_nodes",
-    "hint": "The most controls the agent reads from one window. Raise it for crowded apps. Lower it to use fewer tokens.",
-    "tab": "computer-use",
-    "type": "input",
-    "occurrence": 1
   },
   {
     "id": "computer-use.private-desktop",
@@ -2743,7 +2732,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "computer-use.show-cursor-motion",
     "label": "Show cursor motion",
     "labelKey": "pages.settings.computerUsePanel.show_cursor_motion",
-    "hint": "Shows a cursor that glides and pulses for clicks that move your real pointer. Other clicks show no cursor. Visual only.",
     "tab": "computer-use",
     "type": "toggle",
     "occurrence": 1
@@ -3053,6 +3041,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.decision-cards",
+    "label": "Decision cards",
+    "labelKey": "pages.developer.featurePreviewsTab.decision_cards",
+    "hint": "A Bot can ask you to choose between up to four answers. The card waits in a tray at the bottom of the dashboard until you answer.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.decisions",
     "label": "Decisions",
     "labelKey": "pages.developer.featurePreviewsTab.decisions",
@@ -3088,6 +3088,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "feature-previews"
     }
+  },
+  {
+    "id": "developer.file-and-page-updates-wait-safely-for-a-busy-chat",
+    "label": "File and page updates wait safely for a busy chat",
+    "labelKey": "pages.settings.devSwitchesSection.event_service",
+    "hint": "A file or page update for a busy chat waits until the chat can take it, whether this is on or off.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "mcp_gateway.resource_subscriptions.event_service"
   },
   {
     "id": "developer.folder-conductor",
@@ -3202,6 +3215,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.let-tools-on-this-computer-message-a-chat-on-their-own",
+    "label": "Let tools on this computer message a chat on their own",
+    "labelKey": "pages.settings.devSwitchesSection.event_subscriptions",
+    "hint": "The message comes from a tool on this computer that the chat's agent asked to report back to it. Turned off, what chats asked for is kept for when you turn this back on.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "mcp_gateway.event_subscriptions.enabled"
+  },
+  {
     "id": "developer.link-peeks",
     "label": "Link peeks",
     "labelKey": "pages.developer.featurePreviewsTab.link_peeks",
@@ -3238,6 +3264,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "feature-previews"
     }
+  },
+  {
+    "id": "developer.messages-from-other-programs-wait-safely-for-a-busy-chat",
+    "label": "Messages from other programs wait safely for a busy chat",
+    "labelKey": "pages.settings.devSwitchesSection.webhook_inbox",
+    "hint": "A webhook message is a message another program sends to Kiro Crew. One for a busy chat or Bot waits until it can be answered, whether this is on or off.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "channel_servers.webhook_inbox"
   },
   {
     "id": "developer.model-for-the-small-model-judge",
@@ -3338,6 +3377,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "feature-previews"
     }
+  },
+  {
+    "id": "developer.tell-a-chat-when-a-file-or-page-it-follows-changes",
+    "label": "Tell a chat when a file or page it follows changes",
+    "labelKey": "pages.settings.devSwitchesSection.resource_subscriptions",
+    "description": "On, a chat finds out as soon as a file or page it follows changes, without you checking. It then acts on it with no one watching. Off, nothing new is followed, and current follows stop.",
+    "hint": "A chat's agent can follow a file or a page and hear when it changes. What chats follow is kept, and it starts again when you turn this back on.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "mcp_gateway.resource_subscriptions.enabled"
   },
   {
     "id": "developer.three-starter-cards-on-a-new-chat",
@@ -4612,6 +4665,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "skills.approval_required"
   },
   {
+    "id": "voice.animation-while-recording",
+    "label": "Animation while recording",
+    "labelKey": "pages.settings.sttSettings.dictation_panel",
+    "tab": "voice",
+    "type": "toggle",
+    "occurrence": 1
+  },
+  {
     "id": "voice.auto-speak-only-replies-to-dictated-messages",
     "label": "Auto-speak only replies to dictated messages",
     "labelKey": "pages.settings.voicePanel.auto_speak_only_replies_to_dictated_messages",
@@ -4623,7 +4684,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.auto-speak-responses",
     "label": "Auto-speak Responses",
     "labelKey": "pages.settings.voicePanel.auto_speak_responses",
-    "hint": "Speak every assistant reply automatically",
     "tab": "voice",
     "type": "toggle",
     "occurrence": 1
@@ -4632,7 +4692,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.auto-submit-when-i-finish-speaking",
     "label": "Auto-submit when I finish speaking",
     "labelKey": "pages.settings.sttSettings.endpointing",
-    "hint": "Use a fast model to detect when you've finished a complete request and send it automatically. Streaming providers only.",
+    "description": "Sends the text to AI as you speak.",
     "tab": "voice",
     "type": "toggle",
     "occurrence": 1,
@@ -4642,7 +4702,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.aws-profile-amazon-polly",
     "label": "AWS Profile (Amazon Polly)",
     "labelKey": "pages.settings.voicePanel.aws_profile_polly",
-    "hint": "AWS credentials profile for Amazon Polly",
     "tab": "voice",
     "type": "input",
     "occurrence": 1
@@ -4651,7 +4710,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.aws-profile-transcribe",
     "label": "AWS Profile (Transcribe)",
     "labelKey": "pages.settings.sttSettings.aws_profile_transcribe",
-    "hint": "AWS credentials profile for Transcribe (blank = default chain)",
     "tab": "voice",
     "type": "input",
     "occurrence": 1
@@ -4660,7 +4718,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.aws-region-amazon-polly",
     "label": "AWS Region (Amazon Polly)",
     "labelKey": "pages.settings.voicePanel.aws_region_polly",
-    "hint": "AWS region for Amazon Polly API",
     "tab": "voice",
     "type": "input",
     "occurrence": 1
@@ -4677,7 +4734,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.custom-model-file",
     "label": "Custom model file",
     "labelKey": "pages.settings.sttSettings.custom_model_path",
-    "hint": "A wrong name is refused and nothing else changes. Only whisper.cpp .bin model files work.",
     "tab": "voice",
     "type": "input",
     "occurrence": 1,
@@ -4687,7 +4743,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.custom-vocabulary",
     "label": "Custom vocabulary",
     "labelKey": "pages.settings.sttSettings.transcribe_vocabulary",
-    "hint": "Names and terms you uploaded to Amazon Transcribe so dictation spells them right. Listed from the AWS profile and region above.",
     "tab": "voice",
     "type": "select",
     "occurrence": 1,
@@ -4697,26 +4752,15 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.decode-threads",
     "label": "Decode threads",
     "labelKey": "pages.settings.sttSettings.decode_threads",
-    "hint": "CPU threads the local model uses to recognise speech. Auto uses half of this machine's cores, at most 16. On a large machine with cores to spare, more threads finish each dictation sooner. A change applies at the next dictation, which reloads the model once.",
     "tab": "voice",
     "type": "select",
     "occurrence": 1,
     "configKey": "stt.threads"
   },
   {
-    "id": "voice.dictation-panel",
-    "label": "Dictation panel",
-    "labelKey": "pages.settings.sttSettings.dictation_panel",
-    "hint": "Show an animated panel while recording instead of the thin status bar. Falls back to the bar when your system requests reduced motion.",
-    "tab": "voice",
-    "type": "toggle",
-    "occurrence": 1
-  },
-  {
     "id": "voice.enabled",
     "label": "Enabled",
     "labelKey": "pages.settings.sttSettings.enabled",
-    "hint": "Transcribe voice into the message box when you click the mic",
     "tab": "voice",
     "type": "toggle",
     "occurrence": 1
@@ -4725,7 +4769,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.engine",
     "label": "Engine",
     "labelKey": "pages.settings.voicePanel.engine",
-    "hint": "Amazon Polly engine type",
     "tab": "voice",
     "type": "select",
     "occurrence": 1
@@ -4734,7 +4777,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.file-fingerprint-sha-256",
     "label": "File fingerprint (SHA-256)",
     "labelKey": "pages.settings.sttSettings.custom_model_sha256",
-    "hint": "Paste the SHA-256 from the file's download page. A wrong value is refused and nothing else changes.",
     "tab": "voice",
     "type": "input",
     "occurrence": 1,
@@ -4744,7 +4786,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.hold-the-message-box-to-talk",
     "label": "Hold the message box to talk",
     "labelKey": "pages.settings.sttSettings.pointer_enabled",
-    "hint": "Turn this off and a press on the message box only places the cursor.",
     "tab": "voice",
     "type": "toggle",
     "occurrence": 1
@@ -4753,7 +4794,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.hold-time",
     "label": "Hold time",
     "labelKey": "pages.settings.sttSettings.pointer_hold_time",
-    "hint": "How long the button stays down before dictation starts. Shorter starts sooner; longer keeps a slow click from starting it.",
     "tab": "voice",
     "type": "stepper",
     "occurrence": 1
@@ -4770,7 +4810,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.language",
     "label": "Language",
     "labelKey": "pages.settings.sttSettings.language",
-    "hint": "BCP-47 language code for speech recognition",
     "tab": "voice",
     "type": "select",
     "occurrence": 1,
@@ -4780,7 +4819,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.language-2",
     "label": "Language",
     "labelKey": "pages.settings.voicePanel.language",
-    "hint": "Language for spoken replies",
+    "description": "Language for spoken replies",
     "tab": "voice",
     "type": "select",
     "occurrence": 2,
@@ -4790,7 +4829,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.microphone",
     "label": "Microphone",
     "labelKey": "pages.settings.sttSettings.microphone",
-    "hint": "Input device used to capture your voice",
     "tab": "voice",
     "type": "select",
     "occurrence": 1
@@ -4799,7 +4837,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.mixed-languages",
     "label": "Mixed languages",
     "labelKey": "pages.settings.sttSettings.transcribe_languages",
-    "hint": "Languages people switch between in one recording, such as Vietnamese and English. With two or more picked, dictation detects the language of each part and transcribes it in that language. Streaming dictation only, one dialect per language.",
     "tab": "voice",
     "type": "select",
     "occurrence": 1,
@@ -4809,7 +4846,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.model",
     "label": "Model",
     "labelKey": "pages.settings.sttSettings.model",
-    "hint": "Models download on demand. Select one and click Download now; the desktop app already includes every other runtime dependency.",
     "tab": "voice",
     "type": "select",
     "occurrence": 1,
@@ -4819,7 +4855,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.provider",
     "label": "Provider",
     "labelKey": "pages.settings.sttSettings.provider",
-    "hint": "Local speech recognition runs on this machine and sends nothing anywhere. Transcribe streams your audio to AWS.",
     "tab": "voice",
     "type": "select",
     "occurrence": 1,
@@ -4829,7 +4864,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.provider-2",
     "label": "Provider",
     "labelKey": "pages.settings.voicePanel.provider",
-    "hint": "The built-in engine needs no setup; Amazon Polly uses AWS credentials + network",
     "tab": "voice",
     "type": "select",
     "occurrence": 2,
@@ -4839,7 +4873,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.send-when-i-stop-recording",
     "label": "Send when I stop recording",
     "labelKey": "pages.settings.sttSettings.submit_on_release",
-    "hint": "Stopping sends the message. Shift-click the mic, or slide sideways on the phone, to keep a draft.",
     "tab": "voice",
     "type": "toggle",
     "occurrence": 1,
@@ -4854,10 +4887,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1
   },
   {
-    "id": "voice.slide-up-and-right-to-send",
-    "label": "Slide up and right to send",
+    "id": "voice.show-words-while-i-speak",
+    "label": "Show words while I speak",
+    "labelKey": "pages.settings.sttSettings.streaming",
+    "tab": "voice",
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "stt.streaming"
+  },
+  {
+    "id": "voice.slide-to-send-on-the-phone",
+    "label": "Slide to send on the phone",
     "labelKey": "pages.settings.sttSettings.slide_to_send",
-    "hint": "On the phone's hold-to-talk bar, slide up and to the right before letting go to send, or to steer the agent while it works. Sliding straight up still cancels. Only while 'Send when I stop recording' is off.",
     "tab": "voice",
     "type": "toggle",
     "occurrence": 1,
@@ -4867,35 +4908,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.speed",
     "label": "Speed",
     "labelKey": "pages.settings.voicePanel.speed",
-    "hint": "Speech rate for spoken replies (built-in engine)",
     "tab": "voice",
     "type": "select",
     "occurrence": 1
   },
   {
-    "id": "voice.speed-2",
-    "label": "Speed",
-    "labelKey": "pages.settings.voicePanel.speed",
-    "hint": "Speech rate for spoken replies (Amazon Polly)",
-    "tab": "voice",
-    "type": "select",
-    "occurrence": 2
-  },
-  {
-    "id": "voice.streaming",
-    "label": "Streaming",
-    "labelKey": "pages.settings.sttSettings.streaming",
-    "hint": "Show the transcript in the input box as you speak, instead of only when you stop.",
-    "tab": "voice",
-    "type": "toggle",
-    "occurrence": 1,
-    "configKey": "stt.streaming"
-  },
-  {
     "id": "voice.tap-vs-hold-cutoff",
     "label": "Tap vs. hold cutoff",
     "labelKey": "pages.settings.sttSettings.ptt_hold_threshold",
-    "hint": "Only used by “Both”. Hold the key longer than this to talk; a quicker tap starts recording and leaves it on.",
     "tab": "voice",
     "type": "stepper",
     "occurrence": 1
@@ -4904,7 +4924,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.tell-the-agent-this-was-dictated",
     "label": "Tell the agent this was dictated",
     "labelKey": "pages.settings.sttSettings.dictation_note",
-    "hint": "Ends a message that holds dictated text with a note telling the agent it may contain transcription errors. Messages you only typed never get it, and the note shows in the transcript too.",
     "tab": "voice",
     "type": "toggle",
     "occurrence": 1,
@@ -4915,7 +4934,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Tidy up transcripts with AI",
     "labelKey": "pages.settings.sttSettings.polish",
     "description": "Sends the text, never the audio, to the model you chat with.",
-    "hint": "Sends the finished text, never the audio, to the AI model you already chat with, which fixes punctuation and capitalisation. Your words are never changed.",
     "tab": "voice",
     "type": "toggle",
     "occurrence": 1,
@@ -4925,7 +4943,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.use-a-key-to-start-dictation",
     "label": "Use a key to start dictation",
     "labelKey": "pages.settings.sttSettings.ptt_enabled",
-    "hint": "Turn this off to stop a key from starting dictation — you can still dictate from the microphone button.",
     "tab": "voice",
     "type": "toggle",
     "occurrence": 1
@@ -4934,19 +4951,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "voice.voice",
     "label": "Voice",
     "labelKey": "pages.settings.voicePanel.voice",
-    "hint": "Voice from the host's built-in speech engine",
     "tab": "voice",
     "type": "select",
     "occurrence": 1
-  },
-  {
-    "id": "voice.voice-2",
-    "label": "Voice",
-    "labelKey": "pages.settings.voicePanel.voice",
-    "hint": "Amazon Polly voice for TTS",
-    "tab": "voice",
-    "type": "select",
-    "occurrence": 2
   },
   {
     "id": "webhooks.accept-webhooks",

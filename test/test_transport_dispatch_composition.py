@@ -89,6 +89,7 @@ BASE_NAMES = frozenset(
         "APPROVAL_INTERACTIVE",
         "ATTACHMENT_PLACEHOLDER",
         "Any",
+        "ApprovalModeSource",
         "Approvals",
         "Asker",
         "CHAT_TYPE_DIRECT",
@@ -108,6 +109,7 @@ BASE_NAMES = frozenset(
         "InboundRoute",
         "IngestLimits",
         "KiroCrewConfig",
+        "LiveApprovalMode",
         "LiveDefaultAgent",
         "MonitorCompletionHook",
         "MonitorDispatchResult",
@@ -326,7 +328,7 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
             "(self, *, sessions: \"'SessionManager'\", ctx_builder: \"'ContextBuilder'\", cfg: "
             "\"'KiroCrewConfig'\", allowed_user_ids: 'set[str]', allowed_thread_ids: 'set[str] "
             "| None' = None, agent: 'str | None' = None, conv_log: \"'ConversationLog | "
-            "None'\" = None, approval_mode: 'str' = 'interactive') -> 'None'"
+            "None'\" = None, approval_mode: 'ApprovalModeSource' = 'interactive') -> 'None'"
         ),
     ),
     "_apply_model": (
@@ -336,7 +338,14 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
     ),
     "_authorized": ("function", False, "(self, user_id: 'str') -> 'bool'"),
     "_channel_reply": ("function", False, "(self, channel_id: 'str') -> \"'ReplyFn'\""),
-    "_channel_turns": ("function", False, "(self, images: 'Sequence[str]' = ()) -> 'ChannelTurns'"),
+    "_channel_turns": (
+        "function",
+        False,
+        (
+            "(self, images: 'Sequence[str]' = (), question: '_ledger.Question | None' = None) "
+            "-> 'ChannelTurns'"
+        ),
+    ),
     "_configured_agent": ("function", False, "(self, scope_id: 'str | None' = None) -> 'str'"),
     "_drain_queue": ("function", True, "(self, session_key: 'str') -> 'None'"),
     "_enqueue_with_receipt": (
@@ -485,7 +494,10 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
     "_record_turn": (
         "function",
         True,
-        "(self, record: 'TurnRecord', images: 'Sequence[str]' = ()) -> 'None'",
+        (
+            "(self, record: 'TurnRecord', images: 'Sequence[str]' = (), question: 'Question | "
+            "None' = None) -> 'None'"
+        ),
     ),
     "_render_config": ("function", False, "(self) -> 'tuple[bool, bool, bool]'"),
     "_resolve_agent": ("function", False, "(self, scope_id: 'str | None' = None) -> 'str'"),
@@ -670,9 +682,14 @@ def test_every_base_member_keeps_its_kind_coroutine_and_signature() -> None:
         assert _signature(member) == signature, name
 
 
+#: The class's own data descriptor: ``agent.approval_mode`` read at each turn.
+DESCRIPTOR_MEMBERS = frozenset({"approval_mode"})
+
+
 def test_the_class_gained_no_member() -> None:
     members = {name for name in vars(td.DiscordDispatcher) if not name.startswith("__")}
-    assert members == set(BASE_MEMBERS) - {"__init__"}
+    assert members == (set(BASE_MEMBERS) - {"__init__"}) | DESCRIPTOR_MEMBERS
+    assert isinstance(vars(td.DiscordDispatcher)["approval_mode"], td.LiveApprovalMode)
 
 
 def test_a_moved_member_is_its_owners_function() -> None:

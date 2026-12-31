@@ -213,6 +213,7 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/telemetry/context-trace", handlers.api_context_trace)
     app.router.add_get("/api/telemetry/prompt-as-sent", handlers.api_prompt_as_sent)
     app.router.add_get("/api/usage/turns", handlers.api_usage_turns)
+    app.router.add_get("/api/usage/chat-spend", handlers.api_usage_chat_spend)
     app.router.add_get("/api/wakatime/stats", handlers.api_wakatime_stats)
     app.router.add_get("/api/wakatime/export", handlers.api_wakatime_export)
     app.router.add_post("/api/wakatime/oauth/authorize", handlers.api_wakatime_oauth_authorize)
@@ -342,9 +343,6 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/computer-use/desktop-agent/resume", handlers.api_desktop_agent_resume)
     app.router.add_post(
         "/api/computer-use/desktop-agent/panel-input", handlers.api_desktop_agent_panel_input
-    )
-    app.router.add_post(
-        "/api/computer-use/desktop-agent/addressed", handlers.api_desktop_agent_addressed
     )
     app.router.add_post("/api/computer-use/desktop-agent/opened", _desktop_agent_opened)
     # The duplex voice session and its provider, same gate (``handlers/desktop_agent_voice.py``).

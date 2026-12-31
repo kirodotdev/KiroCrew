@@ -83,6 +83,9 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # Crew-owned Connection proxy: its only caller is the in-session stdio
         # bridge over the Unix socket, which adds no token; the gateway injects it.
         "/api/connection-proxy",
+        # The shared remote MCP session: its only caller is an agent runtime's stdio
+        # bridge over the Unix socket; the gateway adds the bearer.
+        "/api/remote-mcp-share",
         # The ``aws_access`` tool's gateway leg (``aws_vend.access``). MCP-only: it
         # marks an AWS identity confirmed for the caller's attested session, so a
         # dashboard cookie must not reach it. No browser caller.
@@ -137,6 +140,11 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # the browser half of /api/ask-question is not swept in by the
         # prefix-matched strict check.
         "/api/agent-ask",
+        # Decision cards: open / withdraw. STRICT for the same reason: the only
+        # caller is a Bot's tool in an MCP subprocess, and the card goes to the
+        # attested X-Session-Key's own thread. Its own prefix, so the browser's
+        # /api/decision-cards reads stay on cookie auth.
+        "/api/agent-decision",
         # Session directives: the provider-neutral leg of the directive
         # protocol. STRICT for the same reasons as its sibling above — the
         # only legitimate caller is a Kiro Crew directive tool in an MCP
@@ -272,10 +280,11 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # dashboard ingests via its own cookie-authed knowledge routes. Same
         # wiring class as "/api/notifications/agent" above.
         "/api/knowledge/agent-document",
-        # The knowledge tools' reader scope and a bot's removal of its own
-        # source. MCP-only; each handler re-asserts ``internal_auth`` and reads
+        # The knowledge tools' reader scope, their search and a bot's removal
+        # of its own source. MCP-only; each handler re-asserts ``internal_auth`` and reads
         # the caller's bot from its session, never from the request.
         "/api/knowledge/agent-scope",
+        "/api/knowledge/agent-search",
         "/api/knowledge/agent-remove-source",
         "/api/mcp/servers",
         # Session control -- the three routes behind the session_create /
