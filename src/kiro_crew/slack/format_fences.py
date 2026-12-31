@@ -10,7 +10,13 @@ from __future__ import annotations
 import functools
 import re
 
-from kiro_crew.messaging.split import FENCE_BODY, FENCE_OPEN, FENCE_OUTSIDE, iter_fence_lines
+from kiro_crew.messaging.split import (
+    FENCE_BODY,
+    FENCE_CLOSE,
+    FENCE_OPEN,
+    FENCE_OUTSIDE,
+    iter_fence_lines,
+)
 
 
 def ends_inside_code_fence(text: str, start: bool | str = False) -> bool:
@@ -52,7 +58,7 @@ def _read_fences(text: str, in_code: bool | str) -> tuple[tuple[bool, ...], str]
     carried = "```" if in_code is True else (in_code or "")
     source = f"{carried}\n{text}" if carried else text
     originals = source.split("\n")
-    pairs = list(iter_fence_lines(_dedent_nested_fences(source)))
+    pairs = _fence_roles(source)
     if carried:
         pairs, originals = pairs[1:], originals[1:]
     lines = text.count("\n") + 1
@@ -64,6 +70,45 @@ def _read_fences(text: str, in_code: bool | str) -> tuple[tuple[bool, ...], str]
         opener = carried if at is None else originals[at]
     flags += [ends_inside] * (lines - len(flags))
     return tuple(flags), opener
+
+
+_PLAIN_OPEN = re.compile(r"^ {0,3}```(?!`)")
+
+
+def _fence_roles(source: str) -> list[tuple[str, str]]:
+    """``(line, role)`` per row of *source*: the shared reader's, but for one rule.
+
+    A plain three-backtick fence closes at the next line that starts with three
+    backticks (up to three spaces in), as the Slack conversion read it before this reader existed, so a
+    ```` ```bash ```` line inside it closes it. ``~~~`` and longer fences keep the
+    shared grammar. The reader is restarted after such a close, which only happens
+    where the two readings differ.
+
+    shortcut: a block full of such lines re-reads its tail once per close (bounded
+    by the block size); move this into the shared reader if that ever shows up.
+    """
+    lines = _dedent_nested_fences(source).split("\n")
+    out: list[tuple[str, str]] = []
+    pos = 0
+    while pos < len(lines):
+        rows = list(iter_fence_lines("\n".join(lines[pos:])))
+        cut = None
+        plain = False
+        for k, (line, role) in enumerate(rows):
+            if role == FENCE_OPEN:
+                plain = bool(_PLAIN_OPEN.match(line))
+            elif role == FENCE_BODY and plain and _PLAIN_OPEN.match(line):
+                cut = k
+                break
+            elif role != FENCE_BODY:
+                plain = False
+        if cut is None:
+            out.extend(rows)
+            break
+        out.extend(rows[:cut])
+        out.append((rows[cut][0], FENCE_CLOSE))
+        pos += cut + 1
+    return out
 
 
 def _dedent_nested_fences(source: str) -> str:

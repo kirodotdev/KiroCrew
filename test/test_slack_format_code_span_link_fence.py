@@ -185,3 +185,13 @@ def test_a_destination_that_is_not_a_link_once_its_code_span_returns_stays_as_ty
 def test_a_list_nested_closer_within_three_columns_of_its_opener_closes_it():
     text = "10. Sample\n    ```python\n    x = 1\n      ```\n\n**Next**"
     assert to_slack_mrkdwn(text) == "10. Sample\n    ```python\n    x = 1\n      ```\n\n*Next*"
+
+
+def test_a_plain_fence_holding_a_lang_fence_line_closes_at_the_next_fence_line():
+    text = "```markdown\n```bash\necho hi\n```\nmore **b**\n```\n**after**"
+    assert to_slack_mrkdwn(text) == text.replace("**after**", "*after*")
+
+
+def test_a_label_with_a_gt_in_a_code_span_stays_as_typed():
+    text = "[see `a > b`](https://example.com)"
+    assert to_slack_mrkdwn(text) == text

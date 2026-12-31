@@ -1220,7 +1220,7 @@ class TelegramRenderer(Renderer):
                         ok = await self._client.edit_message(
                             self._chat_id,
                             self._stream_mid,
-                            _strip_md(text),
+                            _display_safe(_strip_md(text)),
                             reply_markup=keyboard,
                         )
                     if ok:
@@ -1246,7 +1246,7 @@ class TelegramRenderer(Renderer):
                 if mid is None:
                     mid = await self._client.send_message(
                         self._chat_id,
-                        _strip_md(text),
+                        _display_safe(_strip_md(text)),
                         reply_markup=keyboard,
                         message_thread_id=self._thread_id,
                     )
@@ -1480,7 +1480,7 @@ class TelegramRenderer(Renderer):
             if ok:
                 self._record_sent(chunk)
                 return True, None
-            if await self._client.edit_message(self._chat_id, mid, _strip_md(chunk)):
+            if await self._client.edit_message(self._chat_id, mid, _display_safe(_strip_md(chunk))):
                 self._record_sent(chunk)
                 return True, None
             # The frame may still exist; the chunk goes out below it.
@@ -1494,7 +1494,7 @@ class TelegramRenderer(Renderer):
         )
         if mid2 is None:
             if await self._client.send_message(
-                self._chat_id, _strip_md(chunk), message_thread_id=self._thread_id
+                self._chat_id, _display_safe(_strip_md(chunk)), message_thread_id=self._thread_id
             ):
                 self._record_sent(chunk)
                 return True, stale_mid

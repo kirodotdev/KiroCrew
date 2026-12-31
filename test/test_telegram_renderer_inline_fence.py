@@ -13,6 +13,7 @@ from kiro_crew.telegram.renderer import (
     _strip_md,
     md_to_telegram_html_safe,
 )
+from kiro_crew.telegram.renderer_display import _display_safe
 from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
 
@@ -71,7 +72,7 @@ def _plain_after_the_screen(payload: str) -> str:
 
     renderer = object.__new__(TelegramRenderer)
     renderer._sent_tail = ""
-    return _strip_md(renderer._seam_safe(payload))
+    return _display_safe(_strip_md(renderer._seam_safe(payload)))
 
 
 def test_a_span_before_bold_does_not_let_the_fallback_join_a_split_key() -> None:
@@ -198,3 +199,12 @@ def test_both_seal_paths_settle_the_two_line_source() -> None:
     renderer._sent_tail = ""
     sealed = renderer._seam_safe(source)
     assert s not in html.unescape(re.sub(r"<[^>]+>", "", _md_to_telegram_html(sealed)))
+
+
+def test_the_plain_fallback_does_not_join_a_key_after_the_settle_swaps_the_text() -> None:
+    s = github_classic()
+    first = f"[y](https://example.com/**) `[x](https://example.com/**)` {s[:12]}**{s[12:]}"
+    second = f"```\nx`y``` `{s[:12]}```{s[12:16]}```{s[16:20]}`{s[20:]}"
+    source = f"{first}\n{second}"
+    assert _default_redactor(source) == source
+    assert s not in _plain_after_the_screen(source)
