@@ -386,6 +386,7 @@ class CronSDK:
         app_manifest_digest: str = "",
         auto_pause_after_failures: int | None = None,
         alert_after_failures: int | None = None,
+        hook: str = "",
     ) -> dict[str, Any]:
         """Build the kwargs common to the sync/async ``CronService.add_job``.
 
@@ -420,7 +421,9 @@ class CronSDK:
           30s for a script when it is unset, so without it an app cannot create
           a command job with a wake budget under 305s at all.
         """
-        self._vet_agent(name, agent, agent_sequence, command, script)
+        if not hook:
+            # A hook job runs no model turn; the store refuses one naming an agent.
+            self._vet_agent(name, agent, agent_sequence, command, script)
         # An app-created cron is NOT promoted to a member selection even when
         # ``agent`` names a crew member: apps are confined (as Spawn SDK confines
         # them with an agent-scope check) and must not reach a member's private
@@ -467,6 +470,10 @@ class CronSDK:
             kwargs["auto_pause_after_failures"] = auto_pause_after_failures
         if alert_after_failures is not None:
             kwargs["alert_after_failures"] = alert_after_failures
+        # Only when set, like the stamp: ``hook="on_schedule"`` calls this app's own
+        # backend hook on the schedule (level 129), and the store holds it to that.
+        if hook:
+            kwargs["hook"] = hook
         return kwargs
 
     # ── Create ──
@@ -491,6 +498,7 @@ class CronSDK:
         approval_mode: str = "",
         timeout_secs: int = 0,
         timeout: int = 0,
+        hook: str = "",
     ) -> Any:
         """Create a cron job owned by this app. **Synchronous** (preserves the
         published SDK contract). See :meth:`add_job_async` for the loop-native
@@ -506,8 +514,10 @@ class CronSDK:
         ``ValueError`` at create time instead of silently resolving to UTC when
         the job fires.
 
-        ``approval_mode`` is ``""`` (hook-based approval, the default) or
-        ``"auto"``, which auto-approves the job's tool calls. An unattended
+        ``approval_mode`` is ``""`` (Normal, hook-based approval, the default),
+        ``"trust_reads"`` (Reads: read-only calls run) or ``"auto"`` (Trust),
+        which auto-approves the job's tool calls; the spellings
+        ``cron_service.approval_modes`` lists are accepted too. An unattended
         agent job needs ``"auto"`` AT CREATE: with hook-based approval every
         tool call waits on a prompt nobody is present to answer, so the run
         stalls and repeated failures eventually auto-pause the job. Any other
@@ -521,6 +531,13 @@ class CronSDK:
         subprocess timeout plus a cleanup allowance, because a shorter budget
         cancels the executor future while the subprocess keeps running and the
         next wake launches a duplicate.
+
+        ``hook="on_schedule"`` (level 129) makes a job that calls this app's own
+        ``backend.hooks.on_schedule(ctx, event)`` on the schedule instead of starting a
+        model turn; pass ``message=""`` and no agent, command, script, env,
+        ``persistent_session=False``, ``approval_mode`` or ``timeout``.
+        ``timeout_secs`` is then 1..600 (``0`` keeps 60): past it the hook is
+        cancelled and the run fails. Each refusal is ``ValueError``.
 
         A manifest folder is NOT assignable here: app cron registration goes
         through :meth:`add_job_if_absent_async`, which is the only method
@@ -544,7 +561,7 @@ class CronSDK:
                 env=env, persistent_session=persistent_session, silent=silent,
                 enabled=enabled, timezone=timezone, skip_dates=skip_dates,
                 approval_mode=approval_mode, timeout_secs=timeout_secs,
-                timeout=timeout,
+                timeout=timeout, hook=hook,
             ),
         )
         self._audit_add(job)
@@ -570,6 +587,7 @@ class CronSDK:
         approval_mode: str = "",
         timeout_secs: int = 0,
         timeout: int = 0,
+        hook: str = "",
     ) -> Any:
         """Event-loop-native :meth:`add_job`: routes through
         ``CronService.add_job_async`` (bounded store-lock spin offloaded to a
@@ -598,7 +616,7 @@ class CronSDK:
                 env=env, persistent_session=persistent_session, silent=silent,
                 enabled=enabled, timezone=timezone, skip_dates=skip_dates,
                 approval_mode=approval_mode, timeout_secs=timeout_secs,
-                timeout=timeout,
+                timeout=timeout, hook=hook,
             ),
         )
         self._audit_add(job)
@@ -629,6 +647,7 @@ class CronSDK:
         app_manifest_digest: str = "",
         auto_pause_after_failures: int | None = None,
         alert_after_failures: int | None = None,
+        hook: str = "",
     ) -> Any:
         """Atomic add-if-absent by job name; returns None when already present.
 
@@ -677,6 +696,7 @@ class CronSDK:
                 app_manifest_digest=app_manifest_digest,
                 auto_pause_after_failures=auto_pause_after_failures,
                 alert_after_failures=alert_after_failures,
+                hook=hook,
             ),
         )
         if job is not None:
@@ -892,14 +912,18 @@ class CronSDK:
         cannot delete the app while leaving an ENABLED owned cron behind.
         All-or-nothing — a contended store removes them all or none and raises
         ``CronStoreBusy``, never a partial state that leaves some app jobs
-        orphaned and still ENABLED. **Synchronous**; raises
+        orphaned and still ENABLED. The removed jobs' run history is deleted
+        with them, as on a removal by id. **Synchronous**; raises
         ``CronSyncOnLoopError`` on a running event loop (use
         :meth:`remove_all_async` there). Propagates ``CronStoreBusy`` so a
         failed cleanup is reported, not masked as ``0``. Returns the count
         removed.
         """
         removed = _run_sync_mutator(
-            self._cron.remove_jobs_by_owner_sync, self._owner_prefix, _api="remove_all"
+            self._cron.remove_jobs_by_owner_sync,
+            self._owner_prefix,
+            delete_history=True,
+            _api="remove_all",
         )
         self._audit_remove_all(removed)
         return len(removed)
@@ -910,7 +934,7 @@ class CronSDK:
         owned set INSIDE the lock against the reloaded on-disk state (closing
         the cross-process orphan window), with the same all-or-nothing
         guarantee and ``CronStoreBusy`` propagation."""
-        removed = await self._cron.remove_jobs_by_owner(self._owner_prefix)
+        removed = await self._cron.remove_jobs_by_owner(self._owner_prefix, delete_history=True)
         await end_removed_runs(self._cron, removed)
         self._audit_remove_all(removed)
         return len(removed)

@@ -36,6 +36,7 @@ from kiro_crew.dashboard.handlers._shared import (
 )
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.metrics import voice as voice_metrics
+from kiro_crew.platform.context import redact_via_context
 from kiro_crew.sandbox import SandboxUnavailableError, without_python_env
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.slack.handler import _vc
@@ -50,7 +51,6 @@ from kiro_crew.voice_reply import (
     _validate_rate,
     iter_registered_chunks,
     join_audio,
-    list_system_voices,
     registered_voice_config,
     resolve_polly_cli,
     resolve_system_tts_async,
@@ -58,6 +58,7 @@ from kiro_crew.voice_reply import (
     streaming_voice_reply,
     strip_markdown,
     synthesize_speech,
+    system_voices,
     valid_providers,
     validated_config_bool,
     validated_config_string,
@@ -542,8 +543,7 @@ async def _synthesize_request(
     slot_key: str,
     request_id: str,
 ) -> web.Response:
-    text, _ = redact_exfiltration_urls(text)
-    text, _ = redact_credentials(text)
+    text = redact_via_context(text)
     identity = {"slot": slot_key, "request_id": request_id}
     # The speakable form of the reply, for the client-speech fallback a headless
     # gateway triggers (voice_unavailable): the dashboard speaks this on the
@@ -809,7 +809,7 @@ async def _synthesize_nonstreaming(
             {
                 **identity,
                 "index": 0,
-                "sentence": text,
+                "sentence": speakable,
                 "audio": audio_b64,
                 "audioMime": "audio/wav",
             },
@@ -851,9 +851,6 @@ _voices_cache_ts: float = 0.0
 _voices_cache_key: tuple[str, str] | None = None
 _VOICES_CACHE_TTL_SECS = 3600
 
-_system_voices_cache: list[dict[str, str]] | None = None
-_system_voices_cache_ts: float = 0.0
-
 
 async def api_voice_system_voices(request: web.Request) -> web.Response:
     """GET /api/voice/system-voices — the host engine's voices (cached 1h).
@@ -863,19 +860,11 @@ async def api_voice_system_voices(request: web.Request) -> web.Response:
     Linux box without espeak-ng and needs an install, the second is a working
     engine the user simply cannot pick a voice on.
     """
-    global _system_voices_cache, _system_voices_cache_ts
-
     if await resolve_system_tts_async() is None:
         return web.json_response({"available": False, "voices": []})
 
-    now = time.time()
-    if (
-        _system_voices_cache is not None
-        and (now - _system_voices_cache_ts) < _VOICES_CACHE_TTL_SECS
-    ):
-        return web.json_response({"available": True, "voices": _system_voices_cache})
     try:
-        voices = await list_system_voices()
+        voices = await system_voices()
     except SystemVoiceProbeError:
         # Named rather than swallowed by the broad catch below: this is the one
         # failure the panel can act on, and the code it returns claims exactly
@@ -891,10 +880,6 @@ async def api_voice_system_voices(request: web.Request) -> web.Response:
             {"error": "Failed to retrieve voices", "code": "system_voices_probe_failed"},
             status=502,
         )
-    # Cached even when empty: the answer is stable for the life of the install,
-    # and re-probing on every panel open costs a subprocess per visit.
-    _system_voices_cache = voices
-    _system_voices_cache_ts = now
     return web.json_response({"available": True, "voices": voices})
 
 

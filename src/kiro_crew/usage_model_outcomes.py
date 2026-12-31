@@ -23,7 +23,7 @@ Rows come sorted by model id, the blank model (no model attributed) last.
 
 With ``by_effort`` (``kirocrew usage models --by-effort``) a run is also one reasoning
 effort: the row's ``reasoning_effort`` as ``kirocrew usage --by effort`` reads it
-(``usage_series._effort_of``; blank when the caller asked for none), so a conversation
+(``usage_rows._effort_of``; blank when the caller asked for none), so a conversation
 continued at another effort counts once per effort: a model's runs by effort can add up to
 more than its runs by model, while its credits add up to the same figure. Each result row
 then carries ``effort``, and rows sort by model, then by effort with the blank one last.
@@ -57,32 +57,30 @@ from typing import Any
 
 from kiro_crew import model_registry
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    LIMIT_STOP_REASONS,
     STOP_CLASS_CANCELLED,
     STOP_CLASS_RECOVERING,
     STOP_CLASS_STALLED,
     STOP_CLASS_SUCCEEDED,
-    STOP_REASON_MAX_TOKENS,
-    STOP_REASON_MAX_TURN_REQUESTS,
     classify_stop_reason,
 )
 from kiro_crew.cli_commands_usage import _MONEY_DECIMALS, _UNATTRIBUTED_LABEL, _figure
 from kiro_crew.config.sections import TASK_KINDS
-from kiro_crew.dashboard.handlers.usage import (
+from kiro_crew.jsonl_util import bounded_records
+from kiro_crew.usage_rows import (
+    _effort_of,
     _parse_row_day,
     _parse_row_ts,
-    _shards_in_window,
     _usage_number,
+    first_shard_day,
+    shards_in_window,
+    usage_zone,
 )
-from kiro_crew.dashboard.handlers.usage_series import _effort_of
-from kiro_crew.jsonl_util import bounded_records
 
 #: The ``surface`` a sub-agent's usage row carries.
 SUBAGENT_SURFACE = "subagent"
 #: Stop classes of a run cut before it finished.
 _PARTIAL_CLASSES = frozenset({STOP_CLASS_STALLED, STOP_CLASS_RECOVERING, STOP_CLASS_CANCELLED})
-#: The limit stops: the reply reached the model's output limit, or the turn made the most
-#: requests one turn may make. Both class as ``failed``, so each is one of a row's errors.
-_LIMIT_STOPS = frozenset({STOP_REASON_MAX_TOKENS, STOP_REASON_MAX_TURN_REQUESTS})
 #: Decimals a credits figure keeps in the result.
 _CREDIT_DECIMALS = 6
 
@@ -157,7 +155,8 @@ def model_outcomes(
         order = (-math.inf if ts is None else ts, index)
         if run["order"] is None or order > run["order"]:
             run["order"], run["ending"] = order, _ending(row)
-            run["limit"] = _text(row, "stop_reason") in _LIMIT_STOPS
+            # A limit stop classes as ``failed``, so it is also one of the row's errors.
+            run["limit"] = _text(row, "stop_reason") in LIMIT_STOP_REASONS
     cells: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     for (model, effort, kind, tier, _key), run in runs.items():
         cell = cells.setdefault(
@@ -210,8 +209,10 @@ def read_rows(days: int, today: date) -> list[dict[str, Any]]:
     ``ts`` names no local day are skipped, as the usage series reader skips them.
     """
     oldest, last_day = first_day(days, today), today.isoformat()
+    zone = usage_zone()
+    shards_from = first_shard_day(oldest)
     rows: list[dict[str, Any]] = []
-    for path in sorted(p for p in _shards_in_window(days) if p.stem >= oldest):
+    for path in sorted(p for p in shards_in_window(days) if p.stem >= shards_from):
         try:
             with path.open("rb") as fh:
                 for line in bounded_records(fh, path, label="usage"):
@@ -223,7 +224,7 @@ def read_rows(days: int, today: date) -> list[dict[str, Any]]:
                         isinstance(obj, dict)
                         and obj.get("_type") == "tokens"
                         and obj.get("surface") == SUBAGENT_SURFACE
-                        and oldest <= (_parse_row_day(obj.get("ts")) or "") <= last_day
+                        and oldest <= (_parse_row_day(obj.get("ts"), zone) or "") <= last_day
                     ):
                         rows.append(obj)
         except (OSError, UnicodeDecodeError):

@@ -245,24 +245,32 @@ def run_later_targets(
         if sealed:
             continue
         (held if _link_to_hold(blocker, home) else unsealed).append(blocker)
+    # Call-time import: ``sandbox_seals`` is one of the owners ``kiro_crew.sandbox``
+    # is carved into, and this module must not change that facade's census.
+    from kiro_crew.sandbox_seals import _warn_link_once
+
+    def reaches(name: str) -> str:
+        try:
+            return os.path.realpath(name)
+        except (OSError, ValueError, RecursionError):  # pragma: no cover - defensive
+            return ""
+
+    # Each warning is keyed on what the name reaches too, so a repointed link warns again.
     for blocker in dict.fromkeys(held):
-        logger.warning(
+        _warn_link_once(
             "%s links out of the home to a file: the link is held, what it reaches is "
             "not sealed",
-            safe_terminal_line(blocker),
+            blocker,
+            key=(reaches(blocker),),
         )
-    reached = set()
-    for link in held:
-        try:
-            reached.add(os.path.realpath(link))
-        except (OSError, ValueError):  # pragma: no cover - defensive; never raises
-            pass
+    reached = {reaches(link) for link in held}
     # What a held link reaches is named once, by the line above, not again here.
     for blocker in dict.fromkeys(b for b in unsealed if b not in reached):
-        logger.warning(
+        _warn_link_once(
             "%s is not a folder and is not sealed, so the run-later folders under it are "
             "not either",
-            safe_terminal_line(blocker),
+            blocker,
+            key=(reaches(blocker),),
         )
     return list(dict.fromkeys(kept))
 
@@ -444,7 +452,10 @@ def run_later_link_folders(
 
 
 def link_folder_walk(
-    roots: list[str], can_seal: Callable[[str, str], bool]
+    roots: list[str],
+    can_seal: Callable[[str, str], bool],
+    *,
+    on_error: Callable[[OSError], None] | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     """Walk the sealed *roots* and the folders their folder links reach, for the run-later
     folders and the hooks folders alike.
@@ -454,7 +465,8 @@ def link_folder_walk(
     every folder outside them that a folder link there reaches and ``can_seal(link,
     folder)`` keeps, to be sealed as well (and walked and scanned too); and each such
     folder link, whose chain the caller guards so a link on its way cannot be re-pointed.
-    Never raises.
+    A folder that cannot be listed is skipped after *on_error* sees its error. Never
+    raises, except what *on_error* raises.
     """
     folders: list[str] = []
     linked: list[str] = []
@@ -467,7 +479,7 @@ def link_folder_walk(
             continue
         seen.add(top)
         try:
-            for dirpath, dirnames, _files in os.walk(top, followlinks=False):
+            for dirpath, dirnames, _files in os.walk(top, followlinks=False, onerror=on_error):
                 folders.append(dirpath)
                 for name in dirnames:
                     entry = os.path.join(dirpath, name)

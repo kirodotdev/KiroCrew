@@ -349,7 +349,7 @@ def test_a_cached_failed_probe_run_backs_no_later_check(monkeypatch):
     # still fail rather than read a record of a session that never started. Here, not
     # in the probe module: a test there that calls ``_run`` reaches the adapter gate
     # and must then carry the lane's marker.
-    key = ("fake-backend", False, "harness_smoke.py")
+    key = ("fake-backend", False, "harness_smoke.py", "")
     failed = {"ok": False, "error": "RuntimeError: no session", "scenarios": {}}
     monkeypatch.setitem(_PROBE._RUNS, key, failed)
     with pytest.raises(AssertionError, match="fake-backend: RuntimeError: no session"):
@@ -395,7 +395,7 @@ def test_a_smoke_run_that_leaves_no_record_starts_the_harness_once(
         with pytest.raises(AssertionError, match=r"(?s)fake-backend: .*started\nstuck"):
             _PROBE._run("fake-backend", tmp_path_factory, script="harness_smoke.py")
     assert [argv[0] for argv in calls] == ["git", _PROBE.sys.executable]
-    record = _PROBE._RUNS[("fake-backend", False, "harness_smoke.py")]
+    record = _PROBE._RUNS[("fake-backend", False, "harness_smoke.py", "")]
     assert record["ok"] is False
     # No record reaches the report: it shows the harness missing, a red.
     assert not out.exists()

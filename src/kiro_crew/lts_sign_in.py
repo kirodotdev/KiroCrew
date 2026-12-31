@@ -841,6 +841,14 @@ def provider_eligible(provider: str, policy: Policy = LTS) -> bool:
     return provider == ORGANISATION_PROVIDER or not policy.require_profile
 
 
+def _vault_selection(vault: Any, policy: Policy) -> Selection:
+    """The vault's stored entry *vault* as the selection, with ``problem`` set when it lapsed."""
+    problem = None
+    if not vault.is_usable() or _vault_rejected(vault):
+        problem = _unusable("has expired and cannot be renewed", policy)
+    return Selection(Source.VAULT, vault.profile_arn or "", problem)
+
+
 def _select(policy: Policy) -> Tuple[Selection, Optional[_CliEntry]]:
     vault = _read_for(policy, _vault_entry)
     if vault is not None:
@@ -848,10 +856,7 @@ def _select(policy: Policy) -> Tuple[Selection, Optional[_CliEntry]]:
         if not profile_eligible(vault_arn, policy):
             raise SignInError(_no_profile_message(), CAUSE_NOT_ELIGIBLE, Source.VAULT)
         _mismatch(vault, policy)
-        problem = None
-        if not vault.is_usable() or _vault_rejected(vault):
-            problem = _unusable("has expired and cannot be renewed", policy)
-        return Selection(Source.VAULT, vault_arn, problem), None
+        return _vault_selection(vault, policy), None
     cli = _read_for(policy, _kiro_cli_entry)
     if cli is None:
         raise SignInError(_no_sign_in_message(policy), CAUSE_NO_SIGN_IN)
@@ -876,6 +881,24 @@ def select(*, policy: Policy = LTS) -> Selection:
     no network, no spawn.
     """
     return _select(policy)[0]
+
+
+def vault_selection(*, warn: bool) -> Optional[Selection]:
+    """Kiro Crew's own sign-in as :func:`select` picks it under :data:`OSS`, or ``None``
+    when the vault stores none.
+
+    For the ``oss`` spawn owner (:func:`kiro_crew.auth.bridge.vault_holds_identity`),
+    which asks only whether the vault is the sign-in. kiro-cli's store cannot change
+    that answer, and each read of it writes an SEL row, so it is read only for the
+    two-accounts warning, with *warn* and a vault entry. Raises as :func:`select`
+    does for the vault.
+    """
+    vault = _read_for(OSS, _vault_entry)
+    if vault is None:
+        return None
+    if warn:
+        _mismatch(vault, OSS)
+    return _vault_selection(vault, OSS)
 
 
 def resolve(*, with_token: bool = False, policy: Policy = LTS) -> Selection:

@@ -25,6 +25,7 @@ from source_corpus import parsed_candidates
 
 import kiro_crew.session_map as session_map_mod
 from kiro_crew import session_map_store
+from kiro_crew.messaging.link import ChannelLink, legacy_dashboard_mirror_key
 from kiro_crew.session_map import SESSION_MAP_FILENAME, SessionMap
 
 SRC = Path(session_map_mod.__file__).resolve().parent
@@ -270,6 +271,49 @@ class TestLockFreeReadsSeeWholeStructures:
             t.join(timeout=30)
             sys.setswitchinterval(previous_interval)
         assert misses == []
+
+    def test_a_binding_read_between_two_writer_steps_answers_before_or_after(self, session_map):
+        """``get_mirror_link`` and ``get_slack_link`` read without the lock.
+
+        So a read that lands between two steps of a writer must answer the binding as
+        it was before the write or after it: never the legacy row a clear exposes
+        while it pops the canonical one, never a thread paired with the old channel.
+        """
+        reads: list[object] = []
+        probe: list = []
+
+        class Observed(dict):
+            """A map row that reads the binding after each change, as another thread can."""
+
+            def __setitem__(self, key, value):
+                super().__setitem__(key, value)
+                reads.append(probe[0]())
+
+            def pop(self, *args):
+                value = super().pop(*args)
+                reads.append(probe[0]())
+                return value
+
+            def update(self, *args, **kwargs):
+                super().update(*args, **kwargs)
+                reads.append(probe[0]())
+
+        chan, legacy = "discord:chan-1", legacy_dashboard_mirror_key("discord:chan-1")
+        superseded = ChannelLink("discord", channel_id="superseded")
+        session_map.set_mirror_link(chan, ChannelLink("discord", channel_id="live"))
+        live = session_map.get_mirror_link(chan)
+        session_map._data[chan] = Observed(session_map._data[chan])
+        session_map._data[legacy] = Observed({"sid": "", "mirror": superseded.to_dict()})
+        probe[:] = [lambda: session_map.get_mirror_link(chan)]
+        assert session_map.clear_mirror_link(chan) is True
+        assert reads and all(read in (live, None) for read in reads), reads
+
+        reads.clear()
+        session_map.set_slack_link("dashboard:chat-1", "ts-1", "C1")
+        session_map._data["dashboard:chat-1"] = Observed(session_map._data["dashboard:chat-1"])
+        probe[:] = [lambda: session_map.get_slack_link("dashboard:chat-1")]
+        session_map.set_slack_link("dashboard:chat-1", "ts-2", "C2")
+        assert reads and all(read in (("ts-1", "C1"), ("ts-2", "C2")) for read in reads), reads
 
 
 class TestLockHoldIsBounded:

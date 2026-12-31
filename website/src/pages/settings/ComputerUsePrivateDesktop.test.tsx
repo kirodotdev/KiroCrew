@@ -75,8 +75,7 @@ const FOLDER_LINE =
 const IDLE_LINE = "Starts on the agent's next Computer Use action."
 const CU_OFF_LINE = 'Starts once Computer Use is on.'
 
-const NATIVE: ComputerUseSetupDoc['driver'] = { kind: 'native', version: '', installed: true, healthy: false }
-const UPSTREAM: ComputerUseSetupDoc['driver'] = { kind: 'upstream', version: '0.47.8', installed: true, healthy: true }
+const NATIVE: ComputerUseSetupDoc['driver'] = { kind: 'native', installed: true }
 
 /** A Linux gateway with no desktop session: the setup document with its block, on the
  *  built-in driver, which Linux `auto` picks and Start sets. */
@@ -177,18 +176,12 @@ describe('which view the private desktop asks for', () => {
     }
   })
 
-  it('tells Start from a desktop the next call starts by its key and driver, both on the check step', () => {
-    for (const driver of [NATIVE, UPSTREAM]) {
-      const offer = linuxDoc('not_configured', { driver })
-      expect(offer.steps, driver.kind).toEqual(VERIFY_CURRENT)
-      expect(privateDesktopAsks(offer), driver.kind).toBe(true)
-    }
+  it('tells Start from a desktop the next call starts by its key, both on the check step', () => {
+    const offer = linuxDoc('not_configured')
+    expect(offer.steps).toEqual(VERIFY_CURRENT)
+    expect(privateDesktopAsks(offer)).toBe(true)
     expect(privateDesktopAsks(linuxDoc('not_configured', { block: { state: 'idle' } }))).toBe(false)
     expect(privateDesktopAsks(linuxDoc('not_configured', { block: { state: 'starting' } }))).toBe(false)
-    // Another driver set while the key is on: Start sets the built-in one again.
-    const another = linuxDoc('not_configured', { driver: UPSTREAM, block: { state: 'idle' } })
-    expect(privateDesktopAsks(another)).toBe(true)
-    expect(viewFor(another)).toBe('private_desktop')
   })
 
   it('leaves the desktop check its own views once the next call can start the desktop', () => {
@@ -208,7 +201,7 @@ describe('which view the private desktop asks for', () => {
     expect(viewFor(linuxDoc('disabled', { code: 'private_desktop_missing' }))).toBe('intro')
     const plain = setupDoc('not_configured', { platform: 'linux' })
     expect(privateDesktopAsks(plain)).toBe(false)
-    expect(viewFor(plain)).toBe('install')
+    expect(viewFor(plain)).toBe('verify')
   })
 
   it('counts an empty private desktop among the desktop checks that only a new check clears', () => {
@@ -338,7 +331,7 @@ describe('the setup dialog on a Linux gateway with no desktop session', () => {
     expect(screen.queryByTestId('cu-private-start')).toBeNull()
   })
 
-  it('shows a refused Start in its own view, never the driver install', async () => {
+  it('shows a refused Start in its own view, never the desktop check', async () => {
     const dialog = await openDialog(linuxDoc('not_configured'))
     runAction.mockResolvedValue(linuxDoc('not_configured', { code: 'action_failed' }))
     fireEvent.click(screen.getByTestId('cu-private-start'))

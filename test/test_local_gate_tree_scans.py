@@ -46,8 +46,22 @@ def _frontend_toolchain_present(gate, _floor_monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_failure_history(_floor_monkeypatch):
+    """The tier also brings tests that failed lately, a list that changes with every refresh."""
+    _floor_monkeypatch.setattr(
+        importlib.import_module("run_scoped_tests"), "past_failures", lambda _surface: {}
+    )
+
+
 def _args(**overrides):
-    defaults = {"base": "origin/main", "dry_run": True, "full": False, "tree_scans": False}
+    defaults = {
+        "base": "origin/main",
+        "dry_run": True,
+        "full": False,
+        "tree_scans": False,
+        "budget_minutes": "0",
+    }
     defaults.update(overrides)
     return argparse.Namespace(**defaults)
 
@@ -111,12 +125,13 @@ def test_a_src_change_brings_the_import_boundary_guard_into_the_tree_scan_tier(
     guard = "test/test_hooks_composition_contract.py"
     monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/cron_script_mcp.py"])
     plan = gate.build_plan(_args(tree_scans=True))
-    tier = [cmd for label, cmd, _cwd in plan.commands if label == "backend (tree scans)"]
-    related = [cmd for label, cmd, _cwd in plan.commands if label == "backend (related)"]
+    # Prefix match: a set past ``ARGV_CHAR_LIMIT`` runs as "<label> 1/2", "<label> 2/2".
+    tier = [cmd for label, cmd, _cwd in plan.commands if label.startswith("backend (tree scans)")]
+    related = [cmd for label, cmd, _cwd in plan.commands if label.startswith("backend (related)")]
     assert any(guard in cmd for cmd in tier + related)
     assert not any(guard in cmd for cmd in related), "the guard is not expected in the related set"
     plain = gate.build_plan(_args())
-    assert not any(label == "backend (tree scans)" for label, _cmd, _cwd in plain.commands)
+    assert not any(label.startswith("backend (tree scans)") for label, _cmd, _cwd in plain.commands)
 
 
 @pytest.fixture

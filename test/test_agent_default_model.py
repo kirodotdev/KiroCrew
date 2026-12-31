@@ -12,6 +12,7 @@ Precedence under test, highest first:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import tempfile
 import unittest.mock
@@ -378,11 +379,15 @@ class TestResolvedModelSaysWhenTheAgentSetIt:
         assert body["pinned"] is want_pinned
 
 
+#: A codex id: another harness's pin, which the configured backend skips once it has advertised.
+_FOREIGN_PIN = "openai.gpt-5.6-sol[xhigh]"
+
+
 class TestRosterRowCarriesTheModelTheAgentSets:
     """``own_model`` on GET /api/agents rows: the Bots list says Inherited only for
     a Bot that follows the Default Model. ``model`` stays the crew pin alone."""
 
-    async def _rows(self, cfg: KiroCrewConfig) -> dict[str, dict]:
+    async def _body(self, cfg: KiroCrewConfig) -> dict:
         from aiohttp import web
         from aiohttp.test_utils import TestClient, TestServer
 
@@ -394,7 +399,10 @@ class TestRosterRowCarriesTheModelTheAgentSets:
             async with TestClient(TestServer(app)) as client:
                 resp = await client.get("/api/agents")
                 assert resp.status == 200
-                return {row["name"]: row for row in (await resp.json())["agents"]}
+                return await resp.json()
+
+    async def _rows(self, cfg: KiroCrewConfig) -> dict[str, dict]:
+        return {row["name"]: row for row in (await self._body(cfg))["agents"]}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -426,6 +434,87 @@ class TestRosterRowCarriesTheModelTheAgentSets:
         rows = await self._rows(_cfg({"crew": crew}, "claude-haiku-4.5"))
         assert rows["crew"]["model"] == want_model
         assert rows["crew"].get("own_model") == want_own_model
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("template", "global_model", "want"),
+        [
+            pytest.param(
+                "pinned", "auto", "claude-sonnet-4.6", id="test_a_pinned_default_template"
+            ),
+            # Nothing pins: the bundled defaults.json ``auto`` reads "", the backend picks.
+            pytest.param("unpinned", "auto", "", id="test_a_default_template_that_sets_none"),
+            pytest.param("unpinned", _FOREIGN_PIN, "", id="test_a_pin_the_backend_cannot_claim"),
+        ],
+    )
+    async def test_the_reply_carries_the_model_settings_a_crew_shows(
+        self,
+        specs_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        template: str,
+        global_model: str,
+        want: str,
+    ) -> None:
+        """``default_model`` is what a session with no agent and no model starts on,
+        as startup resolves it; ``fallback_model`` is ``agent.fallback_model``."""
+        from kiro_crew import model_registry, model_scope
+        from kiro_crew.agent_sdk.capabilities import capabilities_for
+
+        cfg = _cfg({"crew": {"kiro_agent": "unpinned"}}, global_model)
+        cfg.agent.fallback_model = "m2"
+        cfg.agent.default_agent = template
+        # Both harnesses have advertised, so codex owns the pin and this backend does not.
+        namespace = capabilities_for(cfg.agent.acp_backend).model_id_namespace
+        warm = {namespace: ["claude-sonnet-4.6"], "codex": ["openai.gpt-5.6-sol[low]"]}
+        monkeypatch.setattr(model_registry, "_ADVERTISED_MODELS", warm)
+        assert model_scope.scoped_pin(_FOREIGN_PIN, namespace) == ""
+        body = await self._body(cfg)
+        assert body.get("default_model") == want
+        assert want == await asyncio.to_thread(resolve_effective_model, cfg)
+        assert body.get("fallback_model") == "m2"
+        assert "default_template_model" not in body
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_default_spec_costs_only_the_default_model(
+        self, specs_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An installed ``kirocrew.json`` the crew cannot stat leaves ``default_model``
+        unread; the roster and the fallback still answer."""
+        cfg = _cfg({"crew": {"kiro_agent": "unpinned"}}, "auto")
+        cfg.agent.fallback_model = "m2"
+        cfg.agent.default_agent = "unpinned"
+        real_is_file = Path.is_file
+
+        def denied_is_file(self: Path, *args: object, **kwargs: object) -> bool:
+            if self.name == "kirocrew.json":
+                raise PermissionError(13, "Permission denied", str(self))
+            return real_is_file(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "is_file", denied_is_file)
+        # Under ``auto`` with no pin, the default is the installed spec's model.
+        with pytest.raises(PermissionError):
+            await asyncio.to_thread(resolve_effective_model, cfg)
+        body = await self._body(cfg)
+        assert [row["name"] for row in body["agents"]] == ["crew"]
+        assert body.get("default_model", "absent") is None
+        assert body.get("fallback_model") == "m2"
+
+    @pytest.mark.asyncio
+    async def test_a_setting_over_the_id_bound_is_left_out_not_cut(self, specs_dir: Path) -> None:
+        """A default (the installed ``kirocrew.json`` under ``auto``) and a fallback over
+        ``ADVERTISED_MODEL_ID_MAX_CHARS`` are ``None``, so the reply stays small."""
+        long_default, long_fallback = "d" * 300, "f" * 300
+        (specs_dir / "kirocrew.json").write_text(
+            json.dumps({"name": "kirocrew", "model": long_default}), encoding="utf-8"
+        )
+        cfg = _cfg({"crew": {"kiro_agent": "unpinned"}}, "auto")
+        cfg.agent.fallback_model = long_fallback
+        cfg.agent.default_agent = "unpinned"
+        assert await asyncio.to_thread(resolve_effective_model, cfg) == long_default
+        body = await self._body(cfg)
+        assert [row["name"] for row in body["agents"]] == ["crew"]
+        assert body.get("default_model", "absent") is None
+        assert body.get("fallback_model", "absent") is None
 
 
 class TestSessionModelCoversEverySurface:

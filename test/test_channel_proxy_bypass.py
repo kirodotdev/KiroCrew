@@ -121,7 +121,7 @@ async def test_discord_paths_honour_no_proxy(monkeypatch, tmp_path, no_proxy, ex
     await client._api("POST", "/channels/c1/typing", {})
     with pytest.raises(aiohttp.ClientError):
         await client._run_connection()
-    with pytest.raises(aiohttp.ClientError):
+    with pytest.raises(ValueError, match="transport error"):
         await client.download_attachment(
             "https://cdn.discordapp.com/attachments/1/2/a.png", str(tmp_path / "a.png")
         )

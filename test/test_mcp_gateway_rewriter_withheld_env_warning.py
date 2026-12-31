@@ -102,10 +102,11 @@ def test_a_later_pass_logs_it_again(tmp_path, caplog) -> None:
     _tree(tmp_path, {f"agent-{i}": {"srv": _server({"K": "v"})} for i in range(3)})
     with caplog.at_level(logging.WARNING, logger=_LOGGER):
         _pass(tmp_path, frozenset({"srv"}))
-        # A changed source forces the next call into a full pass, not the cache.
+        # A changed source forces the next call into a full pass, not the cache. Two
+        # seconds: a volume with coarse stamps stores a smaller step as the stamp it had.
         path = tmp_path / "agents" / "agent-0.json"
         st = path.stat()
-        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
         _pass(tmp_path, frozenset({"srv"}))
 
     assert len(_withheld_lines(caplog)) == 2, _withheld_lines(caplog)

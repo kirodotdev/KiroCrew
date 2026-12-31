@@ -26,9 +26,9 @@ import { MemoryRecordActions, MemoryRecordDetail, memoryRecordTitle } from './Me
 import { MORE_BELOW_MASK } from '../../../components/ModelEffortDropdown'
 import { useScrollEdgesY } from '../../../hooks/useScrollEdges'
 import { useEscapeLayer } from '../../../hooks/useEscapeLayer'
+import { PANEL_PX } from '../memoryGraph/graphTabConfig'
 
-/** The wide screen's panel width, as the Memories tab's (MemoryDetailSlide). */
-export const PANEL_PX = 360
+export { PANEL_PX }
 
 export function MemoryGraphDetail({ store, record, nodeRef, label, topic, related, focusOnOpen, phone, peekHost, onPeek, top, onClose, onEdited, onForgotten, onEditing }: {
   store: string
@@ -97,7 +97,8 @@ export function MemoryGraphDetail({ store, record, nodeRef, label, topic, relate
   // shows nothing until the read made now confirms it is still there.
   const fresh = arrival ? arrival.ref === nodeRef && updates() > arrival.updates : read.isFetchedAfterMount
   const checked = fresh ? read.data : undefined
-  const row = checked?.entries.find(r => r.kind === record.kind && r.id === record.id) ?? null
+  // A removed row the owner list holds for its proposal is gone here, as the graph leaves it out.
+  const row = checked?.entries.find(r => r.kind === record.kind && r.id === record.id && !r.removed) ?? null
   const [feedback, setFeedback] = useState('')
   // The Memories list's reads, not the graph's: a forget already took the dot
   // off the canvas, and an edit moves nothing the graph draws.

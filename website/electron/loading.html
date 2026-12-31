@@ -8,14 +8,10 @@
     :root {
       --accent: #8E48FF;                 /* Kiro brand purple; overridden per-user at boot */
       --backdrop: #0f1117;               /* neutral shown during the final hand-off fade */
-      /* Foreground "ink". Two variables because the two texts have different WCAG
-         bars and sit on different parts of the backdrop (see the contrast block):
-           --ink        → large "Kiro Crew" wordmark (AA large = 3:1) at the gradient centre
-           --ink-status → 14px status text + dot (AA normal = 4.5:1) at the bottom edge
-         Both default to white (dark accents) and flip to dark when the accent is light. */
-      --ink: #ffffff;
+      /* Foreground "ink" of the 14px status text + dot (AA normal = 4.5:1) at the
+         bottom edge. White on a dark accent; flips to dark when the accent is light
+         (see the contrast block). */
       --ink-status: #ffffff;
-      --title-shadow: 0 6px 34px rgba(0,0,0,0.30);
       /* the app's "system" typeface option — no webfont, paints instantly offline */
       --font-body: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     }
@@ -36,10 +32,13 @@
         radial-gradient(circle at 50% 42%,
           color-mix(in srgb, var(--accent) 80%, #ffffff 20%),
           var(--accent) 74%);
-      opacity: 1; transition: opacity 0.5s ease;
+      opacity: 1; transition: opacity 0.08s ease;
       will-change: opacity;
     }
     #stage.gone { opacity: 0; }
+    /* Painted in a view above the dashboard's own (early-page.js): the fade
+       uncovers that page. */
+    .over, .over body { background: transparent; }
 
     /* ---- Ghosts ----
        nesting: .ghost(pos,opacity) > .float(screen-vertical bob) > .tilt(rotate) > .pop(scale) > svg */
@@ -75,19 +74,6 @@
       width: min(70vw, 720px); height: 56vh; object-fit: contain;   /* an SVG may carry no size */
     }
     #art[hidden], #artStill[hidden] { display: none; }
-
-    /* ---- "Kiro Crew" wordmark — appears briefly in the centre on ready ---- */
-    #title {
-      position: absolute; left: 50%; top: 50%;
-      transform: translate(-50%, -50%) translateY(10px) scale(0.96);
-      opacity: 0; z-index: 60;
-      font-family: var(--font-body);
-      font-size: 66px; font-weight: 600; letter-spacing: -0.01em;
-      color: var(--ink); text-shadow: var(--title-shadow);
-      transition: opacity 0.5s ease, transform 0.55s cubic-bezier(.2,1,.3,1);
-      white-space: nowrap;
-    }
-    #title.show { opacity: 1; transform: translate(-50%, -50%) translateY(0) scale(1); }
 
     /* ---- status pill (bottom-centre) ----
        The foreground ghosts drift through the bottom band, and a white ghost
@@ -151,11 +137,11 @@
       opacity: .85;
     }
 
-    /* Accessibility: honour reduced-motion — no bob/pop/pulse, just a calm reveal. */
+    /* Accessibility: honour reduced-motion: no bob/pop/pulse, and no fade to watch. */
     @media (prefers-reduced-motion: reduce) {
       .float, .dot { animation: none; }
       .pop.popIn, .pop.popOut { animation-duration: .01s; }
-      #stage, #title, #exit { transition-duration: .01s; }
+      #stage, #exit { transition-duration: .01s; }
     }
   </style>
 </head>
@@ -164,7 +150,6 @@
     <div id="ghosts"></div>
     <img id="art" alt="" hidden>
     <canvas id="artStill" aria-hidden="true" hidden></canvas>
-    <div id="title">Kiro Crew</div>
     <div id="status"><span class="dot"></span><span id="statusText">Starting gateway&hellip;</span></div>
     <div id="exit" hidden>
       <!-- The static copy is the connection-window wording; the script below
@@ -189,12 +174,10 @@
     document.documentElement.style.setProperty("--accent", accent);
 
     // ── Adaptive foreground contrast ──
-    //    Choose a dark or light "ink" so the wordmark and status stay legible on
-    //    any accent, including pale ones. The two texts are evaluated separately
-    //    because they differ in size and sit on different parts of the backdrop:
-    //      • title  — large text (3:1 bar) on the gradient centre (accent 80% + white 20%)
-    //      • status — 14px text + dot (4.5:1 bar) on the ~pure accent at the bottom edge
-    //    Each keeps white unless white fails its own WCAG bar, then flips to dark.
+    //    Choose a dark or light "ink" so the status stays legible on any accent,
+    //    including pale ones. The status line + dot are 14px text on ~pure accent
+    //    at the bottom edge, so they keep white unless white fails the WCAG AA
+    //    normal-text bar of 4.5:1, then flip to dark.
     (function () {
       function toRgb(h) {
         h = h.replace("#", "");
@@ -207,21 +190,8 @@
       }
       function ratio(a, b) { var hi = Math.max(a,b), lo = Math.min(a,b); return (hi+0.05)/(lo+0.05); }
       try {
-        var rgb = toRgb(accent);
-        var white = lum([255, 255, 255]);
-        var dark  = "rgb(24,20,38)";
-        // The title sits at the LIGHTEST part of the backdrop — the gradient centre
-        // (accent 80% + white 20%, matching the CSS color-mix) — and is large text
-        // (66px/600), so it only needs the WCAG AA large bar of 3:1.
-        var centreLum = lum([0,1,2].map(function (i) { return Math.round(rgb[i]*0.8 + 255*0.2); }));
-        // The status line + dot sit at the bottom edge, on ~pure accent, and are 14px
-        // normal text, so they need the stricter AA normal bar of 4.5:1.
-        var accentLum = lum(rgb);
-        var root = document.documentElement.style;
-        root.setProperty("--ink",        ratio(white, centreLum) < 3.0 ? dark : "#ffffff");
-        root.setProperty("--ink-status", ratio(white, accentLum) < 4.5 ? dark : "#ffffff");
-        root.setProperty("--title-shadow",
-          ratio(white, centreLum) < 3.0 ? "0 2px 12px rgba(0,0,0,0.10)" : "0 6px 34px rgba(0,0,0,0.30)");
+        var fails = ratio(lum([255, 255, 255]), lum(toRgb(accent))) < 4.5;
+        document.documentElement.style.setProperty("--ink-status", fails ? "rgb(24,20,38)" : "#ffffff");
       } catch (e) {}
     })();
 
@@ -260,8 +230,6 @@
       return Math.max(0.55, Math.min(Math.min(W / REF_W, H / REF_H), 2.4));
     }
 
-    var MIN_FLOOR_MS = 1600;   // never hand off before this (no sub-second flash)
-    var MIN_GHOSTS   = 5;
     var STAGGER_MS   = 210;
     var CHURN_START  = 5000;   // only churn (leave + return) once boot exceeds this
     var CHURN_TICK   = [750, 950];
@@ -269,13 +237,12 @@
 
     var stage = document.getElementById("stage");
     var host  = document.getElementById("ghosts");
-    var title = document.getElementById("title");
     var statusText = document.getElementById("statusText");
 
     var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     var W = window.innerWidth, H = window.innerHeight;
-    var ghosts = [], nextIdx = 0, shownCount = 0;
-    var ready = false, resolved = false, finished = false, startedAt = performance.now();
+    var ghosts = [], nextIdx = 0;
+    var ready = false, startedAt = performance.now();
     var churnOrder = [], churnPtr = 0, latestStatus = "Starting gateway\u2026";
 
     function rnd(a, b) { return a + Math.random() * (b - a); }
@@ -334,15 +301,15 @@
     function blink(g) { g.eyes.classList.add("blink"); setTimeout(function () { g.eyes.classList.remove("blink"); }, 130); }
 
     function churnGhost(g) {
-      if (resolved) return;
+      if (ready) return;
       g.visible = false;
       g.pop.classList.remove("popIn"); void g.pop.offsetWidth; g.pop.classList.add("popOut");
-      setTimeout(function () { if (!resolved) showGhost(g); }, rnd(CHURN_GONE[0], CHURN_GONE[1]));
+      setTimeout(function () { if (!ready) showGhost(g); }, rnd(CHURN_GONE[0], CHURN_GONE[1]));
     }
 
     // one ghost at a time blinks
     function blinkLoop() {
-      if (resolved) return;
+      if (ready) return;
       var vis = ghosts.filter(function (g) { return g.visible; });
       if (vis.length) blink(vis[Math.floor(Math.random() * vis.length)]);
       setTimeout(blinkLoop, rnd(900, 2400));
@@ -360,19 +327,16 @@
     }
 
     function peekNext() {
-      if (resolved) return;
+      if (ready) return;
       if (nextIdx < ghosts.length) {
-        showGhost(ghosts[nextIdx++]); shownCount++;
-        maybeResolve();
+        showGhost(ghosts[nextIdx++]);
         setTimeout(peekNext, STAGGER_MS);
       } else if (!reduce) {
         churnLoop();
       }
     }
     function churnLoop() {
-      if (resolved) return;
-      maybeResolve();
-      if (resolved) return;
+      if (ready) return;
       var elapsed = performance.now() - startedAt;
       if (elapsed < CHURN_START) { setTimeout(churnLoop, CHURN_START - elapsed + 50); return; }
       var g = nextChurnGhost();      // one at a time; a second leaves before the first returns
@@ -381,38 +345,16 @@
     }
 
     // ── gateway signalled ready ──
-    // The exit control retires here: the page is about to hand off, and a
-    // "Close window" beside "Connected" reads as a choice that no longer exists.
+    // The splash is a wait screen, so it ends with the wait: fade at once,
+    // whatever is on it. The main process signs in and loads the dashboard over
+    // this page meanwhile, so the fade is short enough to be over by then. The
+    // exit control retires here: a "Close window" beside "Connected" reads as a
+    // choice that no longer exists.
     function markReady() {
+      if (ready) return;
       ready = true; latestStatus = "Connected \u2713"; statusText.textContent = latestStatus;
       if (exit) exit.hidden = true;
-      maybeResolve();
-    }
-
-    function maybeResolve() {
-      if (resolved || !ready || (!artOn && shownCount < MIN_GHOSTS)) return;
-      var elapsed = performance.now() - startedAt;
-      if (elapsed < MIN_FLOOR_MS) { setTimeout(maybeResolve, MIN_FLOOR_MS - elapsed + 20); return; }
-      resolve();
-    }
-
-    // Hold the composition; "Kiro Crew" appears briefly; then hand off (fade → bootComplete).
-    function resolve() {
-      resolved = true;
-      ghosts.forEach(function (g) { if (!g.visible && Math.random() < 0.5) showGhost(g); });
-      if (!artOn) setTimeout(function () { title.classList.add("show"); }, 220);
-      setTimeout(fadeOut, 1350);
-    }
-    function fadeOut() {
-      if (finished) return; finished = true;
-      var done = false;
-      function notifyMain() {
-        if (done) return; done = true;
-        try { if (window.electronAPI && window.electronAPI.bootComplete) window.electronAPI.bootComplete(); } catch (e) {}
-      }
-      stage.addEventListener("transitionend", function (e) { if (e.propertyName === "opacity") notifyMain(); }, { once: true });
       stage.classList.add("gone");
-      setTimeout(notifyMain, 700);   // fallback if transitionend doesn't fire
     }
 
     // ── wire up gateway status / ready signals from the Electron main process ──
@@ -422,6 +364,7 @@
     var fixedStatus = "";
     try { fixedStatus = new URLSearchParams(location.search).get("status") || ""; } catch (e) {}
     if (fixedStatus) { latestStatus = fixedStatus; statusText.textContent = fixedStatus; }
+    try { if (new URLSearchParams(location.search).get("over") === "1") document.documentElement.classList.add("over"); } catch (e) {}
     if (window.electronAPI && window.electronAPI.onStatus) {
       window.electronAPI.onStatus(function (msg) {
         if (msg) latestStatus = msg;
@@ -431,7 +374,7 @@
     if (window.electronAPI && window.electronAPI.onBootReady) {
       window.electronAPI.onBootReady(markReady);
     } else if (!fixedStatus) {
-      // Browser preview (no Electron): auto-signal ready so the whole reveal plays.
+      // Browser preview (no Electron): auto-signal ready so the hand-off plays.
       // ?ready=<ms> overrides the default. Never runs inside the real app.
       var d = 2500;
       try { var r = new URLSearchParams(location.search).get("ready"); if (r != null) d = Math.max(0, parseInt(r, 10) || 0); } catch (e) {}
@@ -449,8 +392,8 @@
     // page with ?reconnect=1 and the control shows at once, because the user
     // is looking at this page only because the gateway went away. A cold boot
     // carries no marker, and there the control appears only after the start
-    // has stalled for COLD_BOOT_STALL_MS: a healthy boot replaces this page in
-    // about two seconds and never shows it, and a merely slow one does not
+    // has stalled for COLD_BOOT_STALL_MS: a healthy boot replaces this page
+    // long before that and never shows it, and a merely slow one does not
     // offer a button that reads as "cancel". The stall timer is also the
     // fail-safe: with no marker at all, the exit still arrives.
     //
@@ -516,16 +459,15 @@
       ghosts = GH.map(makeGhost);
       churnOrder = shuffle(ghosts.slice()); churnPtr = 0;
       if (reduce) {
-        ghosts.forEach(showGhost); shownCount = ghosts.length;   // calm, instant reveal
-        maybeResolve();
+        ghosts.forEach(showGhost);   // calm, instant reveal
       } else {
         setTimeout(peekNext, 200);
         setTimeout(blinkLoop, 1200);
       }
     }
     // A theme pack's splash art (?splash=, a file: URL from theme-splash.js)
-    // takes the ghosts' place and the wordmark's; art that fails to load
-    // brings the stock ghosts back. Only the stored theme-splash.png|svg file
+    // takes the ghosts' place; art that fails to load brings the stock ghosts
+    // back. Only the stored theme-splash.png|svg file
     // is accepted; any other value keeps the stock splash.
     function themeSplashSrc(raw) {
       var url;
@@ -560,11 +502,9 @@
     var art = document.getElementById("art");
     var artStill = document.getElementById("artStill");
     var artSrc = "";
-    var artOn = false;
     try { artSrc = themeSplashSrc(new URLSearchParams(location.search).get("splash") || ""); } catch (e) {}
     if (artSrc) {
-      artOn = true;
-      showThemeArt(art, artStill, artSrc, reduce, function () { artOn = false; startGhosts(); });
+      showThemeArt(art, artStill, artSrc, reduce, startGhosts);
     } else {
       startGhosts();
     }

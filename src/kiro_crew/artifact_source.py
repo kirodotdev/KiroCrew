@@ -35,11 +35,19 @@ at read time.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import tempfile
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 
+from kiro_crew.platform_compat_trust import (
+    _FOLDERID_DESKTOP,
+    _FOLDERID_DOWNLOADS,
+    windows_known_folder,
+)
 from kiro_crew.security import is_sensitive_path
 
 logger = logging.getLogger(__name__)
@@ -111,6 +119,11 @@ def project_root_marker(directory: str) -> str | None:
     # walked into and authorize a link spanning the whole user profile.
     if _norm(directory) in _home_dirs():
         return None
+    # DrvFs is case-insensitive and realpath keeps the case it was given, so a
+    # Windows profile is matched ignoring case (``/mnt/c/users/alice``). ``lower``,
+    # not ``casefold``: NTFS maps letters one to one, and ``ß`` is not ``ss`` there.
+    if _is_wsl_profile(directory):
+        return None
     for marker in PROJECT_ROOT_MARKERS:
         try:
             if os.path.exists(os.path.join(directory, marker)):
@@ -137,6 +150,11 @@ def _home() -> str:
     return os.path.expanduser("~")
 
 
+def _is_wsl_profile(directory: str) -> bool:
+    """Whether *directory* is a listed WSL Windows profile, ignoring case."""
+    return _norm(directory).lower() in {_norm(p).lower() for p in _wsl_profile_dirs()}
+
+
 def _home_dirs() -> set[str]:
     """Every normalized path the OS might call "the user's home directory".
 
@@ -145,7 +163,9 @@ def _home_dirs() -> set[str]:
     resolve any one channel must not lose the others.
 
     Each candidate is added both as spelled and resolved: the walk runs on the
-    realpath, so a home reached through a symlink must match there too.
+    realpath, so a home reached through a symlink must match there too. A WSL
+    Windows profile comes with its resolved folder already
+    (:func:`_wsl_profile_dirs`), so it is not resolved again.
     """
     out: set[str] = set()
     candidates = [_home(), os.environ.get("USERPROFILE") or "", os.environ.get("HOME") or ""]
@@ -161,7 +181,73 @@ def _home_dirs() -> set[str]:
             out.add(_norm(os.path.realpath(c)))
         except (OSError, ValueError):  # pragma: no cover -- defensive
             continue
+    out.update(_norm(path) for path in _wsl_profile_dirs())
     return out
+
+
+#: The WSL profiles one classification listed (:func:`_listing_profiles_once`), so the
+#: walk's per-directory home checks share one listing.
+_call_profiles = threading.local()  # process-cache-ok: per call, cleared when it returns
+
+
+@contextlib.contextmanager
+def _listing_profiles_once() -> Iterator[None]:
+    """List the WSL profiles once for the classification run inside it.
+
+    A listing that stalls (:class:`~kiro_crew.security.PathResolutionStalled`) is
+    raised for the caller to refuse on: a profile that could not be listed must not
+    pass as a project root.
+    """
+    if getattr(_call_profiles, "value", None) is not None:
+        yield
+        return
+    _call_profiles.value = _list_wsl_profiles()
+    try:
+        yield
+    finally:
+        _call_profiles.value = None
+
+
+def _wsl_profile_dirs() -> list[str]:
+    """Each Windows profile a WSL host mounts, as listed and as resolved; ``[]`` off WSL."""
+    listed: tuple[str, ...] | None = getattr(_call_profiles, "value", None)
+    return list(listed if listed is not None else _list_wsl_profiles())
+
+
+def _list_wsl_profiles() -> tuple[str, ...]:
+    """Each Windows profile a WSL host mounts, as listed and as resolved; ``()`` off WSL.
+
+    Under WSL the Windows profile (``/mnt/c/Users/<user>``) is a home that no channel
+    of :func:`_home_dirs` names, and it ships markers (``.vscode``, ``.kiro``) as any
+    profile does. The list is the path floor's own
+    (``security.paths_wsl_profiles._wsl_windows_profiles``). Windows' own links
+    (:data:`_WINDOWS_PROFILE_LINKS`) add only their own spelling. A
+    listing that fails adds nothing, which leaves the home set as the other channels
+    give it; a stall is raised.
+    """
+    from kiro_crew.security.paths_resolver import PathResolutionStalled
+    from kiro_crew.security.paths_wsl_profiles import _wsl_windows_profiles
+
+    try:
+        profiles, anchors, _fenced = _wsl_windows_profiles()
+    except PathResolutionStalled:
+        raise
+    except Exception:  # noqa: BLE001 - a failed listing must not fail a classification
+        logger.debug("WSL Windows profiles could not be listed", exc_info=True)
+        return ()
+    pairs = [*profiles, *((profile, resolved) for profile, resolved, _entries in anchors)]
+    out: list[str] = []
+    for profile, resolved in pairs:
+        out.append(profile)
+        if resolved and os.path.basename(profile).casefold() not in _WINDOWS_PROFILE_LINKS:
+            out.append(resolved)
+    return tuple(path for path in out if path)
+
+
+#: The links Windows itself puts in a users folder, which point at no profile
+#: (``All Users`` → ``ProgramData``); a real profile moved with a junction keeps its
+#: target.
+_WINDOWS_PROFILE_LINKS = frozenset({"all users", "default user"})
 
 
 # ── Path helpers ──────────────────────────────────────────────────────────────
@@ -199,19 +285,90 @@ def _contains(root: str, child: str) -> bool:
 
 
 def disposable_roots() -> list[str]:
-    """Roots whose contents are treated as throwaway: temp dir, Downloads, Desktop.
+    """Roots whose contents are treated as throwaway: temp dir, Downloads, Desktop
+    (including a Windows Desktop or Downloads moved away from the profile).
 
     A file here is snapshotted, never linked — these directories get cleared by
     the OS, by a browser, or by the user without a second thought, and an
     artifact that quietly empties itself when that happens is worse than no
     artifact.
     """
+    return _home_disposable_roots() + redirected_folder_roots()
+
+
+def _home_disposable_roots() -> list[str]:
     home = _home()
     return [
         canonical_path(_tempdir()),
         canonical_path(os.path.join(home, "Downloads")),
         canonical_path(os.path.join(home, "Desktop")),
+        # A WSL profile's folders are joined to the listed and resolved spellings
+        # with no further lookup on its drive.
+        *(
+            os.path.join(profile, folder)
+            for profile in _wsl_profile_dirs()
+            for folder in ("Downloads", "Desktop")
+        ),
     ]
+
+
+def redirected_folder_roots(near: str = "") -> list[str]:
+    """Windows Downloads and Desktop where the shell says they are, when moved.
+
+    Asked after the home-based roots in :func:`classify_source`, so a save from a
+    local folder never waits on this lookup. No answer adds nothing. The path is
+    read without verifying it exists, and a folder on another drive or share than
+    *near* is skipped before any filesystem call, so an offline share cannot stall
+    a save that lives elsewhere.
+    """
+    roots = []
+    for folder_id in (_FOLDERID_DOWNLOADS, _FOLDERID_DESKTOP):
+        moved = windows_known_folder(folder_id, verify=False)
+        if not moved:
+            continue
+        if near and _norm(os.path.splitdrive(moved)[0]) != _norm(os.path.splitdrive(near)[0]):
+            continue
+        roots.append(canonical_path(moved))
+    return roots
+
+
+def _project_root_above(resolved: str) -> str | None:
+    """The nearest project root above a file, within :data:`PROJECT_ROOT_WALK_LIMIT`."""
+    cur = os.path.dirname(resolved)
+    for _ in range(PROJECT_ROOT_WALK_LIMIT):
+        # NEAREST marker wins, so a package inside a monorepo links to the
+        # package rather than the whole tree.
+        if project_root_marker(cur) is not None:
+            return cur
+        if _is_wsl_profile(cur):
+            # A loose file in a Windows profile: a marker above the profile (a drive
+            # root's ``.editorconfig``) must not link the whole drive.
+            return None
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return None
+
+
+def is_marked_file_in_redirected_folder(path: str) -> bool:
+    """True for a file in a moved Desktop or Downloads that sits in a project.
+
+    Such a file is copied, and the one-time read of it is authorized by the project
+    root found above it, as it was before the folder counted as throwaway. A file
+    there with no project above it is not authorized by this.
+    """
+    from kiro_crew.security.paths_resolver import PathResolutionStalled
+
+    resolved = canonical_path(path)
+    for root in redirected_folder_roots(resolved):
+        if _contains(root, resolved):
+            try:
+                with _listing_profiles_once():
+                    return _project_root_above(resolved) is not None
+            except PathResolutionStalled:
+                return False
+    return False
 
 
 # ── The decision ──────────────────────────────────────────────────────────────
@@ -247,6 +404,19 @@ def classify_source(path: str) -> tuple[str, str]:
 
     Pure: never reads config or session state, so it is fully unit-testable.
     """
+    from kiro_crew.security.paths_resolver import PathResolutionStalled
+
+    try:
+        with _listing_profiles_once():
+            return _classify(path)
+    except PathResolutionStalled:
+        # The WSL profiles could not be listed in time: copy, as for any path whose
+        # project root is not proven.
+        return COPY, ""
+
+
+def _classify(path: str) -> tuple[str, str]:
+    """:func:`classify_source` with the WSL profiles listed once for its walk."""
     if not isinstance(path, str) or not path:
         return COPY, ""
     expanded = os.path.expanduser(path)
@@ -268,9 +438,17 @@ def classify_source(path: str) -> tuple[str, str]:
         return COPY, ""
 
     # (1) Disposable first — before any repo detection.
-    for root in disposable_roots():
+    for root in _home_disposable_roots():
         if _contains(root, resolved):
             return COPY, ""
+    for root in redirected_folder_roots(resolved):
+        if _contains(root, resolved):
+            return COPY, ""
+    # A WSL profile's Downloads and Desktop, matched ignoring case as its home is.
+    for profile in _wsl_profile_dirs():
+        for folder in ("Downloads", "Desktop"):
+            if _contains(os.path.join(profile, folder).lower(), resolved.lower()):
+                return COPY, ""
 
     # (2) Bounded walk up to a git repository root.
     #
@@ -283,16 +461,9 @@ def classify_source(path: str) -> tuple[str, str]:
     # a real capability, unlike a link that degrades to a stale snapshot.
     # Operator-configured publish.relocate_roots remains the escape hatch for a
     # shared tree that is not a git repository.
-    cur = os.path.dirname(resolved)
-    for _ in range(PROJECT_ROOT_WALK_LIMIT):
-        # NEAREST marker wins, so a package inside a monorepo links to the
-        # package rather than the whole tree.
-        if project_root_marker(cur) is not None:
-            return LINK, cur
-        parent = os.path.dirname(cur)
-        if parent == cur:
-            break
-        cur = parent
+    project = _project_root_above(resolved)
+    if project is not None:
+        return LINK, project
 
     # (4) Nothing claims it.
     return COPY, ""
@@ -345,4 +516,11 @@ def is_verifiable_root(root: str) -> bool:
     # read access to the whole filesystem. A proof has to be something the
     # attacker cannot also write; a `.git` directory on disk is, a JSON file in
     # our own data home is not.
-    return project_root_marker(resolved) is not None
+    from kiro_crew.security.paths_resolver import PathResolutionStalled
+
+    try:
+        with _listing_profiles_once():
+            return project_root_marker(resolved) is not None
+    except PathResolutionStalled:
+        # The WSL profiles could not be listed in time: no root is proven.
+        return False

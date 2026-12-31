@@ -12,6 +12,7 @@ import type { Notification } from '../types'
 
 const mockDeleteNotification = vi.fn().mockResolvedValue({})
 const mockClearNotifications = vi.fn().mockResolvedValue({})
+const mockAckAll = vi.fn().mockResolvedValue({})
 
 vi.mock('../api/client', () => ({
   api: {
@@ -19,6 +20,7 @@ vi.mock('../api/client', () => ({
     ackNotification: vi.fn().mockResolvedValue({}),
     deleteNotification: (...args: unknown[]) => mockDeleteNotification(...args),
     clearNotifications: (...args: unknown[]) => mockClearNotifications(...args),
+    ackAllNotifications: (...args: unknown[]) => mockAckAll(...args),
     updateNotificationChannelSettings: vi.fn().mockResolvedValue({}),
   },
 }))
@@ -49,6 +51,7 @@ beforeEach(() => {
   // not leak it into the next one, even when it fails before restoring it.
   mockDeleteNotification.mockReset().mockResolvedValue({})
   mockClearNotifications.mockReset().mockResolvedValue({})
+  mockAckAll.mockReset().mockResolvedValue({})
 })
 
 afterEach(() => {
@@ -438,6 +441,19 @@ describe('NotificationFeed: concurrent clears', () => {
     finishYesterday({})
     await waitFor(() => expect(screen.queryByText('Old')).toBeNull())
     expect(screen.getByRole('alert')).toBeTruthy()
+  })
+})
+
+describe.each([['mac', 'Mark all as read'], ['panel', 'All']] as const)('NotificationFeed: a refused Mark all read (%s)', (variant, name) => {
+  it('says so when the rows come back unread, and a later one that lands removes the notice', async () => {
+    mockAckAll.mockRejectedValueOnce(new Error('offline'))
+    renderFeed([mkN({ title: 'First' })], variant)
+    fireEvent.click(screen.getByRole('button', { name }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The notifications could not be marked as read.')
+    fireEvent.click(await screen.findByRole('button', { name }))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(mockAckAll).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('button', { name })).toBeNull()
   })
 })
 

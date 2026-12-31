@@ -22,7 +22,7 @@ export const LIST_SHELL_CLS = 'sidebar sidebar-inner bg-bg-elevated border borde
  *  control baseline the nav rail header and chat title row also sit on. px-2
  *  puts a 28px action button 9px from the card's right edge, matching its 9px
  *  gap to the top. */
-export const LIST_HEADER_CLS = 'flex justify-between items-center px-2 mt-0.5 h-10'
+export const LIST_HEADER_CLS = 'flex justify-between items-center pl-rail-offset-2 pr-rail-offset-2 mt-0.5 h-10'
 
 /** The panel title inside that header. `sessions-panel-title` is the class the
  *  kiro themes retint (index.css). */

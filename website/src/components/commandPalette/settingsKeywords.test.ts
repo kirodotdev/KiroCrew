@@ -78,3 +78,15 @@ describe('the About update switches are found by the words people use', () => {
     expect(hits('update notifications')).not.toContain(GATEWAY_AUTO_UPDATE_SETTING_ID)
   })
 })
+
+describe('the Kiro Agent preview switches are found by their earlier KAS labels', () => {
+  const hits = (query: string) =>
+    SETTINGS_REGISTRY.filter(e => scoreSettingEntry(query, e) !== null).map(e => e.id)
+
+  it.each([
+    ['KAS sub-agents', 'developer.kiro-agent-sub-agents'],
+    ['KAS background jobs', 'chat.move-long-commands-to-the-background-automatically'],
+  ])('finds %j', (query, id) => {
+    expect(hits(query)).toContain(id)
+  })
+})

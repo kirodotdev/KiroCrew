@@ -22,6 +22,7 @@ from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_dashboard_request,
 )
+from kiro_crew.dashboard.slot_ownership import hold_for_chats
 from kiro_crew.security.redaction_allow import (
     ListUnreadable,
     allow_host,
@@ -80,6 +81,8 @@ async def api_redaction_allow_host(request: web.Request) -> web.Response:
         return _bad("invalid host", "invalid_host")
     if not isinstance(slot_key, str):
         return _bad("invalid slot", "invalid_slot")
+    if (held := await hold_for_chats(request, slot_key)) is not None:
+        return held
     slot = request.app["state"].get_slot(slot_key)
     if slot is None:
         return web.json_response({"error": "slot not found", "code": "slot_not_found"}, status=404)

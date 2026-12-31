@@ -27,6 +27,9 @@ from kiro_crew.shared_crew.work_store import WorkStore
 from kiro_crew.taskq.store import TaskStore
 from kiro_crew.testing.clock import ManualClock
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 S = OperationState
 ALICE = Principal.system("alice-entry").id
 

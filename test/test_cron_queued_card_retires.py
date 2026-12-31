@@ -54,9 +54,7 @@ class _Wire:
 
 
 def _job(name: str) -> CronJob:
-    return CronJob(
-        id=JOB_ID, name=name, message="", schedule=None, session_key=f"dashboard:{SLOT_KEY}"
-    )
+    return CronJob(id=JOB_ID, name=name, message="", session_key=f"dashboard:{SLOT_KEY}")
 
 
 def _live_slot(state: Any) -> Any:

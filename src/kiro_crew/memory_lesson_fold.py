@@ -29,12 +29,12 @@ Render only: no row is written, retired or re-tiered.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Final, Hashable
 
 from kiro_crew.config.memory_sections import lesson_fold_mode_from
+from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
 from kiro_crew.memory_item_identity import (
     SAME_ITEM_COSINE,
     TIER_RULE,
@@ -229,8 +229,11 @@ def fold_pairs(
     sizes: dict[tuple[str | None, str], int] = {}
     for row, _ in visit:
         try:
-            value = json.loads(row["value_json"])
-        except (KeyError, TypeError, ValueError):
+            stored = row["value_json"]
+        except (KeyError, TypeError):
+            continue
+        value = decode_lesson_value(stored)
+        if value is UNREADABLE:
             continue
         item = _item(row, value, space, dim)
         if item is None or not item.key:

@@ -2,15 +2,16 @@
 
 The posture's figure (:mod:`kiro_crew.resource_status`) is clamped to the
 container's cgroup headroom, so it can never rise above the container's memory
-limit, while ``agent.resource_critical_gb`` is an absolute figure. In a container
-whose limit is at or under it, that figure never rises above the threshold for
-the container's whole life. This module names that once, with the settings to
-lower. It changes no threshold and gates nothing.
+limit, while the critical line has a GB floor (``agent.resource_critical_gb``).
+In a container whose limit is at or under that line, the figure never rises
+above it for the container's whole life. This module names that once, with the
+settings to lower. It changes no threshold and gates nothing.
 
-The RAW ``resource_critical_gb`` is compared, not the value
-``resource_status._resolve_thresholds`` clamps to the pressure threshold: the
-adaptive spawn gate reads the raw value, so it still pauses when pressure was
-lowered and critical was not.
+The unclamped line (``resource_status.resolve_memory_lines``) is compared, not
+the value ``resource_status._resolve_thresholds`` clamps to the pressure
+threshold: the adaptive spawn gate reads the unclamped value, so it still pauses
+when pressure was lowered and critical was not. Its percentage is taken of a
+total no larger than the limit, so only the GB floor can reach the limit.
 """
 
 from __future__ import annotations
@@ -33,7 +34,9 @@ def warn_container_limit_at_critical(cfg: KiroCrewConfig) -> None:
 
     Blocking cgroup reads: call it off the event loop.
     """
-    critical_gb = float(cfg.agent.resource_critical_gb)
+    from kiro_crew.resource_status import resolve_memory_lines
+
+    _pressure_gb, critical_gb = resolve_memory_lines(cfg)
     if critical_gb <= 0:
         return
     # Lazy: ``subagent`` is heavy, and this runs off the boot path.
@@ -46,8 +49,8 @@ def warn_container_limit_at_critical(cfg: KiroCrewConfig) -> None:
     if limit_gib > critical_gb:
         return
     logger.warning(
-        "The container memory limit (%.1f GB) is at or under agent.resource_critical_gb "
-        "(%.1f GB), so available memory can never rise above it. For a container this "
+        "The container memory limit (%.1f GB) is at or under the critical memory line "
+        "(%.1f GB, agent.resource_critical_gb), so available memory can never rise above it. For a container this "
         "small, lower agent.resource_critical_gb, agent.resource_pressure_gb and "
         "agent.spawn_min_memory_gb.",
         limit_gib,

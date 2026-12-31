@@ -43,7 +43,7 @@ from collections.abc import Mapping
 from typing import Any, Final, NamedTuple
 
 from kiro_crew.crew_log.schema import MAX_ENTRY_BYTES
-from kiro_crew.crew_log.store import CrewLog, ResumePoint, log_exception_text, segment_paths
+from kiro_crew.crew_log.store import CrewLog, ResumePoint, _listed_segments, log_exception_text
 from kiro_crew.jsonl_util import bounded_raw_records_with_offsets
 
 logger = logging.getLogger(__name__)
@@ -82,7 +82,7 @@ def extent_at(handle: CrewLog, point: "ResumePoint | None") -> "PrefixExtent | N
     if point is None or not isinstance(point.offset, int) or point.offset <= 0:
         return None
     try:
-        paths = segment_paths(handle.kind, handle.id)
+        paths = _listed_segments(handle.kind, handle.id)
         names = [path.name for path in paths]
         if point.segment not in names:
             return None
@@ -155,7 +155,7 @@ def extent_holds(handle: CrewLog, extent: "PrefixExtent | None", *, grown_ok: bo
     if extent is None:
         return False
     try:
-        paths = segment_paths(handle.kind, handle.id)
+        paths = _listed_segments(handle.kind, handle.id)
         names = [path.name for path in paths]
         if extent.segment not in names:
             return False

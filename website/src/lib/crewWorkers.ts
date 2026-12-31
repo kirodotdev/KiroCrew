@@ -132,7 +132,51 @@ function liveWorkerRow(s: LiveCrewWorkerRow, root: string): CrewWorker {
  *  tab does. */
 export function liveMateWorkers(slots: readonly (LiveCrewWorkerRow & { mate_root?: string })[], root: string): CrewWorker[] {
   if (!root) return []
-  return slots.filter(s => s.mate_root === root && !s.peer_id && s.key !== root).map(s => liveWorkerRow(s, root))
+  return slots
+    .filter(s => s.mate_root === root && !s.peer_id && s.key !== root)
+    .map(s => liveWorkerRow(s, root))
+}
+
+/** The running wake turns among a Bot's own rows (the Members page's
+ *  `drivingSessions`, which takes them by `isWakeOf`), shaped as worker-list rows
+ *  of its thread `root`. The app's name is the owner-only list's alone, which
+ *  names the same key and wins the merge; until it answers the row reads "app". */
+export function liveWakeWorkers(slots: readonly LiveCrewWorkerRow[], root: string): CrewWorker[] {
+  if (!root) return []
+  return slots
+    .filter(s => isWakeKey(s.key) && !s.peer_id && s.key !== root)
+    .map(s => ({ ...liveWorkerRow(s, root), title: WAKE_APP_UNKNOWN, woken_by: WAKE_APP_UNKNOWN }))
+}
+
+/** The app name a wake row carries before the list names its app: the gateway's own
+ *  fallback label (`crew_api_bot_wake.FALLBACK_LABEL`). */
+export const WAKE_APP_UNKNOWN = 'app'
+
+/** The dot an ended wake wears when it did not complete, or '' for its group's. */
+export function wakeResultTone(result: string | undefined): string {
+  if (result === 'failed' || result === 'incomplete') return 'text-danger'
+  if (result === 'cancelled') return 'crew-tone-muted'
+  return ''
+}
+
+/** What an ended wake that did not complete says. */
+export const WAKE_RESULT_KEY: Record<string, string> = {
+  failed: 'pages.membersPage.sessions_panel_wake_failed',
+  cancelled: 'pages.membersPage.sessions_panel_wake_cancelled',
+  incomplete: 'pages.membersPage.sessions_panel_wake_incomplete',
+}
+
+/** Whether `key` names the session of a turn an app woke a Bot in
+ *  (`crew_api_bot_wake`: `resp-g-w<hex>` for a grant's, `resp-w<hex>` for the owner's). */
+export function isWakeKey(key: string): boolean {
+  return /^resp-(g-)?w[0-9a-f]+$/.test(key)
+}
+
+/** Whether `row` is a running turn an app woke Bot `bot` in: it is listed on that
+ *  Bot's thread, whichever thread of the Bot is open. A row that no longer runs is
+ *  the ended turn, which the worker list names from then on. */
+export function isWakeOf(row: LiveCrewWorkerRow, bot: string): boolean {
+  return !!bot && isWakeKey(row.key) && !!row.running && row.agent === bot && !row.peer_id
 }
 
 /** The worker list as shown: the route's rows (which win where both name a key,

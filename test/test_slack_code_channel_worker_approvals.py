@@ -510,7 +510,9 @@ def test_a_code_channel_card_footer_cannot_ping_the_channel() -> None:
     code = _build_approval_blocks(event, is_dm=False, channel_trust=True)  # type: ignore[arg-type]
     plain = _build_approval_blocks(event, is_dm=False)  # type: ignore[arg-type]
     assert "<!here>" not in code[-1]["elements"][0]["text"]
-    assert "<!here>" in plain[-1]["elements"][0]["text"]  # every other card is unchanged
+    # Every other card escapes the entity too: a DM card is an mrkdwn sink as well.
+    assert "<!here>" not in plain[-1]["elements"][0]["text"]
+    assert "&lt;!here&gt;" in plain[-1]["elements"][0]["text"]
 
 
 class _DeclaredOverride:

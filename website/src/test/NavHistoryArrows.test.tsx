@@ -214,9 +214,9 @@ describe('NavHistoryArrows — draft guard interplay', () => {
     // The GPT round-8 blocker: the trap is a real stack entry one above the
     // dirty page. If it raised the watermark, an accepted Back then Forward
     // twice would land ON the trap, where the guard's carry-through no-ops at
-    // the stack top and leaks its self-move flag — the next native Back would
-    // then skip the draft ask. So on the page beneath an armed trap, Forward
-    // must read as absent, and on the trap itself the position is the page's.
+    // the stack top and the press shows nothing. So on the page beneath an armed
+    // trap, Forward must read as absent, and on the trap itself the position is
+    // the page's.
     const guard = vi.fn(() => true)
     renderGuardedShell(guard)
     fireEvent.click(screen.getByRole('button', { name: 'go /drafty' }))

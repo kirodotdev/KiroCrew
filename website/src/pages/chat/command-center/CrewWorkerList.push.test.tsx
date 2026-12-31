@@ -53,6 +53,14 @@ describe('crewWorkersPushKey', () => {
     expect(crewWorkersPushKey(other, 'root')).toBe(base)
   })
 
+  it('moves on a Bot thread when an app wakes that Bot, not another Bot', () => {
+    const thread = { key: 'dm-ada', title: 'Ada', mode: 'member', agent: 'ada' } as unknown as ChatSlot
+    const base = crewWorkersPushKey([thread], 'dm-ada')
+    const wake = { key: 'resp-g-w1', agent: 'ada', running: true } as unknown as ChatSlot
+    expect(crewWorkersPushKey([thread, wake], 'dm-ada')).not.toBe(base)
+    expect(crewWorkersPushKey([thread, { ...wake, agent: 'bob' }], 'dm-ada')).toBe(base)
+  })
+
   it('moves with crew workflows and automations, not another session\'s', () => {
     const store = createTestStore({ dashboard: { slots: SLOTS } } as never)
     const base = crewWorkersRuntimePushKey(store.getState(), 'root')

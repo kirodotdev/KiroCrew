@@ -116,7 +116,8 @@ describe('startFromInitialPrompt with a project to carry', () => {
     await expect(run).resolves.toBe(false)
     expect(activeSlot()).toBe(OTHER)
     expect(listed(NEW_KEY)).toBe(true)
-    expect(mocks.chatSlotDetail).not.toHaveBeenCalledWith(NEW_KEY, expect.anything())
+    // By key alone: a read can carry a limit, a signal and more after it.
+    expect(mocks.chatSlotDetail.mock.calls.map(call => call[0])).not.toContain(NEW_KEY)
     expect(store.getState().chat.mainComposerAppend).toBeNull()
   })
 

@@ -100,7 +100,7 @@ def test_the_rebuild_keeps_a_remote_url_with_no_live_entry(monkeypatch):
     import kiro_crew.apps.bridges as bridges
     import kiro_crew.apps.manager as manager
 
-    monkeypatch.setattr(manager, "list_apps", lambda: [{"name": "someapp"}])
+    monkeypatch.setattr(manager, "installed_app_names", lambda: ["someapp"])
     monkeypatch.setattr(manager, "is_app_enabled", lambda n: True)
     monkeypatch.setattr(manager, "get_app_manifest", lambda n: _M())
     monkeypatch.setattr(bridges, "registered_app_mcp_servers", lambda: {})

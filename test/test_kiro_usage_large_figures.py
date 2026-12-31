@@ -216,34 +216,36 @@ class TestKeptAsToday:
 
 
 class TestTheNoLimitPlaceholder:
+    """The placeholder marks a shared credit pool's user with no personal limit:
+    the credits used are the reading, and the placeholder is never shown as a limit.
+
+    The rule is the docs/decisions entry named
+    "a-shared-pool-user-sees-their-credits-used-and-the-organization-pool"."""
+
     @pytest.mark.parametrize(
         "limit, precision",
-        [(999_999, None), (999_999, 999_999.0), (None, 999_999.0)],
-        ids=["legacy", "both", "precision"],
+        [(999_999, None), (999_999, 999_999.0), (None, 999_999.0), (0, 999_999.0)],
+        ids=["legacy", "both", "precision", "zero-legacy"],
     )
     def test_the_placeholder_is_no_limit(self, limit, precision):
-        data = _answer(0, limit, usageLimitWithPrecision=precision)
-        assert api._map_response(data) is None
-        assert api._plan_without_limit(data) is True
-        assert api._plan_is_placeholder(data) is True
+        data = _answer(7, limit, usageLimitWithPrecision=precision)
+        out = api._map_response(data)
+        assert out is not None and out["credits_no_limit"] is True, out
+        assert out["credits_used"] == 7.0
+        assert "credits_plan" not in out and "percentage" not in out
 
-    @pytest.mark.parametrize(
-        "limit, precision",
-        [(999_999, 999_999.0), (0, 999_999.0)],
-        ids=["both", "zero-legacy"],
-    )
-    def test_the_usage_read_names_the_placeholder(self, limit, precision):
-        answer = _answer(0, limit, usageLimitWithPrecision=precision)
+    def test_the_usage_read_returns_the_reading(self):
+        answer = _answer(7, 999_999, usageLimitWithPrecision=999_999.0)
         with patch.object(api, "_post", _transport(answer)):
             read = api.fetch_usage_limits_with_credential("FAKE-access", _ARN)
-        assert read.usage is None and read.no_limit_placeholder is True, read
+        assert read.usage is not None and read.usage["credits_no_limit"] is True, read
 
-    def test_a_grant_beside_the_placeholder_has_a_limit_but_no_plan(self):
+    def test_a_grant_beside_the_placeholder_is_listed_with_the_reading(self):
         grant = {"displayName": "Welcome", "currentUsage": 1, "usageLimit": 500}
         data = _answer(0, 999_999, usageLimitWithPrecision=999_999.0, bonuses=[grant])
-        assert api._map_response(data) is None
-        assert api._plan_without_limit(data) is False
-        assert api._plan_is_placeholder(data) is True
+        out = api._map_response(data)
+        assert out is not None and out["credits_no_limit"] is True, out
+        assert out["bonus_credits"] == [{"name": "Welcome", "used": 1.0, "total": 500.0}]
 
     @pytest.mark.parametrize(
         "limit, precision, plan",
@@ -257,9 +259,8 @@ class TestTheNoLimitPlaceholder:
         assert api._plan_is_placeholder(data) is False
 
     @pytest.mark.asyncio
-    async def test_the_pill_and_chat_say_there_is_no_limit(self):
-        served = await _refresh(_answer(0.0, 999_999.0, usageLimitWithPrecision=999_999.0))
-        assert "credits_plan" not in served, served
-        assert served.get("reason") == "plan_without_limit", served
+    async def test_the_pill_and_chat_show_the_credits_used(self):
+        served = await _refresh(_answer(1234.0, 999_999.0, usageLimitWithPrecision=999_999.0))
+        assert "credits_plan" not in served and served.get("credits_no_limit") is True, served
         text = await _chat_usage(served)
-        assert "no credit limit" in text and "999" not in text, text
+        assert "1,234 used, with no personal limit" in text and "999" not in text, text

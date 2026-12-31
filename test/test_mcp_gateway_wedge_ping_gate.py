@@ -65,6 +65,7 @@ def _make_backend(
 
     stdin.drain = _drain
     stdin.write = MagicMock()
+    stdin.is_closing = MagicMock(return_value=False)
 
     backend = backend_mod.Backend(
         pool_key=_FakePoolKey(),  # type: ignore[arg-type]
@@ -195,6 +196,7 @@ async def test_hard_ceiling_wedged_even_with_fresh_pings() -> None:
     "method, ping_age, verdict",
     [
         ("subscriptions/listen", 5.0, "alive"),
+        ("events/stream", 5.0, "alive"),
         ("tools/call", 5.0, "wedged"),
         ("subscriptions/listen", PING_STALE_SECS + 1, "wedged"),
     ],

@@ -21,7 +21,8 @@ from kiro_crew.taskrunner import StepStatus, TaskRunner
 from kiro_crew.testing.wait import await_until
 from kiro_crew.workflows.service import WorkflowService
 
-pytestmark = pytest.mark.asyncio
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("task_runner_on")]
 
 _PLAN = "agents:\n  check:\n    prompt: run the checks\n"
 

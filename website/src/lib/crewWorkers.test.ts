@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CREW_GROUP_LABEL_KEY, CREW_GROUP_ORDER, CREW_GROUP_TONE, crewSubDispatcher, crewWorkerGroup, crewWorkerGroupOfRow, groupCrewWorkers, orderUnderDispatcher, summarizeCrewWorkers , liveCrewWorkers, liveMateWorkers, mergeCrewWorkers, crewRowCounts } from './crewWorkers'
+import { CREW_GROUP_LABEL_KEY, CREW_GROUP_ORDER, CREW_GROUP_TONE, crewSubDispatcher, crewWorkerGroup, crewWorkerGroupOfRow, groupCrewWorkers, orderUnderDispatcher, summarizeCrewWorkers , liveCrewWorkers, liveMateWorkers, liveWakeWorkers, isWakeOf, mergeCrewWorkers, crewRowCounts } from './crewWorkers'
 import type { CrewWorker } from '../types'
 
 describe('crewWorkers', () => {
@@ -164,5 +164,26 @@ describe('live worker rows', () => {
   it('reads one status for a row on the Crew tab and the mate tab', () => {
     const row = { key: 'w', running: true, needs_input: true, crew_root: 'r', mate_root: 'r' }
     expect(liveMateWorkers([row], 'r')[0]).toEqual(liveCrewWorkers([row], 'r')[0])
+  })
+})
+
+describe('app wake rows', () => {
+  const wake = { key: 'resp-g-w1', agent: 'ada', running: true }
+
+  it('takes a running wake of the same Bot only', () => {
+    expect(isWakeOf(wake, 'ada')).toBe(true)
+    expect(isWakeOf(wake, 'bob')).toBe(false)
+    expect(isWakeOf(wake, '')).toBe(false)
+    expect(isWakeOf({ ...wake, key: 'resp-g-1a2b' }, 'ada')).toBe(false)
+    expect(isWakeOf({ ...wake, key: 'resp-w9f' }, 'ada')).toBe(true)
+    expect(isWakeOf({ ...wake, peer_id: 'p1' }, 'ada')).toBe(false)
+    expect(isWakeOf({ ...wake, running: false }, 'ada')).toBe(false)
+  })
+
+  it('titles a wake row with the fallback app label and keeps it out of the mate_root list', () => {
+    expect(liveMateWorkers([wake], 'dm-ada')).toEqual([])
+    const [row] = liveWakeWorkers([wake, { key: 'chat-1', agent: 'ada', mate_root: 'dm-ada' }], 'dm-ada')
+    expect(row).toMatchObject({ key: 'resp-g-w1', title: 'app', woken_by: 'app', status: 'working', group: 'working' })
+    expect(liveWakeWorkers([wake], 'dm-ada')).toHaveLength(1)
   })
 })

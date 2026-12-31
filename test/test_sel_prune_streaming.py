@@ -1,7 +1,7 @@
 """Tests for SEL.prune() streaming rewrite + concurrency safety.
 
 Covers:
-  - Streaming correctness: old+new+garbage lines produce correct survivors/count
+  - Streaming correctness: garbage lines go, and old records only with their whole segment
   - Atomic replacement: no partial state observable
   - Concurrency: appends from another thread during prune are not lost
 """
@@ -40,11 +40,25 @@ def _make_entry(ts: datetime, tool: str = "test_tool") -> str:
     })
 
 
+def _stored_lines(log: SecurityEventLog) -> list[str]:
+    """Every line on disk, oldest first: the closed segments, then the live log."""
+    return [
+        line
+        for path in [*log._segments_oldest_first(), log._path]
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+
+
+def _stored_tools(log: SecurityEventLog) -> list[str]:
+    """The ``tool`` of every seeded record on disk; a rotation record has none."""
+    return [data["tool"] for data in map(json.loads, _stored_lines(log)) if "tool" in data]
+
+
 class TestPruneStreamingCorrectness:
-    """Verify prune streaming produces identical results to the old in-memory approach."""
+    """What one streamed prune keeps, drops and counts."""
 
     def test_prune_old_new_garbage(self, tmp_path: Path) -> None:
-        """Mix of old, new, and garbage lines — correct survivors and count."""
+        """Only the garbage goes; an old record stays with the records chained after it."""
         now = datetime.now(tz=timezone.utc)
         old_ts = now - timedelta(days=100)
         new_ts = now - timedelta(hours=1)
@@ -65,14 +79,9 @@ class TestPruneStreamingCorrectness:
         log = SecurityEventLog(base_dir=tmp_path, sync=True)
         removed = log.prune(keep_days=30)
 
-        # 2 old + 2 garbage = 4 removed
-        assert removed == 4
-
-        # Survivors: new1, new2, new3
-        surviving = sel_file.read_text(encoding="utf-8").strip().splitlines()
-        assert len(surviving) == 3
-        tools = [json.loads(line)["tool"] for line in surviving]
-        assert tools == ["new1", "new2", "new3"]
+        assert removed == 2
+        assert len(log._segments_oldest_first()) == 1
+        assert _stored_tools(log) == ["old1", "old2", "new1", "new2", "new3"]
 
     def test_prune_nothing_old(self, tmp_path: Path) -> None:
         """All entries are recent — file unchanged, 0 removed."""
@@ -92,7 +101,7 @@ class TestPruneStreamingCorrectness:
         assert sel_file.read_text(encoding="utf-8") == original_content
 
     def test_prune_all_old(self, tmp_path: Path) -> None:
-        """All entries expired — file becomes empty."""
+        """All entries expired — every one goes, and only the rotation record is left."""
         old_ts = datetime.now(tz=timezone.utc) - timedelta(days=100)
 
         lines = [_make_entry(old_ts, f"t{i}") for i in range(3)]
@@ -103,9 +112,8 @@ class TestPruneStreamingCorrectness:
         removed = log.prune(keep_days=30)
 
         assert removed == 3
-        # File should be empty (or contain just a newline)
-        content = sel_file.read_text(encoding="utf-8").strip()
-        assert content == ""
+        assert log._segments_oldest_first() == []
+        assert [json.loads(line)["event_type"] for line in _stored_lines(log)] == ["sel_rotation"]
 
     def test_prune_nonexistent_file(self, tmp_path: Path) -> None:
         """Prune on missing file returns 0."""
@@ -117,7 +125,7 @@ class TestPruneAtomicity:
     """Verify prune uses atomic temp-file replacement."""
 
     def test_no_partial_state(self, tmp_path: Path) -> None:
-        """After prune, file contains only full valid lines — no partial writes."""
+        """After prune, the files contain only full valid lines — no partial writes."""
         now = datetime.now(tz=timezone.utc)
         old_ts = now - timedelta(days=100)
         new_ts = now - timedelta(hours=1)
@@ -129,11 +137,10 @@ class TestPruneAtomicity:
         log = SecurityEventLog(base_dir=tmp_path, sync=True)
         removed = log.prune(keep_days=30)
 
-        assert removed == 50
-        # Every surviving line is valid JSON
-        for line in sel_file.read_text(encoding="utf-8").strip().splitlines():
-            data = json.loads(line)
-            assert "timestamp" in data
+        assert removed == 0
+        stored = [json.loads(line) for line in _stored_lines(log)]
+        assert len(stored) == 101  # every seeded record plus the rotation record
+        assert all("timestamp" in data for data in stored)
 
     def test_temp_file_cleaned_on_no_removal(self, tmp_path: Path) -> None:
         """When nothing to prune, no temp file left behind."""
@@ -165,12 +172,11 @@ class TestPruneAtomicity:
         neighbour.write_text("not a prune temp", encoding="utf-8")
 
         log = SecurityEventLog(base_dir=tmp_path, sync=True)
-        assert log.prune(keep_days=30) == (1 if with_old else 0)
+        assert log.prune(keep_days=30) == 0
 
         assert not orphan.exists()
         assert neighbour.read_text(encoding="utf-8") == "not a prune temp"
-        surviving = sel_file.read_text(encoding="utf-8").splitlines()
-        assert [json.loads(line)["tool"] for line in surviving] == ["keep"]
+        assert _stored_tools(log) == (["old", "keep"] if with_old else ["keep"])
 
     def test_prune_without_the_rotation_lock_leaves_temps_alone(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -197,15 +203,15 @@ class TestPruneConcurrency:
 
         Runs prune and appends in PARALLEL threads (production sync=False
         writer). Prune calls flush() first to drain the queue, then takes the
-        writer lock for the atomic replace; appends landing mid-prune are
-        queued and written after the replace. Asserts both structural validity
+        writer lock while it closes the live log; appends landing mid-prune are
+        queued and written after that. Asserts both structural validity
         and data completeness: the 5 keepers survive and every append lands.
         """
         now = datetime.now(tz=timezone.utc)
         old_ts = now - timedelta(days=100)
         new_ts = now - timedelta(hours=1)
 
-        # Seed with old entries that will be pruned + some keepers
+        # Seed with old entries that make the prune close the log + some keepers
         lines = [_make_entry(old_ts, f"old{i}") for i in range(20)]
         lines += [_make_entry(new_ts, f"existing{i}") for i in range(5)]
         sel_file = tmp_path / "security_events.jsonl"
@@ -240,15 +246,14 @@ class TestPruneConcurrency:
         t_prune.join(timeout=10)
         t_append.join(timeout=10)
         assert not t_prune.is_alive() and not t_append.is_alive(), "threads hung"
-        assert prune_result == [20], f"prune removed {prune_result}, expected [20]"
+        assert prune_result == [0], f"prune removed {prune_result}, expected [0]"
 
         # Flush to ensure all queued events are written
         log.flush()
 
-        # Read back the file — every line valid JSON, keepers + appends all present
-        final_lines = sel_file.read_text(encoding="utf-8").strip().splitlines()
+        # Read back the files — every line valid JSON, keepers + appends all present
         tools = []
-        for line in final_lines:
+        for line in _stored_lines(log):
             data = json.loads(line)  # structural validity: raises on corruption
             tools.append(data.get("operation", "") or data.get("tool", ""))
 
@@ -309,7 +314,7 @@ class TestPruneConcurrency:
 
         assert errors == [], f"Errors during concurrent ops: {errors}"
 
-        # Verify file is valid JSONL — every non-empty line parses
-        for line in sel_file.read_text(encoding="utf-8").strip().splitlines():
+        # Verify the files are valid JSONL — every non-empty line parses
+        for line in _stored_lines(log):
             if line.strip():
                 json.loads(line)  # will raise on corruption

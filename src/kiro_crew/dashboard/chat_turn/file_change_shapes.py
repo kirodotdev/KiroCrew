@@ -13,6 +13,10 @@ no file-change chip. The shapes read here are the live ones:
   ``{file_path, edits}``; deepseek's ``write`` sends claude's ``Write`` shape;
 * claude ``NotebookEdit`` ``{notebook_path, cell_id, new_source, cell_type, edit_mode}``
   and MiMo Code ``notebook_edit`` ``{notebook_path, cell_id, new_source}``;
+* Antigravity ``edit_file`` ``{TargetFile, TargetContent, ReplacementContent,
+  StartLine, EndLine, AllowMultiple, Instruction, Description}``, its edit of an
+  existing file (its ``create_file`` asks under one id and writes under another,
+  ``acp/antigravity_new_file_ask.py``, so it is not read here);
 * Copilot CLI ``apply_patch``, whose ``rawInput`` is the patch text itself;
 * opencode ``apply_patch`` ``{patchText}`` and MiMo Code's ``{patch_text}``, the
   same patch text as the call's only argument.
@@ -32,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import _share_as_drive, validate_file_path
+    from kiro_crew.dashboard.chat_turn.file_change_blobs import _snapshot_before_blob
     from kiro_crew.dashboard.chat_turn.file_changes import (
         _MAX_SNAPSHOT_PATH_CHARS,
         _disk_before_snapshot,
@@ -53,6 +58,21 @@ _HARNESS_WRITE_SHAPES: tuple[tuple[str, frozenset[str]], ...] = (
     (
         "notebook_path",
         frozenset({"notebook_path", "cell_id", "new_source", "cell_type", "edit_mode"}),
+    ),
+    (
+        "TargetFile",
+        frozenset(
+            {
+                "TargetFile",
+                "TargetContent",
+                "ReplacementContent",
+                "StartLine",
+                "EndLine",
+                "AllowMultiple",
+                "Instruction",
+                "Description",
+            }
+        ),
     ),
 )
 
@@ -114,6 +134,18 @@ def _anchored(path: str, cwd: str) -> str | None:
     return path if len(path) <= _MAX_SNAPSHOT_PATH_CHARS else None
 
 
+def _named_write_paths(raw_params: dict, cwd: str) -> list[str]:
+    """The absolute paths a permission request to write files names, before it has a diff:
+    a whole-file write, or the files of a patch."""
+    # The harness's own shapes; then Kiro's, which name their text apart from the others.
+    path = _harness_write_path(raw_params)
+    if path is None and ("text" in raw_params or raw_params.get("command") == "create"):
+        path = raw_params.get("path")
+    named = [path] if isinstance(path, str) else _patch_param_paths(raw_params)
+    paths = (_anchored(os.path.expanduser(name), cwd) for name in named)
+    return [anchored for anchored in paths if anchored]
+
+
 def _in_session(path: Any, cwd: str) -> Any:
     """A kiro-cli call's relative *path* joined to the session's absolute *cwd*.
 
@@ -169,7 +201,8 @@ def _snapshot_tool_writes(event: Any, cwd: str = "") -> list[dict[str, Any]]:
         diff_path=_in_session(getattr(event, "diff_path", "") or "", cwd),
     )
     if snapshot:
-        return [_marked_if_missing(snapshot)]
+        diff_old_text = getattr(event, "diff_old_text", None)
+        return [_marked_if_missing(_snapshot_before_blob(snapshot, raw_params, diff_old_text))]
     if getattr(event, "mcp_server_name", ""):
         return []
     if isinstance(raw_params, dict):
@@ -191,5 +224,6 @@ def _snapshot_tool_writes(event: Any, cwd: str = "") -> list[dict[str, Any]]:
             continue
         canonical = validate_file_path(_share_as_drive(anchored))
         if canonical is not None:
-            snapshots.append(_marked_if_missing(_disk_before_snapshot(anchored, canonical)))
+            snapshot = _snapshot_before_blob(_disk_before_snapshot(anchored, canonical), None, None)
+            snapshots.append(_marked_if_missing(snapshot))
     return snapshots

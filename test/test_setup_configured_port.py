@@ -36,6 +36,7 @@ class TestCustomDomainUsesConfiguredPort:
         _maybe_setup_custom_domain()
         out = capsys.readouterr().out
         assert "4321" in out
+        assert "while Kiro Crew runs" in out and "`kirocrew gateway` starts it" in out
 
 
 class TestLegacyHostsEntryHint:

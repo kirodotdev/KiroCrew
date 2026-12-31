@@ -151,4 +151,30 @@ describe('useWebSocket unowned approval routing', () => {
     expect(card!.meta?.approval_id).toBe('ap-owned-1')
     expect(card!.meta?.source).toBe('cron')
   })
+
+  // What a yes covers travels on the frame: the row's buttons and the feed note's name it.
+  it.each([
+    ['a dangerous cloud command', { soft_confirm: 'aws-ec2-terminate', session_allow: 'aws ec2' }, { session_allow: 'aws ec2' }],
+    ['a denied command under Trust', { deny_override_rule: 'chmod', deny_override_session_only: '1' }, { deny_override: true }],
+    ['a rule held for a person', { deny_override_rule: 'disk-wipe', deny_override_once_only: '1' }, { deny_override: true }],
+  ])('carries how long a yes lasts to the chat row and the feed note: %s', (_name, sent, note) => {
+    const store = storeViewingSlot1()
+    const { ws } = mount(store)
+
+    act(() => { ws.simulateMessage(cronApproval({ slot: 'slot-1', id: 'ap-owned-2', ...sent })) })
+
+    expect(store.getState().chat.messages.find(m => m.role === 'permission')!.meta).toMatchObject(sent)
+    expect(store.getState().notifications.items.find(n => n.approval_id === 'ap-owned-2')).toMatchObject(note)
+  })
+
+  it('names no scope on a request that sends none', () => {
+    const store = storeViewingSlot1()
+    const { ws } = mount(store)
+
+    act(() => { ws.simulateMessage(cronApproval({ slot: 'slot-1', id: 'ap-owned-3' })) })
+
+    const meta = store.getState().chat.messages.find(m => m.role === 'permission')!.meta!
+    for (const field of ['session_allow', 'deny_override_session_only', 'deny_override_once_only']) expect(meta).not.toHaveProperty(field)
+    expect(store.getState().notifications.items.find(n => n.approval_id === 'ap-owned-3')).not.toHaveProperty('session_allow')
+  })
 })

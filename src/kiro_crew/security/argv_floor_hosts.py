@@ -857,10 +857,14 @@ def warm_own_host_names() -> None:
     so on the event loop it is always refused (off the loop it waits briefly for
     the read, ``_netlink_publish_waited``).  The worker reads the netlink table
     before any DNS lookup and publishes it at once.  This only runs the
-    synchronous seed and schedules the worker; the gateway startup hook calls it
-    through ``asyncio.to_thread`` so the seed stays off the event loop.
+    synchronous seed, schedules the worker and reads the share-host set the path
+    checks fold with (``paths_resolver._own_share_hosts``); the gateway startup hook
+    calls it through ``asyncio.to_thread`` so those reads stay off the event loop.
     """
+    from kiro_crew.security.paths_resolver import _own_share_hosts
+
     _own_host_names()
+    _own_share_hosts()
 
 
 def _publish_netlink_addresses(addrs: "set[str]") -> None:
@@ -982,6 +986,21 @@ def _resolve_own_host_names() -> "tuple[frozenset[str], bool]":
     except Exception:  # pragma: no cover - fqdn lookup is best-effort
         complete = False
     for name in sorted(names):
+        # An address literal is not looked up: getaddrinfo would only parse it
+        # and hand it back, and on macOS that call on one of this machine's
+        # link-local addresses counts as local-network access, so the app that
+        # started the gateway shows the Local Network prompt before any command
+        # runs.  ``inet_ntop`` of the parsed address is the spelling getaddrinfo
+        # returns (zone id dropped, IPv4-mapped tail dotted, lower case), so the
+        # set holds the same entries.  A literal that does not format is looked
+        # up as any name is.
+        try:
+            literal = ipaddress.ip_address(name)
+            family = socket.AF_INET if literal.version == 4 else socket.AF_INET6
+            names.add(socket.inet_ntop(family, literal.packed).lower())
+            continue
+        except (ValueError, OSError):
+            pass
         try:
             for info in socket.getaddrinfo(name, None):
                 # Drop an IPv6 zone id: ``getaddrinfo`` can return a

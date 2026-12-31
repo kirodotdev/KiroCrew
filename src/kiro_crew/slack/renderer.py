@@ -44,6 +44,7 @@ from typing import Any, Awaitable, Callable, Sequence
 
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT, strip_control_comments
 from kiro_crew.dashboard.turn_dispatch import tool_approval_timeout_secs
+from kiro_crew.late_approvals import card_answer
 from kiro_crew.messaging.approval import adoptable_reservation
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE, is_after_text_notice
@@ -66,13 +67,14 @@ from kiro_crew.messaging.renderer import (
 from kiro_crew.messaging.split import repaired_for_delivery, split_markdown_safe
 from kiro_crew.messaging.transport import TransportCapabilities
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.slack.approval_card import (
-    approval_detail_blocks,
-    approval_header_text,
-    approval_notice_blocks,
-    bounded_scan,
-    shown_input,
+from kiro_crew.slack.approval_blocks import (  # noqa: F401 -- re-exported
+    TOOL_APPROVE_ACTION_PREFIX,
+    TOOL_DENY_ACTION_PREFIX,
+    TOOL_TRUST_ACTION_PREFIX,
+    build_approval_blocks,
 )
+from kiro_crew.slack.approval_card import bounded_scan, shown_input
+from kiro_crew.slack.approval_reason import take_person_reason as _take_person_reason
 from kiro_crew.slack.approval_tokens import (  # noqa: F401 -- re-exported
     _APPROVAL_TOKEN_SEP,
     _approval_registry_key,
@@ -102,7 +104,12 @@ from kiro_crew.slack.handler import (
     build_timing_footer,
     seal_stream,
 )
-from kiro_crew.slack.no_stream_reply import markdown_blocks, post_markdown, seal_placeholder
+from kiro_crew.slack.no_stream_reply import (
+    markdown_blocks,
+    post_continuation,
+    post_markdown,
+    seal_placeholder,
+)
 from kiro_crew.slack.outbound import PostedOptions
 from kiro_crew.slack.renderer_refusal import RefusalTakeBack
 from kiro_crew.slack.renderer_session_status import ApprovalSessionStatus
@@ -121,19 +128,14 @@ from kiro_crew.slack.reply_pieces import (  # noqa: F401 -- re-exported
     _narration_pieces,
     _reply_construct_open,
 )
+from kiro_crew.slack.retry import post_after_rate_limit, post_answer
 from kiro_crew.slack.step_labels import slack_step_label
 from kiro_crew.slack.stream_window import messages_noted, stream_clock
 from kiro_crew.slack.transport import SLACK_CAPABILITIES
+from kiro_crew.slack.web_api import relay_mode
 from kiro_crew.tool_call_title import format_raw_command
 
 logger = logging.getLogger(__name__)
-
-#: Block Kit action_id prefixes for tool approve/deny buttons.
-TOOL_APPROVE_ACTION_PREFIX = "mc_tool_approve_"
-TOOL_DENY_ACTION_PREFIX = "mc_tool_deny_"
-#: "Trust" auto-approves all subsequent tools for THIS session only (not
-#: global). Mirrors the native path's per-session trust_tool button.
-TOOL_TRUST_ACTION_PREFIX = "mc_tool_trust_"
 
 #: Thread-status text shown while the turn is in flight (mirrors handler).
 _STATUS_WORKING = "is working on your request"
@@ -164,78 +166,6 @@ def _display_safe(text: str) -> str:
 #: Slack channel capabilities live in ``slack/transport.py`` (imported above).
 #: This module deliberately carries no second literal copy of the declaration;
 #: two literals for one fact is a drift hazard.
-
-
-def build_approval_blocks(
-    title: str,
-    request_id: str | int,
-    session_key: str = "",
-    nonce: str = "",
-    *,
-    purpose: str = "",
-    tool_input: str = "",
-    mcp_identity: tuple[str, str] = ("", ""),
-    notice: str = "",
-) -> list[dict[str, Any]]:
-    """Build Block Kit approve/deny buttons for a tool-permission request.
-
-    Above them, the tool, the trusted *mcp_identity* server it runs on, its *purpose*
-    and *tool_input*, then the host's *notice* (a held irreversible cloud command's
-    high-risk line), drawn by :mod:`kiro_crew.slack.approval_card` for the approver.
-
-    The ``action_id``s and ``value`` encode a session-namespaced approval token
-    (``session_key:request_id``) so the interaction handler correlates a click
-    back to the awaiting decider WITHOUT colliding across concurrent sessions
-    (kiro-cli request ids restart at 1 per session).
-
-    *nonce* is this prompt's own discriminator, minted by
-    :meth:`SlackApprovalDecider.reserve`. Without it the token names only a
-    session and a request id, both of which recur: a provider restart puts request
-    id ``1`` back in play, and buttons from a timed-out prompt stay clickable
-    because only a DECIDED click rewrites the message. A press on those would then
-    carry a token the registry accepts and would approve -- or Trust -- a request
-    nobody read. An empty *nonce* builds a token the decider refuses, so a caller
-    that armed no window cannot post buttons that authorize anything.
-
-    The nonce rides in each button's ``value`` and NOT in its ``action_id``: the
-    interaction handler falls back to the ``action_id`` suffix when a payload
-    carries no value, and that fallback splits on ``_``, which the nonce's own
-    alphabet contains. A nonce in the ``action_id`` would come back cut in half.
-    """
-    key = _approval_registry_key(session_key, request_id)
-    token = build_approval_token(session_key, request_id, nonce)
-    return [
-        {"type": "section", "text": {"type": "mrkdwn", "text": approval_header_text(title)}},
-        *approval_detail_blocks(purpose, tool_input, mcp_identity),
-        *approval_notice_blocks(notice),
-        {
-            "type": "actions",
-            "elements": [
-                {
-                    "type": "button",
-                    "text": {"type": "plain_text", "text": "Approve"},
-                    "style": "primary",
-                    "action_id": f"{TOOL_APPROVE_ACTION_PREFIX}{key}",
-                    "value": token,
-                },
-                {
-                    # Per-session trust: auto-approve all subsequent tools for
-                    # THIS session only (not global YOLO). Mirrors native.
-                    "type": "button",
-                    "text": {"type": "plain_text", "text": "Trust session"},
-                    "action_id": f"{TOOL_TRUST_ACTION_PREFIX}{key}",
-                    "value": token,
-                },
-                {
-                    "type": "button",
-                    "text": {"type": "plain_text", "text": "Deny"},
-                    "style": "danger",
-                    "action_id": f"{TOOL_DENY_ACTION_PREFIX}{key}",
-                    "value": token,
-                },
-            ],
-        },
-    ]
 
 
 class SlackApprovalDecider:
@@ -270,6 +200,10 @@ class SlackApprovalDecider:
     #: left over from an earlier prompt at the same key from deciding this one.
     #: Retired with the window, so a nonce never outlives the prompt it authorizes.
     _NONCES: dict[str, str] = {}
+
+    #: The reason a person typed with Deny with reason, which the ``TurnDriver``
+    #: takes as it rejects (``deny_notice.decider_reject_kwargs``; slack.approval_reason).
+    take_person_reason = _take_person_reason
 
     def __init__(self, session_key: str = "", requester: str = "") -> None:
         self._futures: dict[str, asyncio.Future[bool]] = {}
@@ -317,7 +251,7 @@ class SlackApprovalDecider:
             window = (
                 _APPROVAL_TIMEOUT if _APPROVAL_TIMEOUT is not None else tool_approval_timeout_secs()
             )
-            return await asyncio.wait_for(fut, timeout=window)
+            return await card_answer(fut, window)
         except asyncio.TimeoutError:
             # Recorded for the driver, which steers the cause into the turn
             # before it rejects, so the model hears "expired" not "denied".
@@ -1023,37 +957,31 @@ class SlackRenderer(
         ``_safe_update`` truncates at Slack's message limit, so an over-limit
         answer would lose its tail with only a notice where the native handler
         splits. Consumes the splitter's contract by sealing chunk 0 into the live
-        message and posting the rest as thread replies, in order.
+        message (a new one when neither stream nor placeholder opened) and posting
+        the rest as thread replies, in order.
 
         Chunk 0 is the answer-carrying delivery on this path. A refused edit
         posts it as its own message (``seal_placeholder``); any other failure
         raises, leaving ``on_done`` with the turn un-finalized so the dispatcher
         records a failure and runs its rescue. The overflow continuations are
-        best-effort — a dropped tail is a truncated answer, not a missing one.
+        best-effort: a 429 is retried once, a lost part leaves a notice.
         """
         chunks = await self._split_for_slack(text)
-        if self._stream_ts is not None:
-            first = chunks[0]
-            first, _ = redact_exfiltration_urls(first)
-            if len(first) > SLACK_MSG_LIMIT:
-                first = first[:SLACK_MSG_LIMIT] + TRUNCATION_NOTICE
-            # A tool-only / reasoning-only turn reaches here with empty text, which
-            # Slack refuses as ``no_text``: send the native path's ``_No response._``
-            # so an empty answer finalizes cleanly instead of failing the turn.
-            await seal_placeholder(
-                self.slack, self.channel, self._stream_ts, first or _NO_RESPONSE, self.thread_ts
-            )
-            self._delivered += chunks[0]
-        for part in chunks[1:]:
-            try:
-                await post_markdown(self.slack, self.channel, part, self.thread_ts)
-            except Exception:
-                logger.debug("slack: posting a continuation chunk failed", exc_info=True)
-                continue
-            # Recorded like every other confirmed send: the ledger IS the subject
-            # the redaction notice counts, so a continuation left out of it makes an
-            # over-limit answer announce fewer placeholders than it shipped.
-            self._delivered += part
+        first, _ = redact_exfiltration_urls(chunks[0])
+        if len(first) > SLACK_MSG_LIMIT:
+            first = first[:SLACK_MSG_LIMIT] + TRUNCATION_NOTICE
+        # A tool-only / reasoning-only turn reaches here with empty text, which
+        # Slack refuses as ``no_text``: send the native path's ``_No response._``
+        # so an empty answer finalizes cleanly instead of failing the turn.
+        await seal_placeholder(
+            self.slack, self.channel, self._stream_ts, first or _NO_RESPONSE, self.thread_ts
+        )
+        self._delivered += chunks[0]
+        for i, part in enumerate(chunks[1:], start=1):
+            # Recorded like every other confirmed send: the ledger IS the subject the
+            # redaction notice counts, so a part left out of it under-counts the notice.
+            if await post_continuation(self.slack, self.channel, part, self.thread_ts, index=i):
+                self._delivered += part
 
     async def _append_task(self, task_id: str, title: str, status: str, details: str = "") -> bool:
         """Append a task card. Never rotates on a refusal (native ``_append_task``).
@@ -1215,8 +1143,8 @@ class SlackRenderer(
             logger.warning("Slack: settling the thinking reply at teardown failed", exc_info=True)
         self._finalized = True
 
-    async def release_held_text(self) -> None:
-        """Send the text the turn was holding when it dies before ``on_done``.
+    async def release_held_text(self, notice: str = "") -> None:
+        """Send the text the turn was holding, then *notice*, when it dies before ``on_done``.
 
         The reply is held until the end of the turn (``on_text_chunk``), and a
         turn that DIES mid-stream never reaches it. Its last text is then the
@@ -1232,24 +1160,26 @@ class SlackRenderer(
         second copy of an answer ``on_done``'s post may have delivered; that edit
         cannot be confirmed, so the ledger stays silent about it.
         """
-        if self._delivered or self._finalized:
+        if self._delivered != self._delivered_at_wait or self._finalized:
             return  # ``on_done`` already delivered (some of) the reply
         raw = self._accumulated if self._accumulated.strip() else self._last_segment
         self._accumulated = self._last_segment = ""
-        if not raw.strip():
+        if not (raw := f"{raw}\n\n{notice}" if notice else raw).strip():
             return
         try:
-            if self._stream_ts is None and self.thread_ts:
+            if self._stream_ts is None and (self.thread_ts or self._delivered_at_wait):
                 await self._ensure_stream()
             shown = await self._shown(raw.lstrip("\n"))
             if self._use_slack_stream and self._stream_ts:
                 for piece in _append_pieces(shown):
                     await self._append_stream(piece)
             elif self._stream_ts and shown.strip():
-                first = (await self._split_for_slack(shown))[0]
+                first, *cut = await self._split_for_slack(self._with_sent_at_wait(shown))
                 await self.slack.update_message(
                     self.channel, self._stream_ts, first, markdown_blocks(first)
                 )
+                for i, part in enumerate(cut if notice else (), start=1):
+                    await post_continuation(self.slack, self.channel, part, self.thread_ts, index=i)
         except Exception:
             logger.warning("Slack: releasing the held reply failed", exc_info=True)
 
@@ -1599,14 +1529,9 @@ class SlackRenderer(
         title = tool_title or (
             (options[0].get("label") or options[0].get("id", "tool")) if options else "tool"
         )
-        pending = self._narration_pending
-        if pending is not None and pending[0] != self._narration_previewed:
-            # The approver decides before the held end of this narration comes
-            # (with the next text): show it now, marked as cut. The step stays
-            # pending, so the held end still completes this narration.
-            self._narration_previewed = pending[0]
-            shown = self._last_segment.rstrip()
-            await self._finish_pending_step(pending, f"{shown}…" if shown.strip() else "")
+        # The approver decides before the held end of this narration comes (with the next
+        # text). The step stays pending, so the held end still completes the narration.
+        await self._preview_narration()
         # The display-form scan every egress here takes, over what the card shows: the
         # driver's byte-level pass reads ``AKIA**...**`` as no key; Slack shows it whole.
         title, purpose = (bounded_scan(text, _display_safe) for text in (title, tool_purpose))
@@ -1623,8 +1548,8 @@ class SlackRenderer(
         # armed together rather than one of them trailing the post.
         nonce = self.decider.reserve(request_id) if self.decider is not None else ""
         try:
-            await self.slack.post_blocks(
-                self.channel,
+            await self._post_approval_card(
+                request_id,
                 build_approval_blocks(
                     title,
                     request_id,
@@ -1634,9 +1559,9 @@ class SlackRenderer(
                     tool_input=detail,
                     mcp_identity=self.prompt_mcp_identity,
                     notice=self.prompt_notice,
+                    takes_reason=self.prompt_takes_reason and not relay_mode(),
                 ),
                 "Tool approval requested",
-                self.thread_ts,
             )
         except BaseException:
             # The prompt never reached the thread, so nothing can be clicked and
@@ -1837,18 +1762,14 @@ class SlackRenderer(
                 # (nothing streamed incrementally), so a failed primary send
                 # propagates: the reader got no answer, the turn is a failure, and
                 # the flag below is never set so the rescue is not suppressed.
-                await self._render_fallback(clean_text or "")
+                await self._render_fallback(self._with_sent_at_wait(clean_text or ""))
         elif clean_text:
             # No stream and no placeholder exists (both the stream start and the
-            # placeholder post failed) — post the final answer directly. This is
-            # the answer-carrying call, not decoration: a raise propagates (the
-            # transport catch-all recording a failure is the honest outcome), and
-            # each confirmed part is recorded in the delivery ledger so the rescue
-            # knows what was already shown. The flag below is the sole ``_finalized``
-            # write, so a raise here leaves it False by construction.
-            for part in await self._split_for_slack(clean_text):
-                await post_markdown(self.slack, self.channel, part, self.thread_ts)
-                self._delivered += part
+            # placeholder post failed, a 429 on both most often) — post the final
+            # answer directly, waiting out Slack's 429s. This is the answer-carrying
+            # call: a raise propagates (the transport catch-all recording a failure
+            # is the honest outcome) and leaves ``_finalized``, set below, False.
+            await self._render_fallback(clean_text)
         # The answer is delivered at this point (or there was none to deliver: a
         # tool-only turn with empty ``clean_text`` and no placeholder legitimately
         # sends nothing). Mark the turn finalized so ``close()`` does not re-flip
@@ -1944,8 +1865,11 @@ class SlackRenderer(
         try:
             # An empty footer (timing hidden, no choices) posts nothing.
             if not footer_inline and footer_blocks:
-                footer_ts = await self.slack.post_blocks(
-                    self.channel, footer_blocks, footer_text, self.thread_ts
+                footer_ts = await post_answer(
+                    lambda: self.slack.post_blocks(
+                        self.channel, footer_blocks, footer_text, self.thread_ts
+                    ),
+                    carries_answer=bool(options),
                 )
         except Exception:
             logger.warning("Slack footer post_blocks failed — skipping footer", exc_info=True)
@@ -1956,7 +1880,9 @@ class SlackRenderer(
                     # before reaching Slack — a fallback delivery carries the same
                     # redaction obligation as the answer it stands in for.
                     fallback = _display_safe("*Options:*\n" + "\n".join(f"• {o}" for o in options))
-                    await self.slack.post_message(self.channel, fallback, self.thread_ts)
+                    await post_after_rate_limit(
+                        lambda: self.slack.post_message(self.channel, fallback, self.thread_ts)
+                    )
                 except Exception:
                     logger.warning(
                         "Slack options fallback post failed — choices dropped", exc_info=True

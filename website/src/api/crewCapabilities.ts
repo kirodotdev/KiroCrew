@@ -1,6 +1,7 @@
 import { withDeadline } from '../lib/withDeadline'
 import { agentPath } from './agentPath'
 import { apiTransport } from './apiTransport'
+import { asFrontRead } from './readGate'
 
 /** `toolsSettings` is a Bot's worker row only: one tool's settings its file carries, which Remove takes out. */
 export type CapabilitySection = 'mcpServers' | 'tools' | 'allowedTools' | 'autoApprove' | 'skills' | 'prompt' | 'model' | 'resources' | 'toolsSettings'
@@ -72,8 +73,9 @@ export interface CapabilityPreview extends CapabilityView {
  *  ends the wait when no answer comes back at all. */
 export const ABILITIES_READ_TIMEOUT_MS = 30_000
 const { getWithSignal, post, put, j } = apiTransport
+// The pane shows its spinner until these land, so they go ahead of the background re-reads.
 const getWithDeadline = (url: string): Promise<unknown> =>
-  withDeadline(ABILITIES_READ_TIMEOUT_MS, undefined, signal => getWithSignal(url, signal).then(j))
+  asFrontRead(() => withDeadline(ABILITIES_READ_TIMEOUT_MS, undefined, signal => getWithSignal(url, signal).then(j)))
 const endpoint = (member: string) => agentPath(member, '/capabilities')
 export const crewCapabilitiesApi = {
   get: (member: string): Promise<CapabilityView> => getWithDeadline(endpoint(member)) as Promise<CapabilityView>,

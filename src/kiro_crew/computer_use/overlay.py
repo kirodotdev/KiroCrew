@@ -79,9 +79,11 @@ __all__ = [
     "CursorOverlay",
     "bind_gateway_loop",
     "cursor_motion_enabled",
+    "drawing_pid",
     "get_shared_overlay",
     "overlay_window",
     "reset_shared_overlay",
+    "set_drawing_child",
     "show_pointer_motion",
 ]
 
@@ -256,8 +258,9 @@ class CursorOverlay:
             return
         # Route the kill through platform_compat: a raw ``os.killpg`` is a POSIX-only
         # call and ``os.kill(pid, 0)`` TERMINATES on Windows, where this path runs.
+        # The async form, so Windows' taskkill and tree drain run off the event loop.
         try:
-            platform_compat.kill_process_tree(proc.pid, platform_compat.SIGKILL)
+            await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGKILL)
         except Exception:
             logger.debug("cursor-motion kill failed", exc_info=True)
         try:
@@ -288,6 +291,12 @@ class CursorOverlay:
         return (proc.pid, number)
 
     # ── internals ──
+
+    def _module(self) -> str:
+        """The child this supervisor runs."""
+        if platform_id_for_current_os() == PLATFORM_WINDOWS:
+            return OVERLAY_WIN_MODULE
+        return OVERLAY_MODULE
 
     def _get_lock(self) -> asyncio.Lock:
         """The write lock, created inside the running loop on first use."""
@@ -336,8 +345,8 @@ class CursorOverlay:
     async def _spawn(self) -> "asyncio.subprocess.Process | None":
         """Start the overlay child and wait (bounded) for its readiness line.
 
-        The argv is fixed: ``<this interpreter> -m <the platform's child>``, one
-        literal per platform. Nothing agent-supplied enters it: the only
+        The argv is fixed: ``<this interpreter> -m <the platform's child>``
+        (:meth:`_module`), one literal per child. Nothing agent-supplied enters it: the only
         agent-influenced values in this whole subsystem are the numeric
         coordinates, and those travel as JSON on stdin, never as argv.
 
@@ -347,12 +356,7 @@ class CursorOverlay:
         child also gets no console: a console-less gateway would otherwise open a
         new console window on the user's desktop for it.
         """
-        module = (
-            OVERLAY_WIN_MODULE
-            if platform_id_for_current_os() == PLATFORM_WINDOWS
-            else OVERLAY_MODULE
-        )
-        argv = platform_compat.isolated_python_argv("-P", "-m", module)
+        argv = platform_compat.isolated_python_argv("-P", "-m", self._module())
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv,
@@ -460,7 +464,7 @@ class CursorOverlay:
             logger.debug("cursor-motion reap wait failed", exc_info=True)
             return
         try:
-            platform_compat.kill_process_tree(proc.pid, platform_compat.SIGKILL)
+            await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGKILL)
         except Exception:
             logger.debug("cursor-motion reap kill failed", exc_info=True)
         try:
@@ -538,6 +542,27 @@ def overlay_window() -> "tuple[int, int] | None":
     except Exception:
         logger.debug("cursor-motion window lookup failed", exc_info=True)
         return None
+
+
+#: The live drawing child (:mod:`.annotation`), or ``None``. Kept here because every
+#: window-list reader already asks this module what is the gateway's own.
+_drawing_child: "asyncio.subprocess.Process | None" = None
+
+
+def set_drawing_child(proc: "asyncio.subprocess.Process | None") -> None:
+    """Record the process the desktop agent's drawings are on, or that there is none."""
+    global _drawing_child
+    _drawing_child = proc
+
+
+def drawing_pid() -> int:
+    """The pid of the live drawing child, or ``0``. For any thread; never raises.
+
+    ``0`` once the child has ended, so a pid the system gave to another program is not
+    taken for ours.
+    """
+    proc = _drawing_child
+    return int(proc.pid) if proc is not None and proc.returncode is None else 0
 
 
 def reset_shared_overlay() -> None:

@@ -1092,6 +1092,26 @@ class TestDrainStderrSuppression:
         assert list(client._stderr_lines) == []
 
     @pytest.mark.asyncio
+    async def test_the_adapters_echo_of_crews_own_title_is_dropped(self):
+        """claude-agent-acp 0.115.0 logs one "Unexpected case" line for each session
+        Crew names with ``session/set_title``; its payload is the title Crew set."""
+        client = AcpClient()
+        echo = (
+            'Unexpected case: {"type":"system","subtype":"session_title_changed",'
+            '"title":"Kiro Crew","uuid":"u-1","session_id":"s-1",'
+            '"written_at":"2026-12-23T19:01:57.107Z"}'
+        )
+        real = 'Unexpected case: {"type":"system","subtype":"permission_denied"}'
+        reader = self._reader([echo, real])
+
+        with patch("kiro_crew.acp.client.logger") as mock_logger:
+            await client._drain_stderr(reader)
+
+        assert list(client._stderr_lines) == [real]
+        mock_logger.warning.assert_called_once()
+        assert mock_logger.warning.call_args[0][2] == real
+
+    @pytest.mark.asyncio
     async def test_suppressed_lines_still_advance_liveness(self):
         client = AcpClient()
         client._last_activity = 0.0  # force a detectable advance

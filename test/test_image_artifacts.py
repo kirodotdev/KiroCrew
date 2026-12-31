@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib.util
-import sys
 import types
 from pathlib import Path
 
@@ -24,6 +23,7 @@ import pytest
 from image_destination_helpers import bare_destination, md_bare_image_dest, md_image_dest
 from redaction_structured_cases import github_classic
 
+from conftest import requires_symlinks
 from kiro_crew import image_artifacts
 from kiro_crew.artifacts import (
     MAX_CONTENT_BYTES,
@@ -740,9 +740,7 @@ class TestAssetReadHardening:
         assert mime == "image/png"
         assert seen["lock_free"] is True
 
-    @pytest.mark.skipif(
-        sys.platform == "win32", reason="symlink creation needs elevation on Windows"
-    )
+    @requires_symlinks
     def test_swapped_sidecar_symlink_cannot_redirect_the_read(
         self, store: ArtifactStore, tmp_path: Path
     ) -> None:

@@ -8,6 +8,9 @@ Both detach, the daemon sweeps idle backends, and a third stub arrives later:
   backend, so a server holding its sign-in in memory signs in once;
 * without it (the default), the idle sweep drained the backend and a new one starts.
 
+After an upgrade, a kept-alive server's older build idles out and gives back its
+host-budget charge, while the build the open chat reached stays.
+
 ``KIROCREW_KEEP_ALIVE_IDLE_SECS`` sets the idle timeout (default 2s); the manual
 proof for the PR ran it at the shipped 300s.
 """
@@ -15,7 +18,9 @@ proof for the PR ran it at the shipped 300s.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -30,6 +35,7 @@ from test_mcp_gateway_pool_integ import (
 
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import transport
+from kiro_crew.mcp_gateway.host_budget import HostBudgetLimits
 from kiro_crew.mcp_gateway.pool import BackendPool
 from kiro_crew.testing.wait import async_wait_until, await_until
 
@@ -139,6 +145,98 @@ async def test_kept_alive_server_starts_one_backend_for_the_run(
     launches = await _run(tmp_path, short_sock_dir / "gw.sock", frozenset({"fake"}), sweeps)
     assert sweeps.evicted == 0, "an eligible sweep evicted the kept-alive backend"
     assert launches == 1, f"kept-alive server started {launches} backends"
+
+
+async def _charged_procs_are(sock: Path, expected: int) -> bool:
+    """Whether the daemon's ``stats`` frame charges exactly ``expected`` processes."""
+    reader, writer = await transport.connect(sock)
+    try:
+        frame = {"type": "stats", "fallbacks": False, "backends": False}
+        writer.write(json.dumps(frame).encode() + b"\n")
+        await writer.drain()
+        stats = json.loads(await reader.readline())
+    finally:
+        writer.close()
+    return int(stats["admission"]["host_budget"]["procs"]) == expected
+
+
+@pytest.mark.asyncio
+async def test_an_upgraded_kept_alive_server_frees_its_old_builds_process(
+    tmp_path: Path, short_sock_dir
+) -> None:
+    """A kept-alive server is upgraded under a host budget of two processes.
+
+    Build 1's chat closes, the script is edited in place (only ``binary_version``
+    changes), and a chat on build 2 stays open. Build 1's process must idle out and
+    give back its charge, so a chat on another server still gets a backend; a build 1
+    kept for the daemon's run gets that chat refused with
+    ``host budget exhausted on procs``.
+    """
+    sock = short_sock_dir / "gw.sock"
+    work_dir = tmp_path / "ws"
+    work_dir.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    launch_log = tmp_path / "launches.txt"
+    server_py = tmp_path / "server.py"  # this test's own copy: editing it is the upgrade
+    server_py.write_text(_FAKE_SERVER.read_text(encoding="utf-8"), encoding="utf-8")
+
+    def _resolver(_key: object) -> tuple[str, list[str], dict[str, str], str]:
+        return (sys.executable, [str(server_py), str(launch_log)], {}, str(work_dir))
+
+    stop = asyncio.Event()
+    daemon = asyncio.create_task(
+        gw.run_gatewayd(
+            socket_path=sock,
+            max_backends=8,
+            idle_timeout_secs=_IDLE_SECS,  # flake-ok: the idle timeout is the property under test, not a wait bound
+            stop_event=stop,
+            target_resolver=_resolver,
+            keep_alive_servers=frozenset({"fake"}),
+            host_budget_limits=HostBudgetLimits(max_procs=2),
+        )
+    )
+    procs: list[asyncio.subprocess.Process] = []
+
+    async def _chat(server: str, req_id: int) -> asyncio.subprocess.Process:
+        proc = await _spawn_stub(
+            socket_path=sock,
+            server=server,
+            agent="kirocrew",
+            work_dir=work_dir,
+            home=home,
+            target=server_py,
+        )
+        procs.append(proc)
+        reply = await _drive_initialize(proc, req_id=req_id)
+        assert "result" in reply, f"chat on {server} was refused: {reply}"
+        return proc
+
+    try:
+        await async_wait_until(
+            lambda: transport.endpoint_exists(sock),
+            off_loop=True,
+            describe=lambda: "gatewayd never bound its endpoint",
+        )
+        old_chat = await _chat("fake", 1)
+        await _reap([old_chat])
+        with server_py.open("a", encoding="utf-8") as fh:
+            fh.write("\n# build 2\n")
+        await _chat("fake", 2)
+        assert _launch_count(launch_log) == 2, "the upgrade did not start a second build"
+
+        await async_wait_until(
+            lambda: _charged_procs_are(sock, 1),
+            timeout=_IDLE_SECS * 3 + 30,  # flake-ok: scales with the idle timeout under test
+            interval=0.25,
+            describe=lambda: "the idle old build of the kept-alive server kept its process charge",
+        )
+        await _chat("other", 3)
+        assert _launch_count(launch_log) == 3
+    finally:
+        await _reap(procs)
+        stop.set()
+        await await_until(daemon)
 
 
 @pytest.mark.asyncio

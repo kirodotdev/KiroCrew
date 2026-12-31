@@ -130,6 +130,16 @@ def test_the_gateway_primes_the_probe_off_loop() -> None:
     assert "self._background_tasks.add(_keystone_probe_task)" in src
 
 
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_priming_off_linux_starts_no_probe(real_gate, monkeypatch, platform: str) -> None:
+    """The check is off there whatever a probe says, so its child has no reader."""
+    probe = real_gate(_Probe(boom=True))
+    monkeypatch.setattr(sys, "platform", platform)
+    assert lp.prime_host_verdict() is False
+    assert lp.enforcement_active() is False
+    assert probe.calls == 0
+
+
 @pytest.mark.asyncio
 async def test_after_priming_on_a_host_without_userns_a_hand_edit_is_served_as_written(
     real_gate,

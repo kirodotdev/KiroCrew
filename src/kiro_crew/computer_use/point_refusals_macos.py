@@ -10,6 +10,7 @@ the order its comments give, and returns the first refusal with nothing sent:
   last one;
 * :func:`under_own_window`: an ``app_post`` point another window of the same app
   covers (``apps_macos.window_above_target``);
+* :func:`on_other_space`: a ``global`` gesture at a window on another Space;
 * :func:`point_not_owned`: the wording of a ``global`` gesture the real-pointer guard
   refused, built from the guard's own verdict (``apps_macos.point_verdict``).
 
@@ -98,20 +99,37 @@ ERR_POINT_UNDER_OWN_WINDOW = (
 )
 
 
-def window_moved(
+# The window keeps its id and its place when its tab changes.
+ERR_WINDOW_RETITLED = (
+    "the '{app}' window shows something else now, with a title that computer use may not drive, "
+    "so nothing was sent. Ask the user to show another tab or document in it"
+)
+ERR_WINDOW_UNCONFIRMED = (
+    "nothing was sent: the title of the '{app}' window could not be read, so it is not known "
+    "whether computer use may drive it now. Try again once the app is idle"
+)
+
+
+def window_changed(
     app: AppRef,
     bounds: "tuple[float, float, float, float] | None",
     point: "tuple[float, float]",
 ) -> "str | None":
-    """Refusal when *app*'s window rect differs from *bounds*, or ``None``.
+    """Refusal when *app*'s window has another rect than *bounds*, or a refused title now.
 
     *bounds* is the rect read before the driver's toolkit read, right after the service
     checked the same rect against the snapshot. Read again by window id against the pid
     (``apps_macos.window_bounds``), any difference refuses as a window that moved since
     its snapshot (``floors.ERR_WINDOW_MOVED``), naming *point*, with nothing sent.
+    ``apps_macos.window_changed`` is the check, for ``sky_click`` under its lock too.
     """
-    if apps_macos.window_bounds(app.window_id, app.pid) == bounds:
+    changed = apps_macos.window_changed(app.window_id, app.pid, bounds)
+    if not changed:
         return None
+    if changed == apps_macos.WINDOW_REFUSED:
+        return ERR_WINDOW_RETITLED.format(app=app.name)
+    if changed == apps_macos.WINDOW_UNCONFIRMED:
+        return ERR_WINDOW_UNCONFIRMED.format(app=app.name)
     return floors.ERR_WINDOW_MOVED.format(app=app.name, x=int(point[0]), y=int(point[1]))
 
 
@@ -130,6 +148,32 @@ def under_own_window(
     return ERR_POINT_UNDER_OWN_WINDOW.format(
         x=int(x), y=int(y), app=app.name, method=method, reason=verdict.label
     )
+
+
+# The pointer reaches only the desktop on the screen, where the same point is the user's.
+ERR_POINTER_OTHER_SPACE = (
+    "the '{app}' window is on another desktop, and the real pointer reaches only the one the "
+    "user has on the screen, so click_method 'global' was refused and nothing was sent. The "
+    "window still takes element_index actions, typing, and click_method 'app_post' or "
+    "'sky_click'"
+)
+
+
+ERR_POINTER_OFF_SCREEN = (
+    "'{app}' has no window on the screen for the real pointer to reach: it is {state}. "
+    "click_method 'global' was refused and nothing was sent. The window still takes "
+    "element_index actions, and click_method 'app_post' or 'sky_click' shows it for the click"
+)
+
+
+def on_other_space(app: AppRef) -> "str | None":
+    """Refusal for a ``global`` gesture at a window the person does not see, or ``None``.
+
+    The guard refuses it too, since no such window is on its list. This says why.
+    """
+    if app.off_screen:
+        return ERR_POINTER_OFF_SCREEN.format(app=app.name, state=app.off_screen)
+    return ERR_POINTER_OTHER_SPACE.format(app=app.name) if app.other_space else None
 
 
 def point_not_owned(
@@ -152,12 +196,17 @@ def point_not_owned(
 
 
 __all__ = [
+    "ERR_POINTER_OFF_SCREEN",
+    "ERR_POINTER_OTHER_SPACE",
     "ERR_POINT_ON_MODAL_DIALOG",
     "ERR_POINT_OUTSIDE_TARGET_WINDOW",
     "ERR_POINT_UNDER_OWN_WINDOW",
+    "ERR_WINDOW_RETITLED",
+    "ERR_WINDOW_UNCONFIRMED",
     "modal_dialog",
+    "on_other_space",
     "outside_target_window",
     "point_not_owned",
     "under_own_window",
-    "window_moved",
+    "window_changed",
 ]

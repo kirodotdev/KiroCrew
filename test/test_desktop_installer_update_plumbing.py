@@ -402,10 +402,14 @@ class TestDesktopAppRunning:
         ],
     )
     def test_a_probe_that_cannot_tell_counts_the_app_as_running(
-        self, headless, monkeypatch, kwargs
+        self, headless, monkeypatch, kwargs, caplog
     ):
         self._run(monkeypatch, **kwargs)
-        assert desktop.desktop_app_running(headless) is True
+        with caplog.at_level("WARNING", logger=desktop.logger.name):
+            assert desktop.desktop_app_running(headless) is True
+        warned = [r for r in caplog.records if r.name == desktop.logger.name]
+        assert [r.levelname for r in warned] == ["WARNING"]
+        assert "counting the desktop app as running" in warned[0].getMessage()
 
     def test_off_windows_or_outside_an_install_nothing_is_probed(self, headless, monkeypatch):
         seen = self._run(monkeypatch, stdout="1")

@@ -17,6 +17,7 @@ import asyncio
 import importlib.machinery
 import importlib.util
 import json
+import os
 import sys
 from typing import Any
 from unittest.mock import MagicMock
@@ -1151,7 +1152,7 @@ async def test_python_build_uses_the_running_interpreter_not_path_pip(tmp_path, 
         tmp_path, monkeypatch, {"pyproject.toml": "[project]\nname='x'\nversion='0'\n"}
     )
     # A PATH pip that is not the gateway's interpreter.
-    monkeypatch.setattr(registry.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(registry.shutil, "which", lambda name, **_kw: f"/usr/bin/{name}")
 
     await registry._run_app_build(
         tmp_path, "x", [], manifest=AppManifest.from_dict({}), self_managed=False
@@ -1553,3 +1554,65 @@ class TestCatalogFailureNeverBreaksTheStore:
         with caplog.at_level("DEBUG", logger=registry.logger.name):
             assert registry._catalog_installable_rows() == {}
         self._assert_one_line_with_the_cause(caplog, "install coordinates")
+
+
+def _fake_which(present):
+    """A ``shutil.which`` that honours ``path=`` and finds *name* in the *present* dirs."""
+
+    def _which(name, path=None):
+        for d in (os.environ["PATH"] if path is None else path).split(os.pathsep):
+            if d in present:
+                return f"{d}/{name}"
+        return None
+
+    return _which
+
+
+@pytest.mark.asyncio
+async def test_wsl_windows_npm_on_appended_path_is_not_used_for_the_build(tmp_path, monkeypatch):
+    """On WSL, ``/mnt/c/.../npm`` starts Windows node.exe outside the sandbox."""
+    from kiro_crew import sandbox_probe
+    from kiro_crew.apps import backend
+
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: True)
+    captured = _build_cmds_for(tmp_path, monkeypatch, {"package.json": "{}"})
+    monkeypatch.setenv("PATH", "/mnt/c/Program Files/nodejs")
+    monkeypatch.setattr(registry.shutil, "which", _fake_which({"/mnt/c/Program Files/nodejs"}))
+    monkeypatch.setattr(backend, "_find_npm_binary", lambda: None)
+    log_lines: list[str] = []
+
+    await registry._run_app_build(
+        tmp_path, "x", log_lines, manifest=AppManifest.from_dict({}), self_managed=False
+    )
+
+    assert captured == [], f"no build command may run the Windows npm, got {captured}"
+    assert any("npm not found" in line for line in log_lines), log_lines
+
+
+def test_wsl_backend_lookup_keeps_searching_past_a_windows_npm(monkeypatch):
+    from kiro_crew import env, sandbox_probe
+    from kiro_crew.apps import backend
+
+    monkeypatch.setattr(backend, "_resolve_nvm_path", lambda name: None)
+    monkeypatch.setattr(env, "augmented_path", lambda base: "")
+    monkeypatch.setenv("PATH", os.pathsep.join(["/mnt/c/nodejs", "/opt/linux"]))
+    monkeypatch.setattr(backend.shutil, "which", _fake_which({"/mnt/c/nodejs", "/opt/linux"}))
+
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: True)
+    assert backend._find_node_tool("npm") == "/opt/linux/npm"
+    monkeypatch.setattr(backend.shutil, "which", _fake_which({"/mnt/c/nodejs"}))
+    assert backend._find_node_tool("npm") is None
+
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: False)
+    assert backend._find_node_tool("npm") == "/mnt/c/nodejs/npm"
+
+
+def test_wsl_npm_child_path_drops_windows_drives(monkeypatch):
+    from kiro_crew import sandbox_probe
+    from kiro_crew.apps import backend
+
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: True)
+    child = backend._npm_child_path(
+        "/opt/node/bin/node", os.pathsep.join(["/mnt/c/nodejs", "/usr/bin"])
+    )
+    assert child == os.pathsep.join(["/usr/bin", "/opt/node/bin"])

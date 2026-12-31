@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from kiro_prerequisite_helpers import _kiro_cli_runs_here  # noqa: F401
 
 from kiro_crew import platform_compat
 from kiro_crew.acp.client import _resolve_spawn_env

@@ -31,8 +31,8 @@ _EXPRESSIONS = {
 def _evaluate(expression: str, context: dict[str, object]) -> object:
     """Interpret the routing subset without executing expression text as Python.
 
-    These fixtures use concrete strings, booleans and arrays, not Actions' loose
-    numeric coercion. Unknown syntax or context fails, including on a dead branch.
+    These fixtures use concrete strings, booleans, numbers and arrays, not Actions'
+    loose numeric coercion. Unknown syntax or context fails, including on a dead branch.
     This is not a general Actions interpreter or remote execution evidence.
     """
     source = expression.removeprefix("${{").removesuffix("}}").strip()
@@ -58,6 +58,7 @@ def _evaluate(expression: str, context: dict[str, object]) -> object:
         ast.Or,
         ast.Compare,
         ast.Eq,
+        ast.Lt,
         ast.Constant,
         ast.Call,
         ast.Name,
@@ -74,7 +75,7 @@ def _evaluate(expression: str, context: dict[str, object]) -> object:
             assert isinstance(node.func, ast.Name) and node.func.id in functions
             assert not node.keywords
         if isinstance(node, ast.Compare):
-            assert len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq)
+            assert len(node.ops) == 1 and isinstance(node.ops[0], (ast.Eq, ast.Lt))
 
     def visit(node):
         if isinstance(node, ast.Expression):
@@ -93,7 +94,8 @@ def _evaluate(expression: str, context: dict[str, object]) -> object:
                 value = visit(operand)
             return value
         if isinstance(node, ast.Compare):
-            return visit(node.left) == visit(node.comparators[0])
+            left, right = visit(node.left), visit(node.comparators[0])
+            return left < right if isinstance(node.ops[0], ast.Lt) else left == right
         if isinstance(node, ast.Call):
             return functions[node.func.id](*(visit(arg) for arg in node.args))
         raise AssertionError(ast.dump(node))
@@ -113,6 +115,8 @@ def _evaluate(expression: str, context: dict[str, object]) -> object:
         ("format('runner-{0}-{1}', '42', '2')", "runner-42-2"),
         ("startsWith('CodeBuild-x', 'codebuild-')", True),
         ("startsWith('ubuntu-latest', 'codebuild-')", False),
+        ("99 < 100 && 'fleet' || 'group'", "fleet"),
+        ("100 < 100 && 'fleet' || 'group'", "group"),
     ],
 )
 def test_expression_interpreter_operand_returns_and_short_circuit(expression, expected):
@@ -193,6 +197,85 @@ def test_actor_and_event_truth_table(
     else:
         expected = "ubuntu-latest"
     assert _evaluate(_EXPRESSIONS[policy], context) == expected
+
+
+_LINUX_FLEET = "codebuild-kirocrew-gha-linux-456-3"
+_WINDOWS_FLEET = "codebuild-kirocrew-gha-windows-456-3 instance-size:large"
+_LINUX_GROUP = "kirocrew-linux-4-core"
+_WINDOWS_GROUP = "kirocrew-windows-4-core"
+# (route, matrix values) -> where an admitted run goes, where every other run in this
+# repository goes, and where a run executing in a fork goes. The last two are the
+# destinations each job had before it gained the fleet, written out on purpose: a
+# route may add the fleet in front of them and change nothing else.
+_ROUTES_IN_FRONT_OF_AN_EARLIER_DESTINATION = {
+    ("os-matrix", "ubuntu-latest"): (_LINUX_FLEET, _LINUX_GROUP, "ubuntu-latest"),
+    ("os-matrix", "windows-latest"): (_WINDOWS_FLEET, _WINDOWS_GROUP, "windows-latest"),
+    ("os-matrix", "macos-latest"): ("macos-latest", "macos-latest", "macos-latest"),
+    ("hosted", ""): (_LINUX_FLEET, "ubuntu-latest", "ubuntu-latest"),
+    ("hosted-22.04", ""): (_LINUX_FLEET, "ubuntu-22.04", "ubuntu-22.04"),
+    ("slack-rs", "ubuntu-22.04"): (_LINUX_FLEET, "ubuntu-22.04", "ubuntu-22.04"),
+    ("slack-rs", "macos-15"): ("macos-15", "macos-15", "macos-15"),
+    ("client-py", "3.10"): (_LINUX_FLEET, "ubuntu-24.04", "ubuntu-24.04"),
+    ("client-py", "3.12"): (_LINUX_FLEET, _LINUX_GROUP, "ubuntu-latest"),
+}
+_ROUTE_EXPRESSIONS = {
+    "os-matrix": parity._CANONICAL_OS_MATRIX_EXPR,
+    "hosted": parity._CANONICAL_HOSTED_TAIL_EXPR,
+    "hosted-22.04": parity._CANONICAL_HOSTED_2204_EXPR,
+    "slack-rs": parity._CANONICAL_SLACK_RS_EXPR,
+    "client-py": parity._CANONICAL_CLIENT_PY_EXPR,
+}
+
+
+def test_the_route_table_covers_every_job_that_keeps_an_earlier_destination():
+    assert set(_ROUTE_EXPRESSIONS.values()) == set(parity._INLINE_EXPRESSION_BY_JOB.values())
+    assert {route for route, _ in _ROUTES_IN_FRONT_OF_AN_EARLIER_DESTINATION} == set(
+        _ROUTE_EXPRESSIONS
+    )
+
+
+@pytest.mark.parametrize("route,leg", _ROUTES_IN_FRONT_OF_AN_EARLIER_DESTINATION)
+@pytest.mark.parametrize(
+    "event,action,repo,head,actor,actors,admitted",
+    [
+        ("pull_request", "opened", _REPO, _REPO, "101", _ACTORS, True),
+        ("pull_request", "synchronize", _REPO, _REPO, "202", _ACTORS, True),
+        ("push", "", _REPO, "", "101", _ACTORS, True),
+        ("pull_request", "reopened", _REPO, _REPO, "101", _ACTORS, False),
+        ("pull_request", "ready_for_review", _REPO, _REPO, "101", _ACTORS, False),
+        ("pull_request", "labeled", _REPO, _REPO, "101", _ACTORS, False),
+        ("pull_request", "opened", _REPO, _FORK, "101", _ACTORS, False),
+        ("pull_request", "opened", _FORK, _FORK, "101", _ACTORS, False),
+        ("pull_request", "opened", _REPO, _REPO, "999", _ACTORS, False),
+        ("pull_request", "opened", _REPO, _REPO, "101", "", False),
+        ("push", "", _FORK, "", "101", _ACTORS, False),
+        ("schedule", "", _REPO, "", "101", _ACTORS, False),
+        ("workflow_dispatch", "", _REPO, "", "101", _ACTORS, False),
+        # Only client-py.yml declares the trigger.
+        ("merge_group", "checks_requested", _REPO, "", "101", _ACTORS, None),
+        ("merge_group", "checks_requested", _REPO, "", "999", _ACTORS, False),
+    ],
+)
+def test_a_new_route_only_adds_the_fleet_for_admitted_runs(
+    route, leg, event, action, repo, head, actor, actors, admitted
+):
+    fleet, here, in_a_fork = _ROUTES_IN_FRONT_OF_AN_EARLIER_DESTINATION[route, leg]
+    context = {
+        "github.repository": repo,
+        "github.event_name": event,
+        "github.event.action": action,
+        "github.event.pull_request.head.repo.full_name": head,
+        "github.actor_id": actor,
+        "vars.CODEBUILD_ACTOR_IDS": actors,
+        "github.run_id": "456",
+        "github.run_attempt": "3",
+        "matrix.os": leg,
+        "matrix.runner": "ubuntu-24.04" if leg == "3.10" else "",
+    }
+    if admitted is None:
+        admitted = route == "client-py"
+    expected = fleet if admitted else here if repo == _REPO else in_a_fork
+    assert _evaluate(_ROUTE_EXPRESSIONS[route], context) == expected
 
 
 @pytest.mark.parametrize(
@@ -339,13 +422,28 @@ def test_parity_detector_rejects_corrupted_routes(tmp_path, monkeypatch, shape):
         ("dependency-vulnerability.yml", "audit-production-dependencies"),
         ("pr-readiness.yml", "readiness"),
         ("codeql.yml", "analyze"),
+        ("codeql.yml", "docs-only"),
+        ("denial-differential.yml", "denial-differential"),
+        ("security-scope-review.yml", "diff"),
+        ("security-scope-review.yml", "validate"),
+        ("security-scope-review.yml", "adjudicate"),
+        ("adoption-pin-verify.yml", "verify"),
+        ("client-py.yml", "test"),
+        ("python-next.yml", "sweep"),
+        ("python-next.yml", "tests"),
+        ("crew-sdk.yml", "typescript"),
+        ("crew-sdk.yml", "rust"),
+        ("crew-ui.yml", "typescript"),
+        ("channel-slack-rs.yml", "check"),
+        ("channel-slack-rs.yml", "parity"),
+        ("merged-readiness-audit.yml", "audit"),
     ],
 )
 def test_additional_routes_have_no_container_or_cloud_credential_steps(filename, job_id):
     path = parity._WORKFLOWS_DIR / filename
     workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
     job = workflow["jobs"][job_id]
-    assert job["runs-on"] == parity._expected_inline_expression(filename)
+    assert job["runs-on"] == parity._expected_inline_expression(filename, job_id)
     assert "container" not in job
     assert "services" not in job
     assert job.get("permissions", workflow["permissions"]).get("id-token") != "write"
@@ -393,6 +491,7 @@ _CONSUMER_OUTPUT = {
     parity._CANONICAL_CONSUMER_EXPR: "linux_runner",
     parity._CANONICAL_CONSUMER_EXPR_LARGE: "linux_runner_large",
     parity._CANONICAL_WINDOWS_CONSUMER_EXPR: "windows_runner",
+    parity._CANONICAL_HOSTED_ONLY_CONSUMER_EXPR: "linux_runner",
 }
 
 
@@ -412,6 +511,8 @@ def ci_workflow() -> dict:
     + [
         ("e2e-boot-matrix", "ubuntu-latest", "linux_runner_large"),
         ("e2e-boot-matrix", "windows-latest", "windows_runner"),
+        ("new-test-stability", "ubuntu-latest", "linux_runner_large"),
+        ("new-test-stability", "windows-latest", "windows_runner"),
     ],
 )
 def test_a_rerun_consumer_asks_for_its_own_attempts_fleet_label(
@@ -430,8 +531,53 @@ def test_a_rerun_consumer_asks_for_its_own_attempts_fleet_label(
         "windows_runner": "codebuild-kirocrew-gha-windows-456-1 instance-size:large",
     }
     context = {f"needs.changes.outputs.{k}": v for k, v in outputs.items()}
-    context.update({"github.run_id": "456", "matrix.os": os_leg})
+    context.update({"github.run_id": "456", "matrix.os": os_leg, "github.repository": _REPO})
+    context["github.event.pull_request.changed_files"] = 3
     assert _evaluate(runs_on, {**context, "github.run_attempt": "1"}) == outputs[output]
     assert _evaluate(runs_on, {**context, "github.run_attempt": "3"}) == outputs[output].replace(
         "-456-1", "-456-3"
     )
+
+
+@pytest.mark.parametrize(
+    "repo,resolved,changed_files,linux,windows",
+    [
+        (_REPO, "fleet", 99, _LINUX_FLEET + " instance-size:large", _WINDOWS_FLEET),
+        # The fleet's 60-minute build timeout would cut a run this size.
+        (_REPO, "fleet", 100, _LINUX_GROUP, _WINDOWS_GROUP),
+        (_REPO, "group", 3, _LINUX_GROUP, _WINDOWS_GROUP),
+        (_FORK, "hosted", 3, "ubuntu-latest", "windows-latest"),
+    ],
+)
+def test_new_test_stability_takes_the_fleet_only_when_admitted_and_small(
+    ci_workflow, repo, resolved, changed_files, linux, windows
+):
+    outputs = {
+        "fleet": (_LINUX_FLEET + " instance-size:large", _WINDOWS_FLEET),
+        "group": (_LINUX_GROUP, _WINDOWS_GROUP),
+        "hosted": ("ubuntu-latest", "windows-latest"),
+    }[resolved]
+    runs_on = ci_workflow["jobs"]["new-test-stability"]["runs-on"]
+    for leg, expected in (("ubuntu-latest", linux), ("windows-latest", windows)):
+        context = {
+            "github.repository": repo,
+            "github.event.pull_request.changed_files": changed_files,
+            "needs.changes.outputs.linux_runner_large": outputs[0],
+            "needs.changes.outputs.windows_runner": outputs[1],
+            "github.run_id": "456",
+            "github.run_attempt": "3",
+            "matrix.os": leg,
+        }
+        assert _evaluate(runs_on, context) == expected
+
+
+@pytest.mark.parametrize("resolved", [_LINUX_GROUP, "ubuntu-latest", ""])
+def test_the_real_venv_job_stays_hosted_when_the_fleet_declines_it(ci_workflow, resolved):
+    """It never took the group, so an admission miss leaves it on ubuntu-latest."""
+    context = {
+        "needs.changes.outputs.linux_runner": resolved,
+        "github.run_id": "456",
+        "github.run_attempt": "3",
+    }
+    runs_on = ci_workflow["jobs"]["wheel-engine-real-venv"]["runs-on"]
+    assert _evaluate(runs_on, context) == "ubuntu-latest"

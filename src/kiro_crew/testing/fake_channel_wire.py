@@ -171,8 +171,9 @@ def _json_fallback(value: Any) -> Any:
     being ``MappingProxyType``, which channel code hands out to keep a payload
     read-only -- is deliberately treated as a response BODY rather than a script
     of its keys. ``json.dumps`` does not accept one: ``mappingproxy`` is not a
-    ``dict`` subclass, so encoding raised ``TypeError`` at read time and turned a
-    supported body into a crash inside the client under test.
+    ``dict`` subclass, so without this hook encoding one raises ``TypeError`` when
+    the session call builds the response, and a supported body crashes the client
+    under test.
 
     Hooked in as ``default=`` rather than converting the body once at the top
     level, because ``json`` calls this for EVERY value it cannot encode. A
@@ -393,13 +394,7 @@ class FakeWireSession:
         headers: Optional[Dict[str, str]] = None,
         **_kw: Any,
     ) -> _FakeResponseCM:
-        if data is not None:
-            body = data
-        elif json is not None:
-            body = _dumps(json)
-        else:
-            body = None
-        return self._dispatch("POST", url, headers, body, None)
+        return self.request("POST", url, data=data, json=json, headers=headers)
 
     def get(
         self,
@@ -446,7 +441,7 @@ class FakeWireSession:
 
     def _match(self, method: str, path: str) -> Any:
         best: Optional[Tuple[int, Tuple[str, str]]] = None
-        for key, _target in self._routes.items():
+        for key in self._routes:
             m, frag = key
             if m != method or frag not in path:
                 continue

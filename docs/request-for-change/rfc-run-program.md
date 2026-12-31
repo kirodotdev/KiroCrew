@@ -3,9 +3,9 @@ title: Chain tool calls in one program step, with every call through the tool ga
 status: draft
 author: jingchaodev
 created: 2026-12-16
-last-audited: 2026-12-16
-audited-at: 50c7d6eee84
-doc-pr: null
+last-audited: 2026-12-17
+audited-at: 7c34131a1e1
+doc-pr: 54538
 implementation-prs: []
 tracking-issues: []
 supersedes: []
@@ -17,8 +17,14 @@ superseded-by: []
 - Status: draft. Nothing is built, and this document changes no code. Acceptance
   requested from a maintainer.
 - Code read at `50c7d6eee84` (main, 2026-12-16). The numbers in section 2.2 were
-  measured the same day.
-- There is no issue: this pull request is the proposal.
+  measured the same day. The status was checked again at `7c34131a1e1`
+  (2026-12-17): nothing named `run_program` is on main.
+- The [2026-12-17 decision](../decisions/2026-12-17-kiro-crew-runs-only-its-own-kas-engine-and-drops-kiro-cli.md)
+  drops kiro-cli. So the kiro-cli cases in 6.2, 6.5, 6.7, 7 and 10 read as main at
+  `50c7d6eee84`. They drop out when that removal ships, and the one rule in 6.5
+  stays as written.
+- There is no issue: [#54538](https://github.com/kirodotdev/KiroCrew/pull/54538) is
+  the proposal.
 
 ## 1. Summary
 
@@ -27,10 +33,12 @@ to the model before the next call. A task over 30 items costs 30 model steps and
 puts 30 results in the context.
 
 This RFC proposes `run_program`, a new `kirocrew-core` tool that is off by default.
-The model writes one short Python program. Before anything runs, the gateway shows
-the program to the person on an Allow or Deny card. The card follows one rule: a run
-gets the verdict the chat's own shell call of the command that starts it would get,
-so Trust and YOLO skip the card only where that shell call would run unasked. Kiro
+The model writes one short Python program. Before anything runs, the run gets the
+verdict Kiro Crew's gate gives the chat's own shell call of the command that starts
+it. Where that verdict is ask, the gateway shows the program to the person on an
+Allow or Deny card. Where it is allow, as it can be in Trust or YOLO or under a
+trusted pattern or a shell grant the gate applies, the gateway shows no card. A
+grant only the harness applies still asks (6.5). Kiro
 Crew then runs the program in a sandboxed child process that reaches what the
 chat's own shell reaches. Each tool call the program makes goes back to the gateway, which
 judges it with the same tool gate as a direct call, sends it to the server and
@@ -144,8 +152,9 @@ OS sandbox, which section 6.2 uses, and section 10 weighs the interpreter route.
 4. Each inner call leaves the kind of audit row a direct call leaves, and the
    gateway writes it.
 5. Wherever the chat's own shell call of the start command would ask a person (in
-   Normal and Reads mode, unless a grant covers it), the person reads and approves
-   the program before it runs, whatever the spec pre-approves for the outer call.
+   Normal and Reads mode, unless a trusted pattern or a shell grant covers it), the
+   person reads and approves the program before it runs, whatever the spec
+   pre-approves for the outer call.
    The person can see each call it made afterwards.
 6. Off by default, and Phase 1 runs read-only calls only.
 7. One design for every harness, with no harness branch for inner calls.
@@ -231,7 +240,8 @@ same rule, and it is one more reason the tool is off by default.
 
 A program is Python with the shell's reach. So whether a chat may run one, and
 whether a person must approve it first, is one rule: the run gets the verdict the
-chat's own direct shell call of the start command gets (6.5). A Bot's own chat has a
+chat's own direct shell call of the start command gets, or a stricter one where only
+the harness grants that call (6.5). A Bot's own chat has a
 shell but mounts no user MCP server
 ([rfc-mate-owned-agent-config](rfc-mate-owned-agent-config.md) §5.0), so it has
 little to chain.
@@ -361,6 +371,20 @@ Three properties follow:
   mode. A deny that a person could override on a direct call's card is a deny here
   (open question 3). The `sandbox.min_level` floor clamps the copied tier, as it
   clamps every spawn.
+- **A trusted start command shows no card.** When one of the chat's live trusted
+  patterns, or a shell grant the shared verdict applies, lets the chat's own shell
+  call of the start command run unasked, the run's verdict is allow too. A pattern
+  that trusts every call of the interpreter matches every run's start command, so
+  every later program in that chat then runs with no card, exactly as that shell
+  call would. The approval card's grant for one exact command is an exact-string
+  match (`TrustDropdown.tsx`), and each run's file has its own path, so it covers
+  one start command only. Its grant for every command of one base stores a pattern
+  (`base_trust_patterns` in `trust_patterns.py`), so for the interpreter it covers
+  every later run, as above. A grant the harness applies itself, or one that
+  rests on a fact only the harness stamps on its own request (`kas_unmatched` in
+  `platform/spec_denied_gate.py`), does not apply to the run's start command, so
+  there the run still asks. Phase 1 adds nothing for this case. Whether to bind
+  the verdict to the program's SHA-256 instead is open question 9.
 - **A shell limit the gate cannot see turns the tool off.** Some harnesses apply part
   of a spec's shell limits themselves instead of asking Kiro Crew, so no verdict of
   Kiro Crew's gate includes them. kiro-cli enforces `toolsSettings` and runs the
@@ -432,7 +456,8 @@ under it says that the program runs in this chat's sandbox, that each tool call 
 checked like a direct call, and that calls that need approval are refused.
 
 In Normal and Reads mode the verdict is ask, because the start command is not a
-read-only shell call. Every program reaches this route, whatever harness or grant
+read-only shell call, unless a trusted pattern or a shell grant the gate applies lets
+it run unasked (6.5). Every program reaches this route, whatever harness or grant
 let the outer call through, so no harness needs a rule of its own. On a harness
 where the outer call asks as well (Claude Code asks for a spec-granted tool unless
 `hooks.auto_approve_tools` names it), that card comes first, as it does for the
@@ -472,7 +497,8 @@ names how a run left by a gateway that died is reaped on each platform.
   ([harness-parity](../system-specs/modules/harness-parity.md) H5, H6).
 - **No harness approves the program on its own.** A whole-server grant, a Claude
   `allow` rule or a codex approve mode can at most let the outer call reach the run
-  route, which still asks. `run_program` also declares no `readOnlyHint`, since it is
+  route, which still applies the start command's verdict (6.5). `run_program` also
+  declares no `readOnlyHint`, since it is
   not read-only. Codex runs such a tool unasked (#51863), and Kiro Crew answers an
   Always allow on codex with allow-once (`acp/client_permissions.py`,
   `answered_once`).
@@ -607,7 +633,8 @@ record a user has today changes meaning.
   command's verdict (6.5). Where the chat's own shell call of that command would ask,
   the person reads the program on the in-band ask (6.7). A program is a script file
   and one shell command in one step. A chat can already write a file and run it with
-  the shell, and that shell call gets the same verdict. Like a cron script body, a
+  the shell, and the run gets that shell call's verdict, or a stricter one where only
+  the harness grants the call (6.5). Like a cron script body, a
   program is never handed to the command-text deny rules (AGENTS.md, "A cron script
   body is never a shell-gate subject"); it gets the whole-body detectors only
   (6.10). Residual: what the program's own code does, a subprocess or a socket, is
@@ -703,3 +730,11 @@ record a user has today changes meaning.
    a person's Allow on the outer card in the same chat, when that card showed the
    whole program? We recommend leaving it as the browser ops do until users report
    it.
+9. **A trusted start command.** When a live trusted pattern of the chat, or an
+   operator `hooks.auto_approve_tools` shell pattern, matches every run's start
+   command, for example one that trusts every call of the interpreter, every later
+   program it covers runs with no card (6.5), as the chat's own shell call of that
+   command would. Should Kiro Crew bind that verdict to the program's
+   SHA-256 instead, so a standing pattern never approves a program the person has
+   not seen? A direct shell call has no such binding, so this would be a new
+   mechanism, and Phase 1 does not add it. This is the maintainers' choice.

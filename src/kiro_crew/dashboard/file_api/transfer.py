@@ -446,6 +446,11 @@ async def _stream_unscanned_download(
         error="unscanned_large_file",
     )
     await resp.prepare(request)
+    if request.method == "HEAD":
+        # aiohttp drops a HEAD body only for web.Response: a streamed body would
+        # reach the socket, and a keep-alive client would read it as its next response.
+        await resp.write_eof()
+        return resp
     remaining = size
     while remaining > 0:
         # Each chunk is one hop on the bounded transfer pool, never the shared
@@ -496,6 +501,12 @@ async def _stream_unscanned_download(
     with contextlib.suppress(Exception):
         await resp.write_eof()
     return resp
+
+
+def _media_read_chunk(f: BinaryIO, offset: int, size: int) -> bytes:
+    """One chunk of a media stream: seek to *offset* and read on the transfer pool."""
+    f.seek(offset)
+    return f.read(size)
 
 
 def _parse_range_header(value: str, size: int) -> tuple[int, int] | Literal["ignore"] | None:
@@ -710,6 +721,10 @@ async def api_file_stream(request: web.Request) -> web.StreamResponse:
             return web.json_response({"error": _FILE_BUSY_ERROR, "code": "file_busy"}, status=503)
         return web.json_response({"error": "cannot read file", "code": "read_failed"}, status=500)
     _, f, size, content_type, path = result
+    # Set while a chunk read may still be running on a pool thread: after a
+    # stall (or a cancelled handler) that thread holds the file's buffer lock,
+    # and a close would wait on it.
+    read_in_flight = [False]
 
     try:
         start, end = 0, size - 1
@@ -748,19 +763,58 @@ async def api_file_stream(request: web.Request) -> web.StreamResponse:
         # client hung up first.
         _log("success", path)
         await resp.prepare(request)
+        if request.method == "HEAD":
+            # aiohttp answers HEAD on this GET route but drops a body only for
+            # web.Response: a streamed body would reach the socket, and a
+            # keep-alive client would read it as its next response.
+            await resp.write_eof()
+            return resp
 
-        await asyncio.to_thread(f.seek, start)
-        remaining = end - start + 1
+        offset, remaining = start, end - start + 1
         while remaining > 0:
+            # Each seek-and-read is one hop on the bounded transfer pool under
+            # the download route's chunk deadline, never the shared default
+            # executor: a read on a mount that stops answering mid-stream then
+            # costs one transfer worker and ends this response, instead of
+            # parking a default worker per abandoned stream (the gateway does
+            # not cancel a handler when its client leaves).
+            error = ""
+            read_in_flight[0] = True
             try:
-                chunk = await asyncio.to_thread(f.read, min(_STREAM_CHUNK_BYTES, remaining))
+                chunk = await asyncio.wait_for(
+                    _run_path_probe(
+                        _media_read_chunk,
+                        f,
+                        offset,
+                        min(_STREAM_CHUNK_BYTES, remaining),
+                        transfer=True,
+                        stall_path=path,
+                    ),
+                    timeout=_DOWNLOAD_CHUNK_STALL_SECS,
+                )
+            except _PathProbeBusy:
+                chunk, error = b"", "read_pool_busy"
+            except asyncio.TimeoutError:
+                chunk, error = b"", "read_stalled"
             except OSError:
                 # A mid-stream filesystem error must leave a SEL outcome; the
                 # response is already streaming so all we can do is stop short.
+                read_in_flight[0] = False
                 _log("failure", path)
                 raise
+            if error:
+                # Stalled or refused mid-stream: the announced length cannot be
+                # met, so drop the connection rather than end it cleanly.
+                _log("failure", path, error)
+                resp.force_close()
+                return resp
+            read_in_flight[0] = False
             if not chunk:
-                break  # file truncated under us; the announced length just ends short
+                # Truncated under us: the body is shorter than the announced
+                # length, so this connection cannot carry another response.
+                resp.force_close()
+                break
+            offset += len(chunk)
             remaining -= len(chunk)
             try:
                 await resp.write(chunk)
@@ -770,8 +824,18 @@ async def api_file_stream(request: web.Request) -> web.StreamResponse:
             await resp.write_eof()
         return resp
     finally:
-        # close() can wait on the buffered-file lock while a worker-thread
-        # read is in flight (task cancellation), so it must not run on the
-        # event loop either.
-        with contextlib.suppress(Exception):
-            await asyncio.to_thread(f.close)
+        # close() can wait on the buffered-file lock while a read is in flight
+        # (a stalled chunk, or a cancelled handler), so it never runs on the
+        # event loop or the default executor: on the transfer pool when no read
+        # holds the file, else on a thread of its own that waits on this file
+        # alone.
+        deferred = read_in_flight[0]
+        if not deferred:
+            try:
+                await _run_path_probe(f.close, transfer=True, stall_path=path)
+            except _PathProbeBusy:
+                deferred = True
+            except Exception:
+                logger.debug("file_stream close failed for %s", path, exc_info=True)
+        if deferred:
+            _close_off_loop(f, "file-stream-close")

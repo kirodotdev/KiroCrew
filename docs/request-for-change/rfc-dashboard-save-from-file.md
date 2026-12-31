@@ -1,12 +1,12 @@
 ---
 title: Bot Dashboard pages bigger than one tool call, and a template field cap that keeps the card
-status: accepted
+status: implemented
 author: buluoray (drafted with an agent session)
 created: 2026-12-09
-last-audited: 2026-12-09
-audited-at: becee8762a
+last-audited: 2026-12-20
+audited-at: df31e2c1f6
 doc-pr: 49752
-implementation-prs: []
+implementation-prs: [54927]
 tracking-issues: [49739]
 supersedes: []
 superseded-by: []
@@ -14,11 +14,16 @@ superseded-by: []
 
 # RFC: Bot Dashboard pages bigger than one tool call
 
-Status: accepted. Accepted on 2026-12-16 by maintainer bolichen97 in
+Status: implemented. Accepted on 2026-12-16 by maintainer bolichen97 in
 [his sign-off](https://github.com/kirodotdev/KiroCrew/pull/49752#issuecomment-7758920291), with the answers in §5 as proposed and one condition for the
 build: the `view_file` roots are the chat's working directory and the session's
 own scratch allocation only, never the browser snapshot directory that
-`outbound_files.approved_roots` also returns. Nothing is built yet. It answers
+`outbound_files.approved_roots` also returns. The build landed in
+[#54927](https://github.com/kirodotdev/KiroCrew/pull/54927): `view_file` on
+`dashboard_save` (`mcp_panel.py`), read through the gate in
+`dashboard/handlers/dashboard_view_file.py`; the 64-field template cap with
+`left_out` and `left_out_count` (`dashboard_templates/manifest.py`,
+`MAX_FIELDS`); and `DASHBOARD_VALUE_LIMIT` at 128 (checked at `df31e2c1f6`). It answers
 [#49739](https://github.com/kirodotdev/KiroCrew/issues/49739).
 
 Every code reference was read at `becee8762a` (origin/main,

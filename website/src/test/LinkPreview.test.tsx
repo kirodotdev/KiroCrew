@@ -126,6 +126,17 @@ describe('LinkChip', () => {
     expect(screen.getByRole('link', { name: 'original text' })).toBeTruthy()
   })
 
+  it('shows the name the author gave the link when the page has no title', () => {
+    render(<LinkChip meta={meta({ title: '' })} href={HREF} authored="Launch plan">Launch plan</LinkChip>)
+    expect(screen.getByRole('link', { name: 'Launch plan' })).toHaveAttribute('title', 'example.com')
+    expect(screen.getByRole('button', { name: 'Copy URL of Launch plan' })).toBeTruthy()
+  })
+
+  it('keeps the page title over the name the author gave the link', () => {
+    render(<LinkChip meta={meta()} href={HREF} authored="Launch plan">Launch plan</LinkChip>)
+    expect(screen.getByRole('link', { name: 'Example Title' })).toBeTruthy()
+  })
+
   it('uses no hardcoded colors', () => {
     const { container } = render(<LinkChip meta={meta()} href={HREF} />)
     expect(container.innerHTML).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
@@ -134,6 +145,12 @@ describe('LinkChip', () => {
 })
 
 describe('LinkCard', () => {
+  it('titles the card with the name the author gave the link when the page has none', () => {
+    render(<LinkCard meta={meta({ title: '' })} href={HREF} authored="Launch plan" />)
+    expect(screen.getByText('Launch plan').className).toContain('font-semibold')
+    expect(screen.getByText('example.com')).toBeTruthy()
+  })
+
   it('exposes an accessible name from the page title', () => {
     render(<LinkCard meta={meta()} href={HREF} />)
     const link = screen.getByRole('link', { name: /Example Title/ })

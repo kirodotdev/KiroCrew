@@ -557,7 +557,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       confirm({ slot_key: 'slot-reassigned', slug: 'oncall', member: 'oncall', created: false })
     })
     expect(await within(reconnected).findByTestId('team-inbox-card')).toHaveTextContent('New slot: ship?')
-    await waitFor(() => expect(api.chatSlotDetail).toHaveBeenCalledWith('slot-reassigned', expect.anything()))
+    await waitFor(() => expect(api.chatSlotDetail).toHaveBeenCalledWith('slot-reassigned', expect.anything(), undefined, expect.any(AbortSignal)))
     // The old slot was never read again -- not while waiting, not after.
     expect(oldKeyReads()).toBe(readsBefore)
   })
@@ -840,7 +840,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     // Pinning lives on the thread header's switcher: open a thread, pin, then
     // open the team from the roster the pin brought back.
     fireEvent.click(await rosterRow('oncall'))
-    fireEvent.click(await screen.findByTestId('crewmate-switcher'))
+    fireEvent.keyDown(await screen.findByTestId('crewmate-switcher'), { key: 'ArrowDown' })
     fireEvent.click(await screen.findByTestId('crewmate-switcher-roster'))
     await waitFor(() => expect(screen.getByTestId('member-roster').className.split(/\s+/)).toContain('md:flex'))
     fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])

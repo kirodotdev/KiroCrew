@@ -40,6 +40,12 @@ def _pin_spec_permissions_cli(monkeypatch, which):
     """
     version = {"accepts": _ACCEPTS, "refuses": _REFUSES, "unknown": None}[which]
     monkeypatch.setattr("kiro_crew.kiro_cli.installed_kiro_cli_version", lambda: version)
+    # The gate's reader is Kiro Crew's own engine (``auto_approve._spec_permissions_accepted``),
+    # so the engine's verdict follows *which*.
+    monkeypatch.setattr(
+        "kiro_crew.agent_materialization.auto_approve._bundled_engine_accepts_permissions",
+        lambda: which == "accepts",
+    )
 
 
 def _stub_environment(
@@ -220,6 +226,8 @@ class TestSecurityConductorInstaller(
         allowed = set(data["allowedTools"])
         assert "@kirocrew-core/monitor_start" in allowed
         assert "@kirocrew-core/resource_status" in allowed
+        for verb in ("schedule", "list", "cancel", "monitor_stop"):
+            assert f"@kirocrew-core/{verb}" in allowed
         assert "@kirocrew-core/session_ledger_record" in allowed
         assert "@kirocrew-core/ask_question" in allowed
         for gated in (

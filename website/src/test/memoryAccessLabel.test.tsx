@@ -57,13 +57,13 @@ describe('AppDetailPage — memory row', () => {
 
   it('shows no memory row for "False"', async () => {
     renderWith('False')
-    await waitFor(() => expect(screen.getByText('Network: yes')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('Use the network')).toBeInTheDocument())
     expect(screen.queryByText(/Memory/)).not.toBeInTheDocument()
   })
 
   it('still shows a declared memory request', async () => {
     renderWith('shared')
-    await waitFor(() => expect(screen.getByText('Network: yes')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('Use the network')).toBeInTheDocument())
     expect(screen.getByText(/Memory/)).toBeInTheDocument()
   })
 })

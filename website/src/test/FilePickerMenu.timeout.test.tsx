@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { useRef } from 'react'
-import { screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, screen, fireEvent, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { api, ApiError } from '../api/client'
 
@@ -370,7 +370,7 @@ describe('FilePickerMenu — bounded /api/file-search fetch', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: /^Retry: / })).toBeDisabled())
     expect(screen.getByRole('button', { name: /^Retry: / })).toHaveAttribute('aria-busy', 'true')
-    release({ results: [], root: '/p' })
+    await act(async () => { release({ results: [], root: '/p' }) })
   })
 
   it('hands focus back to the composer when Retry is pressed from the keyboard', async () => {
@@ -420,7 +420,7 @@ describe('FilePickerMenu — bounded /api/file-search fetch', () => {
     await waitFor(() =>
       expect(screen.getByTestId('file-picker-search-hint')).toHaveTextContent(/won.t send yet/i))
     expect(screen.getByRole('alert')).toHaveTextContent(/Search failed/i)
-    release({ results: [], root: '/p' })
+    await act(async () => { release({ results: [], root: '/p' }) })
   })
 
   it('keeps focus on the composer when a keyboard retry succeeds', async () => {
@@ -613,7 +613,7 @@ describe('FilePickerMenu — bounded /api/file-search fetch', () => {
     await waitFor(() =>
       expect(screen.getByTestId('file-picker-search-hint')).toHaveTextContent(/won.t send yet/i))
     expect(screen.getByTestId('file-picker-search-hint')).toHaveTextContent(/press Esc/i)
-    release({ results: [], root: '/p' })
+    await act(async () => { release({ results: [], root: '/p' }) })
   })
 
   it('points a refusal at the folder control, the only move left once Retry is withheld', async () => {
@@ -650,7 +650,7 @@ describe('FilePickerMenu — bounded /api/file-search fetch', () => {
 
     await waitFor(() => expect(region).toHaveTextContent(/won.t send yet/i))
     expect(screen.getByTestId('file-picker-search-hint-region')).toBe(region)
-    release({ results: [], root: '/p' })
+    await act(async () => { release({ results: [], root: '/p' }) })
   })
 
   it('names the control that changes the folder, not only the folder itself', async () => {

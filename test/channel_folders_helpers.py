@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from chat_test_helpers import _make_state
+from real_data_home import refuse_real_home
 
 from kiro_crew.config.loader import config_path
 from kiro_crew.history_projection import METADATA_LINE_READABLE
@@ -19,12 +20,16 @@ from kiro_crew.history_projection import METADATA_LINE_READABLE
 
 @pytest.fixture(name="dashboard_state")
 def dashboard_state_fixture(tmp_path: Any) -> Any:
-    return _make_state(tmp_path)
+    state = _make_state(tmp_path)
+    state.sessions.channel_key_for_stem.side_effect = lambda key: key
+    return state
 
 
 def _write_config(section: str, folder: str) -> None:
     """Point ``<section>.session_folder`` at *folder* in the test's config.json."""
+    refuse_real_home()
     path = config_path()
+    refuse_real_home(path)  # what is written, when a test patched the resolver
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({section: {"session_folder": folder}}), encoding="utf-8")
 

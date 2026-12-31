@@ -29,6 +29,13 @@ counter                                        one increment per
 ``kirocrew.app.foreground_time``               seconds an app page was visible,
                                                owner views only (``surface``,
                                                ``duration``)
+``kirocrew.app.active``                        app used, once per UTC day
+                                               (``use``)
+``kirocrew.app.viewer_active``                 app looked at by the owner, once
+                                               per UTC day
+``kirocrew.app.active_week``                   app used, once per ISO week
+``kirocrew.app.turns``                         finished turn of an app's session
+                                               (``outcome``)
 ``kirocrew.channel.message.received``          inbound channel message, once
                                                admission has decided
 ``kirocrew.approval_mode.turns``               admitted dashboard chat turn
@@ -39,10 +46,12 @@ counter                                        one increment per
                                                (``step``, ``action``)
 ``kirocrew.tips.feedback``                     saved reaction to a feature tip
                                                (``action``, ``source``, ``feature``,
-                                               ``pick``)
+                                               ``pick``, ``arm``)
 ``kirocrew.tips.context_pick``                 one new tip pick made with the
                                                contextual-tips setting on
                                                (``placement``, ``signal``, ``result``)
+``kirocrew.tips.arm``                          one point per install per UTC day: its
+                                               tip-rotation arm (``arm``)
 ``kirocrew.feature_video.status``              saved feature-video status
                                                (``status``, ``feature``)
 =============================================  ====================================
@@ -95,12 +104,17 @@ APP_CREDITS = "kirocrew.app.credits"
 APP_PRESENT = "kirocrew.app.present"
 APP_OPENED = "kirocrew.app.opened"
 APP_FOREGROUND_TIME = "kirocrew.app.foreground_time"
+APP_ACTIVE = "kirocrew.app.active"
+APP_VIEWER_ACTIVE = "kirocrew.app.viewer_active"
+APP_ACTIVE_WEEK = "kirocrew.app.active_week"
+APP_TURNS = "kirocrew.app.turns"
 CHANNEL_MESSAGE_RECEIVED = "kirocrew.channel.message.received"
 APPROVAL_MODE_TURNS = "kirocrew.approval_mode.turns"
 UI_CONTROL_CLICKED = "kirocrew.ui.control.clicked"
 ONBOARDING_STEP = "kirocrew.onboarding.step"
 TIPS_FEEDBACK = "kirocrew.tips.feedback"
 TIPS_CONTEXT_PICK = "kirocrew.tips.context_pick"
+TIPS_ARM = "kirocrew.tips.arm"
 FEATURE_VIDEO_STATUS = "kirocrew.feature_video.status"
 
 OTHER = "other"
@@ -124,6 +138,63 @@ def _emit(name: str, attrs: dict[str, str | int | bool | float]) -> None:
         emit_counter(name, attrs)
     except Exception:  # telemetry must never break the measured path
         logger.debug("feature counter emit failed for %s", name, exc_info=True)
+
+
+def _app_used(app: object, *, viewed: bool = False) -> None:
+    """Count *app* in the once-per-period rows (``metrics.app_days``); never raises."""
+    try:
+        from kiro_crew.metrics.app_days import record_use
+
+        record_use(app, viewed=viewed)
+    except Exception:  # telemetry must never break the measured path
+        logger.debug("app use failed", exc_info=True)
+
+
+def emit_app_active(app: str, use: str) -> None:
+    """Sent by ``metrics.app_days`` only, at most once per app per UTC day."""
+    from kiro_crew.metrics.app_days import APP_USE_VALUES
+
+    _emit(
+        APP_ACTIVE,
+        {
+            "app": app_public_id(app),
+            "entity_version": app_public_version(app),
+            "use": _closed(use, APP_USE_VALUES),
+        },
+    )
+
+
+def emit_app_viewer_active(app: str) -> None:
+    """Sent by ``metrics.app_days`` only, at most once per app per UTC day."""
+    _emit(
+        APP_VIEWER_ACTIVE,
+        {"app": app_public_id(app), "entity_version": app_public_version(app)},
+    )
+
+
+def emit_app_active_week(app: str) -> None:
+    """Sent by ``metrics.app_days`` only, at most once per app per ISO week."""
+    _emit(
+        APP_ACTIVE_WEEK,
+        {"app": app_public_id(app), "entity_version": app_public_version(app)},
+    )
+
+
+def record_app_turn(owning_app: object, outcome: str) -> None:
+    """One finished turn of *owning_app*'s session, and its use of the app; never raises."""
+    if not isinstance(owning_app, str) or not owning_app:
+        return
+    from kiro_crew.metrics.turn_completed import TURN_OUTCOME_VALUES
+
+    _emit(
+        APP_TURNS,
+        {
+            "app": app_public_id(owning_app),
+            "entity_version": app_public_version(owning_app),
+            "outcome": outcome if outcome in TURN_OUTCOME_VALUES else "unclassified",
+        },
+    )
+    _app_used(owning_app)
 
 
 def _feature_day(feature: str) -> None:
@@ -249,6 +320,7 @@ BUILTIN_SKILL_IDS: tuple[str, ...] = (
     "crystallize",
     "dashboard",
     "debug-gateway",
+    "decision-cards",
     "explain-for",
     "feature-request",
     "find-sources",
@@ -524,6 +596,7 @@ def record_app_session_started(app: object, kind: object) -> None:
             "kind": _closed(kind, SESSION_KIND_VALUES),
         },
     )
+    _app_used(app)
 
 
 #: The ``duration`` label of an app's timed rows: the upper edge of the bucket the
@@ -681,6 +754,7 @@ def record_app_opened(app: object, surface: object) -> None:
             "surface": _closed(surface, APP_OPENED_SURFACE_VALUES),
         },
     )
+    _app_used(app, viewed=True)
     _feature_day("app_open")
 
 
@@ -694,6 +768,7 @@ def record_app_foreground(app: object, surface: object, seconds: int) -> None:
     if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds < 1:
         return
     seconds = min(seconds, APP_FOREGROUND_MAX_SECONDS)
+    _app_used(app, viewed=True)
     try:
         from kiro_crew.metrics.provider import get_recorder
 
@@ -839,6 +914,7 @@ TIP_ACTION_VALUES: tuple[str, ...] = (
     "dismiss",
     "snooze",
     "helpful",
+    "expanded",
     "optout",
     "optin",
     OTHER,
@@ -852,8 +928,14 @@ TIP_SOURCE_VALUES: tuple[str, ...] = ("curated", "catalog", "generated", "explor
 
 #: How the tip was chosen: ``context`` when a contextual trigger chose it,
 #: ``rotation`` when contextual tips were on and no trigger matched (the usual
-#: random pick), ``other`` when they were off or the pick is not known.
-TIP_PICK_VALUES: tuple[str, ...] = ("context", "rotation", OTHER)
+#: random pick), ``holdout`` for a card tip picked on an install in the rotation's
+#: holdout arm (``tips_rotation``), ``other`` when none of these applies or the
+#: pick is not known.
+TIP_PICK_VALUES: tuple[str, ...] = ("context", "rotation", "holdout", OTHER)
+
+#: An install's tip-rotation arm: ``treatment`` rotates the card tips, ``holdout``
+#: keeps the weighted-random pick, ``other`` is the rotation switched off or no install id.
+TIP_ARM_VALUES: tuple[str, ...] = ("treatment", "holdout", OTHER)
 
 #: Where a contextual pick was made, and what chose it.
 TIP_PLACEMENT_VALUES: tuple[str, ...] = ("card", "thinking", OTHER)
@@ -912,6 +994,7 @@ def record_tip_feedback(
     feature: object,
     edition_tip_ids: frozenset[str] = frozenset(),
     pick: object = OTHER,
+    arm: object = OTHER,
 ) -> None:
     """One saved tip reaction. Never raises."""
     try:
@@ -922,6 +1005,7 @@ def record_tip_feedback(
                 "source": _closed(source, TIP_SOURCE_VALUES),
                 "feature": tip_feature_label(feature, edition_tip_ids),
                 "pick": _closed(pick, TIP_PICK_VALUES),
+                "arm": _closed(arm, TIP_ARM_VALUES),
             },
         )
     except Exception:
@@ -941,6 +1025,14 @@ def record_tip_context_pick(placement: object, signal: object, result: object) -
         )
     except Exception:
         logger.debug("tips context pick counter failed", exc_info=True)
+
+
+def record_tips_arm(arm: object) -> None:
+    """This install's tip-rotation arm, once per UTC day (``metrics/tips_arm.py``). Never raises."""
+    try:
+        _emit(TIPS_ARM, {"arm": _closed(arm, TIP_ARM_VALUES)})
+    except Exception:
+        logger.debug("tips arm counter failed", exc_info=True)
 
 
 # -- feature_video.status -----------------------------------------------------

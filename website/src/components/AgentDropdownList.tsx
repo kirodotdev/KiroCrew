@@ -57,11 +57,12 @@ function AgentButton({ a, active, isDefault, memoryTag, showSource, activeRef, o
   onSelect: (name: string, kind?: AgentItemKind) => void
   filter?: string
 }) {
+  const needle = filter?.trim() ?? ''
   const highlight = (text: string) => {
-    if (!filter || !text) return text
-    const idx = text.toLowerCase().indexOf(filter.toLowerCase())
+    if (!needle || !text) return text
+    const idx = text.toLowerCase().indexOf(needle.toLowerCase())
     if (idx === -1) return text
-    return <>{text.slice(0, idx)}<mark className="bg-warn/30 text-text rounded-sm">{text.slice(idx, idx + filter.length)}</mark>{text.slice(idx + filter.length)}</>
+    return <>{text.slice(0, idx)}<mark className="bg-warn/30 text-text rounded-sm">{text.slice(idx, idx + needle.length)}</mark>{text.slice(idx + needle.length)}</>
   }
   const label = agentRowLabel(a)
 
@@ -80,14 +81,19 @@ function AgentButton({ a, active, isDefault, memoryTag, showSource, activeRef, o
       // A name-only row keeps the one-argument call its callers were written for.
       onClick={() => (a.selection_kind ? onSelect(a.name, a.selection_kind) : onSelect(a.name))}
     >
-      <div className="flex items-center gap-2">
-        {a.selection_kind === 'member' && (
-          // The same face the Crewmates roster draws for this crewmate, so the
-          // picker row and the roster row read as one identity.
-          <CrewAvatar seed={a.name} avatar={a.avatar} size={20} className="shrink-0" />
-        )}
-        <span className={`text-[13px] font-mono font-semibold truncate ${active ? 'text-accent' : 'text-text'}`}>
-          {highlight(label)}
+      {/* Wraps, not truncates: in a narrow picker (Zoom Level 200% on a phone) a
+          cut name cannot say which agent this is, so the name keeps its own
+          line and the badges move below it. The avatar stays beside the name. */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="flex min-w-0 items-center gap-2">
+          {a.selection_kind === 'member' && (
+            // The same face the Crewmates roster draws for this crewmate, so the
+            // picker row and the roster row read as one identity.
+            <CrewAvatar seed={a.name} avatar={a.avatar} size={20} className="shrink-0" />
+          )}
+          <span className={`min-w-0 text-[13px] font-mono font-semibold [overflow-wrap:anywhere] ${active ? 'text-accent' : 'text-text'}`}>
+            {highlight(label)}
+          </span>
         </span>
         {isDefault ? (
           <span className="shrink-0 inline-flex items-center gap-1 px-1.5 py-[1px] rounded-full text-[11px] font-semibold bg-warn-subtle text-warn-text" title={i18nT('components.agentDropdownList.new_sessions_start_with_this_agent')}>

@@ -42,7 +42,7 @@ describe("main window close action", () => {
     const body = closeHandlerBody();
     assert.match(body, /getAction: \(\) => getCloseAction\(store\)/);
     assert.match(body, /cancelPendingTrayHide\(mainWindow\)/);
-    assert.match(body, /^\s*requestQuit,$/m);
+    assert.match(body, /^\s*requestQuit: \(\) => quitAsking\(requestQuit\),$/m);
     assert.match(body, /hideToTray\(mainWindow, \{/);
     assert.match(body, /persist\(\);/);
   });

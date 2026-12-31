@@ -118,9 +118,16 @@ def render_seatbelt_profile(plan: ConfinementPlan) -> str:
         escaped = _quoted(mask.path)
         if mask.exposed:
             exceptions = " ".join(f'(require-not (literal "{_quoted(f)}"))' for f in mask.exposed)
-            rules.append(f'(deny file-read* (require-all (subpath "{escaped}") {exceptions}))')
+            hidden = f'(require-all (subpath "{escaped}") {exceptions})'
         else:
-            rules.append(f'(deny file-read* (subpath "{escaped}"))')
+            hidden = f'(subpath "{escaped}")'
+        rules.append(f"(deny file-read* {hidden})")
+        if mask.unlink_sealed:
+            # The read deny is a path rule, so an entry moved out of the tree, or the tree
+            # renamed (subpath matches its root too), is readable at its new name. Deny the
+            # unlink half of a rename or delete over the same paths; writing in place and
+            # creating files stay allowed.
+            rules.append(f"(deny file-write-unlink {hidden})")
         if mask.write_sealed:
             # Linux bind-masks these roots away, which blocks both directions; macOS
             # needs an explicit write deny as well. Governance metadata is a trust root,
@@ -162,6 +169,11 @@ def render_seatbelt_profile(plan: ConfinementPlan) -> str:
         rules.append(f'(deny file-link (subpath "{escaped}"))')
     for target in plan.runtime_ancestor_guards:
         rules.append(f'(deny file-write* (literal "{_quoted(target)}"))')
+    # The project folder's own rename guard denies only the unlink half of a rename or
+    # delete, like a hidden home file below: a full write deny on the folder would make
+    # ``access(W_OK)`` on it fail, and build tools that check it refuse to run.
+    for target in plan.project_root_guards:
+        rules.append(f'(deny file-write-unlink (literal "{_quoted(target)}"))')
     # The crew data home's ceilings: readable but never writable. A ceiling may be a
     # file (``literal``) or a directory (``subpath``), and ``file-link`` stops the agent
     # minting a writable alias to the same inode.
@@ -170,9 +182,12 @@ def render_seatbelt_profile(plan: ConfinementPlan) -> str:
         rules.append(f'(deny file-write* (literal "{escaped}"))')
         rules.append(f'(deny file-write* (subpath "{escaped}"))')
         rules.append(f'(deny file-link (subpath "{escaped}"))')
+    # A hidden home file is held at its name the same way: it cannot be renamed or
+    # deleted, while writing it in place stays allowed.
     for target in plan.files:
         escaped = _quoted(target)
         rules.append(f'(deny file-read* (literal "{escaped}"))')
+        rules.append(f'(deny file-write-unlink (literal "{escaped}"))')
         rules.append(f'(deny file-link (literal "{escaped}"))')
 
     for mask in plan.masks:
