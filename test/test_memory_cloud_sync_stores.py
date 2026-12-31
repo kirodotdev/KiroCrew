@@ -203,10 +203,11 @@ def test_next_inventory_pass_recovers_fact_shifted_behind_saved_offset(home, mon
     removed = first[0]
     assert BUILTIN.blocking_delete(_scope("default"), ids[removed]).outcome == "deleted"
 
-    # The ninth row is now before the saved offset. Resuming reaches the end.
-    assert home.run()["pushed"] == 0
-    assert skipped not in _by_store(home)["global"]
-    assert home.run()["pushed"] == 1
+    # The delete moves the ninth row before the saved offset when the listing keeps its
+    # order: resuming then reaches the end without it, and the pass after that starts at
+    # the beginning and sends it. Either way two passes send it once.
+    assert home.run()["pushed"] + home.run()["pushed"] == 1
+    assert skipped in _by_store(home)["global"]
     assert _by_store(home)["global"] == sorted(ids.keys() - {removed})
 
 
