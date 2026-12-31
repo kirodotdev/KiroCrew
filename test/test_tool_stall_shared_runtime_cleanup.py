@@ -12,6 +12,7 @@ import contextlib
 import ctypes
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -27,10 +28,11 @@ from kiro_crew.acp import liveness, liveness_cleanup
 from kiro_crew.acp.liveness import LivenessOracle, ProcessRow, ToolCallState
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.session_memory_guard import linux_session_id
+from kiro_crew.session_own_commands import id_is_inherited
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
-#: ``prctl``: orphans below this process come to it, not to PID 1.
-_PR_SET_CHILD_SUBREAPER = 36
+#: ``prctl``: whether orphans below this process come to it, not to PID 1.
+_PR_SET_CHILD_SUBREAPER, _PR_GET_CHILD_SUBREAPER = 36, 37
 
 RUNTIME = 100
 SHELL = 200
@@ -382,12 +384,13 @@ def _live_pid(pid: int) -> bool:
 def adopts_orphans() -> Iterator[None]:
     """What a killed shell leaves comes to this process, for :func:`reap_group`: in a
     container the first process may reap nothing."""
-    libc = ctypes.CDLL(None)
+    libc, before = ctypes.CDLL(None), ctypes.c_int()
+    assert libc.prctl(_PR_GET_CHILD_SUBREAPER, ctypes.byref(before), 0, 0, 0) == 0
     assert libc.prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
     try:
         yield
     finally:
-        libc.prctl(_PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0)
+        libc.prctl(_PR_SET_CHILD_SUBREAPER, before.value, 0, 0, 0)
 
 
 def reap_group(pgid: int) -> None:
@@ -397,6 +400,7 @@ def reap_group(pgid: int) -> None:
         try:
             while os.waitpid(-pgid, os.WNOHANG)[0]:
                 pass
+            os.killpg(pgid, signal.SIGKILL)  # one still runs, so the group is still ours
         except ChildProcessError:
             return True
         return False
@@ -414,48 +418,59 @@ def test_real_shared_runtime_ends_only_this_sessions_shell(tmp_path: Path) -> No
     server are its children. Session A's stall ends A's shell and its child only."""
     if not _process_group_supervisor.can_reap():
         pytest.skip("requires a kernel that pins processes with pidfd_open")
-    own_command = "/bin/sleep 30 & wait"
-    # Another program: a co-tenant running sleep too would make the match ambiguous.
-    sibling_command = f"{shlex.quote(sys.executable)} -c 'import signal; signal.pause()' & wait"
+    if not liveness.children_interface_readable("/proc", os.getpid()):
+        pytest.skip("requires a kernel that lists a process's children")
+    if id_is_inherited("session-a", linux_session_id(os.getpid())):
+        pytest.skip("this test run cannot be read, or carries session A's id itself")
+    # Not a tool of the host, whose ``sleep`` may be a script. No other child runs Python: a
+    # co-tenant running the same program would make the match ambiguous.
+    own_command = f"{shlex.quote(sys.executable)} -c 'import time; time.sleep(120)' & wait"
     hz = os.sysconf("SC_CLK_TCK")
     # /proc floors a start to whole ticks, so floor the stamp too: it stays <= the child's.
     dispatch_tick = time.clock_gettime_ns(time.CLOCK_BOOTTIME) * hz // 1_000_000_000
-    tool = ToolCallState(
-        title="bash",
-        command=own_command,
-        dispatch_ts=time.monotonic(),
-        dispatch_boot_ts=dispatch_tick / hz,
-        dispatch_steady_ts=liveness.steady_now(),
-        is_shell=True,
-    )
-    oracle = LivenessOracle(
-        cleanup_tenancy=lambda: 2,
-        cleanup_session_id=lambda: "session-a",
-        sandbox_wrapped_by_crew=lambda: False,
-    )
+    dispatched = time.monotonic(), liveness.steady_now()
+
+    def matched() -> LivenessOracle | None:
+        # A new call each time: one look that a thread ending in this process spoils is
+        # latched for good.
+        tool = ToolCallState(
+            title="bash",
+            command=own_command,
+            dispatch_ts=dispatched[0],
+            dispatch_boot_ts=dispatch_tick / hz,
+            dispatch_steady_ts=dispatched[1],
+            is_shell=True,
+        )
+        oracle = LivenessOracle(
+            cleanup_tenancy=lambda: 2,
+            cleanup_session_id=lambda: "session-a",
+            sandbox_wrapped_by_crew=lambda: False,
+        )
+        working = oracle.check_tool(os.getpid(), tool)[0] == liveness.VERDICT_WORKING
+        return oracle if working and not tool.shell_cleanup_disqualified else None
+
     # Each child joins ``procs`` as soon as it starts, inside the cleanup scope, so a
     # launch that fails after an earlier one succeeded still kills and reaps it.
     procs: list[subprocess.Popen] = []
     try:
-        for command, session in ((own_command, "session-a"), (sibling_command, "session-b")):
+        for command, session in (
+            (own_command, "session-a"),
+            ("read a", "session-b"),
+            ("read b", None),
+        ):
+            env = {key: value for key, value in os.environ.items() if key != "KIRO_SESSION_ID"}
             procs.append(
                 subprocess.Popen(
                     ["/bin/sh", "-c", command],
                     cwd=tmp_path,
-                    env={**os.environ, "KIRO_SESSION_ID": session},
+                    env=env | ({"KIRO_SESSION_ID": session} if session else {}),
+                    stdin=subprocess.PIPE,  # never written: ``read`` waits on it
                     start_new_session=True,
                 )
             )
-        server = subprocess.Popen(
-            [sys.executable, "-c", "import signal; signal.pause()"],
-            cwd=tmp_path,
-            env={key: value for key, value in os.environ.items() if key != "KIRO_SESSION_ID"},
-            start_new_session=True,
-        )
-        procs.append(server)
-        own, sibling = procs[0], procs[1]
-        wait_until(
-            lambda: oracle.check_tool(os.getpid(), tool)[0] == liveness.VERDICT_WORKING,
+        own, sibling, server = procs
+        oracle = wait_until(
+            matched,
             interval=0.02,
             describe=lambda: "the oracle matching session A's real shell",
         )
@@ -486,6 +501,6 @@ def test_real_shared_runtime_ends_only_this_sessions_shell(tmp_path: Path) -> No
     finally:
         for proc in procs:
             platform_compat.kill_popen_tree(proc)
-            proc.wait(timeout=FALLBACK_TIMEOUT_SECS)
+            proc.communicate(timeout=FALLBACK_TIMEOUT_SECS)
         for proc in procs:
             reap_group(proc.pid)
