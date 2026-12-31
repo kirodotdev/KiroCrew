@@ -5364,8 +5364,8 @@ load itself, do not preload: give that one wait a named, longer `timeout`.
 load out of the wait. The timeout covers the render after it on a starved worker, and the
 `frontend-tests-are-deterministic` review rule asks for it on a wait behind a lazy boundary,
 so a preload is no reason to remove it. A change that turns a static import into
-`React.lazy` needs this in every test that renders the real child, including tests the
-change does not edit.
+`React.lazy` needs this in every test that renders the real child through the lazy
+boundary, including tests the change does not edit.
 
 ```tsx
 // WRONG: the 1 s default covers the split view's first import
@@ -5380,8 +5380,7 @@ await waitFor(() => expect(document.querySelector('[data-split-slot="slot-a"]'))
 Measured on an 8-core Linux host with 16 busy loops, on `ChatPage.splitViewDrafts.test.tsx`
 with no preload and the 1 s default: its first split view test failed in 3 of 6 runs. With
 both halves it failed in 0 of 6. The numbers are for the two together and do not say what
-either gives alone. In the same conditions `ChatPage.crewMode.test.tsx`, which had the
-5 s timeout and no preload, did not fail its first split view test in 10 runs.
+either gives alone.
 
 ### 3. Leaked async objects
 

@@ -222,7 +222,8 @@ describe('Split View drafts on ChatPage', () => {
         const el = document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')
         if (!el) throw new Error('no pane for slot-a yet')
         return el
-      })
+      // Waits for the lazy SessionGridView boundary to render the pane.
+      }, { timeout: 5000 })
       const paneBox = () => within(pane).getByRole('textbox') as HTMLTextAreaElement
       await waitFor(() => expect(paneBox()).toHaveValue(draft))
       expect(within(pane).getAllByLabelText('Send')[0]).toBeEnabled()
@@ -861,7 +862,8 @@ describe('Split View drafts on ChatPage', () => {
         const el = document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')
         if (!el) throw new Error('no pane for slot-a yet')
         return el
-      })
+      // Waits for the lazy SessionGridView boundary to render the pane.
+      }, { timeout: 5000 })
       const paneBox = () => within(pane).getByRole('textbox')
       await waitFor(() => expect(paneBox()).toHaveValue('notes'))
       fireEvent.change(paneBox(), { target: { value: 'notes, more\n  ' } })
@@ -887,7 +889,8 @@ describe('Split View drafts on ChatPage', () => {
         const el = document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')
         if (!el) throw new Error('no pane for slot-a yet')
         return el
-      })
+      // Waits for the lazy SessionGridView boundary to render the pane.
+      }, { timeout: 5000 })
       const paneBox = () => within(pane).getByRole('textbox')
       await waitFor(() => expect(paneBox()).toHaveValue('fix'))
       fireEvent.change(paneBox(), { target: { value: 'fix the ' } })
@@ -917,7 +920,8 @@ describe('Split View drafts on ChatPage', () => {
         const el = document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')
         if (!el) throw new Error('no pane for slot-a yet')
         return el
-      })
+      // Waits for the lazy SessionGridView boundary to render the pane.
+      }, { timeout: 5000 })
       expect(within(pane).getByRole('textbox')).toHaveValue('')
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
       await waitFor(() => expect(pageBox()).toHaveValue('fix the bug\n[UI] approve'))
@@ -938,7 +942,8 @@ describe('Split View drafts on ChatPage', () => {
         const el = document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')
         if (!el) throw new Error('no pane for slot-a yet')
         return el
-      })
+      // Waits for the lazy SessionGridView boundary to render the pane.
+      }, { timeout: 5000 })
       // The pane's send does not ask to review text a link chose.
       expect(within(pane).getByRole('textbox')).toHaveValue('')
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
@@ -963,7 +968,8 @@ describe('Split View drafts on ChatPage', () => {
         const el = document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')
         if (!el) throw new Error('no pane for slot-a yet')
         return el
-      })
+      // Waits for the lazy SessionGridView boundary to render the pane.
+      }, { timeout: 5000 })
       const paneBox = () => within(pane).getByRole('textbox')
       await waitFor(() => expect(paneBox()).toHaveValue('pane words'))
       markExternalPrefill('slot-a')
@@ -1004,7 +1010,8 @@ describe('Split View drafts on ChatPage', () => {
         const el = document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')
         if (!el) throw new Error('no pane for slot-a yet')
         return el
-      })
+      // Waits for the lazy SessionGridView boundary to render the pane.
+      }, { timeout: 5000 })
       const paneBox = () => within(pane).getByRole('textbox')
       await waitFor(() => expect(paneBox()).toHaveValue('plan'))
       let created!: Promise<unknown>
@@ -1036,7 +1043,8 @@ describe('Split View drafts on ChatPage', () => {
         const el = document.querySelector<HTMLElement>('[data-split-slot="slot-a"]')
         if (!el) throw new Error('no pane for slot-a yet')
         return el
-      })
+      // Waits for the lazy SessionGridView boundary to render the pane.
+      }, { timeout: 5000 })
       // A send from the pane would leave the quote staged for the page's next message.
       expect(within(pane).getByRole('textbox')).toHaveValue('')
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
