@@ -563,6 +563,21 @@ class TestProbePythonAgainstRealProcesses:
         path.chmod(0o755)
         return str(path)
 
+    @pytest.mark.parametrize("scheme, hint", [("deb_system", True), ("posix_prefix", False)])
+    def test_missing_ensurepip_only_names_a_package_on_debian_python(
+        self, scheme: str, hint: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        setup = (
+            "import sys, sysconfig\n"
+            f"sysconfig.get_scheme_names = lambda: ({scheme!r},)\n"
+            "sys.modules['ensurepip'] = None\n"
+        )
+        monkeypatch.setattr(prov, "_PROBE_SNIPPET", setup + prov._PROBE_SNIPPET)
+        reason = prov._probe_python(sys.executable)
+        assert reason and "ensurepip" in reason
+        package = f"apt install python{sys.version_info.major}.{sys.version_info.minor}-venv"
+        assert (package in reason) is hint
+
     def test_a_working_interpreter_passes(self) -> None:
         assert prov._probe_python(sys.executable) is None
 

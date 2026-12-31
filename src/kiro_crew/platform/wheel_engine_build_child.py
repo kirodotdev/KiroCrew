@@ -206,9 +206,13 @@ def _run(argv: list[str], timeout: float, step: str, *, ctx: _BuildContext = _NO
     Build steps write into the shadow tree, so they run under the owner-only
     build umask (see :data:`_BUILD_UMASK`).
     """
-    rc, _out, err = _spawn_build_child(argv, timeout, step, ctx=ctx, umask=_BUILD_UMASK)
+    # Debian's venv prints the missing python3.X-venv package on stdout.
+    is_venv = argv[1:4] == ["-I", "-m", "venv"]
+    rc, out, err = _spawn_build_child(
+        argv, timeout, step, ctx=ctx, umask=_BUILD_UMASK, want_stdout=is_venv
+    )
     if rc != 0:
-        detail = _redacted_detail(err)
+        detail = _redacted_detail(out if is_venv and not err.strip() else err)
         raise WheelUpdateError(f"{step} exited {rc}" + (f": {detail}" if detail else ""))
 
 
