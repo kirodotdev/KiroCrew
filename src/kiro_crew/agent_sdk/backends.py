@@ -100,22 +100,17 @@ with no row here.
        runtime only for a chat that shares, and keep their own process otherwise)
    * - ``ACP_BACKENDS_SAME_NAME_MCP_PER_SESSION``
      - pre-session registry query (fabric only: whether one process keeps two
-       sessions' same-named MCP servers apart, so a session may share it)
+       sessions' same-named MCP servers apart)
    * - ``ACP_BACKENDS_SHARED_UNATTENDED_SESSIONS``
-     - pre-session registry query (fabric only: whether cron runs, app turns and
-       workflow steps may share a process, or dashboard chats only)
+     - pre-session registry query (fabric only: whether unattended runs may share too)
    * - ``ACP_BACKENDS_SCOPED_LAZY_MCP``
-     - driver-internal (fabric only: whether a session's stdio MCP servers are named
-       for it and started at first use)
+     - driver-internal (fabric only: whether stdio MCP servers start at first use)
    * - ``ACP_BACKENDS_IDLE_HIBERNATION``
-     - pre-session registry query (fabric only: whether an idle session leaves its
-       process early and is loaded back by its next turn)
+     - pre-session registry query (fabric only: whether an idle session leaves early)
    * - ``ACP_BACKENDS_WARM_SPARE``
-     - pre-session registry query (fabric only: whether an emptied shared process is
-       kept for the next chat)
+     - pre-session registry query (fabric only: whether an emptied process is kept)
    * - ``ACP_BACKENDS_BOT_SHARED_RUNTIME``
-     - pre-session registry query (fabric only: whether Bots share a process, or the
-       sharing key names the Bot and its store)
+     - pre-session registry query (fabric only: whether Bots share one process)
    * - ``ACP_BACKENDS_MEMBER_CAPABILITIES``
      - pre-session registry query (whether enrolled members can load a full saved spec)
    * - ``ACP_BACKENDS_MEMBER_TOOL_LIMITS``

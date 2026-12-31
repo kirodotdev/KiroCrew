@@ -641,7 +641,7 @@ _MAIN_OFF_DIGESTS = {
         _keep,
     ),
     ("dashboard/chat_turn/turn_failures.py", "_on_error"): (
-        "1f2447cb0ac6f076c1bbb2d613d4cc68dd3c348505c87de37400eb2242a4d7eb",
+        "7cf522d20d9308e3f92d301321f5eb1d8fb8b8881a36d42df08f6b3fee9c5e9c",
         _keep,
     ),
     ("dashboard/server.py", "start_dashboard"): (
