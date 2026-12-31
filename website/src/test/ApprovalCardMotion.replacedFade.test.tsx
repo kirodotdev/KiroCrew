@@ -6,7 +6,7 @@
  * is in place before the imports: frames, the fade's time and the fallback timer all run on
  * it. That is why this test has a file of its own.
  */
-import { afterAll, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 vi.hoisted(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })
@@ -15,7 +15,7 @@ vi.hoisted(() => {
 import { act, render, screen } from '@testing-library/react'
 import { APPROVAL_FADE_LIMIT_MS, APPROVAL_SETTLE, ApprovalCardMotion } from '../components/chat-input/ToolApprovalCard'
 
-afterAll(() => {
+afterEach(() => {
   vi.restoreAllMocks()
   vi.useRealTimers()
 })
