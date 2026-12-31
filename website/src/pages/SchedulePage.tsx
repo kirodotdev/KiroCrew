@@ -633,9 +633,9 @@ export default function SchedulePage() {
     // Searchable by the label the row shows as well as the internal name.
     const crewmateText = row ? `${row.name} ${crewDisplayName(row)}` : ''
     return (!activeCrewmate || crewmate === activeCrewmate.name) &&
-      (!cronFilter || (j.name+' '+j.safeMessage+' '+(j.agent||'')+' '+crewmateText+' '+(j.model||'')+' '+(j.session_key||'')).toLowerCase().includes(cronFilter.toLowerCase()))
+      (!cronFilter.trim() || (j.name+' '+j.safeMessage+' '+(j.agent||'')+' '+crewmateText+' '+(j.model||'')+' '+(j.session_key||'')).toLowerCase().includes(cronFilter.trim().toLowerCase()))
   }), [sanitizedJobs, cronFilter, activeCrewmate, roster])
-  const filterActive = !!cronFilter || !!activeCrewmate
+  const filterActive = !!cronFilter.trim() || !!activeCrewmate
   const scheduleComparators = useMemo(() => ({
     name: (a: CronJob, b: CronJob) => compareText(a.name, b.name),
     // Clock time first, so `9:00 AM` precedes `1:00 PM` -- the label sorts wrongly
@@ -1112,7 +1112,7 @@ export default function SchedulePage() {
               <TableBody>{jobs.length === 0
               ? <TableRow className="hover:bg-transparent"><TableCell colSpan={SCHEDULE_COLUMNS}><EmptyState icon={<ClipboardList className="lucide-inline" />} title={i18nT('pages.schedulePage.no_cron_jobs')} /></TableCell></TableRow>
               : sortedScheduleJobs.length === 0
-              ? <TableRow className="hover:bg-transparent"><TableCell colSpan={SCHEDULE_COLUMNS}><FilteredEmpty query={cronFilter || (activeCrewmate ? crewDisplayName(activeCrewmate) : '')} onClear={() => { setCronFilter(''); setCrewmateFilter('') }} noun={i18nT('pages.schedulePage.jobs_noun')} /></TableCell></TableRow>
+              ? <TableRow className="hover:bg-transparent"><TableCell colSpan={SCHEDULE_COLUMNS}><FilteredEmpty query={cronFilter.trim() || (activeCrewmate ? crewDisplayName(activeCrewmate) : '')} onClear={() => { setCronFilter(''); setCrewmateFilter('') }} noun={i18nT('pages.schedulePage.jobs_noun')} /></TableCell></TableRow>
               : <ScheduleBotSections jobs={sortedScheduleJobs} roster={roster} colSpan={SCHEDULE_COLUMNS} filterActive={filterActive} collapsed={collapsedBots} onToggleCollapse={toggleBotCollapse} renderJobs={(list, withFolders) => {
                 const groups = groupJobsByFolder(list, withFolders ? cronFolders : [], { omitEmpty: filterActive })
                 const hasFolders = withFolders && cronFolders.length > 0
