@@ -458,7 +458,9 @@ from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401
+    AliasCheckUnavailable,
     cgroup_scope_argv,
+    credential_alias_refused,
     popen_limited,
     sandboxed_spawn_argv,
     wrap_argv,

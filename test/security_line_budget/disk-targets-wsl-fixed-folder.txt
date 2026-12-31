@@ -1,0 +1,2 @@
++16
+read_gate_disk_targets on 0.17 lists the fixed WSL users folder itself and refuses when that listing fails, since 0.17's profile listing answers an unreadable folder with no profiles, and names the scratch override's index files and temp parent separately so they are compared and never walked.

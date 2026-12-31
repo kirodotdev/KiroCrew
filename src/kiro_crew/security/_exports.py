@@ -572,6 +572,7 @@ EXPORTED_NAMES: tuple[str, ...] = (
     "pinned_builtin_command_ids",
     "pinned_builtin_command_ids_for_snapshot",
     "re",
+    "read_gate_disk_targets",
     "redact",
     "redact_and_truncate",
     "redact_credentials",
