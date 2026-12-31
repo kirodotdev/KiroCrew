@@ -801,12 +801,12 @@ def test_removing_a_shared_user_drops_an_override_written_with_spaces():
     ],
 )
 def test_a_chat_user_cannot_spend_another_sessions_question(monkeypatch, level, asker, refused):
-    from kiro_crew.slack import interactions_options
+    from kiro_crew.slack import interactions, interactions_options
 
     _install(monkeypatch, trust=level)
     told = AsyncMock()
-    monkeypatch.setattr(interactions_options, "_tell_user", told)
-    monkeypatch.setattr(interactions_options, "sel", MagicMock())
+    monkeypatch.setattr(interactions, "_tell_user", told)
+    monkeypatch.setattr(interactions, "sel", MagicMock())
     out = asyncio.run(
         interactions_options._chat_user_answer_refused("C1", FRIEND, KEY_TS, "options", asker)
     )
@@ -877,12 +877,12 @@ def test_a_chat_users_stop_ends_their_own_guest_session(monkeypatch, level):
 
 @pytest.mark.parametrize("clicker", [PAL, OWNER], ids=["another shared user", "the owner"])
 def test_nobody_else_answers_a_guests_card(monkeypatch, clicker):
-    from kiro_crew.slack import interactions_options
+    from kiro_crew.slack import interactions, interactions_options
 
     _install(monkeypatch, trust="prompt")
     told = AsyncMock()
-    monkeypatch.setattr(interactions_options, "_tell_user", told)
-    monkeypatch.setattr(interactions_options, "sel", MagicMock())
+    monkeypatch.setattr(interactions, "_tell_user", told)
+    monkeypatch.setattr(interactions, "sel", MagicMock())
     guest = shared_chat_turn.chat_session_key(FRIEND, "C1", KEY_TS)
     refused = asyncio.run(
         interactions_options._chat_user_answer_refused("C1", clicker, KEY_TS, "options", guest)
@@ -897,23 +897,17 @@ def test_nobody_else_answers_a_guests_card(monkeypatch, clicker):
 
 
 def test_a_chat_users_click_on_the_owners_action_card_spends_nothing(monkeypatch):
-    from kiro_crew.slack import interactions_options
+    from kiro_crew.slack import interactions, interactions_options
 
     _install(monkeypatch, trust="chat")
-    monkeypatch.setattr(
-        interactions_options, "_orch", SimpleNamespace(dashboard_state=None, slack=None)
-    )
-    monkeypatch.setattr(
-        interactions_options, "_shared_answer_refused", AsyncMock(return_value=False)
-    )
-    monkeypatch.setattr(
-        interactions_options, "_shared_destination_refused", AsyncMock(return_value=False)
-    )
+    monkeypatch.setattr(interactions, "_orch", SimpleNamespace(dashboard_state=None, slack=None))
+    monkeypatch.setattr(interactions, "_shared_answer_refused", AsyncMock(return_value=False))
+    monkeypatch.setattr(interactions, "_shared_destination_refused", AsyncMock(return_value=False))
     told = AsyncMock()
-    monkeypatch.setattr(interactions_options, "_tell_user", told)
-    monkeypatch.setattr(interactions_options, "sel", MagicMock())
+    monkeypatch.setattr(interactions, "_tell_user", told)
+    monkeypatch.setattr(interactions, "sel", MagicMock())
     client = AsyncMock()
-    monkeypatch.setattr(interactions_options, "client_after_reconnect", client)
+    monkeypatch.setattr(interactions, "client_after_reconnect", client)
     asyncio.run(
         interactions_options._route_action_to_session(
             "C1", "9.9", KEY_TS, FRIEND, "T1", "Deploy", "{}", "action", "a1", []

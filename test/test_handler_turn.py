@@ -935,6 +935,7 @@ def _sync_io_gate() -> types.ModuleType:
 _OWNER_COROUTINES = (
     ("dispatch", "_dispatch_before_turn"),
     ("dispatch", "maybe_handle_keyword_command"),
+    ("dispatch", "refuse_shared_command"),
     ("dispatch", "_handle_sessions_command"),
     ("turn", "_run_turn"),
     ("turn", "_replay_abandoned"),
