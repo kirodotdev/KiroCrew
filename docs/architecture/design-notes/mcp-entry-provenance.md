@@ -226,7 +226,7 @@ from one the user set by looking at it. `"x-kirocrew-edition-env"`
 (`mcp_provenance.EDITION_ENV_KEY`) records each env key the rebuild took from the
 shipped env and a SHA-256 digest of the value it wrote, never the value, which
 can be a credential (`agent_parts/spec_build.py`, `_refresh_edition_servers`;
-the seed in `mcp_edition_seed.py`; the store merge in
+the seed in `agent_parts/spec_build.py`; the store merge in
 `mcp_sources.py`). Emission expands a value, so the record follows it onto the
 emitted value. The next refresh gives a key whose value still matches its digest
 the current shipped value; an edited value drops out of the record and is kept

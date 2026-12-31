@@ -148,6 +148,7 @@ from kiro_crew.agent_parts.spec_build import (
     build_agent_config,
     get_shipped_tools,
     is_managed_prompt,
+    seed_edition_servers,
 )
 from kiro_crew.agent_parts.spec_files import (
     _HELD_SPEC_LOCKS,
@@ -537,7 +538,6 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         mcp_entry_is_muted,
         record_derived,
         recorded_source,
-        seed_edition_servers,
         source_view,
         user_mcp_files,
         warn_invalid_disabled,
@@ -1179,7 +1179,6 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "mcp_entry_is_muted",
         "record_derived",
         "recorded_source",
-        "seed_edition_servers",
         "source_view",
         "user_mcp_files",
         "warn_invalid_disabled",

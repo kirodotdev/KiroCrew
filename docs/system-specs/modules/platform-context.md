@@ -1052,7 +1052,7 @@ Wired sites:
   rebuild wrote there (the entry's `x-kirocrew-edition-env` record,
   `mcp_provenance.EDITION_ENV_KEY`, which names each env key the rebuild took
   from the shipped env with a SHA-256 digest of the value it wrote, never the
-  value; the seed (`mcp_edition_seed.py`) and the store merge
+  value; the seed (`agent_parts/spec_build.py`) and the store merge
   in `mcp_sources.py` record the shipped keys they keep, and emission moves the
   record onto the expanded value), so a path into a
   removed install follows the edition to the new one, keeps any other value the

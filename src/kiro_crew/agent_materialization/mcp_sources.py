@@ -53,7 +53,6 @@ from kiro_crew.mcp_cleanup import (
     mcp_entry_names_launch,
     warn_invalid_disabled,
 )
-from kiro_crew.mcp_edition_seed import seed_edition_servers  # noqa: F401
 from kiro_crew.mcp_gateway.secret_uri import (
     routed_for_secret_reference,
     secret_reference_keys,

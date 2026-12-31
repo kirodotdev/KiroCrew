@@ -37,7 +37,6 @@ if TYPE_CHECKING:
         loads_user_json,
         logger,
         managed_mcp,
-        mcp_sources,
         platform_spec_hooks,
         redact_log,
         safe_context_call,
@@ -388,6 +387,51 @@ def _refresh_edition_servers(mcp: dict, extra_servers: dict[str, dict]) -> None:
             record_edition_env(entry, owned)
         else:
             record_edition_env(entry, ())
+
+
+def seed_edition_servers(mcp: dict) -> None:
+    """Add each edition server *mcp* does not name yet, with the store's env for it.
+
+    Every spec ``build_agent_config`` builds is seeded here, so one derived from it
+    (a Bot's worker, research, the team lead) runs an edition server with the env
+    the user set on it in ``~/.kiro/crew/mcp.json``, by the rule the default spec's
+    store merge applies: the store's keys win, and a shipped key the store leaves
+    out is kept. That env is emitted as ``mcp_sources.resolve_mcp_servers`` emits
+    the default spec's. The shipped keys kept are recorded as the rebuild's own
+    (:data:`~kiro_crew.mcp_provenance.EDITION_ENV_KEY`), at the value written, so
+    they follow the edition when a later install moves them.
+
+    A store key holding a ``secret://`` reference is left out, so the shipped
+    value for it, if any, stands. The reference resolves only where the
+    MCP gateway starts the server for a session, and a spec several agents'
+    sessions run cannot know that: some are handed no gateway stub and would start
+    the server with the literal reference. The default spec's rebuild decides it
+    for that spec from its own routing.
+    """
+    from kiro_crew import agent as agent_mod
+    from kiro_crew import user_json
+    from kiro_crew.env import emit_env, expand_env_values
+    from kiro_crew.mcp_gateway.secret_uri import secret_reference_keys
+    from kiro_crew.mcp_provenance import record_edition_env
+
+    pending = {n: s for n, s in agent_mod._extra_mcp_servers().items() if n not in mcp}
+    if not pending:
+        return
+    store = user_json.load_mcp_servers(agent_mod._user_dir() / "mcp.json", settled=True)
+    for name, shipped in pending.items():
+        entry = dict(shipped)
+        shipped_env = shipped.get("env")
+        owned = set(shipped_env) if isinstance(shipped_env, dict) else set()
+        own = store.get(name)
+        store_env = own.get("env") if isinstance(own, dict) else None
+        if isinstance(store_env, dict):
+            vaulted = secret_reference_keys(store_env)
+            user_env = {k: v for k, v in store_env.items() if k not in vaulted}
+            merged = {**(shipped_env if isinstance(shipped_env, dict) else {}), **user_env}
+            entry["env"] = emit_env(expand_env_values(merged, server=name))
+            owned -= set(user_env)
+        record_edition_env(entry, owned)
+        mcp[name] = entry
 
 
 def _prompt_path() -> Path:
@@ -808,7 +852,7 @@ def build_agent_config(*, gated_off: "frozenset[str] | None" = None) -> dict:
     # Entries are already kiro-spec-shaped, so we only extend the map — no spec
     # restructuring, deny_unknown_fields invariant preserved. Each carries the env
     # the user set on it in the store, so every spec derived from this one does.
-    mcp_sources.seed_edition_servers(mcp)
+    seed_edition_servers(mcp)
 
     # Default-model tracking ("managed" vs frozen) is recorded in the
     # agent_state sidecar by the install path (rebuild_agent_config), never as

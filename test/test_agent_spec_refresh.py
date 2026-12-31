@@ -194,8 +194,8 @@ class TestRefreshDynamicFieldsStripsStaleUrl:
         assert entry["env"] == old["env"]
         assert entry[EDITION_ENV_KEY] == {k: env_value_digest(v) for k, v in old["env"].items()}
         assert "fake-shipped-token" not in json.dumps(entry[EDITION_ENV_KEY])
-        entry["env"]["EDITED"] = "/home/me/my-share"
-        entry["env"]["MINE"] = "/home/me/extra"
+        entry["env"]["EDITED"] = "/srv/user/my-share"
+        entry["env"]["MINE"] = "/srv/user/extra"
 
         with patch("kiro_crew.agent._extra_mcp_servers", return_value={"edition-extra": new}):
             _refresh_dynamic_fields(config)
@@ -204,9 +204,9 @@ class TestRefreshDynamicFieldsStripsStaleUrl:
         assert entry["env"] == {
             "PY": new["env"]["PY"],
             "PATHS": new["env"]["PATHS"],
-            "EDITED": "/home/me/my-share",
+            "EDITED": "/srv/user/my-share",
             "TOKEN": "fake-shipped-token",
-            "MINE": "/home/me/extra",
+            "MINE": "/srv/user/extra",
         }
         # The user's edit leaves the record, so a later update keeps it too.
         assert set(entry[EDITION_ENV_KEY]) == {"PY", "PATHS", "TOKEN"}
@@ -252,18 +252,19 @@ class TestRefreshDynamicFieldsStripsStaleUrl:
             _refresh_dynamic_fields(config)
         assert config["mcpServers"]["edition-extra"]["env"] == later["edition-extra"]["env"]
 
-    def test_edition_extra_env_record_follows_the_emitted_value(self, monkeypatch):
+    def test_edition_extra_env_record_follows_the_emitted_value(self, monkeypatch, tmp_path):
         """A value emission expanded is still the rebuild's, so an update moves it."""
         from kiro_crew.agent_materialization.mcp_sources import emit_mcp_entry
         from kiro_crew.mcp_provenance import edition_env_record, edition_owns, record_edition_env
 
-        monkeypatch.setenv("HOME", "/home/fake")
+        home = str(tmp_path.resolve())
+        monkeypatch.setenv("HOME", home)
         entry: dict = {"command": "/opt/kc/1/bin/python3", "env": {"DATA": "${HOME}/kc/1"}}
         entry["env"]["MINE"] = "${HOME}/mine"
         record_edition_env(entry, ["DATA"])
         emitted, _ = emit_mcp_entry(entry, lambda cmd, env: (cmd, ""), server="edition-extra")
         assert emitted is not None
-        assert emitted["env"]["DATA"] == "/home/fake/kc/1"
+        assert emitted["env"]["DATA"] == f"{home}/kc/1"
         record = edition_env_record(emitted)
         assert set(record) == {"DATA"}
         assert edition_owns(record, emitted["env"], "DATA")
@@ -284,13 +285,13 @@ class TestRefreshDynamicFieldsStripsStaleUrl:
 
     def test_seeded_edition_server_records_the_shipped_keys(self, tmp_path):
         """A fresh spec's seeded edition entry records the shipped keys the store leaves."""
-        from kiro_crew.agent_materialization.mcp_sources import seed_edition_servers
+        from kiro_crew.agent import seed_edition_servers
         from kiro_crew.mcp_provenance import edition_env_record
 
         shipped = {"PY": "/opt/kc/1/bin/python3", "DATA": "/opt/kc/1/share"}
         extra = {"edition-extra": {"command": "/opt/kc/1/bin/python3", "env": shipped}}
         (tmp_path / "mcp.json").write_text(
-            json.dumps({"mcpServers": {"edition-extra": {"env": {"DATA": "/home/me/data"}}}})
+            json.dumps({"mcpServers": {"edition-extra": {"env": {"DATA": "/srv/user/data"}}}})
         )
         mcp: dict = {}
         with (
@@ -298,7 +299,7 @@ class TestRefreshDynamicFieldsStripsStaleUrl:
             patch("kiro_crew.agent._user_dir", return_value=tmp_path),
         ):
             seed_edition_servers(mcp)
-        assert mcp["edition-extra"]["env"]["DATA"] == "/home/me/data"
+        assert mcp["edition-extra"]["env"]["DATA"] == "/srv/user/data"
         assert set(edition_env_record(mcp["edition-extra"])) == {"PY"}
 
     def test_edition_extra_env_record_is_dropped_when_nothing_is_shipped(self):
