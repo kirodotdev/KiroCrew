@@ -203,6 +203,8 @@ _APP_RESPONSE_HEADERS = (
     "X-Redacted",
     "X-Lossy-Decode",
     "X-File-Binary",
+    "X-File-Size",
+    "X-Path-Kind",
     "X-Request-ID",
     "X-Guide-Id",
     "X-Kirocrew-Agents-Folder",

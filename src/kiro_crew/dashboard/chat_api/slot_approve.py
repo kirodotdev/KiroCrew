@@ -551,6 +551,23 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     if action == "trust_reads" and _get_pattern_from_pending(owner, request_id, "safety_flagged"):
         # Its card offers no Reads, which would take the chat off the check that flagged it.
         return _deny_trust_pattern(name, request_id, action, "reads_not_offered")
+    # A standing grant for a command is not saved from a card whose script has
+    # changed since it was read: the yes goes on alone, and the card asks again.
+    script_moved = False
+    if (
+        action in ("trust_command", "trust_base")
+        and fut
+        and not fut.done()
+        and _get_pattern_from_pending(owner, request_id, "runs_script")
+    ):
+        from kiro_crew.approval_reading.gateway import watched
+
+        watch = watched(_get_pattern_from_pending(owner, request_id, "reading_id"))
+        script_moved = watch is None or bool(await watch.changed())
+        # A teammate's access can end during that read.
+        refused_now = _refused_now()
+        if refused_now is not None:
+            return refused_now
     #: The pick of this press, undone below if the press does not settle the card.
     card_pick: Callable[[], None] | None = None
     if fut and not fut.done() and (action == "trust_reads" or grantable == "1"):
@@ -641,12 +658,13 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
             # metacharacter so an exact grant for ``rm *.tmp`` cannot authorize
             # ``rm secret.tmp``; a browser host ``act`` key alone also covers reads
             # on its host (``browser_host_trust.grant_pattern``).
-            record_trust_grant(
-                owner._trusted_patterns,
-                owner._trusted_pattern_deadlines,
-                (grant_pattern(trust_key),),
-                _grant_deadline(grant_ttl),
-            )
+            if not script_moved:
+                record_trust_grant(
+                    owner._trusted_patterns,
+                    owner._trusted_pattern_deadlines,
+                    (grant_pattern(trust_key),),
+                    _grant_deadline(grant_ttl),
+                )
         action = "approved"
     # Trust-base: derive bases from the same canonical pending command, never
     # from the client pattern or model-authored title.
@@ -661,12 +679,13 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
                 return _deny_trust_pattern(name, request_id, original_action, "pattern_underivable")
             if pattern != base_consent_pattern(base):
                 return _deny_trust_pattern(name, request_id, original_action, "approval_superseded")
-            record_trust_grant(
-                owner._trusted_patterns,
-                owner._trusted_pattern_deadlines,
-                base_trust_patterns(base),
-                _grant_deadline(grant_ttl),
-            )
+            if not script_moved:
+                record_trust_grant(
+                    owner._trusted_patterns,
+                    owner._trusted_pattern_deadlines,
+                    base_trust_patterns(base),
+                    _grant_deadline(grant_ttl),
+                )
         action = "approved"
     # YOLO on a card whose request is pending nowhere (settled, expired, or never
     # this id): the reply below is unchanged, but a stale card must not switch on

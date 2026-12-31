@@ -3,7 +3,8 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ChevronRight, ShieldCheck } from 'lucide-react'
 import { api } from '../../api/client'
 import { ApiError, isTerminalApprovalRefusal } from '../../api/apiError'
-import { useAppSelector } from '../../store'
+import { useAppDispatch, useAppSelector } from '../../store'
+import { switchSlot } from '../../store/chatSlice'
 import { Btn } from '../ui'
 import ErrorNotice from '../ErrorNotice'
 import StatusNotice from '../StatusNotice'
@@ -25,6 +26,11 @@ import { mateRootOf } from '../../lib/crewMode'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 import { usePaneOnline } from '../../lib/offlineReading'
 import { OfflineInert } from '../OfflineInert'
+import { CONFIRM_DANGER_CLASS, ConfirmLabel } from '../approval-reading/ConfirmLabel'
+import { ReadingView } from '../approval-reading/ReadingView'
+
+/** A chat's name as the way to that chat: a button that reads as the text around it. */
+const NAME_LINK = 'p-0 border-0 rounded-none text-left hover:bg-transparent hover:underline underline-offset-2 active:scale-100'
 
 /** One request's identity: its worker, origin, request id and delivery
  *  (`request_mid` for a native request, `request_instance` for a coordinator
@@ -135,7 +141,7 @@ export default function CrewApprovalCards({ root, compact = false, tree = 'crew'
       // the height budget and the scroll (ChatPane).
       // A flex gap: each card sits in an OfflineInert wrapper that is
       // `display: contents` while online, and `space-y-*` margins skip it.
-      className={compact ? 'flex flex-col gap-1.5' : tree === 'mate' ? 'mb-2 flex flex-col gap-2' : 'mx-2 mb-2 flex flex-col gap-2 max-h-[45vh] overflow-y-auto'}
+      className={compact ? 'flex flex-col gap-1.5' : tree === 'mate' ? 'mb-2 flex flex-col gap-2' : 'mx-2 mb-2 flex flex-col gap-2 max-h-[60vh] overflow-y-auto'}
       data-testid="crew-approval-cards"
       data-compact={compact ? 'true' : undefined}
     >
@@ -164,6 +170,9 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
   // What Trust grants, worded for who it trusts: a crew member, or a session a
   // crewmate opened.
   const queryClient = useQueryClient()
+  const dispatch = useAppDispatch()
+  // The card is another chat's: its name is the way there.
+  const openWorker = () => { void dispatch(switchSlot({ key: request.worker, announceOnMissing: true, gesture: true })) }
   const [done, setDone] = useState(false)
   const locked = useRef(false)
   const { worker, title, task, approval } = request
@@ -222,14 +231,15 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
         <div className="flex items-center gap-2 min-w-0">
           <ShieldCheck size={14} aria-hidden="true" className={`shrink-0 ${tone.icon}`} />
           <h3 id={headingId} className="flex-1 min-w-0 text-[13px] truncate" title={`${title}: ${call}`}>
-            <span className="font-semibold">{title}</span><span className="text-muted">: </span><span>{call}</span>
+            <Btn className={`${NAME_LINK} inline font-semibold`} onClick={openWorker}>{title}</Btn><span className="text-muted">: </span><span>{call}</span>
           </h3>
-          <button type="button" className={`${small} ${irreversible ? 'border-border-strong hover:bg-bg-hover' : 'bg-accent text-accent-fg border-accent'}`} disabled={busy} onClick={() => decide('approve')}>{allow}</button>
+          <button type="button" className={`${small} ${irreversible ? 'border-border-strong hover:bg-bg-hover' : 'bg-accent text-accent-fg border-accent'} ${CONFIRM_DANGER_CLASS}`} disabled={busy} onClick={() => decide('approve')}><ConfirmLabel clip id={approval.reading_id} scoped={irreversible || !!sessionAllowLabel(approval.session_allow)}>{allow}</ConfirmLabel></button>
           <button type="button" className={`${small} border-border hover:bg-bg-hover`} disabled={busy} onClick={() => decide('reject')}>{i18nT('components.crewMode.approval_reject')}</button>
         </div>
         <ModeSetAsideNote reason={approval.mode_set_aside} className="pl-[22px]" />
         {irreversible && !gone && <SoftConfirmWarning why={approval.soft_confirm_why} sessionAllow={approval.session_allow} className="pl-[22px] text-[11px]" />}
         {!gone && <SafetyFlagLine flagged={approval.safety_flagged} className="pl-[22px]" />}
+        {approval.reading_id && <div className="pl-[22px]"><ReadingView id={approval.reading_id} foldSteps fallback={null} /></div>}
         <div className="flex items-start gap-3 pl-[22px] text-[11px] text-muted">
           <details className="group min-w-0 flex-1" data-testid="crew-approval-details">
             <summary className="inline-flex items-center gap-0.5 cursor-pointer list-none hover:text-text">
@@ -270,7 +280,7 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
     >
       <h3 id={headingId} className="flex items-center gap-1.5 text-[13px] font-semibold min-w-0">
         <ShieldCheck size={15} aria-hidden="true" className={`shrink-0 ${tone.icon}`} />
-        <span className="truncate">{gone ? title : i18nT('components.crewMode.approval_title', { name: title })}</span>
+        <Btn className={`${NAME_LINK} min-w-0 font-semibold`} onClick={openWorker}><span className="truncate">{gone ? title : i18nT('components.crewMode.approval_title', { name: title })}</span></Btn>
       </h3>
       {taskLine && <p className="text-[12px] text-muted break-words line-clamp-2">{showInvisible(taskLine)}</p>}
       {(toolLine || purpose) && (
@@ -280,10 +290,14 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
         </p>
       )}
       {input && (
-        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users scroll the exact command.
-        <pre tabIndex={0} role="region" aria-label={i18nT('components.crewMode.approval_input_label')}
-          className="max-w-full max-h-40 overflow-auto whitespace-pre-wrap break-all bg-bg-hover rounded-md px-2 py-1.5 text-[12px] font-mono"
-        ><ApprovalInputText text={input} /></pre>
+        // The steps scroll in a box of their own, so the answers below stay in view
+        // and the switch above them does not scroll away.
+        <ReadingView id={approval.reading_id} args={input} title={approval.tool_purpose} capSteps fallback={
+            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users scroll the exact command.
+            <pre tabIndex={0} role="region" aria-label={i18nT('components.crewMode.approval_input_label')}
+              className="max-w-full max-h-40 overflow-auto whitespace-pre-wrap break-all bg-bg-hover rounded-md px-2 py-1.5 text-[12px] font-mono"
+            ><ApprovalInputText text={input} /></pre>
+          } />
       )}
       <ModeSetAsideNote reason={approval.mode_set_aside} />
       {/* A failed decision with nothing to lose: the request is already on the
@@ -316,8 +330,8 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
             pendingCall={{ command: input ? '' : approval.deny_override_command || '', input, tool: { kind: '', name: approval.tool || '' } }}
             onAction={decide} />
         ) : (
-          <Btn primary={!irreversible} className="min-h-11" disabled={mutation.isPending || gone} onClick={() => decide('approve')}>
-            {allow}
+          <Btn primary={!irreversible} className={`min-h-11 ${CONFIRM_DANGER_CLASS}`} disabled={mutation.isPending || gone} onClick={() => decide('approve')}>
+            <ConfirmLabel clip id={approval.reading_id} scoped={irreversible || !!sessionAllowLabel(approval.session_allow)}>{allow}</ConfirmLabel>
           </Btn>
         )}
         <Btn className="min-h-11" disabled={mutation.isPending || gone} onClick={() => decide('reject')}>

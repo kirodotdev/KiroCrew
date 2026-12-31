@@ -79,9 +79,9 @@ The third reader may read nothing else, so the button carries the loss. It adds 
 
 ![Phone, dark](assets/approval-card-readable/phone-dark.png)
 
-**Conclusion.** The name of the background chat, then one large line for why this run, then three labelled rows: owner, risk and why asked.
+**Conclusion.** The heading is the agent's stated purpose. One muted line gives the kind and time, plus the reason only when a rule made the card. A card from another chat names that chat and links to it. There are no owner, risk or why-asked rows and no summary line: a loss shows as a red step title and in the confirm button, and only what was not read gets its own line. This replaces the headline and rows in the stills and tables below.
 
-**Two tabs.** Under the "Why asked" row a switch offers Visual and Raw. Visual is the default and is the card described here. Raw is the command text as the agent sent it, comments included. The only change is line breaks added for reading after command separators, never inside quotes or a heredoc. Raw has no buttons in the text, no headings and no popovers. The same redaction and `showInvisible` apply to it. Reject and the confirm button stay under both tabs.
+**Two tabs.** Under the muted line a switch offers Visual and Raw. Visual is the default and is the card described here. Raw is the command text as the agent sent it, comments included. The only change is line breaks added for reading after command separators, never inside quotes or a heredoc. Raw has no buttons in the text, no headings and no popovers. The same redaction and `showInvisible` apply to it. Reject and the confirm button stay under both tabs.
 
 ![Phone, the Raw tab](assets/approval-card-readable/phone-raw.png)
 
@@ -93,7 +93,7 @@ The third reader may read nothing else, so the button carries the loss. It adds 
 
 For scripts and code, "every step" means every recognised action.
 
-**Buttons in the code.** Each program, subcommand, flag, path and call that the rule table knows is drawn as a small button inside its line: light fill, thin rounded border, space around the text. A button never wraps inside itself. Hover, focus and press change how it looks, and open a popover beside it with the plain meaning. A short name or function defined earlier in the command is described by what it stands for. A phone uses a tap. Operators, heredoc end markers, language keywords, argument names and literals stay plain text, and so does anything with no known meaning. Line numbers share the text baseline of their line. One hint line above the view says to hover, or on a phone to tap. The buttons use the product's existing chip styling and popover.
+**Buttons in the code.** Each program, subcommand, flag, path and call that the rule table knows is drawn as a small button inside its line: light fill, thin rounded border, space around the text. A button never wraps inside itself. Hover, focus and press change how it looks, and open a popover beside it with the plain meaning. A variable or other substituted value is shown as written and is never worked out, so a delete target is named only when the command writes it literally. A phone uses a tap. Operators, heredoc end markers, language keywords, argument names and literals stay plain text, and so does anything with no known meaning. Line numbers share the text baseline of their line. One hint line above the view says to hover, or on a phone to tap. The buttons use the product's existing chip styling and popover.
 
 ![Phone, a script opened and a popover showing](assets/approval-card-readable/phone-step-open.png)
 
@@ -150,7 +150,7 @@ Kinds: `read`, `write`, `delete`, `network`, `cloud`, `program` and `unknown`.
 
 - programs and their subcommands, such as `grep`, `cd`, `git commit`, `aws ec2 terminate-instances`;
 - their common flags, and what each target position means;
-- shell forms: pipes, redirects, `&&`, loops, variables assigned in the command, short functions;
+- shell forms: pipes, redirects, `&&`, loops, variable assignments, short functions;
 - line descriptions for script languages: imports, file, network, cloud and program-start calls, with their arguments;
 - the recognised delete, write, network, cloud and program-start calls of Python and other script languages.
 
@@ -167,7 +167,7 @@ A step gets a table description only when its program name can be expected to me
 - A function defined in the command is described by its definition, even when it reuses a known name.
 - An alias defined in the command may or may not be expanded by the shell that runs it. A step that uses it is not checked.
 - A program given as a path, such as `./grep`, is not taken for the system one, unless the path is in a normal install place.
-- For a bare name, the gateway looks it up on its own `PATH` without running anything. A hit outside the normal install places is a local program with the same name, with no table description.
+- For a bare name, the gateway looks it up on its own `PATH` without running anything. A hit outside the normal install places is a local program with the same name, with no table description. A copy a person installed on purpose is not one: any program in a Linuxbrew or Nix folder, and any program other than a basic system command (`rm`, `cp`, `ls`, ...) in a version manager's folder. The lists are in `rules.json`.
 - When the command sets `PATH` or `BASH_ENV`, or runs `source`, `.` or `eval`, later bare names get no description.
 - A custom subcommand, such as a git alias or a cloud CLI alias, is not recognised.
 
@@ -204,7 +204,7 @@ A file is read only when all of these hold: its path is literal in the command; 
 
 A script's text goes through the same redaction and `showInvisible` as the input before it reaches the card, and draws as inert monospace. A credential file or other protected path is never opened, so its content never appears. Redaction matches known secret shapes; a secret of another shape written inside a script would be shown to the person approving. Comments are left out as described above.
 
-A relative path is read from the folder the call starts in: the call's `working_dir` when it names one, else the session's working folder. A literal `cd` chained with `&&` before the script moves that folder. The opened script shows the full path that was read. The step says "Not checked" when the folder is not certain: no known starting folder, a `cd` to a value decided at run time or followed by anything but `&&`, `pushd` or `popd`, a `CDPATH` set in the command, or a directory change inside a function or subshell.
+A relative path is read only from a folder that is certain: the absolute folder the request itself names (codex's `cwd`; no other harness's), or a literal `cd` to an absolute folder chained with `&&` before the script. The session's working folder is not enough, because a shell may keep a folder from an earlier call. The opened script shows the full path that was read. The card reads nothing when the folder is not certain: a `cd` to a value decided at run time or followed by anything but `&&`, `pushd`, `popd`, `source`, `eval` or `builtin`, quoted text or a variable on the way, or a `cd` to a bare name, which `CDPATH` may send elsewhere. Known limit: a `cd` function or alias, or a `HOME`, kept in the shell from an earlier call cannot be seen.
 
 Otherwise the step shows "Not checked" and one reason: the path is decided at run time; the file is on another machine or in another environment; it is protected; it is too large; it is missing or not a regular file; or scripts are nested too deeply.
 
@@ -215,6 +215,10 @@ The card shows each script as it was read when the card was raised, and opening 
 **Allow reads the files again.** Every answer that would run the command does this, a Trust answer included. The gateway that runs the tool reads each recorded file under the rules above. If a file changed, was removed or can no longer be read, that press does not run the command. The old card's buttons stop working and a new card shows the current content and says which file changed and why it is asking again. A file that was already unreadable and still is counts as unchanged; one that can now be read counts as changed. This repeats for as long as the files keep changing. A call that shows no card is not affected.
 
 **The window that remains.** A file can still change between this second read and the moment the command opens it. The gateway does not control how long that is, and anything else that can write the file can use it, an earlier step of the same command included.
+
+A chat card whose command runs a script is not kept past its turn's wait: a yes given later would run a script that nothing reads again.
+
+**A teammate's card.** A Shared Crew teammate answers the same call. Their copy is made from the command alone, plus each red line the scripts lose, with its target, and the totals, so their button names the same loss. It never carries a script's text.
 
 The reading has other limits, and the RFC does not hide them:
 

@@ -262,7 +262,10 @@ export const CHUNK_BUDGETS = {
   // chunks above (+7 KB between two main commits a few hours apart), and it takes
   // a ceiling well above its size for their reason: a 5% one would fail open PRs
   // within days. A key moving here from the first load also lands here.
-  'en-rest': 1024 * KB, // measured 926,150 B
+  // Re-measured on an analyze build of main @ 411258a644: 1,007,337 B. The approval
+  // reading view loads with its card, so its English strings are keys the first
+  // load does not name and land here: 1,055,907 B with them.
+  'en-rest': 1088 * KB, // measured 1,055,907 B
 
   // `heic-to/csp`: libheif and its HEVC decoder compiled to plain JavaScript,
   // which is why one decoder is this large. `utils/heicImage.ts`

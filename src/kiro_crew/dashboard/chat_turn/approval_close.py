@@ -51,12 +51,17 @@ class _OpenApproval:
 
 
 async def _close_approval(
-    card: _OpenApproval, outcome: str, *, host_cause: str = "", host_cancelled: bool = False
+    card: _OpenApproval,
+    outcome: str,
+    *,
+    host_cause: str = "",
+    host_cancelled: bool = False,
+    asked_again: bool = False,
 ) -> tuple[str, bool]:
     """Close *card*, decided as *outcome*: ``(typed rejection reason, a Stop decided it)``.
 
     *host_cause* names the gateway's own decline, and *host_cancelled* says the task that
-    waited was cancelled. Runs once per card, on every path out of its wait: the turn's own, or the one that
+    waited was cancelled. *asked_again* says a yes ran nothing and a new card follows. Runs once per card, on every path out of its wait: the turn's own, or the one that
     outlives it (``approval_defer``).
     """
     from kiro_crew.tracing import steps as trace_steps
@@ -108,7 +113,9 @@ async def _close_approval(
     # that outcome distinct too, and folding it into ``rejected``
     # would discard a distinction both the schema and this site's
     # own paths hold.
-    if outcome in ("approved", "approved_trust_reads"):
+    if asked_again:
+        _crew_log_decision = "asked_again"
+    elif outcome in ("approved", "approved_trust_reads"):
         _crew_log_decision = "approved"
     elif outcome == "rejected_once":
         _crew_log_decision = "rejected_once"
@@ -174,11 +181,12 @@ async def _close_approval(
     # write into the row. The ``approval_resolved`` frame below
     # is what retires the card on every window for those paths.
     _approved = outcome in ("approved", "approved_trust_reads")
+    # The press already marked the row "approved"; an asked-again card replaces that.
     if _owns_approval and _mark_permission_resolved(
         [card.row],
         card.request_id,
-        "approved" if _approved else "rejected",
-        only_if_pending=True,
+        "asked_again" if asked_again else "approved" if _approved else "rejected",
+        only_if_pending=not asked_again,
     ):
         slot._dirty = True
         # Imported here: the runner does not bind this helper.

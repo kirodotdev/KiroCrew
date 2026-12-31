@@ -976,6 +976,8 @@ export interface Notification {
   /** A coordinator approval's server-issued instance: the id recurs, this
    *  names the one request the row was raised for. */
   approval_instance?: string
+  /** An approval note's source and purpose, for the readable card (`approvalContextLine`). */
+  approval_context?: string
   /** On a spawn approval row this tab raised: the sentence the gateway put ahead of
    *  `spawn_run(` (`spawnHoldReason`), drawn whole beside Approve and Reject. */
   approval_reason?: string
@@ -1014,6 +1016,8 @@ export interface Notification {
    *  each decided only on its chat's own card (`decidedInItsChat`). */
   soft_confirm?: string
   aws_first_use?: string
+  /** The gateway's reading of a shell command (`components/approval-reading`). */
+  reading_id?: string
   /** Transcript identity used to resume a closed slot; the slot name alone may name no history. */
   history_key?: string
   // RFC Phase 3: schema-v2 routing + per-channel settings stamps
@@ -1152,6 +1156,8 @@ export interface PendingApproval {
   request_id: string
   /** "1" when the slot approve route would honor a `trust` decision for it. */
   trust_grantable?: string
+  /** The gateway's reading of a shell command (`components/approval-reading`). */
+  reading_id?: string
   /** The job-wake hold that kept the chat's Trust or YOLO off this call (ModeSetAsideNote). */
   mode_set_aside?: string
   /** "1" on a first-use AWS card: `tool_input` is the server's own text (the

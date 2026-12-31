@@ -35,6 +35,7 @@ from typing import Any
 
 from kiro_crew import person_ask
 from kiro_crew.agent_sdk.tool_input import stated_reason
+from kiro_crew.approval_reading.gateway import reading_args
 from kiro_crew.dashboard import answering_mode, session_approvals
 from kiro_crew.dashboard.deny_override import (
     DENY_OVERRIDE_KEY_SHOWN_AS,
@@ -393,6 +394,7 @@ async def _ask_owner(
                 # Told an expiry's cause; a stop's cancellation reaches the run.
                 on_host_decision=expired.append,
                 deny_override=card,
+                **reading_args(event),
                 **person_ask.flagged_mark(ask.event),
             )
         answered_by = card.get("by", "") if approved else ""

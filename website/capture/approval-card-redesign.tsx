@@ -31,7 +31,6 @@ import ChatInput from '../src/components/ChatInput'
 import { initI18n } from '../src/i18n/all'
 import { store } from '../src/store'
 import { setActiveSlot, sseChatMessage } from '../src/store/chatSlice'
-import { registerToolPill } from '../src/store/toolPillRegistry'
 import '../src/index.css'
 
 const params = new URLSearchParams(location.search)
@@ -209,16 +208,6 @@ function Harness() {
         <div className="self-start text-[13px] font-mono text-muted">
           ▶ {seed.content}
         </div>
-        {/* Registering a node that stays in view keeps the approval bar in
-            its inline (non-ghost) form, which is the state the mockup draws.
-            Not the stand-in itself: a card tall enough to crowd this page
-            pushes it out of view, where the app's transcript, pinned to its
-            end, would keep the row on screen. */}
-        <span
-          aria-hidden
-          className="fixed bottom-0 left-0 w-px h-px"
-          ref={el => { if (el && scene !== 'ghost') registerToolPill('tc-capture-1', el) }}
-        />
       </div>
       <ChatInput
         value={value}

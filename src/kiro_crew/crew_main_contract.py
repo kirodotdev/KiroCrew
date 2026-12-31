@@ -369,6 +369,7 @@ _DECISION_WORDS: Final[Mapping[str, str]] = {
     "approved": "approved",
     "rejected": "rejected",
     "rejected_once": "rejected once",
+    "asked_again": "asked again",
     "unknown": "unknown",
 }
 """The approval decisions the dashboard's catalog can name, in English.

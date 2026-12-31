@@ -18,12 +18,14 @@ from aiohttp import web
 
 from kiro_crew import session_directive
 from kiro_crew.agent_sdk.mcp_problems import mcp_server_state
+from kiro_crew.approval_reading.gateway import kept_reading
 from kiro_crew.dashboard import directive_queue, kept_pause
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS
 from kiro_crew.dashboard.handlers._shared import (
     guard_owner_surface_routes,
     internal_memory_scope,
+    require_owner_dashboard_request,
     require_owner_for_dashboard_caller,
 )
 from kiro_crew.dashboard.handlers.sessions_parts.app_scope import (
@@ -34,6 +36,7 @@ from kiro_crew.dashboard.handlers.sessions_parts.app_scope import (
 )
 from kiro_crew.dashboard.interaction_coordinator import _slot_decision, is_override_record
 from kiro_crew.dashboard.state import DashboardState, _displaying_slot
+from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
 from kiro_crew.validation_parts.core_agent_schemas import SPAWN_BATCH_MEMBERS_MAX
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
@@ -62,6 +65,34 @@ async def api_approvals(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     return web.json_response(list(state._pending_approvals.values()))
+
+
+async def api_approval_reading(request: web.Request) -> web.Response:
+    """GET /api/approvals/reading/{id} — what a waiting card's command does.
+
+    Read by the card of a native or a state-level approval, so only a dashboard
+    session answers: the gate refuses an internal caller as well as a stranger, so
+    nothing rests on the auth middleware alone. A Shared Crew teammate
+    gets the reading made from the command alone, plus the red lines of its scripts
+    and their totals, never a script's text (``approval_readings.host_files`` in the
+    teammate rules).
+    """
+    if str(request.get("app") or ""):
+        return web.json_response(
+            {"error": "not found", "code": "approval_reading_not_found"}, status=404
+        )
+    denied = await require_owner_dashboard_request(request, "approval_reading")
+    if denied is not None:
+        return denied
+    reading = await kept_reading(request.match_info["id"])
+    if reading is None:
+        return web.json_response(
+            {"error": "not found", "code": "approval_reading_not_found"}, status=404
+        )
+    body = {key: value for key, value in reading.items() if key != "shared"}
+    if "shared" in reading and is_shared_crew_teammate(request):
+        body = {**reading["shared"], "why": reading["why"]}
+    return web.json_response(body)
 
 
 async def _resolve_app_approval(

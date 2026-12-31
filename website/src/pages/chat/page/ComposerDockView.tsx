@@ -207,6 +207,7 @@ interface ComposerDockViewProps {
   dropTargetProps: ReturnType<typeof useChatPageResourcesController>['dropTargetProps']
   handleCapture: () => Promise<void>
   handleFileOpen: ReturnType<typeof useChatPageResourcesController>['handleFileOpen']
+  handleFolderOpen: ReturnType<typeof useChatPageResourcesController>['handleFolderOpen']
   handleOptimizeResult: (slot: string | null, optimized: string) => void
   tabsCtl: ReturnType<typeof useChatPageResourcesController>['tabsCtl']
   sendHeld: boolean
@@ -373,7 +374,7 @@ export default function ComposerDockView({
   setModelFilter, onAgentListKeyDown, onModelListKeyDown, anchorModelBtn, modelBtnRect, messageQuote, onJumpToQuote, applyAutomationChange, automation, automationCreationReady, automationOpen,
   automationSnapshotFailed, automationAbsenceUnproven, setAutomationOpen, prefillHint, setPrefillHint, pasteSlice, pendingFiles, pendingSessions, resizedInfo, unstageSessionRef, uploading, agentBtnRect, anchorAgentBtn,
   projectPickerOpen, setProjectPickerOpen, anchorProjectBtn, projectBtnRect, pendingDirs, composerRef, composerVoiceOptions, isMac, composerUploadFiles, dropTargetProps, handleCapture,
-  handleFileOpen, handleOptimizeResult, tabsCtl, sendHeld, newChatOpening, composerBandRef, scrollBottom, composerRootChange, composerUserEdit, followUpMulti,
+  handleFileOpen, handleFolderOpen, handleOptimizeResult, tabsCtl, sendHeld, newChatOpening, composerBandRef, scrollBottom, composerRootChange, composerUserEdit, followUpMulti,
   followUpOptions, followUpPicked, followUpPickedRef, followUpSourceKey, followUpNotes, toggleFollowUpOption, dashCfg, jevAutoConsented, refusedPress, setRefusedPress, send, composerSend, pickModel, setProject, projectSwitching, switchAgent,
   currentSlot, activeFolderName, anchorSessionControl, openSessionControl, refreshSessionControlStatuses, sessionControlKey, sessionControlRect, sessionControls, setOpenSessionControl,
   activeAgentName, attachmentAnnouncement, clampOutOfTokens, handleAddToContext, mentionKeyEdit, optimizerMentionGuard, mentionEditRange, removeDirChip, removeFileChip, replacePendingFiles, selectPickedFile, followupAddToSession,
@@ -759,6 +760,7 @@ export default function ComposerDockView({
               onRemoveSessionRef={unstageSessionRef}
               onFileSelect={selectPickedFile}
               onFileOpen={handleFileOpen}
+              onFolderOpen={handleFolderOpen}
               // A tree row dropped on the composer is "Add to chat" by drag.
               onTreeEntryDrop={handleAddToContext}
               clampDropOffset={clampOutOfTokens}

@@ -65,8 +65,8 @@ export function ToolDetails({ purpose, pillLabel, toolName, input, output, input
   fmtTime: (t: number) => string
   /** Full CSS color value for the left rail (typically a `color-mix(...)` of
    *  a theme variable). Mirrors the pill icon's status colour so the panel
-   *  visually chains off the pill. */
-  barColor: string
+   *  visually chains off the pill. Absent draws no rail, as in the chat. */
+  barColor?: string
   /** Stable per-pill id so framer-motion's segmented-control pill animates within
    *  this instance only — sharing the layoutId across pills would cause the
    *  active highlight to fly between unrelated tool calls. */
@@ -154,7 +154,7 @@ export function ToolDetails({ purpose, pillLabel, toolName, input, output, input
   const reallyEmpty = !pending && ((empty && !showToolName) || (!showPurpose && !showToolName && !hasInput && !hasOutput && !auto && ts === 0))
 
   return (
-    <div className={`${flush ? '' : 'ml-3'} ${ROW_RAIL_CLASS} flex flex-col gap-2`} style={{ borderLeftColor: barColor }}>
+    <div className={`${flush ? '' : 'ml-3'} ${barColor ? ROW_RAIL_CLASS : 'mt-1 mb-2 pl-3'} flex flex-col gap-2`} style={barColor ? { borderLeftColor: barColor } : undefined}>
       {(auto || pending || ts > 0 || showToolName || showPurpose || hasInput || hasOutput) && (
         <div className="flex items-center gap-2 flex-wrap">
           {/* Capped and clipped: `toolName` is kiro-cli's display TITLE, and for a

@@ -529,6 +529,9 @@ async def request_approval(
     safety_flagged: str = "",
     deny_override: dict[str, str] | None = None,
     requester: str = "",
+    shell_command: str = "",
+    shell_cwd: str = "",
+    shell_run_cwd: str = "",
 ) -> bool:
     """Request interactive approval and deny on timeout or cancellation.
 
@@ -562,6 +565,9 @@ async def request_approval(
         safety_flagged=safety_flagged,
         deny_override=deny_override,
         requester=requester,
+        shell_command=shell_command,
+        shell_cwd=shell_cwd,
+        shell_run_cwd=shell_run_cwd,
     )
 
 

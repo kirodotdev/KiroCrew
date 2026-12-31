@@ -32,12 +32,14 @@ import NotificationClearButton, { NOTIF_CONTROL_HEIGHT } from './NotificationCle
 import { MutedToggle } from './MutedToggle'
 import { keepsOutOfDayClear, stackKeyOf, stackLabelOf } from './notificationStacks'
 import { CREW_API_CHANNEL, crewApiAppOf } from './crewApiNote'
-import { approveLabel } from '../chat-input/sessionAllow'
+import { approveLabel, isIrreversible, sessionAllowLabel } from '../chat-input/sessionAllow'
 import { SessionRiskLine } from '../HighRiskLine'
 import { Trans } from 'react-i18next'
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { uiLocation } from '../../uiLocations/uiLocation'
+import { CONFIRM_DANGER_CLASS, ConfirmLabel } from '../approval-reading/ConfirmLabel'
+import { ReadingView } from '../approval-reading/ReadingView'
 /** localStorage key for app channels the user has already decided on (keep or
  *  mute) via the first-notification prompt. System channels never prompt. */
 export const SEEN_CHANNELS_STORAGE_KEY = 'mc:notif:seenChannels'
@@ -734,7 +736,10 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                   <div className={`msg-content text-[12px] text-muted break-words ${mac ? 'mt-1 leading-snug' : 'mt-1'}`} data-testid="approval-body">
                     {approvalReason && <p data-testid="approval-reason" className="text-warn break-words">{approvalReason}</p>}
                     <MessageErrorBoundary rawContent={bodyText}>
-                      <MarkdownRenderer content={bodyText} readOnlyCode />
+                      {/* The reading has its own buttons: a press in it never opens the row. */}
+                      <div role="presentation" onClick={n.reading_id ? e => e.stopPropagation() : undefined} onKeyDown={n.reading_id ? e => e.stopPropagation() : undefined}>
+                        <ReadingView id={n.reading_id} meta={n.approval_context} metaRow noHint foldSteps fallback={<MarkdownRenderer content={bodyText} readOnlyCode />} />
+                      </div>
                     </MessageErrorBoundary>
                     {isApproval && <SessionRiskLine sessionAllow={n.session_allow} softConfirm={n.soft_confirm} className="mt-1 text-[12px]" />}
                   </div>
@@ -828,7 +833,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 // controls and the ghost/selected material.
                 const macActions: NotificationCardAction[] = [
                   ...(isApproval ? [
-                    { id: 'approve', label: allow, tone: 'ok' as const, onClick: () => resolveApprovalNote(n, 'approve') },
+                    { id: 'approve', label: allow, readingId: n.reading_id, scoped: isIrreversible(n.soft_confirm, n.session_allow) || !!sessionAllowLabel(n.session_allow), tone: 'ok' as const, onClick: () => resolveApprovalNote(n, 'approve') },
                     { id: 'reject', label: rejectLabel, tone: 'danger' as const, onClick: () => resolveApprovalNote(n, 'reject') },
                   ] : []),
                   ...urlActions.map(a => ({ id: a.id, label: a.label, tone: 'text' as const, onClick: () => leave(() => openNoteLink(a.safeUrl!), a.safeUrl!) })),
@@ -980,9 +985,9 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                             <>
                               <button
                                 type="button"
-                                className={`${actionBtn} text-ok`}
+                                className={`${actionBtn} text-ok ${CONFIRM_DANGER_CLASS}`}
                                 onClick={e => { e.stopPropagation(); resolveApprovalNote(n, 'approve') }}
-                              >{allow}</button>
+                              ><ConfirmLabel clip id={n.reading_id} scoped={isIrreversible(n.soft_confirm, n.session_allow) || !!sessionAllowLabel(n.session_allow)}>{allow}</ConfirmLabel></button>
                               <button
                                 type="button"
                                 className={`${actionBtn} text-danger`}

@@ -128,13 +128,22 @@ if TYPE_CHECKING:
 
 
 async def _on_permission_prompt(
-    turn: _ChatTurn, event
+    turn: _ChatTurn, event, changed_scripts: list[dict[str, str]] | None = None
 ) -> Literal[_Flow.BREAK, _Flow.CONTINUE] | None:
     """Put a permission request to the user: the approval card, the wait and what the answer does."""
+    # Imported here: this body runs on the chat runner module's globals.
+    from kiro_crew.dashboard.approval_card_reading import (
+        ASKS_AGAIN,
+        ask_again,
+        open_reading,
+    )
+
     _child_lf_warning = turn._child_lf_warning
     # What a Slack copy of the card says before the title: a yes that covers more than
     # this call says so there too.
     _slack_lead = f"{_child_lf_warning}{_session_card_lead(turn)}"
+    if changed_scripts:
+        _slack_lead = f"{ASKS_AGAIN} {_slack_lead}"
     _crew_log_sid = turn._crew_log_sid
     _crew_log_turn_no = turn._crew_log_turn_no
     _declined_grant_notices = turn._declined_grant_notices
@@ -542,6 +551,13 @@ async def _on_permission_prompt(
                 and not refuses(_exact, _shown)
             ):
                 perm_meta["soft_confirm_exact"] = _exact
+    _watch, _script_call = open_reading(
+        turn, event, perm_meta, _override_offer is not None, bool(_soft_mark), changed_scripts
+    )
+    if _script_call:
+        # A yes that outlives the wait would run a script nobody reads again.
+        _defer_key = ""
+        perm_meta.pop("outlives_turn", None)
     from kiro_crew.dashboard import grant_answers
 
     if turn._card_origin:
@@ -1225,9 +1241,27 @@ async def _on_permission_prompt(
             except Exception:
                 logger.debug("Failed to render approval card", exc_info=True)
         if not _deferred:
-            _rejection_reason, _host_stopped = await _close_approval(
-                _open_card, outcome, host_cause=_host_deny_cause, host_cancelled=_host_cancelled
-            )
+            # A script read for this card is read again before the yes is recorded.
+            _stale = None
+            try:
+                if _watch is not None and outcome in ("approved", "approved_trust_reads"):
+                    _stale = await _watch.changed()
+            except asyncio.CancelledError:
+                # A Stop or a closed slot during the read: the card still closes.
+                outcome, _host_cancelled = "rejected", True
+                raise
+            finally:
+                _rejection_reason, _host_stopped = await _close_approval(
+                    _open_card,
+                    outcome,
+                    host_cause=_host_deny_cause,
+                    host_cancelled=_host_cancelled,
+                    # An override card refused below is not asked again.
+                    asked_again=bool(_stale)
+                    and (
+                        _override_offer is None or (deny_override_enabled() and not _swept_by_yolo)
+                    ),
+                )
     if _deferred:
         await _defer_approval(
             turn,
@@ -1261,6 +1295,8 @@ async def _on_permission_prompt(
     if outcome == "approved_trust_reads":
         await _trust_reads(state, slot)
         outcome = "approved"
+    if outcome == "approved" and _stale:
+        return await ask_again(turn, event, _stale, _on_permission_prompt)
     if outcome == "approved" and _override_offer is not None:
         # The click lets the named rule step aside, not the whole gate: judge the
         # call again with its key waived, so any other rule still refuses, but one of a

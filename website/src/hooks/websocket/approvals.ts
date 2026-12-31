@@ -17,7 +17,7 @@ import { addNotification, endApprovalRow, isLocalApprovalRow, liveApprovalRows, 
 import { resolveApprovalRow, resolveNativeApprovalRows, sseActivityEvent, sseSubagentSpawn, sseSubagentDone, markSubagentApprovalGone, reconcileGoneSubagent } from '../../store/chatSlice'
 import { dispatchMcNotification, dispatchLiveNotification, APPROVAL_KIND } from '../notificationEvent'
 import { loadUnreadOnAttention } from '../unreadOnAttention'
-import { approvalNotificationBody } from '../../lib/approvalNotificationBody'
+import { approvalContextLine, approvalNotificationBody } from '../../lib/approvalNotificationBody'
 import { i18nT } from '../../i18n/t'
 import { api } from '../../api/client'
 import { closeNativeNotifications } from '../../lib/nativeNotify'
@@ -282,6 +282,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
               kind: 'approval',
               title: i18nT('hooks.useWebSocket.tool_approval', { name: promptLabel(a.id, a.tool) || i18nT('hooks.useWebSocket.unknown') }),
               body: approvalNotificationBody(a.source, a.tool_input),
+              ...(a.reading_id ? { approval_context: approvalContextLine(a.source, a.tool_purpose) } : {}),
               ts: String(a.ts || Date.now() / 1000),
               approval_id: a.id,
               approval_instance: target.instance,
@@ -290,6 +291,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
               ...(a.deny_override_rule ? { deny_override: true } : {}),
               ...(a.session_allow ? { session_allow: a.session_allow } : {}),
               ...(a.soft_confirm ? { soft_confirm: a.soft_confirm } : {}),
+              ...(a.reading_id ? { reading_id: a.reading_id } : {}),
               ...(a.aws_first_use ? { aws_first_use: a.aws_first_use } : {}),
               ...(target.slot ? { slot: target.slot } : {}),
               ...crewApprovalTarget(target.slot),
@@ -349,6 +351,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
           kind: 'approval',
           title: i18nT('hooks.useWebSocket.tool_approval', { name: promptLabel(target.id, data.tool) || i18nT('hooks.useWebSocket.unknown') }),
           body: approvalNotificationBody(data.source, data.tool_input, data.tool_purpose),
+          ...(typeof data.reading_id === 'string' && data.reading_id ? { approval_context: approvalContextLine(data.source, data.tool_purpose) } : {}),
           ts: String(data.ts || Date.now() / 1000),
           approval_id: target.id,
           approval_instance: target.instance,
@@ -357,6 +360,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
           ...(typeof data.deny_override_rule === 'string' && data.deny_override_rule ? { deny_override: true } : {}),
           ...(typeof data.session_allow === 'string' && data.session_allow ? { session_allow: data.session_allow } : {}),
           ...(typeof data.soft_confirm === 'string' && data.soft_confirm ? { soft_confirm: data.soft_confirm } : {}),
+          ...(typeof data.reading_id === 'string' && data.reading_id ? { reading_id: data.reading_id } : {}),
           ...(typeof data.aws_first_use === 'string' && data.aws_first_use ? { aws_first_use: data.aws_first_use } : {}),
           ...(approvalSlot ? { slot: approvalSlot } : {}),
           ...crewTarget,

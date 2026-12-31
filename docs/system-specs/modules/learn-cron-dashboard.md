@@ -4838,6 +4838,64 @@ The in-turn accumulator (`_record_turn_snapshot`) holds every distinct path of t
 
 **Agent Config**: PUT saves to `~/.kiro/agents/kirocrew.json` and auto-restarts all kiro-cli sessions so changes take effect immediately.
 
+### Readable approval card (`approval_reading/`)
+
+A shell approval carries `reading_id` on its permission row, coordinator record and
+slot card mark. The gateway keeps the reading in memory (newest 200) and serves it
+at `GET /api/approvals/reading/{id}`, to the owner's dashboard; app callers get
+404. A Shared Crew teammate gets a second reading made from the command alone, with
+nothing looked up on this host. A reading is display only: it never affects allow or
+deny, and on any failure the card shows the command as before. The card registers
+without waiting for the reading; the GET waits for it, so an answer arriving as the
+card is raised is not lost.
+
+`analyzer.py` is pure: command, script texts and a program lookup in; steps,
+irreversible losses and an "unchecked" flag out, as message ids plus arguments that
+the web catalogs word. `rules.json` is the shipped table. `bounds.py` holds how much of
+a command is read in a card's time and where a long one is cut. It gives up rather than
+guess: when the shell reader leaves any text unaccounted for (not a word, redirect,
+here-document, operator or comment) the whole command is shown raw. An unrecognised
+Python call, a `find -exec`, a `git checkout` of a name that may be a branch, and a
+dry run are "not checked". A script's text is shown only while nothing earlier in
+the command may have rewritten it. Interpreter flags outside a short list, and a
+shell script holding a carriage return, leave the script unread. A Python script with
+CRLF line endings is read; a lone carriage return leaves any script unread. A variable or Python
+name is written into a target only when its value is certain (for a shell variable, a
+literal assignment at the start of a command with no subshell, pipe or writing builtin);
+otherwise the card shows the name as written. Only a first `cd` moves the folder a
+script is read from.
+
+A calm line ("only reads", "looks up", "Nothing changes") comes only from an exact
+row in `exact.py`: program, subcommand (cloud: service and operation) and every option
+it may carry, with no prefix, name pattern or list of bad spellings. `calm.py` also asks
+every other command of the line to be listed, a plain reader of its pipe or one of a few
+words that change nothing; otherwise no command of the line gets one.
+
+Past 32,000 characters, or 2,500 outside here-document bodies, only the whole top-level
+commands that end inside the first 2,500 are read and the rest is one step the card
+cannot explain, with no calm line and no list of losses on the confirm button. With no
+such command the card shows the text as sent. Reading it all takes over 50 ms.
+
+`gateway.py` reads a script only when its path is literal, it is not a network share,
+it is not protected (checked before opening and again on the opened file), it is a
+regular file with one link opened without following a link, and it is under 256 KB;
+at most four per command, one script deep, redacted, off the event loop. A remote
+workspace's scripts are not read from this host. A command over 32,000 characters
+gets no reading. Nothing is run to learn about a command, and the card never says a
+command is safe or whose things it touches. An approve button that also allows later
+calls keeps its own words.
+
+The card: the heading is the agent's stated purpose, then one muted line with the
+kind, the time and, only when a rule made the card, the reason. A Visual/Raw switch
+sits under it. Visual shows the call's other arguments by name (a `description`
+equal to the heading is left out) and the steps on one code surface with continuous
+line numbers; Raw shows the command and every argument. What cannot be undone shows
+as a red step title and in the confirm button, and a cue names a red step that is
+out of view. What was not read keeps its own line. There is no left accent line.
+
+Surfaces: the chat input card, background request cards, the notification feed and
+detail panel, and the inbox. Design: the readable approval card RFC (PR #60942).
+
 ### Tool-Approval Resolution Persistence
 
 A pending tool approval has **two** pieces of state that must stay in lockstep: the in-memory `asyncio.Future` in `slot._approval_futures[request_id]`, which the chat runner awaits, and the `permission` message in `slot.messages`, whose `cls` JSON is what the UI renders the approval bar from. The message is the durable half — it is the only piece that survives a history reload.

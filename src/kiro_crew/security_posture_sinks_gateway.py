@@ -1489,6 +1489,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "private mirror can carry a token in its userinfo, path or query.",
     ),
     (
+        "A card's reading of a shell command",
+        "approval_reading/gateway.py",
+        "The command and each script it runs, on their way to the owner's approval card "
+        "through `GET /api/approvals/reading/{id}`. Both pass the credential and "
+        "exfiltration-URL redactors before they are read into the card.",
+    ),
+    (
         "A Bot's decision cards",
         "dashboard/decision_card_open.py",
         "The title, subtitle, answer labels and replies, and the page, backdrop and answer "

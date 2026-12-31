@@ -639,6 +639,7 @@ describe('every api method issues one well-formed /api request', () => {
   const DEADLINE_WRAPPED_METHODS = new Set([
     'fileSearch',
     'browseFiles',
+    'peekDir',
     'browseDirs',
     'browseDrives',
     'recentProjects',
@@ -703,6 +704,7 @@ describe('every api method issues one well-formed /api request', () => {
     fileSearch: ['sw-1', 'sw-2', CALLER_SIGNAL],
     pathComplete: ['sw-1', 'sw-2', 'sw-3', CALLER_SIGNAL],
     browseFiles: ['sw-1', CALLER_SIGNAL],
+    peekDir: ['sw-1', CALLER_SIGNAL],
     browserLiveRecordings: ['sw-1', CALLER_SIGNAL],
     browserLiveRecording: ['sw-1', 'sw-2', CALLER_SIGNAL],
     // The creator filter takes one query object (server-side filter and page).

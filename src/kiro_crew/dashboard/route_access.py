@@ -64,6 +64,9 @@ class RouteAccess:
 #   Shared Crew teammate is refused.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/automations"): RouteAccess("automations.read", UNSTABLE),
+    # Owner dashboard only (no app, no internal caller): what a waiting card's command
+    # does, with the text of its scripts. A teammate gets the command-only reading.
+    ("GET", "/api/approvals/reading/{id}"): RouteAccess("approvals.reading.read", UNSTABLE),
     # Owner dashboard only (handlers/mcp_apps.py): the render payload of a tool row
     # whose MCP App was claimed, after the claim names that row.
     ("POST", "/api/mcp-apps/rebuild"): RouteAccess("mcp_apps.rebuild", UNSTABLE),

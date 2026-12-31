@@ -96,6 +96,9 @@ if TYPE_CHECKING:
 #: The client's own logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.acp.client")
 
+#: Harnesses whose shell request names the folder the call runs in: codex's
+#: ``cwd``. No other harness is shown to.
+_SHELL_NAMES_FOLDER = frozenset({ACP_BACKEND_CODEX})
 
 # No CODEX_PATH constant here: the codex harness owns it
 # (``acp.harness.codex.CODEX_PATH_ENV``) and fills it on the runtime spawn with the
@@ -1644,6 +1647,7 @@ def _build_permission_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
     # The folder this client started its agent in: a Windows read of a share at or
     # under it keeps the read-only auto-approval (``hooks.share_read_needs_card``).
     event.session_cwd = str(getattr(self, "_work_dir", "") or "")
+    event.shell_names_folder = getattr(self, "backend", None) in _SHELL_NAMES_FOLDER
     event.asking_session = str(getattr(self, "_session_key", "") or "")
     # The ``KIROCREW_SCRATCH`` this process was launched with (``launch.py`` exports
     # exactly ``work_scratch_dir``), for the self-kill floor; ``""`` when it has none, and

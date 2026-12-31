@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         is_read_only_bash,
         logger,
         name_grant,
+        reading_args,
         reads_unfamiliar_share,
         redact,
         redact_credentials,
@@ -848,6 +849,7 @@ def _interactive_approval(
                             is_background=is_background,
                             requester=requester,
                             **_person_only,
+                            **reading_args(event),
                         )
                     )
 
@@ -950,6 +952,7 @@ def _interactive_approval(
                     is_background=is_background,
                     requester=requester,
                     **_person_only,
+                    **reading_args(event),
                     on_host_decision=(
                         None
                         if on_host_decision is None

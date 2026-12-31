@@ -50,6 +50,7 @@
     { "phrase": ["approvals_open_of", { "k": 2, "total": 9 }], "english": "2 of 9 tool approvals still waiting" },
     { "phrase": ["approvals_decided", { "n": 7 }], "english": "7 answered" },
     { "phrase": ["approvals_decided_by", { "n": 7, "rows": [["approved", 5], ["rejected", 1], ["rejected_once", 1]] }], "english": "7 answered (5 approved, 1 rejected, 1 rejected once)" },
+    { "phrase": ["approvals_decided_by", { "n": 2, "rows": [["approved", 1], ["asked_again", 1]] }], "english": "2 answered (1 approved, 1 asked again)" },
     { "phrase": ["approvals_decided_by", { "n": 2, "rows": [["unknown", 2]] }], "english": "2 answered (2 unknown)" }
   ]
 }

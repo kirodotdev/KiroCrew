@@ -1176,6 +1176,7 @@ class AcpEvent:
     #: never the agent's text. The read-only tier keeps auto-approving a Windows read
     #: of a share at or under it (``hooks.share_read_needs_card``). ``""`` elsewhere.
     session_cwd: str = ""
+    shell_names_folder: bool = False  # ``cwd`` is where the call runs: a card may read it
     #: asking_session: on a permission request, the Crew session key the host runs the
     #: asking session under, never the agent's text. It finds that session's own browser
     #: (``deferred_approvals.call_key``). ``""`` elsewhere.

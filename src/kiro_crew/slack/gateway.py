@@ -95,6 +95,7 @@ from kiro_crew.agent_sdk.mcp_problems import (
     wait_for_declared_mcp,
 )
 from kiro_crew.agents_janitor import sweep_agents_dir
+from kiro_crew.approval_reading.gateway import reading_args  # noqa: F401 - read by turn_approvals
 from kiro_crew.autonudge import (
     APPROVAL_STALL_REASON,
     CONSECUTIVE_FAILURE_REASON,

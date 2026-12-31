@@ -59,6 +59,8 @@ Route = tuple[str, str]
 #: read the owner's sessions and raise that window, so they too stay deny-other.
 _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
     {
+        # A pane keeps the plain card: the reading carries script text from this host.
+        ("GET", "/api/approvals/reading/{id}"),
         ("GET", "/api/security/config-pending"),
         ("POST", "/api/security/config-pending/{leaf}/apply"),
         ("POST", "/api/security/config-pending/{leaf}/discard"),
@@ -848,7 +850,11 @@ async def test_every_spa_call_site_is_classified(tmp_path: Path, monkeypatch: An
     monkeypatch.delenv("KIROCREW_DEV_MODE", raising=False)
     async with _dashboard(tmp_path, monkeypatch) as (runner, _state, _spies):
         router = runner.app.router
-        resolved_by_call = {call: _resolve(router, call[0], call[1]) for call in calls}
+        # A HEAD call is served and classified as the GET it mirrors (``classify``).
+        resolved_by_call = {
+            call: _resolve(router, "GET" if call[0] == "HEAD" else call[0], call[1])
+            for call in calls
+        }
         unresolved, stale_exceptions = _spa_resolution_gaps(
             calls,
             locations,

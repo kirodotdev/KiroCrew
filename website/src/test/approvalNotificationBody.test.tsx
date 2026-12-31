@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { unified } from 'unified'
 import remarkParse from 'remark-parse'
 import { fireEvent, render, screen } from '@testing-library/react'
-import { approvalNotificationBody, APPROVAL_COMMAND_TAG } from '../lib/approvalNotificationBody'
+import { approvalContextLine, approvalNotificationBody, APPROVAL_COMMAND_TAG } from '../lib/approvalNotificationBody'
 import { stripMd } from '../components/notifications/notifMeta'
 import MarkdownRenderer from '../components/MarkdownRenderer'
 import Clickable from '../components/Clickable'
@@ -106,5 +106,12 @@ describe('approvalNotificationBody', () => {
     expect(container.querySelectorAll('p')).toHaveLength(2)
     expect(container.querySelectorAll('p')[0].textContent).toBe('Source: agent')
     expect(container.querySelectorAll('p')[1].textContent).toBe('Review this')
+  })
+})
+
+describe('approvalContextLine', () => {
+  it('keeps who asks and why for a card that draws steps in place of the body', () => {
+    expect(approvalContextLine('cron', 'Delete the old report')).toBe('Source: cron \u00b7 Delete the old report')
+    expect(approvalContextLine()).toBe('Source: agent')
   })
 })

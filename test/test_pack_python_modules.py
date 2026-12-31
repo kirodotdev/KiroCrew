@@ -630,6 +630,7 @@ LISTERS = {
     "apps/bridges_mcp.py": "an app's own files",
     "apps/hooks_integration.py": "an app's own files",
     "apps/manifest_sections.py": "an app's own files",
+    "approval_reading/analyzer.py": "a person's scripts",
     "code_fingerprint.py": "the newest file, and the archive counts as one",
     "cron_script_paths.py": "a person's scripts",
     "crewmate_bundle.py": "a person's scripts",

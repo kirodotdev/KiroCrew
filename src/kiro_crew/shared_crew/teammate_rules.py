@@ -128,6 +128,15 @@ _CHANNELS = (
 )
 
 OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
+    # A teammate reads a card's command and what its scripts lose; only the owner reads
+    # the rest of what this host adds to it.
+    OwnerRule(
+        "approval_readings.host_files",
+        Reason.SECURITY,
+        ("/api/approvals/reading/{id}",),
+        methods=ANY,
+        held_in="kiro_crew.dashboard.handlers.sessions_parts.live_turn",
+    ),
     # -- who reaches this Crew ---------------------------------------------------
     OwnerRule(
         "people.manage",
