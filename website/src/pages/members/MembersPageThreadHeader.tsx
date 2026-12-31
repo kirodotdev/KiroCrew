@@ -312,6 +312,10 @@ export function MembersPageThreadHeader({
         style={headerInBar && stackCap !== null ? { maxWidth: `max(${BAR_STACK_FLOOR_REM}rem, ${stackCap}px)` } : undefined}
         title={t('pages.membersPage.profile_card')}
         aria-expanded={!!profile}
+        // The shell's update pill hangs under the bar while the stack is in it,
+        // and steps out with it (`tb-update-slot`, shell-chrome.css).
+        data-bar-stack={headerInBar ? '' : undefined}
+        data-covered={headerInBar && stackStepsOut ? '' : undefined}
         data-testid="member-identity-pill"
         // In the shell bar the stack is what the transcript's inset measures.
         {...uiLocation('members.edit', headerInBar ? threadHeaderRef : undefined)}

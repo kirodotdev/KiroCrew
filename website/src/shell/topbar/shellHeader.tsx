@@ -920,9 +920,12 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
                 goes first: still two controls. It keeps its text on the
                 phone, since a bare download glyph does not say "update". */}
             {membersRoute && updatePillShown && (
-              <Suspense fallback={null}>
-                <UpdatePill showLabel />
-              </Suspense>
+              // With a Bot's identity stack in the bar the pill hangs under it (`tb-update-slot`, shell-chrome.css).
+              <span className="tb-update-slot flex items-center">
+                <Suspense fallback={null}>
+                  <UpdatePill showLabel />
+                </Suspense>
+              </span>
             )}
             <NotificationsBellButton hidden={tabStripOnly} dndBadge={false} />
             <div id="mobile-topbar-trail-slot" data-testid="mobile-topbar-trail-slot" className="flex items-center empty:hidden" style={tabStripOnly ? { display: 'none' } : undefined} />

@@ -80,6 +80,26 @@ async function stubInstances(page: Page, crews: (typeof CREW)[]) {
   })
 }
 
+/** The gateway's status, saying a newer release is on offer: the shell shows the
+ *  update pill. Both carriers: the `/api/status` read and the socket's
+ *  `dashboard` frames, which replace the status every few seconds. */
+async function offerUpdate(page: Page) {
+  const offer = (status: Record<string, unknown>) => ({ ...status, update_available: true, update_latest_version: '999.0.0' })
+  await page.route(url => url.pathname === '/api/status', async route => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: offer(await response.json()) })
+  })
+  await page.routeWebSocket(/\/api\/ws(?:\?|$)/, socket => {
+    const server = socket.connectToServer()
+    server.onMessage(message => {
+      if (typeof message !== 'string') { socket.send(message); return }
+      let frame: { type?: string; data?: Record<string, unknown> }
+      try { frame = JSON.parse(message) } catch { socket.send(message); return }
+      socket.send(frame.type === 'dashboard' && frame.data ? JSON.stringify({ ...frame, data: offer(frame.data) }) : message)
+    })
+  })
+}
+
 interface Box { left: number; right: number; top: number; bottom: number }
 
 /** The bar's boxes: the name chip, and each visible control's touch target and drawn box. */
@@ -99,15 +119,23 @@ async function barBoxes(page: Page) {
     }
     const chip = document.querySelector('[data-testid="member-pill-name"]')!.closest('.glass-shadow')!
     // `topbar-lead` is the shell's cell before the page's own: the crew switcher.
-    const cells = ['topbar-lead', 'member-thread-header-lead', 'member-thread-header-trail']
-    const controls = cells.flatMap(id => [...document.querySelectorAll(`[data-testid="${id}"] button`)])
+    // `.tb-trail` is the shell's cell after the page's own: the update pill and the bell.
+    const cells = ['[data-testid="topbar-lead"]', '[data-testid="member-thread-header-lead"]', '[data-testid="member-thread-header-trail"]', '.topbar-single .tb-trail']
+    const controls = cells.flatMap(cell => [...document.querySelectorAll(`${cell} button`)])
       // A pinned chip the row had no room for is clipped out of sight, not removed.
       .filter(el => {
         const row = el.closest('[data-testid="crew-chip-row"]')
         return !row || el.getBoundingClientRect().left < row.getBoundingClientRect().right
       })
       .filter(el => el.getBoundingClientRect().width > 0)
-      .map(el => ({ id: el.getAttribute('data-testid') || el.getAttribute('aria-label') || el.tagName, box: target(el), drawn: box(el) }))
+      .map(el => {
+        const drawn = box(el)
+        // Its own tap: the middle of what it draws reaches it, not a neighbour.
+        const hitAt = document.elementFromPoint((drawn.left + drawn.right) / 2, (drawn.top + drawn.bottom) / 2)
+        const own = !!hitAt && (hitAt === el || el.contains(hitAt))
+        const onScreen = drawn.left >= 0 && drawn.right <= innerWidth && drawn.top >= 0
+        return { id: el.getAttribute('data-testid') || el.getAttribute('aria-label') || el.tagName, box: target(el), drawn, own, onScreen }
+      })
     return { chip: box(chip), controls }
   }, TOUCH_TARGET_PX)
 }
@@ -120,14 +148,18 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 740 }
     test.use({ viewport, isMobile: true, hasTouch: true })
 
     // `pinned`: the crew is a pinned chip beside Local, so the switcher shows two chips.
-    for (const crews of ['none', 'one', 'pinned'] as const) {
+    // `update`: the gateway offers a newer release, so the bar shows the update
+    // pill too (#63366). The test gateway sees no update of its own, so the
+    // status is stubbed; a build whose gateway does see one runs the same bar.
+    for (const update of [false, true]) for (const crews of ['none', 'one', 'pinned'] as const) {
       const remote = crews !== 'none'
-      const label = { none: 'no remote crew', one: 'one remote crew', pinned: 'two crew chips' }[crews]
+      const label = { none: 'no remote crew', one: 'one remote crew', pinned: 'two crew chips' }[crews] + (update ? ', update offered' : '')
       for (const length of ['short', 'long'] as const) {
         test(`the identity stack clears the side controls, ${length} Bot name, ${label}`, async ({ page, request }) => {
           const suffix = randomUUID().slice(0, 6)
           const name = await bot(request, length === 'short' ? `Ivy${suffix}` : `phone-bar-long-bot-name-${suffix}`)
           await stubInstances(page, remote ? [CREW] : [])
+          if (update) await offerUpdate(page)
           if (crews === 'pinned') {
             await page.addInitScript(id => localStorage.setItem('mc-crew-switcher-pinned', JSON.stringify([id])), CREW.id)
           }
@@ -142,6 +174,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 740 }
           await expect(page.getByTestId('member-header-search')).toBeVisible()
           await expect(page.getByTestId('member-panel-toggle')).toBeVisible()
           if (remote) await expect(page.locator('.tb-crew-active-chip')).toBeVisible()
+          if (update) await expect(page.getByTestId('update-pill')).toBeVisible()
           // The pinned chip is in the row even when it has no room on screen.
           if (crews === 'pinned') await expect(page.getByTestId('crew-chip-row').locator('button')).toHaveCount(1)
           // Polled: the cap is measured once the bar has laid out. With the pinned
@@ -149,7 +182,12 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 360, height: 740 }
           await expect.poll(async () => {
             const { chip, controls } = await barBoxes(page)
             expect(controls.map(c => c.id)).toContain('member-back')
-            return controls.filter(c => overlap(chip, c.box) > 0).map(c => `${c.id} overlaps the name chip by ${overlap(chip, c.box).toFixed(0)}px²`)
+            if (update) expect(controls.map(c => c.id)).toContain('update-pill')
+            return [
+              ...controls.filter(c => overlap(chip, c.box) > 0).map(c => `${c.id} overlaps the name chip by ${overlap(chip, c.box).toFixed(0)}px²`),
+              ...controls.filter(c => !c.onScreen).map(c => `${c.id} is off screen`),
+              ...controls.filter(c => !c.own).map(c => `${c.id} does not take its own tap`),
+            ]
           }).toEqual([])
           if (remote) {
             // Icon-only on the Bots page bar: the crew's name is in its accessible name.

@@ -2884,7 +2884,11 @@ of the viewport's centre (`useBarStackCap.ts`): the nearer side's innermost
 control, counted at its 44px touch target, sets the room on both sides, less
 4px. The side groups are not equal: a remote crew puts the crew switcher before
 the drawer toggle, and the trail holds the search and panel openers. The cap
-never goes below the chip's 7rem floor. The lead gives way to that floor
+never goes below the chip's 7rem floor. The shell's update pill does not sit in that row
+while the stack is in the bar: it pushed the search and panel openers in under
+the chip at every phone width (#63366). It hangs under the bar at its trailing
+edge instead (`tb-update-slot`, keyed on the stack's `data-bar-stack`), as deep
+as the chip, and steps out with the stack (`data-covered`). The lead gives way to that floor
 instead: the same measurement publishes a budget for the crew switcher's pinned
 chips, which keep only the whole chips that leave the drawer toggle's touch
 target 4px short of the floor, and list the rest in the switcher menu as
