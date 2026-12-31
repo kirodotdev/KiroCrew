@@ -344,9 +344,8 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
         arguments = dict(spec["arguments"])
         key, queries = spec.get("vary_key"), spec.get("queries") or []
         if key and queries:
-            # Searches take real questions from a small pool, so callers may repeat a
-            # question; a cache that answers repeats is part of what is measured.
-            pick = (sum(map(ord, session_id)) + index + int(spec.get("round", 0))) % len(queries)
+            # A/B: every caller of a round asks a different question, as real agents do.
+            pick = (int(spec.get("caller", 0)) + index + int(spec.get("round", 0))) % len(queries)
             arguments[key] = queries[pick]
         elif key:
             arguments[key] = f"{arguments[key]} {session_id} {index} {time.time_ns()}"
@@ -367,7 +366,16 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
         if arrived - begun > CALL_LIMIT_SECS:
             answer = {"error": {"message": f"no answer within {CALL_LIMIT_SECS:.0f} s"}}
         ok, reason = _outcome(answer)
-        rows.append({"ms": (arrived - begun) * 1000, "ok": ok, "reason": reason, "late_ms": late})
+        text = json.dumps(answer) if answer is not None else ""
+        rows.append(
+            {
+                "ms": (arrived - begun) * 1000,
+                "ok": ok,
+                "reason": reason,
+                "late_ms": late,
+                "keyword_only": "keyword results only" in text,
+            }
+        )
     temp = out.with_suffix(".tmp")
     temp.write_text(
         json.dumps({"session": session_id, "rows": rows, "command": server.argv}), encoding="utf-8"

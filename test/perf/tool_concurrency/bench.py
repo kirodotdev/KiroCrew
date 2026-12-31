@@ -83,6 +83,16 @@ QUERIES = [
     "embedding model download",
     "pod test gateway",
     "cron job schedule",
+    "approval mode for tools",
+    "knowledge library folder sync",
+    "dashboard login page",
+    "github issue triage",
+    "code review comment reply",
+    "agent spec mcp servers",
+    "python test failure flaky",
+    "disk space cleanup",
+    "weekly report owners",
+    "bedrock model access",
 ]
 
 #: Each tool: the MCP server that serves it, its arguments, and the argument the
@@ -251,6 +261,7 @@ def _round(client, slots, tool, shape, level, work: Path, tag: str) -> list[dict
                     "vary_key": spec.get("vary_key", ""),
                     "queries": QUERIES if spec.get("vary_key") == "query" else [],
                     "round": int(tag.rsplit("-", 1)[-1]) if tag[-1].isdigit() else 0,
+                    "caller": index,
                     "calls": calls,
                     "wait_secs": float(os.environ.get("BENCH_WAIT", "300")),
                     "out": str(out),
@@ -493,6 +504,8 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
                 "reasons": sorted({row["reason"] for row in rows if row["reason"]})[:3],
                 "late_ms_max": round(max(row.get("late_ms", 0.0) for row in rows)),
                 "load1": round(os.getloadavg()[0], 1),
+                "keyword_only": sum(bool(row.get("keyword_only")) for row in rows),
+                "ms_all": [round(value, 1) for value in ms],
             }
             if tool == "memory_recall":
                 # Which path answered: CPU the recall children spent in these rounds,

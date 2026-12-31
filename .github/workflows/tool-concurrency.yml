@@ -140,6 +140,27 @@ jobs:
           TMPDIR: ${{ env.BENCH_BASE }}/tmp
         run: |
           set -o pipefail
+          # A/B (throwaway): base and the queue-wait fix on this one runner, the
+          # order flipped on run 2. The fix is applied to src between the arms.
+          if [ "${{ matrix.run }}" = "2" ]; then order="fix base"; else order="base fix"; fi
+          for arm in $order; do
+            if [ "$arm" = "fix" ]; then git apply test/perf/tool_concurrency/ab/fix-src.patch; else git checkout -- src; fi
+            git diff --stat -- src
+            echo "arm $arm load $(cut -d' ' -f1-3 /proc/loadavg)"
+            .venv/bin/python test/perf/tool_concurrency/bench.py \
+              --store-copy "$BENCH_BASE/store/memory.db" \
+              --member slack-bench --store member-slack-bench \
+              --models "$BENCH_BASE/crew/models" --index-mode on \
+              --shapes per-session --levels 1,5,20 \
+              --tools local_knowledge_search,memory_recall \
+              --out "$BENCH_BASE/out/ab-$arm-${{ matrix.run }}.json" 2>&1 | tee "$BENCH_BASE/out/ab-$arm-${{ matrix.run }}.log"
+            if grep -q '"harness_error"' "$BENCH_BASE/out/ab-$arm-${{ matrix.run }}.json"; then
+              echo "::error::arm $arm could not measure"
+              exit 1
+            fi
+          done
+          git checkout -- src
+          exit 0
           result="$BENCH_BASE/out/result-${{ matrix.run }}.json"
           echo "cores $(nproc); load $(cut -d' ' -f1-3 /proc/loadavg)"
           .venv/bin/python test/perf/tool_concurrency/bench.py \
