@@ -574,6 +574,26 @@ def test_service_disable_without_a_desktop_is_not_reported_as_lasting(mac, capsy
     assert fake.loaded == set()
 
 
+def test_a_failed_disable_over_ssh_names_the_user_domain_to_finish_by_hand(mac, capsys):
+    """Over SSH the agent runs in user/<uid> and gui/<uid> does not exist: the
+    commands printed for a disable that did not finish must reach user/<uid>."""
+    fake = FakeLaunchctl(session=USER, desktop=False)
+    with (
+        _run(fake),
+        patch("kiro_crew.service.controller.current_platform", return_value=Platform.LAUNCHD),
+    ):
+        mac.install()
+        capsys.readouterr()
+        with _refusing(fake, "bootout", USER):
+            rc, _stop_ran = controller.disable_service()
+    _out, err = capsys.readouterr()
+    assert rc == 1
+    assert "Run these by hand" in err
+    assert f"launchctl disable {USER}/{LAUNCHD_LABEL}" in err
+    assert f"launchctl bootout {USER}/{LAUNCHD_LABEL}" in err
+    assert fake.loaded == {USER}
+
+
 def test_service_enable_without_a_desktop_warns_about_the_gui_domain(mac, capsys):
     fake = FakeLaunchctl(session=USER, desktop=False)
     with (

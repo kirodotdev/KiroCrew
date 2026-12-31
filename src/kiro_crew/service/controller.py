@@ -525,16 +525,22 @@ def _set_boot_start(enable: bool, on_stop: Callable[[], None] | None = None) -> 
             f"{'enable' if enable else 'disable'} there"
             for d in skipped
         ]
-        domain = macos._legacy_domains()[0]
-        target = f"{domain}/{LAUNCHD_LABEL}"
+        # Every domain the verb acts on, not only the first: an agent installed over
+        # SSH runs in user/<uid>, and with nobody at the desktop gui/<uid> does not
+        # exist, so commands for gui/<uid> alone would leave that agent running.
+        gui, user = macos._legacy_domains()
         if enable:
-            hints = [
-                f"launchctl enable {target}",
-                f"launchctl bootstrap {domain} {macos.PLIST_PATH}",
+            hints = [f"launchctl enable {d}/{LAUNCHD_LABEL}" for d in (gui, user)] + [
+                f"launchctl bootstrap {gui} {macos.PLIST_PATH}   (at the desktop)",
+                f"launchctl bootstrap {user} {macos.PLIST_PATH}   (over SSH, nobody at the desktop)",
                 f"and if it loads but does not run: tail -n 50 {macos.STDERR_LOG}",
             ]
         else:
-            hints = [f"launchctl disable {target}", f"launchctl bootout {target}"]
+            hints = [
+                f"launchctl {verb} {d}/{LAUNCHD_LABEL}"
+                for d in (gui, user)
+                for verb in ("disable", "bootout")
+            ]
     else:
         _unsupported_message()
         return 2, False

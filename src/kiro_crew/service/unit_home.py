@@ -6,8 +6,10 @@ service is up the live port proves it (:mod:`kiro_crew.kept_grants`). A
 crash-looping unit has no listener to ask, so this module reads the answer from
 what the service manager will run. On Linux the manager is asked, through
 ``gateway_restart._systemd_show``: its loaded ``Environment`` (drop-ins merged,
-specifiers expanded) and its ``EnvironmentFiles``, whose files are read in
-order because systemd applies them last. On macOS it is the plist's
+specifiers expanded), then its ``EnvironmentFiles``, whose files are read in
+order and override ``Environment``, and last its ``UnsetEnvironment``, which
+systemd applies after both: a home the unit unsets is not proven, so it is
+refused. On macOS it is the plist's
 ``EnvironmentVariables``. Never the caller's environment, which says only where
 the caller is.
 
@@ -19,6 +21,11 @@ parsed is a refusal, never a pass. Windows has no service here.
 shortcut: an ``EnvironmentFiles`` entry with a wildcard, and a line in such a
 file that continues with a backslash, are refused rather than expanded; expand
 them with systemd's rules if a unit needs them.
+
+shortcut: the manager's own environment (``systemctl set-environment``,
+``environment.d``) is not read, so a home set only there is not seen; it is an
+accepted limit of the proof. Read ``systemctl show-environment`` if a unit
+needs it.
 """
 
 from __future__ import annotations
