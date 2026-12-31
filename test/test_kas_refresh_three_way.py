@@ -397,3 +397,63 @@ class TestForceRefresh:
         await AcpRuntime._answer_host_request(runtime, 7, METHOD_KAS_AUTH_GET_ACCESS_TOKEN, params)
         assert seen == [expected]
         assert runtime._kas_served_token_digest == _digest(_NEW)
+
+
+class TestRetryAfter:
+    """A 429 or 5xx naming ``Retry-After`` is not asked again sooner."""
+
+    @pytest.mark.asyncio
+    async def test_retry_after_is_read_from_the_issuer_answer(self):
+        exc = await _fail(_token(), 429, "", {"Retry-After": "7"})
+        assert exc.status == 429 and getattr(exc, "retry_after", None) == 7.0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("raw", ["soon", "\u00b2", "-5", "1.5"])
+    async def test_a_retry_after_that_is_not_whole_seconds_is_ignored(self, raw):
+        exc = await _fail(_token(), 503, "", {"Retry-After": raw})
+        assert exc.status == 503 and getattr(exc, "retry_after", "absent") is None
+
+    @pytest.mark.asyncio
+    async def test_a_huge_retry_after_is_capped(self):
+        exc = await _fail(_token(), 503, "", {"Retry-After": "86400"})
+        assert getattr(exc, "retry_after", None) == 300.0
+
+    @pytest.mark.asyncio
+    async def test_a_long_retry_after_is_not_retried_early_and_holds_that_long(
+        self, data_home, no_backoff
+    ):
+        TokenStore(data_home).save(_token(expires_in=-60))
+        throttled = RefreshError("HTTP 429", status=429)
+        throttled.retry_after = 120.0
+        with _refresh_outcomes(throttled, _token(_NEW)) as fake:
+            with pytest.raises(HostAuthCallbackError):
+                await answer_get_access_token()
+            # 120s does not fit the callback's 10s window: no early second try.
+            assert fake.await_count == 1
+            # The next ask is answered from memory, for 120s rather than 30s.
+            with pytest.raises(HostAuthCallbackError):
+                await answer_get_access_token()
+            assert fake.await_count == 1
+        held = refresh._held_failures["identity_center"]
+        assert held[3] == 120.0
+
+    @pytest.mark.asyncio
+    async def test_a_short_retry_after_waits_that_long_before_the_next_try(
+        self, data_home, no_backoff, monkeypatch
+    ):
+        TokenStore(data_home).save(_token(expires_in=-60))
+        slept: list[float] = []
+
+        async def _sleep(secs):
+            slept.append(secs)
+
+        # Only this module's name for asyncio: the event loop keeps the real sleep.
+        import asyncio as _asyncio
+
+        local = SimpleNamespace(**{**vars(_asyncio), "sleep": _sleep})
+        monkeypatch.setattr(kas_host_auth, "asyncio", local)
+        throttled = RefreshError("HTTP 429", status=429)
+        throttled.retry_after = 2.0
+        with _refresh_outcomes(throttled, _token(_NEW)):
+            assert (await answer_get_access_token())["accessToken"] == _NEW
+        assert slept == [2.0]

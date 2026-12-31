@@ -113,7 +113,7 @@ async def _hold_outage(store: TokenStore, exc: BaseException, rejected_digest: s
     second and third try would then be answered from memory. A sign-in that landed
     meanwhile is live, so it is not the token this failure is about.
     """
-    from kiro_crew.auth.refresh import RefreshError, _hold_failure
+    from kiro_crew.auth.refresh import KEPT_FAILURE_HOLD_SECS, RefreshError, _hold_failure
     from kiro_crew.auth.store import TokenStoreError
 
     if not isinstance(exc, RefreshError) or exc.held or exc.status is None:
@@ -127,7 +127,9 @@ async def _hold_outage(store: TokenStore, exc: BaseException, rejected_digest: s
     if stored is not None and (
         stored.is_expired() or token_digest(stored.access_token) == rejected_digest
     ):
-        _hold_failure(stored, exc.status)
+        # As long as the issuer's Retry-After, when that is longer.
+        hold = max(KEPT_FAILURE_HOLD_SECS, exc.retry_after or 0.0)
+        _hold_failure(stored, exc.status, hold)
 
 
 class HostAuthCallbackError(Exception):
@@ -182,7 +184,14 @@ class HostNotSignedIn(HostAuthCallbackError):
 
 
 class HostSignInNotRenewed(HostAuthCallbackError):
-    """The stored sign-in could not be renewed now; it was not refused."""
+    """The stored sign-in could not be renewed now; it was not refused.
+
+    *organization_blocked*: that very renewal met the organization's own rule.
+    """
+
+    def __init__(self, message: str, *, organization_blocked: bool = False) -> None:
+        super().__init__(message)
+        self.organization_blocked = organization_blocked
 
 
 async def answer_get_access_token(
@@ -225,6 +234,8 @@ async def answer_get_access_token(
             raise
     try:
         return await asyncio.to_thread(pod_host_sign_in.fetch_answer)
+    except pod_host_sign_in.HostOrganizationBlocked as exc:
+        raise HostSignInNotRenewed(str(exc), organization_blocked=True) from exc
     except pod_host_sign_in.HostSignInError as exc:
         logger.warning("KAS auth callback: host sign-in: %s", exc)
         raise HostAuthCallbackError(str(exc)) from exc
@@ -250,6 +261,7 @@ async def answer_from_vault(*, rejected_digest: str | None = None) -> dict:
         NotAuthenticated,
         renewal_may_work_later,
     )
+    from kiro_crew.auth.refresh import RefreshBlockedByOrganization
     from kiro_crew.auth.store import TokenStoreError
 
     try:
@@ -268,6 +280,11 @@ async def answer_from_vault(*, rejected_digest: str | None = None) -> dict:
                         rejected = stored.access_token
                 return await handle_get_access_token(provider, rejected_access_token=rejected)
             except Exception as exc:  # noqa: BLE001 - only transient failures retry
+                # The issuer's own wait, when it named one: a retry sooner is refused
+                # again, and one that does not fit the window is not started.
+                retry_after = getattr(exc, "retry_after", None)
+                if delay is not None and retry_after is not None:
+                    delay = max(delay, retry_after)
                 if (
                     delay is None
                     or not _is_transient_refresh_error(exc)
@@ -303,7 +320,10 @@ async def answer_from_vault(*, rejected_digest: str | None = None) -> dict:
             getattr(exc, "status", None),
         )
         if renewal_may_work_later(exc):
-            raise HostSignInNotRenewed(_refresh_failure_text(exc)) from exc
+            raise HostSignInNotRenewed(
+                _refresh_failure_text(exc),
+                organization_blocked=isinstance(exc, RefreshBlockedByOrganization),
+            ) from exc
         raise HostAuthCallbackError(_refresh_failure_text(exc)) from exc
 
 
@@ -344,12 +364,19 @@ async def vault_sign_in_refused(served_digest: str | None, *, bundle: bool = Fal
     With nothing stored, a bundle engine in a pod given the host's socket asks the
     host (:func:`kiro_crew.pod_host_sign_in.ask_refused`) instead of answering
     "sign in"; the host calls this with *bundle* left False.
+
+    Raises :class:`HostSignInNotRenewed` when this very renewal, the host's included,
+    met the organization's own rule: the sign-in is good, and no retry helps for now.
     """
     # Deferred: see the module docstring (boot-path and cryptography gates).
     from kiro_crew import pod_host_sign_in
     from kiro_crew.auth.bridge import default_token_store
     from kiro_crew.auth.provider import KasAuthProvider, NotAuthenticated
-    from kiro_crew.auth.refresh import RefreshBlocked, RefreshRejected
+    from kiro_crew.auth.refresh import (
+        RefreshBlocked,
+        RefreshBlockedByOrganization,
+        RefreshRejected,
+    )
 
     store = default_token_store()
     try:
@@ -369,6 +396,10 @@ async def vault_sign_in_refused(served_digest: str | None, *, bundle: bool = Fal
             return stored.is_expired()
     except (NotAuthenticated, RefreshRejected):
         return True
+    except (RefreshBlockedByOrganization, pod_host_sign_in.HostOrganizationBlocked) as exc:
+        raise HostSignInNotRenewed(
+            "blocked by the organization", organization_blocked=True
+        ) from exc
     except Exception as exc:  # noqa: BLE001
         # Type only, as in answer_get_access_token.
         logger.warning("KAS sign-in check: renewal failed (%s)", type(exc).__name__)

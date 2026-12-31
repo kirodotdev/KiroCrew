@@ -53,6 +53,17 @@ describe('JobRunText for a held run', () => {
   })
 })
 
+describe('JobRunText for a routine that a change paused', () => {
+  it.each([
+    ['output', { last_status: 'ok', last_result: 'Wrote the summary.' }],
+    ['error', { last_error: 'no app' }],
+  ])('says so, with the last %s under it', (what, run) => {
+    const { container } = renderWithProviders(<JobRunText job={job({ ...run, routine_ended: true })} />)
+    expect(container.querySelector('[data-testid="schedule-job-routine-ended"]')?.textContent).toContain('Ask for it again in “Ask Kiro Crew”')
+    expect(container.querySelector(`[data-testid="schedule-job-last-${what}"]`)?.textContent).toContain(Object.values(run).at(-1))
+  })
+})
+
 describe('LogEntry for a held run', () => {
   it('shows the muted usage-limit badge, not Timeout', () => {
     const entry = { run_id: 'r1', job_id: 'j1', job_name: 'digest', trigger: 'schedule', started_at: RESET - 3_600, finished_at: RESET - 3_590, duration_ms: 10_000, status: 'held', summary: '', error: '' }

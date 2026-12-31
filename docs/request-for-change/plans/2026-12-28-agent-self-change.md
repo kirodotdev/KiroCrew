@@ -647,6 +647,10 @@ platform context is composed, and is security-sensitive).
 
 ### D4: The MCP daemon admits a new target live
 
+The first half is built another way (#61187): `replace-targets` also takes the servers
+added to and dropped from the shared set, so there is no `admit-targets` frame. The Bot
+worker's new server below is still open.
+
 **Files:**
 - Create `src/kiro_crew/mcp_gateway/daemon/admit_targets.py` (the handler, with an audit
   row).

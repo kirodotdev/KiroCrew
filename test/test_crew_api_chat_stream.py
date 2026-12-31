@@ -24,11 +24,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from jsonschema import Draft202012Validator
 from turn_harness import APPROVED, Do, Raise, TurnRecord, TurnScript, run_turn
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.acp.engine_fallback import ModelFallbackNotice
 from kiro_crew.acp.types import (
@@ -54,8 +54,8 @@ CHAT = "chat_" + "a" * 32
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src" / "kiro_crew"
 _SPEC = ROOT / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
-_PUBLIC = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
+_PUBLIC = load_yaml_file(_SPEC / "crew-public.yaml")
 
 
 class _State:
@@ -1841,7 +1841,7 @@ TURN_STARTS = {
     ("dashboard/chat_regenerate.py", "api_chat_slot_regenerate"): "regenerate: opens, new id",
     ("dashboard/chat_regenerate.py", "_edit_resend_dispatch"): "edit-resend, slot copy: opens",
     ("dashboard/chat_rewind.py", "_rewind_dispatch"): "rewind, slot copy: opens",
-    ("dashboard/chat_turn/agent_started.py", "_on_agent_turn"): "agent-started: opens",
+    ("dashboard/chat_turn/agent_started.py", "_spawn_agent_turn"): "agent-started: opens",
     ("dashboard/chat_turn/queue_cycle.py", "_run_pending_synthesis"): "subagent synthesis: opens",
     ("dashboard/chat_turn/queue_drain.py", "_start_next_queued_turn"): (
         "queued send, nudge, inject, cron message: opens"

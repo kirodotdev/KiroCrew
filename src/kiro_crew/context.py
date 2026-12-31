@@ -89,6 +89,7 @@ from kiro_crew.context_assembly import member as _member  # noqa: F401 - loaded 
 from kiro_crew.context_assembly import member_gates as _member_gates
 from kiro_crew.context_assembly import output_contract as _output_contract  # noqa: F401
 from kiro_crew.context_assembly import replay as _replay
+from kiro_crew.context_assembly import scratch_moved as _scratch_moved  # noqa: F401
 from kiro_crew.context_assembly import sections as _sections  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import session_start as _session_start  # noqa: F401
 from kiro_crew.context_assembly import store_admission as _store_admission  # noqa: F401

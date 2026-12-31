@@ -457,6 +457,7 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         "<default>",
         _BOUNDED_CONTROL_FIELDS,
     ),
+    "handlers/knowledge_agent_context.py::agent_search": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # ---- tranche 2 ----
     # taskrunner.py: the control-field endpoints TAKE the cap rather than
     # deferring it, which is what tranche 1 could not do without rewriting its
@@ -622,6 +623,12 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "crew_api_owner_bot_wake.py::_wake": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # one response id; the bound is the message route's
     "crew_api_chat_cancel.py::_cancel": ("BODY_MAX", _BOUNDED_EXPLICIT),
+    # empty or an empty object: every field is refused
+    "crew_api_owner_bot_restart.py::_restart": ("BODY_MAX", _BOUNDED_EXPLICIT),
+    # a revision, a server name, one server entry and a list of tool names
+    "crew_api_owner_bot_mcp_write.py::_body": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # an empty object
+    "crew_api_chat_queue.py::_run": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an action, a person, a role or one line of at most 200 characters, line numbers
     "handlers/permissions.py::api_slack_permissions": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an op, a text of at most 2,000 characters, a time rule, an id and the call's own args

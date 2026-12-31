@@ -9,6 +9,7 @@ collapse a Bot to its template by one rule.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import uuid
@@ -426,15 +427,18 @@ def restore_agent_selection(session_key: str, change: SelectionChange | None) ->
         path = log._path(session_key)
         from kiro_crew.history_projection import _head_and_undecodable_rows
         from kiro_crew.history_schema import without_running_turn
+        from kiro_crew.history_state_line import folded
 
         # Rows that are not UTF-8 are carried through as bytes, as every
         # metadata-line write carries them.
-        split = _head_and_undecodable_rows(path.read_bytes())
+        data = folded(path.read_bytes())
+        split = _head_and_undecodable_rows(data)
         body = b""
         if split is not None:
             rows, body = [split[0]], split[1]
         else:
-            rows = path.read_text(encoding="utf-8").splitlines(keepends=True)
+            with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8") as text:
+                rows = text.read().splitlines(keepends=True)
         metadata = without_running_turn(metadata)
         metadata.pop("execution_context", None)
         # The line's own pre-write binding comes back exactly as it was read: a

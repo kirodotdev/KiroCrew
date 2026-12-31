@@ -27,9 +27,11 @@ from typing import TYPE_CHECKING
 from kiro_crew.cron_service.auto_vouch import carry_unchecked
 from kiro_crew.cron_service.execution import (
     apply_run_record,
+    changed_since_fire,
     one_shot_consume_owed,
     pause_at_current_limit,
     pause_changed_since_start,
+    routine_changed,
 )
 from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.settlement import (
@@ -117,10 +119,10 @@ def _apply_held_run_record(
 
 
 def _apply_to_current_schedule(target: CronJob, record: CronJob) -> None:
-    """``apply_run_record``, except that a schedule edited since the fire keeps its pause state.
+    """``apply_run_record``, except that a job changed since the fire keeps its pause state.
 
-    The fired one-shot's park is the old schedule's, so a ``target`` another writer
-    made recurring takes the run's result and generation but not the park. The
+    The fired one-shot's park is the old job's (:func:`changed_since_fire`), so a ``target``
+    another writer made recurring takes the run's result and generation but not the park. The
     stored limit decides the pause a failed run causes (:func:`pause_at_current_limit`).
     A run that lifts ``target``'s auto-pause re-enables it unless a person paused
     it, as a reload derives ``enabled`` (``store._record_is_enabled``).
@@ -131,8 +133,15 @@ def _apply_to_current_schedule(target: CronJob, record: CronJob) -> None:
     flush/merge race cannot lose or double it.
     """
     enabled, user_paused, auto_paused = target.enabled, target.user_paused, target.auto_paused
+    failures = target.consecutive_failures
     apply_run_record(target, record)
-    if target.schedule != record.schedule:
+    if routine_changed(record, target):
+        # A routine changed since: whether the job goes on is the person's choice, and a failure
+        # of the old run is none of its own.
+        target.enabled, target.user_paused = enabled, user_paused
+        target.auto_paused, target.consecutive_failures = auto_paused, failures
+        return
+    if changed_since_fire(record, target):
         target.user_paused = user_paused
         target.enabled = enabled and not target.auto_paused
     if auto_paused and not target.auto_paused and not target.user_paused:
@@ -320,7 +329,7 @@ def _merge_job_result(self: CronService, job: CronJob) -> None:
                 if job.id in by_id:
                     by_id[job.id].enabled = False
                     by_id[job.id].user_paused = True
-                self.defer_removal(job.id, job.schedule)
+                self.defer_removal(job.id, job)
             else:
                 # Consuming the one-shot retires its principal cron:<job id>,
                 # so a child that job created is released in the SAME save --
@@ -363,7 +372,7 @@ def _merge_job_result(self: CronService, job: CronJob) -> None:
             # an absent id proves nothing about whether the delete is owed, and
             # the drain intersects the queue with what is present and drops the rest.
             if delete_owed:
-                self.defer_removal(job.id, job.schedule)
+                self.defer_removal(job.id, job)
             if isinstance(exc, CronStoreUnreadable):
                 # Return WITHOUT auditing: the emit below records only a SAVED
                 # removal, and nothing was saved. Auditing here would file a
@@ -416,6 +425,7 @@ async def _merge_terminal_state_with_retry(
     the call's own fields onto the synced copy.
     """
     terminal_record: CronJob | None = None
+    same_job = not routine_changed(ran, job)
     if scheduled:
         terminal_record = freeze_terminal_record(
             job,
@@ -427,10 +437,10 @@ async def _merge_terminal_state_with_retry(
             result_produced=result_produced,
             # The held record carries the failure count; the synced job's stored limit
             # decides the auto-pause it causes, audited by the save that lands it.
-            count_failure=count_failure,
-            park_one_shot=park_one_shot,
+            count_failure=count_failure and same_job,
+            park_one_shot=park_one_shot and same_job,
             auto_paused_at_start=auto_paused_at_start,
-            dispatched=dispatched,
+            dispatched=dispatched and same_job,
         )
         self._hold_run_record(job, terminal_record, settlement=True)
     try:
@@ -445,6 +455,7 @@ async def _merge_terminal_state_with_retry(
             count_failure=count_failure,
             park_one_shot=park_one_shot,
             auto_paused_at_start=auto_paused_at_start,
+            ran=ran,
             dispatched=dispatched,
             retry_failed_save=scheduled,
             terminal_record=terminal_record,
@@ -482,6 +493,7 @@ def _merge_terminal_state_locked(
     count_failure: bool = False,
     park_one_shot: bool = False,
     auto_paused_at_start: bool | None = None,
+    ran: CronJob | None = None,
     dispatched: bool = False,
     retry_failed_save: bool = False,
     terminal_record: CronJob | None = None,
@@ -582,6 +594,8 @@ def _merge_terminal_state_locked(
             terminal_record is not None
             and target.user_pause_generation > terminal_record.user_pause_generation
         )
+        # A change that ended the routine is one as well, with no record to tell it by.
+        newer_pause = newer_pause or routine_changed(ran, target)
         parking = park_one_shot and target.schedule.kind == "at" and not newer_pause
         if park_one_shot and not parking:
             # Recurring in the store, or resumed or paused since the freeze:
@@ -612,7 +626,11 @@ def _merge_terminal_state_locked(
                     pause_at_stored_limit(target, terminal_record)
                 if target.auto_paused and not target.user_paused:
                     target.enabled = False
-        elif count_failure and not pause_changed_since_start(target, auto_paused_at_start):
+        elif (
+            count_failure
+            and not newer_pause
+            and not pause_changed_since_start(target, auto_paused_at_start)
+        ):
             # A manual reap counts its failure on the synced copy under the lock, so
             # the count and any auto-pause it triggers persist with this save. Not
             # when the store's pause changed since the run started: a resume issued

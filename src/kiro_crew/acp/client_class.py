@@ -40,6 +40,7 @@ from kiro_crew.acp._dispatch import (
     BackgroundLaunchRecord,
     InFlightIdSet,
     NativeCompactionStates,
+    TextNotice,
 )
 from kiro_crew.acp.client_permissions import _scrub_observed
 from kiro_crew.acp.client_start import CLIENT_NAME
@@ -1248,9 +1249,9 @@ class AcpClient:
         calls. Reached only where ``_ends_background_only_turns`` is True."""
         return None
 
-    def _harness_compaction_event(self, chunk: str) -> AcpEvent | None:
-        """The compaction event a text chunk carries, or None: on this class a text
-        chunk is only text."""
+    def _harness_text_notice(self, chunk: str, msg: JsonRpcMessage) -> TextNotice | None:
+        """The backend notice the text chunk of frame *msg* is, or None: on this class a
+        text chunk is only text."""
         return None
 
     def _settle_harness_compaction(self, reason: str) -> AcpEvent | None:

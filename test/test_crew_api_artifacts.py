@@ -16,7 +16,6 @@ from unittest.mock import Mock
 
 import pytest
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
@@ -25,6 +24,7 @@ from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
 from jsonschema import Draft202012Validator
 from test_shared_crew_teammate_owner_access import TEAMMATES, _publish
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew import artifacts as artifacts_mod
 from kiro_crew.artifact_store import records
@@ -40,8 +40,8 @@ audit, clock, store = kit.audit, kit.clock, kit.store
 OWNER = "U_HOST_OWNER"
 BOTH = "artifacts:read artifacts:write"
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
-_PATHS = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))["paths"]
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
+_PATHS = load_yaml_file(_SPEC / "crew-public.yaml")["paths"]
 #: A body only its creator should ever be sent back.
 SECRET_BODY = "# the app's own notes\n\nnobody else reads this"
 

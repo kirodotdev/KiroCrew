@@ -399,7 +399,10 @@ def _unreachable(lead: str, exc: BaseException) -> str:
     """
     # Local for the reason _run_device_login gives: `--help` must not pay for it.
     from kiro_crew.asset_downloader import network_failure_cause
-    from kiro_crew.http_proxy import pac_only_notice
+    from kiro_crew.http_proxy import ProxyUnavailable, pac_only_notice
+
+    if isinstance(exc, ProxyUnavailable):
+        return f"❌ {lead}: {exc}.\n   Nothing was stored. Then run the command again."
 
     host = getattr(exc, "host", "")
     if host:
@@ -424,8 +427,16 @@ async def _run_device_login(
     # ``cryptography`` wheel behind the vault) must not be the price of `--help`.
     import aiohttp
 
-    from kiro_crew.auth.login.builder_id import BuilderIdAuthError, StartUrlRejectedError
+    from kiro_crew.auth.login.builder_id import (
+        BuilderIdAuthError,
+        OrganizationBlockedError,
+        StartUrlRejectedError,
+    )
     from kiro_crew.auth.login.device import DeviceAuthError
+    from kiro_crew.auth.organization_block import (
+        ORGANIZATION_BLOCKED_CODE,
+        ORGANIZATION_BLOCKED_TEXT,
+    )
     from kiro_crew.auth.service import (
         InvalidRegionError,
         InvalidStartUrlError,
@@ -451,6 +462,9 @@ async def _run_device_login(
         except (InvalidRegionError, InvalidStartUrlError, StartUrlRejectedError) as exc:
             print(f"❌ {exc}", file=sys.stderr)
             return 2
+        except OrganizationBlockedError as exc:
+            print(f"❌ {exc}", file=sys.stderr)
+            return 1
         except (BuilderIdAuthError, DeviceAuthError) as exc:
             print(f"❌ the sign-in service refused to start a sign-in: {exc}", file=sys.stderr)
             return 1
@@ -523,6 +537,8 @@ async def _run_device_login(
             elif code == "profile_lookup_failed":
                 line = _refusal_line(result.get("refusal"))
             plain = _FAILURE_TEXT.get(code)
+            if code == ORGANIZATION_BLOCKED_CODE:
+                plain = ORGANIZATION_BLOCKED_TEXT
             if line:
                 print(line, file=sys.stderr)
             elif plain:

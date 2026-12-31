@@ -281,12 +281,27 @@ class _ChatTurn:
     _had_empty_response_verdict: "bool"
     _held_after_terminal: "list[Any]"
     _echo_held: "list[tuple[Any, bool]]"
+    # Proven compaction notices (``AcpEvent.notice_proven``) held until their
+    # compaction reports its end, the first and the latest, and whether the
+    # latest compaction has.
+    _notices_held: "list[Any]"
+    _compaction_end_seen: "bool"
+    # Whether non-notice model text streamed since the prompt or the last steer it
+    # took in (the adapter's next turn). A result-only replay is possible only while
+    # this is false.
+    _model_text_streamed: "bool"
+    # The first of them the output after it dropped, kept until a compaction's
+    # end: a turn that ends with none, or the next compaction's start, shows it
+    # (``_settle_held_notices``).
+    _notice_dropped: "LLMEvent | None"
     _held_runs: "list[tuple[dict[str, Any], str, int | None, int]]"
     # Harness notice rows ``(content, meta)`` held while a text segment is open,
     # appended by ``_finish_harness_notices``. Set in __init__ so every exit can read it.
     _held_harness_notices: "list[tuple[str, dict[str, Any] | None]]"
     # Rows refused at ``session_events.MAX_HELD_HARNESS_NOTICES``, said at release.
     _held_harness_notices_dropped: "int"
+    # Causes of the engine waits this turn already showed (``_on_engine_wait``).
+    _engine_waits_shown: "set[str]"
     _incoming_message: "str"
     _interrupted_turn_preamble: "str"
     _irreversible_consumption_reported: "bool"
@@ -359,6 +374,10 @@ class _ChatTurn:
     # open segment before the next text. The number is how many chunks of
     # ``_echo_held`` came before the steer; ``None`` when no cut is owed.
     _steer_break_owed: "int | None"
+    # The turn read a notice about side work (``AcpEvent.side_notice``), so the text of the
+    # open segment is a whole answer. The flush that saves it next (``_cut_segment``, or a
+    # compaction's) marks its row and clears this; new text clears it (``_on_text_chunk``).
+    _answer_before_notice: "bool"
     # This attempt ran its UserPromptSubmit fire (``turn_dispatch_gates``). Set in
     # __init__ so a turn that dies before the fire reads False.
     _prompt_hooks_fired: "bool"
@@ -711,12 +730,17 @@ class _ChatTurn:
         self._drained_subagent_notices = []
         self._held_harness_notices = []
         self._held_harness_notices_dropped = 0
+        self._engine_waits_shown = set()
         self._first_event = _FirstVisibleClock(None)
         self._first_event_wait = None
         # Text chunks held while the open segment could still be the backend's
         # alternation placeholder, with each one's ``released`` flag: dropped or
         # replayed by ``stream_chunks._settle_echo_hold`` at the segment's end.
         self._echo_held = []
+        self._notices_held = []
+        self._compaction_end_seen = False
+        self._model_text_streamed = False
+        self._notice_dropped = None
         self._refused_segment = None
         self._queued_entries = _queued_entries
         self._carries_others_words = False

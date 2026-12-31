@@ -444,6 +444,15 @@ describe('AboutPanel download states', () => {
     expect(screen.getByTestId('update-manual-fallback')).toBeTruthy()
   })
 
+  it('says to open the app anew when it cannot ask for the password', async () => {
+    const { setState } = mountWithStates()
+    setState({ state: 'error', phase: 'install', code: 'reopen-first', version: '9.9.9' })
+    const card = await screen.findByTestId('update-card')
+    expect(within(card).getByTestId('update-download-error').textContent)
+      .toMatch(/couldn.t install the update: .*quit the app, open it from the applications menu, then install again/i)
+    expect(within(card).queryByRole('button', { name: /^retry$/i })).toBeNull()
+  })
+
   it('names the stop command when an install was refused because the gateway kept running', async () => {
     const { setState } = mountWithStates()
     setState({

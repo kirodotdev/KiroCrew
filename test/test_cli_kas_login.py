@@ -543,6 +543,20 @@ class TestLogin:
             "   Nothing was stored. Check your network connection, then run the command again.\n"
         )
 
+    def test_a_proxy_that_cannot_be_used_is_named_instead_of_the_network(
+        self, home_store, fake_service, capsys, monkeypatch
+    ):
+        async def _refused(self, provider, **kwargs):
+            raise http_proxy.ProxyUnavailable("socks5://alice:secret@proxy.example:1080")
+
+        monkeypatch.setattr(fake_service, "begin_device", _refused)
+        assert cli_kas.kas_cmd(_parse("login")) == 1
+        assert capsys.readouterr().err == (
+            "❌ could not reach the sign-in service: Proxy configured but the HTTP clients "
+            "cannot use it: socks5://proxy.example:1080; set an HTTP or HTTPS proxy.\n"
+            "   Nothing was stored. Then run the command again.\n"
+        )
+
     @pytest.mark.parametrize("step", ["begin_device", "poll_device"])
     @pytest.mark.parametrize(
         "platform, reader, name",

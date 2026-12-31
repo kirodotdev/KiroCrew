@@ -15,7 +15,6 @@ from unittest.mock import Mock
 
 import pytest
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from jsonschema import Draft202012Validator
@@ -30,6 +29,7 @@ from test_crew_api_app_credential import (
     _send,
 )
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_auth
 from kiro_crew.dashboard import crew_api_grant_self as grant_self
@@ -41,11 +41,8 @@ audit, clock, store = kit.audit, kit.clock, kit.store
 
 PATH = "/v1/crew/grant"
 OTHER = "calendar-helper"
-_COMPONENTS = yaml.safe_load(
-    (
-        Path(__file__).resolve().parents[1]
-        / "docs/request-for-change/assets/crew-api/components.yaml"
-    ).read_text(encoding="utf-8")
+_COMPONENTS = load_yaml_file(
+    Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api/components.yaml"
 )["components"]
 #: The contract's ``GrantSelf`` properties: nothing else may be answered.
 SPEC_FIELDS = frozenset(_COMPONENTS["schemas"]["GrantSelf"]["properties"])

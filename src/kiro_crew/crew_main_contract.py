@@ -332,10 +332,10 @@ _ENGLISH: Final[Mapping[str, str | tuple[str, str]]] = {
     "items_accepted": "{k} of {total} items accepted",
     "items_question": "{k} of {open} open items waiting on you",
     "items_question_none": "no items waiting on you",
-    "omitted_none": "no entries dropped, so these counts cover every log entry",
+    "omitted_none": "these counts cover every log entry, none dropped",
     "omitted": (
-        "{n} entry dropped, so these counts are a floor",
-        "{n} entries dropped, so these counts are a floor",
+        "these counts miss {n} dropped entry",
+        "these counts miss {n} dropped entries",
     ),
     "credits": "{amount} credits billed to this crew",
     # Two places would round this to "0.00", and a charge shown as zero reads as no

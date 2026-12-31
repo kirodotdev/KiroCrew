@@ -144,6 +144,12 @@ export interface McpSessionReport {
   /** Server name -> its redacted failure reason, when one was reported. */
   failures: Record<string, string>
   /**
+   * Server name -> the case, command and technical step behind its `failures`
+   * text, when Kiro Crew named the cause itself: the row's "Ask the agent" prompt
+   * carries it. Optional because an older gateway sends no such key.
+   */
+  failure_details?: Record<string, string>
+  /**
    * Failed servers whose reason reads as a credential they did not have when
    * they started: a new session loads them once the credential exists.
    * Optional because an older gateway sends no such key.
@@ -536,6 +542,10 @@ export interface ChatSlot extends TurnIdentityFields {
   /** The interrupted turn ended on a sign-in error with nothing after it
    * (`newest_error_is_sign_in`), so the sidebar row names the sign-in first. */
   interrupted_by_sign_in?: boolean
+  /** `interrupted` is about an older turn: only wake-ups followed it, the newest one
+   * finished, and the offered choices are a wake-up's, so they still wait. Absent from an
+   * older gateway. */
+  interrupted_below_wakes?: boolean
   /** A resume run holds this interrupted chat behind its bound; its turn starts by itself. */
   resume_waiting?: boolean
   /** A loop wake is opening the running turn and its row is not in the
@@ -550,6 +560,8 @@ export interface ChatSlot extends TurnIdentityFields {
   admission_work_id?: string
   /** The queue ids of the drained sends the waiting turn runs, which name their rows. */
   admission_queue_ids?: string[]
+  /** The `meta.mid` of the row the waiting turn runs on, which wins over the queue ids; "" when none waits. */
+  admission_row_mid?: string
   /** The directory the running turn's process works in. `project` follows a
    * pick made mid-reply at once; this does not. Null when no turn has claimed
    * its session yet, absent from an older gateway. */
@@ -798,6 +810,8 @@ export interface SubagentActivity {
    *  snapshot or done frame carries it. */
   thinking?: string
   startedAt: number; elapsed: number; credits?: number; error?: string
+  /** A person rejected this run's start card, so it never ran: `stopped`, not a failure. */
+  startRejected?: boolean
   /** The finished run's dollar cost, from a harness that bills in dollars. */
   costUsd?: number
   /** True when `startedAt` was ASSUMED rather than observed, which is the case
@@ -1165,6 +1179,8 @@ export interface SubagentInfo {
   started?: number
   last_tool?: string
   stopped?: boolean
+  /** Present when the stop is a person's no on the run's start card. */
+  start_rejected?: boolean
   awaiting_approval?: boolean
 }
 
@@ -1213,6 +1229,9 @@ export interface CrewWorker {
   /** Its direct dispatcher by the lineage the server walks (the parent edge,
    *  `created_by`, the saved creator): the root, a sub-conductor's key, or "". */
   dispatched_by?: string
+  /** Whether Pause all stops it: a turn or a background command of its own runs and
+   *  it waits on nobody. Absent on a closed or remote worker and from an older gateway. */
+  pause_stops?: boolean
   /** Set when remote dispatch placed the worker on another crew: that crew's
    *  display name (else its instance id). Its `key` names no local session, so
    *  the row offers no open, steer or approval. Absent on a local worker. */

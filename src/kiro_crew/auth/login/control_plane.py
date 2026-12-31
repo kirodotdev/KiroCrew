@@ -48,6 +48,7 @@ import aiohttp
 
 from kiro_crew import kiro_cps_hosts
 from kiro_crew.auth.login.endpoints import USER_AGENT
+from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT, blocked_by_organization
 from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.relay_client.lease import error_type
 
@@ -99,6 +100,10 @@ class ControlPlaneThrottled(ControlPlaneError):
     """The control plane refused a call as rate-limited."""
 
 
+class ControlPlaneBlocked(ControlPlaneError):
+    """The organization's own key rule refused a call."""
+
+
 def _error_type(text: str) -> str:
     """The exception name in an awsJson error body's ``__type``, or ``""``.
 
@@ -125,13 +130,15 @@ class ProfileListing:
 
     ``url`` and ``pages`` exist for diagnostics: an empty listing is reported with
     the host that answered and how many pages it took to say so. ``incomplete``
-    says a host failed or stopped early, so a profile may be missing.
+    says a host failed or stopped early, so a profile may be missing; ``blocked`` that the
+    organization's own rule was one such failure.
     """
 
     profiles: list[KiroProfile]
     url: str
     pages: int
     incomplete: bool = False
+    blocked: bool = False
 
 
 def control_plane_url(region: str) -> str:
@@ -206,7 +213,9 @@ async def _profiles_page(
     a non-200, an undecodable or malformed body, or a ``nextToken`` that is not a
     string; a rate-limited answer raises its subclass ControlPlaneThrottled.
     """
-    async with session.post(url, json=body, headers=headers, proxy=resolve_proxy(url)) as resp:
+    # Off the event loop: a system proxy is read from the OS (the registry on Windows).
+    proxy = await asyncio.to_thread(resolve_proxy, url)
+    async with session.post(url, json=body, headers=headers, proxy=proxy) as resp:
         if resp.status != 200:
             throttled = resp.status == 429
             kind = ""
@@ -216,9 +225,14 @@ async def _profiles_page(
                 # unknown charset makes decoding raise, and that must still end as
                 # ControlPlaneError so the caller can move on to the next host.
                 try:
-                    kind = _error_type(await resp.text())
+                    text = await resp.text()
                 except (ValueError, LookupError):
-                    kind = ""
+                    text = ""
+                kind = _error_type(text)
+                if blocked_by_organization(text):
+                    raise ControlPlaneBlocked(
+                        ORGANIZATION_BLOCKED_TEXT, status=resp.status, kind=kind
+                    )
                 throttled = kind == "ThrottlingException"
             message = f"ListAvailableProfiles failed: HTTP {resp.status} {kind}".rstrip()
             if throttled:
@@ -268,12 +282,13 @@ async def list_available_profiles(
     Identity Center region does not name the control plane serving the profile (a
     us-east-1 instance can hold an eu-central-1 profile), and one account can hold
     profiles on several. Each host's listing reads every page
-    (:func:`_list_profiles_at`). Before any profile has been read, a host that
-    refuses or answers malformed is logged and skipped, and a transport error
-    raises; once one has, any failure only ends that host's listing. A non-empty
-    result is returned whatever failed, marked ``incomplete`` when a host did. An
-    empty one raises the first refusal, since the refusing host may hold the
-    profile and an empty list would wrongly say there is none; when every host
+    (:func:`_list_profiles_at`). A host that refuses, answers malformed or cannot be
+    reached is logged and skipped, so it never ends a sign-in whose profile another
+    host lists. A non-empty result is returned whatever failed, marked ``incomplete``
+    when a host did. An empty one raises the first failure as it was, one by the
+    organization's own rule ahead of any other (a transport
+    error stays one; one at the viewer host below comes last), since the failed host
+    may hold the profile and an empty list would wrongly say there is none; when every host
     answered and listed none, the empty result names those hosts and the pages
     they took, for the diagnostic log.
     When a page was refused as rate-limited and the listing then fails, for any
@@ -319,7 +334,8 @@ async def _profiles_of_every_host(
 
     Every page refused as rate-limited is added to *limited*.
     """
-    errors: list[ControlPlaneError] = []
+    errors: list[Exception] = []
+    viewer_down: list[Exception] = []
     empty: list[ProfileListing] = []
     if viewer_cps_url:
         try:
@@ -329,8 +345,13 @@ async def _profiles_of_every_host(
         except (ControlPlaneError, aiohttp.ClientError, asyncio.TimeoutError) as err:
             detail = _failure_detail(err)
             logger.warning("ListAvailableProfiles at %s failed: %s", viewer_cps_url, detail)
-            errors.append(
-                ControlPlaneError(
+            failures = errors if isinstance(err, ControlPlaneError) else viewer_down
+            # A block stays one: the pick below looks for the type. A throttle is kept in *limited*.
+            kept = (
+                ControlPlaneBlocked if isinstance(err, ControlPlaneBlocked) else ControlPlaneError
+            )
+            failures.append(
+                kept(
                     f"the relay viewer control plane failed: {detail}",
                     status=getattr(err, "status", None),
                     kind=getattr(err, "kind", ""),
@@ -355,8 +376,8 @@ async def _profiles_of_every_host(
                 listed=bool(found),
                 token_type=token_type,
             )
-        except ControlPlaneError as err:
-            logger.warning("ListAvailableProfiles at %s failed: %s", url, err)
+        except (ControlPlaneError, aiohttp.ClientError, asyncio.TimeoutError) as err:
+            logger.warning("ListAvailableProfiles at %s failed: %s", url, _failure_detail(err))
             errors.append(err)
             continue
         if listing.profiles:
@@ -364,11 +385,15 @@ async def _profiles_of_every_host(
             listed.append(listing)
         else:
             empty.append(listing)
+    errors += viewer_down
     if found:
         failed = bool(errors) or any(listing.incomplete for listing in empty)
-        return _deduped(found, listed, incomplete=failed)
+        blocked = any(isinstance(err, ControlPlaneBlocked) for err in errors) or any(
+            listing.blocked for listing in empty
+        )
+        return _deduped(found, listed, incomplete=failed, blocked=blocked)
     if errors:
-        raise errors[0]
+        raise next((err for err in errors if isinstance(err, ControlPlaneBlocked)), errors[0])
     return ProfileListing(
         profiles=[],
         url=", ".join(listing.url for listing in empty),
@@ -389,7 +414,11 @@ def _in_partition(profiles: list[KiroProfile], region: str, url: str) -> list[Ki
 
 
 def _deduped(
-    profiles: list[KiroProfile], listings: list[ProfileListing], *, incomplete: bool = False
+    profiles: list[KiroProfile],
+    listings: list[ProfileListing],
+    *,
+    incomplete: bool = False,
+    blocked: bool = False,
 ) -> ProfileListing:
     """*profiles* with each ARN once, first-seen order, read from *listings*' hosts."""
     by_arn: dict[str, KiroProfile] = {}
@@ -400,6 +429,7 @@ def _deduped(
         url=", ".join(listing.url for listing in listings),
         pages=sum(listing.pages for listing in listings),
         incomplete=incomplete or any(listing.incomplete for listing in listings),
+        blocked=blocked or any(listing.blocked for listing in listings),
     )
 
 
@@ -465,4 +495,10 @@ async def _list_profiles_at(
             len(profiles),
             _failure_detail(err),
         )
-        return ProfileListing(profiles=profiles, url=url, pages=page, incomplete=True)
+        return ProfileListing(
+            profiles=profiles,
+            url=url,
+            pages=page,
+            incomplete=True,
+            blocked=isinstance(err, ControlPlaneBlocked),
+        )

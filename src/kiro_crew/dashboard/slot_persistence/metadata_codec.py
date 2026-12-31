@@ -54,6 +54,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from kiro_crew.dashboard import decision_cards_gate
 from kiro_crew.dashboard import slot_queue_repository as sqr
 from kiro_crew.dashboard.chat_utils import (
     effective_session_key,
@@ -837,13 +838,13 @@ def _read_queued_prompts(r: _Read) -> None:
     queue = sqr.sanitize_restored_queue(r.meta.get("queued_prompts"))
     if queue:
         slot._queue[:] = queue
-        # ``Resume`` carries no ``name`` (it publishes under the slot's own key);
-        # the startup purposes do. Use the slot key for the log either way.
+        # ``Resume`` carries no ``name``: it publishes under the slot's own key.
         name = slot.key if isinstance(r.purpose, Resume) else r.purpose.name
         logger.info("Restored %d queued prompt(s) for slot %s", len(queue), name)
     # Stamped as written, unless the line carried entries the writer would not
     # keep: then the first flush rewrites it with what fits.
     slot._queue_persisted_sig = sqr.restored_queue_signature(slot.durable_source())
+    decision_cards_gate.chat_built(r.state, slot)
 
 
 def _read_memory_mode(r: _Read) -> None:

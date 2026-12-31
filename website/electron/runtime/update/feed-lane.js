@@ -13,7 +13,7 @@ const {
   withinFreshnessBound,
   createFreshnessGate,
 } = require("./freshness-gate");
-const { isRelaunching, noteRelaunch, noteReturn } = require("../../relaunch-intent");
+const { isRelaunching, noteRelaunch, noteReturn, cannotBecomeRoot } = require("../../relaunch-intent");
 const { returnsAfterUpdate, returnsWithoutUpdate, openBehindAfterThis } = require("../../opened-behind");
 const { verifyLinuxUpdate: defaultVerifyLinuxUpdate } = require("./linux-manifest");
 const { createStagingHold, awaitDarwinHandoff } = require("./staging-hold");
@@ -21,8 +21,10 @@ const { shellQuote } = require("../../sandbox-profile");
 
 const FORCE_EXIT_AFTER_MS = 5 * 1000; // failsafe: guarantee exit after quitAndInstall
 
-// The command that installs a staged Linux package by hand, by package format.
-const MANUAL_INSTALL_COMMANDS = { deb: "sudo dpkg -i", rpm: "sudo rpm -U" };
+// The command that installs a staged Linux package by hand, by package format. For the
+// rpm it is dnf: our file has no signature of its own, and rpm 6 (Fedora) refuses such a
+// file in `rpm -U`.
+const MANUAL_INSTALL_COMMANDS = { deb: "sudo dpkg -i", rpm: "sudo dnf install" };
 
 // Updates are silent: this lane raises no OS notification and no dialog. What a
 // person needs to know reaches the dashboard through `emit` (the badge and
@@ -89,6 +91,7 @@ function createFeedLane({
   // Whether a version is the one that the person chose before and that waits for their quit
   // (install-retry.js).
   waitsForQuit = () => false,
+  rootBarred = cannotBecomeRoot,
 }) {
   let updateReady = false;
   let downloading = false;
@@ -681,6 +684,9 @@ function createFeedLane({
     app.quit();
   }
 
+  // A package installs as root, which this process can no longer ask for.
+  const mustReopen = () => !!MANUAL_INSTALL_COMMANDS[linux.format] && rootBarred();
+
   /**
    * The Install click. It ARMS; it does not install. An update is applied only
    * on the user's own quit, never while the app runs, so this does not stop the
@@ -701,6 +707,11 @@ function createFeedLane({
     if (!updateReady) {
       log.info("[update] arm requested with nothing staged - ignoring");
       emit(foundVersion ? "found" : "not-available", foundVersion ? { version: foundVersion } : {});
+      return;
+    }
+    if (mustReopen()) {
+      log.error("[update] this process has no_new_privs, so the package cannot install before the app is opened anew");
+      emit("error", { phase: "install", code: "reopen-first", version: stagedVersion });
       return;
     }
     stagedArmed = true;
@@ -806,9 +817,9 @@ function createFeedLane({
     }
     if (quitHandled || !updateReady) return;
     // Belt-and-suspenders: if policy governance arrived just before quit,
-    // skip the install. The provider will handle it.
-    if (isPolicyGoverned()) {
-      log.info("[update] policy stand-down: skipping deferred install on quit");
+    // skip the install. The provider will handle it. Skip one that cannot become root too.
+    if (isPolicyGoverned() || mustReopen()) {
+      log.info("[update] policy stand-down or no_new_privs: skipping deferred install on quit");
       relaunchIfAsked();
       return;
     }

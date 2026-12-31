@@ -107,6 +107,11 @@ async def api_chat_slot_queue_cancel(request: web.Request) -> web.Response:
         text=content,
         cause=SEND_DISCARD_QUEUE_CANCEL,
     )
+    from kiro_crew.dashboard import decision_cards_busy
+
+    decision_cards_busy.reopen_discarded(
+        state, [_entry.get("meta") if _entry is not None else None]
+    )
     _redacted = queued_text_for_display(content, user_origin=_user_origin)
     state.broadcast_ws("queue_cancel", {"slot": name, "queue_id": queue_id, "content": _redacted})
     # A cancelled entry whose editor was open took its hold with it, so the
@@ -167,6 +172,16 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
             {
                 "error": "this message is already in the conversation and can no longer be edited",
                 "code": "queue_item_already_sent",
+            },
+            status=409,
+        )
+    from kiro_crew.dashboard.chat_utils_injected_rows import DECISION_CARD_ID_META_KEY
+
+    if queued is not None and (queued.get("meta") or {}).get(DECISION_CARD_ID_META_KEY):
+        return web.json_response(
+            {
+                "error": "a decision card's answer cannot be edited; cancel it to answer again",
+                "code": "queue_item_card_answer",
             },
             status=409,
         )
@@ -261,11 +276,13 @@ async def api_chat_slot_queue_reorder(request: web.Request) -> web.Response:
     # Reorder: place requested ids first in given order, then any remaining
     reordered = [by_id[qid] for qid in order if qid in by_id]
     remaining = [item for item in slot._queue if item["id"] not in set(order)]
+    from kiro_crew.dashboard import decision_cards_kept
     from kiro_crew.dashboard.responsive_chat import keep_put_back_groups
 
     slot._queue[:] = keep_put_back_groups(reordered + remaining, slot._queue)
     _reorder_queued_rows(slot.messages, [item["id"] for item in slot._queue])
     slot.invalidate_source_links()
+    decision_cards_kept.queue_changed(state, slot)
     state.broadcast_ws(
         "queue_reorder", {"slot": name, "order": [item["id"] for item in slot._queue]}
     )
