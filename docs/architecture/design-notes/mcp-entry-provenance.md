@@ -234,8 +234,10 @@ from then on, and a key the edition stops shipping stays recorded while it is
 untouched. An
 entry with no record (one an older build wrote) keeps every stored value: its
 shape is not guessed from, so a path it holds into a removed install stays. To
-move it, turn the feature that adds the server off, restart, turn it on and
-restart again; the entry then seeded carries a record. Like
+move it, delete that key from the server's `env` and restart with the feature
+on: the refresh restores a shipped key the entry lacks and records it, in every
+spec, a forked worker's included. Turning the feature off does not remove the
+entry, so toggling it alone does not. Like
 the other keys it is not launch input (`mcp_cleanup.NOT_LAUNCH_KEYS`,
 `session_mcp._NATIVE_INERT_KEYS`), the alias comparison and the dashboard's view
 drop it, and the KAS projection does not send it.

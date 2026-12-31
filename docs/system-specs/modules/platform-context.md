@@ -1057,8 +1057,9 @@ Wired sites:
   record onto the expanded value), so a path into a
   removed install follows the edition to the new one, keeps any other value the
   user set (an entry with no record, one an older build wrote, keeps every stored
-  value, so a path into a removed install stays until the user turns the feature
-  that adds the server off, restarts, turns it on and restarts again), and keeps its
+  value, so a path into a removed install stays until the user deletes that key
+  from the server's `env` and restarts with the feature on: the refresh then
+  restores the shipped value and records it), and keeps its
   other keys. The record is Kiro Crew bookkeeping: it is not launch input
   (`mcp_cleanup.NOT_LAUNCH_KEYS`) and is not sent to KAS. A
   server first
