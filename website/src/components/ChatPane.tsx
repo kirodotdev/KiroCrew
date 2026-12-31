@@ -1067,7 +1067,7 @@ export default function ChatPane({
     setHistoryLoadError(null)
     showHit({ ts: hit.ts, mid: hit.mid })
   }, [showHit])
-  useCrewmateMessageJump(crewmate ? slotKey : undefined, showHit)
+  useCrewmateMessageJump(crewmate ? slotKey : undefined, showHit, allMessages)
   // The search's text, marked in this pane's rows while the search is open.
   const [historyTerm, setHistoryTerm] = useState('')
   const historyHighlight = useMemo(() => ({

@@ -15,6 +15,9 @@ export interface MessageJumpTarget {
   ts: string
   /** The message's `meta.mid`, which tells apart two messages of one tick. */
   mid?: string
+  /** Put in composer: once the message is loaded, its full text joins the
+   *  chat's draft (a Bot's chat, from its Pins tab). */
+  fill?: boolean
 }
 
 const listeners = new Set<() => void>()

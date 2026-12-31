@@ -5,13 +5,17 @@
  * is offered as in the Bot's chat, which puts these entries in More.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, cleanup, fireEvent } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent, act } from '@testing-library/react'
 import type { ChatMessage } from '../types'
 import { mergeRenderers, resolveRenderer, type MessageRenderContext } from '../app-sdk/messageRenderers'
 import { createTranscriptRenderers, type CrewmateRowActions } from '../pages/chat/transcriptRenderers'
 import { PinNotices } from '../pages/chat/page/ChatPaneNotices'
 import { pinNoticeText } from '../pages/chat/page/transcriptPins'
 import { i18nT } from '../i18n/t'
+import { PinnedMessagesPanel } from '../pages/chat/PinnedMessagesPanel'
+import { useCrewmateMessageJump } from '../components/ChatPaneTranscript'
+import { requestMessageJump } from '../lib/pendingMessageJump'
+import { renderHookWithProviders } from './helpers'
 
 vi.mock('../components/MarkdownRenderer', () => ({
   default: ({ content }: { content: string }) => <div data-testid="md">{content}</div>,
@@ -91,5 +95,39 @@ describe("a pin that fails in a Bot's chat", () => {
     expect(onDismiss).toHaveBeenCalled()
     rerender(<PinNotices {...pinNoticeText(null)} onDismiss={onDismiss} />)
     expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.queryByTestId('pin-error')).toBeNull()
+  })
+})
+
+describe("a Bot's Pins tab whose list read failed", () => {
+  it('shows an error, not the empty state', () => {
+    render(<PinnedMessagesPanel pins={[]} loading={false} loadFailed slotKey="member-radar" onJumpToMessage={() => {}} onUnpin={() => {}} />)
+    expect(screen.getByTestId('pins-load-error')).toHaveTextContent(i18nT('components.chatHistorySearch.preview_error'))
+    expect(screen.queryByTestId('pins-empty-state')).toBeNull()
+  })
+})
+
+describe("Put in composer from a Bot's Pins tab", () => {
+  const ASK = { role: 'user', content: 'Check the logs', cls: '', ts: '2026-12-30T18:00:00+00:00', meta: { mid: 'u-1' } } as unknown as ChatMessage
+
+  it("lands on the message and puts its text in the chat's draft once the row is loaded", () => {
+    const show = vi.fn()
+    let rows: ChatMessage[] = []
+    const { store, rerender } = renderHookWithProviders(() => useCrewmateMessageJump('member-radar', show, rows))
+    act(() => { requestMessageJump({ slotKey: 'member-radar', ts: ASK.ts!, mid: 'u-1', fill: true }) })
+    expect(show).toHaveBeenCalledWith({ ts: ASK.ts, mid: 'u-1' })
+    expect(store.getState().chat.mainComposerAppend).toBeNull()
+    // An older page brings the row in: the draft gets its text then.
+    rows = [ASK]
+    rerender()
+    expect(store.getState().chat.mainComposerAppend).toEqual({ slot: 'member-radar', text: 'Check the logs' })
+  })
+
+  it('only lands on a pin without the fill', () => {
+    const show = vi.fn()
+    const { store } = renderHookWithProviders(() => useCrewmateMessageJump('member-radar', show, [ASK]))
+    act(() => { requestMessageJump({ slotKey: 'member-radar', ts: ASK.ts!, mid: 'u-1' }) })
+    expect(show).toHaveBeenCalled()
+    expect(store.getState().chat.mainComposerAppend ?? null).toBeNull()
   })
 })
