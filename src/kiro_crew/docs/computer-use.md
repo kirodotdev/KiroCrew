@@ -911,7 +911,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   app, the first click on the panel only brings you to it, except on the **x** or **Hide**, which
   closes it at once, on the icon, which opens it, and in the field, where you can type at once. It
   also counts on a request for your OK or a question that was there, unchanged, for more than a second, if
-  you moved the pointer onto it after it came. While a request runs, the panel hands
+  you moved the pointer onto it once it was open. While a request runs, the panel hands
   the keyboard back to the app you were in after each message you send and each card you answer with a click, so what you type goes there. If you did nothing
   elsewhere since, your next click on the panel counts at once. Escape closes the panel too while it has the
   keyboard and nothing runs. What you typed is kept. Your shortcut or the menu bar icon brings the
