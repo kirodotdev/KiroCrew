@@ -666,10 +666,10 @@ class McpSource(WatchRows):
         owing = set(await asyncio.to_thread(self._events.outbox_rows))
         by_holder: dict[tuple[str, str], list[dict[str, Any]]] = {}
         rows = await self._polled_rows()
-        self._seed_flights(rows)
+        await self._seed_and_drain(rows)
         for row in rows:
             if row["id"] in owing:
-                self._send_soon(row["id"])
+                self._send_or_hold(row)
             if _terminal(row):
                 if row["id"] not in owing and await self._gone(row["to"]):
                     await self._end(row)  # Ended, its chat is gone: nobody can see it.
@@ -690,7 +690,7 @@ class McpSource(WatchRows):
         while not self._closed and rows:
             allowed: list[dict[str, Any]] = []
             waiting: list[dict[str, Any]] = []
-            for row in rows:
+            for row in self._journal_allows(rows, waiting):
                 try:
                     verdict = await self._resume_verdict(session_key, server, row["id"])
                 except Exception:  # noqa: BLE001 - the store is busy: this row is tried again
@@ -711,7 +711,7 @@ class McpSource(WatchRows):
                     for row in allowed:
                         self._poll(holder, row)
             rows = waiting
-            if rows:
+            if rows and not await self._journal_freed(rows):
                 await self._sleep(RESUME_RETRY_SECS)
 
     async def _resume_verdict(
