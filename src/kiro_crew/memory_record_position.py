@@ -124,6 +124,9 @@ def record_in_transaction(
     transaction keeps everything it wrote before the call, and the answer is
     ``False``. A record without a position opens to "no position"; a
     consolidation rolled back for it would lose the memories themselves.
+
+    When SQLite has ended the transaction itself (a full disk, an I/O error),
+    the caller's writes went with it and the error is raised.
     """
     ids = list(dict.fromkeys(record_ids))
     if not ids:
@@ -147,6 +150,8 @@ def record_in_transaction(
             ],
         )
     except sqlite3.Error:
+        if not db.in_transaction:
+            raise
         db.execute(f"ROLLBACK TO {_SAVEPOINT}")
         db.execute(f"RELEASE {_SAVEPOINT}")
         logger.warning(POSITION_NOT_STORED, len(ids), exc_info=True)

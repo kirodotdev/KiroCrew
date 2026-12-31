@@ -96,7 +96,14 @@ async def api_remote_artifacts_browse(request: web.Request) -> web.Response:
     edition the registry is empty, so every browse returns 404 — the surface is
     inert until a companion registers a provider. A registered provider that
     raises ``PublishUnavailableError`` answers 503.
+
+    Owner-only for dashboard callers, like the remote writes below: the rows
+    are read with the host's provider sign-in, so a non-owner dashboard session
+    gets 403 ``owner_only`` before the registry or the provider is asked.
     """
+    owner_denied = await _non_owner_refusal(request, "artifacts.remote_artifacts_browse")
+    if owner_denied is not None:
+        return owner_denied
     state = request.app.get("state")
     if state is None or _is_restricted_session(state, request):
         _audit(
@@ -352,8 +359,11 @@ async def api_remote_artifact_get(request: web.Request) -> web.Response:
     redacted before it leaves the process. A provider name with nothing
     registered under it (every name in the public default) answers 404; a
     registered provider that fails answers 502. Read-only, so no
-    publish-governance gate.
+    publish-governance gate. Owner-only for dashboard callers, as on browse.
     """
+    owner_denied = await _non_owner_refusal(request, "artifacts.remote_artifact_get")
+    if owner_denied is not None:
+        return owner_denied
     provider_name = request.match_info["provider"]
     external_id = request.match_info["external_id"]
 
@@ -515,8 +525,12 @@ async def api_remote_artifact_comments(request: web.Request) -> web.Response:
 
     Fetch comments for a provider-hosted artifact (no local store). TTL-cached
     in memory. Provider failures surface as ``remote_sync_error`` rather than a
-    500, so the remote detail view still renders content.
+    500, so the remote detail view still renders content. Owner-only for
+    dashboard callers, as on browse: the gate runs before the cache is read.
     """
+    owner_denied = await _non_owner_refusal(request, "artifacts.remote_artifact_comments")
+    if owner_denied is not None:
+        return owner_denied
     provider_name = request.match_info["provider"]
     external_id = request.match_info["external_id"]
     cache_key = f"{provider_name}:{external_id}"

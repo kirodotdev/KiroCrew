@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, it, expect } from 'vitest'
-import { render, waitFor } from '@testing-library/react'
+import { fireEvent, render, waitFor } from '@testing-library/react'
 import { renderUserContent } from '../pages/chat/ChatPageMessageContent'
+import { rememberImageDims } from '../utils/imageDims'
 import { restoreUnreferencedImages, splitLeadingImageBlock } from '../utils/fileTokens'
 import { formatToken, type PasteBlock } from '../utils/pasteTokens'
 
@@ -106,6 +109,219 @@ describe('renderUserContent — markdown rendering', () => {
     expect(card).toBeInTheDocument()
     card.click()
     expect(opened).toBe('/home/user/report.docx')
+  })
+
+  it('lines the file card row up at the end edge, where a sent image sits', () => {
+    const content = '![image](/home/user/uploads/shot.png)\n\n[attached_file 1] /home/user/report.docx'
+    const meta = { files: ['/home/user/report.docx'] }
+    const { container } = render(<>{renderUserContent({ content: content, meta: meta, onFileOpen: noop })}</>)
+    const card = container.querySelector('[data-sent-attach-card][title="/home/user/report.docx"]') as HTMLElement
+    expect(card.parentElement).toHaveClass('justify-end')
+  })
+
+  const press = (container: HTMLElement) => fireEvent.click(container.querySelector('[data-sent-attach-press]')!)
+
+  it('draws a sent video as a press-to-play card with no media element until pressed', () => {
+    const path = '/home/user/uploads/x_Screen_Recording.mov'
+    const { container } = render(<>{renderUserContent({ content: `[attached_file 1] ${path}`, meta: { files: [path] }, onFileOpen: noop })}</>)
+    const card = container.querySelector('[data-sent-attach-press="video"]')
+    expect(card).not.toBeNull()
+    // One card: the name and type are one line at the bottom, with no
+    // second file-icon tile beside them.
+    const line = card!.querySelector('[data-sent-attach-press-name]')!
+    expect(line.textContent).toBe('x_Screen_Recording.movMOV')
+    expect(line.className).toContain('whitespace-nowrap')
+    // The only icon is the play glyph inside the one centred disc.
+    expect(card!.querySelectorAll('svg')).toHaveLength(1)
+    expect(card!.getAttribute('aria-label')).toBe(`Play ${path}`)
+    expect(container.querySelector('video')).toBeNull()
+    expect(container.querySelector('[data-sent-attach-card]')).toBeNull()
+  })
+
+  it('pressing the card mounts the player in place and starts it', () => {
+    // Its own path: this test teaches the module-wide size cache a size.
+    const path = '/home/user/uploads/press_Screen_Recording.mov'
+    const { container } = render(<>{renderUserContent({ content: `[attached_file 1] ${path}`, meta: { files: [path] }, onFileOpen: noop })}</>)
+    press(container)
+    const video = container.querySelector('[data-sent-attach-media="video"] video') as HTMLVideoElement
+    expect(video).not.toBeNull()
+    expect(video.getAttribute('src')).toBe(`/api/file-stream?path=${encodeURIComponent(path)}`)
+    expect(video.getAttribute('preload')).toBe('metadata')
+    expect(video.autoplay).toBe(true)
+    // The player takes the focus the pressed button had.
+    expect(document.activeElement).toBe(video)
+    // The player takes the card's box, black like a player, until the clip's
+    // real size (here 2972x1516, not 16:9) arrives; then the box is the
+    // clip's own, so the picture fills the frame edge to edge.
+    expect(video.style.getPropertyValue('--mc-img-w')).toBe('240')
+    expect(video.style.getPropertyValue('--mc-img-h')).toBe('135')
+    // In place on iPhone Safari, not fullscreen.
+    expect(video.hasAttribute('playsinline')).toBe(true)
+    expect(video.getAttribute('webkit-playsinline')).toBe('true')
+    expect(video.className).toContain('bg-black')
+    expect(video.className).not.toContain('bg-bg-elevated')
+    Object.defineProperty(video, 'videoWidth', { value: 2972 })
+    Object.defineProperty(video, 'videoHeight', { value: 1516 })
+    fireEvent.loadedMetadata(video)
+    const after = container.querySelector('[data-sent-attach-media="video"] video') as HTMLVideoElement
+    expect(after.style.height).toBe('')
+    expect(after.style.getPropertyValue('--mc-img-w')).toBe('2972')
+    expect(after.style.getPropertyValue('--mc-img-h')).toBe('1516')
+    expect(after.className).toContain('mc-img-reserve')
+    expect(container.querySelector('[data-sent-attach-press]')).toBeNull()
+  })
+
+  it('a sound-only clip keeps the card box after its 0x0 metadata', () => {
+    const path = '/home/user/uploads/sound_only.mp4'
+    const { container } = render(<>{renderUserContent({ content: `[attached_file 1] ${path}`, meta: { files: [path] }, onFileOpen: noop })}</>)
+    press(container)
+    const video = container.querySelector('[data-sent-attach-media="video"] video') as HTMLVideoElement
+    Object.defineProperty(video, 'videoWidth', { value: 0 })
+    Object.defineProperty(video, 'videoHeight', { value: 0 })
+    fireEvent.loadedMetadata(video)
+    const after = container.querySelector('[data-sent-attach-media="video"] video') as HTMLVideoElement
+    expect(after.style.getPropertyValue('--mc-img-w')).toBe('240')
+    expect(after.style.getPropertyValue('--mc-img-h')).toBe('135')
+  })
+
+  it('a card for a clip of known size takes the drawn size, and the player keeps it', () => {
+    const path = '/home/user/uploads/small_clip.mp4'
+    rememberImageDims(`/api/file-stream?path=${encodeURIComponent(path)}`, 160, 90)
+    const { container } = render(<>{renderUserContent({ content: `[attached_file 1] ${path}`, meta: { files: [path] }, onFileOpen: noop })}</>)
+    const card = container.querySelector('[data-sent-attach-press="video"]') as HTMLElement
+    // 160x90 is drawn 90 px tall: too short for the name under the play
+    // button, so the card is one row, 240 px wide and the drawn 90 px tall.
+    expect(card.querySelector('[data-sent-attach-press-name]')).toBeNull()
+    expect(card.className).toContain('w-[240px] max-w-full')
+    expect(card.style.height).toBe('90px')
+    press(container)
+    const video = container.querySelector('[data-sent-attach-media="video"] video') as HTMLVideoElement
+    expect(video.style.getPropertyValue('--mc-img-w')).toBe('160')
+    expect(video.style.getPropertyValue('--mc-img-h')).toBe('90')
+  })
+
+  it('a tiny clip of known size still draws a one-row card wide enough for its name', () => {
+    const path = '/home/user/uploads/tiny_clip.mp4'
+    rememberImageDims(`/api/file-stream?path=${encodeURIComponent(path)}`, 64, 64)
+    const { container } = render(<>{renderUserContent({ content: `[attached_file 1] ${path}`, meta: { files: [path] }, onFileOpen: noop })}</>)
+    const card = container.querySelector('[data-sent-attach-press="video"]') as HTMLElement
+    // Not the clip's 64x64 box: 240 px wide (capped at the pane) and the
+    // clip's drawn 64 px tall (the floor is the audio card's 54 px).
+    expect(card.style.getPropertyValue('--mc-img-w')).toBe('')
+    expect(card.className).toContain('w-[240px] max-w-full')
+    expect(card.style.height).toBe('64px')
+    expect(card.textContent).toContain('tiny_clip.mp4')
+  })
+
+  it('a one-row card is never shorter than the audio card', () => {
+    const path = '/home/user/uploads/flat_clip.mp4'
+    rememberImageDims(`/api/file-stream?path=${encodeURIComponent(path)}`, 240, 40)
+    const { container } = render(<>{renderUserContent({ content: `[attached_file 1] ${path}`, meta: { files: [path] }, onFileOpen: noop })}</>)
+    const card = container.querySelector('[data-sent-attach-press="video"]') as HTMLElement
+    expect(card.style.height).toBe('54px')
+  })
+
+  it('a portrait clip of known size keeps a visible play icon on its card', () => {
+    const path = '/home/user/uploads/portrait_clip.mov'
+    rememberImageDims(`/api/file-stream?path=${encodeURIComponent(path)}`, 1080, 1440)
+    const { container } = render(<>{renderUserContent({ content: `[attached_file 1] ${path}`, meta: { files: [path] }, onFileOpen: noop })}</>)
+    const card = container.querySelector('[data-sent-attach-press="video"]') as HTMLElement
+    // 3:4 is drawn 135x180: the two-row card, and its icon only shrinks.
+    expect(card.querySelector('[data-sent-attach-press-name]')).not.toBeNull()
+    const icon = card.querySelector('svg')!.parentElement as HTMLElement
+    expect(icon.className).not.toMatch(/(^|\s)\S*:hidden(\s|$)/)
+    expect(icon.className).toContain('@max-[200px]:size-8')
+  })
+
+  it('a compact reserved box carries the 240 px limit in its width, so the bubble hugs the clip', () => {
+    // jsdom runs no layout: pin the rule. A percentage max-width does not
+    // count when the bubble sizes to its content, so the limit must be in
+    // the width itself.
+    const css = readFileSync(join(__dirname, '..', 'styles', 'content-fit.css'), 'utf8')
+    const rule = css.match(/\.mc-img-reserve-compact\s*\{([^}]*)\}/)
+    expect(rule).not.toBeNull()
+    expect(rule![1]).toMatch(/width:\s*min\([^;]*240px\s*\)/)
+  })
+
+  it('draws a sent audio file as a press-to-play card, then an <audio> on press', () => {
+    const path = '/home/user/uploads/x_voice.m4a'
+    const { container } = render(<>{renderUserContent({ content: `[attached_file 1] ${path}`, meta: { files: [path] }, onFileOpen: noop })}</>)
+    expect(container.querySelector('[data-sent-attach-press="audio"]')).not.toBeNull()
+    expect(container.querySelector('audio')).toBeNull()
+    press(container)
+    expect((container.querySelector('[data-sent-attach-media="audio"] audio') as HTMLAudioElement).autoplay).toBe(true)
+  })
+
+  it('falls back to the file card when the browser cannot play the attachment', () => {
+    const path = '/home/user/uploads/x_hevc.mov'
+    const { container } = render(<>{renderUserContent({ content: `[attached_file 1] ${path}`, meta: { files: [path] }, onFileOpen: noop })}</>)
+    press(container)
+    fireEvent.error(container.querySelector('video')!)
+    expect(container.querySelector('video')).toBeNull()
+    expect(container.querySelector('[data-sent-attach-press]')).toBeNull()
+    expect(container.querySelector(`[data-sent-attach-card][title="${path}"]`)).not.toBeNull()
+  })
+
+  it('a failed player that held the focus hands it to the file card that replaces it', () => {
+    const path = '/home/user/uploads/focus_hevc.mov'
+    const { container } = render(<>{renderUserContent({ content: `[attached_file 1] ${path}`, meta: { files: [path] }, onFileOpen: noop })}</>)
+    press(container)
+    const video = container.querySelector('video')!
+    expect(document.activeElement).toBe(video)
+    fireEvent.error(video)
+    expect(document.activeElement).toBe(container.querySelector(`[data-sent-attach-card][title="${path}"]`))
+  })
+
+  it('a failed player that held the focus hands it to the inert card when the host opens no files', () => {
+    const path = '/home/user/uploads/focus_inert.mov'
+    const { container } = render(<>{renderUserContent({ content: `[attached_file 1] ${path}`, meta: { files: [path] } })}</>)
+    press(container)
+    const video = container.querySelector('video')!
+    expect(document.activeElement).toBe(video)
+    fireEvent.error(video)
+    const card = container.querySelector('[data-sent-attach-card]') as HTMLElement
+    expect(document.activeElement).toBe(card)
+    expect(card.getAttribute('tabindex')).toBe('-1')
+  })
+
+  it('a peer\'s attachment in the crew window keeps the file card: its path is not on this machine', () => {
+    const path = '/home/user/uploads/x_peer_clip.mov'
+    const { container } = render(<>{renderUserContent({ content: `[attached_file 1] ${path}`, meta: { files: [path] }, remoteFiles: true })}</>)
+    expect(container.querySelector('[data-sent-attach-press]')).toBeNull()
+    expect(container.querySelector('video')).toBeNull()
+    expect(container.querySelector('[data-sent-attach-card]')).not.toBeNull()
+  })
+
+  it('the press card fits a pane narrower than 240 px and keeps the clip\'s aspect', () => {
+    const path = '/home/user/uploads/narrow_clip.mov'
+    const { container } = render(<>{renderUserContent({ content: `[attached_file 1] ${path}`, meta: { files: [path] }, onFileOpen: noop })}</>)
+    const card = container.querySelector('[data-sent-attach-press="video"]') as HTMLElement
+    // The reserved box (aspect-ratio from --mc-img-w/h) under a 100% cap.
+    expect(card.className).toContain('mc-img-reserve')
+    expect(card.className).toContain('max-w-[min(240px,100%)]')
+    expect(card.style.width).toBe('')
+    expect(card.style.height).toBe('')
+    press(container)
+    expect((container.querySelector('video') as HTMLElement).className).toContain('max-w-[min(240px,100%)]')
+  })
+
+  it('a pressed or failed attachment does not carry its state to the next file drawn in its slot', () => {
+    const bad = '/home/user/uploads/x_hevc.mov'
+    const good = '/home/user/uploads/x_h264.mov'
+    const view = (p: string) => <>{renderUserContent({ content: `[attached_file 1] ${p}`, meta: { files: [p] }, onFileOpen: noop })}</>
+    const { container, rerender } = render(view(bad))
+    press(container)
+    fireEvent.error(container.querySelector('video')!)
+    rerender(view(good))
+    expect(container.querySelector('[data-sent-attach-press="video"]')).not.toBeNull()
+    expect(container.querySelector('video')).toBeNull()
+  })
+
+  it('draws a press card for an attachment the caption never names in a message that also holds a paste', () => {
+    const block: PasteBlock = { id: 'p1', seq: 1, lines: 3, content: 'zzq-a\nzzq-b\nzzq-c' }
+    const path = '/home/user/uploads/x_clip.mp4'
+    const { container } = render(<>{renderUserContent({ content: `look\n${formatToken(block)}\nthanks`, meta: { pastes: [block], files: [path] }, onFileOpen: noop })}</>)
+    expect(container.querySelector('[data-sent-attach-press="video"]')).not.toBeNull()
   })
 
   it('keeps an inline @-mentioned file as an inline chip, not a block card', () => {

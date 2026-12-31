@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         _OFFICE_PREVIEWABLE_EXT,
         _UNC_PATH_REFUSED_ERROR,
         FILE_READ_SCHEMA,
+        OfficeParseStopped,
         ValidationError,
         _open_checked_file,
         _OpenDenied,
@@ -97,27 +98,58 @@ def _redact_block(block: object, budget: list[int] | None = None) -> object:
 
 
 def _redact_blocks(blocks: object) -> object:
-    """Redact every block in a payload list. See :func:`_redact_block`."""
+    """Redact every block in a payload list (:func:`_redact_block`), leaving out a paragraph,
+    heading or list item the walk read all in a tracked move's old place."""
     if not isinstance(blocks, list):
         return blocks
+
+    def moved_away(text: object) -> bool:  # the walk's mark, never what redaction left
+        return isinstance(text, str) and getattr(text, "removed", ()) == ((0, len(text)),)
+
     budget = [256]  # one layout budget for the whole payload (:func:`_groups`)
-    return [_redact_block(block, budget) for block in blocks]
+    out: list[object] = []
+    for block in blocks:
+        laid = _redact_block(block, budget)  # every block's text reaches the redactor
+        if isinstance(block, dict) and isinstance(laid, dict):
+            kind, runs, items = block.get("type"), block.get("runs"), block.get("items")
+            if kind == "list" and isinstance(items, list) and any(map(moved_away, items)):
+                pairs = zip(items, laid["items"], strict=True)
+                laid = {**laid, "items": [shown for raw, shown in pairs if not moved_away(raw)]}
+                if not laid["items"]:
+                    continue  # every item moved away
+            texts = (
+                [r.get("text") for r in runs if isinstance(r, dict)]
+                if kind == "paragraph" and isinstance(runs, list)
+                else []
+            )
+            if (texts and all(map(moved_away, texts))) or (
+                kind == "heading" and moved_away(block.get("text"))
+            ):
+                continue  # all of it a tracked move's old place
+        out.append(laid)
+    return out
 
 
 def _lay_out(raw: str, shown: str, budget: list[int] | None = None) -> str:
-    """*shown*, which is *raw* redacted, with the breaks the ``LaidText`` *raw* may carry.
+    """*shown*, which is *raw* redacted, laid out as the ``LaidText`` *raw* may be.
 
-    *shown* masks what the glued text always had masked: a line break or tab goes in
-    only at a cut :func:`_groups` finds outside every mask, on *budget* (one a request).
+    *shown* masks what the glued text always had masked: a break or tab goes in, and a part
+    removed comes out, only at a cut :func:`_groups` finds outside every mask, on *budget*.
     """
-    breaks = getattr(raw, "breaks", ())
-    if not breaks:
+    breaks, removed = getattr(raw, "breaks", ()), getattr(raw, "removed", ())
+    if not breaks and not removed:
         return shown
-    edges = sorted({0, len(raw), *(k for k, _ in breaks)})
+    edges = sorted({0, len(raw), *(k for k, _ in breaks), *(k for part in removed for k in part)})
     spans = list(zip(edges, edges[1:]))
     groups = _groups(raw, shown, spans, [256] if budget is None else budget)
-    seps = dict(breaks)
-    return "".join(seps.get(start, "") + text for start, _, text in groups)
+    seps, out, n = dict(breaks), [], 0
+    for start, end, text in groups:
+        while n < len(removed) and removed[n][1] <= start:
+            n += 1
+        if n < len(removed) and removed[n][0] <= start and end <= removed[n][1]:
+            continue  # a group inside a removed part: no mask reaches past it
+        out.append(seps.get(start, "") + text)
+    return "".join(out)
 
 
 def _groups(
@@ -371,7 +403,8 @@ async def api_file_office_preview(request: web.Request) -> web.Response:
             # window. max_chars bounds AGGREGATE extraction (cap + 1 keeps
             # the truncation flag detectable): a deck with thousands of
             # slides stops parsing at the budget instead of accumulating
-            # unbounded text. Neither raises — an empty result on any failure.
+            # unbounded text. A document neither can parse is an empty result;
+            # only a stopped parser raises (OfficeParseStopped).
             slides: list[tuple[int, str]] = []
             if ext == ".pptx":
                 # One walk of the deck feeds both fields: `text` is the flat
@@ -414,7 +447,7 @@ async def api_file_office_preview(request: web.Request) -> web.Response:
         return payload
 
     try:
-        result = await _run_path_probe(_open_and_extract, transfer=True, stall_path=raw_path)
+        result = await _run_path_probe(_open_and_extract, office=True, stall_path=raw_path)
     except asyncio.CancelledError:
         # Gateway shutdown / client disconnect while the worker thread is
         # parsing: the access attempt already happened, so record it before
@@ -440,7 +473,19 @@ async def api_file_office_preview(request: web.Request) -> web.Response:
             },
             status=415,
         )
-    except Exception:  # noqa: BLE001  # last-resort guard; doc_parser already logs
+    except Exception as exc:  # noqa: BLE001  # last-resort guard; doc_parser already logs
+        if isinstance(exc, OfficeParseStopped) and exc.out_of_time:
+            _log("failure", res_path, "parse_timeout")
+            return web.json_response(
+                {"error": "document took too long to read", "code": "parse_timeout"},
+                status=422,
+            )
+        if isinstance(exc, OfficeParseStopped) and not exc.parser_broke:
+            _log("failure", res_path, "document_expands_too_large")
+            return web.json_response(
+                {"error": "document expands too large", "code": "document_expands_too_large"},
+                status=413,
+            )
         logger.exception("file_office_preview extract_text failed for %s", res_path)
         _log("failure", res_path)
         return web.json_response(

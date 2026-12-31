@@ -86,7 +86,6 @@ const BARE_FETCH_WRITE_SELECTORS = [
 // directory below. The count only ever decreases; never raise an entry to admit
 // a new raw fetch.
 export const RAW_API_FETCH_INVENTORY = {
-  'src/apps/crew-companion/petBridge.ts': 1,
   'src/apps/mochi/api.ts': 2,
   'src/apps/mochi/panel/panelBridge.ts': 30,
   'src/apps/mochi/pet/main.tsx': 1,
@@ -97,11 +96,11 @@ export const RAW_API_FETCH_INVENTORY = {
   'src/components/WebAppArtifactCard.tsx': 2,
   'src/components/settingRef/useConfigSchema.ts': 1,
   'src/components/useMarkdownPanelFileState.ts': 2,
-  'src/hooks/useRefreshScheduler.ts': 2,
+  'src/hooks/useRefreshScheduler.ts': 1,
   'src/hooks/useRunInTerminalBridge.ts': 1,
   'src/lib/linkMeta.ts': 1,
   'src/pages/ArtifactDeployPage.tsx': 1,
-  'src/shell/boot/terminalRestore.ts': 2,
+  'src/shell/boot/terminalRestore.ts': 1,
 }
 
 export default [
@@ -234,7 +233,6 @@ export default [
     // PRs. This list only SHRINKS: delete a path the moment its last native
     // dialog is gone, never add one. Keep it sorted.
     files: [
-      'src/apps/auto-improvement/AutoImprovementPage.tsx',
       'src/components/themeEditor.tsx',
       'src/hooks/useSessionActions.ts',
       'src/pages/members/MembersPage.tsx',
@@ -403,7 +401,6 @@ export default [
         allow: [
           // Apps whose stylesheet is a TS template string injected as <style>,
           // so no .css file exists for the linter to follow.
-          'cc-*',                // apps/crew-companion/panel.css
           'spin',                // components/PullRequestPanel.tsx <style>
           // Selector hooks with no CSS by design: Playwright specs, tests and
           // hooks/useMessageSearch.ts locate these elements by class.

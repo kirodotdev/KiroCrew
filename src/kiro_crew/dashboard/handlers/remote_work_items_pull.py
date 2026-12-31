@@ -128,6 +128,7 @@ def _copy(item: work_ledger.WorkItem) -> dict[str, Any]:
         "summary": item.summary,
         "artifacts": item.artifacts,
         "pr": item.pr,
+        "deliverables": item.deliverables,
         "last_report_at": item.last_report_at,
     }
 

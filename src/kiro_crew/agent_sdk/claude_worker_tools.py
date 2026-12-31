@@ -47,19 +47,19 @@ def claude_mcp_server_rule(server: str) -> str:
     return _rule(server)
 
 
-def claude_spawn_ask_rules(session_key: str, agent: str) -> tuple[str, ...]:
+def claude_spawn_ask_rules(session_key: str, agent: str, app: str = "") -> tuple[str, ...]:
     """The sub-agent ask rules a claude session envelope built for *session_key*'s *agent*
-    carries (``acp.claude_spawn_asks.claude_spawn_ask_rules``, profile included)."""
+    under *app* carries (``acp.claude_spawn_asks.claude_spawn_ask_rules``, profile included)."""
     from kiro_crew.acp.claude_spawn_asks import claude_spawn_ask_rules as _rules
 
-    return _rules(session_key, agent, with_profile=True)
+    return _rules(session_key, agent, with_profile=True, app=app)
 
 
 #: kiro-cli built-in -> every claude built-in that does its job. Kept apart from
 #: ``acp.harness_tool_names.CLAUDE_TOOL_IDS_BY_KIRO_TOOL`` (hook naming) because this
 #: one is pinned by the capture below, and its shell row lists every built-in that
 #: runs or stops a command. Captured on Claude Code
-#: 2.1.331: ``test/fixtures/acp_frames/claude/worker-native-tool-limits-live.jsonl``.
+#: 2.1.333: ``test/fixtures/acp_frames/claude/worker-native-tool-limits-live.jsonl``.
 CLAUDE_WORKER_BUILTINS_BY_KIRO_TOOL: dict[str, tuple[str, ...]] = {
     "fs_read": ("Read",),
     "grep": ("Grep",),

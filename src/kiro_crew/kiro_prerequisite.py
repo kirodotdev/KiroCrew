@@ -110,11 +110,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _canonical_candidate,
         _existing_binary_digest,
         _identity_probe_env,
-        _installer_lacks_unzip,
         _is_runnable_executable,
         _probe_env,
         _probe_filesystem_state,
         _register_operator_override_attestation,
+        installer_lacks_tool,
         register_process_start_override_attestation,
         snapshot_trusted_acp_executable,
     )
@@ -151,6 +151,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _AUTH_STATE_TABLE,
         _AUTH_STORE_READ_ERROR,
         _MAX_AUTH_STORE_FILE_BYTES,
+        _PROBE_WAIT_SECS,
+        RelocatedStoreProbe,
         _atomic_write_secret_bytes,
         _auth_store_mappings,
         _AuthStoreMapping,
@@ -162,6 +164,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_bounded_regular_file,
         identity_store_is_relocated,
         kiro_identity_store_path,
+        relocated_store_is_absent,
     )
     from kiro_crew.kiro_prerequisite_identity_tracking import (  # noqa: F401
         _AUTH_FINGERPRINT_CACHE_SECS,
@@ -196,6 +199,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _binary_stamp,
         _drop_too_old_off_relay,
         _identity_environment,
+        _kiro_cli_outside_installation,
         _latch_login_only,
         _probe,
         _probe_acp_support,
@@ -263,6 +267,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         receives_kiro_cli_api_key,
         spawn_identity_of,
         spawn_pid,
+        spawned_on_other_credential,
         spawned_under,
         stamp_spawn_identity,
     )
@@ -271,6 +276,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MAX_VISIBLE_DETAIL,
         BUNDLED_CLI_UPDATE_REFUSAL,
         FAKE_ACP_TEST_MODE_ENV,
+        KAS_BUNDLE_CLI_UPDATE_REFUSAL,
         KIRO_CLI_UPDATE_COMMAND,
         OFFICIAL_INSTALL_DOCS_URL,
         PrerequisiteStatus,
@@ -307,6 +313,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         Mapping,
         MutableMapping,
     )
+    from concurrent.futures import Future  # noqa: F401
+    from concurrent.futures import TimeoutError as FutureTimeoutError  # noqa: F401
     from dataclasses import (  # noqa: F401
         asdict,
         dataclass,

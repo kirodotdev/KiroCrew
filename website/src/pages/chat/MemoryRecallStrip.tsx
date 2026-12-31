@@ -224,8 +224,7 @@ const MemoryRecallStrip = memo(function MemoryRecallStrip({
         {/* Its own key, not the skills strip's shared `rate_jev`: both pairs here rate
             a MEMORY pick, so each label has to say it IS a rating -- an actor's name
             alone leaves a reader guessing what the thumbs do. Editing the shared key
-            would change the skills strip and the tool-risk badge, which rate something
-            else.
+            would change the skills strip, which rates something else.
 
             Drawn only for a record that HAS a Jev pick. On a failure the line already
             says the decision did not land and the shipped recall was injected, so

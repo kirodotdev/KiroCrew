@@ -26,6 +26,7 @@ import subprocess
 import sys
 import textwrap
 import time
+import types
 
 import pytest
 
@@ -236,6 +237,32 @@ class TestSuspendedSpawnHandshake:
         reintroduce exactly the hang this guards against.
         """
         assert platform_compat.resume_process_main_thread(0x7FFFFFFF) is False
+
+
+def test_failed_thread_snapshot_is_reported_and_not_closed(monkeypatch, caplog) -> None:
+    """A failed snapshot logs its Win32 error and never closes the sentinel.
+
+    ``CreateToolhelp32Snapshot`` fails with ``INVALID_HANDLE_VALUE``, which its
+    ``HANDLE`` restype hands back unsigned. A real call cannot be made to fail on
+    demand, so a fake returns that exact value, on every platform.
+    """
+    closed: list[int] = []
+    kernel32 = types.SimpleNamespace(
+        CreateToolhelp32Snapshot=lambda *_a: platform_compat.wintypes.HANDLE(-1).value,
+        Thread32First=lambda *_a: False,
+        Thread32Next=lambda *_a: False,
+        OpenThread=lambda *_a: None,
+        ResumeThread=lambda *_a: 0,
+        CloseHandle=lambda handle: closed.append(handle) or True,
+    )
+    monkeypatch.setattr(platform_compat, "IS_POSIX", False)
+    monkeypatch.setattr(platform_compat.ctypes, "WinDLL", lambda *_a, **_k: kernel32, raising=False)
+    caplog.set_level("ERROR", logger="kiro_crew.platform_compat")
+
+    assert platform_compat.resume_process_main_thread(0x7FFFFFFF) is False
+
+    assert "thread snapshot failed for pid 2147483647 (err=" in caplog.text
+    assert closed == []
 
 
 class TestFinishSuspendedSpawn:

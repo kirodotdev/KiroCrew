@@ -44,8 +44,9 @@ class DeniedCommandRule:
     instead. ``description`` is written for the Settings reader, so it is not
     reused here. When a rule has a note, :func:`kiro_crew.deny_guidance.remediation_for`
     returns it in place of the category's remediation prose. It changes only
-    the refusal text, never what the rule matches. Every built-in row leaves it
-    empty. It is the field an edition rule uses to name the edition's own
+    the refusal text, never what the rule matches. A built-in row sets it only
+    when its category's prose would leave out an allowed route. It is also the
+    field an edition rule uses to name the edition's own
     sanctioned route, which the core must not name.
     """
 
@@ -1571,13 +1572,20 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
         ),
         category="self-protection",
         description=(
-            "Blocks an interpreter payload that runs 'kirocrew grants approve' or 'kirocrew "
-            "grants resume' through a library call rather than as a shell command -- the "
+            "Blocks an interpreter payload that runs 'kirocrew grants approve', 'kirocrew "
+            "grants resume', 'kirocrew grants create-remote' or 'kirocrew grants "
+            "renew-remote' through a library call rather than as a shell command -- the "
             "CLI name, 'grants' and the verb as adjacent QUOTED arguments, as in "
             "`python -c \"subprocess.run(['kirocrew','grants','approve','greq_1'])\"`, or "
             "all three in one quoted string handed to a call that executes it (an "
             '`os.system` call given "kirocrew grants approve greq_1"). A quoted string with '
-            "no executing call (a regex literal, prose) is not matched."
+            "no executing call (a regex literal, prose) is not matched. A search, commit "
+            "message or pull-request text that holds the quoted words is refused too."
+        ),
+        note=(
+            "These are the machine owner's commands: tell the user the exact command to "
+            "run in their own terminal. To look for these words, use the file reading and "
+            "search tools, not a shell command."
         ),
     ),
     DeniedCommandRule(

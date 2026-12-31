@@ -27,6 +27,7 @@ class _Provider:
 
     is_kas_backend = True
     capabilities = capabilities_for(ACP_BACKEND_KAS)
+    cwd = ""
 
     def __init__(self, session_id: str, *, restores: bool = True) -> None:
         self.session_id = session_id

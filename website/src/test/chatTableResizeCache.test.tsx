@@ -52,7 +52,7 @@ function MainHost({ shell = true, id = 'main', onScope }: {
     externalScrollerRef: scrollerRef, initialPlacement: 'top', followOutput: false,
   })
   if (!shell) return <div data-welcome />
-  return <TranscriptScrollShell scrollerRef={scrollerRef} onScrollerElement={bindScroller} virt={virt} onScroll={() => {}} loadingOlder={false}>
+  return <TranscriptScrollShell scrollerRef={scrollerRef} onScrollerElement={bindScroller} virt={virt} onScroll={() => {}}>
     {virt.virtualItems.filter(row => row.mounted).map(row =>
       <div key={row.key} ref={virt.measureRef(row.index)} data-display-index={row.index} />)}
   </TranscriptScrollShell>

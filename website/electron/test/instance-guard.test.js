@@ -9,6 +9,7 @@ const assert = require("node:assert");
 const {
   identityFamily,
   decideGatewayAction,
+  classifyFirstLoadReadiness,
   classifyGatewayReadiness,
   FAMILY_META,
   HEALTH_IDENTITY_PATH,
@@ -226,6 +227,23 @@ test("legacy gateways and failed probes keep the historical adopt behavior", () 
   assert.equal(classifyGatewayReadiness(404, null), "unknown"); // no /api/ready endpoint
   assert.equal(classifyGatewayReadiness(null, null), "unknown"); // probe error/timeout
   assert.equal(classifyGatewayReadiness(undefined, null), "unknown");
+});
+
+test("the first load may go ahead of the start once a page has chats to show", () => {
+  const starting = { ready: false, startup_complete: false };
+  assert.equal(classifyFirstLoadReadiness(503, { ...starting, page_ready: true }), "page-ready");
+  // No saved chats, an older gateway, or a payload that is not the marker: wait.
+  assert.equal(classifyFirstLoadReadiness(503, starting), "starting");
+  assert.equal(classifyFirstLoadReadiness(503, null), "starting");
+  assert.equal(classifyFirstLoadReadiness(503, { page_ready: "true" }), "starting");
+  // A gateway that is stopping is never opened, and one that is ready needs no marker.
+  assert.equal(classifyFirstLoadReadiness(503, { shutting_down: true, page_ready: true }), "shutting-down");
+  assert.equal(classifyFirstLoadReadiness(200, { ready: true }), "ready");
+  assert.equal(classifyFirstLoadReadiness(null, null), "unknown");
+});
+
+test("the marker changes no other reading of a starting gateway", () => {
+  assert.equal(classifyGatewayReadiness(503, { ready: false, page_ready: true }), "starting");
 });
 
 test("only a POSITIVE boolean marker refuses — truthy junk does not", () => {

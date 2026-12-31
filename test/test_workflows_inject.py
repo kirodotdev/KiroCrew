@@ -219,8 +219,9 @@ def test_summary_marks_an_oversized_result_as_truncated(result: dict) -> None:
     for block in _json_blocks(body):
         json.loads(block)
     assert "truncated" in body.lower()
-    assert str(len(full)) in body and "4000" in body
-    assert full[:200] in body
+    kept = int(re.search(r"first (\d+) of", body).group(1))
+    assert f"of {len(full)} characters" in body and 0 < kept <= 4000
+    assert full[:kept] in body
     assert "workflow_result('wf_big')" in body and "`result`" in body
 
 
@@ -251,9 +252,10 @@ def test_summary_reports_a_long_cjk_result_by_its_own_size() -> None:
     result = {"k": "東" * 5000}
     shown = json.dumps(result, indent=2, ensure_ascii=False)
     body = _summarize(_finished("wf_cjk_big", result))
-    assert f"first 4000 of {len(shown)} characters" in body
+    # The cut ends in the one-character mark, inside the cap, and the count leaves it out.
+    assert f"first 3999 of {len(shown)} characters" in body
     assert str(len(json.dumps(result, indent=2))) not in body
-    assert shown[:4000] in body
+    assert shown[:3999] + "\u2026" in body
 
 
 def test_summary_keeps_escapes_for_a_result_with_a_lone_surrogate() -> None:

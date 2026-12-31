@@ -103,7 +103,8 @@ _RE_5XX_STATUS = re.compile(
     re.IGNORECASE,
 )
 _RE_CONNECTION = re.compile(
-    r"\bE(?:CONNREFUSED|CONNRESET|CONNABORTED|TIMEDOUT|PIPE|HOSTUNREACH|AI_AGAIN)\b"
+    r"\bE(?:CONNREFUSED|CONNRESET|CONNABORTED|TIMEDOUT|PIPE|HOSTUNREACH|AI_AGAIN"
+    r"|NETUNREACH)\b"
     r"|\bsocket hang ?up\b"
     r"|\bfetch failed\b"
     r"|\bconnection (?:refused|reset|closed|error|timed ?out)\b",

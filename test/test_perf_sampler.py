@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import cli_perf, gateway_lock, perf_sampler
+from kiro_crew.diag import threads
 from kiro_crew.instances import run_marker
 
 # ── The debug gate ──
@@ -278,9 +279,9 @@ class TestPySpy:
     def test_unavailable_message_explains_macos_and_the_dependency(self):
         message = perf_sampler.pyspy_unavailable_message()
         assert "task_for_pid" in message
-        # Names py-spy itself. `pip install kirocrew[perf]` cannot resolve --
-        # this project is published on no index -- so advising it would send the
-        # user to a guaranteed failure.
+        # Names py-spy itself. Installing `kirocrew[perf]` by name can fetch a
+        # different project -- Kiro Crew is not on PyPI -- so advising it would
+        # install the wrong software.
         assert "py-spy" in message
         assert "pip install" in message
         assert "kirocrew[" not in message
@@ -868,3 +869,30 @@ class TestResolveCallable:
     def test_resolves_a_dotted_attribute(self):
         resolved = cli_perf._resolve_callable("kiro_crew.perf_sampler:StackSampler.start")
         assert callable(resolved)
+
+
+class TestFrameLabelsAtTheSource:
+    """A frame's file name is cut while it is still its own value."""
+
+    FOLDERS = ["a)b", "a(b", "a b", "a'b", 'a"b', "a:b", "Project (1)"]
+    TEMPLATES = [
+        "/home/someone/{}/pkg/mod.py",
+        "/Users/someone/{}/pkg/mod.py",
+        "C:\\Users\\someone\\{}\\pkg\\mod.py",
+    ]
+
+    @pytest.mark.parametrize("folder", FOLDERS)
+    @pytest.mark.parametrize("template", TEMPLATES, ids=["linux", "macos", "windows"])
+    def test_no_folder_name_keeps_the_home_prefix(self, template, folder):
+        path = template.format(folder)
+        assert threads._redact_frame(path, 3, "fn") == "(pkg/mod.py:3):fn"
+        assert perf_sampler._frame_label(path, 3, "fn") == "fn (pkg/mod.py:3)"
+
+    def test_a_script_directly_in_home_keeps_its_name_only(self, monkeypatch):
+        monkeypatch.setattr(perf_sampler.os.path, "expanduser", lambda _: "/home/someone")
+        assert perf_sampler.path_tail("/home/someone/run.py") == "run.py"
+        assert perf_sampler.path_tail("/srv/app/run.py") == "app/run.py"
+
+    def test_a_name_that_is_not_a_path_is_kept(self):
+        assert perf_sampler.path_tail("<string>") == "<string>"
+        assert perf_sampler.path_tail("") == "<unknown>"

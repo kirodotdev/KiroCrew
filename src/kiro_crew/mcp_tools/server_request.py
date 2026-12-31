@@ -8,7 +8,7 @@ launch line; a server on the MCP page (``source`` ``custom``, or ``action``
 template. The gateway resolves the calling session from its
 attested key (``POST /api/cards/agent/request-server``), works out the agent
 template that session runs on, builds the server entry from a server this
-gateway already runs or the official registry's install plan, and raises a
+gateway already runs or an MCP source's install plan, and raises a
 ``template.mcp_server`` change card in the caller's own chat. Nothing changes
 until the user presses the card. Stateless: the outcome reaches the agent on its
 next turn, as every card outcome does.
@@ -28,6 +28,19 @@ from kiro_crew.mcp_tools.catalog.server_request import (  # noqa: F401
 
 REQUEST_SERVER_PATH = "/api/cards/agent/request-server"
 REQUEST_HOOK_PATH = "/api/cards/agent/request-hook"
+
+
+def _lost_reply(result: dict[str, Any]) -> str:
+    """A reply lost after the request may have reached the gateway: the card can be shown.
+
+    A plain error, or "No card was shown", would make the agent ask again and give
+    the user a second card for the same ask.
+    """
+    return (
+        f"Error: {result.get('error')}. The outcome is unknown: the card may be in this "
+        "chat. Look at this chat for the card before you ask again; if it is there, do "
+        "not propose it again."
+    )
 
 
 def request_server(name: str, args: dict[str, Any]) -> str:
@@ -50,6 +63,8 @@ def request_server(name: str, args: dict[str, Any]) -> str:
     result = mcp_core._post(REQUEST_SERVER_PATH, body, session_key=session)
     if not isinstance(result, dict):
         return "Error: unexpected gateway answer"
+    if result.get("transport_error"):
+        return _lost_reply(result)
     if result.get("error"):
         code = result.get("code")
         return f"Error: {result['error']}" + (f" ({code})" if code else "")
@@ -72,6 +87,8 @@ def propose_hook(name: str, args: dict[str, Any]) -> str:
     result = mcp_core._post(REQUEST_HOOK_PATH, body, session_key=session)
     if not isinstance(result, dict):
         return "Error: unexpected gateway answer"
+    if result.get("transport_error"):
+        return _lost_reply(result)
     if result.get("error"):
         code = result.get("code")
         return f"Error: {result['error']}" + (f" ({code})" if code else "") + "\nNo card was shown."

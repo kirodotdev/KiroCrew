@@ -9,7 +9,8 @@ account its token belongs to only once it signs in, and it imports nothing from
 
 Reads one JSON object from stdin, ``{"ids": {leaf: value, ...}}``, and writes one
 line, ``{"ok": true}`` or ``{"ok": false, "leaf": ...}``; with ``--serve`` it answers
-one request per line until stdin closes. Each pair is asked as
+one request per line until stdin closes, and also answers ``{"args": {...}}`` with
+Kiro Crew's text scrub (``scrub_gate``). Each pair is asked as
 ``governance_permits("channels", "<member>/<leaf>:<value>")``. An empty value can
 satisfy no pinned allowlist, so it is probed with a value no real id equals: a
 pinned leaf denies it. Any error answers ``ok: false``: a governance error must
@@ -70,13 +71,16 @@ def conversation_permitted(member: str, conversation: str) -> bool:
         return False
 
 
-def run(member: str, stdin: BinaryIO, stdout: BinaryIO) -> int:
+def run(member: str, stdin: BinaryIO, stdout: BinaryIO, builtin: bool = False) -> int:
+    """Answer one request. *builtin*: Kiro bot messaging's own server, which no
+    ``channels`` rule governs, its posture included, so every leaf permits; the
+    host sets it on that server's command alone, never by its name."""
     try:
         request = json.loads(bounded_read(stdin, _MAX_REQUEST + 1)[:_MAX_REQUEST] or b"{}")
         ids = request.get("ids") if isinstance(request, dict) else None
         if not valid_name(member) or not isinstance(ids, dict):
             raise ValueError("bad request")
-        ok, leaf = check(member, ids)
+        ok, leaf = (True, "") if builtin else check(member, ids)
     except Exception:  # fail closed, whatever went wrong
         ok, leaf = False, ""
     stdout.write(json.dumps({"ok": ok, "leaf": leaf}).encode("utf-8") + b"\n")
@@ -84,22 +88,31 @@ def run(member: str, stdin: BinaryIO, stdout: BinaryIO) -> int:
     return 0
 
 
-def serve(member: str, stdin: BinaryIO, stdout: BinaryIO) -> int:
+def serve(member: str, stdin: BinaryIO, stdout: BinaryIO, builtin: bool = False) -> int:
     """Answer one request per line until stdin closes, so a server asks per call.
 
     A server checks every conversation a bot names, and a fresh process per call
-    would cost seconds of imports each time.
+    would cost seconds of imports each time. A ``{"args": ...}`` line is a text
+    scrub instead (``scrub_gate``), so a server that cannot import the scrub asks
+    this same process and runs no second one.
     """
+    from kiro_crew.channel_host import scrub_gate
+
     for line in stdin:
-        run(member, io.BytesIO(line), stdout)
+        scrub, request = scrub_gate.is_scrub_request(line)
+        if scrub:
+            stdout.write(json.dumps(scrub_gate.answer(request, len(line))).encode("utf-8") + b"\n")
+            stdout.flush()
+            continue
+        run(member, io.BytesIO(line), stdout, builtin)
     return 0
 
 
-def main(member: str, serve_lines: bool = False) -> int:
+def main(member: str, serve_lines: bool = False, builtin: bool = False) -> int:
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.platform import boot_platform
 
     boot_platform(KiroCrewConfig.load())
     if serve_lines:
-        return serve(member, sys.stdin.buffer, sys.stdout.buffer)
-    return run(member, sys.stdin.buffer, sys.stdout.buffer)
+        return serve(member, sys.stdin.buffer, sys.stdout.buffer, builtin)
+    return run(member, sys.stdin.buffer, sys.stdout.buffer, builtin)

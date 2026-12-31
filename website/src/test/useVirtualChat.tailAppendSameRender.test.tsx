@@ -45,8 +45,8 @@ function rect(top: number, height: number): DOMRect {
 /** The row keys and the bottom spacer height of every commit. */
 interface Commit { keys: string[]; after: number }
 
-function Row({ index, measure }: { index: number; measure: (el: HTMLElement | null) => void }) {
-  return <div data-index={index} ref={measure} />
+function Row({ id, index, measure }: { id: string; index: number; measure: (el: HTMLElement | null) => void }) {
+  return <div data-index={index} data-key={id} ref={measure} />
 }
 
 type RetainRange = ReturnType<typeof useVirtualChat<Item>>['retainRange']
@@ -75,7 +75,7 @@ function Harness({ items, scrollerRef, commits, retainRef, suspend = false }: {
       <div ref={v.topSentinelRef} data-sentinel="top" />
       <div data-spacer="before" style={{ height: v.offsetBefore }} />
       {v.virtualItems.map((it) => (
-        <Row key={it.key} index={it.index} measure={v.measureRef(it.index)} />
+        <Row key={it.key} id={String(it.key)} index={it.index} measure={v.measureRef(it.index)} />
       ))}
       <div data-spacer="after" style={{ height: v.offsetAfter }} />
       <div ref={v.bottomSentinelRef} data-sentinel="bottom" />
@@ -195,6 +195,12 @@ describe('useVirtualChat: a tail append under a followed reader mounts in the sa
       items = [...items, ...rows]
       act(() => { view.rerender(harness(items)) })
     }
+    // Rows landing ABOVE the tail: a prompt sent from another tab or device
+    // reaches this page after the turn it opened has started drawing.
+    const insertAt = (at: number, rows: Item[]) => {
+      items = [...items.slice(0, at), ...rows, ...items.slice(at)]
+      act(() => { view.rerender(harness(items)) })
+    }
     // A backgrounded tab / display:none pane: the box has no height.
     const collapse = () => { clientHeight = 0 }
     // The page hands the transcript in through a deferred value, so React can
@@ -205,7 +211,7 @@ describe('useVirtualChat: a tail append under a followed reader mounts in the sa
     }
     // An urgent update re-rendering the list still on screen.
     const repaint = () => { act(() => { view.rerender(harness([...items])) }) }
-    return { el, commits, append, collapse, retainRef, discard, repaint }
+    return { el, commits, append, insertAt, collapse, retainRef, discard, repaint }
   }
 
   it('mounts the sent prompt in the first commit that holds it', () => {
@@ -218,6 +224,21 @@ describe('useVirtualChat: a tail append under a followed reader mounts in the sa
       expect(c.keys).toContain('sent')
       expect(c.after).toBe(0)
     }
+  })
+
+  it('keeps the tail rows on their own nodes when a row lands above them', () => {
+    const { el, commits, insertAt } = mountTranscript()
+    const tail = el.querySelector('[data-key="m29"]')
+    expect(tail).not.toBeNull()
+    insertAt(29, [{ id: 'landed' }])
+
+    expect(commits.length).toBeGreaterThan(0)
+    // No commit drops the tail row: unmounted for one commit, it would mount
+    // again as a new node, and a row's own state (a live card's canvas, an MCP
+    // App's iframe) would start over.
+    for (const c of commits) expect(c.keys).toContain('m29')
+    expect(el.querySelector('[data-key="m29"]')).toBe(tail)
+    expect(el.querySelector('[data-key="landed"]')).not.toBeNull()
   })
 
   it('opens no spacer for a sent prompt whose render was discarded', () => {

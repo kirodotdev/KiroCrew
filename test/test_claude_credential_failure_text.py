@@ -1,7 +1,7 @@
 """claude's credential failure, sent as reply text just before the prompt's error.
 
-claude-agent-acp 0.113.0 forwards Claude Code's synthetic API-error message as an
-``agent_message_chunk`` and 2 ms later fails the prompt
+claude-agent-acp 0.115.0 and 0.117.1 forward Claude Code's synthetic API-error message
+as an ``agent_message_chunk`` and 2 ms later fail the prompt
 (``ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR``). The two live captures are replayed
 through ``AcpClient.stream_events``: the text is no reply, it rides on the error,
 and the dashboard's row for that error carries the localized card with the text
@@ -31,6 +31,28 @@ _FRAMES = Path(__file__).resolve().parent / "fixtures" / "acp_frames" / "claude"
 PROMPT_ID = 1000
 EXPIRED = "credential-expired-live.jsonl"
 UNLOADABLE = "credential-unloadable-live.jsonl"
+#: claude-agent-acp 0.117.1's answer to the same expired token, captured live on the
+#: same drive: the kind names the refused credential, and the prose, which names a
+#: "proxy token" beside the provider's 403, is the chunk's.
+_EXPIRED_0117 = {
+    "code": -32603,
+    "data": {"errorKind": "authentication_failed"},
+    "message": (
+        "Internal error: AWS authentication failed \u00b7 refresh your AWS credentials "
+        "(SSO sign-in, access keys, API key or proxy token) and retry \u00b7 if credentials "
+        "are current, check AWS permissions and model access \u00b7 API Error: 403 The "
+        "security token included in the request is expired"
+    ),
+}
+
+
+def _with_error(frames: list[dict[str, Any]], error: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """*frames* with the prompt's error replaced by *error*; None keeps the recorded one."""
+    if error is None:
+        return frames
+    return [
+        {"jsonrpc": "2.0", "id": f["id"], "error": error} if "error" in f else f for f in frames
+    ]
 
 
 def _recorded(name: str) -> list[dict[str, Any]]:
@@ -104,17 +126,21 @@ def _texts(events: list[AcpEvent]) -> list[str]:
     return [e.text for e in events if e.kind == EVENT_TEXT_CHUNK]
 
 
+@pytest.mark.parametrize(
+    "error",
+    [pytest.param(None, id="recorded-0.115.0"), pytest.param(_EXPIRED_0117, id="0.117.1")],
+)
 @pytest.mark.asyncio
-async def test_an_expired_token_text_is_no_reply_and_the_row_is_the_localized_card():
-    frames = _recorded(EXPIRED)
+async def test_an_expired_token_text_is_no_reply_and_the_row_is_the_localized_card(error):
+    frames = _with_error(_recorded(EXPIRED), error)
     text = _chunk_text(frames)
 
     events, exc = await _turn(frames)
 
     assert _texts(events) == []
-    assert exc is not None and exc.sign_in_needed
+    assert exc is not None and exc.sign_in_needed and not exc.transient
     assert exc.harness_failure_text == text
-    # The bare -32000 read as a sign-out of Claude Code; the text said the provider refused.
+    # Read as a sign-out of Claude Code; the text said the provider refused.
     assert str(exc).startswith("The model provider refused the agent's credentials.")
     assert str(exc).endswith(f"Details: {text}")
     assert "not signed in" not in str(exc)
@@ -122,6 +148,36 @@ async def test_an_expired_token_text_is_no_reply_and_the_row_is_the_localized_ca
         "kind": "sign_in_required",
         **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CREDENTIALS_REFUSED, detail=text),
     }
+
+
+def test_the_kind_alone_words_the_refused_credential():
+    """With no held text to carry (a chat on the shared runtime), the error itself
+    names the provider's refusal and quotes its prose, not Claude Code's sign-in."""
+    from kiro_crew.acp.transport_errors import _raise_acp_error
+
+    with pytest.raises(AcpError) as raised:
+        _raise_acp_error(_EXPIRED_0117, backend=ACP_BACKEND_CLAUDE)
+
+    assert raised.value.sign_in_needed and not raised.value.transient
+    assert str(raised.value).startswith(
+        "The model provider refused the agent's credentials. Refresh them, then send your "
+        "message again. Details: AWS authentication failed"
+    )
+    assert "not signed in" not in str(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_the_same_prose_without_the_kind_is_not_a_refused_credential():
+    """Only the structured kind makes 0.117.1's answer a sign-in error."""
+    frames = _with_error(
+        _recorded(EXPIRED), {k: v for k, v in _EXPIRED_0117.items() if k != "data"}
+    )
+
+    events, exc = await _turn(frames)
+
+    assert exc is not None and not exc.sign_in_needed
+    assert not exc.harness_failure_text
+    assert _texts(events) == [_chunk_text(frames)]
 
 
 @pytest.mark.asyncio

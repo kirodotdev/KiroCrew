@@ -262,7 +262,9 @@ class TelegramApprovalDecider:
         # This wait now owns the key, so the end-of-turn sweep must leave it be.
         TelegramApprovalDecider._AWAITED.add(k)
         try:
-            answer = bool(await asyncio.wait_for(fut, _APPROVAL_TIMEOUT_S))
+            from kiro_crew.late_approvals import card_answer
+
+            answer = await card_answer(fut, _APPROVAL_TIMEOUT_S)
             if not answer and k in TelegramApprovalDecider._UNDELIVERED:
                 self.last_deny_cause = DENY_CAUSE_APPROVAL_UNDELIVERABLE
             return answer

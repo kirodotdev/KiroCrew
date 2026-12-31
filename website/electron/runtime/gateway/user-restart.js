@@ -11,11 +11,9 @@ const RESTARTING_STATUS = "Restarting gateway…";
  * `os.execv`, which this supervisor cannot follow. On macOS and Linux the pid
  * stays the same while the port is down until the successor binds, and the
  * liveness monitor reads six missed probes (about 50-60s) as a wedge and
- * SIGKILLs a successor that is still booting. On Windows CPython's `execv`
- * starts a new process and exits the old one, so the supervisor sees its child
- * exit, drops it, and quitting the app no longer stops the gateway. Stopping
- * and respawning here keeps the child, its liveness monitor and its quit stop
- * owned by the supervisor throughout.
+ * SIGKILLs a successor that is still booting. Stopping and respawning here
+ * disarms it for that time. (On Windows that endpoint leaves the new start to
+ * this app too: RESTART_EXIT_CODE in gateway-supervisor.js.)
  *
  * Only a gateway this app spawned and still runs is restarted, and only from
  * the main window while it is connected to it (an armed liveness monitor). An

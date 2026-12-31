@@ -556,6 +556,13 @@ def _refuse_ineligible_creator(
         raise SessionControlError(
             "app-scoped sessions cannot create sessions", code="app_scoped_caller"
         )
+    from kiro_crew.remote_turn import is_turn
+
+    if is_turn(getattr(caller_slot, "key", "")):
+        # A Bot's worker opens in the Bot's own mode, and a revoke does not end it.
+        raise SessionControlError(
+            "a remote credential's turn cannot create sessions", code="remote_credential_caller"
+        )
     if (refusal := _app_owned_cron_refusal(state, getattr(caller_slot, "key", ""))) is not None:
         # The same confinement, reached through an app's cron rather than its
         # session -- a cron tab carries no ``_app`` tag for the check above to
@@ -1022,6 +1029,10 @@ def _check_caller_slot_fields(
         raise deny("caller session is no longer open", "caller_gone")
     if getattr(caller_slot, "_app", ""):
         raise deny("app-scoped sessions cannot control other sessions", "app_scoped_caller")
+    from kiro_crew.remote_turn import is_turn
+
+    if is_turn(getattr(caller_slot, "key", "")):  # a revoke does not end the peer
+        raise deny("a remote credential's turn cannot control sessions", "remote_credential_caller")
     if getattr(caller_slot, "memory_mode", "persistent") != "persistent":
         raise deny(
             "incognito and temporary sessions cannot control other sessions",

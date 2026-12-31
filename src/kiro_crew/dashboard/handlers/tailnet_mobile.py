@@ -543,7 +543,7 @@ def _guard(request: web.Request) -> web.Response | None:
     "local-app")``, i.e. an OWNER-subject credential, and ``local-app`` is itself
     in ``_LOCAL_DASHBOARD_OWNER_SUBJECTS``. Without this gate any allowed
     messaging user could trade their own scoped session for an owner one — a
-    privilege escalation, not merely an over-broad surface. ``core_local_token.py``'s
+    privilege escalation, not merely an over-broad surface. ``local_secret_routes.py``'s
     identical mint is gated by loopback + a local-secret HMAC; this endpoint is
     reachable over the tailnet, so it needs the owner claim instead.
     ``is_host_owner_dashboard_request`` is reused rather than re-derived: a second
@@ -946,9 +946,10 @@ async def api_tailnet_mobile_publish(request: web.Request) -> web.Response:
                 "ok": False,
                 "code": "failed",
                 "detail": (
-                    "This gateway could not tell which port it is serving on, so it "
-                    "refused to publish — `tailscale serve` would expose whatever "
-                    "holds the port it guessed."
+                    (
+                        "This gateway could not tell which port it serves on and did not "
+                        "publish. Restart the gateway, then set up Phone access again."
+                    )
                 ),
             },
             status=409,
@@ -1069,8 +1070,10 @@ async def api_tailnet_mobile_qr(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "This gateway could not tell which port it is serving on, so it "
-                    "could not confirm the dashboard is reachable — no code was made."
+                    (
+                        "This gateway could not tell which port it serves on. Restart the "
+                        "gateway, then try again."
+                    )
                 ),
                 "code": "unknown_port",
             },
@@ -1285,8 +1288,10 @@ async def api_tailnet_mobile_qr(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "This session has no lifetime left to lend, so no sign-in "
-                    "link can be issued. Sign in again, then scan."
+                    (
+                        "This session has no time left to lend to a sign-in link. Sign in "
+                        "again, then scan."
+                    )
                 ),
                 "code": "caller_session_expired",
             },
@@ -1300,11 +1305,11 @@ async def api_tailnet_mobile_qr(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "This session is tied to this device, so a code made here could "
-                    "only sign in this same device. To sign in another device, open "
-                    "Phone access on the computer the dashboard runs on, through its "
-                    "local address rather than its tailnet name, and scan the code "
-                    "it shows there."
+                    (
+                        "A code made in this session can sign in only this device. To sign in "
+                        "another device, open Phone access on the computer the dashboard runs "
+                        "on through its local address, and scan the code it shows there."
+                    )
                 ),
                 "code": "caller_device_bound",
             },

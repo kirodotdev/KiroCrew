@@ -515,6 +515,7 @@ def test_summary_memo_is_not_stored_for_a_meta_of_empty_strings(state: Dashboard
         ({"role": "error", "ts": "3", "meta": {"kind": "transient_retry"}}, ("1", "3", False)),
         ({"role": "assistant", "ts": "3", "meta": {"kind": "compaction"}}, ("1", "3", False)),
         *(({"role": role, "ts": "3"}, ("1", "3", False)) for role in ("inject", "system", "tool")),
+        ({"role": "notice", "ts": "3", "meta": {"kind": "conversation_reset"}}, ("1", "2", False)),
         ({"role": "user", "content": "next", "ts": "3"}, ("1", "2", False)),
         ({"role": "assistant", "ts": "3", "meta": RECYCLE_NOTICE}, ("1", "2", False)),
     ],
@@ -700,3 +701,17 @@ def test_a_bot_thread_is_unread_only_for_a_row_its_chat_draws(
 def test_a_visible_reply_still_marks_a_bot_thread_unread(state: DashboardState) -> None:
     row = _row_after_tail(state, "member-mate", "More news", None, mode="member")
     assert row["unread_ts"] == _TAIL_TS
+
+
+def test_a_failed_pass_bot_check_falls_back_per_row(
+    state: DashboardState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken() -> Any:
+        raise RuntimeError("facade read failed")
+
+    monkeypatch.setattr("kiro_crew.dashboard.background_tasks.bot_slot_check", broken)
+    state.get_or_create_slot("chat-a")
+    assert any(row["key"] == "chat-a" for row in state.serialize_slots())
+    # Both pass-scoped context vars are reset after the pass.
+    assert slot_row_memo.ROW_MEMO.get() is None
+    assert slots_frame._PASS_BOT_CHECK.get() is None

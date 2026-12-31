@@ -143,6 +143,124 @@ class TestInboundReplayResolvesItsSpoolWhenScheduled:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
+class TestChannelHostOwnerCheck:
+    """A channel server's message is the owner's only for Slack's saved owner id."""
+
+    @staticmethod
+    async def _handed_check(monkeypatch, tmp_path):
+        """The owner check the gateway hands the channel host at start."""
+        from kiro_crew.channel_host import boot
+        from kiro_crew.messaging import inbound_spool
+
+        handed: list = []
+
+        async def _start(orch, permitted, is_owner):
+            handed.append(is_owner)
+
+        async def _no_replay(*, transports, path=None, now=None):
+            return inbound_spool.ReplayReport()
+
+        monkeypatch.setattr(boot, "start_channel_host", _start)
+        monkeypatch.setattr(inbound_spool, "replay_spooled", _no_replay)
+        monkeypatch.setattr(gw, "_channel_transport_permitted", lambda member: False)
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "boot-home"))
+        orch = _make_orchestrator()
+        await orch._start_channel_transports()
+        await await_until(orch._inbound_replay_task)
+        (check,) = handed
+        return check
+
+    @pytest.mark.asyncio
+    async def test_the_host_is_handed_slack_s_owner_id_and_no_other(self, monkeypatch, tmp_path):
+        # The built-in Slack's own owner check answers, from the id it holds.
+        from kiro_crew.slack import handler as slack_handler
+
+        monkeypatch.setattr(slack_handler, "_owner_id", "W0OWNER11")
+        # The built-in Slack signed in to workspace T0HOME, outside an organization.
+        from kiro_crew.slack import enterprise
+
+        monkeypatch.setattr(enterprise, "_validated_team_id", "T0HOME")
+        monkeypatch.setattr(enterprise, "_validated_enterprise_id", "")
+        monkeypatch.setattr(enterprise, "_workspace_connected", True)
+        check = await self._handed_check(monkeypatch, tmp_path)
+
+        def is_owner(member: str, user_id: str, workspace: str = "T0HOME") -> bool:
+            # An entry that names no owner of its own: the built-in path alone.
+            return check(member, user_id, workspace, "")
+
+        assert is_owner("slack", "W0OWNER11")
+        # One member's id under Slack's other prefix, as the built-in Slack reads it.
+        assert is_owner("slack", "U0OWNER11")
+        assert not is_owner("slack", "U0OTHER22")
+        assert not is_owner("telegram", "W0OWNER11")
+        # The same id in another workspace, or from a server that proved none, is
+        # another person's.
+        assert not is_owner("slack", "W0OWNER11", "T0ELSEWHERE")
+        assert not is_owner("slack", "W0OWNER11", "")
+        # Inside an organization the organization is what both sides name.
+        monkeypatch.setattr(enterprise, "_validated_enterprise_id", "E0ORG")
+        assert is_owner("slack", "W0OWNER11", "E0ORG") and not is_owner("slack", "W0OWNER11")
+        # No built-in Slack connected: the gateway knows no workspace, so nobody.
+        monkeypatch.setattr(enterprise, "_validated_enterprise_id", "")
+        monkeypatch.setattr(enterprise, "_validated_team_id", "")
+        assert not is_owner("slack", "W0OWNER11", "") and not is_owner("slack", "W0OWNER11")
+        monkeypatch.setattr(enterprise, "_validated_team_id", "T0HOME")
+        # The workspace passed ``auth.test`` but that Slack's connection is not up.
+        monkeypatch.setattr(enterprise, "_workspace_connected", False)
+        assert not is_owner("slack", "W0OWNER11")
+        monkeypatch.setattr(enterprise, "_workspace_connected", True)
+        # Read per message: a claim made since the start counts, and the old id stops.
+        monkeypatch.setattr(slack_handler, "_owner_id", "U0CLAIMED3")
+        assert is_owner("slack", "U0CLAIMED3") and not is_owner("slack", "W0OWNER11")
+        # No owner id saved names nobody, an empty sender id included.
+        monkeypatch.setattr(slack_handler, "_owner_id", "")
+        assert not is_owner("slack", "") and not is_owner("slack", "W0OWNER11")
+        # Only the leading U or W is read as the other; the rest must be the same.
+        monkeypatch.setattr(slack_handler, "_owner_id", "W0AWB")
+        assert is_owner("slack", "U0AWB")
+        assert not is_owner("slack", "W0AUB") and not is_owner("slack", "U0AUB")
+        monkeypatch.setattr(slack_handler, "_owner_id", "U")
+        assert not is_owner("slack", "") and not is_owner("slack", "W1")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("built_in", ["none", "same workspace", "another workspace"])
+    async def test_an_entry_s_own_owner_id_names_the_owner_in_its_proven_workspace(
+        self, monkeypatch, tmp_path, built_in
+    ):
+        """A Bot with only its own Slack app: the owner id on the Bot's card names the
+        owner in the workspace that app's token proved, whatever the built-in Slack."""
+        from kiro_crew.slack import enterprise
+        from kiro_crew.slack import handler as slack_handler
+
+        monkeypatch.setattr(slack_handler, "_owner_id", "W0BUILTIN1" if built_in != "none" else "")
+        monkeypatch.setattr(
+            enterprise,
+            "_validated_team_id",
+            {"none": "", "same workspace": "T0BOT", "another workspace": "T0HOME"}[built_in],
+        )
+        monkeypatch.setattr(enterprise, "_validated_enterprise_id", "")
+        monkeypatch.setattr(enterprise, "_workspace_connected", built_in != "none")
+        check = await self._handed_check(monkeypatch, tmp_path)
+
+        def is_owner(user_id: str, entry_owner: str = "U0BOTOWNER", workspace: str = "T0BOT"):
+            return check("slack", user_id, workspace, entry_owner)
+
+        assert is_owner("U0BOTOWNER")
+        # One member under Slack's other prefix, as the built-in path reads it.
+        assert is_owner("W0BOTOWNER")
+        assert not is_owner("U0OTHER22")
+        # The server proved no workspace: nobody.
+        assert not is_owner("U0BOTOWNER", workspace="")
+        # Unset or malformed: nobody, a bot id and a workspace id included.
+        for bad in ("", "U", "u0botowner", "B0BOTOWNER", "T0BOT", " U0BOTOWNER", "*"):
+            assert not is_owner(bad, entry_owner=bad)
+            assert not is_owner("U0BOTOWNER", entry_owner=bad)
+        # Another chat app's entry: nobody.
+        assert not check("telegram", "U0BOTOWNER", "T0BOT", "U0BOTOWNER")
+        # Inside an organization a W id names one member org-wide.
+        assert is_owner("W0BOTOWNER", entry_owner="W0BOTOWNER", workspace="E0ORG")
+
+
 class TestConnectSlackResilience:
     """A failing Slack socket-mode connect must fall back to dashboard-only."""
 
@@ -170,6 +288,36 @@ class TestConnectSlackResilience:
         # Must NOT raise — gateway continues in dashboard-only mode.
         assert await orch._connect_slack() is False
         assert "dashboard-only" in capsys.readouterr().out
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "outcome", ["connects", "connect fails", "denied by policy", "disabled"]
+    )
+    async def test_a_workspace_that_passed_auth_test_is_named_only_once_the_socket_connects(
+        self, monkeypatch, outcome
+    ):
+        """Startup's ``auth.test`` passes and caches the workspace; the Socket Mode
+        connect then fails, is refused or never runs. Nothing may match an id against
+        that workspace: a channel server's owner check and every other reader of
+        ``validated_workspace`` get none."""
+        from kiro_crew.slack import enterprise
+
+        monkeypatch.setattr(enterprise, "_validated_team_id", "T0HOME")
+        monkeypatch.setattr(enterprise, "_validated_enterprise_id", "")
+        # As a connection that was up before this attempt left it.
+        monkeypatch.setattr(enterprise, "_workspace_connected", outcome != "connects")
+        monkeypatch.setattr(
+            gw, "_channel_transport_permitted", lambda member: outcome != "denied by policy"
+        )
+        orch = _make_orchestrator()
+        orch._socket_client = None if outcome == "disabled" else MagicMock()
+        if orch._socket_client is not None:
+            orch._socket_client.connect = AsyncMock(
+                side_effect=asyncio.TimeoutError if outcome == "connect fails" else None
+            )
+
+        assert await orch._connect_slack() is (outcome == "connects")
+        assert enterprise.validated_workspace() == ("T0HOME" if outcome == "connects" else "")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("connects", [True, False], ids=["connects", "fails"])

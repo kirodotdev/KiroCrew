@@ -30,7 +30,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { forwardRef, useImperativeHandle } from 'react'
-import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act, within, cleanup } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { PierreEditorHandle } from '../pierre'
@@ -535,6 +535,38 @@ describe('MarkdownPanel — diff surface wiring', () => {
     mountPanel({ initialDiffMode: true, content: 'in the buffer\n' })
     fireEvent.click(screen.getByText('Edit'))
     expect(await screen.findByTestId('pierre-editor')).toHaveAttribute('data-diff-split', 'false')
+  })
+})
+
+describe('MarkdownPanel — Line numbers only where it applies (#61011)', () => {
+  const row = () => screen.queryByRole('menuitemcheckbox', { name: /Line numbers/ })
+
+  it('offers no Line numbers row in the rendered Markdown preview', () => {
+    mountPanel()
+    openPanelMenu()
+    expect(screen.getByRole('menuitemcheckbox', { name: /Word wrap/ })).toBeInTheDocument()
+    expect(row()).toBeNull()
+  })
+
+  it('offers it in the Markdown source editor and on a drawn diff', async () => {
+    mountPanel()
+    fireEvent.click(screen.getByText('Edit'))
+    openPanelMenu()
+    expect(row()).not.toBeNull()
+    cleanup()
+    vi.mocked(api.fileDiff).mockResolvedValue({ diff: 'x', original: 'from HEAD\n', status: 'clean' } as never)
+    mountPanel({ initialDiffMode: true, content: 'in the buffer\n' })
+    await screen.findByTestId('pierre-diff')
+    openPanelMenu()
+    expect(row()).not.toBeNull()
+  })
+
+  it('offers no row on an unchanged file in diff mode, which shows a notice', async () => {
+    vi.mocked(api.fileDiff).mockResolvedValue({ diff: '', original: 'same\n', status: 'clean' } as never)
+    mountPanel({ filePath: '/tmp/same.ts', content: 'same\n', initialDiffMode: true })
+    expect(await screen.findByText('No changes in this file')).toBeInTheDocument()
+    openPanelMenu()
+    expect(row()).toBeNull()
   })
 })
 

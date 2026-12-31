@@ -19,10 +19,10 @@ permission mode pinned regardless of what their agent file asked for, an
 rather than Crew's registry, and hooks that reach no channel -- four deliberate,
 defensible rulings, none of them visible before a session runs.
 
-**This declares. It does not enforce.** Per-tool MCP deny is not a requirement on
-every provider: a harness with no per-call deny channel withholds the whole server
-instead, and what it owes a reader is to SAY so before they pick it. Nothing here
-changes what any backend delivers.
+**This declares. It does not enforce.** A per-tool channel of its own is not a
+requirement on every provider: Crew's relay hides the tool where a harness has none, and
+one with neither withholds the whole server. What it owes a reader is to SAY which before
+they pick it. Nothing here changes what any backend delivers.
 
 Derived, not authored
 ---------------------
@@ -197,11 +197,10 @@ class McpAbility:
         """Whether a tool-off here can withhold Crew's OWN servers.
 
         The narrow case of :attr:`costs_whole_server`, and a different fact rather
-        than the same one twice. ``per-call`` refuses per tool on Crew's own servers,
-        so a restriction there costs a third-party server and the session keeps the
-        channel it came from. ``whole-server`` has no per-call identity to match, so a
-        restriction on ``kirocrew-core`` withholds ``kirocrew-core`` -- and that is the
-        case where a session cannot report back.
+        than the same one twice: a reach could cost a third-party server and spare
+        Crew's own, so the session keeps the channel it came from. ``whole-server`` has
+        no per-tool channel at all, so a restriction on ``kirocrew-core`` withholds
+        ``kirocrew-core`` -- and that is the case where a session cannot report back.
 
         One reach, compared here rather than named in a tuple of its own: a table with
         one member and one reader is a generalization nothing asked for. What matters is
@@ -236,14 +235,15 @@ class McpAbility:
         """The servers that keep per-tool deny where a tool-off costs others whole.
 
         Non-empty only on a reach that costs a whole server and spares Crew's own
-        control plane (today ``per-call``): there Crew refuses the call itself on its
-        own servers, by the per-call identity the codex and opencode mirrors attach to
-        exactly ``CONTROL_PLANE_SERVERS``. The names are that same tuple, read from
-        the ``mcp_cleanup`` leaf ``acp.session_mcp`` re-exports it from, so the page
-        never holds a list of its own that could drift from the mirrors.
+        control plane, which no shipped reach does. The names would be exactly
+        ``CONTROL_PLANE_SERVERS``, the tuple the codex and opencode mirrors attach the
+        per-call identity to, read from the ``mcp_cleanup`` leaf ``acp.session_mcp``
+        re-exports it from, so the page never holds a list of its own that could drift
+        from the mirrors.
 
-        Empty everywhere else, and that is two different truths: on ``settings-file``
-        no server is costed whole, and on ``whole-server`` none is spared.
+        Empty everywhere else, and that is two different truths: on ``settings-file``,
+        ``per-call`` and ``relay`` no server is costed whole, and on ``whole-server``
+        none is spared.
         """
         if not self.costs_whole_server or self.costs_control_plane:
             return ()

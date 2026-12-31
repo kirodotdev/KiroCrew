@@ -24,7 +24,6 @@ def _reset_owner_check(_floor_monkeypatch):
     _floor_monkeypatch.setattr(
         "kiro_crew.acp.kas_pin.engine_checks_auto_approvals", lambda _v: True
     )
-    _floor_monkeypatch.setattr("kiro_crew.acp.harness.kas._bundle_route_selected", lambda: True)
     yield
     afm.reset_owner_check()
 
@@ -503,6 +502,125 @@ def test_the_route_refuses_a_channel_slot_and_a_pending_first_turn(monkeypatch, 
     assert app["state"]._approve_for_me_keys == set()
 
 
+def test_a_busy_chat_saves_nothing_before_it_is_refused(monkeypatch):
+    """GPT F3 on 79f5828b: the busy check runs before Approve for me is saved."""
+    from unittest.mock import AsyncMock
+
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard import chat_handlers, mode_scope
+    from kiro_crew.dashboard.chat_api import slot_effort
+    from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
+
+    monkeypatch.setattr(chat_handlers, "deny_session_approval_caller", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat_handlers, "approve_for_me_permitted", lambda: True)
+    monkeypatch.setattr(chat_handlers, "approve_for_me_offered_on", lambda _slot: True)
+    monkeypatch.setattr(chat_handlers, "approve_for_me_refresh_engine_support", lambda: True)
+    monkeypatch.setattr(chat_handlers, "approve_for_me_profile_binds", lambda *_a: False)
+    monkeypatch.setattr(chat_handlers, "_switch_target_busy", lambda *_a: True)
+    monkeypatch.setattr(
+        slot_effort,
+        "_configured_backend_for_slot",
+        AsyncMock(return_value=next(iter(chat_handlers.ACP_BACKENDS_APPROVE_FOR_ME))),
+    )
+    saves = AsyncMock(return_value=True)
+    monkeypatch.setattr(mode_scope, "save_widening", saves)
+    app = _route_app(_ChatSlot("test"))
+
+    async def _run() -> tuple[int, dict]:
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/chat/slots/test/approve-for-me", json={"enabled": True})
+            return resp.status, await resp.json()
+
+    status, body = asyncio.run(_run())
+    assert status == 409 and body["code"] == "turn_in_flight"
+    saves.assert_not_awaited()
+
+
+def test_an_older_approve_for_me_never_overwrites_a_newer_pick(monkeypatch):
+    """GPT F2 on eb2663d1: a pick that began while this one wrote decides the mode."""
+    from unittest.mock import AsyncMock
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard import chat_handlers, mode_scope
+    from kiro_crew.dashboard.chat_api import slot_effort
+    from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
+
+    monkeypatch.setattr(chat_handlers, "deny_session_approval_caller", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat_handlers, "approve_for_me_permitted", lambda: True)
+    monkeypatch.setattr(chat_handlers, "approve_for_me_offered_on", lambda _slot: True)
+    monkeypatch.setattr(chat_handlers, "approve_for_me_refresh_engine_support", lambda: True)
+    monkeypatch.setattr(chat_handlers, "approve_for_me_profile_binds", lambda *_a: False)
+    monkeypatch.setattr(chat_handlers, "_switch_target_busy", lambda *_a: False)
+    monkeypatch.setattr(
+        slot_effort,
+        "_configured_backend_for_slot",
+        AsyncMock(return_value=next(iter(chat_handlers.ACP_BACKENDS_APPROVE_FOR_ME))),
+    )
+    monkeypatch.setattr(mode_scope, "save_widening", AsyncMock(return_value=True))
+    slot = _ChatSlot("test")
+    app = _route_app(slot)
+
+    async def _apply_while_a_newer_pick_begins(state, **_kw):
+        mode_scope.begin_pick(state, slot, own=True)  # Normal from another tab
+        return web.json_response({"ok": True})
+
+    monkeypatch.setattr(chat_handlers, "apply_approval_mode", _apply_while_a_newer_pick_begins)
+
+    async def _run() -> tuple[int, dict]:
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/chat/slots/test/approve-for-me", json={"enabled": True})
+            return resp.status, await resp.json()
+
+    status, body = asyncio.run(_run())
+    assert status == 409 and body["code"] == "pick_superseded"
+    assert app["state"]._approve_for_me_keys == set()
+
+
+def test_a_raise_after_the_save_releases_the_saved_entry(monkeypatch):
+    """Opus r72: the entry saved before Approve for me takes effect never outlives a raise."""
+    from unittest.mock import AsyncMock
+
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard import chat_handlers, mode_scope
+    from kiro_crew.dashboard.chat_api import slot_effort
+    from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
+
+    monkeypatch.setattr(chat_handlers, "deny_session_approval_caller", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat_handlers, "approve_for_me_permitted", lambda: True)
+    monkeypatch.setattr(chat_handlers, "approve_for_me_offered_on", lambda _slot: True)
+    monkeypatch.setattr(chat_handlers, "approve_for_me_refresh_engine_support", lambda: True)
+    monkeypatch.setattr(chat_handlers, "approve_for_me_profile_binds", lambda *_a: False)
+    monkeypatch.setattr(chat_handlers, "_switch_target_busy", lambda *_a: False)
+    monkeypatch.setattr(
+        slot_effort,
+        "_configured_backend_for_slot",
+        AsyncMock(return_value=next(iter(chat_handlers.ACP_BACKENDS_APPROVE_FOR_ME))),
+    )
+    released: list[int] = []
+
+    async def _saved(state, slots, mode, *, owner_set, pick=None):
+        pick._saved.append(lambda: released.append(1))
+        return True
+
+    monkeypatch.setattr(mode_scope, "save_widening", _saved)
+    monkeypatch.setattr(
+        chat_handlers, "apply_approval_mode", AsyncMock(side_effect=RuntimeError("boom"))
+    )
+    app = _route_app(_ChatSlot("test"))
+
+    async def _run() -> int:
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/chat/slots/test/approve-for-me", json={"enabled": True})
+            return resp.status
+
+    assert asyncio.run(_run()) == 500
+    assert released == [1]
+
+
 def _capture(name: str) -> list[dict[str, Any]]:
     import json
     from pathlib import Path
@@ -556,6 +674,44 @@ def test_a_running_turn_the_owner_did_not_send_holds_it_off(_permitted):
     assert _permitted.owner_allows(_state([idle], keys={"dashboard:1"}), "dashboard:1") is True
 
 
+def test_the_picker_keeps_the_pick_while_a_turn_the_owner_did_not_send_runs(
+    _permitted, monkeypatch
+):
+    """The turn is still judged as Normal: only what the picker shows stays."""
+    from kiro_crew.dashboard import card_send
+
+    monkeypatch.setattr(afm, "engine_supported", lambda: True)
+    wake = _slot("dashboard:1", running=True, owner_sent=False)
+    state = _state([wake], keys={"dashboard:1"})
+    assert _permitted.reads_on(state, "dashboard:1") is False
+    assert _permitted.picker_shows(state, "dashboard:1") is True
+    wake._turn_owner_sent = True
+    with card_send.card_turn("dashboard:1"):
+        assert _permitted.reads_on(state, "dashboard:1") is False
+        assert _permitted.picker_shows(state, "dashboard:1") is True
+
+
+@pytest.mark.parametrize(
+    "slot, state",
+    [
+        ({"trust": True}, {}),
+        ({"reads": True}, {}),
+        ({}, {"yolo": True}),
+        ({}, {"keys": set()}),
+    ],
+)
+def test_the_picker_shows_no_pick_that_does_not_stand(_permitted, monkeypatch, slot, state):
+    monkeypatch.setattr(afm, "engine_supported", lambda: True)
+    held = _state([_slot("dashboard:1", **slot)], **{"keys": {"dashboard:1"}, **state})
+    assert _permitted.picker_shows(held, "dashboard:1") is False
+
+
+def test_the_picker_shows_no_pick_on_an_engine_without_support(_permitted, monkeypatch):
+    monkeypatch.setattr(afm, "engine_supported", lambda: False)
+    held = _state([_slot("dashboard:1")], keys={"dashboard:1"})
+    assert _permitted.picker_shows(held, "dashboard:1") is False
+
+
 def test_a_governance_profile_holds_it_off(_permitted, monkeypatch):
     monkeypatch.setattr(_permitted, "profile_binds", lambda _key, _agent="": True)
     state = _state([_slot("dashboard:1")], keys={"dashboard:1"})
@@ -590,6 +746,8 @@ def test_re_picking_the_mode_it_already_holds_succeeds_during_a_turn(monkeypatch
             return resp.status, await resp.json()
 
     assert asyncio.run(_run()) == (200, {"ok": True, "approve_for_me": True})
+    # The pick is the chat's own even though nothing changed: All chats leaves it be.
+    assert slot._mode_own_pick is True
 
 
 def test_a_task_profile_bound_to_the_slots_agent_holds_it_off(_permitted, monkeypatch):
@@ -784,11 +942,8 @@ def test_the_engine_gate_reads_the_floor_and_an_unknown_version_as_no(monkeypatc
     assert _REAL_GATE("garbage") is False
 
 
-@pytest.mark.parametrize(
-    "bundle, engine, want", [(True, True, True), (False, True, False), (True, False, False)]
-)
-def test_only_crews_own_engine_at_a_checking_version_supports_it(monkeypatch, bundle, engine, want):
-    monkeypatch.setattr("kiro_crew.acp.harness.kas._bundle_route_selected", lambda: bundle)
+@pytest.mark.parametrize("engine, want", [(True, True), (False, False)])
+def test_only_crews_own_engine_at_a_checking_version_supports_it(monkeypatch, engine, want):
     monkeypatch.setattr("kiro_crew.acp.kas_pin.engine_checks_auto_approvals", lambda _v: engine)
     assert afm.refresh_engine_support() is want
     assert afm.engine_supported() is want
@@ -844,6 +999,8 @@ def test_an_engine_seen_approving_on_its_own_is_marked_and_the_turn_cancelled(mo
         afm.audit_classifier_approved(handle, marked)
         while handle._audit_tasks:
             await asyncio.gather(*list(handle._audit_tasks))
+            # A gather of done tasks does not yield; let their discard callbacks run.
+            await asyncio.sleep(0)
 
     asyncio.run(run())
     assert cancels == [1]
@@ -954,8 +1111,10 @@ def test_the_verdict_approves_only_after_the_owner_and_confirm_checks(
     monkeypatch.setattr("kiro_crew.platform.governance.confirm_tools_unknown_now", lambda: False)
     afm._ENGINE_SUPPORT[0] = engine
     monkeypatch.setattr(dafm, "owner_allows", lambda _s, _k: owner)
-    got = tool_approval._approve_for_me_allows(
-        _rung_state(confirm), "dashboard:1", _rung_event(server)
+    got = asyncio.run(
+        tool_approval._approve_for_me_allows(
+            _rung_state(confirm), "dashboard:1", _rung_event(server)
+        )
     )
     assert got is want
 
@@ -1025,6 +1184,21 @@ def test_the_verdict_asks_when_the_owner_check_fails(monkeypatch):
     """Without the owner check the verdict counts for nothing: the normal card shows."""
     record = _afm_turn(monkeypatch, owner_ok=False)
     assert len(record.approval_cards) == 1
+
+
+def test_trust_turned_on_during_the_owner_check_shows_no_card(monkeypatch):
+    from kiro_crew.dashboard import chat_runner  # noqa: F401 - composes tool_approval's names
+    from kiro_crew.dashboard.chat_turn import tool_approval
+
+    async def _trust_meanwhile(state: Any, _key: str, _event: Any) -> bool:
+        for slot in state._slots.values():
+            slot._trust = True
+        return False
+
+    names = tool_approval._decide_permission_request.__globals__
+    monkeypatch.setitem(names, "_approve_for_me_allows", _trust_meanwhile)
+    record = _afm_turn(monkeypatch, owner_ok=True)
+    assert record.approval_cards == []
 
 
 def test_a_kas_shell_call_is_named_by_its_kiro_cli_alias(monkeypatch):

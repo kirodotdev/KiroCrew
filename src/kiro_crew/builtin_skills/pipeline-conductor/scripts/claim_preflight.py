@@ -82,7 +82,9 @@ The six checks, all of them, every call:
                        ``closes_item`` by the same keyword read. BOTH are
                        load-bearing: a PR merged somewhere other than the branch
                        a worker would start from is not coverage, and a PR that
-                       merely MENTIONS the item is not closure.
+                       merely MENTIONS the item is not closure. Nor is one that
+                       merged before the item's last reopen: it carries
+                       ``reopened_after_merge`` and decides nothing.
   3. ``prose_claim``   the body and the NEWEST human comment, scanned for
                        self-claim phrases and for closure requests — over what
                        the author SAYS, with code fences, backtick spans,
@@ -614,8 +616,14 @@ def referencing_prs(repo: str, item: int) -> tuple[list[dict], list[dict], str |
     if error:
         return [], [], error
     numbers: list[int] = []
+    last_reopen = ""
     for entry in data if isinstance(data, list) else []:
-        if not isinstance(entry, dict) or entry.get("event") != "cross-referenced":
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("event") == "reopened":
+            last_reopen = max(last_reopen, str(entry.get("created_at") or ""))
+            continue
+        if entry.get("event") != "cross-referenced":
             continue
         source = entry.get("source")
         issue = source.get("issue") if isinstance(source, dict) else None
@@ -685,6 +693,12 @@ def referencing_prs(repo: str, item: int) -> tuple[list[dict], list[dict], str |
         hit["closes_item"] = claims_closure(closing_re, detail.get("title"), detail.get("body"))
         if detail.get("merged"):
             hit["merge_commit_sha"] = detail.get("merge_commit_sha")
+            # Merge time only; landing is not checked here. Both stamps are
+            # the forge's UTC ISO form, so they order as strings. A tie or a
+            # missing merge time counts as reopened: the item stays open.
+            hit["reopened_after_merge"] = bool(last_reopen) and (
+                str(detail.get("merged_at") or "") <= last_reopen
+            )
             merged_prs.append(hit)
         elif detail.get("state") == "open":
             open_prs.append(hit)
@@ -744,9 +758,13 @@ def annotate_landed(merged: list[dict], repo_dir: str | None, default_branch: st
     merged PR that merely MENTIONS the item cannot reach rule 1 whatever its
     ancestry, so letting its unanswerable ancestry return an error made the
     whole check UNKNOWN over a fact that could not have changed the verdict. An
-    error is reserved for a question whose answer matters.
+    error is reserved for a question whose answer matters. A PR the item was
+    reopened after is left out for the same reason: with no ``landed`` it never
+    reaches rule 1, so it cannot close the reopened item again.
     """
-    claiming = [hit for hit in merged if hit.get("closes_item")]
+    claiming = [
+        hit for hit in merged if hit.get("closes_item") and not hit.get("reopened_after_merge")
+    ]
     if not claiming:
         return None
     if repo_dir is None:

@@ -997,6 +997,28 @@ class TestRestFallbackOnRateLimit:
         assert result.observation.reason_code == "provider_rate_limited"
         assert runner.rest_paths == [_REST_PULL_REQUEST_PATH]
 
+    def test_without_a_sign_in_rest_answers_and_a_refusal_names_the_sign_in(self) -> None:
+        """GitHub's body for such a caller has no ``errors`` list, only the message."""
+        words = (
+            "API rate limit exceeded. (But here's the good news: Authenticated requests get a "
+            "higher rate limit. Check out the documentation for more details.)"
+        )
+        rest = _rest_board()
+
+        def runner(argv: Sequence[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            if argv[2] in rest:
+                return _completed(rest[argv[2]])
+            return _completed({"message": words}, returncode=1, stderr=f"gh: {words} (HTTP 403)")
+
+        provider = GitHubPullRequestProvider(resolver=lambda: "/trusted/bin/gh", runner=runner)
+
+        assert _probe_one(provider).observation.status is MonitorObservationStatus.PENDING
+
+        rest.clear()
+        refused = _probe_one(provider).observation
+        assert refused.provider_error is ProviderErrorKind.RATE_LIMITED
+        assert refused.reason_code == "provider_authentication"
+
     def test_a_refused_fallback_status_read_keeps_the_retryable_rate_limit(self) -> None:
         """The same rule for the status read: a REST 404 there must not retire the watch."""
 

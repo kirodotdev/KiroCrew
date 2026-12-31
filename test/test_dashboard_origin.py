@@ -95,6 +95,27 @@ class TestBuildAllowedOrigins:
         assert "http://localhost:5476" in origins
         assert "http://kirocrew.localhost:5476" in origins
 
+    def test_the_pod_link_origin_is_floor_no_policy_refuses(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A pod serves the link the gateway hands out for it (``pod_link_origin``),
+        on its own port only, whatever a ``dashboard_origins`` policy says. A gateway
+        that is not a pod does not."""
+        from kiro_crew.dashboard import urls
+
+        monkeypatch.setattr(urls, "origin_permitted", lambda *_a, **_k: False)
+        monkeypatch.delenv("KIROCREW_POD", raising=False)
+        assert urls.pod_link_origin(18423) not in build_allowed_origins(18423, local_only=True)
+        assert urls.pod_link_origin(18423) not in urls.origin_floor(18423, "")
+        monkeypatch.setenv("KIROCREW_POD", "1")
+        origins = build_allowed_origins(18423, local_only=True)
+        assert urls.pod_link_origin(18423) == "http://kc-pod-18423.localhost:18423"
+        assert urls.pod_link_origin(18423) in origins
+        assert urls.pod_link_origin(18423) in urls.origin_floor(18423, "")
+        hosts = urls.build_allowed_hosts(origins)
+        assert "kc-pod-18423.localhost" in hosts
+        assert "kc-pod-18424.localhost" not in hosts
+
     def test_configured_host_adds_http_with_port(self) -> None:
         origins = build_allowed_origins(5476, local_only=True, configured_host="myhost")
         assert "http://myhost:5476" in origins
@@ -1125,6 +1146,131 @@ class TestBuildHostCanonicalRedirect:
             assert loc.port == 7777  # port preserved
             assert loc.path == "/chat"  # path preserved
             assert "view=split" in loc.query  # query preserved
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("host", ["127.0.0.1:7777", "localhost:7777"])
+    @pytest.mark.parametrize("cookie", ["", "mc_token_7777=opaque"])
+    @pytest.mark.parametrize(
+        "path,destination",
+        [
+            ("/embed", "iframe"),
+            ("/embed/confirm", "document"),
+            ("/embed/approval", "document"),
+            ("/embed/embed.js", "script"),
+            ("/embed/sign-in.js", "script"),
+            ("/embed/confirm.js", "script"),
+            ("/embed/embed.css", "style"),
+        ],
+    )
+    async def test_embed_frame_and_popups_stay_on_the_same_origin(
+        self, host, cookie, path, destination
+    ) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard.server import build_host_canonical_redirect
+
+        async def _origin(request: web.Request) -> web.Response:
+            return web.Response(text=str(request.url.origin()))
+
+        app = web.Application(middlewares=[build_host_canonical_redirect("localhost")])
+        app.router.add_get(path, _origin)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(
+                path,
+                headers={"Host": host, "Sec-Fetch-Dest": destination, "Cookie": cookie},
+                allow_redirects=False,
+            )
+            assert (response.status, response.headers.get("Location"), await response.text()) == (
+                200,
+                None,
+                f"http://{host}",
+            )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "path", ["/embed/sessions", "/embed/chat/x", "/embed/settings", "/embed/sign-in/"]
+    )
+    async def test_embed_dashboard_routes_keep_canonical_redirect(self, path) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard.server import build_host_canonical_redirect
+
+        async def _ok(_request: web.Request) -> web.Response:
+            return web.Response(text="ok")
+
+        app = web.Application(middlewares=[build_host_canonical_redirect("localhost")])
+        app.router.add_get(path, _ok)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(
+                path,
+                headers={"Host": "127.0.0.1:7777", "Sec-Fetch-Dest": "document"},
+                allow_redirects=False,
+            )
+            assert response.status == 302
+            assert response.headers["Location"] == f"http://localhost:7777{path}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["GET", "HEAD"])
+    @pytest.mark.parametrize("path", ["/embed/confirm", "/embed/approval"])
+    async def test_embed_popup_with_query_is_not_redirected(self, method, path) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard.server import build_host_canonical_redirect
+
+        async def _ok(_request: web.Request) -> web.Response:
+            return web.Response(text="ok")
+
+        app = web.Application(middlewares=[build_host_canonical_redirect("localhost")])
+        app.router.add_get(path, _ok)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.request(
+                method,
+                path + "?approval=apr_1",
+                headers={"Host": "127.0.0.1:7777", "Sec-Fetch-Dest": "document"},
+                allow_redirects=False,
+            )
+            assert (response.status, response.headers.get("Location")) == (200, None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cookie", ["", "mc_token_7777=opaque"])
+    async def test_embed_sign_in_follows_the_session_host(self, cookie) -> None:
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard.server import build_host_canonical_redirect
+
+        async def _ok(_request: web.Request) -> web.Response:
+            return web.Response(text="ok")
+
+        path = "/embed/sign-in?approval=apr_1&from=http%3A%2F%2F127.0.0.1%3A7777"
+        app = web.Application(middlewares=[build_host_canonical_redirect("localhost")])
+        app.router.add_get("/embed/sign-in", _ok)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(
+                path,
+                headers={
+                    "Host": "127.0.0.1:7777",
+                    "Sec-Fetch-Dest": "document",
+                    "Cookie": cookie,
+                },
+                allow_redirects=False,
+            )
+            assert response.status == (200 if cookie else 302)
+            if cookie:
+                assert response.headers.get("Location") is None
+            else:
+                from yarl import URL
+
+                target = URL(response.headers["Location"])
+                assert target.origin() == URL("http://localhost:7777")
+                assert target.path == "/embed/sign-in"
+                assert dict(target.query) == {
+                    "approval": "apr_1",
+                    "from": "http://127.0.0.1:7777",
+                }
 
     @pytest.mark.asyncio
     async def test_credential_bearing_nav_is_served_not_redirected(self) -> None:

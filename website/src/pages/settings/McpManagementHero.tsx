@@ -30,10 +30,10 @@ import {
   type CurrentLaunch,
   detailsWhyKey,
   DOCS_URL,
-  gibNumber,
   launchDiff,
   launchIsApprovable,
   type LaunchRefusal,
+  memorySize,
   withCurrentLaunch,
 } from './mcpManagementModel'
 import { RefusalLaunch, SHARE_BUTTON_CLASS } from './McpManagementLaunchReview'
@@ -51,8 +51,14 @@ export const SHARING_ANCHOR_ID = 'mcp-sharing'
 /** Set once sharing has been turned on here, so the diagram stops showing by default. */
 export const SHARE_DIAGRAM_SEEN_KEY = 'kirocrew.mcp.shareDiagramSeen'
 
-function gib(bytes: number): string {
-  return fmtNumber(gibNumber(bytes), { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+function memoryText(bytes: number, approx = false): string {
+  const size = memorySize(bytes)
+  if (size.unit === 'mb') {
+    const value = fmtNumber(size.value, { maximumFractionDigits: 0, useGrouping: false })
+    return i18nT(approx ? 'pages.mcpManagement.mb_value_approx' : 'pages.mcpManagement.mb_value', { value })
+  }
+  const value = fmtNumber(size.value, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+  return i18nT(approx ? 'pages.mcpManagement.gb_value_approx' : 'pages.mcpManagement.gb_value', { value })
 }
 
 /** The page-wide switch, drawn larger than a row's, with its own name. */
@@ -253,7 +259,7 @@ export function SharingHero({
               {i18nT('pages.mcpManagement.using_now')}
             </dt>
             <dd className="m-0 font-mono text-[22px] font-semibold tabular-nums text-[var(--text)]">
-              {i18nT('pages.mcpManagement.gb_value', { value: gib(now) })}
+              {memoryText(now)}
             </dd>
           </div>
           {showWithSharing && (
@@ -266,7 +272,7 @@ export function SharingHero({
                   {i18nT('pages.mcpManagement.with_sharing')}
                 </dt>
                 <dd className="m-0 font-mono text-[22px] font-semibold tabular-nums text-[var(--accent)]">
-                  {i18nT('pages.mcpManagement.gb_value_approx', { value: gib(withSharing) })}
+                  {memoryText(withSharing, true)}
                 </dd>
               </div>
             </>

@@ -135,3 +135,53 @@ test("an uninterpretable shown-id tears down rather than keeping an orphan", () 
     assert.strictEqual(hostDisabledMeansTeardown(bad, true), true, `${JSON.stringify(bad)}`);
   }
 });
+
+test("a record whose five windows were left out for this caller is the built-in pet's to draw", () => {
+  // What a gateway answers a shell that announces no window level: no key in the manifest.
+  const short = [{ name: "mochi", enabled: true, manifest: { name: "mochi" }, desktopLeftOut: { needsWindowLevel: 2, desktop: { windows: [] } } }];
+  assert.strictEqual(localMochiState(short), "enabled");
+  assert.strictEqual(parseMochiEnabled(short), true);
+  // The same record to a shell that announces the level: the window host's, here and there.
+  const windows = ["pet", "panel", "settings", "avatar", "snip"].map((id) => ({ id, entry: `desktop/${id}.mjs`, kind: "panel" }));
+  const whole = [{ name: "mochi", enabled: true, manifest: { name: "mochi", desktop: { windows } } }];
+  assert.strictEqual(localMochiState(whole), "hosted");
+  assert.strictEqual(parseMochiEnabled(whole), false);
+});
+
+test("Mochi asks its own gateway with the window level, and a crew's as a shell that draws the pet itself", async () => {
+  // index.js needs Electron to load, so its two reads are cut out and run with a stand-in http.
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const src = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
+  const cut = (marker) => {
+    const start = src.indexOf(marker);
+    assert.ok(start !== -1, `${marker} must stay in index.js`);
+    return src.slice(start, src.indexOf("\n}", start) + 2);
+  };
+  const asked = [];
+  const http = {
+    request(url) {
+      asked.push(url);
+      const req = { on(event, cb) { if (event === "error") setImmediate(cb); return req; }, end() {}, destroy() {} };
+      return req;
+    },
+  };
+  const { APP_LIST_PATH } = require("../../app-window-host-rules");
+  const run = vm.runInNewContext(
+    `${cut("async function remoteMochiEnabled(")}\n${cut("async function mochiEnabledState(")}\n({ remoteMochiEnabled, mochiEnabledState })`,
+    {
+      http, requestGateway: http.request, APP_LIST_PATH, BACKEND_URL: "http://localhost:5476", encodeURIComponent, Date,
+      remoteEnabledCache: new Map(), REMOTE_ENABLED_TTL_MS: 0, remoteEnabledState: (v) => v, probeLog() {},
+      gatewayToken: async () => ({ value: "tok" }),
+      withGatewayAuth: (url, auth) => ({ url: `${url}&token=${auth.value}`, headers: {} }),
+    },
+  );
+  await run.mochiEnabledState();
+  await run.remoteMochiEnabled("crew-2", 7801, "their");
+  assert.deepStrictEqual(asked, [
+    "http://localhost:5476/api/apps?window_level=2&token=tok",
+    // No level: a crew whose Mochi declares five windows still answers "on", without them.
+    "http://localhost:7801/api/apps?token=their",
+  ]);
+});

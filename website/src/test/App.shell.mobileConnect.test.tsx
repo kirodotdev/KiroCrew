@@ -3,13 +3,13 @@
  * kinds this build can draw count, the dialog's body is the lazy chunk, and any
  * navigation — or a refresh that leaves nothing drawable — closes it.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useMobileConnect, MobileConnectDialog } from '../components/mobileConnect'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
-import { refreshOnce, __resetRefreshOnceForTests } from '../api/refreshOnce'
+import { refreshOnce, RENEWAL_WAIT_MS, __resetRefreshOnceForTests } from '../api/refreshOnce'
 
 vi.mock('../components/MobileConnectModal', () => ({
   MobileConnectBody: ({ kinds, onClose }: { kinds: string[]; onClose: () => void }) => (
@@ -105,6 +105,32 @@ describe('useMobileConnect, a first read refused because the sign-in ran out', (
     // Held: a second read sent now would carry the same lapsed sign-in.
     expect(methods).toHaveBeenCalledTimes(1)
 
+    await act(async () => { renewed(200) })
+    await waitFor(() => expect(result.current.hasRenderableMobileConnect).toBe(true))
+    expect(methods).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads the methods once more when the renewal it stopped waiting on answers after the wait', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => { vi.useRealTimers() })
+    let renewed: (status: number) => void = () => {}
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { renewed = status => resolve(new Response('{}', { status })) })))
+    const methods = vi.spyOn(api, 'mobileConnectMethods')
+      .mockImplementationOnce(() => { void refreshOnce(); return Promise.reject(new ApiError(403, 'Token required', '', true)) })
+      .mockResolvedValue({ methods: [{ id: 'a', kind: 'login_link' }] } as never)
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { result } = renderHook(() => useMobileConnect('k'), {
+      wrapper: ({ children }: { children: React.ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    })
+    await waitFor(() => expect(methods).toHaveBeenCalledTimes(1))
+    await act(async () => { await vi.advanceTimersByTimeAsync(RENEWAL_WAIT_MS) })
+    // Read off the cache: the hook re-renders only for the fields its render reads.
+    await waitFor(() => expect(client.getQueryState(['mobile-connect-methods'])?.status).toBe('error'))
+    expect(result.current.hasRenderableMobileConnect).toBe(false)
+    expect(methods).toHaveBeenCalledTimes(1)
+
+    // No retry and no banner: only that renewal's late answer can bring the row back.
     await act(async () => { renewed(200) })
     await waitFor(() => expect(result.current.hasRenderableMobileConnect).toBe(true))
     expect(methods).toHaveBeenCalledTimes(2)

@@ -53,6 +53,16 @@ describe('firstChatFallback', () => {
     expect(firstChatFallback([others, row('d', person(OWNER_ALT))], new Set([ME, OWNER_ALT]))?.key).toBe('d')
   })
 
+  it('opens the newest chat while the gateway still brings chats back, whatever came first', () => {
+    const at = (key: string, last_turn_ts: string, more: Partial<ChatSlot> = {}) => ({ ...row(key), last_turn_ts, ...more })
+    const older = at('older', '2026-01-02T00:00:00Z')
+    const newer = at('newer', '2026-01-03T00:00:00Z')
+    expect(firstChatFallback([older, newer], null)?.key).toBe('older')
+    expect(firstChatFallback([older, { ...newer, restoring: true }], null)?.key).toBe('newer')
+    expect(firstChatFallback([{ ...older, restoring: true }, newer], null)?.key).toBe('newer')
+    expect(firstChatFallback([older, { ...newer, ...row('newer', person(OTHER)), restoring: true }], new Set([ME]))?.key).toBe('older')
+  })
+
   it('names no row when only other people\'s rows are left', () => {
     expect(firstChatFallback([others, row('x2', person('p_third'))], new Set([ME]))).toBeUndefined()
     expect(firstChatFallback([], new Set([ME]))).toBeUndefined()

@@ -392,6 +392,18 @@ describe('AboutPanel with a pending agent request', () => {
     expect(bridge.install).not.toHaveBeenCalled()
   })
 
+  it('a full disk is told as what to do, on the request card and the update card', async () => {
+    vi.spyOn(api, 'dismissUpdateArm').mockResolvedValue({ ok: true, armed: false, dismissed: true })
+    const { bridge, client } = setup(REQUEST, { state: 'found', version: '0.6.0' })
+    fireEvent.click(await screen.findByTestId('agent-update-request-install'))
+    await waitFor(() => expect(bridge.download).toHaveBeenCalledTimes(1))
+    await pushUpdateState(client, { state: 'downloading', version: '0.6.0', stage: 'preparing' })
+    expect(screen.getByTestId('agent-update-request-install')).toBeDisabled()
+    await pushUpdateState(client, { state: 'error', phase: 'download', code: 'disk-space', message: 'full', version: '0.6.0' })
+    expect(screen.getByTestId('update-download-error').textContent).toMatch(/^An update needs about 2 GB of free disk space\. Make room, then retry\./)
+    expect(document.body.textContent).not.toMatch(/Download failed/)
+  })
+
   /**
    * Click Install with nothing found, let the click's IPC answer, and push the
    * check the main process runs for it first.

@@ -413,7 +413,10 @@ def _op_request(body: dict[str, Any], slot_app: str) -> Any:
     app["state"] = SimpleNamespace(
         _slots={"app-tunes-1": SimpleNamespace(_app=slot_app)}, get_slot=lambda _name: None
     )
-    req = make_mocked_request("POST", "/api/browser/op", app=app)
+    # The browser tool sends its body key as the X-Session-Key header too.
+    key = body.get("session_key")
+    headers = {"X-Session-Key": key} if key else {}
+    req = make_mocked_request("POST", "/api/browser/op", app=app, headers=headers)
     req["internal_auth"] = True
     req._read_bytes = json.dumps(body).encode()
     return req
@@ -593,6 +596,8 @@ class _MediaTab:
         self.helpers.append(name)
         if name == "current_tab":
             return {"targetId": "T1", "url": self.url}
+        if name == "landing_url":
+            return [self.url]
         if name == "click":
             self.clicked += 1
             return {}

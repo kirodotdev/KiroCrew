@@ -72,9 +72,9 @@ describe('Connections UI gate', () => {
 
 describe('the launched card set', () => {
   it('withholds a vendor-approval-pending provider whatever its gate says', () => {
-    // Figma is tier 3: the vendor admits clients from a waitlist, so no
+    // Canva is tier 3: the vendor allow-lists each client's redirect URI, so no
     // per-install action can make its card useful. Hidden, not instructed.
-    expect(CONNECTION_PROVIDERS.map(provider => provider.slug)).not.toContain('figma')
+    expect(CONNECTION_PROVIDERS.map(provider => provider.slug)).not.toContain('canva')
   })
 
   it('shows a pre-registered provider even before its launch gate passes', () => {

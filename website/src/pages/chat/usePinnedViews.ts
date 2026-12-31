@@ -3,6 +3,7 @@ import {
   PINNED_VIEWS, takePlainPanelShow,
   type usePanelTabs, type ViewKind,
 } from '../../hooks/usePanelTabs'
+import { pinnedEditionPanelTabs } from '../../hooks/panelTabRegistry'
 import './pinnedViews.css'
 
 /** Summary, pinned ahead of the permanent block by Pin Summary. A module
@@ -44,7 +45,7 @@ export function usePinnedViews({ tabsCtl, slot, panelHidden, pinSummary, summary
   summaryWithheld: boolean
   /** a conductor mode chat (root or crew member): Crew pinned first. */
   crewFirst?: boolean
-}): { pinnedViews: readonly ViewKind[]; summaryPinned: boolean } {
+}): { pinnedViews: readonly string[]; summaryPinned: boolean } {
   const { tabs, syncPinned, openView } = tabsCtl
   const pinAllowed = pinSummary && !summaryWithheld
   // Summary ahead of the block is the shape only a reconcile that pinned it
@@ -60,6 +61,10 @@ export function usePinnedViews({ tabsCtl, slot, panelHidden, pinSummary, summary
   useEffect(() => {
     if (shownSlot && landsOnSummary && takePlainPanelShow(shownSlot)) openView('summary', { automatic: true })
   }, [shownSlot, landsOnSummary, openView])
-  const pinnedViews = useMemo(() => [...leading, ...PINNED_VIEWS], [leading])
+  // Pinned edition tabs (`registerPanelTabs`) follow the block; `syncPinned` keeps them there.
+  const pinnedViews = useMemo<readonly string[]>(
+    () => [...leading, ...PINNED_VIEWS, ...pinnedEditionPanelTabs().map(d => d.kind)],
+    [leading],
+  )
   return { pinnedViews, summaryPinned }
 }

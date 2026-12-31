@@ -98,6 +98,7 @@ def test_coercion_repairs_types_and_drops_non_entries() -> None:
             "key": "",
             "region": "",
             "models": ["a"],
+            "headers": {},
         }
     ]
     assert sp.coerce_strands_providers({"id": "x"}) == []

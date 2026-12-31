@@ -5,6 +5,7 @@ Properties 18, 19: Storage key isolation and key validation.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -705,3 +706,133 @@ class TestAppStorageDeviceSetIsShared:
 
         for stem in sorted(WINDOWS_DEVICE_STEMS):
             assert not app_storage_mod._key_is_filename_safe(stem), stem
+
+
+def _symlink_or_skip(link: Path, target: Path, *, to_dir: bool = False) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=to_dir)
+    except (OSError, NotImplementedError):
+        pytest.skip("creating a symlink needs privilege on this host")
+
+
+class TestAppStorageListsOnlyFiles:
+    """``list_keys`` skips an entry that is known not to be a regular file.
+
+    ``get`` and ``delete`` act on a regular file. An entry of another kind that
+    carries a key's name holds no value, so listing it names a key the store
+    cannot read or delete.
+    """
+
+    @pytest.mark.parametrize(("name", "key"), [("probe.json", "probe"), (".enc-%46oo.json", "Foo")])
+    def test_a_directory_with_a_key_name_is_not_listed(
+        self, tmp_path: Path, name: str, key: str
+    ) -> None:
+        storage = AppStorage("test-app", tmp_path)
+        storage.set("real", {"ok": True})
+        (tmp_path / "kv" / name).mkdir()
+        assert storage.get(key) is None
+        assert storage.delete(key) is False
+        assert storage.list_keys() == ["real"]
+
+    def test_a_digest_named_directory_is_skipped_unread(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        storage = AppStorage("test-app", tmp_path)
+        storage.set("real", {"ok": True})
+        (tmp_path / "kv" / f"{app_storage_mod._DIGEST_STEM_PREFIX}00ff.json").mkdir()
+        with caplog.at_level("WARNING", logger=app_storage_mod.__name__):
+            assert storage.list_keys() == ["real"]
+        assert [r for r in caplog.records if r.name == app_storage_mod.logger.name] == []
+
+    @staticmethod
+    def _store_with_a_link_to_no_file(tmp_path: Path, target_kind: str) -> AppStorage:
+        storage = AppStorage("test-app", tmp_path)
+        storage.set("real", {"ok": True})
+        target = tmp_path / "elsewhere"
+        to_dir = target_kind == "directory"
+        if to_dir:
+            target.mkdir()
+        _symlink_or_skip(tmp_path / "kv" / "probe.json", target, to_dir=to_dir)
+        return storage
+
+    @pytest.mark.parametrize("target_kind", ["directory", "missing"])
+    def test_a_link_that_leads_to_no_file_is_not_listed(
+        self, tmp_path: Path, target_kind: str
+    ) -> None:
+        storage = self._store_with_a_link_to_no_file(tmp_path, target_kind)
+        assert storage.get("probe") is None
+        assert storage.list_keys() == ["real"]
+
+    @pytest.mark.skipif(os.name == "nt", reason="a rename replaces a link only on POSIX")
+    @pytest.mark.parametrize("target_kind", ["directory", "missing"])
+    def test_a_key_set_over_a_link_to_no_file_is_listed(
+        self, tmp_path: Path, target_kind: str
+    ) -> None:
+        storage = self._store_with_a_link_to_no_file(tmp_path, target_kind)
+        storage.set("probe", {"v": 1})
+        assert storage.get("probe") == {"v": 1}
+        assert storage.list_keys() == ["probe", "real"]
+
+    def test_a_link_to_a_file_stays_listed(self, tmp_path: Path) -> None:
+        storage = AppStorage("test-app", tmp_path)
+        storage.set("real", {"ok": True})
+        target = tmp_path / "elsewhere.json"
+        target.write_text(json.dumps({"v": "linked"}), encoding="utf-8")
+        _symlink_or_skip(tmp_path / "kv" / "probe.json", target)
+        assert storage.get("probe") == {"v": "linked"}
+        assert storage.list_keys() == ["probe", "real"]
+
+    def test_a_link_loop_as_windows_reports_it_is_not_listed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Windows answers a link that points at itself with error 1921, not ``ELOOP``."""
+        storage = AppStorage("test-app", tmp_path)
+        storage.set("real", {"ok": True})
+        probe = tmp_path / "kv" / "probe.json"
+        probe.write_text("{}", encoding="utf-8")
+        real_stat = Path.stat
+
+        def _stat(path: Path, **kwargs: bool) -> os.stat_result:
+            if path == probe:
+                loop = OSError(errno.EINVAL, "the name of the file cannot be resolved")
+                loop.winerror = 1921
+                raise loop
+            return real_stat(path, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", _stat)
+        assert storage.list_keys() == ["real"]
+
+    @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX directory mode bits")
+    def test_a_key_folder_that_cannot_be_searched_still_lists_its_names(
+        self, tmp_path: Path
+    ) -> None:
+        """A name whose kind cannot be read is kept.
+
+        With read but no search permission the folder lists its names and every
+        ``stat`` in it fails, so nothing says which entries are files.
+        """
+        storage = AppStorage("test-app", tmp_path)
+        storage.set("real", {"ok": True})
+        kv = tmp_path / "kv"
+        kv.chmod(0o400)
+        try:
+            assert storage.list_keys() == ["real"]
+        finally:
+            kv.chmod(0o700)
+
+    @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX directory mode bits")
+    def test_a_link_to_a_file_in_a_folder_that_cannot_be_searched_stays_listed(
+        self, tmp_path: Path
+    ) -> None:
+        """A link whose target cannot be examined is kept: a file may be there."""
+        storage = AppStorage("test-app", tmp_path)
+        storage.set("real", {"ok": True})
+        closed = tmp_path / "closed"
+        closed.mkdir()
+        (closed / "value.json").write_text(json.dumps({"v": 1}), encoding="utf-8")
+        _symlink_or_skip(tmp_path / "kv" / "probe.json", closed / "value.json")
+        closed.chmod(0o600)
+        try:
+            assert storage.list_keys() == ["probe", "real"]
+        finally:
+            closed.chmod(0o700)

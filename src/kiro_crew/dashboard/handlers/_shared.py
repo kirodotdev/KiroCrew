@@ -106,6 +106,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         bounded_json_error_as_exception,
         bounded_json_error_code,
         message_required_error,
+        next_part,
         open_multipart,
         read_bounded_json,
         read_capped_body,
@@ -164,6 +165,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _persisted_session_memory_mode,
         _persisted_session_path,
         _persisted_session_paths,
+        _probe_full_key_transcript,
         _probe_persisted_session,
         _read_memory_mode,
         _read_session_key,
@@ -231,6 +233,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         annotate_skills_with_agents,
         collect_skills_blocking,
         list_kiro_skills,
+        project_adds_no_skills,
         skill_rows_for_globs,
     )
     from kiro_crew.dashboard.handlers._shared_skill_roots import (  # noqa: F401

@@ -18,7 +18,7 @@
  * What the scene table covers:
  *   - shared treatments: rail row + Apps overflow, Badge, StatCard, Slider;
  *   - changed call sites: Display, schedule, comments, jump-to-bottom,
- *     Restart, memory record, AWS metric caption,
+ *     Restart, memory record,
  *     Folder settings colour/tag controls, session colours, Tag manager,
  *     Library colour/no-colour controls, and Crew session colour;
  *   - both FeaturedSpotlight image render paths: full and compact collection;
@@ -186,26 +186,6 @@ const STORE_SECTIONS = [
   ] },
 ]
 
-const AWS_ACCOUNTS = {
-  supported: true,
-  accounts: [{
-    account: '111122223333', name: 'evidence', health: 'ok',
-    profiles: [{ name: 'evidence-readonly', kind: 'sso', region: 'us-west-2', account: '111122223333', default: true, identityOk: true }],
-  }],
-  totals: { accounts: 1, profiles: 1, profilesHealthy: 1 },
-}
-const AWS_DRIVE = {
-  exists: true, bucket: 'hover-evidence', region: 'us-west-2',
-  usage: {
-    bytes: 1024, objects: 1,
-    sections: {
-      drive: { objects: 1, bytes: 1024 },
-      library: { objects: 0, bytes: 0 },
-      backup: { objects: 0, bytes: 0 },
-    },
-  },
-}
-
 const done = async (route, body) => { await json(route, body); return true }
 
 const chatUiApi = async (path, route) => {
@@ -253,23 +233,6 @@ const appStoreApi = async (path, route) => {
   }
   if (path === '/api/apps/registries') return done(route, { registries: [] })
   if (path === '/api/apps') return done(route, [])
-  return false
-}
-
-const awsApi = async (path, route) => {
-  const root = '/api/apps/aws-control'
-  const app = path.startsWith(root) ? path.slice(root.length) : ''
-  if (app === '/accounts') return done(route, AWS_ACCOUNTS)
-  if (path === '/api/aws/consent') {
-    const service = new URL(route.request().url()).searchParams.get('service') || 's3'
-    return done(route, { service, granted: true, region: 'us-west-2', credentialSource: 'profile evidence-readonly', account: '111122223333', identityResolved: true, revokedOnAccountChange: false, grant: { account: '111122223333', region: 'us-west-2', profile: 'evidence-readonly', granted_at: '2026-09-01T00:00:00Z' } })
-  }
-  if (/^\/drive\/[^/]+$/.test(app)) return done(route, AWS_DRIVE)
-  if (/^\/drive\/[^/]+\/list$/.test(app)) return done(route, { folders: [], files: [] })
-  if (/^\/costs\/[^/]+$/.test(app)) return done(route, { monthToDate: 1.25, currency: 'USD', fetchedAt: '2026-09-01T00:00:00Z', fresh: true, consentMissing: false })
-  if (/^\/shares(\/[^/]+)?$/.test(app)) return done(route, { shares: [] })
-  if (/^\/backup\/[^/]+$/.test(app)) return done(route, { nightly: false, runs: {}, remote: null, jobs: {} })
-  if (app === '/profiles/available') return done(route, { supported: true, profiles: [], max: 20 })
   return false
 }
 
@@ -463,18 +426,6 @@ const SCENES = [
     },
     settleMs: 2200,
     pad: 24,
-  },
-  {
-    name: '14-aws-stat-caption-hovered',
-    url: '/aws-control/overview',
-    selector: '[data-testid="overview-stat-accounts-sub"]',
-    hoverSelector: '[data-testid="overview-stat-accounts"]',
-    paintSelector: '[data-testid="overview-stat-accounts"]',
-    claim: 'an AWS metric sub-caption stays still while its owning card paints',
-    genericAffordance: true,
-    extra: awsApi,
-    settleMs: 2200,
-    pad: 34,
   },
   {
     name: '16-folder-color-swatch-hovered',

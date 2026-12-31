@@ -55,6 +55,7 @@ DECLARED: dict[str, Any] = {
     "memoryModes": ["persistent"],
 }
 KEY = "notes-followup-abc123"
+SESSION_KEY = f"dashboard:{KEY}"
 #: *KEY* in another letter case: one transcript file with it on a case-insensitive disk.
 KEY_ALIAS = "notes-followup-ABC123"
 
@@ -189,6 +190,129 @@ class TestDeclaration:
         bad = AppManifest.from_dict({**base, "permissions": {"chatLaunch": {"keyPrefix": "chat-"}}})
         assert bad.permissions.chatLaunch is None
         assert "chatLaunch" not in bad.permissions.to_dict()
+
+
+#: A declaration that also asks for the key equal to the app's own name.
+OWN: dict[str, Any] = {**DECLARED, "keyPrefix": f"{APP}-", "ownKey": True}
+
+
+def _manifest(name: str, declared: dict[str, Any]) -> AppManifest:
+    return AppManifest.from_dict(
+        {
+            "name": name,
+            "version": "1.0.0",
+            "description": "d",
+            "author": "a",
+            "permissions": {"chatLaunch": declared},
+        }
+    )
+
+
+class TestOwnKey:
+    """``ownKey`` admits one more key, the app's name, and only where it is declared."""
+
+    def test_it_covers_the_apps_name_and_the_prefix_alone_does_not(self):
+        own = parse_chat_launch(OWN, APP)
+        assert own is not None and own.covers_key(APP) and own.covers_key(f"{APP}-1")
+        for key in (f"{APP}-", "Notes", f"{APP}s", "other", f"{APP}.1", ""):
+            assert not own.covers_key(key), key
+        plain = parse_chat_launch({k: v for k, v in OWN.items() if k != "ownKey"}, APP)
+        assert plain is not None and not plain.covers_key(APP)
+
+    @pytest.mark.parametrize("value", [False, None, 1, "true", APP, [True]])
+    def test_anything_but_true_declares_nothing(self, value):
+        assert parse_chat_launch({**OWN, "ownKey": value}, APP) is None
+
+    def test_it_is_judged_against_the_apps_own_name(self):
+        assert parse_chat_launch(OWN, "other") is None
+        assert parse_chat_launch({**OWN, "keyPrefix": f"{APP}-x-"}, APP) is None
+        # A caller that does not know the name reads it as nothing, never as "without".
+        assert parse_chat_launch(OWN) is None
+
+    @pytest.mark.parametrize("name", ["chat", "cron", "workflow", "member", "task-review", "task"])
+    def test_an_app_named_like_a_core_prefix_gets_nothing(self, name):
+        assert parse_chat_launch({**OWN, "keyPrefix": f"{name}-"}, name) is None
+
+    def test_adding_it_is_wider_and_dropping_it_is_not(self):
+        own = parse_chat_launch(OWN, APP)
+        plain = parse_chat_launch({k: v for k, v in OWN.items() if k != "ownKey"}, APP)
+        assert own is not None and plain is not None
+        assert own.within(own) and plain.within(own)
+        assert not own.within(plain)
+
+    def test_the_manifest_round_trips_it_and_an_older_payload_is_unchanged(self):
+        manifest = _manifest(APP, OWN)
+        assert manifest.permissions.to_dict()["chatLaunch"]["ownKey"] is True
+        assert manifest.permissions.chatLaunch == parse_chat_launch(OWN, APP)
+        assert _manifest("other", OWN).permissions.chatLaunch is None
+        # Without the field nothing is written, so a signature made before it verifies.
+        without = _manifest(APP, DECLARED).permissions.to_dict()["chatLaunch"]
+        assert set(without) == {"keyPrefix", "agents", "folder", "memoryModes"}
+        assert b"ownKey" in manifest.signing_payload()
+        assert b"ownKey" not in _manifest(APP, DECLARED).signing_payload()
+
+    def test_the_summary_and_the_catalog_name_the_key(self):
+        from kiro_crew.apps.official_catalog import _disclosed_permissions_manifest
+        from kiro_crew.apps.permissions import format_permissions_summary
+
+        summary = format_permissions_summary(_manifest(APP, OWN))
+        assert "the chat key is 'notes' or starts with 'notes-'; memory: persistent" in summary
+        entry = {"name": APP, "permissions": {"chatLaunch": OWN}}
+        disclosed = _disclosed_permissions_manifest(entry)
+        assert disclosed is not None
+        assert disclosed["permissions"]["chatLaunch"]["ownKey"] is True
+        assert _disclosed_permissions_manifest({**entry, "name": "other"}) is None
+
+    def test_the_installed_name_must_be_the_prefix_too(self, monkeypatch):
+        """A tree installed under another name than its manifest's reaches nothing."""
+        from kiro_crew.apps import manager
+
+        monkeypatch.setattr(manager, "is_app_enabled", lambda _name: True)
+        monkeypatch.setattr(manager, "get_app_manifest", lambda _name: _manifest(APP, OWN))
+        launch = chat_launch.declared_chat_launch(APP)
+        assert launch is not None and launch.own_key
+        assert chat_launch.declared_chat_launch("copy-of-notes") is None
+
+    @pytest.mark.parametrize("prefix", [f"{APP}-", f"{APP}-followup-"])
+    def test_another_app_on_the_same_words_holds_it_both_ways(self, tmp_path, prefix):
+        # No installed record is read, so the other app counts enabled or not.
+        _install_tree(tmp_path, APP, OWN)
+        _install_tree(tmp_path, "impostor-app", {**DECLARED, "keyPrefix": prefix})
+        own = parse_chat_launch(OWN, APP)
+        other = parse_chat_launch({**DECLARED, "keyPrefix": prefix})
+        assert own is not None and other is not None
+        assert chat_launch.overlapping_declarers(APP, own) == ("impostor-app",)
+        assert chat_launch.overlapping_declarers("impostor-app", other) == (APP,)
+
+    def test_a_shorter_prefix_that_starts_the_name_holds_it(self, tmp_path):
+        """App ``my-notes`` asks for its key while another app declares ``my-``."""
+        _install_tree(tmp_path, "my", {**DECLARED, "keyPrefix": "my-"})
+        own = parse_chat_launch({**OWN, "keyPrefix": "my-notes-"}, "my-notes")
+        assert own is not None
+        assert chat_launch.overlapping_declarers("my-notes", own) == ("my",)
+
+    @pytest.mark.asyncio
+    async def test_the_create_opens_and_reopens_the_apps_own_chat(
+        self, tmp_path, monkeypatch, denials
+    ):
+        own = parse_chat_launch(OWN, APP)
+        monkeypatch.setattr(chat_launch, "declared_chat_launch", lambda _name: own)
+        state = _make_state(tmp_path)
+        for _ in range(2):
+            status, row = await _post(state, _launch_body(name=APP, embed_app=APP))
+            assert status == 200, row
+        assert list(state._slots) == [APP] and state._slots[APP]._app == ""
+        status, _row = await _post(state, _launch_body(name=f"{APP}s"))
+        assert status == 403 and denials[-1][3] == "the key is outside the declared prefix"
+
+    @pytest.mark.asyncio
+    async def test_the_prefix_alone_does_not_open_it(self, tmp_path, monkeypatch, denials):
+        plain = parse_chat_launch({**DECLARED, "keyPrefix": f"{APP}-"}, APP)
+        monkeypatch.setattr(chat_launch, "declared_chat_launch", lambda _name: plain)
+        state = _make_state(tmp_path)
+        status, _row = await _post(state, _launch_body(name=APP))
+        assert status == 403 and state._slots == {}
+        assert denials[-1][3] == "the key is outside the declared prefix"
 
 
 # --------------------------------------------------------------------------- disclosure
@@ -598,6 +722,133 @@ class TestOnePrefixOneApp:
         assert len(denials) == 2
 
 
+class TestDelete:
+    """``DELETE /api/sessions/{key}?app_launch=<app>``: the create's declaration holds it too."""
+
+    async def _delete(self, state, key: str, query: str = f"?app_launch={APP}", app_token=""):
+        from kiro_crew.dashboard.handlers.sessions import api_session_delete
+
+        async def handler(request: web.Request) -> web.Response:
+            if app_token:
+                request["app"] = app_token
+            return await api_session_delete(request)
+
+        app = web.Application()
+        app["state"] = state
+        app.router.add_delete("/api/sessions/{key}", handler)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.delete(f"/api/sessions/{key}{query}")
+            return resp.status, await resp.json()
+
+    @pytest.mark.asyncio
+    async def test_a_declared_chat_is_deleted(self, tmp_path, declared, denials):
+        state = _make_state(tmp_path)
+        _seed_transcript(state, KEY)
+        status, body = await self._delete(state, SESSION_KEY)
+        assert (status, body) == (200, {"ok": True})
+        assert not state.conversation_log.has_log(SESSION_KEY) and denials == []
+
+    @pytest.mark.asyncio
+    async def test_both_answers_are_recorded_as_a_delete_the_app_asked_for(
+        self, tmp_path, declared, denials, monkeypatch
+    ):
+        from kiro_crew.dashboard.handlers import sessions
+
+        allowed: list[tuple[str, ...]] = []
+        monkeypatch.setattr(sessions, "_audit_app_allow", lambda *row: allowed.append(row))
+        state = _make_state(tmp_path)
+        _seed_transcript(state, KEY)
+        _seed_transcript(state, "chat-1")
+        assert (await self._delete(state, "dashboard:chat-1"))[0] == 403
+        assert denials[-1][:3] == (APP, "chat_launch_delete", "session=dashboard:chat-1")
+        assert allowed == []
+        assert (await self._delete(state, SESSION_KEY, "?app_launch=other"))[0] == 403
+        assert denials[-1][1] == "chat_launch_delete"
+        assert (await self._delete(state, SESSION_KEY))[0] == 200
+        assert allowed == [(APP, "chat_launch_delete", f"session={SESSION_KEY}")]
+
+    @pytest.mark.asyncio
+    async def test_a_key_that_holds_a_credential_stays_out_of_the_record(
+        self, tmp_path, declared, denials, monkeypatch
+    ):
+        monkeypatch.setattr("kiro_crew.chat_names.holds_credential", lambda key: "chat-1" in key)
+        state = _make_state(tmp_path)
+        _seed_transcript(state, "chat-1")
+        assert (await self._delete(state, "dashboard:chat-1"))[0] == 403
+        assert denials[-1][2] == "session=?"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("key", "reason"),
+        [
+            ("dashboard:chat-1", "the key is outside the declared prefix"),
+            ("dashboard:other-1", "the key is outside the declared prefix"),
+            (KEY, "the key is outside the declared prefix"),
+            (f"dashboard:{APP}", "the key is outside the declared prefix"),
+        ],
+    )
+    async def test_a_chat_outside_the_declaration_stays(
+        self, tmp_path, declared, denials, key, reason
+    ):
+        state = _make_state(tmp_path)
+        _seed_transcript(state, key.removeprefix("dashboard:"))
+        status, body = await self._delete(state, key)
+        assert status == 403 and body["code"] == "app_chat_launch_refused"
+        assert state.conversation_log.has_log(f"dashboard:{key.removeprefix('dashboard:')}")
+        assert denials[-1][3] == reason
+
+    @pytest.mark.asyncio
+    async def test_a_chat_that_could_not_be_deleted_is_a_refusal(
+        self, tmp_path, declared, monkeypatch
+    ):
+        """The page rejects on the status, so a kept transcript never reads as deleted."""
+        state = _make_state(tmp_path)
+        _seed_transcript(state, KEY)
+
+        def busy(*_args: Any, **_kwargs: Any) -> None:
+            raise OSError("busy")
+
+        monkeypatch.setattr("kiro_crew.history_projection.stage_attachments_removal", busy)
+        status, body = await self._delete(state, SESSION_KEY)
+        assert (status, body["code"]) == (409, "session_files_not_removed")
+        assert state.conversation_log.has_log(SESSION_KEY)
+
+    @pytest.mark.asyncio
+    async def test_a_chat_with_no_history_yet_answers_that_nothing_was_there(
+        self, tmp_path, declared
+    ):
+        state = _make_state(tmp_path)
+        state.get_or_create_slot(KEY)
+        assert await self._delete(state, SESSION_KEY) == (200, {"ok": False})
+
+    @pytest.mark.asyncio
+    async def test_the_own_key_is_deleted_where_it_is_declared(self, tmp_path, monkeypatch):
+        own = parse_chat_launch(OWN, APP)
+        monkeypatch.setattr(chat_launch, "declared_chat_launch", lambda _name: own)
+        state = _make_state(tmp_path)
+        _seed_transcript(state, APP)
+        assert await self._delete(state, f"dashboard:{APP}") == (200, {"ok": True})
+
+    @pytest.mark.asyncio
+    async def test_another_apps_chat_and_an_undeclaring_app_are_refused(
+        self, tmp_path, declared, denials
+    ):
+        state = _make_state(tmp_path)
+        _seed_transcript(state, KEY, embed_app="other")
+        assert (await self._delete(state, SESSION_KEY))[0] == 403
+        assert denials[-1][3] == "the saved transcript was opened by another app"
+        assert (await self._delete(state, SESSION_KEY, "?app_launch=other"))[0] == 403
+        assert (await self._delete(state, SESSION_KEY, "?app_launch="))[0] == 403
+        assert state.conversation_log.has_log(SESSION_KEY)
+
+    @pytest.mark.asyncio
+    async def test_the_persons_own_delete_is_unchanged(self, tmp_path, denials):
+        state = _make_state(tmp_path)
+        _seed_transcript(state, "chat-1")
+        assert await self._delete(state, "dashboard:chat-1", "") == (200, {"ok": True})
+        assert denials == []
+
+
 @pytest.mark.asyncio
 async def test_a_disabled_or_undeclaring_app_launches_nothing(tmp_path, denials):
     """The real lookup: an app with no enabled record declares nothing."""
@@ -611,7 +862,6 @@ async def test_a_disabled_or_undeclaring_app_launches_nothing(tmp_path, denials)
 
 #: The agent of the kept turn the resume names.
 RESUMED_AGENT = "notes-reviewer"
-SESSION_KEY = f"dashboard:{KEY}"
 
 
 @pytest.mark.usefixtures("declared")
@@ -632,6 +882,10 @@ def test_only_an_app_that_declares_chat_launch_gets_the_seam(tmp_path):
     assert build_app_context(APP, tmp_path, permissions={}).chat_launch is None
     ctx = build_app_context(APP, tmp_path, permissions={"chatLaunch": DECLARED})
     assert isinstance(ctx.chat_launch, ChatLaunchSDK)
+    own = build_app_context(APP, tmp_path, permissions={"chatLaunch": OWN})
+    assert isinstance(own.chat_launch, ChatLaunchSDK)
+    other = build_app_context("other", tmp_path, permissions={"chatLaunch": OWN})
+    assert other.chat_launch is None
 
 
 def _record_turn(app: str, tmp_path, agent: str = RESUMED_AGENT) -> str:
@@ -1104,9 +1358,9 @@ class TestResume:
     async def test_a_record_line_the_platform_would_not_delete_is_tried_again(
         self, tmp_path, monkeypatch, resumable
     ):
-        from kiro_crew.dashboard import app_chat_launch_resume
+        from kiro_crew import session_line_delete
 
-        monkeypatch.setattr(app_chat_launch_resume, "_DELETE_RETRY_SECS", 0.0)
+        monkeypatch.setattr(session_line_delete, "_DELETE_RETRY_SECS", 0.0)
         state = _make_state(tmp_path)
         sessions = _Sessions(state, tmp_path)
         log = state.conversation_log

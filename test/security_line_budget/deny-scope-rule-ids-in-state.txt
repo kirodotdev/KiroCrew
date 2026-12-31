@@ -1,0 +1,6 @@
++9
+`deny_scope.rule_ids_in_state` is `stop_in_state`'s rule-id lookup moved into a function of
+its own, so the Set all rules preview reads a policy minimum for exactly the rules the gate
+names for a pattern instead of re-reading a stop with every rule at Normal, which read an
+unkeyable custom rule's default as a minimum. The lookup and `stop_in_state`'s stops are
+unchanged; the lines are the new function's signature, docstring and the call between them.

@@ -19,8 +19,9 @@ session's authenticated ``wire`` link to :class:`GitProxyChannel` here, which:
 4. takes the credential from that host's sources on this machine at that
    moment (``gh``, ``glab``, ``az``, or git's own credential helper), adds it to
    the upstream request only, and streams the response back. Under the
-   ``strict`` agent sandbox tier it lends none: reads go upstream anonymously
-   and pushes are refused (:func:`gateway_logins_lent`).
+   ``strict`` agent sandbox tier or chat floor it lends none: reads go upstream
+   anonymously and pushes are refused (the gateway policy and the channel's live
+   floor check).
 
 A credential lives only in this process's memory, briefly cached, and is never
 logged, framed or written anywhere. Push authentication failures include a
@@ -420,6 +421,9 @@ def _credential_env(provider: str = "git") -> dict[str, str]:
         AZURE_EXTENSION_USE_DYNAMIC_INSTALL="no",
         PYTHONNOUSERSITE="1",
     )
+    # WSL interop gives a Windows credential helper only the variables WSLENV
+    # names; this minimal env carries no WSLENV of its own. Off WSL nothing reads it.
+    env["WSLENV"] = "GCM_INTERACTIVE"
     return env
 
 
@@ -442,13 +446,25 @@ def _helper_value(value: str, exec_path: str, git: str = "") -> Optional[str]:
     return "!" + shlex.join(argv) if argv else ""
 
 
+def _prefix_bin(exec_path: str) -> list[str]:
+    """``<prefix>/bin`` for an exec-path shaped ``<prefix>/libexec/git-core``, else none."""
+    core = os.path.normpath(exec_path) if exec_path else ""
+    libexec = os.path.dirname(core)
+    if os.path.basename(core).lower() != "git-core":
+        return []
+    if os.path.basename(libexec).lower() != "libexec":
+        return []
+    return [os.path.join(os.path.dirname(libexec), "bin")]
+
+
 def _helper_argv(value: str, exec_path: str, git: str = "") -> Optional[list[str]]:
     """The validated argv a configured helper selects; ``[]`` for git's list reset.
 
     None when the value names nothing trusted: a configured shell program, an
     unknown helper, or a binary that fails the protected-install walk. ``git``
     (the already-validated git binary) is used only on Windows, where helpers
-    run directly: Git Credential Manager ships beside it, and git's builtin
+    run directly: Git Credential Manager ships beside it or in the bin of
+    ``exec_path``'s prefix, and git's builtin
     helpers (``store``, ``cache``) have no dashed executable there, so they run
     as ``git credential-<name>``.
     """
@@ -482,9 +498,12 @@ def _helper_argv(value: str, exec_path: str, git: str = "") -> Optional[list[str
     name = f"git-credential-{value}{suffix}"
     system_dirs = [d for d in (trusted_system_path() or "").split(os.pathsep) if d]
     if windows and git:
-        # Git for Windows ships Git Credential Manager beside git.exe
-        # (mingw64\\bin), outside its exec-path; the same walk vouches for it.
-        system_dirs.insert(0, os.path.dirname(git))
+        # Git for Windows ships Git Credential Manager in its prefix's bin
+        # (mingw64\\bin, ucrt64\\bin), outside its exec-path, while the trusted
+        # git is often the cmd\\git.exe redirector, so search both the git
+        # binary's folder and the bin beside the exec-path's libexec\\git-core;
+        # the same walk vouches for either.
+        system_dirs[:0] = [os.path.dirname(git), *_prefix_bin(exec_path)]
     candidates = [os.path.join(exec_path, name)]
     if windows and git:
         # Run directly, a missing exec-path entry is skipped here rather than
@@ -848,10 +867,21 @@ _SIGN_IN_HINT = {
 }
 
 
+#: What ``gh`` is asked, as its active account, the one ``_from_gh`` lends: ``gh auth
+#: status`` fails too when another stored account has expired. GitHub shows this page also
+#: with a used-up quota, and also without a sign-in (``gh`` asks without a token when it
+#: can't read one), but then with a GraphQL limit of 0.
+_GH_SIGNED_IN = (
+    "api",
+    "rate_limit",
+    "--jq",
+    'if .resources.graphql.limit > 0 then . else error("not signed in") end',
+)
+
 #: Status-only commands per CLI source: exit 0 means signed in. Their output is
 #: discarded unread, so a readiness check never handles a credential.
 _STATUS_ARGV: dict[str, Callable[[str, str], list[str]]] = {
-    "gh": lambda binary, host: [binary, "auth", "status", "--hostname", host],
+    "gh": lambda binary, host: [binary, *_GH_SIGNED_IN, "--hostname", host],
     "glab": lambda binary, host: [binary, "auth", "status", "--hostname", host],
     "az": lambda binary, host: [binary, "account", "show", "--output", "none"],
 }
@@ -1080,7 +1110,9 @@ class GitProxyChannel:
         self._egress_permitted = egress_permitted or functools.partial(
             _egress_permitted, app=self.app
         )
-        self._logins_lent = logins_lent
+        from kiro_crew.chat_sandbox_floor import floor_for
+
+        self._logins_lent = lambda: floor_for(self.session_key) != "strict" and logins_lent()
         #: Request ids forwarded anonymously because the strict tier lends nothing.
         self._withheld: set[int] = set()
         self._http = http_session

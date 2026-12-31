@@ -61,6 +61,7 @@ from kiro_crew.validation import (
     ASK_WAIT_SLICE_SECS,
     ValidationError,
     format_ask_answers,
+    validate_ask_brief,
     validate_ask_user_question,
 )
 
@@ -324,6 +325,7 @@ async def api_ask_question(request: web.Request) -> web.Response:
         questions = validate_ask_user_question(body)
     except ValidationError as exc:
         return web.json_response({"error": str(exc), "code": "invalid_questions"}, status=400)
+    brief = validate_ask_brief(body)
 
     try:
         timeout_secs = body_int(body.get("timeout_secs") or state._QUESTION_TIMEOUT_DEFAULT)
@@ -351,6 +353,7 @@ async def api_ask_question(request: web.Request) -> web.Response:
             slot_key=slot_key,
             questions=questions,
             timeout=timeout_secs,
+            **({"brief": brief} if brief else {}),
         )
     except ValueError as exc:
         # Raised when redaction collapses two questions into the same key, which
@@ -389,6 +392,8 @@ def pending_question_cards(state: DashboardState, slot_key: str | None = None) -
             "ask_id": ask_id,
             "slot": p.get("slot", ""),
             "questions": p.get("questions", []),
+            # The card's brief rides with it, as on its ``question_card`` frame.
+            **({"brief": p["brief"]} if p.get("brief") else {}),
             "ts": p.get("ts", 0),
         }
         for ask_id, p in state._pending_questions.items()
@@ -709,11 +714,16 @@ async def api_ask_question_answer(request: web.Request) -> web.Response:
 # own key and has no dashboard slot, so it can never address its parent's tab.
 
 
+def _claimed_session(request: web.Request) -> str:
+    """The session key the caller names, before :func:`_attested_session` vouches for it."""
+    return request.headers.get("X-Session-Key", "").strip()
+
+
 async def _attested_session(request: web.Request) -> str | None:
     """The caller's session key when this transport can vouch for it, else None."""
     if request.get("internal_auth") is not True:
         return None
-    session_key = request.headers.get("X-Session-Key", "").strip()
+    session_key = _claimed_session(request)
     if not session_key:
         return None
     # Attestation reads key files, so it runs off the event loop.
@@ -762,9 +772,14 @@ async def api_agent_ask_open(request: web.Request) -> web.Response:
     Body: ``{questions: [...], ask_id?}``. Responds ``{ask_id, clients}``. A
     caller-chosen ``ask_id`` makes a retried open idempotent for its owner.
     ``clients: 0`` means no dashboard is attached; nothing stays open and the
-    tool reports that no card could be shown.
+    tool reports that no card could be shown. So does a question from a Bot's job
+    wake, even when the wake was stopped and a typed turn opened while it waited.
     """
+    from kiro_crew.dashboard.handlers.browser_card_ask import arrived_asking_nobody, note_arrival
+
     state: DashboardState = request.app["state"]
+    # Before any await: the key is the one attestation reads, and the mark only refuses.
+    note_arrival(state, _claimed_session(request), request)
     session_key = await _attested_session(request)
     if session_key is None:
         return _unattested(request, "agent_ask_open")
@@ -826,8 +841,16 @@ async def api_agent_ask_open(request: web.Request) -> web.Response:
                 session_key=session_key,
             )
         return web.json_response({"ask_id": ask_id, "clients": 1})
+    brief: dict[str, str] | None = None
     try:
-        clients = await state.open_agent_ask(ask_id, slot_key, session_key, questions)
+        if arrived_asking_nobody(request):
+            clients: int | None = 0
+        else:
+            brief = validate_ask_brief(body)
+            # A card with no brief is opened exactly as it always was.
+            clients = await state.open_agent_ask(
+                ask_id, slot_key, session_key, questions, **({"brief": brief} if brief else {})
+            )
     except ValueError as exc:
         return web.json_response({"error": str(exc), "code": "duplicate_question_key"}, status=400)
     try:
@@ -868,6 +891,9 @@ async def api_agent_ask_open(request: web.Request) -> web.Response:
             session_key=session_key,
             questions=opened.get("questions") or questions,
             session_title=str(getattr(slot, "display_title", "") or ""),
+            # The card's own copy, redacted whole when the card was stored, before the
+            # note cuts it: a cut first could leave a credential too short to match.
+            brief=(getattr(state, "_pending_questions", {}).get(ask_id) or {}).get("brief") or None,
             ttl_s=float(state._AGENT_ASK_WINDOW_DEFAULT),
         )
     return web.json_response({"ask_id": ask_id if clients else "", "clients": clients})

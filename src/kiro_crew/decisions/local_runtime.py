@@ -26,6 +26,15 @@ the runtime stops trying and reports the error with the tail of the server log,
 because a model that cannot start (no memory, a broken download) will not start
 on the next attempt either.
 
+A running server is probed on its attest route, which answers while a decision
+runs and reports how long the decision holding the slot has run and how long
+recent ones took. A server that stops answering the probe, or whose decision has
+run at least :data:`HUNG_MEDIAN_FACTOR` times its typical one (held between
+:data:`HUNG_FLOOR_SECS` and :data:`HUNG_UNMEASURED_SECS`, and the latter before
+it has finished one), reads as ``starting``, so the gate sends it nothing and no decision
+waits out its timeout on it. It reads as ``running`` again once the probe finds
+it well.
+
 Everything blocking runs on one worker thread per activation, and a worker holds
 its preset's writer lock for as long as it touches that preset's files, so a
 replacement worker for the same preset waits for the old one, and :meth:`remove`
@@ -98,6 +107,24 @@ MAX_FAILURES = 4
 STABLE_RUN_SECS = 600
 #: Delay before restart attempt *n* (1-based); the last entry repeats.
 RESTART_BACKOFF_SECS = (5, 30, 120)
+#: Seconds between attest probes of a running server.
+PROBE_INTERVAL_SECS = 10.0
+#: Seconds between probes while the server reads as not answering.
+PROBE_RETRY_SECS = 3.0
+#: Seconds one probe waits for its answer.
+PROBE_TIMEOUT_SECS = 2.0
+#: Unanswered probes in a row after which a running server stops counting as running.
+PROBE_MISSES = 3
+#: A decision running this many times the server's typical one is taken as wedged.
+HUNG_MEDIAN_FACTOR = 10
+#: Least run time taken as wedged, so a fast model is not marked down by one slow decision.
+HUNG_FLOOR_SECS = 30.0
+#: Run time taken as wedged before the server has finished a decision to compare
+#: with, and the most any typical time can stretch the bound to.
+HUNG_UNMEASURED_SECS = 300.0
+#: Attest headers: the age of the decision holding the slot, and the median of recent ones.
+BUSY_HEADER = "X-KiroCrew-Busy-Ms"
+TYPICAL_HEADER = "X-KiroCrew-Typical-Ms"
 #: How long a stop waits for a graceful exit before forcing one.
 STOP_GRACE_SECS = 10
 #: uv's ceiling for building one environment; torch alone is a 200 MB wheel.
@@ -283,10 +310,15 @@ class LocalModelRuntime:
         self._run_command = run_command or _sandboxed_run
         self._spawn = spawn or _sandboxed_spawn
         self._health = health or _health_ok
+        self._probe: Callable[[int, str], Attested | None] = attest
+        if health is not None:
+            self._probe = lambda port, nonce: Attested() if health(port, nonce) else None
         self._sleep = sleep or _interruptible_sleep
         self._lock = threading.Lock()
         self._run: _Run | None = None
         self._status = _Status()
+        #: Called from the worker's thread when the server starts or stops answering.
+        self.on_serving_change: Callable[[], None] | None = None
         #: Held by the worker using a preset's files; see the module docstring.
         self._writers: dict[str, threading.Lock] = {}
 
@@ -337,7 +369,11 @@ class LocalModelRuntime:
     def status(self) -> dict:
         """The wanted preset's state, as JSON. Never blocks on IO beyond a stat."""
         with self._lock:
-            return self._status.as_dict()
+            status = self._status.as_dict()
+            proc = self._run.proc if self._run is not None else None
+        if status["state"] == STATE_RUNNING and (proc is None or proc.poll() is not None):
+            status["state"] = STATE_STARTING
+        return status
 
     def installed_ids(self) -> list[str]:
         return [m.id for m in local_models.LOCAL_MODELS if self.is_installed(m)]
@@ -417,9 +453,13 @@ class LocalModelRuntime:
         with self._lock:
             if self._run is not run:
                 return False
+            served = self._status.state == STATE_RUNNING
             for key, value in changes.items():
                 setattr(self._status, key, value)
-            return True
+            turned = served != (self._status.state == STATE_RUNNING)
+        if turned and self.on_serving_change is not None:
+            self.on_serving_change()
+        return True
 
     def _fail(self, run: _Run, message: str) -> None:
         logger.warning(
@@ -640,7 +680,11 @@ class LocalModelRuntime:
                 if self._wait_ready(run, proc):
                     self._set(run, state=STATE_RUNNING)
                     started = time.monotonic()
-                    proc.wait()
+                    self._watch(run, proc)
+                    # The port is free now and another process may bind it, so the
+                    # status stops attesting it before anything slow (the log read
+                    # below) runs; the error text follows in the next ``_set``.
+                    self._set(run, state=STATE_STARTING)
                     # Only a server that stayed up a while clears the budget, so one
                     # that attests and then dies keeps counting towards MAX_FAILURES.
                     if time.monotonic() - started >= STABLE_RUN_SECS:
@@ -678,6 +722,47 @@ class LocalModelRuntime:
                 return False
         _terminate(proc)
         return False
+
+    def _watch(self, run: _Run, proc: "subprocess.Popen[bytes]") -> None:
+        """Probe a running server until it exits or is stopped.
+
+        A server the probe finds unwell reads as ``starting``, so the gate sends it
+        nothing, and as ``running`` again once the probe finds it well.
+        """
+        misses = 0
+        down = False
+        while not self._wait_exit(
+            run, proc, PROBE_RETRY_SECS if misses or down else PROBE_INTERVAL_SECS
+        ):
+            seen = self._probe(run.port, run.nonce)
+            misses = 0 if seen is not None else misses + 1
+            if seen is None:
+                reason = "the model server stopped answering" if misses >= PROBE_MISSES else ""
+            else:
+                reason = _wedged(seen)
+            if reason:
+                if not down:
+                    logger.warning("local decision model %s: %s", run.model.id, reason)
+                self._set(run, state=STATE_STARTING, error=reason)
+                down = True
+            elif down and seen is not None:
+                logger.info("local decision model %s answers again", run.model.id)
+                self._set(run, state=STATE_RUNNING, error="")
+                down = False
+        # Reaped before the worker lets go of the preset's files: a stop has
+        # already asked the server to exit, and a replacement must not start
+        # while it still holds the port and the environment.
+        proc.wait()
+
+    def _wait_exit(self, run: _Run, proc: "subprocess.Popen[bytes]", seconds: float) -> bool:
+        """Wait up to *seconds*; whether the server exited or the run was stopped."""
+        deadline = time.monotonic() + seconds
+        while True:
+            left = max(0.0, deadline - time.monotonic())
+            if proc.poll() is not None or self._sleep(min(RUN_POLL_SECS, left), run.stop):
+                return True
+            if time.monotonic() >= deadline:
+                return proc.poll() is not None or run.stop.is_set()
 
     def _stop_proc(self, run: _Run) -> None:
         with self._lock:
@@ -745,7 +830,20 @@ def _sandboxed_run(
 
 
 def _kill_and_reap(proc: "subprocess.Popen[str]") -> None:
-    proc.kill()
+    """End the installer *proc* runs, then collect its output within a bound.
+
+    On Linux *proc* is the sandbox launcher, which forks the installer and only
+    waits for it, so killing the handle alone leaves the installer writing. The
+    installer shares the gateway's process group, so its tree is ended by pid.
+    """
+    if platform_compat.IS_POSIX:
+        try:
+            platform_compat.terminate_popen_tree_pinned(proc)
+        except Exception:  # noqa: BLE001 - the stop must still end the child it holds
+            logger.warning("local decision model installer tree stop failed", exc_info=True)
+            proc.kill()
+    else:
+        proc.kill()
     try:
         proc.communicate(timeout=STOP_GRACE_SECS)
     except subprocess.TimeoutExpired:
@@ -826,8 +924,26 @@ def _terminate(proc: "subprocess.Popen[bytes]") -> None:
         pass
 
 
-def _health_ok(port: int, nonce: str) -> bool:
-    """Whether the server on 127.0.0.1:*port* is the one this launch started.
+@dataclass(frozen=True)
+class Attested:
+    """What an attested server said about its slot; None where it said nothing."""
+
+    #: Seconds the decision holding the slot has run, 0 when the slot is free.
+    busy_secs: float | None = None
+    #: Median seconds of the server's recent decisions.
+    typical_secs: float | None = None
+
+
+def _header_secs(resp: http.client.HTTPResponse, name: str) -> float | None:
+    try:
+        secs = int(resp.getheader(name) or "") / 1000
+    except (ValueError, OverflowError):
+        return None
+    return secs if secs >= 0 else None
+
+
+def attest(port: int, nonce: str) -> Attested | None:
+    """What the server on 127.0.0.1:*port* reports, if it is the one this launch started.
 
     It must answer ``GET /kirocrew-attest`` with *nonce*, which only that server was
     given: an unrelated program that took the port while the weights loaded cannot,
@@ -836,24 +952,48 @@ def _health_ok(port: int, nonce: str) -> bool:
     A connection to a fixed host, not a URL: there is no scheme for a value to
     choose, so the probe can only ever reach this machine.
     """
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=PROBE_TIMEOUT_SECS)
     try:
         conn.request("GET", ATTEST_PATH)
         resp = conn.getresponse()
         body = resp.read(256)
-        return resp.status == 200 and secrets.compare_digest(body.strip(), nonce.encode())
+        if resp.status != 200 or not secrets.compare_digest(body.strip(), nonce.encode()):
+            return None
+        return Attested(_header_secs(resp, BUSY_HEADER), _header_secs(resp, TYPICAL_HEADER))
     except (OSError, http.client.HTTPException):
-        return False
+        return None
     finally:
         conn.close()
+
+
+def _health_ok(port: int, nonce: str) -> bool:
+    """Whether the server on 127.0.0.1:*port* is the one this launch started."""
+    return attest(port, nonce) is not None
+
+
+def _wedged(seen: Attested) -> str:
+    """Why *seen*'s running decision counts as wedged, or "" when it does not."""
+    if seen.busy_secs is None:
+        return ""
+    bound = HUNG_UNMEASURED_SECS
+    if seen.typical_secs is not None:
+        scaled = HUNG_MEDIAN_FACTOR * seen.typical_secs
+        bound = max(HUNG_FLOOR_SECS, min(HUNG_UNMEASURED_SECS, scaled))
+    if seen.busy_secs < bound:
+        return ""
+    return (
+        f"a decision has run for {seen.busy_secs:.0f} s. The server stops counting as "
+        f"running once one has run {bound:.0f} s"
+    )
 
 
 def _port_free(port: int) -> bool:
     """Whether a server could listen on *port*, as the model servers bind it.
 
-    Both servers set ``SO_REUSEADDR``, so the probe does too: without it a port
-    left in TIME_WAIT by the previous run reads as taken. Not on Windows, where
-    the option lets a second listener take a port another process holds.
+    The servers set ``SO_REUSEADDR`` on POSIX only, so the probe does too:
+    without it a port left in TIME_WAIT by the previous run reads as taken. Not
+    on Windows, where the option lets a second listener take a port another
+    process holds.
     """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         if sys.platform != "win32":
@@ -907,8 +1047,9 @@ def get_runtime() -> LocalModelRuntime:
         return _RUNTIME
 
 
-def resume_configured() -> str:
+def resume_configured(on_serving_change: Callable[[], None] | None = None) -> str:
     """Start the preset ``decisions.provider`` names, if it names one; its id or "".
+    *on_serving_change* is kept for every later run too, one the owner picks included.
 
     Called at gateway start, off the event loop. A preset whose download or
     install was interrupted resumes from where the receipt left it. Nothing runs
@@ -919,6 +1060,7 @@ def resume_configured() -> str:
     switch is deliberately not consulted: with it off nothing is sent anyway, and
     the preset must be running for the send path to read it as local at all.
     """
+    get_runtime().on_serving_change = on_serving_change
     cfg = live.snapshot() or KiroCrewConfig.load()
     endpoint = gate.configured_endpoint(cfg)
     provider = getattr(getattr(cfg, "decisions", None), "provider", None)

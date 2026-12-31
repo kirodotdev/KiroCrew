@@ -598,6 +598,28 @@ class TestUploadedAvatarEndpoints:
             assert (await resp.json())["code"] == "invalid_multipart"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "part",
+        [
+            b'Content-Disposition: form-data; name="file"; filename="a\x00"\r\n\r\nx',
+            b'Content-Disposition: form-data; name="_charset_"\r\n\r\n' + b"x" * 40,
+        ],
+        ids=["nul in filename", "charset part too long"],
+    )
+    async def test_a_part_header_the_reader_cannot_parse_is_400_not_500(self, seeded_agent, part):
+        from aiohttp.test_utils import TestClient, TestServer
+
+        async with TestClient(TestServer(self._app())) as client:
+            resp = await client.post(
+                f"/api/agents/{seeded_agent}/avatar",
+                data=b"--xyz\r\n" + part + b"\r\n--xyz--\r\n",
+                headers={"Content-Type": "multipart/form-data; boundary=xyz"},
+            )
+            text = await resp.text()
+            assert resp.status == 400, text
+            assert json.loads(text)["code"] == "invalid_multipart"
+
+    @pytest.mark.asyncio
     async def test_format_change_replaces_stale_extension(self, seeded_agent):
         """png -> webp must not leave the old .png as a resolvable sibling."""
         from aiohttp.test_utils import TestClient, TestServer

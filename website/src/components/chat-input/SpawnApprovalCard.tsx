@@ -1,9 +1,11 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import { Ban, Bot, CheckCircle, Loader2, Target } from 'lucide-react'
 import { Glass } from '../Glass'
+import { OfflineInert } from '../OfflineInert'
 import type { SubagentActivity } from '../../types'
 import { i18nT } from '../../i18n/t'
 import { approvalBtnClass } from './approval'
+import { showInvisible } from '../../utils/invisibleText'
 /**
  * Sub-agent spawn-approval banner — a top-level signal that one or more
  * sub-agents are queued awaiting the user's approval to run, with inline
@@ -49,6 +51,7 @@ export function SpawnApprovalCard({ pendingSpawnApprovals, hasApproval, spawnApp
           exit={{ opacity: 0, y: 8 }}
           transition={{ type: 'spring', damping: 25, stiffness: 300, mass: 0.8 }}
         >
+          <OfflineInert>
           <Glass variant="chip" radius={16} className={`w-full mb-2${hasApproval ? '' : ' approval-glow'}`} data-testid="spawn-approval-card">
             <div className="flex items-center gap-1.5 px-3.5 py-2.5 select-none flex-wrap">
               <Bot size={13} className="text-warn shrink-0" />
@@ -76,6 +79,7 @@ export function SpawnApprovalCard({ pendingSpawnApprovals, hasApproval, spawnApp
                   key="panel-only"
                   initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }}
                   type="button"
+                  data-offline-local=""
                   onClick={reviewSpawnApprovals}
                   className="inline-flex items-center gap-1 text-[11px] text-muted hover:text-text shrink-0 cursor-pointer bg-transparent border-none px-1"
                 >
@@ -107,6 +111,7 @@ export function SpawnApprovalCard({ pendingSpawnApprovals, hasApproval, spawnApp
                   </button>
                   <button
                     type="button"
+                    data-offline-local=""
                     onClick={reviewSpawnApprovals}
                     className="inline-flex items-center gap-1 text-[11px] text-muted hover:text-text shrink-0 cursor-pointer bg-transparent border-none px-1"
                   >
@@ -139,8 +144,9 @@ export function SpawnApprovalCard({ pendingSpawnApprovals, hasApproval, spawnApp
                 {pendingSpawnApprovals.map(a => (
                   <div key={a.id} className="flex items-center gap-2 rounded-lg border border-border/60 bg-bg/40 px-2.5 py-1.5">
                     <div className="flex-1 min-w-0">
-                      <code className="block text-[11px] font-mono text-muted/80 truncate" title={a.task || a.agent || a.id}>
-                        {a.task || a.agent || a.id}
+                      {/* The model writes the task: its hidden characters draw as their code. */}
+                      <code className="block text-[11px] font-mono text-muted/80 truncate" title={showInvisible(a.task || a.agent || a.id)}>
+                        {showInvisible(a.task || a.agent || a.id)}
                       </code>
                       {a.approvalReason && (
                         <p data-testid="spawn-approval-reason" className="mt-0.5 text-[11px] text-warn break-words">{a.approvalReason}</p>
@@ -177,6 +183,7 @@ export function SpawnApprovalCard({ pendingSpawnApprovals, hasApproval, spawnApp
             )}
             </AnimatePresence>
           </Glass>
+          </OfflineInert>
         </motion.div>
       )}
     </AnimatePresence>

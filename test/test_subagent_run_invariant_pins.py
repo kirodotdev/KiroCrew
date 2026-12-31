@@ -25,8 +25,8 @@ Per pinned line, what no existing test held on the base:
 - the run's terminal ``if info._resume_pending: self._withdraw_resume(info)``: the
   deletion (``if False:``);
 - ``_stop_recovery_wanted_impl``'s ``and not info.user_stopped``: the deletion;
-- ``_late_adopter``'s terminal-marker refusal: the deletion and the drop of each of its
-  five markers;
+- ``_late_adopter``'s refusal: the deletion and the drop of each of its five terminal
+  markers and of its attempt check;
 - ``_await_late_start_impl``'s ``taskq_mark(info, "running")`` on adoption: the deletion
   (mark and flag) and the loosening (the flag kept, the mark dropped);
 - the infra withhold's ``not user_stopped / not _reap_started / not _shutting_down``: the
@@ -52,7 +52,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from overload_fakes import Clock, open_task_store, task_record
@@ -71,11 +71,16 @@ from test_runloop_integration import (
     _text,
     _transitions,
 )
-from test_session_sharing import _mock_ctx_builder_auto
+from test_session_sharing import _cfg_patch, _mock_ctx_builder_auto
 from test_session_sharing import _mock_sessions as _sharing_sessions
 from test_session_start_gate import _FakeCollector
 
-from kiro_crew.acp.runtime import START_OUTCOME_ADOPTED, AcpSessionStartTimeout
+from kiro_crew.acp.runtime import (
+    START_OUTCOME_ADOPTED,
+    START_OUTCOME_TORN_DOWN,
+    AcpSessionStartTimeout,
+    StartCollector,
+)
 from kiro_crew.acp.transport_errors import AcpProcessDied
 from kiro_crew.acp.types import (
     ACP_BACKEND_KIRO,
@@ -100,6 +105,7 @@ from kiro_crew.taskq import (
 )
 from kiro_crew.taskq.dependency import KIND_RATE_LIMITED, DependencyCoordinator, DependencySignal
 from kiro_crew.taskq.waits import WaitRecord
+from kiro_crew.testing.ids import unallocatable_pids
 from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
 
 pytestmark = pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
@@ -416,12 +422,14 @@ class TestAUserStopVetoesAnInPlaceRecovery:
 
 class TestALateSessionIsAdoptedOnlyByARunStillWaiting:
     """``_late_adopter``'s ``if (info.user_stopped or info.reaped or info._reap_started or
-    info.done or self._manager._shutting_down): return False``; the closure is what
+    info.done or self._manager._shutting_down or info._cancel_retry_used !=
+    retry_used_at_start): return False``; the closure is what
     ``_create_shared_session_impl`` passes as ``late_adopter=`` to ``create_session``.
 
     - deleted (``if False:``): a stopped, reaped or shut-down run binds the late
       session as its provider, which nothing then tears down;
-    - loosened (each marker dropped in turn): that marker's run binds it;
+    - loosened (each marker dropped in turn): that marker's run binds it, and without
+      the attempt check a respawned run binds it over the session it opened;
     - healthy: a run still waiting adopts it and binds the provider.
     """
 
@@ -465,6 +473,145 @@ class TestALateSessionIsAdoptedOnlyByARunStillWaiting:
         assert answers == [True]
         assert info._late_start_provider is not None
         await info._late_start_provider.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_the_healthy_side_a_respawned_run_adopts_its_own_late_session(self) -> None:
+        answers, info = await self._offer("_cancel_retry_used")
+        assert answers == [True]
+        await info._late_start_provider.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_bind_that_outlives_its_attempt_keeps_the_respawns_provider(self) -> None:
+        """The first attempt is replaced while its adopter is suspended inside the bind;
+        that bind ends after the respawn adopted its own late session on another process.
+        The answer is True: the first attempt's teardown owns the session it bound, and a
+        False would have the collector close it again and delete the record kept."""
+        sessions = _sharing_sessions(sharing_eligible=True)
+        mgr = SubagentManager(
+            sessions=sessions, ctx_builder=_mock_ctx_builder_auto(), is_yolo=lambda: True
+        )
+        runtime = sessions.get_subagent_runtime.return_value
+        runtime.acp_backend = ACP_BACKEND_KIRO
+        adopters: list[Any] = []
+
+        async def _time_out(*, late_adopter: Any, **_kw: Any) -> Any:
+            adopters.append(late_adopter)
+            raise RuntimeError("session/new timed out")
+
+        runtime.create_session.side_effect = _time_out
+        info = SubagentInfo(id="late", task="t", parent_session_key="dashboard:slot1", cwd="/w")
+        binding, release = asyncio.Event(), asyncio.Event()
+
+        async def _remember(*_a: Any, **_kw: Any) -> None:
+            if not binding.is_set():  # the first bind alone is held
+                binding.set()
+                await release.wait()
+
+        first_pid, own_pid = unallocatable_pids(2)
+        first_runtime = MagicMock(pid=first_pid, acp_backend=ACP_BACKEND_KIRO)
+        first_runtime.create_session = runtime.create_session
+        runtime.pid = own_pid
+        sessions.get_subagent_runtime.side_effect = [first_runtime, runtime]
+        write_state = AsyncMock(return_value=True)
+        with (
+            patch.object(type(mgr._run_events), "_remember_identity_off_loop", _remember),
+            patch.object(mgr, "_write_state_off_loop", write_state),
+        ):
+            with pytest.raises(RuntimeError):
+                await mgr._create_shared_session(info, "subagent:late", "kc")
+            stale = asyncio.ensure_future(
+                adopters[0](MagicMock(session_id="first", memory_mode="persistent"))
+            )
+            try:
+                await asyncio.wait_for(binding.wait(), default_timeout())
+                info._cancel_retry_used = True  # what the unexpected-cancel arm spends
+                with pytest.raises(RuntimeError):
+                    await mgr._create_shared_session(info, "subagent:late", "kc")
+                own = MagicMock(session_id="second", memory_mode="persistent")
+                assert await adopters[1](own) is True
+                respawns = info._late_start_provider
+            finally:
+                release.set()
+                answer = await asyncio.wait_for(stale, default_timeout())
+        assert answer is True
+        assert info._pid == own_pid
+        assert [call.kwargs["pid"] for call in write_state.await_args_list] == [own_pid]
+        assert info._late_start_provider is respawns is info._shared_provider
+        assert respawns.session_id == "second"
+        await respawns.shutdown()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer_lands", ["before_the_respawn_starts", "after_it_bound"])
+    async def test_a_cancel_recovered_run_declines_the_first_attempts_session(
+        self, answer_lands: str
+    ) -> None:
+        """An outside cancel ends the attempt that waits on a real ``StartCollector``; the
+        late answer is torn down and the respawn finishes on the session it opened."""
+        sessions = _sharing_sessions(sharing_eligible=True)
+        runtime = sessions.get_subagent_runtime.return_value
+        runtime._dead = False
+        runtime._pending_requests, runtime._start_collectors = {}, {}
+        runtime._unclaimed_new_sessions, runtime._session_queues = set(), {}
+        runtime._teardown_late_session = AsyncMock()
+        own = runtime.create_session.return_value
+        own_prompt = own.prompt
+        late = MagicMock(session_id="late-session", memory_mode="persistent")
+        late.destroy = AsyncMock()
+        answer: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        collector = StartCollector(runtime, 1, answer, permit=None, timeout=default_timeout())
+        starts: list[Any] = []
+
+        async def _late_answer() -> None:
+            answer.set_result({"sessionId": "late-session"})
+            await asyncio.wait_for(collector.settled.wait(), default_timeout())
+
+        async def _create(*, late_adopter: Any, **_kw: Any) -> Any:
+            starts.append(late_adopter)
+            if len(starts) == 2:
+                return own
+            collector.adopt(lambda _sid, _resp: late_adopter(late))
+            raise AcpSessionStartTimeout("session/new timed out", collector=collector.start())
+
+        async def _runtime(*_a: Any, **_kw: Any) -> Any:
+            if starts and answer_lands == "before_the_respawn_starts":
+                await _late_answer()
+            return runtime
+
+        async def _prompt(*args: Any, **kwargs: Any) -> Any:
+            if answer_lands == "after_it_bound":
+                await _late_answer()
+            async for event in own_prompt(*args, **kwargs):
+                yield event
+
+        runtime.create_session = AsyncMock(side_effect=_create)
+        sessions.get_subagent_runtime = AsyncMock(side_effect=_runtime)
+        own.prompt = _prompt
+        mgr = SubagentManager(
+            sessions=sessions, ctx_builder=_mock_ctx_builder_auto(), is_yolo=lambda: True
+        )
+        with (
+            _cfg_patch(session_sharing=True),
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+        ):
+            info = mgr.spawn("test task", parent_session_key="dashboard:slot1")
+            assert info is not None
+            await async_wait_until(
+                lambda: bool(collector.settled._waiters),
+                describe=lambda: "the first attempt never waited on its collector",
+            )
+            first = mgr._tasks[info.id]
+            first.cancel()  # from outside the manager: no terminal marker
+            await async_wait_until(
+                lambda: info.done and info.id not in mgr._tasks,
+                describe=lambda: "the respawned run never finished",
+            )
+        assert first.cancelled() and len(starts) == 2
+        assert collector.outcome == START_OUTCOME_TORN_DOWN
+        runtime._teardown_late_session.assert_awaited_once_with("late-session")
+        assert info.error == "" and info.result == "shared response"
+        assert info._session_id == own.session_id
+        own.destroy.assert_awaited()
 
 
 class TestAnAdoptedLateSessionTakesItsRowOutOfRecovering:

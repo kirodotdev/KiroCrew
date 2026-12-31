@@ -52,7 +52,11 @@ from kiro_crew.mcp_gateway.backend_leases import (
     _RESOURCES_UPDATED_NOTIFICATION,
     _is_success_response,
 )
-from kiro_crew.mcp_gateway.backend_liveness import _LISTEN_METHOD, _is_heartbeat_id
+from kiro_crew.mcp_gateway.backend_liveness import (
+    _EVENTS_STREAM_METHOD,
+    _LISTEN_METHOD,
+    _is_heartbeat_id,
+)
 from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_mcp_apps import _APPS_STUB_SENTINEL
 from kiro_crew.mcp_gateway.backend_wire import (
@@ -103,7 +107,13 @@ def _write_metric_line(record: dict[str, Any]) -> None:
         return
     try:
         line = json.dumps(record, separators=(",", ":"))
-        with open(_METRICS_PATH, "a", encoding="utf-8") as fh:
+        # Windows: append-only access, so concurrent requests keep every line.
+        from kiro_crew.owner_only_files import open_append_only
+
+        metrics = open_append_only(_METRICS_PATH, "a", encoding="utf-8")
+        if metrics is None:
+            metrics = open(_METRICS_PATH, "a", encoding="utf-8")
+        with metrics as fh:
             fh.write(line + "\n")
     except OSError:
         # Disk full, permission denied, rotation race — drop silently.
@@ -147,6 +157,9 @@ _GLOBAL_BROADCAST_NOTIFICATIONS: frozenset[str] = frozenset(
 # gateway's forward id, so the tag names one stub's listen, and that stub's
 # client matches it against its own request id.
 _SUBSCRIPTION_ID_META_KEY = "io.modelcontextprotocol/subscriptionId"
+#: An ``events/stream`` subscription's frames share this prefix (SEP-3415).
+_EVENTS_NOTIFICATION_PREFIX = "notifications/events/"
+_EVENTS_LIST_CHANGED = "notifications/events/list_changed"
 
 
 async def run_stdout_pump(self: Backend) -> None:
@@ -793,8 +806,9 @@ async def _route_backend_message(
                 await self._deliver_to_stub(*listen_frame)
                 return
             targets = self._resource_update_targets(msg)
+            fanned = _routed_update(msg, self.supports_caller_identity, len(targets))
             for target_uuid in targets:
-                await self._deliver_to_stub(target_uuid, msg)
+                await self._deliver_to_stub(target_uuid, fanned)
             if not targets:
                 _params = msg.get("params")
                 _uri = _params.get("uri") if isinstance(_params, dict) else None
@@ -826,11 +840,20 @@ async def _route_backend_message(
                     )
                     self._record_hazard(hazards.HAZARD_UNATTRIBUTABLE_NOTIFICATION)
             return
+        # A push subscription's frame (SEP-3415) goes by its subscription tag
+        # alone, ahead of the generic attribution below, which would hand it
+        # on under the gateway's forward id. A tag naming no pending stream
+        # drops it (deny-by-default).
+        if _is_push_frame(msg):
+            if (push_frame := _listen_stream_frame(self._pending_requests, msg)) is not None:
+                await self._deliver_to_stub(*push_frame)
+            return
         # Attribute request-scoped notifications (progress, or a log tied
         # to an in-flight call) to their owning stub so they are not leaked
         # to co-pooled tenants sharing this backend.
-        owner = self._notification_owner(msg)
-        if owner is not None:
+        if (progress_frame := _progress_frame(self._pending_requests, msg)) is not None:
+            await self._deliver_to_stub(*progress_frame)
+        elif (owner := self._notification_owner(msg)) is not None:
             await self._deliver_to_stub(owner, msg)
         elif (listen_frame := _listen_stream_frame(self._pending_requests, msg)) is not None:
             await self._deliver_to_stub(*listen_frame)
@@ -1000,8 +1023,9 @@ def _notification_owner(self: Backend, msg: dict[str, Any]) -> Optional[str]:
     genuinely global notifications, which the caller broadcasts.
 
     progressToken collisions across tenants are possible (clients pick
-    their own), so only a UNIQUELY-owned token routes; an ambiguous token
-    falls through to broadcast (no worse than the pre-scoping behaviour)."""
+    their own), so only a UNIQUELY-owned token routes; the caller drops a
+    frame with no owner. A request forwarded under a token of its own is
+    routed by :func:`_progress_frame` instead."""
     params = msg.get("params")
     if not isinstance(params, dict):
         return None
@@ -1011,7 +1035,11 @@ def _notification_owner(self: Backend, msg: dict[str, Any]) -> Optional[str]:
         owners = {
             p.stub_uuid
             for p in self._pending_requests.values()
-            if p.progress_token == token and p.stub_uuid != "__init__"
+            # A request that went upstream under a token of its own
+            # (``upstream_progress_token``) is matched by that token only.
+            if p.upstream_progress_token is None
+            and p.progress_token == token
+            and p.stub_uuid != "__init__"
         }
         if len(owners) == 1:
             return next(iter(owners))
@@ -1026,13 +1054,44 @@ def _notification_owner(self: Backend, msg: dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _progress_frame(
+    pending_requests: dict[str, _PendingRequest], msg: dict[str, Any]
+) -> Optional[tuple[str, dict[str, Any]]]:
+    """The stub a progress notification belongs to by the token its request went
+    upstream with, and the frame carrying that stub's own token again. None when
+    no pending request went upstream with that token."""
+    params = msg.get("params")
+    if not isinstance(params, dict):
+        return None
+    token = params.get("progressToken")
+    if not isinstance(token, str):
+        return None
+    for pending in pending_requests.values():
+        if pending.upstream_progress_token == token and pending.stub_uuid != "__init__":
+            restored = {**params, "progressToken": pending.progress_token}
+            return pending.stub_uuid, {**msg, "params": restored}
+    return None
+
+
+def _is_push_frame(msg: dict[str, Any]) -> bool:
+    """Whether *msg* is an ``events/stream`` subscription's own notification."""
+    method = msg.get("method")
+    return (
+        isinstance(method, str)
+        and method.startswith(_EVENTS_NOTIFICATION_PREFIX)
+        and method != _EVENTS_LIST_CHANGED
+    )
+
+
 def _listen_stream_frame(
     pending_requests: dict[str, _PendingRequest], msg: dict[str, Any]
 ) -> Optional[tuple[str, dict[str, Any]]]:
-    """The stub a ``subscriptions/listen`` stream frame belongs to, and the frame
-    tagged with that stub's own listen id. None when the tag names no pending
-    listen, or a resource update's URI is not one that listen named, so the
-    caller's deny-by-default drop still applies."""
+    """The stub a stream frame belongs to, and the frame tagged with that stub's own
+    request id: a ``subscriptions/listen`` frame, or an ``events/stream`` push
+    subscription's ``notifications/events/*`` frame. None when the tag names no
+    pending stream, an events frame names a listen or another frame names an
+    ``events/stream``, or a resource update's URI is not one that listen named, so
+    the caller's deny-by-default drop still applies."""
     params = msg.get("params")
     if not isinstance(params, dict):
         return None
@@ -1041,7 +1100,21 @@ def _listen_stream_frame(
         return None
     tag = meta.get(_SUBSCRIPTION_ID_META_KEY)
     pending = pending_requests.get(str(tag)) if tag is not None else None
-    if pending is None or pending.method != _LISTEN_METHOD:
+    if pending is None:
+        return None
+    if pending.method == _EVENTS_STREAM_METHOD:
+        # A push subscription's own frames only (SEP-3415): ``list_changed`` is a
+        # listen stream's, never a subscription's.
+        method = msg.get("method")
+        if not (
+            isinstance(method, str)
+            and method.startswith(_EVENTS_NOTIFICATION_PREFIX)
+            and method != _EVENTS_LIST_CHANGED
+        ):
+            return None
+    elif pending.method != _LISTEN_METHOD or _is_push_frame(msg):
+        # A push frame is an ``events/stream``'s alone: tagged with a listen, it goes
+        # nowhere rather than to a caller that never subscribed to it.
         return None
     # The tag is the server's word; the URI must also be one the listen named.
     uri = params.get("uri")
@@ -1105,3 +1178,34 @@ async def _fail_oversize_request(self: Backend, head: bytes, tail: bytes = b"") 
     )
     self._dead_reason = self._dead_reason or reason
     await self._broadcast_backend_gone(reason)
+
+
+def _without_update_text(msg: dict[str, Any]) -> dict[str, Any]:
+    """*msg* without the ``kirocrew/text`` and ``kirofiles/delta`` keys of its ``_meta``."""
+    params = msg.get("params")
+    if not isinstance(params, dict):
+        return msg
+    meta = params.get("_meta")
+    if not isinstance(meta, dict) or not ({"kirocrew/text", "kirofiles/delta"} & meta.keys()):
+        return msg
+    kept = {k: v for k, v in meta.items() if k not in ("kirocrew/text", "kirofiles/delta")}
+    return {**msg, "params": {**params, "_meta": kept}}
+
+
+def _routed_update(msg: dict[str, Any], caller_identity: bool, targets: int) -> dict[str, Any]:
+    """The update each of *targets* stubs routed by URI receives.
+
+    A server's update text may be for one caller only (a reconnect replay). Routed
+    by URI it is attributable only on a server without caller identity, where every
+    subscriber is the one principal, only to a single stub, and only when no listen
+    tag names some other recipient (a frame for a listen that is gone falls back to
+    URI routing); otherwise the text is stripped and each target gets the URI-only
+    notification.
+    """
+    params = msg.get("params")
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    # A listen tag that matched no live listen names another recipient.
+    tagged = isinstance(meta, dict) and meta.get(_SUBSCRIPTION_ID_META_KEY) is not None
+    if caller_identity or targets > 1 or tagged:
+        return _without_update_text(msg)
+    return msg

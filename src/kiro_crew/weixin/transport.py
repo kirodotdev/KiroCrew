@@ -619,13 +619,15 @@ class WeixinTransport(MessagingTransport):
         """
         return user_id not in self._allowed
 
-    def _dedup(self, msg_id: str) -> bool:
-        """True if already seen within the TTL window (drop duplicates)."""
-        now = time.time()
-        # opportunistic prune
+    def _prune_expired_seen(self, now: float) -> None:
         for k, ts in list(self._seen.items()):
             if now - ts >= MESSAGE_DEDUP_TTL_SECONDS:
                 self._seen.pop(k, None)
+
+    def _dedup(self, msg_id: str) -> bool:
+        """True if already seen within the TTL window (drop duplicates)."""
+        now = time.time()
+        self._prune_expired_seen(now)
         if msg_id in self._seen:
             return True
         self._seen[msg_id] = now

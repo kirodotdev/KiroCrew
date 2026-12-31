@@ -150,6 +150,11 @@ class TestSettings:
     def test_a_remote_host_is_refused_without_the_opt_in(self) -> None:
         assert "ollama_allow_remote" in _settings(ollama_url="https://gpu.example:11434").error
 
+    def test_the_first_refusal_names_https_and_the_wsl_route(self) -> None:
+        error = _settings(ollama_url="http://172.30.96.1:11434").error
+        assert "https://" in error
+        assert "networkingMode=mirrored" in error
+
     def test_a_remote_host_must_use_https_even_with_the_opt_in(self) -> None:
         settings = _settings(ollama_url="http://10.0.0.5:11434", ollama_allow_remote=True)
         assert "https://" in settings.error

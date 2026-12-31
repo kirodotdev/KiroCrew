@@ -14,6 +14,8 @@ const { registerPopout, unregister, returnSelfToMain } = vi.hoisted(() => {
   return { registerPopout: vi.fn(() => unregister), unregister, returnSelfToMain: vi.fn() }
 })
 vi.mock('../utils/artifactPopout', () => ({ registerPopout, returnSelfToMain }))
+// The not-saving notice reads the Redux store, which this frame test does not mount.
+vi.mock('../components/DataHomeNotSavingNotice', () => ({ default: () => null }))
 vi.mock('../pages/ArtifactDetailPage', () => ({
   default: (p: Record<string, unknown>) => <div data-testid="artifact-detail" data-popout={String(p.popout)} />,
 }))

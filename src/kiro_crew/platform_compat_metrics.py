@@ -41,6 +41,7 @@ from kiro_crew.platform_compat_proctable import (
     _proc_cpu_jiffies,
     _proc_status_rss_kb,
 )
+from kiro_crew.platform_compat_swap import macos_swap_headroom_bytes
 from kiro_crew.platform_compat_winproc import windows_lineage_tree_pids
 
 if IS_POSIX:
@@ -253,6 +254,53 @@ def _macos_current_rss_bytes() -> int | None:
     if kern_return != 0:  # non-zero kern_return_t -> failure
         return None
     return int(info.resident_size)
+
+
+#: ``thread_info`` flavor selector for ``thread_basic_info`` (``<mach/thread_info.h>``).
+_MACH_THREAD_BASIC_INFO = 3
+
+#: ``THREAD_BASIC_INFO_COUNT``: user and system time (seconds, microseconds),
+#: then six more ``integer_t`` fields that are not read.
+_MACH_THREAD_BASIC_INFO_COUNT = 10
+
+
+def _macos_thread_cpu_seconds(ident: int) -> float | None:
+    """CPU time of this process's pthread *ident* via Mach ``thread_info``, or None."""
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.dylib", use_errno=True)
+        libc.pthread_mach_thread_np.restype = ctypes.c_uint
+        libc.pthread_mach_thread_np.argtypes = [ctypes.c_void_p]
+        libc.thread_info.restype = ctypes.c_int
+        libc.thread_info.argtypes = [
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        info = (ctypes.c_int32 * _MACH_THREAD_BASIC_INFO_COUNT)()
+        count = ctypes.c_uint(_MACH_THREAD_BASIC_INFO_COUNT)
+        # Borrowed from the pthread, not a fresh send right: not deallocated.
+        port = libc.pthread_mach_thread_np(ident)
+        if libc.thread_info(port, _MACH_THREAD_BASIC_INFO, ctypes.byref(info), ctypes.byref(count)):
+            return None
+    except (AttributeError, OSError, ValueError):
+        return None
+    return info[0] + info[2] + (info[1] + info[3]) / 1e6
+
+
+def thread_cpu_seconds(ident: int) -> float | None:
+    """CPU seconds used by the LIVE thread *ident* (``threading.get_ident()``) so far.
+
+    None where the platform has no reader (Windows) or the reading fails.
+    """
+    if IS_MACOS:
+        return _macos_thread_cpu_seconds(ident)
+    if not hasattr(time, "pthread_getcpuclockid"):
+        return None
+    try:
+        return time.clock_gettime(time.pthread_getcpuclockid(ident))
+    except OSError:
+        return None
 
 
 def _windows_memory_counters() -> "_ProcessMemoryCounters | None":
@@ -694,25 +742,8 @@ def _windows_handle_count(process_handle: int | None = None) -> int | None:
         return None
 
 
-def proc_rss_bytes_for_pid(pid: int) -> int | None:
-    """Resident set size (bytes) of an ARBITRARY *pid*, or None if unavailable.
-
-    Unlike :func:`proc_rss_bytes` (self only), this measures another process so
-    the watchdog can sum a spawned agent's whole tree. Linux reads
-    ``/proc/<pid>/statm``; Windows opens the PID and calls
-    ``GetProcessMemoryInfo``; macOS has no ctypes-only per-pid path, so it
-    returns None and the caller keeps its ``ps`` route.
-    """
-
-    if sys.platform == "linux":
-        try:
-            fields = Path(f"/proc/{pid}/statm").read_text().split()
-            # statm resident pages * page size.
-            return int(fields[1]) * os.sysconf("SC_PAGE_SIZE")
-        except (OSError, ValueError, IndexError):
-            return None
-    if not IS_WINDOWS:
-        return None
+def _windows_memory_counters_of(pid: int) -> _ProcessMemoryCounters | None:
+    """``GetProcessMemoryInfo`` of an ARBITRARY *pid*, or None if unavailable."""
     try:
 
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
@@ -734,12 +765,50 @@ def proc_rss_bytes_for_pid(pid: int) -> int | None:
             counters = _ProcessMemoryCounters()
             counters.cb = ctypes.sizeof(_ProcessMemoryCounters)
             if psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
-                return int(counters.WorkingSetSize)
+                return counters
             return None
         finally:
             kernel32.CloseHandle(handle)
     except Exception:
         return None
+
+
+def proc_rss_bytes_for_pid(pid: int) -> int | None:
+    """Resident set size (bytes) of an ARBITRARY *pid*, or None if unavailable.
+
+    Unlike :func:`proc_rss_bytes` (self only), this measures another process so
+    the watchdog can sum a spawned agent's whole tree. Linux reads
+    ``/proc/<pid>/statm``; Windows opens the PID and calls
+    ``GetProcessMemoryInfo``; macOS has no ctypes-only per-pid path, so it
+    returns None and the caller keeps its ``ps`` route.
+    """
+
+    if sys.platform == "linux":
+        try:
+            fields = Path(f"/proc/{pid}/statm").read_text().split()
+            # statm resident pages * page size.
+            return int(fields[1]) * os.sysconf("SC_PAGE_SIZE")
+        except (OSError, ValueError, IndexError):
+            return None
+    if not IS_WINDOWS:
+        return None
+    counters = _windows_memory_counters_of(pid)
+    return None if counters is None else int(counters.WorkingSetSize)
+
+
+def windows_held_bytes_for_pid(pid: int) -> int | None:
+    """What *pid* costs a Windows host (bytes), or None off Windows or unreadable.
+
+    The larger of its working set and its commit charge. A host short of memory pages
+    working sets out, so the working set alone shrinks exactly when memory is critical,
+    while the commit charge, which is what runs out there, does not.
+    """
+    if not IS_WINDOWS:
+        return None
+    counters = _windows_memory_counters_of(pid)
+    if counters is None:
+        return None
+    return max(int(counters.WorkingSetSize), int(counters.PagefileUsage))
 
 
 def proc_handle_count_for_pid(pid: int) -> int | None:
@@ -1378,53 +1447,70 @@ def macos_volume_available_bytes(path: str) -> int | None:
     return int(out.value) if read and out.value >= 0 else None
 
 
-def _macos_available_mib() -> int:
-    """RAM in MiB a new process can take on macOS without swapping, or 0.
+def macos_available_pages() -> int | None:
+    """Pages macOS can give new work, or ``None`` when unknown: Crew's one macOS figure.
 
-    macOS publishes no ``MemAvailable``; it publishes page counters, and which
-    ones count as available is a decision. Each term here is one:
+    Every macOS reader takes this figure: :func:`host_available_mib` and the host
+    memory posture (``subagent_parts.host_memory._macos_vm_reclaimable_pages``). It sums:
 
-    * ``free_count`` ALREADY INCLUDES ``speculative_count`` -- Darwin's own
-      ``vm_stat`` prints ``free_count - speculative_count`` as its "Pages free"
-      line. Adding speculative on top double-counts it, which inflates the
-      reading on exactly the loaded machine where it must not.
-    * ``purgeable_count`` is volatile memory the kernel may drop outright, with
-      no I/O, so it is genuinely available.
-    * ``inactive_count`` is NOT all reclaimable: it mixes clean file-backed pages
-      with DIRTY ANONYMOUS pages that cannot be handed over without compressing
-      or swapping them. ``HOST_VM_INFO64`` publishes no inactive-AND-file
-      counter, so the intersection is not computable -- but
-      ``min(inactive, external_page_count)`` is an upper bound on the file-backed
-      share, and it is strictly tighter than ``inactive``. That tightening is
-      what stops a browser's gigabytes of inactive anonymous memory reading as
-      free.
+    * ``free_count``, which ALREADY INCLUDES ``speculative_count`` (Darwin's own
+      ``vm_stat`` prints ``free_count - speculative_count`` as "Pages free");
+    * the file-backed pages, ``min(active + inactive, external_page_count)``: the
+      kernel drops a clean one and writes a dirty one back to its own file;
+    * the purgeable pages, which the kernel drops outright;
+    * the other active and inactive pages, which are anonymous, as far as swap can
+      still take them (``platform_compat_swap.macos_swap_headroom_bytes``), in pages of
+      the kernel's page size.
 
-    Compressed pages are occupied, so the compressor counts are excluded.
+    While swap can grow, that is ``free + active + inactive``: the kernel's own free
+    figure, the one ``memory_pressure`` prints as "System-wide memory free percentage"
+    (``kern.memorystatus_level``; measured within 2 points of it on an M1 Ultra and an
+    M2, idle and under pressure). When the swap volume is full the anonymous pages have
+    nowhere to go, and the figure falls to what can be reclaimed without them, which
+    the kernel's percentage does not show (rfc-host-memory-guard.md §4.6). An
+    unreadable swap reading counts every anonymous page, as the kernel does.
 
-    ``0`` means UNKNOWN, and callers skip an unknown reading rather than treating
-    it as zero memory. A read that SUCCEEDED but computed nothing therefore
-    returns 0 too: a host with no free, purgeable or file-backed pages at all is
-    not a reading anyone should act on.
+    Wired and compressed pages are occupied. A kernel too old to fill
+    ``external_page_count`` gives no file-backed share, so the inactive pages stand
+    for it.
+
+    ``None`` on a failed read, and on a read that SUCCEEDED but computed nothing: no
+    running Mac has no free, active or inactive page at all.
     """
     probe = macos_vm_statistics()
     if probe is None:
-        return 0
+        return None
     stats, filled = probe
+    resident = int(stats.active_count) + int(stats.inactive_count)
+    if filled >= _EXTERNAL_PAGE_COUNT_ELEMENTS:
+        file_backed = min(resident, int(stats.external_page_count))
+    else:
+        file_backed = int(stats.inactive_count)
+    purgeable = min(int(stats.purgeable_count), resident - file_backed)
+    anonymous = resident - file_backed - purgeable
+    headroom = macos_swap_headroom_bytes()
+    if headroom is not None:
+        try:
+            page_size = os.sysconf("SC_PAGE_SIZE")
+        except (AttributeError, OSError, ValueError):
+            page_size = 0
+        if page_size > 0:  # unread, the swap reading cannot be put in pages
+            anonymous = min(anonymous, headroom // page_size)
+    pages = int(stats.free_count) + file_backed + purgeable + anonymous
+    return pages if pages > 0 else None
+
+
+def _macos_available_mib() -> int:
+    """:func:`macos_available_pages` in MiB, or 0 when unknown."""
+    pages = macos_available_pages()
+    if pages is None:
+        return 0
     try:
         page_size = os.sysconf("SC_PAGE_SIZE")
     except (AttributeError, OSError, ValueError):
         return 0
-    if page_size <= 0:
-        return 0
-    inactive = int(stats.inactive_count)
-    if filled >= _EXTERNAL_PAGE_COUNT_ELEMENTS:
-        inactive = min(inactive, int(stats.external_page_count))
-    pages = int(stats.free_count) + int(stats.purgeable_count) + inactive
-    if pages <= 0:
-        return 0
-    # max(1, ...) only after the >0 check above, so a real but sub-MiB reading
-    # stays distinguishable from "unknown".
-    return max(1, pages * page_size // _MIB_BYTES)
+    # max(1, ...) so a real but sub-MiB reading stays distinguishable from "unknown".
+    return max(1, pages * page_size // _MIB_BYTES) if page_size > 0 else 0
 
 
 def _linux_available_mib() -> int:

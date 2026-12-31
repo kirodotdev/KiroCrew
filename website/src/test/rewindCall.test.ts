@@ -27,6 +27,13 @@ describe('rewindWithRollback', () => {
     expect(rollback).not.toHaveBeenCalled()
   })
 
+  it('passes the row id on', async () => {
+    fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(200, { ok: true }))
+    await rewindWithRollback('slot-abc', 'ts-1', 'edited', vi.fn(), 'mid-1')
+    const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit]
+    expect(JSON.parse(init.body as string)).toEqual({ ts: 'ts-1', content: 'edited', at_message_id: 'mid-1' })
+  })
+
   it('rolls back with the ApiError when the readiness gate refuses (503)', async () => {
     fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(503, {
       error: 'Kiro CLI setup or sign-in is required before starting a session.',

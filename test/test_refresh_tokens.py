@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import pytest
 
+from kiro_crew.dashboard import refresh_tokens as _refresh_tokens
 from kiro_crew.dashboard.refresh_tokens import (
     MAX_REFRESH_TTL_SECS,
     REFRESH_GRACE_SECS,
@@ -30,6 +31,9 @@ from kiro_crew.dashboard.refresh_tokens import (
     refresh_cookie_name,
     validate_refresh_token,
 )
+
+# How long past its expiry a refusal record is kept (0 before the margin existed).
+REVOCATION_RECORD_MARGIN_SECS = getattr(_refresh_tokens, "REVOCATION_RECORD_MARGIN_SECS", 0)
 
 # -- Fixtures -----------------------------------------------------------------
 
@@ -76,9 +80,7 @@ def test_tr_u_02_generate_with_chain_id():
     )
     assert chain_id == "abc123def456"
     # Token decodes back to the same chain_id
-    valid, _user, _reason, decoded_chain, _decoded_jti, _exp = validate_refresh_token(
-        token
-    )
+    valid, _user, _reason, decoded_chain, _decoded_jti, _exp = validate_refresh_token(token)
     assert valid is True
     assert decoded_chain == "abc123def456"
 
@@ -108,9 +110,7 @@ def test_tr_u_04_session_exp_within_max():
 
 def test_tr_u_05_validate_happy_path():
     token, chain_id, jti, _exp = generate_refresh_token("alice", family="fam")
-    valid, user, reason, decoded_chain, decoded_jti, _exp = validate_refresh_token(
-        token
-    )
+    valid, user, reason, decoded_chain, decoded_jti, _exp = validate_refresh_token(token)
     assert valid is True
     assert user == "alice"
     assert reason == ""
@@ -204,7 +204,10 @@ def test_tr_u_15_evict_expired(isolated_state: RefreshStateManager):
     isolated_state.mark_consumed(
         "jti_new", chain_id="c1", exp=time.time() + 86400, ip="1.2.3.4", replacement="{}"
     )
+    # A spent id is kept for the margin past its expiry, then evicted.
     isolated_state.evict_expired(now=time.time())
+    assert isolated_state.is_consumed("jti_old") is True
+    isolated_state.evict_expired(now=time.time() + REVOCATION_RECORD_MARGIN_SECS)
     assert isolated_state.is_consumed("jti_old") is False
     assert isolated_state.is_consumed("jti_new") is True
 
@@ -218,7 +221,7 @@ def test_tr_u_15a_mark_consumed_auto_evicts_expired(tmp_path: Path):
     mgr = RefreshStateManager(state_path=state_file)
     # Seed an already-expired entry directly (bypassing mark_consumed)
     with mgr._lock:  # noqa: SLF001 — test-only direct access
-        mgr._consumed_jtis["expired_jti"] = time.time() - 10
+        mgr._consumed_jtis["expired_jti"] = time.time() - 10 - REVOCATION_RECORD_MARGIN_SECS
     assert mgr.is_consumed("expired_jti") is True
     # A fresh mark_consumed call must evict the expired one.
     mgr.mark_consumed(
@@ -235,7 +238,7 @@ def test_tr_u_15b_revoke_chain_auto_evicts_expired(tmp_path: Path):
     state_file = tmp_path / "rt.json"
     mgr = RefreshStateManager(state_path=state_file)
     with mgr._lock:  # noqa: SLF001
-        mgr._revoked_chains["c_expired"] = time.time() - 10
+        mgr._revoked_chains["c_expired"] = time.time() - 10 - REVOCATION_RECORD_MARGIN_SECS
     assert mgr.is_chain_revoked("c_expired") is True
     mgr.revoke_chain("c_active", time.time() + 86400)
     assert mgr.is_chain_revoked("c_expired") is False
@@ -319,12 +322,7 @@ def test_tr_u_15f_rate_buckets_evict_stale_ips():
     # Well past the window + sweep interval, a DIFFERENT IP calls in. The sweep
     # must evict the two now-stale buckets (their only timestamp aged out) while
     # keeping the fresh caller.
-    later = (
-        base
-        + ar._REFRESH_RATE_WINDOW_SECS
-        + ar._REFRESH_RATE_SWEEP_INTERVAL_SECS
-        + 5
-    )
+    later = base + ar._REFRESH_RATE_WINDOW_SECS + ar._REFRESH_RATE_SWEEP_INTERVAL_SECS + 5
     assert ar._rate_limited("192.0.2.99", now=later) is False
     assert "192.0.2.10" not in ar._refresh_rate_buckets
     assert "192.0.2.11" not in ar._refresh_rate_buckets
@@ -658,9 +656,9 @@ def test_tr_u_16g_another_threads_failure_does_NOT_roll_back_a_write_that_landed
         "start reads as a reuse and revokes the chain for"
     )
     assert state_file.exists(), "nothing was written, so the True above measures nothing"
-    assert "mine" in state_file.read_text(encoding="utf-8"), (
-        "the jti is not in the file, so this test is not measuring a write that landed"
-    )
+    assert "mine" in state_file.read_text(
+        encoding="utf-8"
+    ), "the jti is not in the file, so this test is not measuring a write that landed"
     assert mgr.degraded_reason(), (
         "the sibling's failure vanished from the degraded mark, so this test is no longer "
         "reproducing the state the shared field would have been read in"
@@ -1232,6 +1230,7 @@ def test_tr_u_23_logout_revokes_chain_and_clears_cookies(
     # check_origin must accept loopback — patch it tight to True
     with patch("kiro_crew.dashboard.handlers.auth_refresh.check_origin", return_value=True):
         import asyncio
+
         resp = asyncio.run(ar.api_auth_logout(request))
 
     # Chain revoked
@@ -1267,6 +1266,7 @@ def test_tr_u_24_logout_without_cookie_still_clears(
 
     with patch("kiro_crew.dashboard.handlers.auth_refresh.check_origin", return_value=True):
         import asyncio
+
         resp = asyncio.run(ar.api_auth_logout(request))
 
     assert resp.status == 200
@@ -1397,19 +1397,18 @@ def test_tr_u_26_refresh_cookie_path_covers_logout():
     req.host = "localhost:7777"
     ar._set_refresh_cookie(resp, req, "rt", time.time() + 86400)
     cookie_path = resp.cookies["mc_refresh_7777"]["path"]
-    assert cookie_path == "/api/auth", (
-        f"Cookie Path attribute must be '/api/auth'. Got: {cookie_path!r}"
-    )
+    assert (
+        cookie_path == "/api/auth"
+    ), f"Cookie Path attribute must be '/api/auth'. Got: {cookie_path!r}"
 
     # RFC 6265 path-match: cookie path "/api/auth" matches BOTH
     # request-paths "/api/auth/refresh" AND "/api/auth/logout".
     for request_path in ("/api/auth/refresh", "/api/auth/logout", "/api/auth/me"):
         assert request_path.startswith(cookie_path), (
-            f"path-match failed: cookie path {cookie_path!r} does not cover "
-            f"{request_path!r}"
+            f"path-match failed: cookie path {cookie_path!r} does not cover " f"{request_path!r}"
         )
         # Next char after the cookie path prefix must be "/" or end-of-string
-        rest = request_path[len(cookie_path):]
+        rest = request_path[len(cookie_path) :]
         assert rest == "" or rest.startswith("/"), (
             f"RFC 6265 §5.1.4 path-match: cookie path {cookie_path!r} prefix "
             f"of {request_path!r} but not a path boundary"
@@ -1417,14 +1416,11 @@ def test_tr_u_26_refresh_cookie_path_covers_logout():
 
     # Negative: cookie must NOT leak to unrelated paths
     for request_path in ("/api/chat", "/dashboard", "/"):
-        is_match = (
-            request_path.startswith(cookie_path)
-            and (request_path[len(cookie_path):] == ""
-                 or request_path[len(cookie_path):].startswith("/"))
+        is_match = request_path.startswith(cookie_path) and (
+            request_path[len(cookie_path) :] == ""
+            or request_path[len(cookie_path) :].startswith("/")
         )
-        assert not is_match, (
-            f"Cookie path {cookie_path!r} unexpectedly leaks to {request_path!r}"
-        )
+        assert not is_match, f"Cookie path {cookie_path!r} unexpectedly leaks to {request_path!r}"
 
 
 # -- Per-session access-cookie revocation on logout (CWE-613) ----------------
@@ -1470,10 +1466,9 @@ def test_tr_u_27_logout_revokes_access_cookie(tmp_path, monkeypatch):
     request.host = "localhost:7777"
     request.remote = "127.0.0.1"
 
-    with patch(
-        "kiro_crew.dashboard.refresh_tokens._state_singleton", refresh_state
-    ), patch(
-        "kiro_crew.dashboard.handlers.auth_refresh.check_origin", return_value=True
+    with (
+        patch("kiro_crew.dashboard.refresh_tokens._state_singleton", refresh_state),
+        patch("kiro_crew.dashboard.handlers.auth_refresh.check_origin", return_value=True),
     ):
         resp = asyncio.run(ar.api_auth_logout(request))
 
@@ -1523,10 +1518,9 @@ def test_refresh_expires_foreign_port_cookies_keeps_current(
     request.host = "localhost:7777"
     request.remote = "127.0.0.1"
 
-    with patch(
-        "kiro_crew.dashboard.handlers.auth_refresh.check_origin", return_value=True
-    ), patch(
-        "kiro_crew.dashboard.handlers.auth_refresh._rate_limited", return_value=False
+    with (
+        patch("kiro_crew.dashboard.handlers.auth_refresh.check_origin", return_value=True),
+        patch("kiro_crew.dashboard.handlers.auth_refresh._rate_limited", return_value=False),
     ):
         resp = asyncio.run(ar.api_auth_refresh(request))
 
@@ -1571,10 +1565,9 @@ def test_refresh_leaves_small_jar_untouched(
     request.host = "localhost:7777"
     request.remote = "127.0.0.1"
 
-    with patch(
-        "kiro_crew.dashboard.handlers.auth_refresh.check_origin", return_value=True
-    ), patch(
-        "kiro_crew.dashboard.handlers.auth_refresh._rate_limited", return_value=False
+    with (
+        patch("kiro_crew.dashboard.handlers.auth_refresh.check_origin", return_value=True),
+        patch("kiro_crew.dashboard.handlers.auth_refresh._rate_limited", return_value=False),
     ):
         resp = asyncio.run(ar.api_auth_refresh(request))
 
@@ -1719,10 +1712,9 @@ def test_tr_u_31_refresh_endpoint_rejects_pre_logout_cookie(
     request.host = "localhost:7777"
     request.remote = "127.0.0.1"
 
-    with patch(
-        "kiro_crew.dashboard.handlers.auth_refresh.check_origin", return_value=True
-    ), patch(
-        "kiro_crew.dashboard.handlers.auth_refresh._rate_limited", return_value=False
+    with (
+        patch("kiro_crew.dashboard.handlers.auth_refresh.check_origin", return_value=True),
+        patch("kiro_crew.dashboard.handlers.auth_refresh._rate_limited", return_value=False),
     ):
         resp = asyncio.run(ar.api_auth_refresh(request))
 
@@ -1760,7 +1752,9 @@ def test_tr_u_33_validator_fails_closed_when_counter_unreadable(
     """
     from kiro_crew.dashboard.token_auth import generate_token, validate_token
 
-    refresh_token, _cid, _jti, _exp = generate_refresh_token("alice", family="fam")  # minted at gen 0
+    refresh_token, _cid, _jti, _exp = generate_refresh_token(
+        "alice", family="fam"
+    )  # minted at gen 0
     access_token = generate_token("alice", ttl_seconds=3600)
 
     import kiro_crew.dashboard.revocation_gen as rg
@@ -1793,9 +1787,7 @@ def test_tr_u_34_bump_refuses_unreadable_base(monkeypatch):
         rg.bump_revocation_gen()
 
 
-def test_tr_u_35_bump_persist_failure_leaves_counter_unchanged(
-    tmp_path: Path, monkeypatch
-):
+def test_tr_u_35_bump_persist_failure_leaves_counter_unchanged(tmp_path: Path, monkeypatch):
     """A failed counter WRITE raises and leaves the generation UNCHANGED.
 
     The in-memory value is published only after the atomic replace succeeds:
@@ -1843,7 +1835,9 @@ def test_tr_u_36_unreadable_counter_file_logs_recovery(
     assert "delete only" in caplog.text
     assert "re-enables unexpired sessions revoked by kirocrew logout" in caplog.text
 
-    token, _cid, _jti, _exp = generate_refresh_token("alice", family="fam")  # mint degrades to gen 0
+    token, _cid, _jti, _exp = generate_refresh_token(
+        "alice", family="fam"
+    )  # mint degrades to gen 0
     valid, _, reason, _, _, _ = validate_refresh_token(token)
     assert valid is False
     assert reason == "revocation state unavailable"

@@ -79,6 +79,7 @@ CAPABILITY_FIELDS = (
     "effort_via_config_option",
     "effort_via_slash_command",
     "compacts_inline",
+    "keeps_session_on_unhelpful_compaction",
     "crew_fires_spec_hooks",
     "crew_fires_spec_observer_hooks",
     "supports_native_todos",
@@ -97,6 +98,7 @@ CAPABILITY_FIELDS = (
     "keeps_prompt_on_unlanded_turn",
     "keeps_history_on_cancel",
     "keeps_history_on_unanswered_failure",
+    "keeps_agent_prompt_on_compaction",
     "ends_turn_on_permission_reject",
     "names_crew_tools_by_fused_name",
     "model_auto_switches_in_place",
@@ -105,6 +107,7 @@ CAPABILITY_FIELDS = (
     "crew_merges_user_hook_files",
     "keeps_session_across_compaction",
     "inherits_kiro_default_resources",
+    "lists_skills_natively",
     "reports_spawn_call_receipts",
 )
 

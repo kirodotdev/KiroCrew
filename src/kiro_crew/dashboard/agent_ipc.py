@@ -77,7 +77,7 @@ logger = logging.getLogger(__name__)
 #: take the internal-grant arm without an ``X-Internal-Secret`` header.
 GRANT_KEY = "ipc_capability_grant"
 
-#: App key of the holder the listener records the bound agent socket path in, so
+#: App key of the holder :func:`start_agent_site` puts the agent socket's path in, so
 #: shutdown unlinks the file this app bound.
 AGENT_SOCKET_HOLDER_KEY = "agent_ipc_socket_holder"
 
@@ -454,6 +454,9 @@ async def start_agent_site(runner: web.AppRunner, port: int) -> Path | None:
         path = agent_socket_path(port)
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(subprocess_executor(), _prepare_socket_path, path)
+        holder = runner.app.get(AGENT_SOCKET_HOLDER_KEY) if runner.app is not None else None
+        if isinstance(holder, dict):
+            holder["path"] = path
         site = web.UnixSite(runner, str(path))
         await site.start()
         await loop.run_in_executor(subprocess_executor(), chmod_socket_0600, path)

@@ -417,6 +417,11 @@ def _apply_response(result: object) -> dict[str, Any]:
         1 for entry in conflicts if isinstance(entry, dict) and entry.get("resolvable")
     )
     strategy = result.get("conflict_strategy")
+    accepted = [
+        (item.get("category_id"), str(item.get("source_id")))
+        for item in result.get("item_outcomes") or []
+        if isinstance(item, dict) and item.get("outcome") == "accepted"
+    ]
     return {
         "ok": True,
         "conflict_strategy": strategy if isinstance(strategy, str) else "skip",
@@ -434,6 +439,11 @@ def _apply_response(result: object) -> dict[str, Any]:
             "conflicts": len(conflicts),
             # How many of those a retry with rename/overwrite could clear.
             "resolvable_conflicts": resolvable,
+        },
+        # Accepted skills, and the sources of accepted instructions.
+        "came_over": {
+            "skills": sum(category == "skills" for category, _source in accepted),
+            "instructions": sorted({s for category, s in accepted if category == "instructions"}),
         },
     }
 

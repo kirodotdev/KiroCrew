@@ -1586,10 +1586,11 @@ class TestInstallKey:
     def test_a_label_that_survives_nothing_falls_back_to_the_digest(self):
         # Digest-only is still a valid key: hex always starts with an alphanumeric.
         from kiro_crew.dashboard.handlers.discover import _SAFE_SLUG_RE
+        from kiro_crew.skill_providers.base import _KEY_DIGEST_CHARS
 
         key = gh.GitHubRepoProvider().install_slug(f"acme/...@{_COMMIT}")
         assert _SAFE_SLUG_RE.match(key)
-        assert len(key) == gh._KEY_DIGEST_CHARS
+        assert len(key) == _KEY_DIGEST_CHARS
 
     def test_an_unparseable_id_yields_no_key(self):
         # The handler falls back to its own derivation rather than installing
@@ -1628,13 +1629,19 @@ class TestInstallSlugHook:
         )
         assert _install_slug(None, "a/b", "a/b") == _slugify("a/b")
 
-    def test_the_skillsh_provider_is_unaffected(self):
-        # The regression that would matter most: the other built-in must not change.
+    def test_the_skillsh_provider_keys_distinct_ids_apart(self):
         from kiro_crew.dashboard.handlers.discover import _install_slug, _slugify
         from kiro_crew.skill_providers.skillsh import SkillsShProvider
 
-        skill_id = "vercel/ai/react-perf"
-        assert _install_slug(SkillsShProvider(), skill_id, skill_id) == _slugify(skill_id)
+        provider = SkillsShProvider()
+        long_repo = "acme/" + "r" * 61
+        pairs = [
+            ("acme/tools-x/deploy", "acme-tools/x/deploy"),
+            (f"{long_repo}/alpha", f"{long_repo}/beta"),
+        ]
+        for a, b in pairs:
+            assert _slugify(a) == _slugify(b)
+            assert _install_slug(provider, a, a) != _install_slug(provider, b, b)
 
     def test_the_providers_key_is_used_when_it_supplies_one(self):
         from kiro_crew.dashboard.handlers.discover import _install_slug

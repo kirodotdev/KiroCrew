@@ -1,8 +1,9 @@
-"""Per-turn first-byte timing, logged when ``KIROCREW_TURN_TIMING=1``.
+"""Per-turn first-byte timing: every turn's line when ``KIROCREW_TURN_TIMING=1``,
+and a slow preparation's line always.
 
 A bench aid for reading where a turn's time goes before its first model byte,
-under load. One
-record per top-level turn rides a context variable from the ``/api/chat``
+under load, and the record a slow turn's warning is cut from. One record
+per top-level turn or monitor wake rides a context variable from the ``/api/chat``
 handler into the turn task (``create_task`` copies the context, and the record
 is a shared mutable object). The record is bound to the task that adopted it,
 so only the turn's own task records gate waits and provider phases into it; a
@@ -36,11 +37,21 @@ lines: that gate logs only waits of ``START_QUEUE_LOG_MIN_MS`` or more.
 The ``kiro_crew.turn_timing`` logger alone is set to INFO when enabled, so the
 line appears at the default ``agent.log_level`` of WARNING without turning on
 every other INFO line in the gateway, which would change the load being
-measured. With the variable unset every record function returns after one
-boolean test and the logger level is left alone.
+measured. With the variable unset the logger level is left alone and no
+``turn_timing`` line is written.
+
+The record itself is kept whatever the flag says: it is a few dict writes per
+turn. When a turn's preparation -- from the record's start to its stream
+opening, or to its end when it never opened one -- reaches
+:data:`SLOW_PREPARATION_SECS`, :func:`emit` also writes one ``turn-anomaly``
+WARNING line (``tracing.turn_anomalies.write``, so it shares that line's tag
+and rate limit, keyed by slot) with ``reasons: ["slow_preparation"]`` and the same
+spans, waits and phases in seconds. ``gateway.log`` keeps WARNING and above by
+default, so this is the line that names where a stalled turn waited; a stream
+anomaly is timed from the stream's start and never sees this part of the turn.
 
 Nothing here reaches a WebSocket or SSE frame: gate depth and wait reveal
-other users' activity. Nothing records outside the flag either: an always-on
+other users' activity. Nothing here records a metric either: an always-on
 metric on this path would build the metrics recorder on the event loop at the
 first spawn admission.
 """
@@ -75,6 +86,38 @@ _PHASE_FIELDS = {
     "session_new": "session_new_ms",
     "set_model": "set_model_ms",
 }
+
+#: A turn whose preparation took at least this many seconds writes a
+#: ``turn-anomaly`` line, flag or not. Above a cold start's spawn and
+#: session/new on an idle host, and far below a stall someone has to stop.
+SLOW_PREPARATION_SECS = 60.0
+
+#: ``(field, from mark, to mark)`` for every span a line reports, in turn order.
+#: A ``None`` from mark reads the to mark's offset from the record's start. The
+#: spans from ``dispatch_prep_ms`` to ``build_finish_ms`` split
+#: ``build_prompt_ms`` into the steps of ``_turn_dispatch_prep`` and
+#: ``_turn_build_prompt``; a turn that skips the context build (a slash command,
+#: an observe turn) reads ``-`` for them.
+_SPANS = (
+    ("handler_ms", None, "dispatched"),
+    ("task_start_ms", "dispatched", "runner"),
+    ("pre_admit_ms", "runner", "admit_start"),
+    ("memory_wait_ms", "admit_start", "memory_ready"),
+    ("admit_prelude_ms", "memory_ready", "dispatch_lock"),
+    ("pre_claim_ms", "dispatch_lock", "claim_start"),
+    ("claim_ms", "claim_start", "claim_end"),
+    ("build_prompt_ms", "claim_end", "prompt_built"),
+    ("dispatch_prep_ms", "claim_end", "dispatch_prep_done"),
+    ("build_admission_ms", "dispatch_prep_done", "build_admitted"),
+    ("replay_ms", "build_admitted", "replay_built"),
+    ("inputs_ms", "replay_built", "store_ready"),
+    ("prewarm_ms", "store_ready", "prewarmed"),
+    ("context_build_ms", "prewarmed", "context_built"),
+    ("build_finish_ms", "context_built", "prompt_built"),
+    ("dispatch_gates_ms", "prompt_built", "stream_open"),
+    ("first_event_ms", "stream_open", "first_event"),
+    ("first_visible_ms", None, "first_visible"),
+)
 
 _current: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "kirocrew_turn_timing", default=None
@@ -116,8 +159,6 @@ def now() -> float:
 
 def begin(slot_key: str, origin: str, t0: float | None = None) -> None:
     """Open a record for the turn about to start in this context."""
-    if not ENABLED:
-        return
     _current.set(
         {
             "t0": time.monotonic() if t0 is None else t0,
@@ -139,8 +180,6 @@ def ensure(slot_key: str, origin: str) -> None:
     A record a runner already adopted belongs to an earlier turn whose task this
     one was started from, so it is never reused.
     """
-    if not ENABLED:
-        return
     rec = _current.get()
     if rec is None or rec["emitted"] or rec["slot"] != slot_key or "runner" in rec["marks"]:
         begin(slot_key, origin)
@@ -154,9 +193,9 @@ def suspend() -> contextvars.Token[dict[str, Any] | None] | None:
 
     For a turn that is not timed but runs in a timed turn's task and context (a
     nested ``/prompts get`` turn), so its gate waits and phases stay off the
-    outer turn's line. ``None`` when timing is off or no record is open.
+    outer turn's line. ``None`` when no record is open.
     """
-    if not ENABLED or _current.get() is None:
+    if _current.get() is None:
         return None
     return _current.set(None)
 
@@ -167,10 +206,23 @@ def resume(token: contextvars.Token[dict[str, Any] | None] | None) -> None:
         _current.reset(token)
 
 
+def mark_hidden(token: contextvars.Token[dict[str, Any] | None] | None, name: str) -> None:
+    """:func:`mark` on the record :func:`suspend` hid behind *token*.
+
+    The runner calls it for a nested ``/prompts get`` turn's ``stream_open``:
+    that turn streams its outer turn's reply, so the outer turn prepared until
+    then, not for its whole life. Only from the record's own task, which a
+    nested turn shares; an untimed turn another task started never ends this
+    record's preparation. ``None`` is a no-op.
+    """
+    rec = token.old_value if token is not None else None
+    if not isinstance(rec, dict) or rec["emitted"] or not _owned(rec):
+        return
+    rec["marks"].setdefault(name, round((time.monotonic() - rec["t0"]) * 1000.0, 1))
+
+
 def mark(name: str) -> None:
     """Record ms since the record opened, first occurrence wins."""
-    if not ENABLED:
-        return
     rec = _current.get()
     if rec is None or rec["emitted"]:
         return
@@ -181,8 +233,6 @@ def mark(name: str) -> None:
 
 def gate_acquired(queue: object, wait_ms: object) -> None:
     """Add one start-queue wait to the turn (called from ``notify_start_queue``)."""
-    if not ENABLED:
-        return
     if not isinstance(queue, str) or queue not in _WAIT_FIELDS:
         return
     if isinstance(wait_ms, bool) or not isinstance(wait_ms, (int, float)):
@@ -197,8 +247,6 @@ def gate_acquired(queue: object, wait_ms: object) -> None:
 
 def phase(name: str, ms: float) -> None:
     """Add a provider start phase duration (it includes that phase's gate wait)."""
-    if not ENABLED:
-        return
     rec = _current.get()
     if rec is None or rec["emitted"] or not _owned(rec):
         return
@@ -207,55 +255,61 @@ def phase(name: str, ms: float) -> None:
 
 def note(**fields: object) -> None:
     """Attach small scalar facts (is_new, resumed, priority)."""
-    if not ENABLED:
-        return
     rec = _current.get()
     if rec is None or rec["emitted"]:
         return
     rec.setdefault("notes", {}).update(fields)
 
 
+def _spans(marks: dict[str, float]) -> dict[str, float | None]:
+    """Every :data:`_SPANS` field in ms, ``None`` for one the turn never reached."""
+    out: dict[str, float | None] = {}
+    for field, start, end in _SPANS:
+        if end not in marks or (start is not None and start not in marks):
+            out[field] = None
+        else:
+            out[field] = marks[end] - (marks[start] if start is not None else 0.0)
+    return out
+
+
 def emit(outcome: str) -> None:
-    """Write the record once, then close it."""
-    if not ENABLED:
-        return
+    """Close the record once: its INFO line under the flag, and its slow
+    preparation line whatever the flag says."""
     rec = _current.get()
     if rec is None or rec["emitted"]:
         return
     rec["emitted"] = True
-    marks = rec["marks"]
+    total_ms = (time.monotonic() - rec["t0"]) * 1000.0
+    spans = _spans(rec["marks"])
+    if ENABLED:
+        logger.info(_line(rec, outcome, total_ms, spans))
+    # A turn that opened its stream prepared until then (for a ``/prompts get``
+    # turn, until its nested turn's stream opened: :func:`mark_hidden`); one
+    # that never did prepared for its whole life (refused, stopped, failed, or
+    # cancelled by a gateway shutdown).
+    preparation_ms = rec["marks"].get("stream_open", total_ms)
+    if preparation_ms >= SLOW_PREPARATION_SECS * 1000.0:
+        _warn_slow_preparation(rec, outcome, preparation_ms, spans)
+
+
+def _line(
+    rec: dict[str, Any], outcome: str, total_ms: float, spans: dict[str, float | None]
+) -> str:
+    """The flag's ``turn_timing`` line: every field, ``-`` for a span not reached."""
     waits = rec["waits"]
     phases = rec["phases"]
     notes = rec.get("notes", {})
-
-    def span(a: str, b: str) -> str:
-        if a in marks and b in marks:
-            return f"{marks[b] - marks[a]:.1f}"
-        return "-"
-
-    def at(name: str) -> str:
-        return f"{marks[name]:.1f}" if name in marks else "-"
-
     parts = [
         "turn_timing",
         f"outcome={outcome}",
         f"slot={rec['slot']}",
         f"origin={rec['origin']}",
-        f"total_ms={(time.monotonic() - rec['t0']) * 1000.0:.1f}",
+        f"total_ms={total_ms:.1f}",
         f"exec_q0={rec['exec_q0']}",
         f"exec_q_claim={rec.get('exec_q_claim', -1)}",
-        f"handler_ms={at('dispatched')}",
-        f"task_start_ms={span('dispatched', 'runner')}",
-        f"pre_admit_ms={span('runner', 'admit_start')}",
-        f"memory_wait_ms={span('admit_start', 'memory_ready')}",
-        f"admit_prelude_ms={span('memory_ready', 'dispatch_lock')}",
-        f"pre_claim_ms={span('dispatch_lock', 'claim_start')}",
-        f"claim_ms={span('claim_start', 'claim_end')}",
-        f"build_prompt_ms={span('claim_end', 'prompt_built')}",
-        f"dispatch_gates_ms={span('prompt_built', 'stream_open')}",
-        f"first_event_ms={span('stream_open', 'first_event')}",
-        f"first_visible_ms={at('first_visible')}",
     ]
+    for field, ms in spans.items():
+        parts.append(f"{field}={ms:.1f}" if ms is not None else f"{field}=-")
     for field in _WAIT_FIELDS.values():
         parts.append(f"{field}={waits.get(field, 0.0):.1f}")
     for name, field in _PHASE_FIELDS.items():
@@ -265,7 +319,50 @@ def emit(outcome: str) -> None:
     for key, value in sorted(notes.items()):
         if key not in ("is_new", "resumed", "priority"):
             parts.append(f"{key}={value}")
-    logger.info(" ".join(parts))
+    return " ".join(parts)
+
+
+def _seconds(ms: float) -> float:
+    return round(ms / 1000.0, 1)
+
+
+def _warn_slow_preparation(
+    rec: dict[str, Any], outcome: str, preparation_ms: float, spans: dict[str, float | None]
+) -> None:
+    """Write the ``slow_preparation`` turn-anomaly line for *rec*.
+
+    Only the spans the turn reached are listed, under their field names without
+    ``_ms`` and in seconds like every other turn-anomaly timing. Best-effort: the
+    turn has ended either way.
+    """
+    from kiro_crew.tracing import turn_anomalies  # lazy: loads the tracing package
+
+    notes = rec.get("notes", {})
+    record: dict[str, Any] = {
+        "stage": "preparation",
+        "reasons": ["slow_preparation"],
+        "slot": str(rec["slot"])[:256],
+        "origin": rec["origin"],
+        "outcome": outcome,
+        "reached_provider": "stream_open" in rec["marks"],
+        "preparation_s": _seconds(preparation_ms),
+        "spans_s": {
+            field.removesuffix("_ms"): _seconds(ms) for field, ms in spans.items() if ms is not None
+        },
+        "waits_s": {
+            field.removesuffix("_ms"): _seconds(ms) for field, ms in rec["waits"].items() if ms
+        },
+        "phases_s": {name: _seconds(ms) for name, ms in rec["phases"].items()},
+        "exec_q0": rec["exec_q0"],
+        "exec_q_claim": rec.get("exec_q_claim", -1),
+    }
+    for key in ("is_new", "resumed", "priority"):
+        if key in notes:
+            record[key] = notes[key]
+    try:
+        turn_anomalies.write(record)
+    except Exception:
+        logger.debug("slow preparation line failed", exc_info=True)
 
 
 def sse_first_frame(slot_key: str) -> None:

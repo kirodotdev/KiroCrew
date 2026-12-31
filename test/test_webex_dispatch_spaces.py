@@ -150,20 +150,23 @@ class TestGroupSpaceRouting:
         The operator's memory, lessons, skills and history are injected into the
         PROMPT before any tool runs, so a full-context turn could quote the
         operator's private notes into a room they do not control. A space turn is
-        built with ``minimal_context``; a direct DM keeps the full context.
+        built with ``minimal_context``; a direct DM keeps the full context. The
+        dashboard tab of either reads the same answer from the session key.
         """
+        from kiro_crew.messaging.dispatch import is_shared_session_key
+
         provider = FakeProvider([AcpEvent(kind=EVENT_COMPLETE)])
         d = _dispatcher(FakeSessions(provider), FakeCtx(), FakeClient(), cfg=_cfg_group())
         seen: list = []
 
         async def _capture(turn, *, sessions, ctx_builder):
-            seen.append(turn.minimal_context)
+            seen.append((turn.minimal_context, is_shared_session_key(turn.session_key)))
 
         with mock.patch("kiro_crew.webex.transport_dispatch.drive_turn", _capture):
             await d.handle_message(_space("hi"))
             await d.handle_message(_inbound("hi"))
 
-        assert seen == [True, False]
+        assert seen == [(True, True), (False, False)]
 
 
 class TestAPartialDrainInASharedSpace:

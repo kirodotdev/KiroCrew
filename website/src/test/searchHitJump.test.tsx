@@ -26,7 +26,6 @@ const rows = (messages: ChatMessage[]): DisplayItem[] => messages.map((m, idx) =
 
 const pagingDispatch = (page: () => Promise<unknown>) => vi.fn((action: unknown) => (typeof action === 'function' ? { unwrap: page } : action))
 
-const LOADING = i18nT('pages.chatPage.loading_earlier_messages')
 const LOADED = [msg('assistant', 't2', 'm2'), msg('assistant', 't3', 'm3')]
 
 function props(over: Partial<Props> = {}): Props {
@@ -72,12 +71,12 @@ describe('Show in chat from the history search', () => {
     expect(result.current.pinStatus).toBeNull()
   })
 
-  it('pages older history in for a hit that is not loaded, saying so, and lands it when its page arrives', async () => {
+  it('pages older history in for a hit that is not loaded and lands it when its page arrives', async () => {
     const dispatch = pagingDispatch(async () => ({}))
     const base = props({ dispatch: dispatch as never })
     const { result, rerender } = mount(base)
     act(() => { result.current.handleJumpToSearchHit('t1', 'm1') })
-    expect(result.current.pinStatus).toBe(LOADING)
+    expect(result.current.pinStatus).toBeNull()
     await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1))
     expect(base.markJump).not.toHaveBeenCalled()
     rerender(landedWith(msg('assistant', 't1', 'm1')))
@@ -132,7 +131,7 @@ describe('Show in chat from the history search', () => {
 
     expect(dispatch).toHaveBeenCalledTimes(1)
     expect(result.current.pinError).toBeNull()
-    expect(result.current.pinStatus).toBe(LOADING)
+    expect(result.current.pinStatus).toBeNull()
   })
 
   it('ignores a failed page after the reader switches chats', async () => {
@@ -193,16 +192,5 @@ describe('Show in chat from the history search', () => {
     })
     expect(dispatch).toHaveBeenCalledTimes(1)
     expect(result.current.pinError).toBeNull()
-  })
-
-  it('drops the jump when the reader dismisses the wait, so it lands nothing later', () => {
-    const base = props()
-    const { result, rerender } = mount(base)
-    act(() => { result.current.handleJumpToSearchHit('t1', 'm1') })
-    expect(result.current.pinStatus).toBe(LOADING)
-    act(() => { result.current.dismissPinStatus() })
-    expect(result.current.pinStatus).toBeNull()
-    rerender(landedWith(msg('assistant', 't1', 'm1')))
-    expect(base.markJump).not.toHaveBeenCalled()
   })
 })

@@ -80,6 +80,7 @@ from typing import Callable, Literal
 from aiohttp import web
 
 from kiro_crew import platform_compat
+from kiro_crew.browser_harness.retiring_lock import RetiringLock, lock_for
 from kiro_crew.dashboard.chat_handlers import deny_non_dashboard_caller
 from kiro_crew.dashboard.handlers import worktree_leftovers as leftovers
 from kiro_crew.dashboard.handlers import worktree_listing
@@ -90,7 +91,6 @@ from kiro_crew.git_dubious_ownership import (
     GIT_DUBIOUS_OWNERSHIP_MESSAGE,
 )
 from kiro_crew.git_worktree_scope import git_path_output, worktree_probe_failure_is_empty_scope
-from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform import redact_via_context
 from kiro_crew.sandbox import LAUNCHER_EXEC_FAILURE_RE, run_limited, sandboxed_spawn_argv
 from kiro_crew.security import is_sensitive_canonical_path, is_sensitive_path
@@ -201,21 +201,17 @@ class SandboxUnavailable(RuntimeError):
 # but it removes the same-destination window between the "does dest exist" probe
 # and `worktree add`, which is what lets `_cleanup_partial` treat an unregistered
 # leftover directory as its own.
-_REPO_LOCKS: dict[str, LoopBoundLock] = {}
-_MAX_REPO_LOCKS = 64
+_REPO_LOCKS: dict[str, RetiringLock] = {}
 
 
-def _repo_lock(root: str) -> LoopBoundLock:
-    """Return (creating if needed) the serialization lock for ``root``."""
-    lock = _REPO_LOCKS.get(root)
-    if lock is None:
-        if len(_REPO_LOCKS) >= _MAX_REPO_LOCKS:
-            # Drop idle entries so a long-lived gateway that has seen many repos
-            # does not accumulate locks forever. Held locks are kept.
-            for key in [k for k, v in _REPO_LOCKS.items() if not v.locked()]:
-                del _REPO_LOCKS[key]
-        lock = _REPO_LOCKS[root] = LoopBoundLock()
-    return lock
+def _repo_lock(root: str) -> RetiringLock:
+    """Return (creating if needed) the serialization lock for ``root``.
+
+    The lock leaves the registry once nobody holds or awaits it, so a gateway that
+    has seen many repos does not accumulate locks, and a lock a waiter is queued on
+    stays registered.
+    """
+    return lock_for(_REPO_LOCKS, root)
 
 
 def _run_git(
@@ -913,10 +909,11 @@ def _touched_refusal(dest: str, branch: str) -> tuple[dict, int]:
     return (
         {
             "error": (
-                f"{dest} is left over from an earlier attempt to create the worktree "
-                f"for {branch} that failed, but something has been written into it "
-                "since, so it is not removed. Move anything you want to keep out of "
-                "it, delete the folder, and try again."
+                (
+                    f"{dest} is left from an earlier failed try to create the worktree for "
+                    f"{branch}, and something was written into it since. Move anything you "
+                    "want to keep out of it, delete the folder, then try again."
+                )
             ),
             "code": _TOUCHED_CODE,
         },
@@ -1173,8 +1170,8 @@ def _in_use_refusal(dest: str, branch: str, reason: str) -> tuple[dict, int]:
     )
 
 
-def _create_worktree_sync(root: str, branch: str) -> tuple[dict, int]:
-    """Blocking half of the endpoint. Returns ``(json_body, http_status)``."""
+def _create_worktree_sync(root: str, branch: str, at_head: bool = False) -> tuple[dict, int]:
+    """Blocking half of the endpoint: ``(json_body, http_status)``; *at_head* branches at HEAD."""
     parent = os.path.dirname(root)
     dest = os.path.join(parent, f"{os.path.basename(root)}-wt-{_dir_slug(branch)}")
     # A `dest` that is its own realpath gives both gates the same spelling to judge, so the
@@ -1267,8 +1264,11 @@ def _create_worktree_sync(root: str, branch: str) -> tuple[dict, int]:
             if refusal is not None:
                 return refusal
 
-    base = _resolve_base_ref(root)
+    base = "HEAD" if at_head else _resolve_base_ref(root)
     base_sha = _resolve_commit(root, base)
+    if not base_sha and at_head:
+        # No commit yet, so no HEAD to copy; the fork's notice shows this line.
+        return ({"error": "This project has no commit yet. Commit once, then fork again."}, 400)
     if not base_sha:
         return ({"error": f"Cannot resolve a commit to branch from ({base})"}, 400)
     # Claim the branch BEFORE creating anything, so concurrent requests for the
@@ -1391,12 +1391,9 @@ def _match_allowed_root(candidate: str, roots: list[str]) -> str | None:
 
 
 async def api_worktree_create(request: web.Request) -> web.Response:
-    """POST ``/api/worktree/create`` with ``{repo, branch}``.
-
-    Creates ``<parent>/<repo>-wt-<slug>`` on a new ``branch`` off the repo's
-    default branch. See the module docstring for the input trust model.
+    """POST ``/api/worktree/create`` with ``{repo, branch}``: :func:`create_worktree` makes
+    ``<parent>/<repo>-wt-<slug>`` on a new ``branch`` off the repo's default branch.
     """
-    caller = str(request.get("user") or "dashboard")
     # Dashboard users only. The allow-list below is built from EVERY slot's
     # project, so an app caller reaching here could create a worktree inside a
     # repository belonging to another app's session.
@@ -1414,6 +1411,15 @@ async def api_worktree_create(request: web.Request) -> web.Response:
     branch = body.get("branch")
     if not isinstance(repo, str) or not isinstance(branch, str):
         return web.json_response({"error": "repo and branch must be strings"}, status=400)
+    return await create_worktree(request, repo, branch)
+
+
+async def create_worktree(
+    request: web.Request, repo: str, branch: str, *, at_head: bool = False
+) -> web.Response:
+    """The endpoint's work past its gate, or a fork's copy with *at_head* (chat_fork_worktree).
+    See the module docstring for the input trust model."""
+    caller = str(request.get("user") or "dashboard")
     # *repo* is a chat's stored project, kept as sent: a folder name can end in a space.
     branch = branch.strip()
     if not repo.strip() or not branch:
@@ -1541,9 +1547,10 @@ async def api_worktree_create(request: web.Request) -> web.Response:
         )
         return web.json_response({"error": "Access denied"}, status=403)
 
+    head = {"at_head": True} if at_head else {}
     try:
         async with _repo_lock(root):
-            payload, status = await asyncio.to_thread(_create_worktree_sync, root, branch)
+            payload, status = await asyncio.to_thread(_create_worktree_sync, root, branch, **head)
     except subprocess.TimeoutExpired:
         sel().log_api_access(
             caller=caller,

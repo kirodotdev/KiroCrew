@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
-import shutil
 import sys
 import uuid
 from pathlib import Path
@@ -238,6 +237,14 @@ def _locked_config_write(
             cleanup_conflict()
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
+    except _loader.ConfigReadError as exc:
+        # config.json does not parse (or cannot be opened): the in-lock read
+        # refused before mutate ran, so nothing was written or installed. One
+        # line, as ``kirocrew config set --file`` prints for the same file.
+        if cleanup_failure is not None:
+            cleanup_failure()
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
     except BaseException:
         if cleanup_failure is not None:
             cleanup_failure()
@@ -249,6 +256,24 @@ def _handle_workspace(args: argparse.Namespace) -> None:
 
     action = getattr(args, "workspace_action", None)
     cfg = KiroCrewConfig.load()
+
+    def _warn_if_overlay_decides(path: tuple[str, ...], entry_warning: str) -> None:
+        # config.local.json merges over config.json, which is all these commands
+        # write, so a value it holds at *path* (or a non-object above it) still
+        # decides what loads. Read as the loader reads it, as ``config set`` does.
+        from kiro_crew.cli_config import _overlay_shadowing_keys
+
+        keys = _overlay_shadowing_keys([("workspaces", *path)])
+        if ("workspaces",) in keys:
+            # A non-object section replaces config.json's whole section at load.
+            print(
+                "Warning: config.local.json holds a `workspaces` that is not an object, "
+                "which replaces the whole section in config.json, so this change does not "
+                "apply until it is fixed there; `kirocrew workspace list` shows what loads.",
+                file=sys.stderr,
+            )
+        elif keys:
+            print(entry_warning, file=sys.stderr)
 
     if action == "list":
         # Read here, not at module level: the facade's import inventory is frozen.
@@ -279,6 +304,7 @@ def _handle_workspace(args: argparse.Namespace) -> None:
         copy_from = getattr(args, "copy_from", None)
         staged_path: Path | None = None
         install_state = {"installed": False}
+        left_out: list[tuple[str, str]] = []  # named once the workspace is registered
 
         def _name_left_copy(path: Path) -> None:
             # The staged copy keeps the source's .git, whose read-only files
@@ -383,13 +409,11 @@ def _handle_workspace(args: argparse.Namespace) -> None:
                 # tree is installed inside the locked mutate below, only after
                 # the in-lock checks pass.
                 staging = dst_path.parent / f".{dst_path.name}.staging-{uuid.uuid4().hex[:8]}"
+                # Read here, not at module level: the facade's import inventory is frozen.
+                from kiro_crew.workspace_copy import copy_workspace_tree, left_out_line
+
                 try:
-                    shutil.copytree(
-                        src_path,
-                        staging,
-                        symlinks=True,
-                        ignore=_ignore_sensitive,
-                    )
+                    left_out = copy_workspace_tree(src_path, staging, ignore=_ignore_sensitive)
                 except OSError as exc:
                     # A source that cannot be read (a folder that denies
                     # listing, a file copytree cannot open) copies nothing;
@@ -510,6 +534,13 @@ def _handle_workspace(args: argparse.Namespace) -> None:
             resources=args.name,
         )
         print(f"Created workspace: {args.name}")
+        import contextlib  # best effort: a closed stderr must not undo a finished create
+
+        from kiro_crew.terminal_safe import safe_terminal_line
+
+        with contextlib.suppress(OSError, ValueError):
+            for entry in left_out:  # any entry means the copy above imported left_out_line
+                print(f"Warning: {safe_terminal_line(left_out_line(*entry))}", file=sys.stderr)
 
     elif action == "update":
         if args.name not in cfg.workspaces:
@@ -575,6 +606,12 @@ def _handle_workspace(args: argparse.Namespace) -> None:
             resources=args.name,
         )
         print(f"Updated workspace: {args.name}")
+        _warn_if_overlay_decides(
+            (args.name, "dir"),
+            f"Warning: config.local.json overrides config.json for workspace "
+            f"'{args.name}', so the dir in use does not come from this update until "
+            "the override is removed there; `kirocrew workspace list` shows it.",
+        )
 
     elif action == "delete":
         if args.name not in cfg.workspaces:
@@ -649,6 +686,12 @@ def _handle_workspace(args: argparse.Namespace) -> None:
             resources=args.name,
         )
         print(f"Deleted workspace: {args.name}")
+        _warn_if_overlay_decides(
+            (args.name,),
+            f"Warning: config.local.json also declares workspace '{args.name}' "
+            "and overrides config.json, so it is still listed and used until it "
+            "is removed there.",
+        )
 
     else:
         # No sub-action or an unknown one: a usage error. Print to stderr and
