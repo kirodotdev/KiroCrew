@@ -278,8 +278,8 @@ def read_member_database_identity(path: Path, *, full: bool = False) -> tuple[st
 def _claim(resolved: Path, kept: tuple) -> bool:
     """Take the expired store's full check, unless another lookup runs it or ran it.
 
-    A kept pass that is no longer the cache entry was replaced by a newer check, or
-    dropped by a failed one (which the caller sees in ``_FAILED_CHECKS``).
+    When the cache entry is not *kept*, a newer check replaced it, or a failed one
+    dropped it (which the caller sees in ``_FAILED_CHECKS``).
     """
     with _CLAIM_LOCK:
         if resolved in _CLAIMS or _IDENTITY_CACHE.get(resolved) is not kept:

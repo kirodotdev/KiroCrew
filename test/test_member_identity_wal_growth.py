@@ -21,7 +21,7 @@ import pytest
 
 from kiro_crew import vector_memory_member as member_db
 from kiro_crew._sqlite_compat import sqlite3
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import default_timeout, wait_until
 from kiro_crew.vector_memory import create_member_database, read_member_database_identity
 
 _IDENTITY = ("m-1", "member-a")
@@ -398,8 +398,8 @@ def test_twenty_lookups_at_expiry_run_one_full_check(store, checks, clock):
     clock["t"] += 61
     results: list = []
     # The one check holds until the other 19 lookups have returned on the short path.
-    checks["during"] = lambda: wait_until(lambda: len(results) >= 19, timeout=30)
-    start = threading.Barrier(20, timeout=30)
+    checks["during"] = lambda: wait_until(lambda: len(results) >= 19)
+    start = threading.Barrier(20, timeout=default_timeout())
 
     def lookup() -> None:
         start.wait()
@@ -412,7 +412,7 @@ def test_twenty_lookups_at_expiry_run_one_full_check(store, checks, clock):
     finally:
         for thread in threads:
             if thread.ident is not None:
-                thread.join(timeout=60)
+                thread.join(timeout=default_timeout())
     assert not any(thread.is_alive() for thread in threads)
 
     assert results == [_IDENTITY] * 20
