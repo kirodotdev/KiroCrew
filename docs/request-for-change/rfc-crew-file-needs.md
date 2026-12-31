@@ -30,16 +30,17 @@ too, once you allow it.
 ## Summary
 
 You send a copy of a chat to a crew, as today. A card in the source chat asks
-whether to share that chat's files with that crew. One yes lasts 7 days. The hub
+whether to share that chat's files with that crew. One yes lasts 1 day. The hub
 sends the files over the tunnel. If the copy lacks something later, it files a
 need, the hub collects it, sends what your yes covers, and the copy goes on.
 After each send, the source chat lists every file sent.
 
 Fixed gateway code does all of this on the hub. No hub agent reads a need.
 
-Decisions under review:
+Decisions under review ([some are answered](#decided)):
 
-1. One yes per source chat and crew, for 7 days, asked right after the copy.
+1. One yes per source chat and crew, for 1 day, asked right after the copy. An
+   unanswered card waits 7 days.
 2. Which files that yes covers, and which are asked for by name.
 3. A new change card kind that Trust and YOLO do not press, and a new kind of
    turn that wakes the copy after a send and follows the copy's Trust or YOLO.
@@ -108,9 +109,10 @@ the existing table
 ([2026-12-21](../decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)),
 and adds no exception to it. The PR that builds the turn adds its rows to
 `test/test_trust_yolo_rule_table.py`. The turn is part of what bolichen97 decides
-(open question 4).
+(open question).
 
-If no yes exists at step 5 and the first card has expired, it is shown again.
+If no yes is active at step 5, the source chat shows the card again, unless one is
+already waiting there. A chat never has two of these cards open.
 "Don't allow" stops new cards from that source chat until you open sharing from the
 chat's menu.
 
@@ -118,7 +120,7 @@ chat's menu.
 
 > **Share this chat's files with *my-crew*?**
 >
-> This Crew will send the files this chat needs without asking again, for 7 days.
+> This Crew will send the files this chat needs without asking again, for 1 day.
 > Anyone who can steer the agent on *my-crew* can read them.
 >
 > Folder `shop-app`: 312 files, 14 changed · 2 attached files, 1.1 MB
@@ -132,12 +134,17 @@ and new files that git does not ignore.
 14:05". It opens to every file name and size. **Stop sharing** is on the card
 and on the list. It stops later sends. It cannot take back what was sent.
 
-**The yes ends** after 7 days, on Stop sharing, when either chat is deleted, when
-the crew is removed, or when the source chat's folder changes or holds another
+**The yes ends** 1 day after you press it, on Stop sharing, when either chat is
+deleted, when the crew is removed, or when the source chat's folder changes or holds another
 repository. Switching branches keeps the yes. The list names the branch.
 
 The hub checks the yes again just before the first byte. Stop sharing cancels
 waiting sends. Bytes already on their way may still arrive.
+
+**A question waits 7 days.** That is one number for the card, the card that names
+files, and the need behind them. When a need raises or finds a card, both end 7
+days after the need. You can send a chat on Friday, close the laptop, and still
+answer on Monday. The 1 day starts when you press, not when the card appears.
 
 **Who presses.** Whoever may send a copy of that chat today. A stricter rule would
 be one row in `OWNER_RULES` (`shared_crew/teammate_rules.py`), not a check here.
@@ -162,8 +169,8 @@ from. The rule uses that.
 | Edited by the chat, inside the project folder | Sent, unless git ignores it |
 | On Crew's protected paths (`is_sensitive_path`), such as `~/.ssh` | Never sent, never offered |
 | Looks like a password, key or `.env` | Asks by name |
-| Ignored by git | Asks by name (open question 1) |
-| Edited by the chat, outside the project folder | Asks by name (open question 1) |
+| Ignored by git | Asks by name |
+| Edited by the chat, outside the project folder | Asks by name |
 | Only read by the chat, or used in a shell command | Not known to Crew. The need says so in words |
 | Project folder without git | Only attached and edited files, since the folder could be a whole home |
 
@@ -266,7 +273,8 @@ first builds the queue. The other adds a kind to it.
 | Case | What happens |
 |---|---|
 | Laptop asleep | The need waits. The copy says "Waiting for your computer" |
-| Laptop awake, no yes yet | The card waits, up to 7 days, and the copy waits too |
+| No active yes, you are away | The card waits up to 7 days, and the copy waits too |
+| The yes ends while the laptop is asleep | Nothing more goes. The next need shows the card again |
 | Laptop awake, yes given, you are away | Files go. You read the list later |
 | Tunnel drops during a send | The crew drops the partial folder. The hub sends again with the same send id |
 | Send arrived, but the answer was lost | The same send id returns the first result. The same id with other bytes is refused |
@@ -301,7 +309,7 @@ yes from houtianlu.
 | Phase | Ships | Done when |
 |---|---|---|
 | 1 | Link, card right after the copy, one send, the list, Stop sharing | On two real gateways, a copy gets an uncommitted edit, a committed edit, a deletion and a new upload. A planted `.env` is held back and asked for by name. Without a yes, the new upload route gets no request. After a kill on either side of the write, a retry leaves one copy of the files |
-| 2 | Need, pull, automatic later sends, the fixed line | The copy files a need, gets a file changed after the first send, and continues with nobody pressing anything. After Stop sharing, the same need sends nothing and the copy says why. A hub that stays off ends in "expired". A kill around the wake never starts two turns |
+| 2 | Need, pull, automatic later sends, the fixed line | The copy files a need, gets a file changed after the first send, and continues with nobody pressing anything. After Stop sharing, the same need sends nothing and the copy says why. With the clock 25 hours after the yes, a need sends nothing and shows one card, and a yes 3 days later still sends the files and wakes the copy. A hub that stays off ends in "expired". A kill around the wake never starts two turns |
 
 Phase 1 is useful alone. Until phase 2, a crew that cannot get the shared commit
 has only the changed files, and the copy says so. Both sit behind one Feature Preview that is off by
@@ -335,7 +343,7 @@ web page.
 | Read what you allowed and send it elsewhere | **Not prevented.** The card says who can read the files |
 
 A crew whose machine is taken over can read everything already sent and ask for
-later changes until the yes ends. That is the cost of a yes that lasts.
+later changes until the yes ends, at most 1 day after you press.
 
 The link id is not a permission. The files travel under the credential the hub
 already uses for that crew. The yes, the link and the list are stored on the hub
@@ -367,11 +375,19 @@ with file names and no content.
 | [#9703](https://github.com/kirodotdev/KiroCrew/pull/9703) move a chat | jeeshofone | Closed. Move is not needed now |
 | [#49705](https://github.com/kirodotdev/KiroCrew/pull/49705) a crew asks its hub to browse | smeyffret | Merged draft. Same queue |
 
+## Decided
+
+Maintainer iamwhatever answered these on 2026-12-31.
+
+| Question | Answer |
+|---|---|
+| The two exceptions in the remote dispatch design | Yes, both |
+| Do files ignored by git, and files outside the project folder, ask by name? | Yes |
+| Is the card shown right after the copy? | Yes |
+| How long does one yes last? | 1 day |
+
 ## Open questions
 
-| # | Who | Question | Default |
-|---|---|---|---|
-| 1 | iamwhatever | Do files ignored by git, and files outside the project folder, ask by name? | Yes. Passwords, keys and `.env` already do |
-| 2 | iamwhatever | Is the card shown right after the copy? | Yes |
-| 3 | iamwhatever | Is 7 days right? | Yes |
-| 4 | bolichen97 | May this card kind exist: once after a copy, again when a need finds it expired, and once per group of named files? Do Trust and YOLO leave it to a person? May the gateway wake the copy after a send that answers its need, in a turn that follows the copy's own Trust or YOLO by the existing table? | Yes to all |
+| Who | Question | Default |
+|---|---|---|
+| bolichen97 | May this card kind exist: once after a copy, again when a need finds no active yes, and once per group of named files? One yes lasts 1 day, so a chat that needs files on many days asks on each of them. Do Trust and YOLO leave it to a person? May the gateway wake the copy after a send that answers its need, in a turn that follows the copy's own Trust or YOLO by the existing table? | Yes to all |
