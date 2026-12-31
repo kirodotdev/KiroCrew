@@ -36,6 +36,10 @@ NOT_PUSHED: dict[tuple[str, str], str] = {
         "drawn: the dashboard composer that sent it drew it, and a correlated send is "
         "echoed to every pane by its sendId"
     ),
+    ("dashboard/decision_cards_gate.py", "append_answer_row"): (
+        "drawn: a decision-card answer's row, appended only by _api_chat_send, which "
+        "then sends it like its other user rows (_publish_user_row)"
+    ),
     ("dashboard/chat_delivery.py", "steer_into_running_turn"): (
         "drawn: the steer_push frame sent right after the row draws it in every open chat"
     ),
