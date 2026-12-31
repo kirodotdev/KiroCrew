@@ -1089,7 +1089,7 @@ async def api_teams_activity(request: web.Request) -> web.Response:
     # rather than answered at line rate; the real boundary remains the JWT.
     # That is the cost of a POST that carries a bearer. One with no bearer hands
     # the validator no token, so it reaches no ``kid`` lookup; its 401 is left
-    # uncounted below, so such requests alone never trip this check.
+    # uncounted below.
     #
     # 429 rather than the 200 the in-flight shed uses: a rate limit is exactly
     # what the Connector's retry-with-backoff is for.

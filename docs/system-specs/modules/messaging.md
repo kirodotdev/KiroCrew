@@ -6759,9 +6759,9 @@ the internet:
   A 401 for a request with no bearer (`crew_api_auth.bearer_credential` returns
   `None` or `""`) leaves these counters untouched: the count is per address and
   shared with the hooks webhook routes, so counting it lets ten such requests block
-  a valid webhook token from that address. Such requests alone never trip the
-  throttle; each of those 401s costs a body read under `TEAMS_MAX_ACTIVITY_BYTES`,
-  a verifier call with no token and the client's audit write.
+  a valid webhook token from that address. Such a 401 costs a body read under
+  `TEAMS_MAX_ACTIVITY_BYTES`, a verifier call with no token and the client's
+  audit write.
 - **JWKS refetch damper.** `PyJWKClient.get_signing_key_from_jwt` answers an unknown `kid`
   with an unconditional `refresh=True` fetch and has no rate limit of its own, so
   each bogus-kid POST would buy one outbound HTTPS GET. `JwtValidator._get_signing_key`
