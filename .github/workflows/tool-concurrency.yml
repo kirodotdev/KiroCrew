@@ -133,17 +133,19 @@ jobs:
           KIROCREW_SKIP_MODEL_DOWNLOAD: ""
         run: .venv/bin/python test/perf/tool_concurrency/make_store.py "$BENCH_BASE/store"
 
-      # Throwaway recall-only A/B: base (main) and head (the identity fix) in 4
-      # blocks A B B A per job, A and B rotated by run. Each block runs the same
-      # phases, then memory_recall x20 for 25 rounds (500 calls) with per-call
-      # samples. Only src/ changes between arms (editable install).
+      # Throwaway A/B of the final head: base (main) and head (the identity fix)
+      # in 4 blocks A B B A per job, A and B rotated by run. Each block first saves
+      # (unmeasured) until the store's WAL started over once, so every timed phase
+      # runs past a checkpoint; then learn_add x1 and x20, memory_recall x1, and
+      # memory_recall x20 for 25 rounds with per-call samples. Only src/ changes
+      # between arms (editable install).
       - name: Run the bench, four blocks
         env:
           HOME: ${{ env.BENCH_BASE }}/home
           KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew
           KIRO_HOME: ${{ env.BENCH_BASE }}/kiro
           TMPDIR: ${{ env.BENCH_BASE }}/tmp
-          BASE_SHA: 04f8f53d3b0fb5d02c9a4d990e5f390d555bd6a3
+          BASE_SHA: cfcafaf686e44af08285619e5be051419384d255
         run: |
           set -o pipefail
           head_sha="$(git rev-parse HEAD)"
@@ -168,7 +170,7 @@ jobs:
               --store-copy "$BENCH_BASE/store/memory.db" \
               --member slack-bench --store member-slack-bench \
               --models "$BENCH_BASE/crew/models" --index-mode on \
-              --shapes per-session --levels 1,5,20 \
+              --shapes per-session --levels 1,20 --prefill-generations 1 \
               --tools learn_add,memory_recall --min-single 30 --recall-x20-rounds 25 \
               --out "$result" 2>&1 | tee "$BENCH_BASE/out/bench-${{ matrix.run }}-b$block-$arm.log"
             echo "block $block arm $arm load after $(cut -d' ' -f1-3 /proc/loadavg)"

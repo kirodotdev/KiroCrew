@@ -371,6 +371,8 @@ def main() -> int:
     parser.add_argument("--recall-during", type=int, default=0)
     # Throwaway recall-only A/B: more rounds of memory_recall x20, with per-call samples.
     parser.add_argument("--recall-x20-rounds", type=int, default=0)
+    # Throwaway A/B: unmeasured saves until the store's WAL started over this many times.
+    parser.add_argument("--prefill-generations", type=int, default=0)
     parser.add_argument("--index-mode", default="off")
     parser.add_argument("--history-sessions", type=int, default=1000)
     parser.add_argument("--history-messages", type=int, default=40)
@@ -461,6 +463,10 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
             args.out.write_text(json.dumps(listing, indent=1), encoding="utf-8")
             print(json.dumps(listing))
             return 0
+        wal = gateway.home / "memory_stores" / args.store / "memory.db-wal"
+        report["wal"] = [_wal_state("start", wal)]
+        if args.prefill_generations:
+            _prefill(client, slots, work, wal, args.prefill_generations, report)
         for tool in args.tools.split(","):
             try:
                 _measure(client, slots, tool, args, levels, work, report, gateway)
@@ -468,10 +474,43 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
                 line = {"tool": tool, "harness_error": f"{type(exc).__name__}: {exc}"[:300]}
                 report["rows"].append(line)
                 print(json.dumps(line), flush=True)
+            report["wal"].append(_wal_state(f"after-{tool}", wal))
         if args.recall_during:
             _mixed(client, slots, args, work, report)
     args.out.write_text(json.dumps(report, indent=1), encoding="utf-8")
     return 0
+
+
+def _wal_state(phase: str, wal: Path) -> dict[str, Any]:
+    """The store's -wal size and header salts (bytes 16-23), for the record."""
+    try:
+        with open(wal, "rb") as handle:
+            header = handle.read(24)
+        size = wal.stat().st_size
+    except OSError:
+        return {"phase": phase, "size": None, "salts": None}
+    return {"phase": phase, "size": size, "salts": header[16:24].hex()}
+
+
+def _prefill(client, slots, work, wal: Path, generations: int, report) -> None:
+    """Unmeasured learn_add x20 rounds until the WAL started over *generations* times.
+
+    SQLite starts the WAL over (new salts) on the first commit after a checkpoint
+    that copied every frame, so each salt change is one checkpoint passed.
+    """
+    seen = _wal_state("prefill-0", wal)["salts"]
+    changes, rounds = 0, 0
+    while changes < generations and rounds < 200:
+        _round(client, slots, "learn_add", "per-session", 20, work, f"prefill-{rounds}")
+        rounds += 1
+        state = _wal_state(f"prefill-{rounds}", wal)
+        if state["salts"] is not None and seen is not None and state["salts"] != seen:
+            changes += 1
+            report["wal"].append(state)
+        seen = state["salts"] if state["salts"] is not None else seen
+    line = {"tool": "prefill", "rounds": rounds, "wal_generations_passed": changes}
+    report["prefill"] = line
+    print(json.dumps(line), flush=True)
 
 
 def _mixed(client, slots, args, work, report) -> None:
