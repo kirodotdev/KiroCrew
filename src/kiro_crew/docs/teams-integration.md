@@ -281,6 +281,11 @@ of auto-approval, so anything denied by policy stays denied.
   reached directly**; the throttle is skipped for a proxied request (it would
   otherwise key on the proxy), so the JWKS refetch an unknown signing key triggers
   is rate-limited separately, next to the fetch itself.
+  A `401` for a request with no bearer token, as the route reads one
+  (`crew_api_auth.bearer_credential`), is not counted toward this throttle, so
+  such requests cannot block the address for your other webhook callers. No
+  number of them trips it: the route reads the body of each one it answers
+  `401`, under the size cap.
 - Authorization is **deny-by-default** on both the allow-list and the conversation
   scope (personal only). All denials are recorded in the security event log.
 - **`allowed_emails` lets people run their own turns; the owner holds the

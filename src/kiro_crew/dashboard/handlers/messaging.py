@@ -1087,6 +1087,9 @@ async def api_teams_activity(request: web.Request) -> web.Response:
     # unknown JWT ``kid`` sends the validator to the Bot Framework JWKS endpoint,
     # so a flood buys a remote fetch plus an audit write per request. Slowed
     # rather than answered at line rate; the real boundary remains the JWT.
+    # That is the cost of a POST that carries a bearer. One with no bearer hands
+    # the validator no token, so it reaches no ``kid`` lookup; its 401 is left
+    # uncounted below, so such requests alone never trip this check.
     #
     # 429 rather than the 200 the in-flight shed uses: a rate limit is exactly
     # what the Connector's retry-with-backoff is for.
@@ -1156,6 +1159,11 @@ async def api_teams_activity(request: web.Request) -> web.Response:
     # hooks webhook does after a valid token authenticates. Bookkeeping is skipped
     # for a proxied request for the same reason the check above is: the counter
     # would be shared across every caller.
+    #
+    # A 401 for a request with no bearer is left uncounted: the count is per
+    # address and shared with the hooks webhook routes, so counting it lets ten
+    # requests that present no credential block a valid token from that address
+    # on this route and on those.
     if throttled_source:
         if response.status == 401 and bearer_credential(request):
             webhooks.record_auth_failure(throttled_source)
