@@ -78,7 +78,35 @@ def bench_parallel(name: str, argv: list[str], threads: int, per: int = 15, **kw
     _stats(name, out)
 
 
+def summarize_trace2(d: str) -> None:
+    """Sum git's own in-process time (exit event t_abs) over every process that wrote a trace file."""
+    import json
+
+    n = 0
+    tot = 0.0
+    by: dict[str, list[float]] = {}
+    for f in Path(d).iterdir():
+        verb = "?"
+        for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if ev.get("event") == "cmd_name":
+                verb = ev.get("name", "?")
+            if ev.get("event") == "exit":
+                n += 1
+                tot += ev.get("t_abs", 0.0)
+                by.setdefault(verb, []).append(ev.get("t_abs", 0.0))
+    print(f"TRACE2 processes={n} sum_in_process_s={tot:.1f} mean_ms={tot / max(n, 1) * 1000:.1f}")
+    for verb, xs in sorted(by.items(), key=lambda kv: -sum(kv[1]))[:15]:
+        print(f"TRACE2 {verb}: n={len(xs)} median_ms={statistics.median(xs) * 1000:.1f} sum_s={sum(xs):.1f}")
+
+
 def main() -> None:
+    if len(sys.argv) == 3 and sys.argv[1] == "--trace2":
+        summarize_trace2(sys.argv[2])
+        return
     print("PATH entries:", len(os.environ.get("PATH", "").split(os.pathsep)), "PATH chars:", len(os.environ.get("PATH", "")))
     print("env vars:", len(os.environ), "env chars:", sum(len(k) + len(v) + 2 for k, v in os.environ.items()))
     print("which git:", shutil.which("git"))
@@ -86,7 +114,8 @@ def main() -> None:
     sysroot = os.environ.get("SystemRoot", r"C:\Windows")
     cmd = os.path.join(sysroot, "System32", "cmd.exe")
     hostname = os.path.join(sysroot, "System32", "hostname.exe")
-    mingw_git = str(GIT_ROOT / "mingw64" / "bin" / "git.exe")
+    mingw_git = next((str(c) for c in (GIT_ROOT / "ucrt64" / "bin" / "git.exe", GIT_ROOT / "mingw64" / "bin" / "git.exe") if c.exists()), "git")
+    print("real git:", mingw_git)
     cmd_git = str(GIT_ROOT / "cmd" / "git.exe")
     bin_git = str(GIT_ROOT / "bin" / "git.exe")
 
@@ -118,6 +147,8 @@ def main() -> None:
     bench("git_version_cmd_wrapper", [cmd_git, "--version"])
     bench("git_version_bin_wrapper", [bin_git, "--version"])
     bench("git_version_mingw64", [mingw_git, "--version"])
+    bench("msys_usr_bin_true", [str(GIT_ROOT / "usr" / "bin" / "true.exe")])
+    bench("git_bash_c_colon", [str(GIT_ROOT / "bin" / "bash.exe"), "--noprofile", "--norc", "-c", ":"])
     bench_suspended("suspended_git_mingw64", [mingw_git, "--version"])
     bench_suspended("suspended_git_cmd_wrapper", [cmd_git, "--version"])
 
@@ -133,7 +164,7 @@ def main() -> None:
     env_iso = dict(env_nosys, HOME=str(empty_home), GIT_CONFIG_GLOBAL=os.devnull)
     bench("git_revparse_mingw64_noconfig", [mingw_git, "rev-parse", "HEAD"], cwd=repo, env=env_iso)
     small_env = {k: os.environ[k] for k in ("SystemRoot", "SYSTEMDRIVE", "TEMP", "TMP", "USERPROFILE", "HOME") if k in os.environ}
-    small_env["PATH"] = str(GIT_ROOT / "mingw64" / "bin") + os.pathsep + os.path.join(sysroot, "System32")
+    small_env["PATH"] = str(Path(mingw_git).parent) + os.pathsep + os.path.join(sysroot, "System32")
     bench("git_revparse_mingw64_small_env", [mingw_git, "rev-parse", "HEAD"], cwd=repo, env=small_env)
     bench("git_status_mingw64", [mingw_git, "status", "--porcelain"], cwd=repo)
 
@@ -150,6 +181,43 @@ def main() -> None:
             print("  ", line)
     except OSError as exc:
         print("trace2 unreadable", exc)
+
+    # 5b) per-DLL load cost of git's own imports, in a fresh python
+    dll_probe = r'''
+import ctypes, struct, sys, time, os
+exe = sys.argv[1]
+d = os.path.dirname(exe)
+data = open(exe, "rb").read()
+pe = struct.unpack_from("<I", data, 0x3C)[0]
+nsec = struct.unpack_from("<H", data, pe + 6)[0]
+opt = pe + 24
+imp_rva = struct.unpack_from("<I", data, opt + 112 + 8)[0]
+secs = [struct.unpack_from("<8sIIII", data, opt + struct.unpack_from("<H", data, pe + 20)[0] + 40 * i) for i in range(nsec)]
+def off(rva):
+    for _n, vs, va, rs, ro in secs:
+        if va <= rva < va + max(vs, rs):
+            return rva - va + ro
+names = []
+o = off(imp_rva)
+while True:
+    nm = struct.unpack_from("<I", data, o + 12)[0]
+    if nm == 0:
+        break
+    s = off(nm); names.append(data[s:data.index(b"\0", s)].decode())
+    o += 20
+os.add_dll_directory(d)
+tot = time.perf_counter()
+for n in names:
+    t = time.perf_counter()
+    try:
+        ctypes.WinDLL(os.path.join(d, n) if os.path.exists(os.path.join(d, n)) else n)
+        print(f"DLL,{n},{(time.perf_counter()-t)*1000:.1f}")
+    except OSError as e:
+        print(f"DLL,{n},ERR {e}")
+print(f"DLL,TOTAL,{(time.perf_counter()-tot)*1000:.1f}")
+'''
+    r = subprocess.run([sys.executable, "-c", dll_probe, mingw_git], capture_output=True, text=True)
+    print(r.stdout, r.stderr[-2000:])
 
     # 6) contention: 7 parallel spawners, like 7 xdist workers
     bench_parallel("par7_hostname", [hostname], 7)
