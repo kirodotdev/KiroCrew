@@ -406,7 +406,7 @@ rule aimed at anything else never reaches the document.
 |---|---|
 | `topbar` | the header shell (`shell/topbar/shellHeader.tsx`) |
 | `sidebar` | the conversation-list cards: the chat session list (`ChatSidebar.tsx`) and the Crew Members roster (`members/MembersPageRoster.tsx`), both via `LIST_SHELL_CLS` in `components/listShell.ts` |
-| `chat-container` | the chat scroll region (`pages/chat/TranscriptScrollShell.tsx`) |
+| `chat-container` | the chat scroll region (`pages/chat/TranscriptScrollShell.tsx`), and the same box under a new chat's welcome screen (`pages/chat/TranscriptBackdrop.tsx`), so one rule paints both; chain `.chat-container.chat-welcome` to style only the welcome screen |
 | `message-bubble` | a user or assistant turn (`pages/chat/UserMessage.tsx`, `pages/chat/AssistantMessage.tsx`), the pinned card that stands in for a user turn (`pages/chat/PinnedPrompt.tsx`), and a Bot's live typing bubble (`components/chat/CrewmateLiveActivity.tsx`) |
 | `input-area` | the composer (`ChatInput.tsx`) |
 | `code-block` | a rendered fenced block (`components/CodeBlock.tsx`) and a fenced block shown with a credential masked (`RedactedCodeBlock` in `components/RedactionCards.tsx`) |

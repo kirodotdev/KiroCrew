@@ -2,6 +2,13 @@ import { useCallback, useRef, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { HEIGHT_REST_MS, afterQuiet } from '../../utils/afterQuiet'
 import { isHiddenBox } from '../../utils/hiddenBox'
+import { TRANSCRIPT_BACKDROP_ATTR } from './TranscriptBackdrop'
+
+/** The welcome screen's TranscriptBackdrop in the chat viewport the dock `el`
+ *  floats in, or null (a transcript is up, or the host has no welcome hero). */
+function transcriptBackdropOf(el: HTMLElement): HTMLElement | null {
+  return el.closest('[data-keyboard-chat-viewport]')?.querySelector<HTMLElement>(`[${TRANSCRIPT_BACKDROP_ATTR}]`) ?? null
+}
 
 /**
  * The composer dock that floats over the bottom of a transcript scroller (the
@@ -95,7 +102,11 @@ export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | n
     let published = ''
     const measure = () => {
       setDockH(el.offsetHeight)
-      const sc = scrollerRef.current
+      // With no transcript yet (the welcome screen), the gutter is the
+      // backdrop's: it reserves the scroller's column so a theme's art keeps
+      // its place, and the dock must stay inset by the same width or the
+      // composer sits half a gutter off that art until the first message.
+      const sc = scrollerRef.current ?? transcriptBackdropOf(el)
       setDockGutter(sc ? Math.max(0, sc.offsetWidth - sc.clientWidth) : 0)
       // The pane is the smaller of the scroller and the box the dock floats
       // in: a dock taller than the pane pads the scroller's own box past the
@@ -153,6 +164,7 @@ export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | n
     // too: an engine with overlay scrollbars changes that width without the
     // dock resizing.
     if (scrollerRef.current) ro.observe(scrollerRef.current)
+    else { const backdrop = transcriptBackdropOf(el); if (backdrop) ro.observe(backdrop) }
   }, [scrollerRef])
   return { inputAreaRef, dockH, dockGutter, dockRef }
 }

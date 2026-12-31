@@ -15,6 +15,7 @@ import type { useActiveSlotState } from './activeSlotState'
 import { DOCK_CLEARANCE_PX } from '../composerDockMetrics'
 import EarlierMessagesBar from '../EarlierMessagesBar'
 import TranscriptScrollShell from '../TranscriptScrollShell'
+import TranscriptBackdrop from '../TranscriptBackdrop'
 import TurnNavigationMinimap from '../TurnNavigationMinimap'
 import WelcomeView from '../../../components/WelcomeView'
 import { useMarkTranscriptShown } from '../../../hooks/useAckCronNotesInView'
@@ -186,6 +187,13 @@ export default function ChatTranscriptView({
     <ChatProjectDirCtx.Provider value={projectDir}>
     <ChatRunsHereCtx.Provider value={chatRunsHere}>
       {isWelcomeState ? (
+        <>
+        {/* The scroller's themed box under the hero, so a theme's
+            `.chat-container` scene paints the empty chat too, in the same
+            place it paints the transcript. Before the hero: tree order
+            paints it underneath. Not faded with the hero: the art must not
+            blink when the first message swaps the hero for the scroller. */}
+        <TranscriptBackdrop paddingBottom={dockH + DOCK_CLEARANCE_PX} />
         <motion.div
           key="welcome-hero"
           // `position`, not a full `layout`: the box now changes SIZE on
@@ -227,6 +235,7 @@ export default function ChatTranscriptView({
               did not type. */}
           {crewModeOn ? <CrewModeWelcome chatKey={activeSlot ?? undefined} onOpenTaskBoard={openTaskBoard} /> : <WelcomeView setInput={setInput} onSend={sendCard && (text => sendCard(text, undefined, undefined, true, false, undefined, undefined, [], 'software', true))} agentWelcome={currentSlot?.welcome_message} chatKey={activeSlot ?? undefined} moreOpenIn={moreIdeasOpenIn} setMoreOpenIn={setMoreIdeasOpenIn} />}
         </motion.div>
+        </>
       ) : (
       <>
       {/* Speaks the turn an Alt+↑ / Alt+↓ step landed on. */}
