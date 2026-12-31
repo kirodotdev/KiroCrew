@@ -44,8 +44,11 @@ import hmac
 import itertools
 import json
 import logging
+import math
+import random
 import secrets
 import threading
+import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
@@ -87,6 +90,14 @@ MAX_HELD_BYTES = 256 * 1024 * 1024
 #: sent: well inside the bridge's 600 s read, so a runtime never sees a failure for a
 #: call that is sent later.
 SLOT_WAIT_SECS = 120.0
+#: After the server answers 429, no new request is sent upstream for its full
+#: ``Retry-After``, and for at least this many seconds doubled per 429 in a row (that
+#: backoff, not the server's wait, capped at :data:`LIMIT_BACKOFF_MAX_SECS`), plus up to
+#: a quarter more of random jitter. A new request is answered 429 locally meanwhile, so
+#: runtimes that retry at once do not reach the server; answers to server requests,
+#: cancellations and other notifications still go through. A 2xx starts the count over.
+LIMIT_BACKOFF_FIRST_SECS = 5.0
+LIMIT_BACKOFF_MAX_SECS = 900.0
 #: How long ending one upstream session may take (gateway shutdown waits on it).
 _CLOSE_TIMEOUT_SECS = 5.0
 #: How long reading the provider's account may take before the call is refused.
@@ -175,6 +186,18 @@ class _Pending:
             self._caller.unsent.add(self._id)
 
 
+def _retry_after_secs(value: Optional[str]) -> float:
+    """A ``Retry-After`` in seconds (delta-seconds only; a date or junk is 0).
+
+    shortcut: an HTTP-date Retry-After counts as 0 (the backoff floor applies);
+    parse dates if a server sends them."""
+    try:
+        secs = float((value or "").strip())
+    except ValueError:
+        return 0.0
+    return secs if math.isfinite(secs) and secs > 0 else 0.0
+
+
 def _id_key(value: Any) -> str:
     """A JSON-RPC id as a set key that keeps ``1`` and ``"1"`` apart."""
     return json.dumps(value, sort_keys=True)
@@ -227,6 +250,12 @@ class SharedRemoteSession:
         self._slotted: set[int] = set()
         #: Upstream sessions this share started (for tests and the E2E).
         self.sessions_started = 0
+        #: Monotonic clock; a test replaces it.
+        self._clock: Callable[[], float] = time.monotonic
+        #: Nothing is sent upstream before this time (:meth:`_limited`), and the 429s
+        #: in a row that set it.
+        self._not_before = 0.0
+        self._limit_streak = 0
         #: Closed whole: nothing more is admitted, sent or published.
         self._closed = False
 
@@ -351,6 +380,8 @@ class SharedRemoteSession:
         # After the last wait before the POST: a request that queued for a slot or a
         # client across an account switch is refused here, never sent.
         self._refuse_if_closed()
+        if "method" in frame and "id" in frame:
+            self._refuse_if_limited()
         self._use(client)
         try:
             resp = await client.post(
@@ -370,6 +401,7 @@ class SharedRemoteSession:
             self._unuse(client)
             raise
         if 200 <= resp.status < 300:
+            self._limit_streak = 0
             self._leases[id(resp)] = client
             return resp
         try:
@@ -378,7 +410,41 @@ class SharedRemoteSession:
             resp.release()
             self._unuse(client)
         relayed = {k: resp.headers[k] for k in ("Retry-After", "Content-Type") if k in resp.headers}
+        if resp.status == 429:
+            self._limited(relayed.get("Retry-After"))
         raise _Refused(resp.status, relayed, body)
+
+    def _limited(self, retry_after: Optional[str]) -> None:
+        """Record a 429: hold every upstream send until its ``Retry-After`` and the
+        backoff for this many 429s in a row have both passed (with jitter)."""
+        self._limit_streak += 1
+        backoff = min(
+            LIMIT_BACKOFF_FIRST_SECS * 2 ** min(self._limit_streak - 1, 20),
+            LIMIT_BACKOFF_MAX_SECS,
+        )
+        # The server's own wait is never shortened; only the local backoff is capped.
+        wait = max(_retry_after_secs(retry_after), backoff)
+        wait += random.uniform(0, wait / 4)
+        self._not_before = max(self._not_before, self._clock() + wait)
+        logger.info(
+            "remote share %r: the server is limiting this sign-in (429 #%d); holding sends"
+            " for %.0f s",
+            self.server,
+            self._limit_streak,
+            wait,
+        )
+
+    def _refuse_if_limited(self) -> None:
+        """Answer a new request 429 locally, without sending, while a server limit is
+        being waited out."""
+        left = self._not_before - self._clock()
+        if left > 0:
+            raise _Refused(
+                429,
+                {"Retry-After": str(math.ceil(left)), "Content-Type": "application/json"},
+                b'{"error":"rate_limited","reason":"waiting out the server\'s Retry-After"}',
+                local=True,
+            )
 
     async def _start(self, params: dict[str, Any]) -> dict[str, Any]:
         """Initialize a new upstream session with *params* and publish it; its ``result``.
@@ -543,6 +609,7 @@ class SharedRemoteSession:
         finds no slot within :data:`SLOT_WAIT_SECS` is not sent (:class:`_Busy`)."""
         self._live(session)
         if "method" in frame and "id" in frame:
+            self._refuse_if_limited()
             # A request may hold its stream open until it is answered: it takes a slot,
             # held until its response is released, so answers and cancellations always
             # find a connection.
