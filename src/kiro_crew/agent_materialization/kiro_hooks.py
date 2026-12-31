@@ -1341,12 +1341,14 @@ def _windows_spec_hook_form(path: str) -> str:
 
 
 def _spec_hook_line(command: str) -> str:
-    """A spec hook's *command* as cmd.exe runs it: without the PowerShell exit line.
+    """A spec hook's *command* without the PowerShell exit line the Windows writer adds.
 
-    Kiro Crew runs a spec hook through ``cmd.exe``, so it reads, vets and matches the
-    command it runs. Only on Windows, where the writer adds the line.
+    Kiro Crew runs a spec hook through ``cmd.exe`` on Windows, so it reads, vets and
+    matches the command it runs. The line is cut on every host: a spec written on
+    Windows and read elsewhere would otherwise hand that PowerShell line to
+    ``/bin/sh``, whose syntax error exits 2, a deny. Any other second line stays.
     """
-    if platform_compat.IS_WINDOWS and command.endswith(_WINDOWS_EXIT_CODE_LINE):
+    if command.endswith(_WINDOWS_EXIT_CODE_LINE):
         return command[: -len(_WINDOWS_EXIT_CODE_LINE)]
     return command
 

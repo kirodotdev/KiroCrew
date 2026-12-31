@@ -3081,8 +3081,8 @@ read-your-writes should add it deliberately, with its own tests.
   another command, and `*`, `?` and `[` match themselves. The single exception
   is that trailing `exit` line on Windows: `_hook` strips exactly
   that suffix (`_spec_hook_line`) before it vets or matches the command, for
-  agent spec hooks and `~/.kiro/hooks` files, so for those the entry names the
-  first line only. A Hooks-page hook goes from `ScriptHookStore.fire` to
+  agent spec hooks and `~/.kiro/hooks` files, so for those the entry is the whole
+  command without that generated line. A Hooks-page hook goes from `ScriptHookStore.fire` to
   `run_script_hook` unchanged, so its entry is the command exactly as saved. It ANDs with the `hooks` list: neither lifts a refusal of the
   other. `run_script_hook` hands it the command it read once and spawns. The
   refusal names the hook and `capabilities.script_hooks.scopes.commands`, never

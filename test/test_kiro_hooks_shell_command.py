@@ -285,7 +285,8 @@ def test_crew_reads_a_windows_spec_hook_as_the_line_cmd_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Kiro Crew runs a spec hook through cmd.exe, so it vets, matches and runs the
-    line cmd.exe runs, never PowerShell's exit line. Off Windows nothing is cut."""
+    line cmd.exe runs, never PowerShell's exit line. A spec written on Windows and
+    read elsewhere is cut the same way, so ``/bin/sh`` never sees that line."""
     from kiro_crew.agent_sdk import spec_hooks
 
     written = r"C:\hooks\deny.cmd" + kiro_hooks._WINDOWS_EXIT_CODE_LINE
@@ -296,7 +297,27 @@ def test_crew_reads_a_windows_spec_hook_as_the_line_cmd_runs(
     assert kiro_hooks._spec_hook_line("a\nexit 3") == "a\nexit 3"
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     (hook,) = spec_hooks.spec_script_hooks("kc-52040-posix", spec)
-    assert hook.command == written
+    assert hook.command == r"C:\hooks\deny.cmd"
+
+
+def test_a_worker_base_rebuilt_on_windows_keeps_one_copy_of_a_held_hook() -> None:
+    """A saved crewmate spec holds a hook without the exit line; the rebuilt worker
+    base writes it with the line. Layering and the held-hook filter read them as one
+    hook, so the worker fires it once."""
+    from kiro_crew import mate_spec_policy
+
+    plain = {"command": r"C:\hooks\audit.cmd", "matcher": "*"}
+    written = {**plain, "command": plain["command"] + kiro_hooks._WINDOWS_EXIT_CODE_LINE}
+    target = {"hooks": {"postToolUse": [written]}}
+    lost: list[str] = []
+    mate_spec_policy._layer_hooks(target, {"postToolUse": [plain]}, lost, None)
+    assert target["hooks"]["postToolUse"] == [written] and lost == []
+    kept = mate_spec_policy.without_held(
+        {"hooks": {"postToolUse": [plain]}}, {"hooks": {"postToolUse": [written]}}
+    )
+    assert "hooks" not in kept
+    other = {**plain, "command": plain["command"] + "\nexit 3"}
+    assert mate_spec_policy.hook_entry_key(other) != mate_spec_policy.hook_entry_key(plain)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="cmd and PowerShell")
