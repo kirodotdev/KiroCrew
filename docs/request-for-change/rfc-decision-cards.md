@@ -20,6 +20,8 @@ superseded-by: []
   [#51244](https://github.com/kirodotdev/KiroCrew/issues/51244). Accepted 2026-12-29 by
   maintainers buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8192371857))
   and bolichen97 ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8202412093)).
+- Amended 2026-12-30: the height of a whole card, and a drawing that is drawn a little smaller. Accepted 2026-12-30 by
+  maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/63047#issuecomment-8239790740)).
 - Code facts are measured with both PRs applied, on top of `8e6e0e5300` (main, 2026-12-28).
 
 ## Summary
@@ -136,8 +138,8 @@ asks, the title, the answers, the reply box and the tray's own buttons, and a Bo
 
 A card whose fields are valid is still refused when it would be hard to read
 (`src/kiro_crew/dashboard/decision_card_checks.py`). The refusal tells every one of these faults at once, with what to
-do instead, except the height of a drawing, which is told once the rest is right. The Bot then opens the card again. A
-card already stored is never checked again.
+do instead, except the height of a drawing and of the whole card, which are told once the rest is right. The
+Bot then opens the card again. A card already stored is never checked again.
 
 - It shows no evidence: no `images`, no `chart`, no `big`, no `pre`, big number, SVG, picture, table or `<style>` in the
   page, and the answers do not all have an `effect`, all a `hint` or all a `picture`.
@@ -148,6 +150,8 @@ card already stored is never checked again.
   the card, before anything is saved, and a few pixels are allowed for the fonts of the person's browser. When no
   picture can be taken the card opens, and what does not fit scrolls. The height of a plain page is an estimate from
   its lines, so it is refused only over 340 px, and the refusal says that it is an estimate.
+- A drawn card stands taller than 680 px as a whole (`CARD_MAX`), its title and answers with its drawing, on a
+  phone or on a computer. The same few pixels are allowed.
 - Its page is a picture with no words, and no `aria-label`, `alt` or SVG `title` says what it shows.
 - Its plain page has two blocks in a row (paragraphs, list items, or lines parted by a `br`) that open with a bold label
   and a colon.
@@ -277,14 +281,22 @@ beside a page header's title where it would cover a field or a button and that p
 `website/src/decisionCards/tray/constants.ts`; the timing of opening is in `pace.ts` and the limits of a swipe in
 `cardSwipe.ts`.
 
-The tray stands over the page and takes no room from it, on a computer and on a phone. It is minimized until the owner
-opens it or, on a computer, a new card comes while they are not using a chat's input box. On a computer a card that comes
-while they are only raises the count, and brings the tray up once they are done. No card does so twice. On a phone a new
-card only raises the count, and the pill grows a little and goes back unless the owner asked for reduced motion.
+**When a new card opens, and the setting for it.** The next two paragraphs are
+[accepted by maintainer buluoray on 2026-12-30](https://github.com/kirodotdev/KiroCrew/pull/62999#issuecomment-8236033458).
 
-The tray has one setting, kept per browser (`traySettings.ts`): which end of the row a new card takes. Its button
-stands under Minimize in the tray. With a card open on a phone or a narrow page it stands at the window's bottom right,
-under the cards, and no card moves it.
+The tray stands over the page and takes no room from it, on a computer and on a phone. It is minimized until the owner
+opens it or, with the second setting below on, a new card comes while they are free: they are not using a chat's input
+box, no draft waits unsent in one on screen, no dialog is open and the page is in view. On a phone the cursor is also in
+no field, no embedded frame has the focus, the keyboard has gone and no finger is on the page. A card that comes while
+they are not free only raises the count, and opens once they are: on a computer or a tablet the tray comes up, on a
+phone the card itself opens. No card does so twice in one browser, except in two windows that are in view at the same
+time; a reload or a reconnect does not make a card new. With that setting off a new card only raises the count. When
+only the count goes up on a phone, the pill grows a little and goes back unless the owner asked for reduced motion.
+
+The tray has two settings, kept per browser (`traySettings.ts`): which end of the row a new card takes, and whether a
+new card opens by itself. Until the owner sets the second, it is on for a computer or a tablet and off for a phone. Their
+button stands under Minimize in the tray. With a card open on a phone or a narrow page it stands at the window's bottom
+right, under the cards, and no card moves it.
 
 A bin stands beside that button, for a question the owner will not answer. It is there only while a card is open, and
 means that card. The first press asks: the key turns red and a red line stands round the card. A second press sends
@@ -296,7 +308,10 @@ card, as stored; for a card opened again since under the same id it answers 404.
 draws a plain page with `CardPageText` and a drawn page in a locked frame, `CardFrame` (Security and privacy).
 `GET /api/decision-cards/{card_id}/picture/{name}` returns one picture file that this stored card names, and no other file. The
 evidence is on the card as it opens. A long one scrolls inside the card, and the title, the answers and Send stay in
-view; in a window too short for that, the evidence and the answers scroll together.
+view; in a window too short for that, the evidence and the answers scroll together. Where a card may
+stand more than 397 px high, which a window of up to 640 px does not allow, a drawn page that holds an SVG with a
+`viewBox` and is too high for its card by at most a tenth of its height is drawn that much smaller instead, so it shows
+whole; never smaller than on a screen 360 px wide.
 
 An answered card stays in its chat. A long page is not carried in the chat's own reads:
 `GET /api/chat/slots/{slot}/answered-card/{card_id}/page` returns it when it is shown, and

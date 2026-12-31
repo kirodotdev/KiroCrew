@@ -5,17 +5,19 @@
  */
 import { createElement, type ComponentType, type ReactNode } from 'react'
 import { AlarmClock, Anchor, Brain,
-  CalendarClock, Cog, FolderCog, Workflow, Goal, Gauge, KeyRound, LayoutDashboard, Link2, Plug, Power, ShieldCheck, ShieldOff, UserPlus, UserCog, Wrench, LayoutTemplate, PackagePlus, PackageOpen,
+  CalendarClock, Cog, FolderCog, Workflow, Goal, Gauge, KeyRound, LayoutDashboard, Link2, Plug, Power, RotateCw, ShieldCheck, ShieldOff, UserPlus, UserCog, Wrench, LayoutTemplate, PackagePlus, PackageOpen,
   type LucideIcon,
 } from 'lucide-react'
 import { i18nT } from '../i18n/t'
 import { fmtNumber } from '../i18n/format'
-import type { Card, CardChange, CardKind } from '../api/cards'
+import { RESTART_CARD_KIND, type Card, type CardChange, type CardKind } from '../api/cards'
 import { GOAL_HEARTBEAT_FIELD, GoalHeartbeatOption, HOOK_SCOPE_OFFER_FIELD, HookRiskNote, HookScopeOptions, MCP_SHARE_OFFER_FIELD, McpServerOptions, NoBody, OneCrewmateBody, OwnerActionNoticeBody, ScheduleBody, type KindBodyProps } from './kindBodies'
 import { ConnectionConnectBody } from './ConnectionAppSetup'
 import { ImportFilesBody } from './ImportFilesBody'
 import { MEMORY_ROW_FIELD, MemoryChangesBody, memoryCounts, memorySendCount } from './MemoryChangesBody'
 import { cardTimezone, fmtOneShot, isOneShot } from './oneShot'
+import { RestartCardBody, restartApplies } from './RestartCardBody'
+import { askingChats, declinesOwnLines, RestartCardRows, type KindRowsProps } from './RestartCardRows'
 
 export interface CardKindSpec {
   icon: LucideIcon
@@ -23,8 +25,9 @@ export interface CardKindSpec {
   label: () => string
   /** The primary button: the concrete action, never a bare "OK". */
   primary: (card?: Card) => string
-  /** The decline button, when a bare "Decline" does not say what declining means here. */
-  decline?: () => string
+  /** The decline button, when a bare "Decline" does not say what declining means here;
+   *  *slot* is the chat the card is drawn in. */
+  decline?: (card?: Card, slot?: string) => string
   /** One line beside the primary button: what the press does and how to take it back. */
   pressNote?: (card?: Card) => string
   /** The kind's own `code_exec` warning, when the generic one misstates when or where code runs. */
@@ -32,12 +35,17 @@ export interface CardKindSpec {
   /** A page the finished card links to, where the change it made is managed. */
   resultLink?: { to: string; label: () => string }
   Body: ComponentType<KindBodyProps>
-  /** An option of the primary press, drawn after the reason, just above the buttons. */
+  /** The kind's own drawing of its change rows, in place of the shared list. */
+  Rows?: ComponentType<KindRowsProps>
+  /** An option of the primary press, or a line to read before it, drawn after the
+   *  reason, just above the buttons. */
   Option?: ComponentType<KindBodyProps>
   /** The reason row's label, when the proposer's name is not the right one. */
   reasonLabel?: () => string
   /** The change rows read first, above the warning, in this order: what the change does. */
   leadFields?: readonly string[]
+  /** Whether the card has a press at all; a restart card a gateway cannot run has none. */
+  applies?: (card: Card) => boolean
 }
 
 /** The switches a check-ins card can turn on or off; its other fields are timing. */
@@ -81,10 +89,29 @@ function memoryPressNote(card?: Card): string {
   ].filter(Boolean).join(' ')
 }
 
+/** A restart card's Apply: one press applies what every asking chat asked for, and says so. */
+function restartPrimary(card?: Card): string {
+  const chats = card ? askingChats(card).length : 0
+  if (chats > 2) return i18nT('components.changeCards.primary_restart_all')
+  if (chats === 2) return i18nT('components.changeCards.primary_restart_both')
+  return i18nT('components.changeCards.primary_restart_gateway')
+}
+
 export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
   'setting.change': {
     icon: Cog, label: () => i18nT('components.changeCards.kind_setting_change'),
     primary: () => i18nT('components.changeCards.primary_setting_change'), Body: NoBody,
+  },
+  'restart.gateway': {
+    icon: RotateCw, label: () => i18nT('components.changeCards.kind_restart_gateway'),
+    primary: restartPrimary, Body: NoBody,
+    // What the press would cut is read just above the buttons.
+    Option: RestartCardBody,
+    Rows: RestartCardRows,
+    decline: (card, slot) => card && declinesOwnLines(card, slot)
+      ? i18nT('components.changeCards.decline_restart_own')
+      : i18nT('components.changeCards.cancel'),
+    applies: restartApplies,
   },
   'schedule.create': {
     icon: CalendarClock, label: () => i18nT('components.changeCards.kind_schedule_create'),
@@ -320,8 +347,32 @@ function mcpServerTitle(params: Card['params']): string | null {
   return null
 }
 
+/** The `field` of a restart card's last row, the restart itself (`change_card_restart`). */
+export const RESTART_ROW_FIELD = 'restart'
+
+/** A restart card's title in the reader's language: its one setting, or how many it applies. */
+function restartTitle(card: Pick<Card, 'params' | 'title' | 'changes'>): string {
+  const joined: unknown[] = Array.isArray(card.params?.changes) ? card.params.changes : []
+  const n = joined.length
+  const label = card.changes.find(c => c.field !== RESTART_ROW_FIELD)?.label
+  // One list edit (`op`) is titled by the gateway's own add or remove wording.
+  const listEdit = n === 1 && !!joined[0] && typeof joined[0] === 'object' && 'op' in joined[0]
+  if (n === 1 && label && !listEdit) return i18nT('components.changeCards.title_restart_setting', { label })
+  if (n > 1) return i18nT('components.changeCards.title_restart_settings', { count: n, formatted: fmtNumber(n) })
+  return card.title
+}
+
+/** A restart card's Restart row in the reader's language; why it cannot run stays the gateway's. */
+function restartRow(row: CardChange): CardChange {
+  const after = typeof row.refusal === 'string'
+    ? i18nT('components.changeCards.restart_row_cannot', { reason: row.refusal })
+    : i18nT('components.changeCards.restart_row_after')
+  return { ...row, label: i18nT('components.changeCards.restart_row_label'), after }
+}
+
 export function cardTitle(card: Pick<Card, 'kind' | 'params' | 'title' | 'changes'> & Partial<Pick<Card, 'scope'>>): string {
   // The gateway's title is English; the import's is rebuilt in the reader's language.
+  if (card.kind === RESTART_CARD_KIND) return restartTitle(card)
   const name = card.kind === 'crewmate.import' ? card.params?.name : undefined
   if (typeof name === 'string' && name) return i18nT('components.changeCards.title_crewmate_import', { name })
   if (card.kind === 'crewmate.memory') {
@@ -395,6 +446,8 @@ export function cardChanges(card: Pick<Card, 'kind' | 'params' | 'changes'> & Pa
   if (card.kind === 'hook.create') return card.changes.filter(c => c.field !== HOOK_SCOPE_OFFER_FIELD)
   // A memory card's rows are drawn as its ticked list (MemoryChangesBody).
   if (card.kind === 'crewmate.memory' || card.kind === 'memory.send') return card.changes.filter(c => c.field !== MEMORY_ROW_FIELD)
+  // A restart card's own last row is worded here; its setting rows are the gateway's.
+  if (card.kind === RESTART_CARD_KIND) return card.changes.map(c => c.field === RESTART_ROW_FIELD ? restartRow(c) : c)
   const wording = listOp(card)?.wording
   if (!wording || card.changes.length !== 1) return card.changes
   return [{ ...card.changes[0], label: wording.label() }]

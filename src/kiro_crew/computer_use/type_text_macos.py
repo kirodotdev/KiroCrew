@@ -255,7 +255,9 @@ def type_unaddressed(app: AppRef, text: str) -> None:
     macos_ffi.post_text(app.pid, text, why_stop=_until(app, ends))
 
 
-def type_into(app: AppRef, text: str, seen: "Look | None", borrowed: bool) -> "tuple[int, str]":
+def type_into(
+    app: AppRef, text: str, seen: "Look | None", borrowed: bool, *, soft_breaks: bool = False
+) -> "tuple[int, str]":
     """Type *text* where *app*'s focus is: how many characters went out, and a note or ``""``.
 
     *seen* is what :func:`look` answered for the element that has the focus, ``None`` for
@@ -264,9 +266,9 @@ def type_into(app: AppRef, text: str, seen: "Look | None", borrowed: bool) -> "t
     macos_ffi.typable(text)
     check_keys(app)
     if borrowed and seen is not None:
-        return _type_in_parts(app, text, seen)
+        return _type_in_parts(app, text, seen, soft_breaks)
     ends = time.monotonic() + TYPING_BUDGET_SECS
-    macos_ffi.post_text(app.pid, text, why_stop=_until(app, ends))
+    macos_ffi.post_text(app.pid, text, why_stop=_until(app, ends), soft_breaks=soft_breaks)
     note = ""
     if seen is not None and seen.before is not None:
         same = effect.reread(lambda: seen.read(""), lambda now: not _same(now, seen.before))
@@ -277,7 +279,9 @@ def type_into(app: AppRef, text: str, seen: "Look | None", borrowed: bool) -> "t
     return len(text), note
 
 
-def _type_in_parts(app: AppRef, text: str, seen: Look) -> "tuple[int, str]":
+def _type_in_parts(
+    app: AppRef, text: str, seen: Look, soft_breaks: bool = False
+) -> "tuple[int, str]":
     """:func:`type_into` inside a borrow, which must last until the app has the text.
 
     Each part is waited for before the next, so that the typing ends between two parts,
@@ -290,13 +294,15 @@ def _type_in_parts(app: AppRef, text: str, seen: Look) -> "tuple[int, str]":
     try:
         if not _hold_focused(app, held):
             raise ComputerUseError(_ERR_FOCUS_UNKNOWN.format(app=app.name))
-        return _send_parts(app, text, seen, held)
+        return _send_parts(app, text, seen, held, soft_breaks)
     finally:
         if held:
             macos_ffi.release_all(held)
 
 
-def _send_parts(app: AppRef, text: str, seen: Look, held: "list[object]") -> "tuple[int, str]":
+def _send_parts(
+    app: AppRef, text: str, seen: Look, held: "list[object]", soft_breaks: bool
+) -> "tuple[int, str]":
     ends, total, sent = time.monotonic() + TYPING_BUDGET_SECS, len(text), 0
     whole, changed, before, rest, last = True, False, seen.before, "", ""
     for part in parts(text):
@@ -316,6 +322,7 @@ def _send_parts(app: AppRef, text: str, seen: Look, held: "list[object]") -> "tu
                 done=sent,
                 total=total,
                 why_stop=_until(app, ends),
+                soft_breaks=soft_breaks,
             )
         except macos_ffi.TextCutShort as cut_short:
             if not sent + cut_short.sent:
@@ -389,9 +396,12 @@ def is_native(element: object) -> bool:
     Asked once for each keyboard call. One whose surface cannot be told takes the plain
     route, as a web page does.
     """
-    deadline = time.monotonic() + _SURFACE_WAIT_SECS
-    surface = set_value_macos.surface_of(element, deadline)
-    return surface in (SURFACE_NATIVE, SURFACE_DOCUMENT)
+    return surface(element) in (SURFACE_NATIVE, SURFACE_DOCUMENT)
+
+
+def surface(element: object) -> "str | None":
+    """The ``SURFACE_*`` that *element* sits on, or ``None`` when it cannot be told in time."""
+    return set_value_macos.surface_of(element, time.monotonic() + _SURFACE_WAIT_SECS)
 
 
 def focus(app: AppRef, element: object) -> "tuple[int, bool]":
@@ -562,6 +572,7 @@ __all__ = [
     "look",
     "parts",
     "press",
+    "surface",
     "type_unaddressed",
     "type_into",
 ]

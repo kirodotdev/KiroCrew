@@ -296,6 +296,9 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         )
     trust_dropped = False
     try:
+        # A start brings an app without a record back from the tree a killed update left
+        # (``manager_adopt``), so what names that tree goes while the record stands.
+        protected_app_state.write_update_stem(name, None)
         # The approved set goes first, so a removal that fails leaves the execution
         # grant untouched; the disable stays until the uninstall commits.
         protected_app_state.forget_grants(name)

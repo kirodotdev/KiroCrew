@@ -634,8 +634,9 @@ app shows each release on the About page, and downloads it when you click
 Download there.
 A locally built app is stamped ahead of the stable channel, so on stable it gets
 no update until a newer release ships. The updater is also off when the app runs from the DMG or
-another read-only volume, from a macOS translocated copy (move it to
-Applications), as an AppImage in a directory it cannot write, as an unknown
+another read-only volume, from a macOS translocated copy (the app
+offers to move itself to Applications, or to restart from there when it is there
+already), as an AppImage in a directory it cannot write, as an unknown
 package format, under a bare `EXTERNALLY-MANAGED` marker, or as an unpackaged
 build; About then says automatic updates are unavailable, or managed elsewhere,
 instead of showing the switch. Details:
@@ -1211,11 +1212,13 @@ next steps, that agents cannot run until this command installs the profile. Thos
 steps then name `kirocrew service install` before `kirocrew gateway`: the install
 refuses while a gateway runs, and the service starts the dashboard itself.
 
-The installer skips the profile silently, with a reason it can print, when
-AppArmor is not an active LSM, when the sysctl is not `1`, when
-`apparmor_parser` is absent, or when the parser is older than 4.x (the `userns`
-rule needs 4.x or newer). So on Debian, Arch, RHEL and Amazon Linux nothing
-changes.
+The installer skips the profile, with a reason it can print, when AppArmor is
+not an active LSM or when the sysctl is not `1`. So on Debian, Arch, RHEL and
+Amazon Linux nothing changes. When the sysctl is `1` but `apparmor_parser` is
+absent, unreadable or older than 4.x (the `userns` rule needs 4.x or newer),
+the profile is needed and cannot be installed: `kirocrew service install`
+prints a warning that names the `apparmor` package, and `kirocrew sandbox
+install-profile` exits 1.
 
 **Running the gateway outside systemd** (for example `kirocrew gateway` in a
 terminal) is covered *only when the launch goes through the attached launcher

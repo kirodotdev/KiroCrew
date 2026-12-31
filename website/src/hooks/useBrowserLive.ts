@@ -106,6 +106,8 @@ export interface BrowserLiveEvent {
   /** When the turn began and ended on the gateway's clock (epoch ms; 0: not yet). */
   started_at_ms?: number
   ended_at_ms?: number
+  /** The chat is a read-only app's own: nothing may hand its tab to the person. */
+  read_only?: boolean
 }
 
 export type BrowserLiveTab = '' | 'open' | 'closed'
@@ -151,6 +153,11 @@ export interface BrowserLiveTurn {
   handbackOptions: string[]
   /** The quick ask waiting for the person (see `pages/chat/quickAsk`), else null. */
   ask: QuickAsk | null
+  /**
+   * A read-only app's chat (`permissions.browserReadOnly`): the gateway refuses
+   * take over, input, open-in-browser and Open live, so the card offers none of them.
+   */
+  readOnly?: boolean
 }
 
 interface SessionRecord {
@@ -295,6 +302,7 @@ export function readBrowserLiveEvent(raw: unknown): BrowserLiveEvent | null {
     ask: d.ask === undefined ? undefined : readQuickAsk(d.ask),
     started_at_ms: epochMs(d.started_at_ms),
     ended_at_ms: epochMs(d.ended_at_ms),
+    read_only: d.read_only === true ? true : undefined,
   }
 }
 
@@ -470,6 +478,8 @@ class BrowserLiveStore {
       handbackOptions: ev.handback_options ?? prev?.handbackOptions ?? [],
       // An ended turn has nothing left to answer.
       ask: isEnded(ev.state) ? null : ev.ask !== undefined ? ev.ask : prev?.ask ?? null,
+      // Every gateway event carries the whole mode: absent is a chat that may act.
+      readOnly: ev.read_only === true,
     }
     s.turns.set(next.turnId, next)
     this.endHandBackSpell(ev.session_key, s.current, next)

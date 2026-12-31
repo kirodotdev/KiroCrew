@@ -1631,6 +1631,9 @@ chat is archived. A delete and private replacement therefore cannot change the
 chat between its header check and companion export. Each file is opened with
 its ancestors pinned and checked for containment, regular-file type and a single
 link; the header and archived transcript bytes come from the same descriptor.
+A chat with a sandbox floor (`chat_sandbox_floor`, or a record that cannot be looked
+for) is withheld as well, with its name and the reason in the gateway log: the archive
+carries no floor, so an import would start that chat at the gateway's looser tier.
 The manifest records `session_count` and `sessions_withheld`. A bell note an
 `incognito` or `temporary` chat published, or one that names such a chat, is
 marked `restricted` when delivered, and the archive's `notifications.jsonl` leaves
@@ -3050,7 +3053,8 @@ no longer destroy older turns.
   running drops the target, and the previous reply stays.
   A row made of nothing but backend control notices (the Claude adapter's
   `Compacting...`, streamed as assistant text and flagged
-  `AcpEvent.control_notice`) is not a reply: the target records each notice
+  `AcpEvent.control_notice`; a proven one, `AcpEvent.notice_proven`, is dropped
+  once its compaction reports an end) is not a reply: the target records each notice
   chunk (`note_regenerate_notice`), and a row whose text is blank once they are
   removed (`is_regenerate_answer`) is neither recorded as the reply nor given
   the stashed variants. So a notice-only turn that dies leaves the previous

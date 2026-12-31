@@ -372,6 +372,7 @@ from kiro_crew.dashboard.chat_turn.stream_chunks import (
     _on_thinking_chunk,
     _release_held_text,
     _settle_echo_hold,
+    _settle_held_before,
 )
 from kiro_crew.dashboard.chat_turn.tool_approval import (  # noqa: F401
     _auto_approve_reason,
@@ -1630,6 +1631,7 @@ async def _run_chat(
             if event.tool_call_id or event.kind == EVENT_COMPLETE:
                 await chat_tool_data.note(turn, event)
 
+            await _settle_held_before(turn, event)
             if event.kind == EVENT_TEXT_CHUNK:
                 # An adapter notice rides a text chunk; it becomes a notice row.
                 if not _on_harness_notice(turn, event):
@@ -1637,7 +1639,6 @@ async def _run_chat(
             elif event.kind == EVENT_THINKING_CHUNK:
                 await _on_thinking_chunk(turn, event)
             elif event.kind == EVENT_TOOL_CALL:
-                await _settle_echo_hold(turn)
                 await _release_held_text(turn, before_tool=True)
                 await _on_tool_call(turn, event)
                 chat_tool_data.stamp(turn, event)
@@ -1715,13 +1716,12 @@ async def _run_chat(
                 # cut, so it runs after the call's audit and hooks above.
                 await _render_subagent_app(turn, event)
             elif event.kind == EVENT_COMPLETE:
-                await _settle_echo_hold(turn)
                 _flow = await _on_complete(turn, event)
                 if _flow is _Flow.BREAK:
                     break
 
         # A stream that ended with no terminal event still ends the segment.
-        await _settle_echo_hold(turn)
+        await _settle_echo_hold(turn, turn_end=True)
         # Before every arm that reads ``_refusal_reasons``.
         _fold_host_refusals(turn)
         _flow = await _turn_stop_recovery(turn)

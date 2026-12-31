@@ -285,8 +285,14 @@ def test_a_persons_row_counts_with_the_marks_its_writer_leaves(store, meta) -> N
 
 @pytest.mark.parametrize("source", ["owner", "consolidation:b"])
 @pytest.mark.parametrize("change", [{"value": OLD}, {"delete": True}], ids=["write", "delete"])
-def test_an_answer_without_a_quote_is_written_as_before(store, source, change) -> None:
-    assert store.set_semantic(KEY, NEW, 0.9, source) is None
+def test_an_answer_without_a_quote_counts_as_the_newest_message_read(store, source, change) -> None:
+    """A chat that went on after the correction may hold the words; a wholly older one cannot."""
+    if source == "owner":
+        assert store.set_semantic(KEY, NEW, 0.9, source) is None
+    else:
+        _pass(store, CHAT_B, {"value": NEW, "said": "moved to port 5676"}, key="b")
+    _pass(store, CHAT_A[:2], change)
+    assert _value(store) == NEW
     _pass(store, CHAT_A, change)
     assert _value(store) == change.get("value")
 
@@ -306,6 +312,24 @@ def test_the_newer_words_win_whichever_chat_is_read_first(store, order) -> None:
         else:
             _pass(store, CHAT_B, {"value": NEW, "said": "moved to port 5676"}, key="b")
     assert _value(store) == NEW
+
+
+@pytest.mark.parametrize("source", ["owner", "consolidation:b"])
+@pytest.mark.parametrize("change", [{"value": OLD}, {"delete": True}], ids=["write", "delete"])
+def test_an_echo_in_the_older_chat_does_not_make_the_persons_words_newer(
+    store, source, change
+) -> None:
+    """The echoing chat is read last; the person's own newer words in it still win."""
+    if source == "owner":
+        assert store.set_semantic(KEY, NEW, 0.9, source) is None
+    else:
+        _pass(store, CHAT_B, {"value": NEW, "said": "moved to port 5676"}, key="b")
+    said = {**change, "said": "listens on port 1455"}
+    chat = [*CHAT_A, _msg(31, "29. Staging listens on port 1455.", role="assistant")]
+    _pass(store, chat, said)
+    assert _value(store) == NEW
+    _pass(store, [*chat, _msg(40, "It listens on port 1455 again.")], said)
+    assert _value(store) == change.get("value")
 
 
 @pytest.mark.parametrize("asked", [True, False], ids=["persons-quote", "assistants-quote"])
@@ -401,8 +425,9 @@ def test_a_time_without_an_offset_is_the_hosts_local_time(store, local_tz) -> No
 def test_the_model_cannot_supply_a_time() -> None:
     forged = {"at": _at(90), "person_at": _at(90), "since": _at(90)}
     stamped = stamp_said({"semantic": [{"key": KEY, "said": forged}]}, CHAT_A)
-    assert list(stamped["semantic"][0]["said"]) == ["since"]
-    assert stamped["semantic"][0]["said"]["since"][:16] == _at(-60)[:16]
+    assert stamped == stamp_said({"semantic": [{"key": KEY}]}, CHAT_A)
+    said = stamped["semantic"][0]["said"]
+    assert (said["since"][:16], said["at"][:16]) == (_at(-60)[:16], _at(30)[:16])
     undated = stamp_said({"semantic": [{"key": KEY, "said": forged}]}, [{"role": "user"}])
     assert undated == {"semantic": [{"key": KEY}]}
 

@@ -348,8 +348,10 @@ Slack Socket Mode → events.py (dispatch) → handler.py → SessionManager →
 | `slack/channel_handler.py` | Channel Bot and Channel Conductor: `channel_bot` / `channel_conductor` (who answers a channel), `may_claim` / `claim` (point the channel's one chat at the message's thread before `route_linked_thread` routes it), `set_bot` / `set_conductor` (`!channel bot`, `!channel conductor`), `status_line` (see "Channel handler") |
 | `slack/channel_crew.py` | `crew_bots` / `resolve_bot_name` / `bots_text` / `bot_label` (the Bots `!bot` and `/kirocrew bot` list and match, and the name a reply gives one Bot, labelled by `agent_files.member_label` as the dashboard labels them), `resolve_channel_crew`: a per-channel agent name that is a Kiro Crew agent record → its `kiro_agent`, crew identity and workspace `cwd` for the chat turn's `get_or_create` (see "Per-channel agent override"). `ChannelCrew`, `resolve_channel_crew` and `chat_runs_bot` are defined in the channel-neutral `session_agent_selection.py`, which `messaging/session_resume.resumed_bot_allocation` also reads, and imported here, so every existing `slack.channel_crew` name still resolves |
 | `slack/outbound.py` | Lifecycle of a posted OPTIONS control. Holds no rendering of its own — `slack/format.py` owns that, so the redaction pipeline exists once |
-| `slack/retry.py` | `open_dm_with_retry` — one bounded DM-open retry with a single retryability classification and backoff. The backoff is linear (1s, then 2s); a 429 whose `Retry-After` names a longer wait sleeps that long instead, capped at 30s (`_MAX_RETRY_AFTER_SECS`). Reached through `GatewayOrchestrator._open_dm_with_retry`; other DM-open sites still call `SlackClientOps.open_dm` directly, so coverage is the orchestrator paths, not every sender. A post is sent again only after a 429, which posted nothing; any other failure may have landed and is raised at once. `post_after_rate_limit` waits that 429's `Retry-After` (1 s when absent, at most 30 s) and sends once more. `post_answer` is for the one message whose refusal leaves the reader without the reply: it keeps sending, at least a second apart, until `ANSWER_PATIENCE_SECS` (60 s) have passed (no new wait starts past it), because several threads of a channel that finish together share one `chat.postMessage` limit. Through `post_answer` go the first part of a reply that has no stream (`seal_placeholder`, and the native turn's direct post and placeholder edit), a footer that holds the `[OPTIONS]` choices, and a cron result or reminder with its overflow parts (`gateway_runtime/cron_delivery.py`); through `post_after_rate_limit` the later parts, the plain-text choices, the "Something went wrong" text and a cron failure alert. Inside a cron run neither starts a wait that would reach the run's deadline (`_RunClaim.deadline_awake`, less 10 s): the refused post is reported and the finished run keeps its result, where the deadline would record a timeout. A turn a job's end started (`slack/wake_turns.py`) is asked for a Stop after each wait of its answer (`stopped=`), and then ends as a wake stopped before its send. A footer with no choices and every other `post_message` stay single-shot |
+| `slack/retry.py` | `open_dm_with_retry` — one bounded DM-open retry with a single retryability classification and backoff. The backoff is linear (1s, then 2s); a 429 whose `Retry-After` names a longer wait sleeps that long instead, capped at 30s (`_MAX_RETRY_AFTER_SECS`). Reached through `GatewayOrchestrator._open_dm_with_retry`; other DM-open sites still call `SlackClientOps.open_dm` directly, so coverage is the orchestrator paths, not every sender. A post is sent again only after a 429, which posted nothing; any other failure may have landed and is raised at once. `post_after_rate_limit` waits that 429's `Retry-After` (1 s when absent, at most 30 s) and sends once more. `post_answer` is for the one message whose refusal leaves the reader without the reply: it keeps sending, at least a second apart, until `ANSWER_PATIENCE_SECS` (60 s) have passed (no new wait starts past it), because several threads of a channel that finish together share one `chat.postMessage` limit. Through `post_answer` go the first part of a reply that has no stream (`seal_placeholder`, and the native turn's direct post and placeholder edit), a footer that holds the `[OPTIONS]` choices, and a cron result or reminder with its overflow parts (`gateway_runtime/cron_delivery.py`); through `post_after_rate_limit` the later parts, the plain-text choices, the "Something went wrong" text and a cron failure alert. Inside a cron run neither starts a wait that would reach the run's deadline (`_RunClaim.deadline_awake`, less 10 s): the refused post is reported and the finished run keeps its result, where the deadline would record a timeout. A turn a job's end started (`slack/wake_turns.py`) is asked for a Stop after each wait of its answer (`stopped=`), and then ends as a wake stopped before its send. `post_card` sends an approval card by `post_answer`'s rule, for the transport turn (`_post_approval_card`), the native turn (`_request_approval`) and a linked dashboard chat (`post_linked_approval`): only a 429 is followed by another send, so a prompt never shows two cards, and a card that still fails refuses the call as any failed post does. During the wait it looks every second (`_CARD_LOOK_SECS`) whether the card is still wanted: a Stop (`turn_stopped`, the native turn's `stopped`, or the cancelled turn task) refuses the call, an answer in the dashboard stands, a yes for the session on another card answers this one too, and a thread disconnected meanwhile, or whose Slack client was taken down or replaced, gets no card while the dashboard's stays (`dashboard/approval_card_wait.py`). A background turn's card (`turn_approvals.py`) and a worker's relayed card (`worker_approvals.py`) are not waited for: a refused one leaves the prompt in the dashboard at once. A footer with no choices and every other `post_message` stay single-shot |
 | `slack/renderer.py` | `SlackRenderer` — maps the neutral `messaging.TurnDriver` `OutputEvent` stream onto Slack streaming + Block Kit |
+| `slack/approval_blocks.py` | `build_approval_blocks`: the transport approval card's blocks and buttons, re-exported from `slack/renderer.py` |
+| `slack/approval_reason.py` | Deny with reason on the transport card: its modal and the reason kept for the reject (see "Deny with reason (transport card)") |
 | `slack/renderer_steer_note.py` | `SteerNote`, composed into `SlackRenderer`: where a message a person steered into the running turn landed, the next reply text opens under a blank line and `↪ _Your new message came in here._`; `delivered_text` leaves the note out |
 | `slack/renderer_tool_outcomes.py` | `ToolOutcomes`, composed into `SlackRenderer`: a tool call's terminal outcome on its card (`on_tool_result`; `_outcome` holds it while the step's narration is pending, `_flush_outcomes` sends what no narration came for) and the plan header count sent before a message's stream stops (`_title_plan`, see "Plan header count") |
 | `slack/renderer_typing_status.py` | `TypingStatus`, composed into `SlackRenderer`: the `is_typing` thread status a run of reasoning chunks sends, once per `_TYPING_REFRESH_S` after Slack accepted it (see "Reasoning status") |
@@ -1236,8 +1238,10 @@ take the hold in `cli.main` after argument parsing.
     dashboard slot: the provider and the channel queue are filed under the
     session key (`effective_session_key`, `dashboard:<slot>` or a channel-born
     slot's channel key) and the slot task under the slot key, and
-    `work_holders.slot_names` maps the first onto the second. Unnamed work is an
-    entry with an empty name and a `count`.
+    `work_holders.slot_names` maps the first onto the second. One turn shows at the
+    provider, at the slot task and at the session task, so the census counts it once
+    for its session key; a turn with no known session key always counts. Unnamed
+    work is an entry with an empty name and a `count`.
   - **Ages.** Only a script or command cron has a `since_secs`, from the cron
     service: `cron_svc.running_since` for the start and `cron_svc.get_job`
     (cache-only) for the name. A run in `_running_script_ids` that the service cannot
@@ -1452,7 +1456,10 @@ take the hold in `cli.main` after argument parsing.
   the counts and the named holders (`utils/workInFlight`) in one confirm dialog (`askAppConfirm`) on `409
   work_in_flight`, and sends `force: true` only after "Restart anyway"; a "no"
   rejects with a `WorkConfirmDeclined`, which every caller treats as a quiet
-  cancel (no error shown). The desktop app's own restart, which stops and
+  cancel (no error shown). The dialog never shows a slot key: `utils/workHolderTitles`
+  reads the chat list (and the Bot roster for a Bot's chat) and puts the chat's title or
+  the Bot's name in its place, and a chat neither list answers for within 3 s keeps its
+  kind alone ("chat turn"). The desktop app's own restart, which stops and
   respawns the gateway instead of calling `POST /api/restart`, asks the same
   dialog first through `confirmRestartIfWorkRunning` (`GET /api/restart`; a read
   that fails asks nothing, as the POST restarts on an unreadable census, but a 409,
@@ -2515,11 +2522,14 @@ Triggers in-place ACP `/compact` on the current thread's session (`_handle_compa
    (`sessions.is_retiring`), not the busy text (see [session](session.md),
    "Account-identity retirement")
 2. Posts "Compacting context…"
-3. Runs `provider.compact()` bounded by `wait_for(..., 120)`, then
+3. Runs `messaging.commands.start_compaction(provider)`: `provider.compact()`
+   bounded by `COMPACT_PROMPT_TIMEOUT_SECS` (120 s). For a backend that keeps its
+   session (`keeps_session_on_unhelpful_compaction(provider)`, strands) the turn is
+   cancelled before the bound's `TimeoutError` is raised (see [messaging](messaging.md)). Then
    `provider.wait_for_compaction(timeout=sessions.compact_wait_budget_secs())`
    (the `session.compact_wait_secs` budget)
 4. Posts result (✅/❌, ⚠ on a timeout) + timing footer (no footer when `slack.show_timing_footer` is false)
-5. On an exception: `sessions.discard_conversation(session_key)` — kills the session and drops only the resume sid, so the next message cold-starts. The session-map ENTRY survives, keeping the thread↔session linkage `get_session_for_thread` routes later replies through; `destroy` here would fork the thread into a fresh session with none of its context. Housekeeping never removes a channel identity (see [session](session.md))
+5. On an exception: posts "❌ Compaction failed unexpectedly.". For every backend but one that keeps its session it then calls `sessions.discard_conversation(session_key)` — kills the session and drops only the resume sid, so the next message cold-starts. A backend that keeps its session (strands) keeps the conversation: `start_compaction` ended the turn, so nothing is wedged. The session-map ENTRY survives, keeping the thread↔session linkage `get_session_for_thread` routes later replies through; `destroy` here would fork the thread into a fresh session with none of its context. Housekeeping never removes a channel identity (see [session](session.md))
 
 ## Wedged-Session Recovery (`AcpPromptBusy`)
 
@@ -2620,6 +2630,65 @@ the ACP client's popped-options cancelled-outcome fallback, which cancels the
 whole turn. Every fallback rejection that reaches the wire is recorded in the
 SEL audit trail by `_reject_orphaned_tool`. Editors of either function (both in
 `slack/handler_runtime/permission_ladder.py`) must preserve this contract.
+
+### Deny with reason (transport card)
+
+On the socket transport path, a request that takes a reason (KAS's one-time Deny,
+`AcpEvent.takes_rejection_reason`) gets a fourth button, **Deny with reason**
+(`mc_tool_reason_<key>`, carrying the card's own token), after Deny. Deny stays one
+click, and every other card is byte for byte the three buttons it was
+(`slack/approval_blocks.build_approval_blocks`). Relay mode always keeps those three
+buttons because `views.open` is not a relay method, so it cannot open the reason
+modal. The press (`interactions_approvals._open_deny_reason_modal`) opens that modal
+in socket mode (`slack/approval_reason.deny_reason_modal`: one required box of at
+most `REJECTION_REASON_MAX_CHARS`, English like every Slack card string).
+
+Approve, Trust and Deny keep the press gate in `interactions.dispatch`, including
+its audit rows and private notices. Deny with reason does not move that gate. Its
+press first passes dispatch's access and code-channel checks, then calls the
+synchronous decision `interactions_approvals._refuse_transport_answer`. The modal
+submit calls the same decision after its own awaited checks. The decision admits
+an allowed or shared user, admits a shared user only on their own turn's prompt,
+and refuses a shared user whose code channel is owner-only when the caller supplies
+that check's result. It returns the refusal cause and writes its audit row. The
+caller sends the existing private notice afterward. The modal open and submit also
+check that the prompt still waits before applying the requester-only reason rule
+(`_refuse_reason_from_non_requester`, which tells anyone else
+`REASON_ONLY_REQUESTER_TEXT`). On a shared user's turn only that user may give a
+reason. Their sender Trust keeps answering the turn's calls, so another person's
+words never enter it, and the owner's plain Deny still works.
+
+The submit (`_handle_deny_reason_submit`, callback `mc_tool_deny_reason`) cleans the
+reason with `rejection_reason_text`, refusing one that is not text or is over the
+cap. It awaits the shared user's code-channel check first (`shared_user_refused_here`)
+and the channels policy for Slack last (`channel_inbound_permitted`, an off-loop
+read), so the policy that decides whether the words reach the agent is the newest
+answer. Every check that needs no wait runs after that last await, in one
+synchronous step with the settle. The step reads the stored binding again
+(`shared_user_refused_in`, which the code-channel check loaded), so a channel unbound
+during either wait refuses its opener and the card stays open. It asks the policy for
+this channel (`channel_refusal`): a refusal keeps the words out, and the submit
+still denies as a plain Deny does, with no reason
+(`with_reason=dropped_channels_policy`). A channels policy that drops Slack during
+the code-channel check does the same. Then it runs `_refuse_transport_answer`,
+checks that the prompt is pending, applies the requester-only reason rule, settles
+the Deny and hands the reason to the decider with `keep_person_reason`. A person
+removed from `slack.shared_access` or refused by the code channel settles nothing. The audit result, private notices and card
+update follow that step. Only the submit that settles the wait keeps the reason,
+so the waiter the settlement wakes finds it. A submit that settles nothing
+(another person answered while the modal was open, a second modal lost the race,
+or the card is stale) keeps no reason, so the winner's stands, and leaves the card
+as it is. Only the submitter is told privately that it is not waiting. The
+`TurnDriver` sends the reason with the reject (`deny_notice.decider_reject_kwargs`,
+see [messaging](messaging.md)); a submit that comes after the turn went on is too
+late for that reject, so the late answer the agent is told quotes it instead
+(`late_cards`, "They wrote:").
+
+The card then reads `🚫 Denied`, the SEL row is `slack.transport_tool_approval` with
+`with_reason=1`, and the reason itself is never logged or posted. The native path's
+card (review-mode channels, `messaging.use_transport=false`) and a linked chat's
+mirrored card offer no reason, and no Slack card offers Remember this: the lessons
+route names a writer only for a dashboard actor or a turn initiator.
 
 ## Session Management
 

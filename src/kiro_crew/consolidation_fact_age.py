@@ -194,15 +194,15 @@ def _times(rows: list[_Row], wanted: str) -> dict[str, object] | None:
     """The times the quote *wanted* stands for (:func:`stamp_said`), ``None`` when unknown."""
     found = [i for i, row in enumerate(rows) if wanted and _holds(row.text, wanted)]
     if found:
-        newest = rows[found[-1]]
         spoken = [rows[i] for i in found if _holds(rows[i].persons, wanted)]
+        # A repetition by anyone else does not make the person's words newer.
+        newest = spoken[-1] if spoken else rows[found[-1]]
         if newest.role == "assistant":
             # It may answer "yes" or "the other one", so the person's message before it counts.
             persons = [row for row in rows[: found[-1]] if row.persons]
         else:
             persons = spoken
-        # A repetition by anyone else does not make the value newer.
-        since = (spoken[-1] if spoken else rows[found[0]]).at
+        since = (newest if spoken else rows[found[0]]).at
         if not newest.at or not since or (persons and not persons[-1].at):
             return None
         person_at = persons[-1].until if persons else ""
@@ -214,13 +214,10 @@ def _times(rows: list[_Row], wanted: str) -> dict[str, object] | None:
         }
     if not rows or not all(row.at for row in rows):
         return None
-    oldest = min(row.at for row in rows)
-    if not wanted:
-        return {"since": oldest}
     return {
         "at": max(row.until for row in rows),
         "person_at": max((row.until for row in rows if row.persons), default=""),
-        "since": oldest,
+        "since": min(row.at for row in rows),
     }
 
 
@@ -228,18 +225,17 @@ def stamp_said(result: dict, messages: list[dict]) -> dict:
     """*result* with each semantic item's ``said`` quote replaced by the times it stands for.
 
     *messages* are the rows the model read, no others, oldest first. ``said`` becomes
-    ``since``, the time the written value is dated with, and, for an item that gave a quote,
-    ``at`` and ``person_at``: the newest message holding the quote, and the newest of a
-    person that does (``""`` for none). ``since`` is the newest message of a person holding
-    the quote (``spoken``), or else the oldest holding it: the assistant or a job that
-    repeats an old value does not make it newer. When the newest is the assistant's, the person's is
-    the last one before it. Both are the end of that message's turn, at most two minutes
+    ``since``, the time the written value is dated with, and ``at`` and ``person_at``, the
+    times it is compared with. All three are the newest message of a person holding the quote
+    (``spoken``): the assistant or a job that repeats an old value does not make it newer.
+    When no person's message holds it, ``at`` is the newest message that does, ``since`` the
+    oldest, and ``person_at`` the person's last one before an assistant's ``at``, or ``""``.
+    ``at`` and ``person_at`` are the end of that message's turn, at most two minutes
     later: a fact the agent saved in answer to the words is not newer than they are.
 
-    Where the time of the words is unknown the item is compared as leniently as possible: a
-    quote no message holds counts as the newest message and is dated as the oldest, an item
-    without a quote is dated as the oldest and compared with nothing, and a message with an
-    unreadable time dates nothing.
+    Where the time of the words is unknown the item is compared as leniently as possible: an
+    item without a quote, or with one no message holds, counts as the newest message and is
+    dated as the oldest, and a message with an unreadable time dates nothing.
     """
     items = result.get("semantic") if isinstance(result, dict) else None
     if not isinstance(items, list):
@@ -330,7 +326,7 @@ def newer_fact_kept(
         return Kept(stands, revision=revision, dated=spoken)
     # Only the person's own words change what the person set.
     at = said.get("person_at" if set_by_person else "at")
-    if at is None or (at and at >= stored_at):
+    if at and at >= stored_at:
         return Kept(False, revision=revision)
     consolidator._logger.info(
         "Semantic consolidation kept the stored value of %r: %s",

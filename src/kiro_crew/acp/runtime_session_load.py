@@ -44,7 +44,6 @@ from kiro_crew.acp import (
 from kiro_crew.acp._dispatch import attach_kas_custom_agents, parse_session_modes
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on, moves_long_calls
-from kiro_crew.acp.kas_client_secret import client_credentials_names
 from kiro_crew.acp.kas_host_auth import HostSignInNotRenewed, sign_in_refused
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID, parking_load
@@ -57,6 +56,7 @@ from kiro_crew.acp.mcp_session_report import (
     required_managed_servers,
     roster_names,
 )
+from kiro_crew.acp.mcp_start_reason import record_sent_entries
 from kiro_crew.acp.mcp_start_wait import (
     APP_SERVER_WAIT_SECS,
     first_prompt_brief_wait,
@@ -877,7 +877,7 @@ async def load_session(
         withheld,
         wait_for_host=mirrored is None or registry_record_waits(self.acp_backend, session_key),
     )
-    report.record_client_credentials(client_credentials_names(kas_agents, active_agent))
+    record_sent_entries(report, kas_agents, active_agent, wire_servers)
     # A host with per-session state (claude) can start a turn on its own; its
     # queue tells the handle (``session_handle_agent_turns``). One flag read.
     # A KAS chat with background jobs on reads the turn a job's end starts, too.
