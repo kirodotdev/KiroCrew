@@ -13,11 +13,11 @@ and this module never imports it.
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Any
 
 from kiro_crew import change_card_catalog as catalog
+from kiro_crew.dashboard.signed_json_store import canonical
 
 CARD_TTL_SECONDS = 24 * 60 * 60
 FINISHED_RETAIN_SECONDS = 7 * 24 * 60 * 60
@@ -50,8 +50,6 @@ _PRE_APPLY_STATUSES = frozenset(
 
 #: The vault subkey purpose the persisted records are MACed under.
 STORE_MAC_PURPOSE = "change-card-store"
-_MAC_FIELD = "mac"
-_MAC_RE = re.compile(r"[0-9a-f]{64}")
 #: ``error.code`` of a card whose step was cut off before it reported back.
 CODE_INTERRUPTED = "interrupted"
 #: ``error.code`` of a card whose step ran but whose result could not be saved.
@@ -121,11 +119,6 @@ class CardError(Exception):
 
 
 CardError.__module__ = "kiro_crew.dashboard.change_cards"
-
-
-def canonical(value: Any) -> str:
-    """The one serialization two bodies or snapshots are compared through."""
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
 def _proposal(kind: str, params: dict[str, Any]) -> Any:
@@ -278,6 +271,12 @@ def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
             legacy_changes(params, before), rec.get("changes")
         ):
             fields["changes"] = rec["changes"]
+    if kind == catalog.KIND_MCP_INSTALL:
+        # A card stored before it said the server lands switched off is the same
+        # card without that row: it is kept, and shows the current rows.
+        shown = [r for r in fields["changes"] if r.get("field") != "enabled"]
+        if _same(shown, rec.get("changes")):
+            rec = {**rec, "changes": fields["changes"]}
     # ``risk`` is re-derived rather than compared: a build that reclassifies a
     # setting would otherwise drop every authentic card on it, with its history
     # and Undo, and the record then carries the risk this build derives.

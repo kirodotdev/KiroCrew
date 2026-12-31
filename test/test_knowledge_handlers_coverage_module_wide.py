@@ -1,7 +1,7 @@
 """Coverage tests for the module-wide parts of the Knowledge Library handlers.
 
 These are the parts no single endpoint owns: the SEL logging helper, embedder
-construction from ``config.json``, the source watcher and artifact-ingest startup
+construction from loaded settings, the source watcher and artifact-ingest startup
 hooks, ``setup_knowledge_routes`` (what it builds and registers, its second-call path
 and its cleanup), and the JSON object body guard. Nine JSON-body routes answer 400
 with a machine-readable code on a body that is valid JSON but not an object and on
@@ -13,7 +13,6 @@ embedding generate. Shared harness pieces come from
 from __future__ import annotations
 
 import asyncio
-import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -27,7 +26,9 @@ from knowledge_handlers_coverage_helpers import (  # noqa: F401 -- the fixture i
     store_fixture,
 )
 
+from kiro_crew.config.loader import KnowledgeConfig
 from kiro_crew.dashboard.handlers import knowledge as kh
+from kiro_crew.knowledge.embedder import _EMBED_CONTENT_BUDGET, TIMEOUT
 from kiro_crew.testing.wait import await_until
 
 # startup / wiring
@@ -55,22 +56,17 @@ class TestSelLog:
 
 
 class TestCreateEmbedder:
-    def test_reads_config_json_when_present(self, monkeypatch, tmp_path):
-        (tmp_path / "config.json").write_text(
-            json.dumps({"knowledge": {"embed_content_budget": 77}})
-        )
-        monkeypatch.setattr(f"{MODULE}.config_dir", lambda: tmp_path)
-        emb = kh._create_embedder(web.Application())
+    def test_takes_the_budget_of_the_loaded_settings(self):
+        emb = kh._create_embedder(KnowledgeConfig(embed_content_budget=77))
         assert emb.content_budget == 77
 
-    def test_missing_config_falls_back_to_defaults(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(f"{MODULE}.config_dir", lambda: tmp_path)
-        assert kh._create_embedder(web.Application()) is not None
+    def test_default_settings_keep_the_built_in_values(self):
+        emb = kh._create_embedder(KnowledgeConfig())
+        assert (emb.timeout_secs, emb.content_budget) == (TIMEOUT, _EMBED_CONTENT_BUDGET)
 
-    def test_unreadable_config_falls_back_to_defaults(self, monkeypatch, tmp_path):
-        (tmp_path / "config.json").write_text("{ broken")
-        monkeypatch.setattr(f"{MODULE}.config_dir", lambda: tmp_path)
-        assert kh._create_embedder(web.Application()) is not None
+    def test_a_budget_that_is_not_positive_keeps_the_built_in_one(self):
+        emb = kh._create_embedder(KnowledgeConfig(embed_content_budget=-5))
+        assert emb.content_budget == _EMBED_CONTENT_BUDGET
 
 
 class TestStartWatcherAsync:

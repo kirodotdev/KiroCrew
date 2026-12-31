@@ -19,6 +19,7 @@ import binascii
 import json
 import logging
 import threading
+import time
 import uuid
 from typing import Any, AsyncIterator, Optional, cast
 
@@ -29,6 +30,7 @@ from kiro_crew.extras import (
     requirements_for_extra,
 )
 from kiro_crew.platform.interfaces import (
+    DUPLEX_ACCOUNT_WAITS,
     DUPLEX_NO_ANSWER,
     DUPLEX_NO_PERMISSION,
     DUPLEX_NOT_READY,
@@ -92,32 +94,62 @@ to {_TOOL}.
 Example: {{"{_SAY}": "The file is saved."}} -> The file is saved."""
 
 
+class _Lookup:
+    """The one lookup of a profile's keys that runs at a time."""
+
+    def __init__(self) -> None:
+        self._turn = threading.Condition()
+        #: When the start that runs one gives up, on the monotonic clock. ``None``: none runs.
+        self.until: Optional[float] = None
+
+    def take(self, by: float) -> bool:
+        """BLOCKING. Whether the lookup is this start's, which gives up at *by*. It waits no
+        longer than the start before it does: past that nobody knows how long it takes."""
+        with self._turn:
+            while self.until is not None:
+                left = min(self.until, by) - time.monotonic()
+                if left <= 0:
+                    return False
+                self._turn.wait(left)
+            self.until = by
+            return True
+
+    def give(self) -> None:
+        with self._turn:
+            self.until = None
+            self._turn.notify()
+
+
 #: By profile. Its own program can wait for a sign-in without end, and nothing here can stop it.
-#: So one at a time: a start that comes meanwhile waits its own time out and runs no second one.
-_LOOKUPS: "dict[str, threading.Lock]" = {}  # process-cache-ok: locks alone, free after each test
+#: So one at a time: a start that comes meanwhile runs no second one.
+_LOOKUPS: "dict[str, _Lookup]" = {}  # process-cache-ok: turns alone, free after each test
 
 
 class Refused(Exception):
     """The session does not start, or goes on. Its one argument is a ``DUPLEX_*`` word."""
 
 
-def _keys_in_turn() -> "tuple[aws_consent.Grant, Any]":
+def _keys_in_turn(by: float, gone: threading.Event) -> "tuple[aws_consent.Grant, Any]":
     """BLOCKING. The owner's confirmation and the keys of its account, once the lookup before it
-    for this profile is over. Raises :class:`Refused`."""
+    for this profile is over. The start that asks gives up at *by*, on the monotonic clock,
+    or before, once *gone* is set.
+    Raises :class:`Refused`."""
     service = aws_consent.SERVICE_BEDROCK_VOICE
     grant = aws_consent.read_grant(service)
     if grant is None or not grant.profile or not grant.account or grant.region not in REGIONS:
         aws_consent.audit_decision(service, outcome="denied", detail="no usable confirmation")
         raise Refused(DUPLEX_NOT_READY)
-    lookup = _LOOKUPS.setdefault(grant.profile, threading.Lock())
-    if not lookup.acquire(timeout=_ACCOUNT_SECS):
-        raise Refused(DUPLEX_NO_ANSWER)
+    lookup = _LOOKUPS.setdefault(grant.profile, _Lookup())
+    if not lookup.take(by):
+        raise Refused(DUPLEX_ACCOUNT_WAITS)
     try:
         if aws_consent.read_grant(service) != grant:  # replaced in the wait: no program is run
             raise Refused(DUPLEX_NOT_READY)
+        if gone.is_set() or time.monotonic() >= by:  # nor where nobody waits for the answer
+            raise Refused(DUPLEX_NO_ANSWER)
         return grant, _checked_keys(grant)
     finally:
-        lookup.release()
+        lookup.give()
 
 
 def _checked_keys(grant: "aws_consent.Grant") -> Any:
@@ -311,7 +343,13 @@ class NovaSession:
         clock = asyncio.get_running_loop().time
         by = clock() + _ALL_SECS
         try:
-            checked = await bounded(lambda: asyncio.to_thread(_keys_in_turn), _ACCOUNT_SECS)
+            keys_by, gone = time.monotonic() + _ACCOUNT_SECS, threading.Event()
+            try:
+                checked = await bounded(
+                    lambda: asyncio.to_thread(_keys_in_turn, keys_by, gone), _ACCOUNT_SECS
+                )
+            finally:
+                gone.set()
             grant, keys = checked
             self._grant = grant
             self._stream = _Stream(grant.region, keys)

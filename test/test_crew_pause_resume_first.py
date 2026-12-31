@@ -19,7 +19,7 @@ from aiohttp.test_utils import make_mocked_request
 from chat_test_helpers import _make_state
 from crew_pause_store import forget_and_reload, isolate_pause_store
 
-from kiro_crew import crew_mode, crew_pause
+from kiro_crew import crew_mode, crew_pause, worker_ended
 from kiro_crew.dashboard import chat_handlers, chat_runner
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
 from kiro_crew.dashboard.chat_utils import (
@@ -735,6 +735,15 @@ async def test_the_persons_own_continue_after_a_stop_still_runs(desk):
 
 
 @pytest.mark.asyncio
+async def test_a_continue_that_waits_keeps_who_stopped_the_worker(desk):
+    _pause(desk)
+    worker_ended.note(desk.slot.key, worker_ended.STOPPED)
+    await chat_handlers.continue_slot_turn(desk.state, desk.slot, directive_user_origin=False)
+    assert await _settle(desk) == []  # queued behind the pause: the worker has not run
+    assert worker_ended.current(desk.slot.key) is not None
+
+
+@pytest.mark.asyncio
 async def test_resume_writes_the_pause_file_no_more_often_with_a_queue(desk, monkeypatch):
     writes: list[int] = []
     real = crew_pause.atomic_write
@@ -782,6 +791,19 @@ async def test_a_stop_while_paused_outlives_a_restart(desk, pressed, gate):
         assert handler.pause_view(ROOT)["stopped"] == [KEY]
     await _resume(desk)
     assert await _settle(desk) == [] and crew_pause.record(ROOT) is None
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+@pytest.mark.asyncio
+async def test_only_an_owed_turn_makes_resume_wait_for_memory(desk, monkeypatch, stopped):
+    _pause(desk)
+    if stopped:
+        await _stop(desk)
+    _restart(desk)
+    monkeypatch.setattr(handler, "memory_ready_for_drain", AsyncMock(return_value=False))
+    assert (await _resume(desk)).get("code") == (None if stopped else "memory_preparing")
+    assert (crew_pause.record(ROOT) is None) is stopped
+    assert await _settle(desk) == []
 
 
 @pytest.mark.asyncio

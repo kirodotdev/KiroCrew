@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
-import { motion, useIsPresent } from 'framer-motion'
+import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { animate, motion, PresenceContext, usePresence } from 'framer-motion'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { COMMAND_WRAP, CommandText, CuedScrollBox, edgeAttrs, edgeMask } from './CuedScrollBox'
@@ -23,6 +23,9 @@ import { AskedBySubagent, ApprovalSpawnReason, ApprovalSubagentTask } from './Ap
 import { SoftConfirmActions, SoftConfirmWarning } from './SoftConfirmCard'
 import { allowLabel } from './sessionAllow'
 import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../../pages/chat/composerDockMetrics'
+import { useAppSelector } from '../../store'
+import { slotRowByKey } from '../../store/slotIndex'
+import { isRelayedPane } from '../../lib/basePath'
 
 /* The pending tool approval as a card above the composer, and the one-line
    receipt that replaces it once a decision made here lands. `useToolApproval`
@@ -56,15 +59,19 @@ export const approvalPillLayoutId = (slot: string | null, request: string) => `a
  *  swap at once (`settleMotion`). */
 export const APPROVAL_SETTLE = { duration: 0.45, ease: [0.4, 0, 0.2, 1] } as const
 
-/** Fade props for the card and the receipt, or none when the reader asked for
- *  less motion. `data-motion` names which, so the reduced path is checkable. */
+/** Fade props for the receipt, or none when the reader asked for less motion.
+ *  `data-motion` names which, so the reduced path is checkable. */
 export function settleMotion(reduced: boolean) {
   return reduced
     ? { initial: false as const, animate: { opacity: 1 }, exit: { opacity: 0, transition: { duration: 0 } }, transition: { duration: 0 }, 'data-motion': 'instant' }
     : { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 }, transition: APPROVAL_SETTLE, 'data-motion': 'settle' }
 }
 
-/** The card's fade-in. Its controls take no input until the fade ends: a button
+/** The longest a fade may take. A page too busy or too hidden to run frames
+ *  must not hold a waiting request back, nor an answered one in place. */
+export const APPROVAL_FADE_LIMIT_MS = 1500
+
+/** The card's fade. Its controls take no input until the fade-in ends: a button
  *  at near-zero opacity is one a person can hit, or reach by keyboard, before
  *  they can read what it allows. `inert` holds both, and is set before the first
  *  paint. Under reduced motion there is no fade, so nothing waits. A card
@@ -72,29 +79,78 @@ export function settleMotion(reduced: boolean) {
  *  ends (the next request lands within it) fades in again and waits again.
  *  So does a queued request that takes the card in place when the one on it is
  *  answered (`requestKey` changes while the card stays mounted): the second
- *  click of a double click must not approve a request nobody has read yet. */
+ *  click of a double click must not approve a request nobody has read yet.
+ *
+ *  One number says how visible the card is, and `show` writes the opacity and
+ *  `inert` from it together, so a card that cannot be seen never takes a click.
+ *  A script drives the number, not a `motion` element: the browser reports the
+ *  end of such an element's fade in a later event, and one that arrives after
+ *  the next fade has begun leaves the new request on an invisible card.
+ *
+ *  The presence removes the card once everything that joined it has left. Only
+ *  this component joins: an element inside it that a next request replaces would
+ *  be waited for for ever, and the card would stay as an empty box. So the
+ *  content reads the presence without joining it. */
 export function ApprovalCardMotion({ reduced, requestKey, children }: { reduced: boolean; requestKey: string; children: ReactNode }) {
-  const isPresent = useIsPresent()
-  const [settled, setSettled] = useState(reduced)
-  const [wasPresent, setWasPresent] = useState(isPresent)
-  const [shownKey, setShownKey] = useState(requestKey)
-  if (wasPresent !== isPresent) {
-    setWasPresent(isPresent)
-    if (isPresent) setSettled(reduced)
-  }
-  if (shownKey !== requestKey) {
-    setShownKey(requestKey)
-    setSettled(reduced)
-  }
-  const live = settled && isPresent
-  const [el, setEl] = useState<HTMLDivElement | null>(null)
-  useLayoutEffect(() => { if (el) el.inert = !live }, [el, live])
+  const [isPresent, leave] = usePresence()
+  const presence = useContext(PresenceContext)
+  const readOnlyPresence = useMemo(() => presence && { ...presence, register: () => () => {}, onExitComplete: () => {} }, [presence])
+  const card = useRef<HTMLDivElement>(null)
+  const visible = useRef(0)
+  const shownKey = useRef(requestKey)
+  const leaveRef = useRef(leave)
+  useLayoutEffect(() => { leaveRef.current = leave }, [leave])
+  useLayoutEffect(() => {
+    const el = card.current
+    if (!el) return
+    const show = (v: number) => {
+      const live = isPresent && v === 1
+      visible.current = v
+      el.style.opacity = String(v)
+      el.inert = !live
+      el.toggleAttribute('data-settling', !live)
+    }
+    const target = isPresent ? 1 : 0
+    if (shownKey.current !== requestKey) visible.current = 0
+    shownKey.current = requestKey
+    if (reduced || visible.current === target) {
+      show(target)
+      return
+    }
+    show(visible.current)
+    let fade: ReturnType<typeof animate> | undefined
+    // A fade that is due reports its end after the next request took the card too.
+    let over = false
+    const stop = () => {
+      over = true
+      cancelAnimationFrame(start)
+      clearTimeout(limit)
+      fade?.stop()
+    }
+    const end = () => {
+      if (over) return
+      stop()
+      show(target)
+      if (!isPresent) leaveRef.current?.()
+    }
+    // From the next frame, so the time this render takes is no part of the fade.
+    const start = requestAnimationFrame(() => {
+      fade = animate(visible.current, target, { ...APPROVAL_SETTLE, onUpdate: show, onComplete: end })
+    })
+    const limit = setTimeout(end, APPROVAL_FADE_LIMIT_MS)
+    return stop
+  }, [isPresent, requestKey, reduced])
+  // Nothing to fade out: it leaves at once, but after the presence's own layout
+  // effect, which runs after this component's and is what starts to listen.
+  useEffect(() => {
+    if (!isPresent && visible.current === 0) leaveRef.current?.()
+  }, [isPresent, requestKey, reduced])
   return (
-    // Keyed per request, so a request that takes the card in place fades in
-    // from the start and its `onAnimationComplete` ends its own hold.
-    <motion.div key={requestKey} ref={setEl} data-testid="approval-card-motion" data-settling={live ? undefined : ''} {...settleMotion(reduced)} onAnimationComplete={() => { if (isPresent) setSettled(true) }}>
-      {children}
-    </motion.div>
+    <div ref={card} data-testid="approval-card-motion" data-motion={reduced ? 'instant' : 'settle'}>
+      <PresenceContext.Provider value={readOnlyPresence}>
+        <Fragment key={requestKey}>{children}</Fragment>
+      </PresenceContext.Provider>
+    </div>
   )
 }
 
@@ -215,10 +271,13 @@ const BROWSER_SITE_KEYS = {
   act: 'components.trustDropdown.trust_site_act_session',
 } as const
 
-export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
+export function ToolApprovalCard({ approval, activeSlot, approvalMode, memoryWritable = true }: {
   approval: ReturnType<typeof useToolApproval>
   activeSlot: string | null
   approvalMode?: string
+  /** False for a chat that keeps no memory (incognito, temporary): its card
+   *  offers no Remember this, since the lessons route refuses that chat. */
+  memoryWritable?: boolean
 }) {
   const {
     approvalKey, approvalSubmitting, setApprovalPickerSignal, approvalModeAdjusted, approvalNudgeActive,
@@ -229,6 +288,14 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule, showApprovalError,
     approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason, approvalModeSetAside, openApprovalCount,
   } = approval
+  const slotMemoryMode = useAppSelector(s => slotRowByKey(s.dashboard.slots, activeSlot)?.memory_mode)
+  const canKeepLesson = memoryWritable && slotMemoryMode !== 'incognito' && slotMemoryMode !== 'temporary' && !isRelayedPane()
+  // The `@server/tool` form Always allow names a tool by (`toolGrantRef`), written here
+  // so the card does not load the MCP page's module. A browser site grant's
+  // `full_command` is its host, the grant's scope, so that lesson names the tool with
+  // the host in parentheses: no English word inside a lesson saved in another language.
+  const toolRef = approvalMcpServer ? `@${approvalMcpServer}/${approvalToolName}` : approvalToolName
+  const lessonCall = approvalBrowserTrustClass && approvalFullCommand ? `${toolRef} (${approvalFullCommand})` : approvalFullCommand || toolRef
   // A cloud command that cannot be undone (`security.soft_confirm`): Allow once,
   // Always allow and Reject, and no Trust. A deny-rule override keeps its own.
   const softConfirm = !!approvalSoftConfirm && !approvalDenyRule
@@ -414,8 +481,11 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
         <RejectDropdown
           key={`${activeSlot}:${approvalKey}`}
           modal disabled={approvalSubmitting} takesReason={approvalTakesReason}
+          // The lesson names the call by its trusted identity: the exact command
+          // when present, otherwise the MCP grant ref or standalone tool name.
+          lessonCall={canKeepLesson && activeSlot ? lessonCall : undefined}
           className={`${approvalBtnClass} hover:!text-danger hover:!bg-[color-mix(in_srgb,var(--danger)_10%,transparent)]`}
-          onAction={(action, reason) => { handleApprovalAction(action, undefined, undefined, reason) }}
+          onAction={(action, reason, lesson) => { handleApprovalAction(action, undefined, undefined, reason, true, lesson) }}
         />
         {/* A card with one allow keeps the other cards' order: Reject, then the allow. */}
         {approvalDenyRule && approvalDenyOnly && denyAllow}

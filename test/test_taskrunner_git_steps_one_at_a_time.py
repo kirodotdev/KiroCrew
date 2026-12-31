@@ -212,7 +212,7 @@ async def test_a_re_run_that_leaves_the_file_ignored_is_reviewed_again(
 
     prompts = await _execute(monkeypatch, tmp_path, run, turn, judge)
 
-    assert len(turns) == 2 and len(prompts) == (1 if force_add else 2)
+    assert len(turns) == 2 and len(prompts) == 2
     assert step.status is (StepStatus.PASSED if force_add else StepStatus.FAILED)
     assert ("out/report.txt" in await _branch_files(run)) is force_add
     if not force_add:
@@ -489,7 +489,7 @@ async def test_a_folder_off_the_runs_branch_is_kept_whatever_ends_the_run(
 
     assert turns == [1] and after.status is StepStatus.PENDING
     if how == "review":
-        assert run.status == "failed" and "Task 2 did not start" in run.error
+        assert run.status == "failed" and f'"{after.title}" did not start' in run.error
     runner = TaskRunner(sessions=MagicMock(), work_dir=tmp_path)
     saved = AsyncMock()
     monkeypatch.setattr(runner, "_apersist_runs", saved)
@@ -788,3 +788,42 @@ async def test_the_step_prompt_says_parallel_only_when_steps_run_together(
     prompt = await build_task_prompt(run, run.tasks[0], 1, tmp_path)
     assert ("### Group 1 (parallel)" in prompt) is not bool(branch)
     assert ("Stay on the git branch `kirocrew/task/x` in this directory" in prompt) is bool(branch)
+
+
+@requires_git
+@pytest.mark.asyncio
+async def test_a_step_that_cannot_start_off_the_branch_says_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps = [Step(index=n, title=f"write {n}", description="d") for n in (1, 2)]
+    steps[1].depends_on = [1]
+    run = await _git_run(tmp_path, *steps)
+    notices: list[tuple[str, str]] = []
+
+    async def notify(_self, title: str, body: str, run: TaskRun | None = None) -> None:
+        notices.append((title, body))
+
+    monkeypatch.setattr(TaskRunner, "_notify", notify)
+    save = TaskRunner._apersist_runs
+
+    async def leave_the_branch_after_step_1(self) -> None:
+        # The save at the end of a step's group: past every check of that step.
+        await save(self)
+        if run.tasks[0].status is StepStatus.PASSED and run.status == "running":
+            await git_coord._git(run.work_dir, "checkout", "-B", "elsewhere")
+
+    monkeypatch.setattr(TaskRunner, "_apersist_runs", leave_the_branch_after_step_1)
+
+    async def turn(step: Step) -> None:
+        (Path(run.work_dir) / f"{step.index}.txt").write_text("made")
+
+    await _execute(monkeypatch, tmp_path, run, turn, lambda _p: {"ok": True})
+
+    assert (run.status, steps[1].status) == ("failed", StepStatus.PENDING)
+    assert run.error == (
+        'Restart this run to do its tasks again. "write 2" did not start. '
+        f"Git did not find the run's folder on the branch {run.branch_name}. "
+        f"Work that is not on that branch is in {run.worktree_path}"
+    )
+    assert ("Error: Task failed", run.error) in notices
+    assert "1.txt" in await _branch_files(run)

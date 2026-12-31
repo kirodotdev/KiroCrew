@@ -47,6 +47,9 @@ Endpoints an app calls with a credential the user granted it.
 | [`POST /v1/crew/chats/{chat_id}/close`](public-chats.md#post-v1crewchatschat_idclose) | Close one of the user's chats | Available now: owner only | preview |
 | [`POST /v1/crew/chats/{chat_id}/reopen`](public-chats.md#post-v1crewchatschat_idreopen) | Open one of the user's closed chats again | Available now: owner only | preview |
 | [`POST /v1/crew/chats/{chat_id}/messages`](public-chats.md#post-v1crewchatschat_idmessages) | Send a message to one of the user's chats | Available now: owner only | preview |
+| [`GET /v1/crew/chats/{chat_id}/queue`](public-chats.md#get-v1crewchatschat_idqueue) | List the messages that wait in a chat | Available now: owner only | preview |
+| [`DELETE /v1/crew/chats/{chat_id}/queue/{message_id}`](public-chats.md#delete-v1crewchatschat_idqueuemessage_id) | Take back a message that waits in a chat | Available now: owner only | preview |
+| [`POST /v1/crew/chats/{chat_id}/queue/{message_id}/run`](public-chats.md#post-v1crewchatschat_idqueuemessage_idrun) | Run a message that waits in a chat now | Available now: owner only | preview |
 | [`POST /v1/crew/chats/{chat_id}/cancel`](public-chats.md#post-v1crewchatschat_idcancel) | Stop the running turn of one of the user's chats | Available now: owner only | preview |
 | [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Available now: owner and apps | preview |
 | [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Available now: owner and apps | preview |
@@ -139,7 +142,10 @@ Endpoints for the owner of this Kiro Crew, never for an app. Every path starts w
 | [`GET /v1/crew/owner/bots/{slug}/health`](owner-bots.md#get-v1crewownerbotsslughealth) | Whether a Bot's own chat is moving (Owner view) | Available now: owner only | experimental |
 | [`POST /v1/crew/owner/bots/{slug}/restart`](owner-bots.md#post-v1crewownerbotsslugrestart) | Give a Bot's own chat another engine process (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/bots/{slug}/mcp-servers`](owner-bots.md#get-v1crewownerbotsslugmcp-servers) | A Bot's own MCP servers (Owner view) | Available now: owner only | experimental |
+| [`POST /v1/crew/owner/bots/{slug}/mcp-servers`](owner-bots.md#post-v1crewownerbotsslugmcp-servers) | Add an MCP server to a Bot (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/bots/{slug}/mcp-servers/{server}`](owner-bots.md#get-v1crewownerbotsslugmcp-serversserver) | One of a Bot's MCP servers (Owner view) | Available now: owner only | experimental |
+| [`PATCH /v1/crew/owner/bots/{slug}/mcp-servers/{server}`](owner-bots.md#patch-v1crewownerbotsslugmcp-serversserver) | Change one of a Bot's MCP servers (Owner view) | Available now: owner only | experimental |
+| [`DELETE /v1/crew/owner/bots/{slug}/mcp-servers/{server}`](owner-bots.md#delete-v1crewownerbotsslugmcp-serversserver) | Remove one of a Bot's MCP servers (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/bots/{slug}/goals`](owner-bots.md#get-v1crewownerbotssluggoals) | A Bot's goal record (Owner view) | Available now: owner and remote owner credential | experimental |
 | [`PUT /v1/crew/owner/bots/{slug}/goals/long-term`](owner-bots.md#put-v1crewownerbotssluggoalslong-term) | Add or change one of a Bot's goals (Owner view) | Available now: owner only | experimental |
 | [`DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}`](owner-bots.md#delete-v1crewownerbotssluggoalsitemsgoal_id) | Remove one of a Bot's goals (Owner view) | Available now: owner only | experimental |
@@ -166,6 +172,7 @@ Endpoints for the owner of this Kiro Crew, never for an app. Every path starts w
 | [`GET /v1/crew/owner/cards`](owner-cards.md#get-v1crewownercards) | List the change cards that wait for the owner, and those finished in the last 24 hours | Available now: owner only | experimental |
 | [`POST /v1/crew/owner/cards/{card_id}/decision`](owner-cards.md#post-v1crewownercardscard_iddecision) | Apply, undo or dismiss one change card | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/settings`](owner-settings.md#get-v1crewownersettings) | Read the gateway-wide settings on a fixed list | Available now: owner only | experimental |
+| [`PATCH /v1/crew/owner/settings`](owner-settings.md#patch-v1crewownersettings) | Change one or more of those settings in one write | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/artifacts`](owner-artifacts.md#get-v1crewownerartifacts) | The artifact library (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/artifacts/{artifact_id}/versions`](owner-artifacts.md#get-v1crewownerartifactsartifact_idversions) | An artifact's versions (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/artifacts/{artifact_id}/comments`](owner-artifacts.md#get-v1crewownerartifactsartifact_idcomments) | An artifact's comments (Owner view) | Available now: owner only | experimental |

@@ -50,9 +50,9 @@ vi.mock('../src/hooks/sharedCrew/useOwnerOnlyAction', async (importOriginal) => 
   const { useOwnerOnlyAction } = await importOriginal<typeof import('../src/hooks/sharedCrew/useOwnerOnlyAction')>()
   const { useViewerIsNotOwner } = await import('../src/hooks/sharedCrew/useSharedCrew')
   return {
-    useOwnerOnlyAction: (action: string, client?: import('@tanstack/react-query').QueryClient) => {
-      const held = useOwnerOnlyAction(action, client)
-      return useViewerIsNotOwner(client).notOwner && held
+    useOwnerOnlyAction: (action: string, client?: import('@tanstack/react-query').QueryClient, enabled = true) => {
+      const held = useOwnerOnlyAction(action, client, enabled)
+      return useViewerIsNotOwner(client, enabled).notOwner && held
     },
   }
 })

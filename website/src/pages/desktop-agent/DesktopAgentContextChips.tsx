@@ -3,7 +3,7 @@
  * on a line under the field: the text selected in the app they are in, and the
  * document or page open there, by its name. The cross on a chip leaves it out.
  * *seen*: the face they are on is on screen, not held back for the window's room.
- * *foot*: at the foot of the opened run, in its field's column. They stand only on a face with the field, so the panel at rest shows none.
+ * *foot*: at the foot of a run's card, in its field's column. They stand only on a face with the field, so the panel at rest shows none.
  */
 import { useEffect } from 'react'
 import { FileText, TextSelect, X } from 'lucide-react'
@@ -27,7 +27,7 @@ export function ContextChips({ panel, seen, foot = false }: { panel: DesktopAgen
   ] as const
   if (!context?.too_long && !chips.some(chip => chip.name)) return null
   return (
-    <ul className={`m-0 flex w-0 min-w-full shrink-0 list-none flex-wrap gap-1 pt-0.5 pr-3 pb-2 ${foot ? 'pl-17' : 'pl-10'}`} aria-label={i18nT('desktopAgent.panel.context')} data-testid="desktop-agent-context">
+    <ul className={`m-0 flex w-0 min-w-full shrink-0 list-none flex-wrap gap-1 pt-0.5 pr-3 pb-2 ${foot ? 'pl-[calc(var(--da-words)-4px)]' : 'pl-(--da-slot)'}`} aria-label={i18nT('desktopAgent.panel.context')} data-testid="desktop-agent-context">
       {context?.too_long && <li className="inline-flex h-6 items-center text-[12px] text-muted" data-testid="desktop-agent-context-too-long">{i18nT('desktopAgent.panel.context_selection_too_long')}</li>}
       {chips.map(({ part, name, Icon }) => name && (
         <li key={part} className="inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-full border border-border pr-0.5 pl-2 text-[12px] text-text" data-testid={`desktop-agent-context-${part}`}>

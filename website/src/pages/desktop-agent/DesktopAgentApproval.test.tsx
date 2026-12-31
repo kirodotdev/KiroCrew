@@ -172,7 +172,7 @@ describe('DesktopAgentApproval: the card', () => {
     expect(body).toContainElement(allow())
     expect(body).toHaveClass('min-h-0', 'overflow-y-auto')
     const head = screen.getByTestId('desktop-agent-approval-head')
-    expect(head).toHaveClass('h-9', 'shrink-0')
+    expect(head).toHaveClass('h-(--da-row)', 'shrink-0')
     expect(head).toHaveTextContent(within(head).getByTestId('lead').textContent ?? '')
   })
 
@@ -266,7 +266,7 @@ describe('DesktopAgentApproval: the card', () => {
   it('spans the face, so Deny and Allow stay at its right end when a notice widens it', () => {
     const { card } = mount()
     // No width of its own: it takes the face's, at least 240 and at most the face's widest.
-    expect(card()).toHaveClass('min-w-60', 'max-w-full')
+    expect(card()).toHaveClass('min-w-[min(240px,var(--da-room-w,240px))]', 'max-w-full')
     expect(card()).not.toHaveClass('w-max')
     const answers = screen.getByTestId('desktop-agent-deny').parentElement!
     expect(answers).toHaveClass('justify-end')
@@ -413,10 +413,10 @@ describe('DenyOverrideWarning: the chat\'s card and the panel\'s compact one', (
 })
 
 describe('DesktopAgentApproval: a security rule', () => {
-  it('is the 340 pt card titled by what the rule protects, then the chat\'s warning that it has not run, as an alert', () => {
+  it('is the 352 pt card titled by what the rule protects, then the chat\'s warning that it has not run, as an alert', () => {
     const { card } = mount(approvalOf(DENY_RULE))
     expect(card()).toHaveAttribute('data-deny-override', 'true')
-    expect(card()).toHaveClass('w-85')
+    expect(card()).toHaveClass('w-88')
     const title = screen.getByTestId('desktop-agent-approval-request')
     expect(title).toHaveTextContent(denyOverrideFamilyLine('wipe'))
     expect(title).toHaveClass('text-warn-text')

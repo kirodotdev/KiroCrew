@@ -278,6 +278,15 @@ def _goal_conductor_uri() -> str:
     return prompt_skill_uris("goal-conductor")[0]
 
 
+def test_the_wake_ups_a_bots_chat_is_told_of_ask_for_no_approval(installed):
+    """Its jobs text names ``schedule``; its spec approves the whole server."""
+    from kiro_crew.context_assembly import sections
+
+    assert "your own `schedule`" in sections.JOBS_RUNTIME_PROCESS_RULE
+    assert "@kirocrew-core" in installed["allowedTools"]
+    assert "@kirocrew-core/schedule" not in installed["excludedTools"]
+
+
 def test_without_the_ledger_the_conductor_maps_no_goal_conductor_skill(tmp_path, monkeypatch):
     from kiro_crew.member_mate_tools import spec_has_ledger_tools
 

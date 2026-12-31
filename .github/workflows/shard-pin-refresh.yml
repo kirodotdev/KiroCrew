@@ -81,11 +81,29 @@ jobs:
           fi
           exit "$status"
 
+      # Which tests failed most on pull requests lately: the local gate runs those early
+      # (scripts/run_scoped_tests_budget.py), and the record goes stale as the pins do. It
+      # rides along when a pin file was rewritten, so it opens no pull request of its own
+      # and a quiet week still changes nothing. A failed read keeps the record as it is.
+      - name: Refresh the local gate's failure record
+        # Some hundred log reads: a slow day must not cost the pins their push below.
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet -- scripts/; then
+            echo "No pin file was rewritten; the failure record stays as it is."
+            exit 0
+          fi
+          python scripts/local_gate_failures.py \
+            || echo "::warning::The local gate's failure record was not refreshed; the checked-in one stays."
+
       - name: Push the branch and open the pull request
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          files=(scripts/ci_file_shard_pins.txt scripts/ci_file_shard_weights.txt scripts/ci_file_shard_pins_windows.txt scripts/ci_file_shard_weights_windows.txt)
+          files=(scripts/ci_file_shard_pins.txt scripts/ci_file_shard_weights.txt scripts/ci_file_shard_pins_windows.txt scripts/ci_file_shard_weights_windows.txt scripts/local_gate_failures.txt)
           if git diff --quiet -- ${files[@]+"${files[@]}"}; then
             echo "No pin file was rewritten; nothing to refresh."
             exit 0
@@ -118,11 +136,11 @@ jobs:
 
           ## Tests
 
-          The pin and weights files are data, and the replay above is their check. This pull request's CI runs the suite on the new pins.
+          The pin and weights files are data, and the replay above is their check. `scripts/local_gate_failures.txt`, when it changed, is the record of the tests that failed most on pull requests, which only the local gate reads. This pull request's CI runs the suite on the new pins.
 
           ## Real-machine verification
 
-          N/A -- the diff changes test-shard pin and weights data; no product code runs.
+          N/A -- the diff changes test-shard pin, weights and failure-record data; no product code runs.
 
           ## Related Issues
 

@@ -330,6 +330,18 @@ def _load_scope(path: Path) -> tuple[dict[str, Any], bool]:
     return servers, read and ("mcpServers" in data or not data)
 
 
+def unmerged(path: str) -> bool:
+    """Whether *path*, which gave :func:`_load_scope` no answer, cannot be read or has one now."""
+    try:
+        skip = Path(path).is_fifo() or Path(path).is_char_device()  # never opened: a read can wait
+        data = None if skip else user_json.loads_user_jsonc(Path(path).read_bytes().decode("utf-8"))
+    except OSError:
+        return True
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and isinstance(data.get("mcpServers", None if data else {}), dict)
+
+
 # The keys that belong WITH a stdio ``command``: a server's arguments and its
 # environment are written for one program. The agent entry carries that program as
 # the RESOLVED absolute path the previous pass wrote (``npx`` ->
@@ -470,6 +482,7 @@ class McpSources(NamedTuple):
     #: Per edition server name, the highest-priority file declaring a server under
     #: it and that declaration, for :func:`unused_own_entries`.
     edition_claims: Mapping[str, tuple[Path, dict]] = MappingProxyType({})
+    unanswered: frozenset[str] = frozenset()  #: files ``_load_scope`` got no answer from
 
     @property
     def scopes(self) -> tuple[tuple[str, dict], ...]:
@@ -815,6 +828,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
     kirocrew_store = agent_mod._user_dir() / "mcp.json"
     kirocrew_mcp, store_answered = _load_scope(kirocrew_store)
     shared_mcp, answered = _load_scope(agent_mod._kiro_mcp_json())
+    said = {str(kirocrew_store): store_answered, str(agent_mod._kiro_mcp_json()): answered}
     for name, spec in shared_mcp.items():
         if isinstance(spec, dict) and name not in managed_names:
             if _declares_server(spec):
@@ -847,6 +861,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
     extra_shared_mcp: dict[str, dict] = {}
     for scope_global in _extra_mcp_scope_globals():
         scope_shared_mcp, scope_answered = _load_scope(scope_global)
+        said[str(scope_global)] = scope_answered
         answered = answered and scope_answered
         for name, spec in scope_shared_mcp.items():
             if not isinstance(spec, dict):
@@ -1015,6 +1030,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
         managed_names,
         _replaced,
         MappingProxyType(_claims),
+        frozenset(name for name, ok in said.items() if not ok),
     )
 
 

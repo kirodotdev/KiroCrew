@@ -18,14 +18,20 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from chat_test_helpers import _make_app, _make_state, store_unlistable
 from jsonschema import Draft202012Validator
 from redaction_structured_cases import github_classic
+from yaml_helpers import load_yaml_file
 
-from kiro_crew import crew_mode, history_projection_reads, history_search_listing, members
+from kiro_crew import (
+    crew_mode,
+    history_projection_reads,
+    history_search_listing,
+    history_state_places,
+    members,
+)
 from kiro_crew.config.loader import config_dir
 from kiro_crew.dashboard import (
     chat_handlers,
@@ -64,8 +70,8 @@ from kiro_crew.testing.wait import finished
 
 OWNER = "local-app"
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
-_PUBLIC = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
+_PUBLIC = load_yaml_file(_SPEC / "crew-public.yaml")
 _NOBODY = "chat_" + "0" * 32
 
 
@@ -1069,6 +1075,24 @@ async def test_a_mark_the_listing_has_not_seen_yet_still_spares_the_chat(
 
 
 @pytest.mark.asyncio
+async def test_a_start_that_has_not_found_every_close_yet_lists_the_closed_chats(state) -> None:
+    """The dashboard's list still leaves the close out. This one reads each chat's own."""
+    log = state.conversation_log
+    mark = {"closed": True, "closed_at": 1.0}
+    chat = await asyncio.to_thread(_saved, state, "dashboard:chat-1-1", **mark)
+    history_state_places._folders.clear()
+    history_state_places.search_later(log._dir)
+    log._invalidate_cache("dashboard_chat-1-1")
+    (row,) = await asyncio.to_thread(log.list_sessions_indexed)
+    assert "closed_at" not in row
+
+    listed, back = await _do(state, CLOSED, _reopen(chat))
+
+    assert _ids(listed) == [chat]
+    assert back[0] == 200, back
+
+
+@pytest.mark.asyncio
 async def test_only_a_close_marks_a_chat_closed_and_a_reopen_clears_it(state) -> None:
     """No request body writes the mark: a create or a rename that names it does not."""
     slot = _chat(state, "chat-1-100")
@@ -1802,5 +1826,5 @@ def test_the_routes_are_one_row_in_every_table() -> None:
     assert not any(
         "delete" in operations
         for path, operations in _PUBLIC["paths"].items()
-        if path.startswith(names.PATH)
+        if path in (names.PATH, names.PATH + "/{chat_id}", names.CLOSE_PATH, names.REOPEN_PATH)
     ), "a chat is closed, never deleted"

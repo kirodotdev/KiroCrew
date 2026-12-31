@@ -137,9 +137,19 @@ class LoopRow:
     #: A resume cleared its stop reason and has not turned the job on yet: the one row with
     #: no reason that may still resume, so a resume cut off half way can be done again.
     resuming: bool = False
+    #: Names the loop's text for an edit's stale check; a new one with each text written.
+    goal_token: str = ""
+    #: Counts the loop's text edits: a failure of a turn sent before the last edit is not
+    #: charged to the new text.
+    generation: int = 0
+    #: When its last wake started its turn, else 0.
+    fired_at: float = 0.0
     origin: str = "monitor_start"
     #: The old engine's loop id it was carried from, else "".
     legacy_id: str = ""
+    #: Another loop of its chat replaced it, and its removal has not landed yet
+    #: (:meth:`Loops.retire`).
+    replaced: bool = False
 
 
 #: Each field's type, read from :class:`LoopRow` itself (its annotations are names).
@@ -242,10 +252,23 @@ class Loops:
         self._memory_waits: dict[str, asyncio.Event] = {}
         #: The start-failure streak each job was deferred for already.
         self._deferred: dict[str, int] = {}
+        #: Jobs another loop of their chat replaced whose removal has not landed yet.
+        self._replaced: set[str] = set()
+        #: Events dropped at delivery for a text edited since they were sent, until their
+        #: end is told (:meth:`superseded`).
+        self._stale: set[str] = set()
         #: The waiting wakes whose refusal by a crew or member tab is audited already.
         self._audited: set[str] = set()
-        #: Per job, the stops of it run one at a time (:meth:`stop`).
+        #: Per job, the stops of it run one at a time (:meth:`stop`), and so do its edits.
         self._stops: dict[str, asyncio.Lock] = {}
+        self._edits: dict[str, asyncio.Lock] = {}
+        #: The text generation each sent wake was sent with, the wake each job's chat is
+        #: taking now, and the generation of each job's last wake that started its turn.
+        #: shortcut: in memory, so a wake sent before a restart and after an edit still runs
+        #: its own text; keep the generation in the event if that must hold across one.
+        self._sent_gen: dict[str, int] = {}
+        self._taking: dict[str, str] = {}
+        self._delivered_gen: dict[str, int] = {}
         self._pacer: BootPacer | None = None
         #: Told ``(job, event)`` after each change a person can see: ``added``, ``updated``,
         #: ``stopped``, ``held``, ``fired`` or ``removed`` (``autonudge_service.schedule_bridge``).
@@ -340,6 +363,15 @@ class Loops:
         store = self.store
         return row_of(store.rows.get(job_id) if store is not None else None, job_id)
 
+    def goal_token(self, job: CronJob) -> str:
+        """What names *job*'s text for an edit's stale check: its row's token, or for a row
+        written before tokens, one made from its id and text."""
+        import hashlib
+
+        return self.row(job.id).goal_token or (
+            hashlib.sha256(f"{job.id}\0{job.message}".encode()).hexdigest()[:16]
+        )
+
     def wakes(self, job_id: str) -> int:
         rows = self._wakes.idle
         return rows.wakes(job_id) if rows is not None else 0
@@ -426,6 +458,8 @@ class Loops:
         if job is None or job_id is None or chat_of(job.target_session_key) != chat:
             return None
         row = self.row(job_id)
+        if isinstance(event_id, str):
+            self._taking[job_id] = event_id
         return {
             "job": job_id,
             "cycle": self.wakes(job_id) + 1,
@@ -440,10 +474,20 @@ class Loops:
         """Whether *event_id* was sent by a Run now: it skips the quiet release."""
         return isinstance(event_id, str) and event_id in self._released
 
+    def superseded(self, job_id: str, event_id: str) -> bool:
+        """Whether *event_id*, which ended, was dropped at delivery for a text edited since it
+        was sent. It counts no wake, and a wake with the new text is sent now."""
+        if event_id not in self._stale:
+            return False
+        self._stale.discard(event_id)
+        self._wakes._keep(asyncio.ensure_future(self._wake_owed(job_id)))
+        return True
+
     def settled(self, event_id: str) -> None:
         """The event *event_id* ran or was dropped: its marks go with it."""
         self._released.discard(event_id)
         self._audited.discard(event_id)
+        self._sent_gen.pop(event_id, None)
 
     # ── Writes ──
 
@@ -507,6 +551,7 @@ class Loops:
                         self_armed=self_armed is True,
                         origin=origin,
                         legacy_id=legacy_id,
+                        goal_token=secrets.token_hex(8),
                     ),
                 )
             )
@@ -608,6 +653,11 @@ class Loops:
             self._clocks.pop(job, None)
             self._held_awake.pop(job, None)
             self._stops.pop(job, None)
+            self._edits.pop(job, None)
+            self._delivered_gen.pop(job, None)
+            self._taking.pop(job, None)
+            self._replaced.discard(job)
+        self._stale = {event for event in self._stale if idle.job_of(event) not in job_ids}
         if self.store is None or self._wakes.idle is None:
             return
         try:
@@ -615,13 +665,25 @@ class Loops:
         except OSError as exc:
             logger.warning("loop jobs: rows of removed jobs not saved (%s)", exc.strerror)
 
-    async def stop(self, job_id: str, reason: str, *, detail: str = "") -> bool:
+    async def stop(
+        self, job_id: str, reason: str, *, detail: str = "", saved_first: bool = False
+    ) -> bool:
         """Disable *job_id*, keeping its first stop reason and recording the stop as the old
         engine does, once, when the job is off. Whether this stop wrote its reason.
 
         The stops of one job run one at a time, and only on a job still on: a stop whose
         disable did not land (a busy store, a cancelled caller) left its reason stored and the
-        job on, and the next stop turns it off and records it with that first reason."""
+        job on, and the next stop turns it off and records it with that first reason. Done to
+        its end when its caller is cancelled, so a job turned off always has its record.
+
+        *saved_first*: a person's pause, which turns the job off only once its reason is on
+        disk, and else raises ``OSError`` with the job still on, so it can be pressed again.
+        A loop's own end (its caps, its stop file) is turned off whatever the write did."""
+        return await asyncio.shield(
+            asyncio.ensure_future(self._stop(job_id, reason, detail, saved_first))
+        )
+
+    async def _stop(self, job_id: str, reason: str, detail: str, saved_first: bool) -> bool:
         async with self._stops.setdefault(job_id, asyncio.Lock()):
             job = self.job(job_id)
             cron = self._wakes.cron
@@ -637,6 +699,8 @@ class Loops:
                     ),
                 )
             except OSError:
+                if saved_first:
+                    raise
                 row = None
                 logger.warning("loop jobs: the reason %s of %s is not saved", reason, job_id)
             await cron.enable_job_async(job_id, False)
@@ -654,7 +718,8 @@ class Loops:
 
         Until the job is on, the row says ``resuming``: a resume cut off half way (a count
         that was not written, a busy store, a cancelled caller) can be done again, though
-        its reason is gone."""
+        its reason is gone. False when it may not resume; ``OSError`` when it may and its
+        rows could not be written."""
         job = self.job(job_id)
         cron = self._wakes.cron
         if job is None or cron is None:
@@ -687,10 +752,7 @@ class Loops:
             rows[job_id] = asdict(replace(row, runtime_from=restart or row.runtime_from))
             return restart
 
-        try:
-            restart = await self._transact(decide)
-        except OSError:
-            return False
+        restart = await self._transact(decide)
         if restart is None:
             return False
         if restart:
@@ -706,10 +768,39 @@ class Loops:
         self._tell(self.job(job_id), "updated")
         return True
 
+    def retiring(self, job_id: str) -> bool:
+        """Whether another loop of *job_id*'s chat replaced it: it wakes nothing, no reader
+        shows it, and it waits only for its removal (:meth:`retire`)."""
+        return job_id in self._replaced or (
+            self.job(job_id) is not None and self.row(job_id).replaced
+        )
+
+    async def retire(self, job_id: str) -> bool:
+        """Remove *job_id*, which another loop of its chat replaced, with a ``replaced`` stop
+        record. A removal that fails (a busy store) leaves it marked, here and in its row
+        when that write lands: it wakes nothing, even after a restart, and each of its fires
+        tries the removal again. Whether it went."""
+        if self.job(job_id) is None:
+            return False
+        self._replaced.add(job_id)
+        try:
+            await self._update(job_id, lambda now: None if now.replaced else {"replaced": True})
+        except OSError:
+            logger.warning("loop jobs: %s is replaced only until a restart", job_id)
+        try:
+            return await self.cancel(job_id, reason="replaced")
+        except Exception:  # noqa: BLE001 - it stays marked; its next fire tries again
+            logger.warning("loop jobs: replaced %s stays until its removal lands", job_id)
+            return False
+
     async def cancel(self, job_id: str, *, reason: str = "", detail: str = "") -> bool:
         """Remove the loop job *job_id* and its rows, as ``monitor_stop`` removes a loop. A
         running one removed with a *reason* writes the stop line and record, as the old
-        engine's removal does."""
+        engine's removal does. Done to its end when its caller is cancelled, so a removed
+        job always has its record and its rows go with it."""
+        return await asyncio.shield(asyncio.ensure_future(self._cancel(job_id, reason, detail)))
+
+    async def _cancel(self, job_id: str, reason: str, detail: str) -> bool:
         cron = self._wakes.cron
         job = self.job(job_id)
         if job is None or cron is None:
@@ -800,12 +891,16 @@ class Loops:
         banner: str | None = None,
         max_cycles: int | None = None,
         max_runtime_secs: int | None = None,
+        expect_token: str | None = None,
     ) -> bool:
         """Change a loop's text, quiet time, banner or caps, as the old engine's update. The
         whole change is checked before anything is written, so a refused one changes
-        nothing. A new text or quiet time is signed again in the same write, with the right
-        its grant gives now and never more. False when *job_id* is no loop job. Raises
-        ``ValueError`` for a bad value, ``OSError`` when it could not be written."""
+        nothing, and the edits of one job run one at a time. *expect_token* is the
+        :meth:`goal_token` the editor read: another token there is the old engine's stale
+        baseline. A new text or quiet time is signed again with the right its grant gives
+        now and never more, and is written before the row's fields, so a fire never reads
+        a cap the job refused. False when *job_id* is no loop job. Raises ``ValueError`` for
+        a bad value, ``OSError`` when it could not be written."""
         from kiro_crew.monitoring.limits import validate_runtime_secs
         from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -815,45 +910,66 @@ class Loops:
             raise ValueError(f"max_cycles must be 0 to {MAX_CYCLES_LIMIT}")
         if max_runtime_secs is not None:
             validate_runtime_secs(max_runtime_secs, allow_unbounded=True)
-        job, cron = self.job(job_id), self._wakes.cron
-        chat = chat_of(job.target_session_key) if job is not None else None
-        if job is None or cron is None or chat is None:
-            return False
         # An omitted text is None to the end, so the write keeps whatever text the job has
         # then, and an omitted quiet time likewise.
         safe = None
         if message is not None:
             safe = redact_credentials(redact_exfiltration_urls(message)[0])[0]
-        moved = idle_secs is not None and int(idle_secs) != job.schedule.every_secs
-        # shortcut: the cron store's own update keeps its 60 s floor, so a quiet time is
-        # edited down to 60 s at the least (a text-only edit keeps any quiet time); give
-        # the store a 15 s path if C3's popover edits need less.
-        if moved and int(idle_secs or 0) < 60:
-            raise ValueError("a loop's quiet time can be edited down to 60 seconds")
-        retext = safe is not None and safe != job.message
-        if safe is not None and retext:
-            await asyncio.to_thread(_check_size, chat, job.id, safe)
-        fields: dict[str, Any] = {
-            name: value
-            for name, value in (
-                ("banner", banner),
-                ("max_cycles", max_cycles),
-                ("max_runtime_secs", max_runtime_secs),
-            )
-            if value is not None
-        }
-        before = asdict(self.row(job_id))
-        if fields:
-            await self._update(job_id, lambda _row: fields)
-        if retext or moved:
-            try:
+        async with self._edits.setdefault(job_id, asyncio.Lock()):
+            job, cron = self.job(job_id), self._wakes.cron
+            chat = chat_of(job.target_session_key) if job is not None else None
+            if job is None or cron is None or chat is None:
+                return False
+            if expect_token is not None and (
+                not expect_token or expect_token != self.goal_token(job)
+            ):
+                raise _model().AutoNudgeStaleBaseline(self.row(job_id).loop_id)
+            moved = idle_secs is not None and int(idle_secs) != job.schedule.every_secs
+            # shortcut: the cron store's own update keeps its 60 s floor, so a quiet time is
+            # edited down to 60 s at the least (a text-only edit keeps any quiet time); give
+            # the store a 15 s path if C3's popover edits need less.
+            if moved and int(idle_secs or 0) < 60:
+                raise ValueError("a loop's quiet time can be edited down to 60 seconds")
+            retext = safe is not None and safe != job.message
+            if safe is not None and retext:
+                await asyncio.to_thread(_check_size, chat, job.id, safe)
+            fields: dict[str, Any] = {
+                name: value
+                for name, value in (
+                    ("banner", banner),
+                    ("max_cycles", max_cycles),
+                    ("max_runtime_secs", max_runtime_secs),
+                )
+                if value is not None
+            }
+            old_text, old_every = job.message, int(job.schedule.every_secs or 0)
+            if retext or moved:
                 await self._resign(
                     cron, chat, job_id, safe if retext else None, idle_secs if moved else None
                 )
+            try:
+                await self._update(
+                    job_id,
+                    lambda row: (
+                        {
+                            **fields,
+                            "goal_token": secrets.token_hex(8),
+                            "generation": row.generation + 1,
+                        }
+                        if retext
+                        else (fields or None)
+                    ),
+                )
             except BaseException:
-                if fields:
-                    # The row's part of a change the job refused is taken back.
-                    await self._update(job_id, lambda _row: {k: before[k] for k in fields})
+                if retext or moved:
+                    # The job's part of a change the row refused is taken back.
+                    await self._resign(
+                        cron,
+                        chat,
+                        job_id,
+                        old_text if retext else None,
+                        old_every if moved else None,
+                    )
                 raise
         self._tell(self.job(job_id), "updated")
         return True
@@ -903,10 +1019,22 @@ class Loops:
         if self.job(job_id) is not None:
             await self._update(job_id, lambda row: {"start_failures": row.start_failures + 1})
 
-    async def turn_failed(self, job_id: str) -> None:
-        """A cycle of it ended ``error`` or ``timeout`` after its start."""
-        if self.job(job_id) is not None:
-            await self._update(job_id, lambda row: {"failures": row.failures + 1})
+    async def turn_failed(self, job_id: str, *, spent_limit: bool = False) -> None:
+        """A cycle of it ended ``error`` or ``timeout`` after its start. A cycle sent before
+        the text's last edit is not charged to the new text, as the old engine fences a
+        failure by its loop's generation. *spent_limit*: the fault was a spent usage limit,
+        which every cycle meets until it resets, so the whole streak is charged."""
+        if self.job(job_id) is None:
+            return
+        sent = self._delivered_gen.get(job_id)
+        streak = int(_model()._CONSECUTIVE_FAILURE_STANDDOWN_AFTER)
+
+        def charge(row: LoopRow) -> dict[str, Any] | None:
+            if sent is not None and sent != row.generation:
+                return None
+            return {"failures": max(row.failures + 1, streak if spent_limit else 0)}
+
+        await self._update(job_id, charge)
 
     async def turn_landed(self, job_id: str) -> None:
         """A turn landed in its chat: both failure streaks start again."""
@@ -935,7 +1063,11 @@ class Loops:
         return go
 
     def sent(self, job_id: str, event_id: str) -> None:
-        """The fire of *job_id* sends *event_id*: a Run now's skips the quiet release."""
+        """The fire of *job_id* sends *event_id*: a Run now's skips the quiet release, and the
+        text generation it carries is kept for :meth:`at_delivery`. A fire that sends a
+        pending event again keeps its first generation: the inbox keeps the first text an id
+        was sent with."""
+        self._sent_gen.setdefault(event_id, self.row(job_id).generation)
         if job_id in self._run_now:
             self._run_now.discard(job_id)
             self._released.add(event_id)
@@ -944,6 +1076,9 @@ class Loops:
         from kiro_crew.autonudge import enabled
         from kiro_crew.scheduling.chat_wakes import wake_rights
 
+        if self.retiring(job.id):
+            await self.retire(job.id)
+            return False
         if not enabled():
             return False  # ``KIROCREW_AUTONUDGE=0`` holds every loop.
         if not await asyncio.to_thread(wake_rights.key_readable):
@@ -1002,9 +1137,9 @@ class Loops:
                 await asyncio.wait_for(pacer.wait_turn(job.id), max(stop_at - time.monotonic(), 0))
             except asyncio.TimeoutError:
                 return False
-        # Stopped or removed while it waited.
+        # Stopped, removed or replaced while it waited.
         live = self.job(job.id)
-        return live is not None and live.enabled
+        return live is not None and live.enabled and not self.retiring(job.id)
 
     async def _end_reason(self, job: CronJob, chat: Conversation, row: LoopRow) -> str:
         """Why the loop ends now: its stop file, its own structural error, its caps."""
@@ -1027,12 +1162,27 @@ class Loops:
         :meth:`_end_reason` are read again, as the chat may have been busy since the fire.
         One that ended the loop stops it. A hold keeps the wake waiting (:meth:`waits`)."""
         job = self.job(job_id)
-        if job is None or not job.enabled:
+        if job is None or not job.enabled or self.retiring(job_id):
             return False
-        reason = await self._end_reason(job, chat, self.row(job_id))
+        row = self.row(job_id)
+        reason = await self._end_reason(job, chat, row)
         if reason:
             await self.stop(job_id, reason)
             return False
+        event = self._taking.pop(job_id, None)
+        # Kept until the event is settled (:meth:`settled`): a chat that does not take it
+        # now (busy, closed) is offered it again, and that try reads the same generation.
+        sent = self._sent_gen.get(event) if event is not None else None
+        if event is not None and sent is not None and sent != row.generation:
+            # Sent with a text since edited: dropped, counting no wake; a wake with the new
+            # text is sent once its end clears the job's pending event (:meth:`superseded`).
+            self._stale.add(event)
+            return False
+        self._delivered_gen[job_id] = row.generation
+        try:
+            await self._update(job_id, lambda _row: {"fired_at": _now()})
+        except OSError:
+            logger.warning("loop jobs: the fire time of %s is not saved", job_id)
         return True
 
     async def _memory_admits(self, job_id: str, stop_at: float) -> bool:

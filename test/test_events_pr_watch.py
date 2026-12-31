@@ -547,8 +547,9 @@ async def test_the_turn_observer_settles_only_the_wake_its_turn_took(turns: Any)
 async def test_a_watch_wake_batched_after_another_rows_event_is_found(turns: Any) -> None:
     source = _TurnSource()
     turns._SOURCE[:] = [source]
-    await turns.admitted(_slot(), _took(["evt_evs_ffffffffffff_e1", WAKE_ID]))
-    assert turns._RUNNING["chat-1"]["wakes"] == [("evs_0123456789ab", "w9_3")]
+    slot = _slot()
+    await turns.admitted(slot, _took(["evt_evs_ffffffffffff_e1", WAKE_ID]))
+    assert turns._RUNNING[("chat-1", id(slot))]["wakes"] == [("evs_0123456789ab", "w9_3")]
 
 
 @pytest.mark.asyncio
@@ -888,3 +889,22 @@ def test_the_runtime_budget_runs_before_any_read() -> None:
     state = pr_watch.new_state(_monitor(max_runtime_secs=60))
     step = pr_watch.on_page(state, [], target=PR, now=DAY + 3600)
     assert step.stopped is not None and step.stopped.stopped_reason == "runtime_budget"
+
+
+@pytest.mark.asyncio
+async def test_a_chat_reopened_while_its_old_wake_turn_cancels_keeps_that_turns_end(
+    turns: Any,
+) -> None:
+    """A chat closed and opened again: the old slot's running record is kept beside the new one's."""
+    source = _TurnSource()
+    turns._SOURCE[:] = [source]
+    old = _slot(_turn_in_flight_generation=1)
+    await turns.admitted(old, _took(WAKE_ID))
+    # Closed and opened again under the same key; a turn starts in the new slot.
+    new = _slot(_turn_in_flight_generation=1)
+    await turns.admitted(new, _took("evt_evs_0123456789ab_w9_4"))
+    turns.retired(old)  # The old turn finishes cancelling.
+    await async_wait_until(lambda: "w9_3" in source.ends())
+    assert source.ends() == ["w9_3"], "the new turn's end is its own, still to come"
+    turns.retired(new)
+    await async_wait_until(lambda: source.ends() == ["w9_3", "w9_4"])

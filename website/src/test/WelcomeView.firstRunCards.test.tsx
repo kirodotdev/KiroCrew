@@ -14,6 +14,8 @@ import { i18nT } from '../i18n/t'
 import { LANG_STORAGE_KEY } from '../i18n/detect'
 import { LanguageContext, type LanguageContextValue } from '../i18n/LanguageProvider'
 import { useState } from 'react'
+import { useLocation } from 'react-router-dom'
+import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 import { PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS, cachePreviewFlag } from '../utils/previewFlags'
 import { CONFIRM_DEAD_TIME_MS } from '../components/useOverLimitSendConfirm'
 
@@ -55,6 +57,55 @@ describe('WelcomeView with the first_run_cards preview on', () => {
     expect(tiles[1]).toContain('text-warn-text')
     expect(tiles[2]).toContain('text-info-text')
     expect(screen.getByTestId('crew-member-mark')).toBeInTheDocument()
+  })
+
+  it('links the look and the role in Settings until Crew has suggestions of its own', async () => {
+    serve([])
+    const { unmount } = renderWithProviders(<WelcomeView setInput={vi.fn()} chatKey="chat-a" />)
+    await waitFor(() => expect(screen.getByTestId('setup-links')).not.toHaveClass('invisible'))
+    expect(screen.getByRole('link', { name: 'Pick your look' })).toHaveAttribute('href', '/settings/display/appearance')
+    expect(screen.getByRole('link', { name: 'Tell Kiro about you' })).toHaveAttribute('href', '/settings/chat/aboutyou')
+    unmount()
+
+    serve(['Fix the flaky login test'])
+    renderWithProviders(<WelcomeView setInput={vi.fn()} chatKey="chat-b" />)
+    expect(await screen.findByRole('button', { name: 'Fix the flaky login test' })).toBeInTheDocument()
+    expect(screen.queryByTestId('setup-links')).toBeNull()
+  })
+
+  it('keeps the row of links when a later answer comes, and puts it out of sight under the added cards', async () => {
+    serve([])
+    const { queryClient } = renderWithProviders(<WelcomeView setInput={vi.fn()} chatKey="chat-a" />)
+    await waitFor(() => expect(screen.getByTestId('setup-links')).not.toHaveClass('invisible'))
+    act(() => { queryClient.setQueryData(['suggestions'], { suggestions: ['Fix the flaky login test'], generated_at: 2, stale: false }) })
+    expect(screen.getByTestId('setup-links')).not.toHaveClass('invisible')
+    fireEvent.click(moreButton()!)
+    expect(screen.getByTestId('setup-links')).toHaveClass('invisible')
+  })
+
+  it('asks the page around the chat before a link leaves it, so an unsaved edit there stays', async () => {
+    serve([])
+    const mayLeave = vi.fn(() => false)
+    const Page = () => {
+      useRegisterNavigationLeaveGuard(mayLeave)
+      return <><output>{useLocation().pathname}</output><WelcomeView setInput={vi.fn()} chatKey="chat-a" /></>
+    }
+    renderWithProviders(<NavigationLeaveGuardProvider><Page /></NavigationLeaveGuardProvider>, { route: '/artifacts/notes' })
+    await waitFor(() => expect(screen.getByTestId('setup-links')).not.toHaveClass('invisible'))
+    for (const name of ['Pick your look', 'Tell Kiro about you']) fireEvent.click(screen.getByRole('link', { name }))
+    expect(mayLeave).toHaveBeenCalledTimes(2)
+    expect(screen.getByText('/artifacts/notes')).toBeInTheDocument()
+    mayLeave.mockReturnValue(true)
+    fireEvent.click(screen.getByRole('link', { name: 'Pick your look' }))
+    expect(screen.getByText('/settings/display/appearance')).toBeInTheDocument()
+  })
+
+  it.each([['the preview off', '/chat'], ['a pop-out chat', '/popout/chat/a'], ['an embedded chat', '/embed/chat/a']])('draws no links with %s', async (_why, route) => {
+    if (route === '/chat') localStorage.removeItem(PREVIEW_FIRST_RUN_CARDS)
+    serve([])
+    const { queryClient } = renderWithProviders(<WelcomeView setInput={vi.fn()} chatKey="chat-a" />, { route })
+    await waitFor(() => expect(queryClient.getQueryState(['suggestions'])?.status).toBe('success'))
+    expect(screen.queryByTestId('setup-links')).toBeNull()
   })
 
   it('"Show more ideas" adds three cards below, moves focus to the first, and a new chat starts with three again', async () => {

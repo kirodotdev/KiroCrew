@@ -17,6 +17,7 @@ import pytest
 from change_cards_helpers import (
     REPO,
     SECRET_VALUE,
+    SK,
     SLOT,
     Clock,
     _propose,
@@ -221,9 +222,36 @@ def test_installing_or_adding_an_mcp_server_is_code_exec_and_shows_everything_it
     # never gets this far: check_param_text refuses it at propose).
     assert {"label": "gh env", "add": [f"TOKEN={SECRET_VALUE}"]} in preview["changes"]
     p = catalog.validate_params("mcp.install", {"provider": "official", "id": "io.github/x"})
-    assert catalog.build_preview("mcp.install", p, {"exists": False, "name": "x"}, {})["risk"] == (
-        "code_exec"
+    preview = catalog.build_preview("mcp.install", p, {"exists": False, "name": "x"}, {})
+    assert preview["risk"] == "code_exec"
+    # ``field`` is what the dashboard translates the row's label by (``changeLabel``).
+    assert {"field": "enabled", "label": "Enabled", "after": False} in preview["changes"]
+    # An edition package is installed switched on, so its card has no such row.
+    p = catalog.validate_params("mcp.install", {"provider": "capability", "id": "x"})
+    preview = catalog.build_preview("mcp.install", p, {"exists": False, "name": "x"}, {})
+    assert [r["label"] for r in preview["changes"]] == ["Source"]
+
+
+def test_an_install_card_stored_without_its_enabled_row_is_kept_and_gains_it():
+    p = catalog.validate_params("mcp.install", {"provider": "official", "id": "io.github/x"})
+    before = {"exists": False, "name": "x"}
+    rec = CardStore(None, clock=Clock()).propose(
+        slot_key=SLOT,
+        session_key=SK,
+        kind="mcp.install",
+        params=p,
+        reason="",
+        preview=catalog.build_preview("mcp.install", p, before, {}),
+        before=before,
+        context={},
     )
+    source = {"label": "Source", "after": "official: io.github/x"}
+    enabled = {"field": "enabled", "label": "Enabled", "after": False}
+    for stored in ([source], [source, enabled]):
+        rebuilt = cards.rebuild_record({**rec, "changes": stored})
+        assert rebuilt is not None and rebuilt["changes"] == [source, enabled]
+    for forged in ([enabled], [source, {**enabled, "after": True}]):
+        assert cards.rebuild_record({**rec, "changes": forged}) is None
 
 
 def test_a_custom_mcp_card_shows_the_full_launch_line_headers_and_extra_fields():
@@ -916,15 +944,15 @@ def test_an_unreadable_store_file_is_retried_not_overwritten(tmp_path, monkeypat
     store = CardStore(path, clock=Clock())
     rec = _propose(store)
     asyncio.run(store.flush())
-    real_read = Path.read_text
+    real_open = Path.open
     denied = True
 
-    def read_text(self: Path, *a: Any, **k: Any) -> str:
+    def open_(self: Path, *a: Any, **k: Any) -> Any:
         if denied and self == path:
             raise PermissionError("denied")
-        return real_read(self, *a, **k)
+        return real_open(self, *a, **k)
 
-    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(Path, "open", open_)
     again = CardStore(path, clock=Clock())
     with pytest.raises(CardError, match="cannot be read"):
         asyncio.run(again.warm())

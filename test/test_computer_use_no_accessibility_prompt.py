@@ -603,6 +603,11 @@ _UNGRANTED_ANSWERS: "dict[str, tuple[Callable[[], Any], Any]]" = {
     "ax_attr": (lambda: macos_ffi.ax_attr(_d(), "AXRole"), (None, _API_DISABLED)),
     "ax_owned_attr": (_owned_attr, (None, _API_DISABLED)),
     "ax_str": (lambda: macos_ffi.ax_str(_d(), "AXTitle"), ""),
+    "ax_range": (lambda: macos_ffi.ax_range(_d(), "AXSelectedTextRange"), None),
+    "ax_set_range": (
+        lambda: macos_ffi.ax_set_range(_d(), "AXSelectedTextRange", 1, 0),
+        _API_DISABLED,
+    ),
     "ax_range_length": (lambda: macos_ffi.ax_range_length(_d(), "AXSelectedTextRange"), None),
     "ax_url": (lambda: macos_ffi.ax_url(_d(), "AXURL"), ""),
     "ax_bool": (lambda: macos_ffi.ax_bool(_d(), "AXEnabled"), True),

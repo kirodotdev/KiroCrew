@@ -244,7 +244,13 @@ class TestTheFlagAlsoReachesOpenClients:
         # The LEAD patch carries the extra marker; the sibling carries the flag
         # alone. Asserted as an exact set per patch rather than a subset, so a
         # stray key cannot ride along unnoticed.
-        assert patches[0]["meta"] == {META_KEY: True, LEAD_KEY: True}
+        # The lead also carries the record reference the rebuild route reads
+        # (test_mcp_app_rebuild.py).
+        assert patches[0]["meta"] == {
+            META_KEY: True,
+            LEAD_KEY: True,
+            "mcp_app_ref": {"spool_id": sid},
+        }
         assert all(p["meta"] == {META_KEY: True} for p in patches[1:])
         # Addressing a row by id would be ambiguous, so the patch must not.
         assert all("tool_call_id" not in p for p in patches)
