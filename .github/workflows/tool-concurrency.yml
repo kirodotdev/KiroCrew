@@ -145,12 +145,19 @@ jobs:
           mkdir -p "$BENCH_PROBE_OUT"
           result="$BENCH_BASE/out/result-${{ matrix.run }}.json"
           echo "cores $(nproc); load $(cut -d' ' -f1-3 /proc/loadavg)"
+          # Batch timing first, on the idle runner, without the gateway probe.
+          env -u PYTHONPATH -u BENCH_PROBE_OUT .venv/bin/python \
+            test/perf/tool_concurrency/probe/batch_probe.py \
+            > "$BENCH_BASE/out/batch-${{ matrix.run }}.json" 2> "$BENCH_BASE/out/batch-${{ matrix.run }}.log" \
+            || echo "::warning::batch probe failed"
+          cat "$BENCH_BASE/out/batch-${{ matrix.run }}.json" || true
+          echo "load before bench $(cut -d' ' -f1-3 /proc/loadavg)"
           .venv/bin/python test/perf/tool_concurrency/bench.py \
             --store-copy "$BENCH_BASE/store/memory.db" \
             --member slack-bench --store member-slack-bench \
             --models "$BENCH_BASE/crew/models" --index-mode on \
             --shapes per-session --levels 1,5,20 \
-            --tools nothing_to_do,local_knowledge_search \
+            --tools nothing_to_do,local_knowledge_search,memory_recall,learn_add \
             --out "$result" 2>&1 | tee "$BENCH_BASE/out/bench-${{ matrix.run }}.log"
           echo "load after $(cut -d' ' -f1-3 /proc/loadavg)"
           if [ ! -s "$result" ]; then

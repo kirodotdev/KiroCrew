@@ -166,7 +166,45 @@ if OUT:
 
         core._post = post
 
+    _CALLERS = (
+        ("knowledge", "kiro_crew/knowledge/agent_search.py"),
+        ("recall", "kiro_crew/recall_pool"),
+        ("recall", "kiro_crew/consolidation_write_offload.py"),
+        ("recall", "kiro_crew/vector_memory"),
+        ("learn_add", "kiro_crew/dashboard/handlers/cron_lessons.py"),
+        ("learn_add", "kiro_crew/lessons.py"),
+    )
+
+    def _caller():
+        import traceback
+
+        files = [f.filename.replace("\\", "/") for f in traceback.extract_stack(limit=40)]
+        for name, part in _CALLERS:
+            if any(part in f for f in files):
+                return name
+        return "other"
+
+    def _patch_llama(m):
+        cls = m.LlamaCppEmbedder
+        orig = cls._submit_infer
+
+        @functools.wraps(orig)
+        def submit(self, llm, texts, priority=1):
+            jobs = getattr(self, "_jobs", None)
+            depth = jobs.qsize() if jobs is not None else -1
+            t0 = time.monotonic()
+            job = orig(self, llm, texts, priority)
+            err = getattr(job, "error", None)
+            _log(step="submit", caller=_caller(), priority=priority, texts=len(texts),
+                 queued_before=depth, wall_ms=_ms(t0),
+                 refused=bool(err) and "queue is busy" in str(err),
+                 error=type(err).__name__ if err else None)
+            return job
+
+        cls._submit_infer = submit
+
     _PATCH = {
+        "kiro_crew.embeddings_llama": _patch_llama,
         "kiro_crew.knowledge.agent_search": _patch_agent_search,
         "kiro_crew.dashboard.handlers.knowledge_agent_context": _patch_handler,
         "kiro_crew.mcp_tools.knowledge": _patch_tool,
