@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from kiro_crew.mcp_cleanup import MCP_REMOTE_TRANSPORT_TYPES
+from kiro_crew.platform import mcp_identity
 from kiro_crew.platform.mcp_identity import (
     _REMOTE_TYPES,
     is_package_runner,
@@ -182,6 +183,8 @@ def test_a_runner_call_that_could_start_something_else_is_no_package(entry: dict
         ("command:C:/acme/Server.EXE --stdio", "command:c:/ACME/*", True),
         ("command:C:/acme/Server.EXE --stdio", "command:c:/acme/server --stdio", True),
         ("command:C:/acme/Server.EXE --stdio", "command:c:/other/*", False),
+        # A program with no Windows mark keeps its arguments as written.
+        ("command:/opt/srv --root 'a\\b'", "command:/opt/srv --root a/b", False),
         ("command:server.cmd", "command:*.exe", False),
         ("command:/opt/acme/Server", "command:server", False),
         ("command:/opt/acme/bin/server", "https://opt", False),
@@ -191,3 +194,58 @@ def test_a_runner_call_that_could_start_something_else_is_no_package(entry: dict
 )
 def test_match(item: str, pattern: str, named: bool) -> None:
     assert match_mcp_server(item, pattern) is named
+
+
+@pytest.mark.parametrize(
+    ("item", "pattern", "named"),
+    [
+        # A Windows program's path operand written with ``\``, by the rule with either slash.
+        ("command:C:/tools/srv.exe --root 'C:\\data'", "command:srv --root C:\\data", True),
+        ("command:C:/tools/srv.exe --root 'C:\\data'", "command:srv --root C:/data", True),
+        (
+            "command:C:/tools/srv.exe --root 'C:\\data'",
+            "command:C:\\tools\\srv.exe --root C:\\data",
+            True,
+        ),
+        ("command:C:/tools/srv.exe --root 'C:\\data'", "command:srv --root C:/other", False),
+        ("command:C:/t/srv.exe '--root=C:\\data'", "command:srv --root=C:\\data", True),
+        ("command:C:/t/srv.exe '.\\server.py'", "command:srv ./server.py", True),
+        ("command:C:/t/srv.exe --root 'C://work\\data'", "command:srv --root C://work\\data", True),
+        # Each argument matches as written or in its path spelling, on its own.
+        (
+            "command:C:/t/srv.exe 'C:\\data' 'D:\\logs'",
+            "command:srv C:[!/]data D:/logs",
+            True,
+        ),
+        # Anything that is not a path operand keeps its ``\``.
+        ("command:C:/t/srv.exe --sep '\\'", "command:srv --sep /", False),
+        (
+            "command:C:/t/srv.exe --config 'settings\\prod.json'",
+            "command:srv --config settings/prod.json",
+            False,
+        ),
+        (
+            "command:python.exe server.py --upstream 'https://good.com\\@evil.com/mcp'",
+            "command:python server.py --upstream https://good.com/*",
+            False,
+        ),
+        ("command:C:/t/srv.exe --re '^a\\.b$'", "command:srv --re ^a/.b$", False),
+        # A rule that matched the argument as written still does.
+        ("command:C:/t/srv.exe --sep '\\'", "command:srv --sep [!/]", True),
+        ("command:C:/tools/srv.exe --root 'C:\\data'", "command:srv --root C:[A-z]data", True),
+    ],
+)
+def test_a_windows_path_argument_matches_either_slash_on_windows(
+    monkeypatch, item: str, pattern: str, named: bool
+) -> None:
+    monkeypatch.setattr(mcp_identity, "_WINDOWS_HOST", True)
+    assert match_mcp_server(item, pattern) is named
+
+
+def test_off_windows_an_exe_keeps_its_arguments_as_written(monkeypatch) -> None:
+    """On Linux ``\\`` is part of a file name, so a native ``server.exe``'s argument is
+    compared as written."""
+    monkeypatch.setattr(mcp_identity, "_WINDOWS_HOST", False)
+    item = "command:/opt/server.exe --root 'C:\\data'"
+    assert not match_mcp_server(item, "command:/opt/server.exe --root C:/data")
+    assert match_mcp_server(item, "command:/opt/server.exe --root C:[!/]data")
