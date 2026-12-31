@@ -368,9 +368,10 @@ async def _hot_apply_after_write() -> None:
 
     With the watcher started this is the same path a CLI or ``$EDITOR`` write
     takes, only synchronous. Every applier the cycle awaits has run when this
-    returns; the two that deliberately run off the cycle -- a channel reconnect
-    and a provider switch -- are scheduled by it and may still be in flight when
-    the handler answers. Before boot arms the watcher (or in a test that never
+    returns; the ones that deliberately run off the cycle -- a channel reconnect,
+    a provider switch, a channel server start and a part restart
+    (``config.component_restart``) -- are scheduled by it and may still be in
+    flight when the handler answers. Before boot arms the watcher (or in a test that never
     did) the loader's cache drop already makes the next ``load()`` see the
     write, so there is nothing further to do.
     """

@@ -45,6 +45,7 @@ from kiro_crew.acp._dispatch import attach_kas_custom_agents, parse_session_mode
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on, moves_long_calls
 from kiro_crew.acp.kas_host_auth import HostSignInNotRenewed, sign_in_refused
+from kiro_crew.acp.kas_hung_start import session_answered
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID, parking_load
 from kiro_crew.acp.mcp_projection_fingerprint import McpProjectionUnchanged, projection_fingerprint
@@ -1224,6 +1225,7 @@ async def _park_in_start_agent(
             # The engine's own answer: it did not load the session.
             held = False
             raise
+        session_answered(self)
         ids, current, _adv = parse_session_modes(resp)
         parked = current == START_AGENT_ID
         # Only a session stored in its own agent, the batch's first entry, is

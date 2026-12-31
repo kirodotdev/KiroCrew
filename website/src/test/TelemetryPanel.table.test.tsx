@@ -347,6 +347,117 @@ describe('TelemetryPanel — where the alarm colour goes', () => {
 })
 
 describe('TelemetryPanel — share of spend', () => {
+  const shareOf = (name: string) => {
+    const ths = Array.from(document.querySelectorAll('thead th'))
+    const idx = ths.findIndex(th => th.textContent?.startsWith('Share'))
+    const row = Array.from(document.querySelectorAll('tbody tr')).find(
+      tr => tr.children[0]?.textContent?.trim() === name,
+    )
+    return row?.children[idx]?.textContent?.trim()
+  }
+
+  /** A payload with one row per model: its name, its rounded credits, and its `share_ratio`,
+   *  or a rounded `share_pct` alone, as an older gateway sends it. Each test passes it to
+   *  `mount()` itself: the carried-mock ratchet does not credit a test with an answer that a
+   *  helper of a helper sets. */
+  const modelsPayload = (
+    credits: number,
+    rows: [string, number, { ratio: number } | { pct: number }][],
+  ) =>
+    only({
+      cost: cost({
+        credits,
+        by_model: rows.map(([name, c, share]) => ({
+          name,
+          credits: c,
+          turns: 1,
+          per_turn: c,
+          ...('ratio' in share
+            ? { share_pct: Math.round(share.ratio * 1000) / 10, share_ratio: share.ratio }
+            : { share_pct: share.pct }),
+          delta_pct: null,
+        })),
+      }),
+    })
+
+  /** Group the mounted table by model, then wait for the row named `last`. */
+  async function showModels(last: string) {
+    await waitFor(() => expect(inTable().getByText('A named conversation')).toBeInTheDocument())
+    await userEvent.click(screen.getByRole('radio', { name: 'Model' }))
+    await waitFor(() => expect(inTable().getByText(last)).toBeInTheDocument())
+  }
+
+  it('reads a part as a part when the rounded amounts equal the total', async () => {
+    // 10.06 and 0.06 credits, as the gateway sends them: each amount and the 10.12
+    // total rounded to 0.1, beside the ratios it measured before rounding.
+    await mount(modelsPayload(10.1, [
+      ['big', 10.1, { ratio: 10.06 / 10.12 }],
+      ['small', 0.1, { ratio: 0.06 / 10.12 }],
+    ]))
+    await showModels('small')
+    expect(shareOf('big')).toBe('99%')
+    expect(shareOf('small')).toBe('1%')
+  })
+
+  it('reads a part that rounds up to the whole as 99%, and a sliver as <1%', async () => {
+    // 999.96 and 0.04 credits: the second amount arrives as 0, its ratio does not.
+    await mount(modelsPayload(1000, [
+      ['big', 1000, { ratio: 0.99996 }],
+      ['small', 0, { ratio: 0.00004 }],
+    ]))
+    await showModels('small')
+    expect(shareOf('big')).toBe('99%')
+    expect(shareOf('small')).toBe('<1%')
+  })
+
+  it('reads an older gateway, which sends no ratio, from its amounts', async () => {
+    // Its share_pct is rounded to one decimal; rounding it again would read 13% and 1%.
+    await mount(modelsPayload(1000, [
+      ['a', 870.8, { pct: 87.1 }],
+      ['b', 124.6, { pct: 12.5 }],
+      ['c', 4.6, { pct: 0.5 }],
+    ]))
+    await showModels('c')
+    expect([shareOf('a'), shareOf('b'), shareOf('c')]).toEqual(['87%', '12%', '<1%'])
+  })
+
+  it('sorts the Share column by the share it shows', async () => {
+    // 0.14 and 0.11 credits: both amounts arrive as 0.1, the ratios as 0.56 and 0.44.
+    await mount(modelsPayload(0.2, [
+      ['larger', 0.1, { ratio: 0.56 }],
+      ['smaller', 0.1, { ratio: 0.44 }],
+    ]))
+    await showModels('smaller')
+    const share = screen.getByRole('button', { name: /Share/ })
+    await userEvent.click(share)
+    const first = columnOrder('Model')
+    await userEvent.click(share)
+    expect(columnOrder('Model')).toEqual([...first].reverse())
+  })
+
+  it('reads the shares of a window whose total rounds to 0', async () => {
+    // 0.01 credits on each of two models and an unbilled turn on a third: every amount
+    // and the 0.02 total arrive as 0.
+    await mount(modelsPayload(0, [
+      ['big', 0, { ratio: 0.5 }],
+      ['small', 0, { ratio: 0.5 }],
+      ['unbilled', 0, { ratio: 0 }],
+    ]))
+    await showModels('unbilled')
+    expect([shareOf('big'), shareOf('small'), shareOf('unbilled')]).toEqual(['50%', '50%', '0%'])
+  })
+
+  it('reads two equal parts as halves when each rounds to the whole', async () => {
+    // 0.06 and 0.06 credits: both rows and the total arrive as 0.1.
+    await mount(modelsPayload(0.1, [
+      ['big', 0.1, { ratio: 0.5 }],
+      ['small', 0.1, { ratio: 0.5 }],
+    ]))
+    await showModels('small')
+    expect(shareOf('big')).toBe('50%')
+    expect(shareOf('small')).toBe('50%')
+  })
+
   it('does not report a real share as a flat zero', async () => {
     // Measured shape: the backend had already rounded share_pct, so a 7-credit
     // model arrived as 0 and rendered "0%" while its 9.5-credit neighbour
@@ -369,17 +480,11 @@ describe('TelemetryPanel — share of spend', () => {
     await userEvent.click(screen.getByRole('radio', { name: 'Model' }))
     await waitFor(() => expect(inTable().getByText('seven')).toBeInTheDocument())
 
-    const shareOf = (name: string) => {
-      const ths = Array.from(document.querySelectorAll('thead th'))
-      const idx = ths.findIndex(th => th.textContent?.startsWith('Share'))
-      const row = Array.from(document.querySelectorAll('tbody tr')).find(
-        tr => tr.children[0]?.textContent?.trim() === name,
-      )
-      return row?.children[idx]?.textContent?.trim()
-    }
     // Both are real spend below half a percent, so both must say so the same way.
     expect(shareOf('seven')).toBe(shareOf('nine-point-five'))
     expect(shareOf('seven')).not.toBe('0%')
+    // 17262.5 of 17279 is part of the spend: it rounds up to the whole, but must not read it.
+    expect(shareOf('big')).toBe('99%')
   })
 })
 

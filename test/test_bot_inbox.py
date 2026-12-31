@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from kiro_crew import members
-from kiro_crew.channel_host import bot_inbox, inbox_worker, wake_rights
+from kiro_crew.channel_host import bot_inbox, chat_gone, inbox_worker, wake_rights
 from kiro_crew.channel_host.bot_inbox import BotInbox, address_of, own_address, slug_in
 from kiro_crew.dashboard import mcp_event_sink
 from kiro_crew.dashboard.mcp_event_sink import McpEvents, answer
@@ -170,9 +170,8 @@ async def test_list_and_cancel_reach_the_bots_rows_from_its_thread(
 @pytest.mark.asyncio
 async def test_a_bots_rows_end_when_the_bot_is_gone(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(bot_inbox, "bot_is_gone", lambda slug: slug == "momo")
-    gone = mcp_event_sink._gone_for(lambda: None)
-    assert await gone(BOT) is True
-    assert await gone(address_of("kept")) is False
+    assert await chat_gone.address_gone(lambda: None, BOT) is True
+    assert await chat_gone.address_gone(lambda: None, address_of("kept")) is False
 
 
 def _config(names: list[str], **marks: Any) -> Any:

@@ -41,7 +41,7 @@ const { reportedTrayFace } = require("./tray-face");
 
 /** What `get-config` answers a sender it refuses, or when the read fails. */
 function refusedConfig() {
-  return { enabled: false, hotkey: "", suggested: SUGGESTED_HOTKEY, offered: false, owned: false, registered: "", menuBarIcon: false };
+  return { enabled: false, hotkey: "", suggested: SUGGESTED_HOTKEY, offered: false, owned: false, registered: "", menuBarIcon: false, stopsOutside: false };
 }
 
 /**
@@ -52,7 +52,7 @@ function refusedConfig() {
  *   real-input watch (computer-use-grant.js `watchRealInput`)
  * @param {object} deps.agent what each channel does once admitted:
  *   `getConfig()`, `setConfig(cfg)`, `micStatus()`, `askMic(arrival)`,
- *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `passClicks(on)`, `claimMic(sender)`,
+ *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `staysInApp()`, `passClicks(on)`, `claimMic(sender)`,
  *   `fitPanel(size)`, `isPanelContents(webContents)` and, optionally,
  *   `panelDocument(webContents)` (the panel's document now, null for any other
  *   contents; without it every panel call goes through the gate) and
@@ -249,7 +249,20 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
     return ran && took;
   });
 
-  ipcMain.on("desktop-agent:hide", (event) => fromPanel(event, "desktop-agent:hide", () => agent.hidePanel()));
+  // Whether the person can see the panel, which its page asks as it comes: the app also
+  // loads it hidden, before the person opens it.
+  ipcMain.handle("desktop-agent:is-panel-shown", async (event) => {
+    let shown = false;
+    await fromPanel(event, "desktop-agent:is-panel-shown", () => {
+      shown = agent.isPanelShown() === true;
+    });
+    return shown;
+  });
+
+  ipcMain.on("desktop-agent:hide", (event, toDashboard) => fromPanel(event, "desktop-agent:hide", () => {
+    if (toDashboard === true) agent.staysInApp();
+    agent.hidePanel();
+  }));
 
   // The pointer is over a clear corner of the panel's window, or no longer. It
   // changes nothing but that window's own clicks, so it takes no turn behind the

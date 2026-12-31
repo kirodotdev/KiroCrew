@@ -417,6 +417,7 @@ export function permissionApprovalFromFrame(
   fullCommand?: string
   baseCommand?: string
   trustGrantable?: boolean
+  safetyFlagged?: boolean
   purpose?: string
   target?: ApprovalTarget
 } | null {
@@ -440,6 +441,7 @@ export function permissionApprovalFromFrame(
     fullCommand?: string
     baseCommand?: string
     trustGrantable?: boolean
+    safetyFlagged?: boolean
     purpose?: string
     target?: ApprovalTarget
   } = { id, tool }
@@ -455,6 +457,7 @@ export function permissionApprovalFromFrame(
   // Proof is server-authored on the pending card. Scope strings are display
   // values and their absence must never make the pet fall back to broad Trust.
   if (m.trust_grantable === '1') req.trustGrantable = true
+  if (m.safety_flagged === '1') req.safetyFlagged = true
   // The row's delivery identity binds a decide to this exact request.
   const rowMeta = data.meta
   const mid =

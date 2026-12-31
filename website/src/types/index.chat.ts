@@ -553,6 +553,9 @@ export interface ChatSlot extends TurnIdentityFields {
    * accepts the turn). Only ever true while `running`; absent from an older
    * gateway. */
   wake_starting?: boolean
+  /** The running turn still waits for its agent session, whose start is slow. Absent
+   * from an older gateway. */
+  session_starting?: boolean
   /** Shared Crew: the turn is accepted but still waits in fair admission, so it
    *  has not started. Only ever true while `running`; absent from an older gateway. */
   admission_queued?: boolean
@@ -1165,6 +1168,8 @@ export interface PendingApproval {
   /** A held irreversible cloud command's catalog row and reason (soft confirm). */
   soft_confirm?: string
   soft_confirm_why?: string
+  /** "1" when Kiro's own safety check flagged the call (`SafetyFlagLine`). */
+  safety_flagged?: string
   /** Set when a yes covers more than this call: the CLI and service it covers for the
    *  session (`aws ec2`), or "1" for a kind with no short name. */
   session_allow?: string

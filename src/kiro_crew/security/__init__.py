@@ -505,6 +505,7 @@ _EXPORTS: dict[str, str] = {
     "is_sensitive_write_path": "paths",
     "is_unverifiable_path_refusal": "paths",
     "path_contains_sensitive": "paths",
+    "read_gate_disk_targets": "disk_targets",
     "sandbox_credential_targets": "paths",
     "sensitive_home_dirs": "paths",
     "sensitive_path_refusal": "paths",
@@ -1025,6 +1026,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         refusal_diagnostic,
         refusal_span_shape,
     )
+    from kiro_crew.security.disk_targets import read_gate_disk_targets  # noqa: F401
     from kiro_crew.security.display_safety import (  # noqa: F401
         _SANITIZED_OAUTH_HOST_MAX_LEN,
         _SANITIZED_OAUTH_PATH_MAX_LEN,

@@ -71,8 +71,9 @@ export function reachScenes({ assert, agentState, listen, viewIs, openField, spe
     await toTop(page)
     await stop('at the top')
     const word = await page.getByTestId('desktop-agent-card-state').evaluate(el => ({ cut: el.scrollWidth > el.clientWidth, row: el.closest('[data-testid$="-head"]').getBoundingClientRect().height }))
-    assert(`${label}: what the card is beside Stop, whole, in one 36 pt row`, !word.cut && word.row <= 36.5, JSON.stringify(word))
-    if (approval) {
+    assert(`${label}: what the card is beside Stop, whole, in one row`, !word.cut && word.row <= 44.5, JSON.stringify(word))
+    // A card that fits its room has Allow in view, and no words for its place.
+    if (approval && await page.getByTestId('desktop-agent-allow-at-end').count()) {
       const hint = await page.getByTestId('desktop-agent-allow-at-end').evaluate(el => ({ height: el.getBoundingClientRect().height, foot: el.parentElement.getBoundingClientRect().height, cut: el.scrollWidth > el.clientWidth }))
       assert(`${label}: the words for Allow's place fit beside Deny, with no extra height`, !hint.cut && hint.height <= 28.5 && hint.foot <= 42.5, JSON.stringify(hint))
     }

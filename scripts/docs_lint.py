@@ -256,12 +256,26 @@ _EXTERNAL_REPO_MARKERS: tuple[str, ...] = (
 # The check is deliberately data-driven rather than a grep, so that adding a
 # coupling is a one-line change here and is impossible to forget silently.
 CODE_COUPLED_DOCS: dict[str, tuple[str, ...]] = {
-    "src/kiro_crew/docs/computer-use.md": ("website/src/pages/desktop-agent/NovaSonicSetup.tsx",),
+    "src/kiro_crew/docs/browser-control.md": ("website/src/pages/settings/BrowserPanel.tsx",),
+    "src/kiro_crew/docs/computer-use.md": (
+        "website/src/pages/desktop-agent/NovaSonicSetup.tsx",
+        "website/src/pages/settings/ComputerUsePanel.tsx",
+    ),
     "src/kiro_crew/docs/conductor-rules-and-worker-guidance.md": (
         "website/src/lib/workerGuidance.ts",
     ),
-    "src/kiro_crew/docs/configuration.md": ("website/src/utils/previewFlags.ts",),
+    "src/kiro_crew/docs/configuration.md": (
+        "website/src/utils/previewFlags.ts",
+        "website/src/pages/settings/VoicePanel.tsx",
+    ),
     "src/kiro_crew/docs/connections.md": ("website/src/pages/settings/mcpManagementModel.ts",),
+    "src/kiro_crew/docs/dashboard.md": (
+        "website/src/pages/settings/ChatPanel.tsx",
+        "website/src/pages/settings/DisplayPanel.tsx",
+        "website/src/pages/settings/GeneralSettings.tsx",
+        "website/src/pages/settings/NotificationsPanel.tsx",
+        "website/src/pages/settings/SkillsPanel.tsx",
+    ),
     "src/kiro_crew/docs/discord-integration.md": ("website/src/pages/settings/DiscordPanel.tsx",),
     "src/kiro_crew/docs/feishu-integration.md": ("website/src/pages/settings/FeishuPanel.tsx",),
     "src/kiro_crew/docs/imessage-integration.md": ("website/src/pages/settings/IMessagePanel.tsx",),

@@ -106,3 +106,40 @@ it('puts nothing away with no keyboard up, a field focused or not, nor on a clic
   vi.advanceTimersByTime(1500)
   expect(s.leave(KB)).toBe(false)
 })
+
+describe('the window an open card takes its height from', () => {
+  it('stays as it was at the opening while the browser\'s bars come and go, and starts anew on a turned phone', () => {
+    const s = new TrayStand()
+    win = 664
+    s.opens()
+    win = 744
+    expect([s.openHeight, s.height]).toEqual([664, 744])
+    // The next card opens in the same row: still the first one's window.
+    s.opens()
+    expect(s.openHeight).toBe(664)
+    vi.stubGlobal('innerWidth', 844)
+    win = 390
+    expect(s.openHeight).toBe(390)
+    win = 340
+    expect(s.openHeight).toBe(390)
+  })
+
+  it('gives way to a keyboard that makes the window shorter, and comes back after it', () => {
+    const s = new TrayStand()
+    s.opens()
+    win = TALL - KB
+    expect(s.openHeight).toBe(TALL - KB)
+    win = TALL
+    expect(s.openHeight).toBe(TALL)
+  })
+
+  it('is the window as it stands for a card opened after the last one closed', () => {
+    const s = new TrayStand()
+    win = 664
+    s.opens()
+    s.closes()
+    win = 744
+    s.opens()
+    expect(s.openHeight).toBe(744)
+  })
+})

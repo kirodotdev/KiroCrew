@@ -2056,6 +2056,23 @@ export type OwnerApprovalCrew = {
      * The id GET /v1/crew/chats lists the chat of the request under. Null when no chat raised it, and when the list leaves the chat out or the chat was cleared or closed since.
      */
     chat: string | null;
+    /**
+     * Amendment, 2026-12-31, proposed: what the approval card warns of beside the tool. Show it before you ask for an answer. Null when the card warns of nothing. A gateway from before this field leaves it out, so read its absence as null.
+     */
+    marks?: {
+        /**
+         * The first use of an AWS account and role, which `arguments.input` names.
+         */
+        aws_first_use: boolean;
+        /**
+         * Why the cloud command cannot be undone. Null for any other call.
+         */
+        cannot_be_undone: string | null;
+        /**
+         * The engine's own safety check found the call unsafe and left it to the person. Why is only on the chat's own card, since those words quote the call.
+         */
+        safety_flagged: boolean;
+    } | null;
     options: ApprovalOptions;
     options_truncated: ApprovalOptionsTruncated;
     /**
@@ -2906,7 +2923,7 @@ export type OwnerSetting = {
      */
     choices?: Array<string>;
     /**
-     * True when the running gateway still uses the value it started with, until it is restarted. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart.
+     * True when the running gateway does not use the saved value yet. For cron.max_workers that lasts until the cron worker pool restarts with the new size, which a running gateway does by itself after the save. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart.
      */
     restart_pending: boolean;
     /**
