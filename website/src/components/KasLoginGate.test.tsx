@@ -1596,7 +1596,7 @@ describe('KasLoginGate', () => {
   const LOOKUP_BY_CODE = 'Work email or Kiro start URL'
   const COMPANY_CODE = {
     login_id: 'wa-1', user_code: 'WORK-CODE', verification_uri_complete: 'https://idp.example.com/activate',
-    expires_at: new Date(Date.now() + 600_000).toISOString(),
+    expires_at: '2099-01-01T00:00:00Z',
   }
 
   async function openWorkAccountForm() {

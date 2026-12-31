@@ -17,12 +17,14 @@ from aiohttp import web
 from test_kas_login_api import _FakeRequest, _mute_sel  # noqa: F401 - autouse here too
 
 from kiro_crew import cli_kas_login
+from kiro_crew.auth import service as auth_service
 from kiro_crew.auth.login import control_plane, external_idp, external_idp_device
 from kiro_crew.auth.login.device_code_setting import CODE_SIGN_IN_EXTRA_KEY
 from kiro_crew.auth.refresh import RefreshError, _refresh_external_idp
 from kiro_crew.auth.service import InvalidExternalIdpInputError, KasLoginService
 from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.dashboard.handlers import kas_login
+from kiro_crew.testing.clock import ManualClock
 
 _ISSUER = "https://idp.example.com/tenant"
 _ARN = "arn:aws:codewhisperer:us-east-1:111122223333:profile/USUSUSUSUSUS"
@@ -356,13 +358,13 @@ async def test_a_redirect_from_the_provider_is_not_followed(tmp_path):
 
 @pytest.mark.asyncio
 async def test_no_poll_reaches_the_provider_before_its_own_pace(tmp_path, monkeypatch):
-    now = [1000.0]
-    monkeypatch.setattr("kiro_crew.auth.service.time.monotonic", lambda: now[0])
+    clock = ManualClock()
+    clock.install(monkeypatch, auth_service)
     world = _World(code=(200, {**_CODE, "interval": 30}), polls=[(400, {"error": "slow_down"})])
     service = _service(tmp_path, world)
     begun = await service.begin_device("external_idp", external_idp_domain="example.com")
-    for wait, asked in ((0, 0), (29.9, 0), (0.1, 1), (34.9, 1), (0.1, 2)):
-        now[0] += wait
+    for wait, asked in ((0, 0), (29.5, 0), (0.5, 1), (34.5, 1), (0.5, 2)):
+        clock.advance(wait)
         assert await service.poll_device(begun["login_id"]) == {"status": "pending"}
         assert len(world.asked("/token")) == asked
 
@@ -520,11 +522,10 @@ async def test_the_route_answers_a_code_for_each_reason(tmp_path, world, body, s
 
 @pytest.mark.asyncio
 async def test_the_terminal_signs_in_with_an_email(tmp_path, monkeypatch, capsys):
-    async def _no_wait(_secs):
-        return None
-
     world = _World()
-    monkeypatch.setattr(cli_kas_login.asyncio, "sleep", _no_wait)
+    # Every read of the service's clock is a second later, so the pace passes without a wait.
+    ManualClock(tick=1).install(monkeypatch, auth_service)
+    monkeypatch.setattr(cli_kas_login, "POLL_INTERVAL_SECS", 0)
     monkeypatch.setattr(
         "kiro_crew.auth.service.KasLoginService", lambda store: _service(tmp_path, world)
     )
