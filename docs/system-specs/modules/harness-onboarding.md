@@ -518,7 +518,8 @@ OpenCode starts on major 1 only, and the probe reads its release from the npm ma
 never by running it. An npm install of another major is `missing` with `found_version`.
 An install with no readable manifest (the opencode.ai/install script's) stays
 `installed` with `required_version` `1.x`: the card says that the version can't be read
-and which one works, in place of "ready to use", and the agent can still be chosen.
+and which one works, in place of "ready to use", its badge is not green, and the agent
+can still be chosen.
 
 **A harness in `ACP_BACKEND_LAUNCH` needs no probe and no row.** `_PROBES` binds
 `_probe_self_served` to every member of `ACP_BACKENDS_SELF_SERVED_ACP`, and that
