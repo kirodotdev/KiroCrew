@@ -492,7 +492,7 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
       if (s?.show === true) state.show = true;
       return ipcRenderer.invoke("desktop-agent:state", state);
     },
-    hidePanel: () => ipcRenderer.send("desktop-agent:hide"),
+    hidePanel: (toDashboard) => ipcRenderer.send("desktop-agent:hide", toDashboard === true),
     // The pointer is over a clear corner of the panel's window (true), or not.
     passClicks: (on) => ipcRenderer.send("desktop-agent:pass-clicks", on === true),
     getMicStatus: () => ipcRenderer.invoke("desktop-agent:mic-status"),

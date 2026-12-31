@@ -1736,3 +1736,28 @@ async def test_the_landing_reads_the_remote_address_of_the_tab_the_daemon_is_on(
     ctx = mod.build_context("k", _Sup(), hub)
     assert await ctx.landing_inward("http://nowhere.example/") is True
     assert asked == [("T-new", "nowhere.example")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [("act", "read_only"), ("read_only", "act"), ("act", "unknown"), ("read_only", "unknown")],
+)
+async def test_mode_changed_inside_window_lock_refuses_op(
+    monkeypatch: pytest.MonkeyPatch,
+    before: str,
+    after: str,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    monkeypatch.setattr(mod, "slot_app", lambda *_: "shop")
+    monkeypatch.setattr(mod, "app_browser_sites", lambda _: ())
+    monkeypatch.setattr(
+        mod.browser_sites,
+        "app_browser_mode",
+        lambda _: after if windows.window_lock("k").locked() else before,
+    )
+    resp = await mod.api_browser_op(_request({"op": "snapshot", "args": {}, "session_key": "k"}))
+    body = json.loads(resp.body)
+    assert body["code"] == "read_only_app" and "mode changed; try again" in body["error"]
+    assert not sup.calls

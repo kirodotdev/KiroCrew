@@ -5417,7 +5417,8 @@ click. The call runs after the steer RPC returns, so
 the backend already holds the steer when the rejection wakes the runner. A
 peer's, an app's, a channel's or an automation's steer leaves the card open,
 and so does a Shared Crew teammate's, who cannot decide approvals on the card
-either. A steer already consumed never settles a card opened after it, and a
+either. A hands-free phrase of the desktop agent (`meta.spoken`) leaves an approval card
+open and cancels only a question. A steer already consumed never settles a card opened after it, and a
 steer taken back after it was written leaves its card settled. The rejection
 covers the rest of the batch the card was in, and no later call: the group ends
 when the backend reports the steer read (`EVENT_STEER_CONSUMED`) and no call of
@@ -6355,7 +6356,8 @@ this sends no `preview` and opens at once. **A page over 300px tall is refused**
 `decision_card_checks.EVIDENCE_MAX`) before anything is saved, so there is no card and no draft, and the refusal says how
 tall it is and how much to take out. A drawing is measured in its picture, at a phone's width and at a computer's, on
 every open, the second one and one without `preview` too; `DRAWN_SLACK` (8px) allows for the other fonts of the person's
-browser. A drawing with no picture cannot be measured, so it opens and scrolls inside the card. A plain page is refused
+browser. The whole drawn card is measured there too, its question and answers laid out with the tray's sizes: over
+680px (`CARD_MAX`, the tray's `OPEN_MAX_H`) and the same 8px it is refused, and the refusal says what each part takes. A drawing with no picture cannot be measured, so it opens and scrolls inside the card. A plain page is refused
 by a height worked out from its lines, with 40px allowed (`PLAIN_SLACK`). Pictures, a chart and what the answers say
 have limits of their own and are not measured. A stored card is never measured again. Tests:
 `test_decision_card_picture.py`, `test_decision_card_height.py`.
@@ -6481,7 +6483,8 @@ roll nothing back: their change stays pending for the next write.
 **Real pictures.** `images` (1 to 4 of `{path, caption? ≤ 24 units}`, a caption on each from two on) shows real
 pictures, and an answer's `picture` may be a path too. The Bot's own tool process reads each file
 (`mcp_mate_decision_cards._read_picture`: an absolute path, first through the read gate a chat's pictures use,
-`hooks.safe_read_file_bytes_nolink`, then no link; 15 MB each, 20 MB a card), so the gateway gets bytes and never opens a path a Bot wrote.
+`hooks.safe_read_file_bytes_nolink`, then no link; 15 MB each, 20 MB a card; on a shared server the Bot's own stub
+reads it, `mcp_sent_file`, see [mcp](../../architecture/mcp.md), "Files a call names"), so the gateway gets bytes and never opens a path a Bot wrote.
 `decision_card_images.take` tells each by its first bytes, refuses one over 16 million pixels from its header (the Bot is
 told to shrink it first, and to what size), and writes it
 again as a WebP of at most 6 million pixels (1 million on an answer) and 4 MB, turned as its camera says, on white, with none
@@ -6975,6 +6978,12 @@ than 420) and the card on it, so the
 cards beside it move in the same frames; a card the row's end would cut scrolls the row,
 pushing the cards on its left to the left. On a narrow phone it stands centred, an edge of the card before and
 after it showing at 0.94; on a wider one the next card stands whole beside it (`phoneRow`, `phoneCentre`).
+An open card is at most 680 px high (`OPEN_MAX_H`) and stays under the page's title. Its share of the window follows the
+window's height (`openShare`): 62% up to 640 px, 85% from 800 px on, and evenly between.
+On a phone an open card keeps the window it opened in while the browser's bars come and go (`TrayStand.openHeight`), and
+takes the new one when the phone is turned or a keyboard makes the window shorter. A drawing with a `viewBox` that
+misses that room by a little is drawn up to a tenth smaller, never smaller than on the narrowest card (`CardScroll`), so
+it shows whole; past that, and in a card with no more room than a low window gives, it scrolls at its own size.
 In a window too short for a card's answers, such as a phone on its side, the card is 336 px high
 (`OPEN_ANSWERS_H`), over the page's title too. On a phone a switch to a card further away than
 the one beside slides the whole row through the cards between, each drawn as its open face
@@ -7119,8 +7128,8 @@ person unless the card marks an answer `recommended`; that answer is picked firs
 the name's room. The name keeps the chip's full width and wraps to two lines before it is
 cut; a screen reader reads the whole name. A stored card longer than
 the limits still draws and can be answered. An open card grows to at most
-`min(62vh, 540px)` and the room above the row, and scrolls inside with the answer row in
-view.
+680px, its share of the window (`openShare`) and the room above the row, and scrolls inside
+with the answer row in view.
 
 An answer goes to the card's own chat and Bot from any page, whether or not that chat is
 open: the `POST /api/chat` send above. The gateway answers only into a thread it holds, so a
@@ -7800,6 +7809,13 @@ not ownership evidence: only a canonical slot carrying the persisted
 as `research-notes`, and user-created canonical lookalikes such as
 `research-deadbeef`, are ordinary dashboard slots and retain remove-on-stop
 behavior.
+
+**`/goal` and the message limit.** `/goal` puts its own instructions around the goal and arms
+the loop without the authorizer, so it holds the message it built against the same
+`MAX_NUDGE_MESSAGE_CHARS`. Over it, no loop is armed, a goal that runs stays as it was, its
+stop file included, and the reply says how many characters to cut from the goal. A goal typed
+in a linked Slack thread gets this refusal in the thread too, unless replies to that thread are
+paused; the other `/goal` replies stay in the dashboard's chat.
 
 **AutoNudge owners** (`autonudge.py` and `autonudge_service/`): `AutoNudgeService`
 is defined in `autonudge.py`, which stays the import and patch surface — every name it
@@ -8671,7 +8687,7 @@ The turn's text loses kiro-cli's complete `[STEERING steer-…]` acks (`messagin
 - **What ends a queued message.** A `webhook_message` entry names its connection. It is dropped, never run, once that connection is removed, paused or expired, its app loses the grant or the chat or Bot it sends to (a person's Bot can take the id), the switch for all webhooks goes off, or a rotation stops the old secret at once (`dashboard/webhook_queue.py`). A pause, such a rotation and the switch each store a new `cut_at`, later than the one before even when the clock stepped back (`webhooks.next_cut`). An entry holds what those were when it was admitted (`webhookCut`, a `webhooks.cut_mark` read before the token is checked) and never runs once they are another value, also after the connection or the switch is on again. An app's grant and its target's owner are read at the drain only; each new message reads them too. The change drops at once in the process that makes it, and the queue drain asks the store again before each turn, which covers an expiry and another process's write. A store, a watch file or a Bot roster that cannot be read says nothing about an entry, so it neither runs nor goes (`webhook_queue.hold_unread`): it moves behind the rest of the queue, the chat gets one `webhook_message_waiting` notice, and the drain is tried again for about an hour (`RETRY_SECONDS`), then at the chat's next turn end. An app's grant that cannot be read is a grant it lost, because the grant's seal reads the same for both. A turn that already runs is not stopped.
 - **A waiting webhook message across a restart (`channel_servers.webhook_inbox`, off by default, read at gateway start).** Off, a queued message lives in the chat's queue in memory only and a restart loses it. On, `dashboard/webhook_inbox.py` keeps exactly the messages the route would answer `queued`: for a chat or Bot that exists and is busy (running, something queued, or something already waiting on disk), the admitted message (framed, cleaned, with its containment snapshot, chat key, transcript key and target) is written to the SQLite provider of `portable_events` (`webhooks/inbox.db`, hidden by the sandbox with the tokens; one account `webhooks:<chat key>` per chat, event type `kiro.webhook.message`, text compressed when the stored event would not fit 32 KiB) before the 202. A message whose turn starts at once, in an idle chat or a `new` one, is delivered as with the setting off. One an existing idle chat could not start is written the same way before the answer; one a `new` chat could not start (memory still being prepared, say) is taken back, the chat it opened is released, nothing is stored and the answer is 503 `try_again`. A write that fails, an inbox that is starting, could not open or has stopped answers 503 `try_again` (413 `too_large_to_keep` when the stored event does not fit) and keeps nothing; the 429 cap counts the chat's queue and what waits on disk together. One rule decides what runs: a stored message starts a turn only if nothing in `webhooks/inbox-drops.db` says it was dropped. A person's cancel of the webhook card (`chat_api/prompt_queue.py`) writes "dropped" for its id before the card goes, and a cancel whose write fails keeps the card and answers 503 `queue_cancel_not_saved`; a hard Stop (`chat_api/turn_stop.py`) notes a cutoff for the chat at the moment it empties the queue and writes it once the turn is stopped, and a Stop whose write fails still stops and answers `webhook_messages_not_cleared`. The rule is read right before each delivery, whoever held the row's lease, and read again in memory at the insert itself (`Origin.admit`, asked in `session_deliver._queue_entry` with nothing between), so a Stop or cancel during the delivery's awaits wins. A rewind that discards the queue marks its webhook cards dropped in memory and writes them at once. A drop store that cannot be read leaves the message waiting; it never counts as a failed delivery. Switched off, cancel and Stop have nothing to record; switched on but not open (starting, failed, or stopped at shutdown), they report not saved. A webhook card cannot be edited (`queue_edit_by_id` refuses gateway-prompt kinds), so there is no edit case. `dispatch_one` settles each chat's head: still in the chat's queue, it waits; its row is in the chat, it is acked once one `flush_slot_now` try puts it on disk (a gateway killed after the turn's start and before that save puts the row back from the turn-in-flight marker, which carries the message's id, or finds the row itself when it was too long for the marker and so was saved before the model got it, so the turn shows as interrupted and the message does not run again); dropped, or its connection removed, paused, expired or cut off since (its stored `cut` mark is no longer the current one), it is acked and never runs; its chat is closed, it is put in the bell with its whole text and then acked (`slot_close_handoff.tell_closed_chat`; a chat that is still closing, or whose file cannot be read this time, makes it wait; a message whose row the chat's file holds and a deleted chat ring nothing); otherwise it goes into the chat with its stored frame and snapshot (a turn, or the chat's one webhook card), unless the chat holds its row on disk or another chat has taken the key. A check that may pass later is retried and the row parked after `dispatch_one`'s limit. A gateway start removes the rows, inbox and account of every chat with nothing left waiting, and its drop records. Not in an LTS build.
 - **Manage, owner.** POST `/api/webhooks/tokens` with `target` (`{label, target, instruction?, require_signature?}`, signing off unless asked), and `/rotate` `{overlap_seconds?}` (0 to 3600), which keeps every other field and lets the old bearer and signing secret work for the overlap. Both are owner-only and answer the secret and `url` once. An expired connection is listed until it is removed or the next create prunes it; a rotate, or a PATCH that turns it on, is 409 `expired`. At most 100 connections, counted apart from the 20 one-shot tokens. GET `/api/webhooks` carries `url` (the one-shot address), `send_url` and each token's `target`, `instruction`, `created_by`, `expires_at`, `rotated_at` and `previous_until`. Every address is the gateway's as this caller reaches it (`origin.caller_origin`): `https` behind an HTTPS proxy on this computer.
-- **Manage, agent.** `/api/webhook-connections` (GET, POST, `/rotate`, `/remove`), strict internal routes behind the `webhook_connection` tool: a session makes connections to ITSELF only, for 1 to 720 hours (default 168), at most 5, and lists, rotates and removes only its own (409 `expired` for a rotate past the end). A Bot's own chat is stored as the Bot, not as the chat. A session with no dashboard chat of its own, a sub-agent, an app's turn, an Incognito or Temporary chat and a turn that does not follow the chat's own mode (`not_the_owners_turn`) are refused.
+- **Manage, agent.** `/api/webhook-connections` (GET, POST, `/rotate`, `/remove`), strict internal routes behind the `webhook_connection` tool: a session makes connections to ITSELF only, for 1 to 720 hours (default 168), at most 5, and lists, rotates and removes only its own (409 `expired` for a rotate past the end). A Bot's own chat is stored as the Bot, not as the chat. A session with no dashboard chat of its own, a sub-agent, an app's turn, an Incognito or Temporary chat and a turn that does not follow the chat's own mode (`not_the_owners_turn`) are refused. The chat's `list` tool shows the connections that send to it, and names this remove on the rows the session made ([channel-host](channel-host.md), "Webhook connections in `list`").
 - **Manage, app.** `ctx.webhook_connections`, for the app's own chats and Bots ([App Kit](app-kit-platform.md)).
 - **UI.** Settings > Webhooks (`WebhooksPanel.tsx`, `pages/webhooks/ConnectionDialogs.tsx`) holds the switch, the connections and the ten newest calls. Its Advanced button opens the Webhooks page for one-shot tokens, contexts and the full run history. Neither is behind a preview flag.
 

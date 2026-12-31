@@ -13,6 +13,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
+from kiro_crew.channel_host import chat_gone
 from kiro_crew.notifications.bus import (
     NotificationPayload,
     NotificationValidationError,
@@ -119,14 +120,14 @@ def _note(
     when = datetime.fromtimestamp(due, get_local_tz()[1]).strftime("%Y-%m-%d %H:%M %Z")
     params: dict[str, Any] = {"due": due, **({"text": text} if text else {})}
     meta: dict[str, Any] = {}
-    saved = chat_wakes.saved_meta(state, chat)
+    saved = chat_gone.saved_meta(state, chat)
     if bot_deleted:
         if not text:
             return None  # An event the deleted Bot subscribed to: nobody waits for it.
         title = "Wake-up of a deleted Bot"
         body = f"“{text}” was due {when}. Its Bot is deleted, so it cannot come."
         copy = "wake_bot_deleted"
-    elif chat_wakes.is_deleted(state, chat):
+    elif chat_gone.is_deleted(state, chat):
         if not text:
             return None  # An event the deleted chat subscribed to: nobody waits for it.
         title = "Wake-up of a deleted chat"

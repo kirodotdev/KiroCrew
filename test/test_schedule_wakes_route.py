@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from member_memory_helpers import make_request
 
-from kiro_crew.channel_host import inbox_worker, wake_receiver, wake_rights
+from kiro_crew.channel_host import chat_gone, inbox_worker, wake_receiver, wake_rights
 from kiro_crew.channel_host.wake_receiver import build
 from kiro_crew.dashboard.handlers import automation as handler
 from kiro_crew.portable_events.api import Fault
@@ -355,7 +355,7 @@ async def test_a_closed_chat_is_told_once_and_a_gone_chat_drops_it(
     monkeypatch.setattr(inbox_worker, "_receive", closed)
     monkeypatch.setattr(wake_rights, "event_follows", lambda inbox, event: None)
     gone = {"value": False}
-    monkeypatch.setattr(chat_wakes, "_is_gone", lambda state, chat, late: gone["value"])
+    monkeypatch.setattr(chat_gone, "is_gone", lambda state, chat, late: gone["value"])
     wakes = build(_orch(state), {"path": "w.db", "account": "a"})
     event = {"id": "sch_j_60", "type": "kiro.schedule.due", "data": {"text": "x", "due": 60.0}}
     # The fire's own send, as ``_fire`` makes it: an unsigned row settles only the send the
@@ -458,17 +458,17 @@ def test_a_chat_is_gone_only_when_surely_gone(
     log.root = tmp_path
     (tmp_path / "other.jsonl").write_text("{}\n")
     state = SimpleNamespace(conversation_log=log)
-    assert not chat_wakes._is_gone(SimpleNamespace(conversation_log=None), CHAT, 10**6)
-    assert not chat_wakes._is_gone(state, CHAT, 10)  # not long enough yet
-    assert chat_wakes._is_gone(state, CHAT, 10**6)  # transcript gone, others are there
+    assert not chat_gone.is_gone(SimpleNamespace(conversation_log=None), CHAT, 10**6)
+    assert not chat_gone.is_gone(state, CHAT, 10)  # not long enough yet
+    assert chat_gone.is_gone(state, CHAT, 10**6)  # transcript gone, others are there
     log.found = {CHAT.history: {"created_at": CHAT.born}}
-    assert not chat_wakes._is_gone(state, CHAT, 10**6)  # still the same chat
+    assert not chat_gone.is_gone(state, CHAT, 10**6)  # still the same chat
     log.found = {CHAT.history: {"created_at": "another beginning"}}
-    assert chat_wakes._is_gone(state, CHAT, 0)  # another chat took its name
+    assert chat_gone.is_gone(state, CHAT, 0)  # another chat took its name
     log.found, log.readable = {}, False
-    assert not chat_wakes._is_gone(state, CHAT, 10**6)  # cannot be read: kept
+    assert not chat_gone.is_gone(state, CHAT, 10**6)  # cannot be read: kept
     (tmp_path / f"{CHAT.history}.jsonl").write_text("{}\n")
-    assert not chat_wakes._was_deleted(state, CHAT.history)
+    assert not chat_gone.was_deleted(state, CHAT.history)
 
 
 @pytest.mark.asyncio
