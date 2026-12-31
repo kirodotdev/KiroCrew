@@ -2,7 +2,7 @@
 
 kiro-cli expands both forms in an MCP server's ``env`` when it reads the agent spec,
 and the agent materializer leaves every reference but the home/login names for that
-reader (``agent_materialization.mcp_sources._expand_env_values``). The third-party
+reader (``env_spec.expand_env_values``). The third-party
 harnesses that take Crew's ``session/new`` array start the server with what the
 element carries, so a reference reached the server as literal text and a server that
 reads a token or URL from it listed no tools. Measured against the real binaries:

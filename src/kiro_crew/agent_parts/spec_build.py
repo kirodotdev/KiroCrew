@@ -346,15 +346,14 @@ def _refresh_edition_servers(mcp: dict, extra_servers: dict[str, dict]) -> None:
     name as the user's and is left alone. *extra_servers* is
     :func:`_extra_mcp_servers`'s answer; standalone contributes {} (unchanged).
     """
-    from kiro_crew.mcp_provenance import EDITION_ENV_KEY, edition_env_record
+    from kiro_crew.mcp_provenance import edition_env_record, edition_owns, record_edition_env
 
     for name, extra_spec in extra_servers.items():
         extra_env = extra_spec.get("env")
         shipped_env = extra_env if isinstance(extra_env, dict) else {}
         if name not in mcp:
             mcp[name] = dict(extra_spec)
-            if shipped_env:
-                mcp[name][EDITION_ENV_KEY] = dict(shipped_env)
+            record_edition_env(mcp[name], shipped_env)
             continue
         entry = mcp[name]
         if not isinstance(entry, dict):
@@ -368,26 +367,27 @@ def _refresh_edition_servers(mcp: dict, extra_servers: dict[str, dict]) -> None:
         from kiro_crew.agent_spec_mcp_helpers import reconcile_edition_helper
 
         reconcile_edition_helper(entry, extra_spec, own_helper=False)
-        written_before = edition_env_record(entry)
-        entry.pop(EDITION_ENV_KEY, None)
-        if not shipped_env:
-            continue
+        before = edition_env_record(entry)
         user_env = entry.get("env")
+        if not shipped_env:
+            # A key the edition stopped shipping stays the rebuild's while untouched,
+            # so a later release that ships it again moves it.
+            record_edition_env(entry, [k for k in before if edition_owns(before, user_env, k)])
+            continue
         if user_env is None:
             entry["env"] = dict(shipped_env)
-            entry[EDITION_ENV_KEY] = dict(shipped_env)
+            record_edition_env(entry, shipped_env)
         elif isinstance(user_env, dict):
             merged = {**shipped_env, **user_env}
-            written: dict[str, Any] = {}
+            owned = [k for k in before if edition_owns(before, user_env, k)]
             for key, shipped in shipped_env.items():
-                if key not in user_env or (
-                    key in written_before and user_env[key] == written_before[key]
-                ):
+                if key not in user_env or key in owned:
                     merged[key] = shipped
-                    written[key] = shipped
+                    owned.append(key)
             entry["env"] = merged
-            if written:
-                entry[EDITION_ENV_KEY] = written
+            record_edition_env(entry, owned)
+        else:
+            record_edition_env(entry, ())
 
 
 def _prompt_path() -> Path:

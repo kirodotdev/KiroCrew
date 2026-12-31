@@ -38,6 +38,9 @@ from kiro_crew.env import (
     dedup_path,
     describe_search_path,
     emit_env,
+)
+from kiro_crew.env import expand_env_values as _expand_env_values
+from kiro_crew.env import (
     expand_spec_args,
 )
 from kiro_crew.mcp_cleanup import (
@@ -50,6 +53,7 @@ from kiro_crew.mcp_cleanup import (
     mcp_entry_names_launch,
     warn_invalid_disabled,
 )
+from kiro_crew.mcp_edition_seed import seed_edition_servers  # noqa: F401
 from kiro_crew.mcp_gateway.secret_uri import (
     routed_for_secret_reference,
     secret_reference_keys,
@@ -58,15 +62,16 @@ from kiro_crew.mcp_gateway.secret_uri import (
 from kiro_crew.mcp_provenance import (
     COPIED_KEY,
     DERIVED_KEY,
-    EDITION_ENV_KEY,
     MISSING_KEY,
     SOURCE_KEY,
     WITHHELD_KEY,
     asked_by_mount,
     command_is_ours,
+    follow_emitted_env,
     is_missing_mute,
     is_withheld_mute,
     record_derived,
+    record_edition_env,
     recorded_source,
     source_view,
     without_marker,
@@ -943,18 +948,14 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 # the store's own env keys win, but a same-named store entry
                 # must not drop the keys the server needs to run as shipped.
                 # Merged over the SHIPPED env, not the previous spec's, so a key
-                # the store's env leaves out drops out of the spec. The keys taken
-                # from the shipped env are recorded as the rebuild's own
-                # (EDITION_ENV_KEY), so they follow it when it changes.
+                # the store's env leaves out drops out of the spec; the shipped
+                # keys kept are recorded as the rebuild's own.
                 store_env = spec.get("env")
                 if name in edition_names and isinstance(store_env, dict):
                     shipped_env = edition_servers[name].get("env")
                     if isinstance(shipped_env, dict):
                         mcps[name]["env"] = {**shipped_env, **store_env}
-                        written = {k: v for k, v in shipped_env.items() if k not in store_env}
-                        mcps[name].pop(EDITION_ENV_KEY, None)
-                        if written:
-                            mcps[name][EDITION_ENV_KEY] = written
+                        record_edition_env(mcps[name], set(shipped_env) - set(store_env))
             else:
                 mcps[name] = {**spec, COPIED_KEY: True}
     # A stamp a user file carries (a hand copy of a rendered entry) is not
@@ -1112,40 +1113,6 @@ def reconcile_raw_key_tool_overrides(config: dict, sources: McpSources) -> None:
             alias_entry.pop("disabledTools", None)
 
 
-def seed_edition_servers(mcp: dict) -> None:
-    """Add each edition server *mcp* does not name yet, with the store's env for it.
-
-    Every spec ``build_agent_config`` builds is seeded here, so one derived from it
-    (a Bot's worker, research, the team lead) runs an edition server with the env
-    the user set on it in ``~/.kiro/crew/mcp.json``, by the rule the default spec's
-    store merge applies above: the store's keys win, and a shipped key the store
-    leaves out is kept. That env is emitted as :func:`resolve_mcp_servers` emits
-    the default spec's.
-
-    A store key holding a ``secret://`` reference is left out, so the shipped
-    value for it, if any, stands. The reference resolves only where the
-    MCP gateway starts the server for a session, and a spec several agents'
-    sessions run cannot know that: some are handed no gateway stub and would start
-    the server with the literal reference. The default spec's rebuild decides it
-    for that spec from its own routing.
-    """
-    pending = {n: s for n, s in agent_mod._extra_mcp_servers().items() if n not in mcp}
-    if not pending:
-        return
-    store = user_json.load_mcp_servers(agent_mod._user_dir() / "mcp.json", settled=True)
-    for name, shipped in pending.items():
-        entry = dict(shipped)
-        own = store.get(name)
-        store_env = own.get("env") if isinstance(own, dict) else None
-        if isinstance(store_env, dict):
-            vaulted = secret_reference_keys(store_env)
-            user_env = {k: v for k, v in store_env.items() if k not in vaulted}
-            shipped_env = shipped.get("env")
-            merged = {**(shipped_env if isinstance(shipped_env, dict) else {}), **user_env}
-            entry["env"] = emit_env(_expand_env_values(merged, server=name))
-        mcp[name] = entry
-
-
 def _gateway_routed_names() -> frozenset[str]:
     """The servers the running MCP gateway starts for this agent; empty on any failure.
 
@@ -1297,17 +1264,6 @@ def withheld_servers_now_routed() -> bool:
     return any(routed_for_secret_reference(n, routed) for n in withheld)
 
 
-def _expand_env_values(env: dict, *, server: str | None = None) -> dict:
-    """A copy of *env* with home/login names expanded in its values.
-
-    The same rule ``expand_spec_args`` applies to ``args``; any other ``${VAR}``
-    stays literal for whichever reader expands it. *env* is not mutated: it is
-    often a source config's own dict.
-    """
-    keys = list(env)
-    return dict(zip(keys, expand_spec_args([env[k] for k in keys], server=server)))
-
-
 def _resolve_spec_command(
     cmd: str,
     env: dict | None,
@@ -1350,6 +1306,7 @@ def emit_mcp_entry(
         # A declared PATH replaces the child's PATH, so emit its full effective
         # value. Both helpers return copies: the source's env must stay intact.
         merged["env"] = emit_env(_expand_env_values(spec_env, server=server))
+        follow_emitted_env(merged, spec_env)
     return merged, searched
 
 

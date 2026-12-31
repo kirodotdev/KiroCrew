@@ -361,6 +361,17 @@ def expand_spec_args(args: Any, *, server: str | None = None) -> Any:
     ]
 
 
+def expand_env_values(env: dict, *, server: str | None = None) -> dict:
+    """A copy of *env* with home/login names expanded in its values.
+
+    The same rule :func:`expand_spec_args` applies to ``args``; any other ``${VAR}``
+    stays literal for whichever reader expands it. *env* is not mutated: it is
+    often a source config's own dict.
+    """
+    keys = list(env)
+    return dict(zip(keys, expand_spec_args([env[k] for k in keys], server=server)))
+
+
 def windows_twin_fills(source: Mapping[str, str]) -> dict[str, str]:
     """The ``HOME``/``USER`` values *source* lacks, read from their Windows twins.
 

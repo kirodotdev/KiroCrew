@@ -224,10 +224,14 @@ An edition server's shipped `env` can name a versioned install folder, and the
 rebuild refreshes the spec on top of itself, so a value it wrote cannot be told
 from one the user set by looking at it. `"x-kirocrew-edition-env"`
 (`mcp_provenance.EDITION_ENV_KEY`) records each env key the rebuild took from the
-shipped env and the value it wrote (`agent_parts/spec_build.py`,
-`_refresh_edition_servers`, and the store merge in `mcp_sources.py`). The next
-refresh gives a key whose value still matches its record the current shipped
-value; an edited value drops out of the record and is kept from then on. An
+shipped env and a SHA-256 digest of the value it wrote, never the value, which
+can be a credential (`agent_parts/spec_build.py`, `_refresh_edition_servers`;
+the seed in `mcp_edition_seed.py`; the store merge in
+`mcp_sources.py`). Emission expands a value, so the record follows it onto the
+emitted value. The next refresh gives a key whose value still matches its digest
+the current shipped value; an edited value drops out of the record and is kept
+from then on, and a key the edition stops shipping stays recorded while it is
+untouched. An
 entry with no record (one an older build wrote) keeps every stored value. Like
 the other keys it is not launch input (`mcp_cleanup.NOT_LAUNCH_KEYS`,
 `session_mcp._NATIVE_INERT_KEYS`), the alias comparison and the dashboard's view

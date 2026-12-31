@@ -1051,8 +1051,10 @@ Wired sites:
   lacks, replaces a shipped key whose value is still the one an earlier
   rebuild wrote there (the entry's `x-kirocrew-edition-env` record,
   `mcp_provenance.EDITION_ENV_KEY`, which names each env key the rebuild took
-  from the shipped env and the value it wrote; the store merge in
-  `mcp_sources.py` records the shipped keys it keeps too), so a path into a
+  from the shipped env with a SHA-256 digest of the value it wrote, never the
+  value; the seed (`mcp_edition_seed.py`) and the store merge
+  in `mcp_sources.py` record the shipped keys they keep, and emission moves the
+  record onto the expanded value), so a path into a
   removed install follows the edition to the new one, keeps any other value the
   user set (an entry with no record keeps every stored value), and keeps its
   other keys. The record is Kiro Crew bookkeeping: it is not launch input
