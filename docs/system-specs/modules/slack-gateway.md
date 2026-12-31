@@ -133,8 +133,11 @@ it rewrites, and then for the end of the server's start (`_server_start_over`, s
 that start failed, and not when a stop ended it): it walks every skill folder on worker
 threads, and beside the steps before the first page it took 0.08 s from that page with 20
 chats and 0.11 s with 2,500 (M2 Mac). Neither READY nor the page waits for that sync, which on
-a version's first start still copies every skill then. A session does: an agent process reads
-the skill folders once, as it starts, and a session's first prompt lists them once. So
+a version's first start still copies every skill then. A whole-install export and a Replace
+import shield-wait on the same gateway-owned task after authentication, owner authorization,
+and archive validation, so cancelling the request cannot cancel the sync. A memory-only
+export, Merge import and preview do not wait. A session does: an agent process reads the
+skill folders once, as it starts, and a session's first prompt lists them once. So
 `_init_services` hands the sync to `SessionManager.hold_starts_for`, and `get_or_create`,
 `get_subagent_runtime` and `start_pool` let nothing start before it is done, for 20 s at most
 (`_START_HOLD_SECS`); a sync that takes longer costs one such wait, and a warning.
