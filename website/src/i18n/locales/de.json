@@ -23809,7 +23809,7 @@
       "context_selection_too_long": "Auswahl ausgelassen: zu viel Text",
       "context_leave_out": "{{name}} weglassen",
       "live_voice_not_ready": "Das Live-Gespräch ist nicht eingerichtet.",
-      "live_voice_no_permission": "Dieses AWS-Profil braucht bedrock:InvokeModel.",
+      "live_voice_no_permission": "Gib diesem AWS-Profil Zugriff auf Amazon Bedrock (bedrock:InvokeModel).",
       "live_voice_no_answer": "Drücke „Erneut versuchen“ oder schalte das Live-Gespräch unter Einstellungen → Computer Use aus.",
       "live_voice_account_waits": "Dein AWS-Profil antwortet noch nicht. Wenn es nach einer Anmeldung fragt, melde dich an und drücke dann „Erneut versuchen“."
     },

@@ -24889,7 +24889,7 @@
       "context_selection_too_long": "Выделение исключено: текст велик",
       "context_leave_out": "Не отправлять: {{name}}",
       "live_voice_not_ready": "Живой разговор не настроен.",
-      "live_voice_no_permission": "Этому профилю AWS нужно разрешение bedrock:InvokeModel.",
+      "live_voice_no_permission": "Дай этому профилю AWS доступ к Amazon Bedrock (bedrock:InvokeModel).",
       "live_voice_no_answer": "Нажми «Повторить» или выключи живой разговор в разделе «Настройки → Computer Use».",
       "live_voice_account_waits": "Профиль AWS пока не отвечает. Если он просит войти, войди и нажми «Повторить»."
     },

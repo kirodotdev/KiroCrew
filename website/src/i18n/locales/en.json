@@ -10343,7 +10343,7 @@
       "context_selection_too_long": "Selection left out: text too large",
       "context_leave_out": "Leave out {{name}}",
       "live_voice_not_ready": "Live conversation isn’t set up.",
-      "live_voice_no_permission": "This AWS profile needs bedrock:InvokeModel.",
+      "live_voice_no_permission": "Give this AWS profile access to Amazon Bedrock (bedrock:InvokeModel).",
       "live_voice_no_answer": "Press Retry, or turn off Live conversation in Settings → Computer Use.",
       "live_voice_account_waits": "Still waiting for your AWS profile. If it asks you to sign in, do that, then press Retry."
     },

@@ -6262,7 +6262,7 @@
       "service": "服务",
       "region": "区域",
       "credential_source": "凭证来源",
-      "aws_account": "AWS 账号",
+      "aws_account": "AWS 账户",
       "provider_default": "（服务方默认值）",
       "unresolved_account": "无法解析",
       "billing_notice": "这是付费 AWS 服务。",
@@ -23269,7 +23269,7 @@
       "context_selection_too_long": "未附上所选内容：文字太多",
       "context_leave_out": "不附带 {{name}}",
       "live_voice_not_ready": "实时对话尚未设置好。",
-      "live_voice_no_permission": "此 AWS 配置文件需要 bedrock:InvokeModel 权限。",
+      "live_voice_no_permission": "请为此 AWS 配置文件授予 Amazon Bedrock 的访问权限（bedrock:InvokeModel）。",
       "live_voice_no_answer": "按“重试”，或在“设置 → Computer Use”中关闭实时对话。",
       "live_voice_account_waits": "仍在等待你的 AWS 配置文件。如果它要求登录，请先登录，再按“重试”。"
     },

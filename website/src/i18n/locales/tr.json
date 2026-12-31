@@ -23859,7 +23859,7 @@
       "context_selection_too_long": "Seçim eklenmedi: metin çok büyük",
       "context_leave_out": "{{name}} eklenmesin",
       "live_voice_not_ready": "Canlı konuşma ayarlanmamış.",
-      "live_voice_no_permission": "Bu AWS profilinin bedrock:InvokeModel iznine ihtiyacı var.",
+      "live_voice_no_permission": "Bu AWS profiline Amazon Bedrock erişimi verin (bedrock:InvokeModel).",
       "live_voice_no_answer": "“Yeniden dene” düğmesine basın veya Ayarlar → Bilgisayar Kullanımı’nda canlı konuşmayı kapatın.",
       "live_voice_account_waits": "AWS profiliniz henüz yanıt vermedi. Oturum açmanızı isterse oturum açın, sonra “Yeniden dene” düğmesine basın."
     },

@@ -23269,7 +23269,7 @@
       "context_selection_too_long": "선택 영역 제외: 텍스트가 너무 많음",
       "context_leave_out": "{{name}} 제외",
       "live_voice_not_ready": "실시간 대화가 설정되지 않았습니다.",
-      "live_voice_no_permission": "이 AWS 프로필에는 bedrock:InvokeModel 권한이 필요합니다.",
+      "live_voice_no_permission": "이 AWS 프로필에 Amazon Bedrock 액세스 권한(bedrock:InvokeModel)을 부여하세요.",
       "live_voice_no_answer": "‘다시 시도’를 누르거나 설정 → 컴퓨터 사용에서 실시간 대화를 끄세요.",
       "live_voice_account_waits": "아직 AWS 프로필의 응답을 기다리고 있습니다. 로그인하라고 하면 로그인한 뒤 ‘다시 시도’를 누르세요."
     },

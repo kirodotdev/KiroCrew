@@ -497,6 +497,7 @@ class DesktopAgent:
 
     def payload_from(self, facts: Facts) -> dict[str, Any]:
         """The ``State`` for *facts*. Never raises."""
+        from kiro_crew import speech_providers
         from kiro_crew.dashboard.desktop_routine import due_soon  # not at each start
 
         available, reason = True, ""
@@ -514,7 +515,10 @@ class DesktopAgent:
             "duplex_voice": facts.duplex_voice,
             "voice_converses": facts.voice_converses,
             "voice_forgotten": self.voice_forgotten,
-            "voice_consent": self.voice_consent,
+            # No voice but core's own runs on that confirmation, and dictation does not either.
+            "voice_consent": (
+                self.voice_consent if facts.duplex_voice == speech_providers.DUPLEX_BUILTIN else 0
+            ),
             "voice_input": facts.voice_input,
             "routine_due": available
             and facts.preview
