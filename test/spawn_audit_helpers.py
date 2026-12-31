@@ -1504,6 +1504,16 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # shell or cwd, stdin DEVNULL, a 2 s timeout. Its output is parsed for two
         # keys and never run. Nothing from a request or an agent reaches it.
         "http_proxy.py::_macos_pac_script_url",
+        # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run`` (attr
+        # ``run`` on base ``asyncio``). ``_remove_slug_things``, nested in
+        # ``_delete_crew_member``, calls ``asyncio.run(page_refresh.strict_jobs(crons))``
+        # to list the cron store from its worker thread. Read: its body names no
+        # ``subprocess``, ``os.fork``, ``os.exec``, ``os.spawn``, ``os.posix_spawn`` or
+        # ``os.system`` call. Run: a delete under an audit hook for those events
+        # records none while the record's worker runs, and records the one a control
+        # puts there. With this line the scan no longer flags a spawn added to that
+        # function later.
+        "dashboard/agent_admin/crew_removal.py::_remove_slug_things",
     }
 )
 
