@@ -798,9 +798,16 @@ def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provid
 
 
 def _close_settled_sign_in_cards(state: "DashboardState", slot: "_ChatSlot", provider: Any) -> None:
-    """Complete the card of each sign-in attempt the report settled that no card took yet."""
+    """Complete the card of each sign-in attempt the report settled that no card took yet.
+
+    A settle no card can take stays open and is tried again at the next draw or
+    report change, so only one a card took clears the rejected-banner record.
+    """
     for name, attempt in open_sign_in_settles(slot, provider):
-        if _mark_mcp_oauth_completed(state, slot, name, success=True, up_to=attempt):
+        if _mark_mcp_oauth_completed(
+            state, slot, name, success=True, up_to=attempt, forget_rejection=False
+        ):
+            forget_mcp_banner(slot, _redact_acp_string(name))
             sign_in_settle_taken(slot, provider, name, attempt)
 
 
@@ -1289,6 +1296,7 @@ def _mark_mcp_oauth_completed(
     error: str = "",
     *,
     up_to: int | None = None,
+    forget_rejection: bool = True,
 ) -> bool:
     """Patch the most recent open mcp_oauth banner for ``server_name`` to a terminal state.
 
@@ -1296,10 +1304,11 @@ def _mark_mcp_oauth_completed(
     sign-out is announced again even when its rejection reads the same. With
     *up_to*, the settled sign-in attempt, a card drawn for a newer attempt is
     not touched (``mcp_sign_in_cards.sign_in_card_may_close``). True when a card
-    was patched.
+    was patched. ``forget_rejection=False`` leaves the rejected-banner record to
+    the caller.
     """
     safe_name = _redact_acp_string(server_name)
-    if success:
+    if success and forget_rejection:
         forget_mcp_banner(slot, safe_name)
     target: dict | None = None
     newer_completed = False

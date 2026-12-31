@@ -728,6 +728,19 @@ class TestChangeHookPublishes:
         assert set(report.sign_in_attempts.current) <= tracked
         assert set(report.sign_in_attempts.settled) <= tracked
 
+    def test_a_settle_no_card_can_take_leaves_the_rejection_record_alone(self):
+        """Retried at each change, it must not re-announce an unchanged rejected link."""
+        slot, _, report, acp = self._watched()
+        report.fold_frame(_oauth_frame("notion"))
+        self._card(slot, "notion", acp, failed=True, rejected_url=True)
+        report.fold_frame(_status_frame("notion", "connected"))
+        report.fold_frame(_auth_failed_frame("notion"))  # signed out again
+        slot._mcp_banner_shown["notion"] = ("session", 1, "text")
+
+        report.fold_frame(_status_frame("other", "connected"))
+
+        assert "notion" in slot._mcp_banner_shown
+
     def test_a_name_the_report_normalises_still_closes_its_own_card(self):
         slot, _, report, acp = self._watched()
         report.fold_frame(_oauth_frame("Team  Docs"))
