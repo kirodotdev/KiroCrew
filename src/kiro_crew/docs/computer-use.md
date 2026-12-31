@@ -1240,7 +1240,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   with the same Stop and pause as a request of yours, and says which routine it is. It works in the app itself. Every
   click and keystroke asks you first, and waits ten minutes for you. With no answer that run ends, and the Schedule page
   says so. A question about a command or a file edit stays open instead, and the routine goes on when you press **Allow**.
-  The Schedule page shows that run as failed while it waits for you, and how it went once it is over.
+  The Schedule page shows that run as failed while it waits for you, and how it went once it is over. One that is done after
+  all counts as done: a routine for one time is over then, and one that was paused after failures runs again at its times.
   With Claude Code as the harness, one about a command waits ten minutes too. An open question holds back only the same routine:
   others run when they are due, and the panel then shows the question again. A routine that is paused at its question holds the others back until you press **Resume** or **Stop**. After you stop such a routine, answer the question on the chat page.
   If you press **Allow** while another routine works, the command runs, but clicks and typing have to wait until that one is over.

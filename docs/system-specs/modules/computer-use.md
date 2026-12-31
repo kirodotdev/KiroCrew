@@ -10334,12 +10334,20 @@ that a teammate gets of that row (`host_sandbox_refusal.NON_OWNER_TEXT`), since 
 why stays in the chat for the owner. A card that got a No, also by
 the chat page's Stop, which answers it so, or that something closed, the open one or a further one, leaves the run failed with "A step was not
 allowed. Its chat says how it went from there." (`deferred_approvals.let_go` counts it on the chat, so none is missed
-between two looks). A step refused while its turn waits is as in any run: the agent's last words say so. While the card still waits in the chat of a run that ended, because
+between two looks). For a plain No to a card that outlived its turn no turn starts, and the agent's last words say that the
+card waits, so the chat, and the panel with it, ends on "Not done: you did not allow the step that was waiting."
+in the chat's reply language, which the name of its routine decides when nobody has written in the chat yet (`approval_news.tell_rejected`, `desktop_replies.not_allowed`). It is said once for several cards, also for a request that is no routine, but not once a newer request or run is what the panel shows. A step refused while its turn waits is as in any run: the agent's last words say so. While the card still waits in the chat of a run that ended, because
 Computer Use was turned off, the line stays; when the run ended because its helpers could not be read, the row says that
-instead. A line that a full disk kept from being written is tried again every 30 s (`_RETRY_SECS`), and the end of the run keeps the time it had at the first try, so the list has it before a run that ended in between. A gateway that ends meanwhile takes the card and the run with it and files
-nothing more (`interrupted_job_turns._stop_began`), so the two lines before the end are worded to be true then, too. Only the history says so: the job keeps the
-failure that the open card counted until its next run, with an auto-pause that it brought, and a one-time routine stays
-paused. A sub-agent's card has the sub-agent's own time. While only sub-agents still work the person can ask for something else in the field, which joins the
+instead, also when another request went before it or came right after (`Hold.was_lost`). A line that a full disk kept from being written is tried again every 30 s (`_RETRY_SECS`), and the end of the run keeps the time it had at the first try, so the list has it before a run that ended in between. A gateway that ends meanwhile takes the card and the run with it and files
+nothing more (`interrupted_job_turns._stop_began`), so the two lines before the end are worded to be true then, too. **A run that is done after all is its job's outcome too**
+(`CronService.take_later_success`): the failure that the open card counted is taken back, with an auto-pause that it brought, the next run is counted from its
+end, and nobody reads the new state before it is on disk; a
+one-time routine is removed, as after a run that is done at once, so it is not done twice. Only while the job is as that
+run left it: after a newer run, going or over, an edit, or a pause or a resume by hand, the job stays as it is and only
+the history says it. So it does after any other end, also one that a line of Kiro Crew's own says (a row whose
+`ending` is `not-done` or `needs-you` is a failure, late or not). The history is written first and waits for nothing
+else. While the jobs file, or a grant that a removal ends, cannot be read or written, the job's part is tried again every
+30 s with the end's own time, up to the job's next run. A jobs file that somebody moved away is not written back. A sub-agent's card has the sub-agent's own time. While only sub-agents still work the person can ask for something else in the field, which joins the
 run. From then on it is theirs (`run_mode.taken_over`): off the routine's Trust. A failure is as any other: it counts toward the job's auto-pause
 and tells the person as any job's does. The job's `timeout_secs` ends the run as a Stop does.
 
