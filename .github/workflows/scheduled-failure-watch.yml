@@ -102,6 +102,7 @@ on:
       - "Fork PR Label"
       - "Harness Smoke Weekly"
       - "KAS Node Watch"
+      - "KAS Real Engine (nightly)"
       - "Memory Benchmark (nightly)"
       - "Merge Queue Ruleset Audit"
       - "Nightly Build"
