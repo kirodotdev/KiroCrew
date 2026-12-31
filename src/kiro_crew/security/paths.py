@@ -1359,8 +1359,22 @@ def read_gate_disk_targets() -> ReadGateDiskTargets:
             names = os.listdir(root)
         except (FileNotFoundError, NotADirectoryError):
             names = []
-        targets.update(os.path.join(root, n) for n in names if n.casefold().endswith(".tmp"))
+        for name in names:
+            child = os.path.join(root, name)
+            # Only the child itself is refused, so a ``.tmp`` folder is not walked.
+            if name.casefold().endswith(".tmp") and _is_file_or_gone(child):
+                targets.add(child)
     return ReadGateDiskTargets(tuple(sorted(targets)), tuple(sorted(artifact_parents)))
+
+
+def _is_file_or_gone(path: str) -> bool:
+    """Whether *path* is not a folder: a file, a link to one, or gone. Other errors raise."""
+    import stat as _stat
+
+    try:
+        return not _stat.S_ISDIR(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
 
 
 def _machine_token_targets_on_disk() -> tuple[str, ...]:

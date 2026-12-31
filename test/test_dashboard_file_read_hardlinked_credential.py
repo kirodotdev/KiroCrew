@@ -511,22 +511,22 @@ def test_a_scan_that_does_not_finish_in_time_is_unavailable(tmp_path, monkeypatc
 
 
 def test_scans_stalled_in_every_slot_make_the_next_file_unavailable(tmp_path, monkeypatch):
+    # The one slot is held, as by a scan stalled on a mount: the next file gets no scan.
     import threading
 
     stalled = _StalledScan(monkeypatch)
-    monkeypatch.setattr(sandbox_aliases, "_ALIAS_SCAN_SLOTS", threading.BoundedSemaphore(1))
-    monkeypatch.setattr(sandbox_aliases, "_ALIAS_SCAN_DEADLINE_SECS", 0)
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(sandbox_aliases, "_ALIAS_SCAN_SLOTS", slots)
+    assert slots.acquire(blocking=False)
     alias = _hard_linked_notes(tmp_path)
     try:
         with pytest.raises(sandbox_aliases.AliasCheckUnavailable):
-            _refused(alias)  # past its deadline, still holding the one slot
-        assert stalled.entered.wait(30), "the first scan never started"
-        with pytest.raises(sandbox_aliases.AliasCheckUnavailable):
-            _refused(alias)  # no slot left: answered without a scan
+            _refused(alias)
     finally:
+        slots.release()
         stalled.finish()
 
-    assert len(stalled.workers) == 1
+    assert stalled.workers == []
 
 
 def test_a_scan_thread_that_cannot_start_gives_its_slot_back(tmp_path, monkeypatch):
@@ -646,3 +646,18 @@ def test_a_scan_told_to_stop_lists_nothing_more(monkeypatch):
     stop.set()
 
     assert sandbox_aliases._alias_scan((1, 2), "notes-link.md", stop) is True
+
+
+def test_a_folder_ending_in_tmp_under_the_scratch_root_is_not_walked(
+    tmp_path, monkeypatch, only_the_test_home
+):
+    from kiro_crew.config import paths as config_paths
+
+    scratch = tmp_path / "elsewhere" / "scratch"
+    monkeypatch.setattr(config_paths, "scratch_root_override_path_hint", lambda: scratch)
+    output = scratch / "build.tmp" / "output"
+    output.parent.mkdir(parents=True)
+    output.write_text("ordinary")
+    os.link(output, tmp_path / "output-link")
+
+    assert _refused(tmp_path / "output-link") is False
