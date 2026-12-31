@@ -249,8 +249,11 @@ def test_plain_port_stop_never_consults_the_lock(host, sel_rec, capsys, monkeypa
     monkeypatch.setattr(cli_server, "lock_holder", unexpected)
     # The desktop-app check is the one lock read; the port stop itself makes none.
     monkeypatch.setattr(cli_server, "_config_dir_owner", lambda port=None: None)
+    monkeypatch.setattr(platform_compat, "get_process_start_id", lambda pid: "1")
     cli_server._stop(5476)
-    assert host["signals"] == [("pid", 4242, signal.SIGTERM)]
+    # A Windows host has no SIGCONT.
+    signals = [signal.SIGTERM, *([signal.SIGCONT] if platform_compat.IS_POSIX else [])]
+    assert host["signals"] == [("pid", 4242, sig) for sig in signals]
 
 
 @pytest.mark.parametrize(
