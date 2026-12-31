@@ -706,10 +706,12 @@ class TestRunScriptHook:
         # A real hook starts pwsh 7, which expands the machine PSModulePath's
         # %ProgramFiles% entry from the hook's own environment. With the four names
         # kept, the hook sees the parent's values, no %ProgramFiles% entry is left
-        # unexpanded, and the Program Files module folder is there exactly when the
+        # unexpanded, and the Program Files module folder is there whenever the
         # machine PSModulePath in the registry lists it. The hook gets no
-        # PSModulePath, so pwsh builds it from that registry value. Only the hook
-        # starts an interpreter; the reference is read here, in-process.
+        # PSModulePath, so pwsh starts from that registry value; a PowerShell
+        # configuration file may add the folder too, so a registry that omits it
+        # proves nothing either way. Only the hook starts an interpreter; the
+        # reference is read here, in-process.
         # The probe goes as -EncodedCommand: no script file for a signing policy to
         # refuse, and no character that cmd.exe would read. It writes UTF-8, so a
         # non-ASCII account name reads back as it was sent on any console code page.
@@ -778,7 +780,8 @@ class TestRunScriptHook:
         for name, value in seeded.items():
             assert f"[{value}]" in result.stdout, (name, result.stdout)
         assert "unexpanded_programfiles=0" in seen, result.stdout
-        assert f"programfiles_entry={listed}" in seen, (result.stdout, machine_path)
+        if listed:
+            assert "programfiles_entry=True" in seen, (result.stdout, machine_path)
 
     def test_subprocess_env_caps_context_on_all_events(self):
         from kiro_crew.hooks import _hook_subprocess_env
