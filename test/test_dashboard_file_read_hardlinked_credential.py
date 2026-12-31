@@ -661,3 +661,121 @@ def test_a_folder_ending_in_tmp_under_the_scratch_root_is_not_walked(
     os.link(output, tmp_path / "output-link")
 
     assert _refused(tmp_path / "output-link") is False
+
+
+@pytest.mark.asyncio
+async def test_a_second_name_of_a_refused_file_is_refused_without_being_opened(
+    tmp_path, monkeypatch, mock_sel, signing_key
+):
+    # Closing any descriptor of a file drops this process's record locks on it, so a
+    # second name of a database the gateway holds open must not be opened at all.
+    from kiro_crew.dashboard import handlers
+
+    alias = tmp_path / "hl_key"
+    os.link(signing_key, alias)
+
+    def no_open(path):
+        raise AssertionError(f"opened {path}")
+
+    monkeypatch.setattr(handlers.files, "_open_rb_nofollow", no_open)
+
+    status, body = await _read(alias)
+
+    assert status == 400, body
+
+
+def _settle(*folders) -> None:
+    # Back-date each folder so its listing counts as settled and can be kept.
+    for folder in folders:
+        os.utime(folder, (1_000_000_000, 1_000_000_000))
+
+
+def test_a_second_read_reuses_the_listings_of_settled_refused_folders(
+    tmp_path, monkeypatch, only_the_test_home
+):
+    ssh = only_the_test_home / ".ssh"
+    units = [ssh / f"unit{index}" for index in range(3)]
+    for unit in units:
+        unit.mkdir(parents=True)
+        (unit / "rows").write_text("x")
+    _settle(ssh, *units)
+    alias = _hard_linked_notes(tmp_path)
+    assert _refused(alias) is False
+    listed = []
+    real_listdir = os.listdir
+
+    def counting(path="."):
+        listed.append(str(path))
+        return real_listdir(path)
+
+    monkeypatch.setattr(sandbox_aliases.os, "listdir", counting)
+
+    assert _refused(alias) is False
+    assert not [p for p in listed if p.startswith(str(ssh))]
+
+
+def test_a_new_name_in_a_kept_folder_is_still_found(tmp_path, only_the_test_home):
+    ssh = only_the_test_home / ".ssh"
+    unit = ssh / "unit"
+    unit.mkdir(parents=True)
+    _settle(ssh, unit)
+    alias = _hard_linked_notes(tmp_path)
+    assert _refused(alias) is False  # the folder's listing is kept now
+
+    os.link(alias, unit / "planted")  # the folder changes, so its listing is read again
+
+    assert _refused(alias) is True
+
+
+def test_a_folder_changed_just_now_is_not_kept(tmp_path, monkeypatch, only_the_test_home):
+    ssh = only_the_test_home / ".ssh"
+    ssh.mkdir()
+    (ssh / "known_hosts").write_text("x")
+    alias = _hard_linked_notes(tmp_path)
+    assert _refused(alias) is False
+
+    assert (os.stat(ssh).st_dev, os.stat(ssh).st_ino) not in sandbox_aliases._LISTINGS
+
+
+def _volume_is_case_sensitive(folder) -> bool:
+    probe = folder / "case-probe"
+    probe.write_text("x")
+    try:
+        return not (folder / "CASE-PROBE").exists()
+    finally:
+        probe.unlink()
+
+
+def test_a_hard_link_to_a_case_variant_of_a_refused_name_is_refused(tmp_path, only_the_test_home):
+    # The name gate folds case, so ``~/.NPMRC`` is refused as ``~/.npmrc`` is.
+    if not _volume_is_case_sensitive(only_the_test_home):
+        pytest.skip("needs a case-sensitive volume")
+    alias = _link_out(only_the_test_home / ".NPMRC", tmp_path)
+
+    assert _refused(alias) is True
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX directory modes that bind the test's own user",
+)
+def test_an_unlistable_fixed_wsl_users_folder_refuses_a_multi_linked_file(
+    tmp_path, monkeypatch, only_the_test_home
+):
+    from kiro_crew import sandbox_probe
+    from kiro_crew.security import paths_wsl_profiles
+
+    users = tmp_path / "mnt" / "c" / "Users"
+    users.mkdir(parents=True)
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: True)
+    monkeypatch.setattr(paths_wsl_profiles, "_WSL_WINDOWS_USERS", str(users))
+    alias = _hard_linked_notes(tmp_path)
+    assert _refused(alias) is False  # listable: nothing is missing
+
+    users.chmod(0o311)
+    try:
+        refused = _refused(alias)
+    finally:
+        users.chmod(0o755)
+
+    assert refused is True

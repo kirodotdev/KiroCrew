@@ -50,6 +50,7 @@ def read_gate_disk_targets() -> ReadGateDiskTargets:
     profiles, drives, fenced = resolved.wsl_profiles
     if fenced:
         raise OSError(f"the Windows profiles under {fenced[0]} could not be listed")
+    _refuse_unlisted_fixed_users_folder()
     wsl_roots = [root for p, real in profiles for root in (p, real)]
     wsl_roots += [root for p, real, _reals in drives for root in (p, real)]
     # The gate anchors a profile-folder row under its folder as configured and as found,
@@ -98,6 +99,28 @@ def read_gate_disk_targets() -> ReadGateDiskTargets:
             if name.casefold().endswith(".tmp") and _is_file_or_gone(child):
                 targets.add(child)
     return ReadGateDiskTargets(tuple(sorted(targets)), tuple(sorted(artifact_parents)))
+
+
+def _refuse_unlisted_fixed_users_folder() -> None:
+    """Raise when the fixed WSL users folder is there but cannot be listed.
+
+    The profile listing answers such a folder with no profiles and does not fence it, so
+    the targets under its profiles would be missing without a refusal. Off WSL, or with
+    no such folder, nothing is checked.
+    """
+    from kiro_crew.sandbox_probe import is_wsl  # call time: patched by tests
+
+    if not is_wsl():
+        return
+    from kiro_crew.security import paths_wsl_profiles
+
+    users = paths_wsl_profiles._WSL_WINDOWS_USERS
+    try:
+        os.listdir(users)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except OSError as exc:
+        raise OSError(f"the Windows profiles under {users} could not be listed") from exc
 
 
 def _is_file_or_gone(path: str) -> bool:
