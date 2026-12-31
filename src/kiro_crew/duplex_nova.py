@@ -6,6 +6,9 @@ AWS account the owner confirmed: the profile and region are the grant's (``aws_c
 which stays in this file, and each sentence goes back as "read this". ``dashboard.duplex_voice``
 plays only what is the agent's sentence, so a model that does otherwise is not heard.
 
+A conversation, where the model answers by itself, is another model and another session:
+``duplex_nova_conversation``, on the account check and the stream of this file.
+
 The stream is HTTP/2 with signed events. It runs on ``awscrt`` and the event classes of
 ``amazon-transcribe``, which the ``voice-aws`` extra brings for Amazon Transcribe. They are
 imported when a session starts. No sound, no word, no key and no text of the service is logged.
@@ -19,8 +22,9 @@ import binascii
 import json
 import logging
 import threading
+import time
 import uuid
-from typing import Any, AsyncIterator, Optional, cast
+from typing import Any, AsyncIterator, Iterable, Optional, cast
 
 from kiro_crew import aws_consent
 from kiro_crew.extras import (
@@ -29,9 +33,11 @@ from kiro_crew.extras import (
     requirements_for_extra,
 )
 from kiro_crew.platform.interfaces import (
+    DUPLEX_ACCOUNT_WAITS,
     DUPLEX_NO_ANSWER,
     DUPLEX_NO_PERMISSION,
     DUPLEX_NOT_READY,
+    DUPLEX_TOO_MANY,
     DuplexEvent,
     Ended,
     ProviderStatus,
@@ -40,6 +46,7 @@ from kiro_crew.platform.interfaces import (
     Transcript,
     UtteranceEnd,
 )
+from kiro_crew.platform.interfaces_conversation import ConversationSession, ConversationSetup
 from kiro_crew.provider_checks import bounded
 from kiro_crew.speech_providers import DUPLEX_BUILTIN
 from kiro_crew.spoken_match import says
@@ -92,32 +99,62 @@ to {_TOOL}.
 Example: {{"{_SAY}": "The file is saved."}} -> The file is saved."""
 
 
+class _Lookup:
+    """The one lookup of a profile's keys that runs at a time."""
+
+    def __init__(self) -> None:
+        self._turn = threading.Condition()
+        #: When the start that runs one gives up, on the monotonic clock. ``None``: none runs.
+        self.until: Optional[float] = None
+
+    def take(self, by: float) -> bool:
+        """BLOCKING. Whether the lookup is this start's, which gives up at *by*. It waits no
+        longer than the start before it does: past that nobody knows how long it takes."""
+        with self._turn:
+            while self.until is not None:
+                left = min(self.until, by) - time.monotonic()
+                if left <= 0:
+                    return False
+                self._turn.wait(left)
+            self.until = by
+            return True
+
+    def give(self) -> None:
+        with self._turn:
+            self.until = None
+            self._turn.notify()
+
+
 #: By profile. Its own program can wait for a sign-in without end, and nothing here can stop it.
-#: So one at a time: a start that comes meanwhile waits its own time out and runs no second one.
-_LOOKUPS: "dict[str, threading.Lock]" = {}  # process-cache-ok: locks alone, free after each test
+#: So one at a time: a start that comes meanwhile runs no second one.
+_LOOKUPS: "dict[str, _Lookup]" = {}  # process-cache-ok: turns alone, free after each test
 
 
 class Refused(Exception):
     """The session does not start, or goes on. Its one argument is a ``DUPLEX_*`` word."""
 
 
-def _keys_in_turn() -> "tuple[aws_consent.Grant, Any]":
+def _keys_in_turn(by: float, gone: threading.Event) -> "tuple[aws_consent.Grant, Any]":
     """BLOCKING. The owner's confirmation and the keys of its account, once the lookup before it
-    for this profile is over. Raises :class:`Refused`."""
+    for this profile is over. The start that asks gives up at *by*, on the monotonic clock,
+    or before, once *gone* is set.
+    Raises :class:`Refused`."""
     service = aws_consent.SERVICE_BEDROCK_VOICE
     grant = aws_consent.read_grant(service)
     if grant is None or not grant.profile or not grant.account or grant.region not in REGIONS:
         aws_consent.audit_decision(service, outcome="denied", detail="no usable confirmation")
         raise Refused(DUPLEX_NOT_READY)
-    lookup = _LOOKUPS.setdefault(grant.profile, threading.Lock())
-    if not lookup.acquire(timeout=_ACCOUNT_SECS):
-        raise Refused(DUPLEX_NO_ANSWER)
+    lookup = _LOOKUPS.setdefault(grant.profile, _Lookup())
+    if not lookup.take(by):
+        raise Refused(DUPLEX_ACCOUNT_WAITS)
     try:
         if aws_consent.read_grant(service) != grant:  # replaced in the wait: no program is run
             raise Refused(DUPLEX_NOT_READY)
+        if gone.is_set() or time.monotonic() >= by:  # nor where nobody waits for the answer
+            raise Refused(DUPLEX_NO_ANSWER)
         return grant, _checked_keys(grant)
     finally:
-        lookup.release()
+        lookup.give()
 
 
 def _checked_keys(grant: "aws_consent.Grant") -> Any:
@@ -162,9 +199,10 @@ def _checked_keys(grant: "aws_consent.Grant") -> Any:
 class _Stream:
     """One signed, bidirectional Bedrock stream: events out, events in."""
 
-    def __init__(self, region: str, keys: Any) -> None:
+    def __init__(self, region: str, keys: Any, model: str = MODEL) -> None:
         self._region = region
         self._keys = keys
+        self._model = model
         self._manager: Any = None
         self._response: Any = None
         self._body: Any = None
@@ -180,7 +218,7 @@ class _Stream:
         from kiro_crew.transcribe import use_proxy, waiting_body
 
         host = f"bedrock-runtime.{self._region}.amazonaws.com"
-        path = f"/model/{MODEL.replace(':', '%3A')}/invoke-with-bidirectional-stream"
+        path = f"/model/{self._model.replace(':', '%3A')}/invoke-with-bidirectional-stream"
         keys = self._keys
         keys = StaticCredentialResolver(keys.access_key, keys.secret_key, keys.token)
         headers = _signed(host, path, self._region, keys)
@@ -214,6 +252,8 @@ class _Stream:
         if status == 200:
             return
         self._body.close()
+        if status == 429:
+            raise Refused(DUPLEX_TOO_MANY)
         body = await self._response.consume_body()
         # Read for this one name, and never shown or logged: it holds the caller's ARN.
         denied = status == 403 and b"bedrock:InvokeModel" in body
@@ -311,10 +351,16 @@ class NovaSession:
         clock = asyncio.get_running_loop().time
         by = clock() + _ALL_SECS
         try:
-            checked = await bounded(lambda: asyncio.to_thread(_keys_in_turn), _ACCOUNT_SECS)
+            keys_by, gone = time.monotonic() + _ACCOUNT_SECS, threading.Event()
+            try:
+                checked = await bounded(
+                    lambda: asyncio.to_thread(_keys_in_turn, keys_by, gone), _ACCOUNT_SECS
+                )
+            finally:
+                gone.set()
             grant, keys = checked
             self._grant = grant
-            self._stream = _Stream(grant.region, keys)
+            self._stream = self._dial(grant.region, keys)
             await bounded(self._open, min(_ACCEPT_SECS, by - clock()))
         except Exception as exc:
             # Too slow is no step the owner left out: the next try may do.
@@ -322,6 +368,9 @@ class NovaSession:
             logger.warning("Nova Sonic did not start: %s (%s)", word, type(exc).__name__)
             return word
         return None
+
+    def _dial(self, region: str, keys: Any) -> _Stream:
+        return _Stream(region, keys)
 
     async def _open(self) -> None:
         assert self._stream is not None
@@ -338,7 +387,6 @@ class NovaSession:
             waiting.cancel()
 
     async def _begin(self) -> None:
-        plain = {"mediaType": "text/plain"}
         schema = {
             "type": "object",
             "properties": {
@@ -351,6 +399,13 @@ class NovaSession:
             "description": "Passes the person's request to the agent and returns its reply.",
             "inputSchema": {"json": json.dumps(schema)},
         }
+        await self._set_up(_SYSTEM, [tool])
+
+    async def _set_up(
+        self, system: str, tools: "list[dict[str, Any]]", history: "Iterable[tuple[str, str]]" = ()
+    ) -> None:
+        """Send the instructions, the tools and what was said before, and open the microphone."""
+        plain = {"mediaType": "text/plain"}
         sound = {"mediaType": "audio/lpcm", "sampleSizeBits": 16, "channelCount": 1}
         sound |= {"encoding": "base64", "audioType": "SPEECH"}
         await self._send(
@@ -364,9 +419,10 @@ class NovaSession:
             textOutputConfiguration=plain,
             audioOutputConfiguration={**sound, "sampleRateHertz": _RATE, "voiceId": _VOICE},
             toolUseOutputConfiguration={"mediaType": "application/json"},
-            toolConfiguration={"tools": [{"toolSpec": tool}]},
+            toolConfiguration={"tools": [{"toolSpec": tool} for tool in tools]},
         )
-        await self._text("TEXT", "SYSTEM", _SYSTEM, False, textInputConfiguration=plain)
+        for role, text in (("SYSTEM", system), *history):
+            await self._text("TEXT", role, text, False, textInputConfiguration=plain)
         await self._send(
             "contentStart",
             promptName=self._prompt,
@@ -589,11 +645,14 @@ class NovaProvider:
     name = NAME
     label = LABEL
     description = (
-        "Your voice and the replies go to Amazon Bedrock in your AWS account, which bills you. "
+        "Your voice, chat names and replies go to Amazon Bedrock, billed to your AWS account. "
         "Kiro Crew keeps no sound."
     )
     learn_more_url = "https://docs.aws.amazon.com/bedrock/latest/userguide/data-protection.html"
     ends_utterances = True
+    converses = True
+    #: The service ends a stream after 8 minutes.
+    conversation_secs = 480.0
 
     async def check(self, _stt_config: Any) -> ProviderStatus:
         """Whether this computer has what a session needs. The account is asked at its start."""
@@ -607,6 +666,11 @@ class NovaProvider:
 
     def open_session(self, _stt_config: Any) -> NovaSession:
         return NovaSession()
+
+    def open_conversation(self, setup: ConversationSetup) -> ConversationSession:
+        from kiro_crew.duplex_nova_conversation import NovaConversation
+
+        return NovaConversation(setup)
 
 
 PROVIDER = NovaProvider()

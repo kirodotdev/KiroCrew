@@ -1221,6 +1221,28 @@ async fn create_chat_message_sends_the_text_and_the_key_and_reads_the_202() {
 }
 
 #[tokio::test]
+async fn a_message_can_wait_and_be_taken_back() {
+    let queued = serde_json::json!({"id": "msg_1", "object": "chat.message", "chat": "chat_1", "status": "queued", "response_id": null});
+    let deleted =
+        serde_json::json!({"id": "msg_1", "object": "chat.queued_message", "deleted": true});
+    let fake = fake(vec![json("202 Accepted", queued), json("200 OK", deleted)]).await;
+    let request: types::ChatMessageRequest =
+        serde_json::from_value(serde_json::json!({"text": "hello", "when_busy": "queue"})).unwrap();
+    api::create_chat_message(&fake.crew(), "chat_1", &request, &Default::default())
+        .await
+        .unwrap();
+    api::delete_queued_chat_message(&fake.crew(), "chat_1", "msg_1", &Default::default())
+        .await
+        .unwrap();
+    let seen = fake.seen();
+    assert_eq!(seen[0].body, r#"{"text":"hello","when_busy":"queue"}"#);
+    assert_eq!(
+        (seen[1].method.as_str(), seen[1].target.as_str()),
+        ("DELETE", "/v1/crew/chats/chat_1/queue/msg_1")
+    );
+}
+
+#[tokio::test]
 async fn cancel_chat_turn_names_the_turn_and_reads_the_200() {
     let turn = format!("resp_{}", "0".repeat(32));
     let answer = serde_json::json!({"object": "chat.cancel", "chat": "chat_1", "response_id": turn, "status": "cancelling"});

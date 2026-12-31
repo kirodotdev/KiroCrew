@@ -348,6 +348,9 @@ sign-in command to run before restarting (`gh auth login` for `github_pull_reque
 terminal section (`SessionAutomationPopover.tsx`, catalog key `provider_setup_hint`), in
 the same words. Any other kind keeps the generic setup sentence: an Azure DevOps setup
 stop can also mean a missing `azure-devops` extension, which that sentence cannot name.
+A watch stopped on `provider_setup` or `provider_authentication` can also leave the
+notice's words as one line in its chat
+([monitor-architecture](monitor-architecture.md) has the conditions).
 
 `autonudge.runtime_budget_exceeded` (a module function in `autonudge_service/model.py`)
 measures a configured budget of awake

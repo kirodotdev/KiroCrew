@@ -18,6 +18,8 @@ import os
 import platform
 import re
 
+from metric_shard_helpers import shard_lines, shard_paths
+
 import kiro_crew
 from kiro_crew import beacon
 from kiro_crew.config.loader import KiroCrewConfig, TelemetryConfig
@@ -173,9 +175,9 @@ def test_first_build_on_a_fresh_install_exports_the_id(tmp_path, monkeypatch):
 
         rec.counter("kirocrew.session.idle_expired", attrs={"turn_active": False})
         provider_shutdown()
-        shards = sorted(metrics_dir.glob("metrics-*.jsonl"))
+        shards = shard_paths(metrics_dir)
         assert shards
-        last = json.loads(shards[-1].read_text().splitlines()[-1])
+        last = json.loads(shard_lines(shards[-1])[-1])
         resource_attrs = last["resource_metrics"][0]["resource"]["attributes"]
         assert resource_attrs["service.instance.id"] == minted
     finally:
@@ -208,9 +210,9 @@ def test_a_failed_mint_costs_only_the_attribute(tmp_path, monkeypatch):
         assert rec.enabled is True
         rec.counter("kirocrew.session.idle_expired", attrs={"turn_active": False})
         provider_shutdown()
-        shards = sorted(metrics_dir.glob("metrics-*.jsonl"))
+        shards = shard_paths(metrics_dir)
         assert shards
-        last = json.loads(shards[-1].read_text().splitlines()[-1])
+        last = json.loads(shard_lines(shards[-1])[-1])
         resource_attrs = last["resource_metrics"][0]["resource"]["attributes"]
         # Present, but the SDK's per-process uuid4 (dashed, 36 chars) -- never
         # mistakable for our persisted 32-char lowercase-hex install id.
@@ -266,9 +268,9 @@ def test_exported_shard_carries_the_resource(tmp_path, monkeypatch):
         # shutdown() performs the final flush on the calling thread.
         provider_shutdown()
 
-        shards = sorted(tmp_path.glob("metrics-*.jsonl"))
+        shards = shard_paths(tmp_path)
         assert shards, "no shard written by the final flush"
-        record = json.loads(shards[0].read_text().splitlines()[0])
+        record = json.loads(shard_lines(shards[0])[0])
         resource_attrs = record["resource_metrics"][0]["resource"]["attributes"]
         assert resource_attrs["service.name"] == "kirocrew"
         assert resource_attrs["service.version"] == beacon.release(kiro_crew.__version__)

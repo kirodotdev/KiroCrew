@@ -56,7 +56,7 @@ describe('KiroAccountStatusLine', () => {
     expect(screen.queryByTestId('kiro-account-api-key-ignored')).toBeNull()
     act(() => { queryClient.setQueryData(['kirocrewConfig'], { agent: { acp_backend: 'kas' } }) })
     await waitFor(() => expect(screen.getByTestId('kiro-account-status')).toHaveTextContent(expected))
-    if (hint) expect(screen.getByTestId('kiro-account-api-key-ignored')).toHaveTextContent('To sign in with the key, set agent.kas_api_key_sign_in to true and restart Kiro Crew.')
+    if (hint) expect(screen.getByTestId('kiro-account-api-key-ignored')).toHaveTextContent('To sign in with the key, set agent.kas_api_key_sign_in to true.')
     else expect(screen.queryByTestId('kiro-account-api-key-ignored')).toBeNull()
   })
 

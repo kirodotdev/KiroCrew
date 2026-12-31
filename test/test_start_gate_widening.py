@@ -137,7 +137,7 @@ async def test_an_explicit_setting_still_wins(host, configured):
     assert gate.limit == 3
 
     async def _never(_secs: float) -> None:
-        raise AssertionError("an explicit width is fixed until a restart")
+        raise AssertionError("an explicit width is never re-read from the host")
 
     host.free_gb = 400.0
     sessions = _Sessions()
@@ -150,24 +150,24 @@ async def test_an_explicit_setting_still_wins(host, configured):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("built_from", "edited_to", "limit_after"),
-    [(1, "auto", 1), ("auto", 3, 8)],
+    ("built_from", "edited_to", "limit_edited", "limit_after"),
+    [(1, "auto", 2, 8), ("auto", 3, 3, 3)],
     ids=["explicit-then-auto", "auto-then-explicit"],
 )
-async def test_an_edit_of_the_setting_changes_no_gate_before_a_restart(
-    host, configured, built_from, edited_to, limit_after
+async def test_an_edit_of_the_setting_resizes_the_gate_and_sets_its_mode(
+    host, configured, built_from, edited_to, limit_edited, limit_after
 ):
     configured.agent = _agent(session_start=built_from)
     gate = await runtime_start.session_start_gate()
-    built_at = gate.limit
 
     configured.agent = _agent(session_start=edited_to)
-    assert (await runtime_start.session_start_gate()).limit == built_at
+    assert (await runtime_start.session_start_gate()) is gate
+    assert gate.limit == limit_edited
     host.free_gb = 40.0
     sss.refresh_host_capacity()
 
-    # The gate keeps the mode it was built with: an explicit one stays fixed, an
-    # ``auto`` one still follows the host.
+    # The gate takes the edited mode: an ``auto`` one follows the host, an
+    # explicit one stays at its integer.
     assert (await runtime_start.session_start_gate()) is gate
     assert gate.limit == limit_after
 

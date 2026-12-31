@@ -134,9 +134,9 @@ class FakeVerifier:
 def install_verifier(monkeypatch) -> FakeVerifier:
     """Make a :class:`FakeVerifier` the verifier ``current_context()`` answers with."""
     fake = FakeVerifier()
-    monkeypatch.setattr(
-        platform_context, "current_context", lambda: SimpleNamespace(front_verifier=fake)
-    )
+    # A composed context always names its profile; the stock one is standalone.
+    context = SimpleNamespace(front_verifier=fake, profile=platform_context.PROFILE_STANDALONE)
+    monkeypatch.setattr(platform_context, "current_context", lambda: context)
     return fake
 
 

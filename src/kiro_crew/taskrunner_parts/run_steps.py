@@ -155,8 +155,32 @@ async def _save_passed_step(runner: TaskRunner, run: Project, task: Task) -> boo
     return False
 
 
+def _run_verification(
+    run: Project,
+    test_cmd: list[str] | None,
+    require_verification: bool,
+    *,
+    fresh: bool = False,
+) -> tuple[list[str] | None, bool]:
+    """The test command and verification rule this execution of *run* checks with.
+
+    ``_execute_tasks`` binds the runner's current pair with ``fresh=True`` as an
+    execution starts, and each step of it reads that pair back, so a config write
+    adopted at a LATER entry (``_refresh_from_config``) changes the next execution,
+    a resume included, never the steps of one already going.
+    """
+    bound = run.__dict__.get("_run_verification")
+    if fresh or not isinstance(bound, tuple):
+        bound = (list(test_cmd) if test_cmd else None, bool(require_verification))
+        run.__dict__["_run_verification"] = bound
+    return bound
+
+
 async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> None:
-    if self._require_verification and not (self._auto_test and self._test_cmd):
+    test_cmd, require_verification = _run_verification(
+        run, self._test_cmd, self._require_verification, fresh=True
+    )
+    if require_verification and not (self._auto_test and test_cmd):
         # No step could ever verify: stop before any agent turn edits the tree.
         run.status = "failed"
         run.error = "taskrunner.require_verification is on but no test command will run"
@@ -309,6 +333,9 @@ async def _execute_single_task(
     session_key: str = "",
 ) -> bool:
     if run.branch_name and not await git_coord.mark_step_start(run, task, self._stopping):
+        if run.status == "failed":
+            # The step never ran, so no step notice says why the run ended.
+            await self._notify("Error: Task failed", run.error, run=run)
         return False
     service = self._workflow_service
     # Admission FIRST: the step holds no session and no slot until the
@@ -386,6 +413,9 @@ async def _execute_single_task(
                 await service.step(run.workflow_run_id, task.index, task.title, status="running")
             except Exception:
                 logger.debug("TaskRunner workflow step start publication failed", exc_info=True)
+        test_cmd, require_verification = _run_verification(
+            run, self._test_cmd, self._require_verification
+        )
         success = await execute_single_task(
             run=run,
             task=task,
@@ -397,7 +427,7 @@ async def _execute_single_task(
             on_approval=_tool_approver(run, self._on_approval),
             on_tool_approval=_tool_approver(run, self._on_tool_approval),
             auto_test=self._auto_test,
-            test_cmd=self._test_cmd,
+            test_cmd=test_cmd,
             # Run-scoped workspace wins over the runner default: a run whose
             # workspace_dir selected project B must EXECUTE against B, not the
             # runner's startup dir A (planning already used run.work_dir —
@@ -408,7 +438,7 @@ async def _execute_single_task(
             log_task_fn=self._log_task,
             extract_lesson_fn=self._extract_lesson,
             session_key=session_key,
-            require_verification=self._require_verification,
+            require_verification=require_verification,
             stopping=self._stopping,
             save_passed=lambda: _save_passed_step(self, run, task),
             **({"taskq": handle} if handle is not None else {}),
@@ -543,7 +573,7 @@ async def _try_replan(self: TaskRunner, run: Project, failed_task: Task) -> bool
     await self._workflow_set_plan(run, modified=True)
     task_list = "\n".join(f"  {t.index}. {t.title}" for t in new_tasks)
     await self._notify("Revised plan", f"{len(new_tasks)} new task(s):\n{task_list}", run=run)
-    history_key = await self._bound_history_key(run, f"taskrunner:run:{Path(run.spec_path).stem}")
+    history_key = await self._bound_history_key(run)
     for task in new_tasks:
         if run.status != "running" or self._stopping():
             break

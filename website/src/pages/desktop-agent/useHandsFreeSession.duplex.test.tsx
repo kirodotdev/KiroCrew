@@ -1,8 +1,8 @@
-/** The roll of a hands-free capture while a duplex provider reads a reply on that capture's socket. */
+/** A hands-free session over a duplex provider's socket: its roll while the provider reads a reply, and its words, which go by the session's one rule. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act } from '@testing-library/react'
-import { disarmForSend, endHandsFreeSessionCase, flush, mount, openSession, resetHandsFreeSessionCase, startsPlaying, stopsPlaying } from '../../test/handsFreeSessionSetup'
-import { ROLL_AFTER_MS, SOUND_WITHOUT_WORDS_MS } from './handsFree'
+import { deliver, disarmForSend, endHandsFreeSessionCase, flush, mount, openSession, resetHandsFreeSessionCase, say, startsPlaying, stopsPlaying } from '../../test/handsFreeSessionSetup'
+import { LATE_WORDS_MS, ROLL_AFTER_MS, SOUND_WITHOUT_WORDS_MS } from './handsFree'
 
 const provider = vi.hoisted(() => ({ reads: false }))
 vi.mock('../../lib/duplexVoice', () => ({ beginVoiceSession: () => {}, endVoiceSession: () => {}, duplexSession: () => true, duplexLive: () => true, duplexReads: () => provider.reads, onListeningOff: () => () => {}, dropDuplex: () => {} }))
@@ -28,4 +28,13 @@ it.each(['its audio plays', 'no audio of it plays yet, or none between two piece
   await act(async () => { vi.advanceTimersByTime(SOUND_WITHOUT_WORDS_MS) })
   await flush()
   expect(disarmForSend).toHaveBeenCalledTimes(1)
+})
+
+it('sends the words the provider heard as they end, whenever they are said', async () => {
+  const view = mount()
+  await openSession(view)
+  act(() => { vi.advanceTimersByTime(LATE_WORDS_MS + 1) })
+  await say(view, 'hiro, open Notes')
+  await say(view, 'and Mail')
+  expect(deliver.mock.calls).toEqual([['hiro, open Notes'], ['and Mail']])
 })

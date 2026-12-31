@@ -16,9 +16,11 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from browser_upload_helpers import sent
 from test_browser_ops_route import _install, _no_stream, _Supervisor
 
 from kiro_crew.browser_harness import live_hub as hub_mod
+from kiro_crew.browser_harness.upload_copy import COPY_ARG
 from kiro_crew.dashboard import interaction_coordinator as coordinator
 from kiro_crew.dashboard.handlers import browser_card_ask as card
 from kiro_crew.dashboard.handlers import browser_ops as mod
@@ -288,10 +290,30 @@ async def test_on_the_default_spec_an_upload_waits_on_its_card(
     state = _State()
     (tmp_path / "a.pdf").write_bytes(b"pdf")
     args = {"ref": "e4", "path": str(tmp_path / "a.pdf")}
-    answer, _ = await mod.run_browser_op(_SESSION, "upload", args, state=state)
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", sent(args), state=state)
     assert answer["code"] == "needs_approval"
     assert str(tmp_path / "a.pdf") in state.opened[0][0]["question"]
     assert not [h for h, _kw in sup.calls if h == "set_files"]
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_upload_shares_a_card_only_while_each_size_is_the_same(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _State()
+    one, two = tmp_path / "one.txt", tmp_path / "two.txt"
+    args = {"ref": "e4", "path": [str(one), str(two)], "via": "drop"}
+    cards = []
+    # The names and the total never change. Each call brings a copy of its own.
+    for first, second in ((b"a", b"bb"), (b"aa", b"b"), (b"a", b"bb")):
+        one.write_bytes(first)
+        two.write_bytes(second)
+        answer, _ = await mod.run_browser_op(_SESSION, "upload", sent(args), state=state)
+        cards.append(answer["ask_id"])
+    assert cards[0] == cards[2] != cards[1] and len(state.opened) == 2
 
 
 @pytest.mark.asyncio
@@ -551,7 +573,8 @@ def _shim(monkeypatch: pytest.MonkeyPatch, wait_replies: list[dict[str, Any]]) -
     posts: list[Any] = []
 
     def _command(key: str, op: str, args: dict, header: str, timeout: float, approval: str = ""):
-        posts.append((op, args, approval))
+        # An upload's post also names the files' copy; its own tests read that.
+        posts.append((op, {k: v for k, v in args.items() if k != COPY_ARG}, approval))
         if not approval:
             return 200, {"ok": False, "code": "needs_approval", "ask_id": "a" * 32}
         return 200, {"ok": True, "result": {"ok": True, "result": "[]"}}
@@ -643,7 +666,8 @@ def test_the_tool_hands_the_agent_the_typed_words_not_a_deny(
     refusal = {"ok": False, "code": "typed_answer", "error": "typed, not run", "answer": _WORDS}
 
     def _command(key: str, op: str, args: dict, header: str, timeout: float, approval: str = ""):
-        posts.append((op, args, approval))
+        # An upload's post also names the files' copy; its own tests read that.
+        posts.append((op, {k: v for k, v in args.items() if k != COPY_ARG}, approval))
         if not approval:
             return 200, {"ok": False, "code": "needs_approval", "ask_id": "a" * 32}
         return 200, refusal

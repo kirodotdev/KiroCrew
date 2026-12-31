@@ -119,8 +119,11 @@ export const CREW_PANEL_TAB_IDS: readonly string[] = [CREW_DASHBOARD_TAB_ID, CRE
  *  transcript-fed view must be classified where kinds are defined before it can
  *  exist, so it cannot arrive here unwithheld. `summary` is withheld by choice:
  *  Profile Sessions and the generated Dashboard are the member-level views; the
- *  generic chat session summary would be a third, unrelated summary. Exported so the test pins the set. */
-export const MEMBERS_UNFED_VIEWS: readonly ViewKind[] = [...CHAT_TRANSCRIPT_VIEWS, 'summary']
+ *  generic chat session summary would be a third, unrelated summary. Pins is
+ *  the one transcript view this page feeds itself (the pins query of the bot's
+ *  slot, `MembersPageSidePanel`), so a pin made in the bot's chat has its tab.
+ *  Exported so the test pins the set. */
+export const MEMBERS_UNFED_VIEWS: readonly ViewKind[] = [...CHAT_TRANSCRIPT_VIEWS.filter(v => v !== 'pins'), 'summary']
 /** Everything this page withholds once the thread is confirmed. The rule: the
  *  STANDING tabs here are Dashboard and Sessions (the host-owned leading tabs) and Files (the
  *  one pinned view this page keeps, labelled Workspace here); the + menu offers

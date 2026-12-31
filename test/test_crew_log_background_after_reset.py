@@ -423,8 +423,10 @@ def test_the_retention_sweep_removes_pending_files_of_retired_and_stale_units():
     for unit in ("retired-unit", "stale-unit", "fresh-unit"):
         assert pending_open._keep(unit, record)
     stale = pending_open.path_for("stale-unit")
-    os.utime(stale, (1_000_000, 1_000_000))
-    pending_open.sweep(["retired-unit"], cutoff_ms=2_000_000_000)
+    os.utime(stale, (1_600_000_000, 1_600_000_000))
+    fresh = pending_open.path_for("fresh-unit")
+    os.utime(fresh, (1_602_000_000, 1_602_000_000))
+    pending_open.sweep(["retired-unit"], cutoff_ms=1_601_000_000_000)
     assert not pending_open.path_for("retired-unit").exists()
     assert not stale.exists()
     assert pending_open.path_for("fresh-unit").exists()

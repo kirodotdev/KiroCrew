@@ -1434,12 +1434,14 @@ function KasLoginFlow({
       terminal &&
       (pollQuery.error != null ||
         isDeadEnd(pollQuery.data?.code) ||
-        session.provider === 'external_idp')
+        session.provider === 'external_idp' ||
+        pollQuery.data?.aws_choice === true)
     if ((session.kind === 'device' && terminal) || loopbackDeadEnd) {
       const detail = (pollQuery.error ? signInErrorText(pollQuery.error) : '') || pollQuery.data?.error || ''
       // "The code expired" names the device flow's code; the organization
       // sign-in has none, so its timeout reads as a failed sign-in.
-      const codeExpired = effective === 'expired' && session.provider !== 'external_idp'
+      const codeExpired =
+        effective === 'expired' && session.provider !== 'external_idp' && pollQuery.data?.aws_choice !== true
       return (
         <SignInProblem
           expired={codeExpired}

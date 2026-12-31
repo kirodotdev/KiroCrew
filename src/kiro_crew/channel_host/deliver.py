@@ -424,6 +424,33 @@ def event_text(
     )
 
 
+def message_size(event: dict[str, Any]) -> int:
+    """How long a message's own text is in the turn: after the cut to ``_TEXT_MAX``
+    :func:`_framed` makes, which keeps each length, and before any indent."""
+    return len(cut_text(event["data"]["text"], _TEXT_MAX))
+
+
+def _indented(line: str) -> str:
+    """*line* (:func:`event_text`'s) with every line of its text after the first
+    indented by two spaces, on any break ``str.splitlines`` reads: only the host's
+    own header starts a line of a joined turn."""
+    first, *rest = line.splitlines() or [""]
+    return "\n".join([first, *(f"  {part}" for part in rest)])
+
+
+def joined_text(lines: list[str]) -> str:
+    """The text of one turn that takes *lines* (:func:`event_text`'s, oldest first):
+    one line from the host before two or more, then each message, indented."""
+    body = [_indented(line) for line in lines]
+    if len(body) < 2:
+        return "\n".join(body)
+    head = (
+        f"[{len(body)} channel messages from one sender in one thread waited while this "
+        "chat was busy. Oldest first. Each starts with its own header.]"
+    )
+    return "\n".join([head, *body])
+
+
 def mcp_event_text(server: str, event: dict[str, Any]) -> str:
     """The line the model reads for an MCP event from a kit server (the auto shim).
 
@@ -726,6 +753,7 @@ async def deliver_to_session(
             nudge,
             untrusted=untrusted,
             delivery=list(turn_ids) or delivery_id,
+            listed=not untrusted and not verified and not crew,
         )
         if on_turn is not None:
             on_turn(slot)
@@ -775,13 +803,16 @@ def _start_loop_turn(
     *,
     untrusted: bool,
     delivery: list[str] | str,
+    listed: bool = False,
 ) -> None:
     """Start a loop job's wake on idle *slot* as the old engine's fire starts a plain
     loop's (``nudge_dashboard_fire._start_dashboard_wake_turn``): a ``nudge`` row with
     ``meta.nudge`` (the transcript card's Loop button), the loop's self-wake mark and its
     id on the turn (so a structural error is this loop's verdict), the prompt as injected
-    context. An *untrusted* wake runs as a Dashboard card's turn: its tools ask.
-    *delivery* is the id the row carries, so the inbox's row starts no second turn."""
+    context. An *untrusted* wake runs as a Dashboard card's turn: its tools ask. A *listed*
+    one, set by a listed channel sender's turn, runs with that sender's right and no more
+    (``deny_override.turn_is_listed_senders``). *delivery* is the id the row carries, so
+    the inbox's row starts no second turn."""
     from kiro_crew.dashboard import session_deliver
     from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
     from kiro_crew.dashboard.chat_runner import _run_chat
@@ -795,6 +826,8 @@ def _start_loop_turn(
         slot, str(nudge.get("shown") or prompt), origin, extra_meta=meta
     )
     marks: dict[str, Any] = {"_card_origin": True, "_sound_automation": True} if untrusted else {}
+    if listed and not untrusted:
+        marks["_listed_sender"] = True
     turn = _run_chat(
         state,
         slot,
@@ -916,6 +949,7 @@ async def stop_session(
         return
     if not slot.running:
         crew_pause.note_idle_stop(slot)
+        await crew_pause.save_stops(slot)
         return
     # Not escalated: a repeated press is one decision, never a hard kill.
     # A person's Stop: Resume all does not continue this turn.

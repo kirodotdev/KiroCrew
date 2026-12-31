@@ -150,6 +150,17 @@ def _is_start_failure(exc: BaseException) -> bool:
     )
 
 
+def turn_cause(exc: BaseException) -> str:
+    """What ended a turn that raised *exc*, for any reader of its end (a pull request
+    watch's wake turn, ``mcp_watch_turns``): ``start_failure`` for a start that failed,
+    ``usage_limit`` for a spent plan allowance, else ""."""
+    if _is_start_failure(exc):
+        return "start_failure"
+    if getattr(exc, "usage_limit", False) is True:
+        return "usage_limit"
+    return ""
+
+
 def _note_cycle_start_failure(slot_key: str, exc: BaseException, *, self_wake: bool) -> None:
     """Report a cycle that never obtained a model session to its nudge loop.
 
@@ -740,7 +751,11 @@ def _hand_back_charge(slot: _ChatSlot, queue_id: str) -> None:
 def _drop_queued_replay(state: DashboardState, slot: _ChatSlot, queue_id: str) -> None:
     """Remove a revoked recovery replay's queue entry and its placeholder row, and hand
     back the attempt it was charged."""
-    slot.queue_remove_by_id(queue_id)
+    from kiro_crew.dashboard import decision_cards_busy
+
+    entry = next((q for q in slot._queue if q.get("id") == queue_id), None)
+    if slot.queue_remove_by_id(queue_id) is not None and entry is not None:
+        decision_cards_busy.reopen_discarded(state, [entry.get("meta")])
     _hand_back_charge(slot, queue_id)
     if _remove_queued_by_id(slot.messages, queue_id):
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": queue_id})

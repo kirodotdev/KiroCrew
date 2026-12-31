@@ -42,8 +42,8 @@ import tempfile
 from pathlib import Path
 
 import pytest
-import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -60,7 +60,7 @@ pytestmark = pytest.mark.skipif(
 
 def _collect_step_script() -> str:
     """The ``run:`` script of the 'Collect merged-PR authors' step."""
-    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOW)
     for step in doc["jobs"]["add"]["steps"]:
         if step.get("name", "").startswith("Collect merged-PR authors"):
             return step["run"]

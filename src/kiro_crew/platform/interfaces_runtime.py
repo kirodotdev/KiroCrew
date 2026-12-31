@@ -543,6 +543,12 @@ class RemoteSignInProvider(Protocol):
         ``None``: the holder then presents the entry's own ``headersHelper``
         bearer, and refuses a server with neither. v1 addition (no
         ``CONTRACT_VERSION`` bump).
+
+        The returned ``SignInProvider`` may set ``account``: an async read of a stable,
+        non-secret name for the account its next mint signs in as. The gateway shares one
+        upstream session per server across agent runtimes only for a provider that sets
+        it, and starts a new session when the name changes; without it each runtime keeps
+        its own bridge.
         """
         ...
 
@@ -964,6 +970,10 @@ DUPLEX_NOT_READY = "duplex_not_ready"
 DUPLEX_NO_PERMISSION = "duplex_no_permission"
 #: The service took no session, or did not answer.
 DUPLEX_NO_ANSWER = "duplex_no_answer"
+#: The person's account has not answered an earlier start yet: its own program may wait for a sign-in.
+DUPLEX_ACCOUNT_WAITS = "duplex_account_waits"
+#: The person's account has as many sessions open as the service lets it.
+DUPLEX_TOO_MANY = "duplex_too_many"
 
 
 class DuplexSession(Protocol):
