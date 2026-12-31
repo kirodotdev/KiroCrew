@@ -233,13 +233,16 @@ def _wait(paths: list[Path], limit: float) -> list[dict[str, Any]]:
     raise TimeoutError(f"no result after {limit:.0f} s: {missing}")
 
 
-def _round(client, slots, tool, shape, level, work: Path, tag: str) -> list[dict[str, Any]]:
+def _round(client, slots, tool, shape, level, work: Path, tag: str, mix=None) -> list[dict[str, Any]]:
     """One round: *level* calls of *tool* at once, in *shape*. Returns the call rows."""
-    spec = TOOLS[tool]
     callers = slots[:level] if shape == "per-session" else slots[:1]
+    if mix:
+        callers = slots[: len(mix)]
     calls = 1 if shape == "per-session" else level
     outs = []
     for index, slot in enumerate(callers):
+        tool = mix[index] if mix else tool
+        spec = TOOLS[tool]
         out = work / f"{tag}-{index}.json"
         path = work / f"{tag}-{index}.spec.json"
         path.write_text(
@@ -301,6 +304,8 @@ def _round(client, slots, tool, shape, level, work: Path, tag: str) -> list[dict
         if command not in _SEEN_COMMANDS:
             _SEEN_COMMANDS.add(command)
             print(json.dumps({"mcp_server_command": json.loads(command)}), flush=True)
+    if mix:
+        return [dict(row, tool=mix[i]) for i, result in enumerate(results) for row in result["rows"]]
     return [row for result in results for row in result["rows"]]
 
 
@@ -358,6 +363,8 @@ def main() -> int:
     parser.add_argument("--levels", default="1,5,20")
     parser.add_argument("--shapes", default="per-session,one-server")
     parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--min-single", type=int, default=20)
+    parser.add_argument("--recall-during", type=int, default=0)
     parser.add_argument("--index-mode", default="off")
     parser.add_argument("--history-sessions", type=int, default=1000)
     parser.add_argument("--history-messages", type=int, default=40)
@@ -436,7 +443,7 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
         timeout=180,  # flake-ok: bench script, gateway start budget
     ) as gateway:
         client = Client(gateway.port, gateway.token)
-        slots = [_new_slot(client, index, args.member) for index in range(max(levels))]
+        slots = [_new_slot(client, index, args.member) for index in range(max(levels) + args.recall_during)]
         if args.list:
             spec, out = work / "list.spec.json", work / "list.json"
             spec.write_text(json.dumps({"list": True, "out": str(out)}), encoding="utf-8")
@@ -452,8 +459,34 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
                 line = {"tool": tool, "harness_error": f"{type(exc).__name__}: {exc}"[:300]}
                 report["rows"].append(line)
                 print(json.dumps(line), flush=True)
+        if args.recall_during:
+            _mixed(client, slots, args, work, report)
     args.out.write_text(json.dumps(report, indent=1), encoding="utf-8")
     return 0
+
+
+def _mixed(client, slots, args, work, report) -> None:
+    """memory_recall callers released on the same instant as 20 learn_add callers."""
+    mix = ["learn_add"] * 20 + ["memory_recall"] * args.recall_during
+    _round(client, slots, "", "per-session", 0, work, "mixed-warm", mix=mix)
+    rows = []
+    for number in range(args.rounds):
+        rows.extend(_round(client, slots, "", "per-session", 0, work, f"mixed-{number}", mix=mix))
+    for tool in ("memory_recall", "learn_add"):
+        ms = [row["ms"] for row in rows if row["tool"] == tool]
+        line = {
+            "tool": f"{tool}-during-20-saves",
+            "shape": "mixed",
+            "level": 20 + args.recall_during,
+            "calls": len(ms),
+            "p50_ms": round(statistics.median(ms)),
+            "p95_ms": round(_pct(ms, 0.95)),
+            "max_ms": round(max(ms)),
+            "failures": sum(not row["ok"] for row in rows if row["tool"] == tool),
+            "load1": round(os.getloadavg()[0], 1),
+        }
+        report["rows"].append(line)
+        print(json.dumps(line), flush=True)
 
 
 def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
@@ -476,7 +509,7 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
             fallbacks_before = _gateway_answered(gateway.home / "gateway.log")
             # At least 20 single calls, so the single-call p95 the ratios divide by
             # is not the maximum of a handful.
-            rounds = max(args.rounds, -(-20 // level)) if level == 1 else args.rounds
+            rounds = max(args.rounds, -(-args.min_single // level)) if level == 1 else args.rounds
             for number in range(rounds):
                 tag = f"{tool}-{shape}-{level}-{number}"
                 rows.extend(_round(client, slots, tool, shape, level, work, tag))
