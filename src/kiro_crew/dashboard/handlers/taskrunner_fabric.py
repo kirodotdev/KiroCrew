@@ -54,8 +54,7 @@ def step_scope(body: dict[str, Any]) -> tuple[StepScope | None, web.Response | N
     try:
         named = sel.parse(body.get("mcp_servers"))
     except sel.SelectionRefused as exc:
-        refusal = {"error": str(exc), "code": exc.code}
-        return None, web.json_response(refusal, status=400)
+        return None, web.json_response({"error": str(exc), "code": exc.code}, status=400)
     return StepScope(None if named is None else list(named)), None
 
 

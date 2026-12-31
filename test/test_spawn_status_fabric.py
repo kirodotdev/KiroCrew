@@ -28,9 +28,9 @@ class _Request(dict):
 
 
 @pytest.fixture(autouse=True)
-def _runs(tmp_path, monkeypatch) -> None:
+def _runs(tmp_path, _floor_monkeypatch) -> None:
     (tmp_path / "subagents").mkdir()
-    monkeypatch.setattr(sp, "_SUBAGENTS_DIR", tmp_path / "subagents")
+    _floor_monkeypatch.setattr(sp, "_SUBAGENTS_DIR", tmp_path / "subagents")
     sp.create_agent_folder("run1", task="t", parent_session="dash:x")
 
 
