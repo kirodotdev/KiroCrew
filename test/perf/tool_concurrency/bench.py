@@ -504,10 +504,11 @@ def _prefill(client, slots, work, wal: Path, generations: int, report) -> None:
         _round(client, slots, "learn_add", "per-session", 20, work, f"prefill-{rounds}")
         rounds += 1
         state = _wal_state(f"prefill-{rounds}", wal)
-        if state["salts"] is not None and seen is not None and state["salts"] != seen:
+        # An empty or missing WAL has no salts: its first header is not a restart.
+        if state["salts"] and seen and state["salts"] != seen:
             changes += 1
             report["wal"].append(state)
-        seen = state["salts"] if state["salts"] is not None else seen
+        seen = state["salts"] or seen
     line = {"tool": "prefill", "rounds": rounds, "wal_generations_passed": changes}
     report["prefill"] = line
     print(json.dumps(line), flush=True)
