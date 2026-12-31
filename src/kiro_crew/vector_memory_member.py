@@ -25,6 +25,8 @@ import json
 import logging
 import math
 import os
+import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -114,9 +116,17 @@ def _probe_tables(db: sqlite3.Connection) -> None:
     )
 
 
-#: ``resolved path -> (file stamp, identity, stamp of the last full check)`` for files
-#: that passed every check. The two stamps differ once a WAL-only lookup moved the first.
-_IDENTITY_CACHE: dict[Path, tuple[tuple, tuple[str, str], tuple]] = {}
+#: ``resolved path -> (file stamp, identity, stamp of the last full check, its
+#: _now() start)`` for files that passed every check. The two stamps differ once a
+#: WAL-only lookup moved the first; that lookup never moves the time.
+_IDENTITY_CACHE: dict[Path, tuple[tuple, tuple[str, str], tuple, float]] = {}
+#: Damage made while a store is in use shows within this long.
+_FULL_CHECK_MAX_AGE_SECS = 60.0
+#: Stores whose expired full check one lookup is running now.
+_CLAIMS: set[Path] = set()
+#: Guards ``_CLAIMS`` and writes to ``_IDENTITY_CACHE``; never held during a check.
+_CLAIM_LOCK = threading.Lock()
+_now = time.monotonic
 #: Member stores per host are few; past this many the cache starts over.
 _IDENTITY_CACHE_MAX = 1024
 #: Each retained identity string is bounded independently of the entry count.
@@ -214,36 +224,90 @@ def read_member_database_identity(path: Path, *, full: bool = False) -> tuple[st
     about a copy, a backup, a restore or an adoption: it skips that shortcut and
     reuses only a pass whose full check saw this very stamp, so any move of either
     file since the last full check runs it again.
+
+    A kept pass also expires ``_FULL_CHECK_MAX_AGE_SECS`` after its full check
+    started. The first lookup after that claims the store and runs the full check;
+    other lookups take the shortcut until it ends. ``full=True`` never waits on or
+    takes the claim. A failed full check drops the kept pass, so every later lookup
+    runs the full check and raises.
     """
-
-    from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
-
-    sqlite3 = vm.sqlite3
-
     resolved = Path(path).resolve()
     before = _file_stamp(resolved)
     kept = _IDENTITY_CACHE.get(resolved) if before[0] is not None else None
-    if kept is not None and (kept[2] if full else kept[0]) == before:
-        return kept[1]
-    db = sqlite3.connect(read_only_uri(resolved), uri=True)
+    if full:
+        if kept is not None and kept[2] == before:
+            return kept[1]
+        return _checked_identity(resolved, before)
+    shortcut = kept is not None and (kept[0] == before or _only_the_wal_grew(kept[0], before))
+    claimed = False
+    if shortcut and _now() - kept[3] >= _FULL_CHECK_MAX_AGE_SECS:
+        claimed = _claim(resolved)
+        shortcut = not claimed
     try:
-        if not full and kept is not None and _only_the_wal_grew(kept[0], before):
-            identity = _identity_row(db)
-            _probe_tables(db)
+        if shortcut:
+            if kept[0] == before:
+                return kept[1]
+            identity = _probed_identity(resolved)
             if identity == kept[1]:
-                _IDENTITY_CACHE[resolved] = (before, identity, kept[2])
+                with _CLAIM_LOCK:
+                    if _IDENTITY_CACHE.get(resolved) is kept:
+                        _IDENTITY_CACHE[resolved] = (before, identity, kept[2], kept[3])
                 return identity
-        identity = _member_identity(db)
+        return _checked_identity(resolved, before)
+    finally:
+        if claimed:
+            with _CLAIM_LOCK:
+                _CLAIMS.discard(resolved)
+
+
+def _claim(resolved: Path) -> bool:
+    """Take the expired store's full check, unless another lookup already runs it."""
+    with _CLAIM_LOCK:
+        if resolved in _CLAIMS:
+            return False
+        _CLAIMS.add(resolved)
+        return True
+
+
+def _connect_read_only(resolved: Path) -> sqlite3.Connection:
+    from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+
+    return vm.sqlite3.connect(read_only_uri(resolved), uri=True)
+
+
+def _probed_identity(resolved: Path) -> tuple[str, str]:
+    """The identity row and the table probes, without ``quick_check``."""
+    db = _connect_read_only(resolved)
+    try:
+        identity = _identity_row(db)
+        _probe_tables(db)
     finally:
         db.close()
+    return identity
+
+
+def _checked_identity(resolved: Path, before: tuple) -> tuple[str, str]:
+    """Run the full check and keep a pass; a failure drops the kept pass and raises."""
+    started = _now()
+    try:
+        db = _connect_read_only(resolved)
+        try:
+            identity = _member_identity(db)
+        finally:
+            db.close()
+    except BaseException:
+        with _CLAIM_LOCK:
+            _IDENTITY_CACHE.pop(resolved, None)
+        raise
     if any(len(value) > _IDENTITY_CACHE_MAX_CHARS for value in identity):
         return identity
     # Kept only when nothing but WAL frames was written while it was checked.
     after = _file_stamp(resolved)
     if before[0] is not None and (after == before or _only_the_wal_grew(before, after)):
-        if len(_IDENTITY_CACHE) >= _IDENTITY_CACHE_MAX:
-            _IDENTITY_CACHE.clear()
-        _IDENTITY_CACHE[resolved] = (before, identity, before)
+        with _CLAIM_LOCK:
+            if len(_IDENTITY_CACHE) >= _IDENTITY_CACHE_MAX:
+                _IDENTITY_CACHE.clear()
+            _IDENTITY_CACHE[resolved] = (before, identity, before, started)
     return identity
 
 
