@@ -608,6 +608,11 @@ class _FakeCG:
         #: The same for the combined session state, where it differs from the HID one.
         self.session_idle_seconds: dict[int, float] = {}
         self.CGEventSourceSecondsSinceLastEventType = _FakeFn(self._seconds_since)
+        #: ``(source state, CGEventType)`` -> what ``CGEventSourceCounterForEventType`` answers.
+        self.event_counts: dict[tuple[int, int], int] = {}
+        self.CGEventSourceCounterForEventType = _FakeFn(
+            lambda state, event_type: self.event_counts.get((_num(state), _num(event_type)), 0)
+        )
         self.CGEventSourceCreate = _FakeFn(self._source_create)
         self.CGEventCreateKeyboardEvent = _FakeFn(self._key_event)
         self.CGEventKeyboardSetUnicodeString = _FakeFn(self._set_unicode)
@@ -875,6 +880,18 @@ class _Fakes:
 
     def calls_named(self, fake, name: str) -> list[tuple]:
         return [args for (called, args) in fake.calls if called == name]
+
+
+def bound_before_read(fakes: _Fakes) -> set[int]:
+    """The elements that were given the messaging timeout, each before its first read."""
+    bound: set[int] = set()
+    for name, args in fakes.ax.calls:
+        if name == "AXUIElementSetMessagingTimeout":
+            assert args[1] == macos_ffi.AX_MESSAGING_TIMEOUT_SECS
+            bound.add(fakes.heap.identity(args[0]))
+        elif name == "AXUIElementCopyAttributeValue":
+            assert args[0] in bound, args
+    return bound
 
 
 @pytest.fixture

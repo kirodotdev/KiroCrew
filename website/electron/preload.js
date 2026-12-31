@@ -493,6 +493,11 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
       return ipcRenderer.invoke("desktop-agent:state", state);
     },
     hidePanel: (toDashboard) => ipcRenderer.send("desktop-agent:hide", toDashboard === true),
+    // Nothing in the panel is to be typed in: the keys go back to where the person was.
+    giveKeys: () => ipcRenderer.send("desktop-agent:give-keys"),
+    // The click that activated the panel (`onFirstClick`) is to do what any click does.
+    // Resolves whether it does.
+    pressAgain: () => ipcRenderer.invoke("desktop-agent:press-again"),
     // The pointer is over a clear corner of the panel's window (true), or not.
     passClicks: (on) => ipcRenderer.send("desktop-agent:pass-clicks", on === true),
     getMicStatus: () => ipcRenderer.invoke("desktop-agent:mic-status"),

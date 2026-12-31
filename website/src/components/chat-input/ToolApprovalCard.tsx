@@ -3,6 +3,7 @@ import { animate, motion, PresenceContext, usePresence } from 'framer-motion'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { COMMAND_WRAP, CommandText, CuedScrollBox, edgeAttrs, edgeMask } from './CuedScrollBox'
+import { COMMAND_SURFACE, CommandBox, CommandToggle } from './ExactCommand'
 import { useRequestRegionCap } from './requestRegionCap'
 import { Plug, Target, Terminal } from 'lucide-react'
 import DenyOverrideDropdown, { DenyOverrideWarning } from '../DenyOverrideDropdown'
@@ -236,32 +237,12 @@ function ApprovalHeading({ title, purpose }: { title: string; purpose: string })
   )
 }
 
-/** The exact command Allow once runs, read in its own bounded box that fades at
- *  the edge that hides text (a clean cut at a newline never reads as the end of
- *  the command). `open` lifts the box's height cap; `onCut` reports, once, that
- *  the box has cut the command, so the card can offer to open it. */
+/** The exact command Allow once runs, named, in its own box (`CommandBox`). */
 function ApprovalCommand({ command, label, id, open, onCut, rowRef }: { command: string; label: string; id: string; open: boolean; onCut: () => void; rowRef: (el: HTMLDivElement | null) => void }) {
-  const [attachEdges, edges] = useScrollEdgesY<HTMLPreElement>()
-  const cut = edges.top || edges.bottom
-  useEffect(() => { if (cut) onCut() }, [cut, onCut])
   return (
-    <div ref={rowRef} className="flex gap-3 rounded-md border border-border bg-bg-elevated px-2.5 py-2 text-[12px] leading-5 font-mono">
+    <div ref={rowRef} className={`flex gap-3 px-2.5 py-2 ${COMMAND_SURFACE}`}>
       <span className={`shrink-0 max-w-[40%] select-none ${COMMAND_WRAP}`} style={{ color: 'var(--json-key)' }}>{label}</span>
-      {/* THE WHOLE COMMAND, AS SENT: this is where the string Allow once
-          runs is read (the Trust menu's exact-command row prints it
-          too). Hence
-          no shortening and no highlighter between the string and the
-          reader; `whitespace-pre-wrap` because collapsing a run of
-          spaces shows a different command than the one granted (a
-          space at a soft wrap hangs past the line's end rather than
-          starting the next line indented), and `COMMAND_WRAP` with
-          `CommandText` so it wraps at spaces and splits only a token
-          too long for the line (a sha, a base64 argument) rather than
-          widening the card. Bounded and scrollable,
-          as the override card's command is: a pathological command must
-          not push the buttons out of the pane. */}
-      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users scroll the exact command. */}
-      <pre id={id} ref={attachEdges} tabIndex={0} role="region" aria-label={label} data-testid="approval-command" {...edgeAttrs(edges)} className={`m-0 flex-1 min-w-0 ${open ? '' : 'max-h-[30vh]'} overflow-y-auto whitespace-pre-wrap ${COMMAND_WRAP} font-mono text-text ${edgeMask(edges)}`}><CommandText text={command} /></pre>
+      <CommandBox label={label} id={id} open={open} onCut={onCut} testId="approval-command"><CommandText text={command} /></CommandBox>
     </div>
   )
 }
@@ -402,7 +383,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode, memoryWri
       </div>
       <ApprovalSubagentTask task={approvalSubagentTask} />
       {safetyFlag
-        ? <SafetyFlagReason reason={approval.pendingApproval?.meta?.safety_flag_reason} className="px-3.5 pt-1.5 shrink-0" />
+        ? <SafetyFlagReason reason={approval.pendingApproval?.meta?.safety_flag_reason} flagged={approval.pendingApproval?.meta?.safety_flagged} className="px-3.5 pt-1.5 shrink-0" />
         : <SafetyFlagLine flagged={approval.pendingApproval?.meta?.safety_flagged} className="px-3.5 pt-1.5 shrink-0" />}
       <div
         // Per request, so the next one opens at its top with its edges measured afresh.
@@ -465,16 +446,13 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode, memoryWri
         </div>
       </div>
       {command && (commandCut || commandOpen) && (
-        <Btn
-          type="button"
-          data-testid="approval-command-toggle"
-          aria-expanded={commandOpen}
-          aria-controls={commandBoxId}
-          onClick={() => setCommandView({ key: approvalKey, cut: true, open: !commandOpen })}
-          className="mx-3.5 mb-1.5 self-start shrink-0 p-0 border-0 bg-transparent text-[12px] leading-4 font-body text-accent hover:underline hover:bg-transparent"
-        >
-          {i18nT(commandOpen ? 'components.chatInput.approval_title_less' : 'components.chatInput.approval_command_more')}
-        </Btn>
+        <CommandToggle
+          testId="approval-command-toggle"
+          open={commandOpen}
+          boxId={commandBoxId}
+          onToggle={() => setCommandView({ key: approvalKey, cut: true, open: !commandOpen })}
+          className="mx-3.5 mb-1.5 self-start"
+        />
       )}
       {cramped && <p id={crampedId} role="status" data-testid="approval-cramped" className="m-0 px-3.5 pb-1.5 text-[12px] text-warn-text select-none shrink-0">{i18nT('components.chatInput.approval_cramped')}</p>}
       {/* `data-approval-actions` is the probe `queryPendingApprovalAction`

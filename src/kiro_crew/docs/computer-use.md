@@ -210,7 +210,10 @@ left out. A picture that shows nothing, all one colour or fully transparent, is
 left out too, and the agent is told so.
 
 macOS delivers a click to the target application alone, so your own pointer does
-not move while the agent drives another window. Such a click or drag must stay
+not move while the agent drives another window. A click at a point presses the button, link, check
+box or menu item there when the agent last read one at that point, and says which one. Where there is
+none, as on a drawing, the app gets the click as an event, which many apps ignore: the result says so
+and names the way that reaches them. Such a click or drag must stay
 inside the window the agent read: a point outside it is refused, because the app
 would get the click somewhere the agent has not seen, and so is a point under a
 popup or another window the app opened over it, such as a browser's address-bar
@@ -906,7 +909,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   you reach it with Tab. While it listens, the **x** ends the listening too. Rest the pointer on the
   **x** to read what it does and how to open the panel again. When you come from another
   app, the first click on the panel only brings you to it, except on the **x** or **Hide**, which
-  closes it at once, on the icon, which opens it, and in the field, where you can type at once. Escape closes the panel too while it has the
+  closes it at once, on the icon, which opens it, and in the field, where you can type at once. While a request runs, the panel hands
+  the keyboard back to the app you were in after each message you send and each card you answer with a click, so what you type goes there. If you did nothing
+  elsewhere since, your next click on the panel counts at once. Escape closes the panel too while it has the
   keyboard and nothing runs. What you typed is kept. Your shortcut or the menu bar icon brings the
   panel back; it does not come back by itself.
   You can hide it while a request or a routine runs, when your shortcut or the menu bar icon is on. The work goes on. Your
@@ -946,6 +951,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   With the keyboard, the focus stays in the panel when a button you press goes
   away: Pause passes it to Resume, and a card's buttons pass it to
   the icon once the card goes, never to Allow or Submit.
+  If you use only the keyboard, answer the first card after a message in the chat in the Kiro Crew window: the panel has given the keyboard back by then.
   With reduced motion on, it changes at once and nothing on the icon moves; its ring,
   its pose and its mark still say the state.
   When the panel closes, the app you came from is in front again and has the keyboard, also
@@ -956,7 +962,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   History, so you can read it there, follow up, or approve a tool call. What you
   type while it works goes into the run it is doing. When the agent asks you a
   question or needs a permission, you answer it in the panel, as in the chat.
-  Reading a window or the list of apps never asks you. In the Normal approval mode a
+  Reading a window or the list of apps never asks you. A card that asks names the button or field as the app
+  does (**Click "Send" in Messages**), and an Allow is for that one only: when the window was read again meanwhile, nothing is
+  pressed and the agent looks again. **button or field not named** means that Kiro Crew cannot tell which one is meant. In the Normal approval mode a
   click or a keystroke does.
   A new chat starts with Claude Sonnet 5.6, low effort and the approval mode
   **Approve for me**: the engine judges each step, such as a click, a command or a file change.
@@ -1044,7 +1052,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   the agent works guides it, as typed words do. While it asks for an approval, what you say does not
   answer the request: the panel says **Sending…** and sends it once you chose, or the request ran out. If listening ends before a request
   has gone to the agent, nothing is sent and your words come back into the
-  field. While it listens, the panel shows level bars and the words it hears as you point at it. Until then the icon shows a microphone, and so does
+  field. While it listens, the ring follows your voice and the panel shows the words it hears as you point at it. Until then the icon shows a microphone, and so does
   the menu bar icon.
   During a run the ring turns and the panel says what it does; a pause and a
   Stop say Paused and Stopping. As you point at it, the run's **Stop** (a
@@ -1244,8 +1252,9 @@ than one service, the **Service** menu under the switch picks one.
   to install them). The profile needs the permission `bedrock:InvokeModel` for the model
   `amazon.nova-2-sonic-v1:0`; [here is how to get one](#an-aws-profile-for-amazon-nova-sonic). If
   the profile gets its keys from a program (`credential_process`), give the program's full path
-  there. Each conversation runs it once as it starts, so a slow program makes the start slow, and
-  one that takes more than about 7 seconds stops it.
+  there. A conversation runs it as it starts, and again only when its keys may run out soon: the
+  panel says **Connecting** until it answers, and one that takes more than about 50 seconds stops
+  the start.
   1. Turn on **Live conversation**, type the name of the profile and pick a region. The model is
      in us-east-1, us-west-2, eu-north-1 and ap-northeast-1.
   2. The row says that your voice and the replies go to Amazon Bedrock in your AWS account, and
@@ -1262,15 +1271,18 @@ than one service, the **Service** menu under the switch picks one.
   again. If it does not understand your language, turn the switch off: the speech-to-text and the
   voice in Settings > Voice take over again. Turning it off also ends an open conversation, and
   turning it on again asks nothing. To have Kiro Crew forget the AWS account too, press
-  **Forget the confirmed AWS account** while it is off. If it could not start, the panel says why,
+  **Forget the confirmed AWS account** while it is off; the last four digits beside it say which account. If it could not start, the panel says why,
   with **Open settings** when a step is missing, and your next conversation tries it again. A profile that gets its keys
   from a program of its own may ask you to sign in there: finish that first.
 - **Two ways.** Once Amazon Nova Sonic is on, two names stand under the switch. **Dictate to the
   agent** is the one it starts with: Kiro Crew's agent answers you, and the voice takes down what
   you say and reads the replies. **Talk and hand out work** answers you itself and hands work to
   Kiro Crew's agents: it starts tasks in chats of their own, tells you how they go and stops them.
-  Each chat keeps its own rules and approval cards. When a task needs your OK the voice says so and
-  the card is on the panel: only your click answers it.
+  Each chat keeps its own rules and approval cards. When a task needs your OK the card is on the
+  panel. The voice reads an ordinary one out to you: the tests, a build, or a change of one text or
+  program file. Say "go ahead" or "no" within 15 seconds; a yes counts in English and Chinese only.
+  Anyone near the microphone can answer it, since the voice does not know who speaks. What
+  installs, deletes, sends, pays or pushes, or what the safety check flagged, waits for your click.
   - **What it is sent.** With **Dictate to the agent**, your speech and, with **Speak replies**
     on, the text of the replies it reads. With **Talk and hand out work**, your speech, what was
     said, the names and states of your sessions and the ends of their replies; the profile also

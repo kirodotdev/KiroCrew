@@ -30,7 +30,7 @@ export interface FaceRow {
   line: FaceLine
   /** In the order they stand. */
   buttons: readonly FaceButton[]
-  /** The microphone's level bars. */
+  /** The microphone's level bars, where the icon's ring does not follow it. */
   bars: boolean
 }
 
@@ -46,6 +46,8 @@ export interface FaceState {
   listening: boolean
   /** A reply is being read aloud. */
   speaking: boolean
+  /** The voice talks by itself: the icon's ring follows the microphone on every face (`talkLook`). */
+  talks: boolean
   /** The voice failed with nothing typed. */
   failed: boolean
   /** The field holds words. */
@@ -57,10 +59,11 @@ const row = (line: FaceLine, buttons: readonly (FaceButton | false)[], bars = fa
 /** The row of *s*'s face, or null for a card with no voice on. */
 export function faceRow(s: FaceState): FaceRow | null {
   const on = s.listening || s.speaking
-  // A paused run's shows no bars, which would stand by Resume's triangle.
-  if (s.face === 'card') return on ? row(s.speaking ? 'speaking' : 'none', ['voice-stop'], s.listening && !s.speaking && !s.paused) : null
+  // The ring says that the card waits, so bars say that the microphone hears. A paused run's
+  // shows none, which would stand by Resume's triangle.
+  if (s.face === 'card') return on ? row(s.speaking ? 'speaking' : 'none', ['voice-stop'], s.listening && !s.speaking && !s.paused && !s.talks) : null
   if (s.face === 'pill') {
-    if (s.listening) return row(s.speaking ? 'speaking' : 'heard', ['voice-stop'], !s.speaking && !s.words)
+    if (s.listening) return row(s.speaking ? 'speaking' : 'heard', ['voice-stop'])
     // A reply read aloud keeps its stop: the failure is the line under the row.
     if (s.failed && !s.speaking) return row('failed', [])
   }
@@ -80,6 +83,7 @@ export function faceState(face: FaceName, panel: DesktopAgentPanel, failed = fal
     wordsWait: panel.wordsWait,
     listening: panel.listening,
     speaking: panel.speaking,
+    talks: Boolean(panel.handsFree.talk),
     failed,
     words: panel.text !== '',
   }

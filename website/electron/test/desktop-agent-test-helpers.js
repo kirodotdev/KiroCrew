@@ -64,6 +64,14 @@ function fakeWebContents({ url = `${BACKEND_URL}/chat` } = {}) {
     send(channel, ...args) {
       wc.sent.push([channel, ...args]);
     },
+    /** The input this app sent the page, each as `type x,y`. */
+    input: [],
+    // As Electron does, it is heard before the page has it, as the person's own is.
+    sendInputEvent(one) {
+      let kept = true;
+      wc.emit("before-mouse-event", { preventDefault: () => { kept = false; } }, one);
+      if (kept) wc.input.push(`${one.type} ${one.x},${one.y}${one.clickCount > 1 ? ` click ${one.clickCount}` : ""}`);
+    },
     ipc: {
       on(channel, fn) {
         ipcListeners.set(channel, fn);
@@ -147,6 +155,11 @@ function fakeBrowserWindowClass() {
       const had = this.focused;
       this.focused = true;
       if (!had) this.keys(true);
+    }
+    // The keys go to the app in front. A window that has none says nothing.
+    blur() {
+      this.record("blur");
+      if (this.focused) this.keys(false);
     }
     /** The keys come by a click, or go. *tells*: which say so, both unless given. */
     keys(on, tells = [this.webContents, this]) {
@@ -387,6 +400,8 @@ function harness({
   const dock = [];
   const app = {
     on: (name, fn) => appListeners.push({ name, fn }),
+    // As macOS answers: also while the panel has the keys over another app, which stays in front.
+    isActive: () => state.inFront === true || made.some((one) => one.focused),
     setActivationPolicy: (policy) => dock.push(["setActivationPolicy", policy]),
     dock: { show: () => { dock.push(["dock.show"]); } },
   };

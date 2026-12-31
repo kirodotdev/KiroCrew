@@ -203,6 +203,15 @@ describe('desktop agent panel: the hands-free session', () => {
     const settle = (decision: string) => act(async () => { view.store.dispatch(resolveNativeApprovalRows({ id: 'ap-1', slot: SLOT, decision })) })
     return { view, settle }
   }
+  it('over an open card, whose ring says that it waits, level bars say that the microphone hears: a wave in silence too, and no control', async () => {
+    await overACard()
+    expect(screen.getByTestId('desktop-agent-ring')).toHaveAttribute('data-ring', 'attention')
+    const bars = within(screen.getByTestId('desktop-agent-voice-bar')).getByTestId('desktop-agent-bars')
+    expect(bars).toHaveAttribute('aria-hidden', 'true')
+    expect([...bars.children].map(bar => (bar as HTMLElement).style.height)).toEqual(['3px', '5px', '7px', '5px', '3px'])
+    expect(bars.closest('button, [role="button"], .cursor-pointer')).toBeNull()
+  })
+
   const sendingWord = () => i18nT('pages.chat.elicitationCard.sending')
 
   it.each(['approved', 'rejected', 'expired'])('phrases said over an open approval wait for its answer, read as Sending, and join the turn in order: %s', async decision => {

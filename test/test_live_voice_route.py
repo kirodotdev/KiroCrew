@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,7 +20,7 @@ from test_duplex_voice import (  # noqa: F401
     provider,
 )
 
-from kiro_crew import aws_consent, speech_providers
+from kiro_crew import aws_consent, duplex_nova, speech_providers
 from kiro_crew.computer_use.desktop_agent import voice_choice
 from kiro_crew.config import loader_locations
 from kiro_crew.dashboard import duplex_voice, live_voice
@@ -294,27 +295,29 @@ def confirm(gateway: _Gw, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any
     return press
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("url", [TALK, VOICE], ids=["the voice that talks", "dictation"])
-async def test_a_press_under_one_aws_account_starts_nothing_under_the_next(
-    gateway: _Gw,  # noqa: F811
-    talker: _Acme,
-    confirm: Any,
-    monkeypatch: pytest.MonkeyPatch,
-    url: str,
-) -> None:
-    """One window's press waits for the microphone while another window confirms another account."""
+@pytest.fixture
+def core(talker: _Acme, monkeypatch: pytest.MonkeyPatch) -> _Acme:  # noqa: F811
+    """Core's own provider, which runs in the owner's AWS account, and the owner's choice."""
     monkeypatch.setattr(speech_providers, "DUPLEX_BUILTIN", talker.name)
     monkeypatch.setattr(_Session, "only_under", lambda *_: None, raising=False)
     monkeypatch.setattr(_Session, "still_confirmed", lambda _: True, raising=False)
     voice_choice.choose(talker.name, converse=True)
+    return talker
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", [TALK, VOICE], ids=["the voice that talks", "dictation"])
+async def test_a_press_under_one_aws_account_starts_nothing_under_the_next(
+    gateway: _Gw, core: _Acme, confirm: Any, url: str  # noqa: F811
+) -> None:
+    """One window's press waits for the microphone while another window confirms another account."""
     agent: Any = panel.desktop_agent_for(gateway.client.app)
     await confirm("111111111111")
     seen = (await agent.payload())["voice_consent"]
     await confirm("222222222222")
     late = await gateway.client.ws_connect(f"{url}&consent={seen}")
     assert (await _frame(late))["code"] == duplex_voice.CODE_REVOKED and await _closed(late)
-    assert not talker.sessions, "nobody heard anything"
+    assert not core.sessions, "nobody heard anything"
     now = (await agent.payload())["voice_consent"]
     ws = await gateway.client.ws_connect(f"{url}&consent={now}")
     assert (await _frame(ws))["type"] == "ready"
@@ -322,11 +325,28 @@ async def test_a_press_under_one_aws_account_starts_nothing_under_the_next(
 
 
 @pytest.mark.asyncio
+async def test_the_aws_keys_are_kept_until_the_last_conversation_ends(
+    gateway: _Gw, core: _Acme  # noqa: F811
+) -> None:
+    """Also over the moment in which another window goes on with it."""
+    kept: Any = SimpleNamespace(task=SimpleNamespace(done=lambda: True))
+    first = await _talk(gateway)
+    duplex_nova._SIGN_INS["voice"] = kept
+    second = await _talk(gateway)
+    assert (await _frame(first))["code"] == live_voice.CODE_MOVED and await _closed(first)
+    await async_wait_until(lambda: len(mod._open) == 1)
+    assert duplex_nova._SIGN_INS == {"voice": kept}
+    await second.close()
+    await async_wait_until(lambda: not mod._open)
+    assert not duplex_nova._SIGN_INS
+
+
+@pytest.mark.asyncio
 async def test_a_press_starts_also_when_what_was_said_is_forgotten_before_it_does(
-    gateway: _Gw, talker: _Acme, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    gateway: _Gw, core: _Acme, confirm: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
     """Its ten minutes end while the microphone opens. The account is the one it was."""
-    voice_choice.choose(talker.name, converse=True)
+    await confirm("111111111111")
     agent: Any = panel.desktop_agent_for(gateway.client.app)
     before = await _talk(gateway)
     seen = await agent.payload()
@@ -351,6 +371,21 @@ async def test_an_aws_confirmation_leaves_another_providers_conversation_alone(
     assert agent.voice_forgotten == before and agent in mod._memories
     assert not any(ended.done() for ended in mod._open)
     await ws.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chosen", ["", "acme"], ids=["none", "another provider"])
+async def test_an_aws_confirmation_changes_nothing_for_a_start_that_does_not_run_on_it(
+    gateway: _Gw, talker: _Acme, confirm: Any, chosen: str  # noqa: F811
+) -> None:
+    """The panel ends a press that waits once the choice or this number changed meanwhile."""
+    voice_choice.choose(talker.name if chosen else "", converse=True)
+    agent: Any = panel.desktop_agent_for(gateway.client.app)
+    before = await agent.payload()
+    await confirm("111111111111")
+    after = await agent.payload()
+    assert after["duplex_voice"] == (talker.name if chosen else "")
+    assert before["voice_consent"] == after["voice_consent"] == 0
 
 
 @pytest.mark.asyncio

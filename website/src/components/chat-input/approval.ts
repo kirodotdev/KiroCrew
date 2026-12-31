@@ -15,6 +15,7 @@ import { useSimplifiedToolNames } from '../../hooks/useSimplifiedToolNames'
 import { useLanguage } from '../../i18n/LanguageProvider'
 import { pickToolLabel } from '../../utils/toolLabel'
 import { deriveToolCallTitle } from '../../utils/toolCallTitle'
+import { UNVERIFIED, computerCallTitle } from '../../pages/desktop-agent/desktopAgentSteps'
 import { toApiDecision } from '../../utils/approvalDecision'
 import { alreadyResolvedDecision, decisionVerdict, mintResponseId, resolvedByLine, settledElsewhereLine, settledNoticeKind } from './sharedDecision'
 import { truncateCommandLabel } from '../../utils/trustPatterns'
@@ -477,7 +478,16 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     toolName: (approvalMeta?.tool_name as string) || '',
     mcpServer: (approvalMeta?.mcp_server as string) || '',
   })
-  const approvalLabel = pickToolLabel({ simplified, purpose: approvalPurpose, rawLabel: approvalLabelRaw, derivedTitle: approvalDerived.title, uiLang })
+  /** A Computer Use call in plain words, which stand for its raw and its derived title; else ''.
+   *  A command is never one, whatever it is called. */
+  const named = (value: unknown) => (typeof value === 'string' ? value : '')
+  const approvalStep = approvalIsShell ? '' : computerCallTitle({
+    title: approvalLabelRaw, toolName: named(approvalMeta?.tool_name), mcpServer: named(approvalMeta?.mcp_server), rawInput: approvalMeta?.tool_input,
+    control: named(approvalMeta?.computer_control), app: named(approvalMeta?.computer_app),
+  })
+  // The gateway's warning comes first, so then the call heads the card, not the agent's words.
+  const ownWords = simplified && !approvalStep.includes(UNVERIFIED)
+  const approvalLabel = pickToolLabel({ simplified: ownWords, purpose: approvalPurpose, rawLabel: approvalStep || approvalLabelRaw, derivedTitle: approvalStep || approvalDerived.title, uiLang })
   // The card's heading: with simplified tool names on, the agent's own
   // one-line description of the request when the approval carries one; with
   // them off, the tool label, as the transcript's row shows it. The description
@@ -486,11 +496,13 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   // language's, so the fallback is the label the bar has always shown. Nothing
   // is composed here: no description, no heading beyond that label.
   const approvalDescription = sanitizeLlmOutput(typeof approvalMeta?.tool_purpose === 'string' ? approvalMeta.tool_purpose : '') || approvalPurpose
-  const approvalTitle = pickToolLabel({ simplified, purpose: approvalDescription, rawLabel: approvalLabel, uiLang })
+  const approvalTitle = pickToolLabel({ simplified: ownWords, purpose: approvalDescription, rawLabel: approvalLabel, uiLang })
   /** With simplified names off, the heading is the tool label, so the agent's
    *  description, when it says something else, is a second line under it (as
-   *  the bar's details line showed it before). Display only. */
-  const approvalPurposeLine = !simplified && approvalDescription.trim() && approvalDescription.trim() !== approvalTitle.trim() ? approvalDescription : ''
+   *  the bar's details line showed it before). Where the description is the heading, a
+   *  Computer Use call is that second line. Display only. */
+  const underHeading = ownWords ? approvalStep : approvalDescription
+  const approvalPurposeLine = underHeading.trim() && underHeading.trim() !== approvalTitle.trim() ? underHeading : ''
   /** The MCP server the tool belongs to, from the gateway's trusted identity. */
   const approvalMcpServer = typeof approvalMeta?.mcp_server === 'string' ? approvalMeta.mcp_server : ''
   /** The tool's own name, from the same identity, else the gateway's title.
@@ -808,7 +820,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     approvalBrowserTrustClass, approvalAlwaysAllowRef, approvalAlwaysAllowRefusal,
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule,
-    approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction,
+    approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalStep, approvalLabel, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction,
     approvalActionsRef, approvalSpawnReason, approvalModeSetAside, openApprovalCount,
   }
 }

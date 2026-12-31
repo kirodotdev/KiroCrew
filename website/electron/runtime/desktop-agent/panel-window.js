@@ -87,6 +87,9 @@ const PANEL_PATH = "/desktop-agent";
 /** A press this soon, in ms, after the window got its keys is the one that gave
  *  it them. */
 const FIRST_CLICK_MS = 200;
+/** How long after it went down that press may still go on (`pressAgain`), in ms: as long as the
+ *  page waits for the count it asks for, which a busy computer answers late. */
+const PRESS_AGAIN_MS = 800;
 /** A load that the next one replaced (Chromium). */
 const ERR_ABORTED = -3;
 /** A page that is loaded this long, in ms, and did not report is no working panel. */
@@ -168,7 +171,7 @@ function originOf(url) {
  *   reloading, its renderer died)
  * @param {() => void} [deps.onHidden] the panel's window hid, whatever hid it
  * @param {() => void} [deps.onShown] the panel's window shows, whatever showed it, or was placed again
- * @param {{ looked: () => void, tookKeys: () => void, pressed: () => void, keysLeft: () => void, shown: () => void, hiding: (hasKeys: boolean) => unknown }} [deps.front]
+ * @param {{ looked: () => void, tookKeys: () => void, pressed: () => void, typed: () => void, keysLeft: () => void, shown: () => void, hiding: (hasKeys: boolean) => unknown, giving: () => boolean }} [deps.front]
  *   gives the front back to the app a click on the panel took it from (front-return.js)
  * @param {(line: string) => void} [deps.log]
  */
@@ -185,7 +188,7 @@ function createPanelWindow({
   onGone = () => {},
   onHidden = () => {},
   onShown = () => {},
-  front = { looked: () => {}, tookKeys: () => {}, pressed: () => {}, keysLeft: () => {}, shown: () => {}, hiding: () => {} },
+  front = { looked: () => {}, tookKeys: () => {}, pressed: () => {}, typed: () => {}, keysLeft: () => {}, shown: () => {}, hiding: () => {}, giving: () => false },
   log = () => {},
 }) {
   const dashboardOrigin = originOf(backendUrl);
@@ -218,6 +221,9 @@ function createPanelWindow({
   let documents = 0;
   /** When `show` asked for keys that have not come yet. */
   let focusedAt = -Infinity;
+  /** The left press that activated the panel last, its release once that came, and when it
+   *  went down, until the page wants them (`pressAgain`). */
+  let activating = null;
 
   const alive = () => Boolean(win) && !win.isDestroyed();
 
@@ -325,6 +331,7 @@ function createPanelWindow({
     let stopped = false;
     /** The activating press is held. */
     let first = false;
+    activating = null;
     const tell = (down, { x, y }) => notify("desktop-agent:first-click", { down, x: x / zoomNow(), y: y / zoomNow() });
     const recent = (at) => performance.now() - at < FIRST_CLICK_MS;
     const keysCame = () => {
@@ -343,9 +350,15 @@ function createPanelWindow({
       from.on("focus", keysCame);
       from.on("blur", keysWent);
     }
+    wc.on("before-input-event", (_event, input) => {
+      if (input.type !== "keyDown") return;
+      activating = null;
+      front.typed();
+    });
     wc.on("before-mouse-event", (event, mouse) => {
       if (mouse.type === "mouseUp" && mouse.button === "left" && first) {
         first = false;
+        if (activating) activating.up = mouse;
         tell(false, mouse);
       }
       if (mouse.type !== "mouseDown") {
@@ -353,12 +366,15 @@ function createPanelWindow({
         return;
       }
       front.pressed();
+      // The person went on: the press before does not come after this one.
+      activating = null;
       const activates = !stopped && (!hasKeys || (owedSince !== null && recent(owedSince)));
       owedSince = null;
       first = activates && mouse.button === "left";
       if (!activates) return;
       stopped = true;
       event.preventDefault();
+      if (first) activating = { down: mouse, up: null, at: performance.now() };
       tell(true, mouse);
     });
     unadmit = admitLocalSurface(wc, panel);
@@ -592,6 +608,25 @@ function createPanelWindow({
       if (!alive() || !win.isVisible()) return;
       void front.hiding(win.isFocused());
       win.hide();
+    },
+    /** The page has no use for the keys: they go back to where the person was, and the
+     *  panel stays in view (front-return.js). */
+    giveKeys() {
+      if (alive() && win.isVisible() && win.isFocused() && front.giving()) win.blur();
+    },
+    /** The page found that the keys count as here still, so the press that activated the
+     *  panel goes on to it after all, and with it its release when that came already: a
+     *  later one goes on by itself. The panel has the keys now, so neither is stopped
+     *  again. Once a click is over for the person, or they pressed something else here, it is
+     *  not made. Answers whether it was. */
+    pressAgain() {
+      const press = activating;
+      activating = null;
+      if (!press || !alive() || !win.isVisible() || !win.isFocused() || performance.now() - press.at >= PRESS_AGAIN_MS) return false;
+      for (const one of [press.down, press.up]) {
+        if (one) win.webContents.sendInputEvent({ type: one.type, button: "left", x: one.x, y: one.y, clickCount: one.clickCount ?? 1 });
+      }
+      return true;
     },
     /**
      * Take the size the page reported, in CSS pixels. Not two finite numbers: ignored.
