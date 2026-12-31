@@ -2026,10 +2026,10 @@ the process that ran it, the path and SHA-256 of every file it merged, taken
 before the merge reads them (`mcp_sources.sources_fingerprint`: the Kiro global
 `mcp.json`, each provider global, the `~/.kiro/crew/mcp.json` store).
 `ensure_agent_materialized` reruns the rebuild before a default-agent session
-when one of those files no longer matches. A file the merge got no answer from
-because it could not be read at that moment (another program held it) is kept as
-no file's digest, so the next session start rebuilds; a file with no answer to
-give (malformed, say) keeps its own. The digest
+when one of those files no longer matches. A file the merge got no answer from,
+though it has one right after (another program held it, or it read as cut short
+for that moment), is kept as no file's digest, so the next session start rebuilds
+once; a file with no answer to give (malformed, say) keeps its own. The digest
 (`agent_spec_format.mcp_file_digest`) leaves out the value of a per-launch env
 nonce (`agent_spec_format.volatile_env_keys()`): a launcher that re-stamps one
 into such a file on every launch has not edited it, so no session start and no
