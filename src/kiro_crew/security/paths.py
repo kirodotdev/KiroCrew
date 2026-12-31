@@ -1610,7 +1610,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _fixed_waited,
         _folded,
         _listed,
-        _mark_unread,
         _Profiles,
         _profiles_under,
         _recorded,
@@ -1623,7 +1622,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _wsl_listing,
         _wsl_lost,
         _wsl_seq,
-        _wsl_unread,
         _wsl_users_folders,
         _wsl_windows_profiles,
     )
