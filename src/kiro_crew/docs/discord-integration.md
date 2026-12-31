@@ -457,6 +457,32 @@ Approve/Deny buttons in the DM or thread it came from; there is no Trust button,
 because standing trust is granted only on the dashboard. With `messaging.dm_scope` set to `unified`, a DM session cannot be traced back to
 one conversation, so its spawn approvals go to Slack or the dashboard instead.
 
+### Change cards
+
+When the owner asks Kiro to change one of its own settings in a DM or an
+approved thread ("make your answers brief"), the change card it proposes shows
+up in that conversation too, with **Apply** and **Decline** buttons, and
+**Undo** once it is applied. The same card waits in the dashboard, and the
+message changes whenever the card does, wherever it was answered. Only the
+owner's own typed message can raise a card here, and only the owner's press
+counts: anyone else who presses a button is told privately that only the owner
+can, and the press is recorded in the security log. A message anyone else sends,
+an option press, a reminder or a message folded into a running reply raises no
+card. A card that needs a secret never asks for it in Discord: it links to a
+one-field page in the dashboard instead, and a card that signs in to an account
+links to its chat there. If the card was changed in the dashboard after Discord
+showed it, a press applies nothing and asks you to read the card again. A
+conversation you disconnected from its session in the dashboard gets no card
+and no update. A card
+too long for one Discord message shows no buttons, only a link to answer it in the
+dashboard. When Kiro Crew listens on one network address that is not this
+computer's own, no press can reach it, so every card shows no buttons, only a
+link to answer it in the dashboard. The very first message of a new
+conversation can raise a card too: the conversation's dashboard chat opens for
+it. Everyone in the conversation can read the card, so a card for an MCP server
+names the environment and header entries it adds, changes or removes without
+their values, which only the dashboard shows.
+
 ## Related docs
 
 - [Channel capabilities](channel-capabilities.md): the ten-channel matrix — streaming, buttons, uploads, reply length, approval timeout

@@ -6009,8 +6009,8 @@
       "allow_origin_failed": "プレビューのオリジンを保存できませんでした。",
       "ask_kiro": "Kiro に頼む",
       "ask_kiro_prompt": "ブラウザーで {{url}} を開いて、ページを見せて。",
-      "no_origins_yet": "まだ許可された開発サーバーがありません。設定 → ブラウザー → ローカルプレビューで追加してください。",
-      "loopback_not_allowed_body": "これは localhost 名ですが、プレビュータブは許可したローカルアドレス（ポート付きの localhost または 127.0.0.1）だけを開きます。設定 → ブラウザー → ローカルプレビューで追加してください。",
+      "no_origins_yet": "まだ許可された開発サーバーがありません。設定 → ブラウザー → その他 → ローカルアドレスで追加してください。",
+      "loopback_not_allowed_body": "これは localhost 名ですが、プレビュータブは許可したローカルアドレス（ポート付きの localhost または 127.0.0.1）だけを開きます。設定 → ブラウザー → その他 → ローカルアドレスで追加してください。",
       "loopback_not_allowed_title": "この localhost 名はここでプレビューできません",
       "open_in_your_chrome": "自分の Chrome で開く",
       "origin_not_allowed_body": "プレビュータブは許可したローカルアドレスだけを開きます。ここに表示するには、このアドレスを許可してください。",
@@ -6949,7 +6949,7 @@
       "continue": "続行",
       "continue_hint": "「続行」を押すと、このガイドの次の部分に進みます。",
       "take_over": "ここで引き継ぐ",
-      "error_moved": "このガイドは別のタブで先に進み、ここでも最新の状態になりました。その手順をもう一度試してください。",
+      "error_moved": "このガイドは変更され、ここは最新の状態になりました。その手順をもう一度試してください。",
       "error_ended": "このガイドはすでに終了しています。",
       "error_generic": "ガイドはその操作を完了できませんでした。もう一度お試しください。",
       "engine_load_failed_reload": "このガイドを読み込めませんでした。ダッシュボードが更新された可能性があります。ページを再読み込みするか、もう一度お試しください。",
@@ -8436,6 +8436,10 @@
     "account_and_settings": "アカウントと設定"
   },
   "pages": {
+    "cardSecret": {
+      "not_found": "この提案は回答済みか、期限切れです。{{name}}にもう一度提案してもらってください。",
+      "title": "シークレットの保存"
+    },
     "crewPopoutFrame": {
       "this_crew_is_not_connected": "このクルーは接続されていません。メインウィンドウで接続してから、もう一度ポップアウトしてください。",
       "this_pop_out_cannot_be_opened": "このポップアウトはここでは開けません。"
@@ -20292,6 +20296,7 @@
       "bot_channels_create_app_body": "この Bot の {{channel}} アプリがまだありませんか？必要な設定が入った状態で作成し、ワークスペースにインストールしてから、下に 2 つのトークンをコピーしてください。",
       "bot_channels_title": "チャンネル",
       "profile_permissions_channels_hint": "{{trust}} では、{{name}} の「誰の話を聞くか」に登録した相手（Bot を含む）からのライブの Slack メッセージは、確認なしでツールを実行できます。* を使うと、そのチャンネルにいる誰でも同じです。それ以外の Slack メッセージはできません。",
+      "profile_permissions_wecom_hint": "{{trust}} では、{{name}} の「誰の話を聞くか」に登録した人からのライブの WeCom メッセージは、確認なしでツールを実行できます。",
       "bot_channels_slack": "Slack",
       "bot_channels_connect": "{{channel}} に接続",
       "bot_channels_restart_caption": "変更は {{productName}} の再起動後に反映されます。",
@@ -21106,6 +21111,7 @@
       "bot_channels_wecom_bot_id_where": "WeCom 管理コンソールで「安全与管理 > 管理工具 > 智能机器人」を開き、自分のものを選んで「API 模式」の「长连接」をオンにし、Bot ID をコピーします。",
       "bot_channels_wecom_secret_where": "同じページで Secret をコピーします。そこでリセットもできます。",
       "bot_channels_wecom_senders_hint": "WeCom のユーザー ID をカンマ区切りで入力します。自分の ID がわからない場合は、空のまま保存し、WeCom でこの Bot にメッセージを送ってください。あなたの ID がこの WeCom の行に表示されます。",
+      "bot_channels_wecom_senders_trust_hint": "{{trust}} では、ここに登録した人は誰でも、確認なしでツールを実行できます。",
       "bot_channels_wecom_err_ids": "WeCom ID に使えるのは英字、数字と . _ @ - だけです。",
       "bot_channels_status_builtin_same_bot": "未接続：設定 > メッセージングチャネルの WeCom がすでにこの Bot ID を使っています。別の Bot ID を入力するか、設定 > メッセージングチャネルで組み込みの WeCom をオフにしてから再起動してください。",
       "bot_channels_status_preview_off": "未接続：{{place}} でこのチャットアプリをオンにしてください。",

@@ -351,6 +351,8 @@ def _server_spec_rows(name: str, spec: dict[str, Any]) -> list[dict[str, Any]]:
         launch = str(spec["url"])
     else:
         launch = shlex.join([str(spec.get("command"))] + [str(a) for a in spec.get("args") or []])
+    from kiro_crew.change_card_mcp_server import PAIR_NAMES_KEY, pair_names
+
     rows: list[dict[str, Any]] = [{"label": name, "after": _display(launch)}]
     for field, sep in (("env", "="), ("headers", ": ")):
         values = spec.get(field)
@@ -359,6 +361,7 @@ def _server_spec_rows(name: str, spec: dict[str, Any]) -> list[dict[str, Any]]:
                 {
                     "label": f"{name} {field}",
                     "add": [f"{k}{sep}{_display(_plain(v))}" for k, v in sorted(values.items())],
+                    PAIR_NAMES_KEY: pair_names(values, ()),
                 }
             )
     for field in sorted(set(spec) - {"command", "args", "url", "env", "headers"}):

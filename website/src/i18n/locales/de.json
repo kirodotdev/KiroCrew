@@ -6117,8 +6117,8 @@
       "allow_origin_failed": "Die Vorschau-Origin konnte nicht gespeichert werden.",
       "ask_kiro": "Kiro fragen",
       "ask_kiro_prompt": "Öffne {{url}} im Browser und zeig mir die Seite.",
-      "no_origins_yet": "Noch ist kein Dev-Server erlaubt. Füge deinen unter Einstellungen → Browser → Lokale Vorschau hinzu.",
-      "loopback_not_allowed_body": "Das ist ein localhost-Name, aber der Vorschau-Tab öffnet nur die lokalen Adressen, die du erlaubt hast – localhost oder 127.0.0.1 mit einem Port. Füge eine unter Einstellungen → Browser → Lokale Vorschau hinzu.",
+      "no_origins_yet": "Noch ist kein Dev-Server erlaubt. Füge deinen unter Einstellungen → Browser → Mehr → Lokale Adressen hinzu.",
+      "loopback_not_allowed_body": "Das ist ein localhost-Name, aber der Vorschau-Tab öffnet nur die lokalen Adressen, die du erlaubt hast: localhost oder 127.0.0.1 mit einem Port. Füge eine unter Einstellungen → Browser → Mehr → Lokale Adressen hinzu.",
       "loopback_not_allowed_title": "Dieser localhost-Name kann hier nicht angezeigt werden",
       "open_in_your_chrome": "In deinem Chrome öffnen",
       "origin_not_allowed_body": "Der Vorschau-Tab öffnet nur die lokalen Adressen, die du erlaubt hast. Erlaube diese, um sie hier anzuzeigen.",
@@ -7080,7 +7080,7 @@
       "continue": "Fortfahren",
       "continue_hint": "Drücke Fortfahren, um zum nächsten Teil dieser Anleitung zu gelangen.",
       "take_over": "Übernehmen",
-      "error_moved": "Diese Anleitung ist in einem anderen Tab weitergegangen und ist hier jetzt auf dem neuesten Stand. Versuche diesen Schritt erneut.",
+      "error_moved": "Diese Anleitung hat sich geändert und ist hier jetzt auf dem neuesten Stand. Versuche diesen Schritt erneut.",
       "error_ended": "Diese Anleitung ist bereits beendet.",
       "error_generic": "Die Anleitung konnte das nicht ausführen. Versuche es noch einmal.",
       "engine_load_failed_reload": "Diese Anleitung konnte nicht geladen werden. Das Dashboard wurde vielleicht aktualisiert: Lade die Seite neu oder versuche es erneut.",
@@ -8604,6 +8604,10 @@
     "account_and_settings": "Konto & Einstellungen"
   },
   "pages": {
+    "cardSecret": {
+      "not_found": "Dieser Vorschlag wurde bereits beantwortet oder ist abgelaufen. Bitte {{name}}, ihn neu vorzuschlagen.",
+      "title": "Ein Secret speichern"
+    },
     "crewPopoutFrame": {
       "this_crew_is_not_connected": "Diese Crew ist nicht verbunden. Verbinde sie im Hauptfenster und öffne das Pop-out dann erneut.",
       "this_pop_out_cannot_be_opened": "Dieses Pop-out kann hier nicht geöffnet werden."
@@ -20771,6 +20775,7 @@
       "bot_channels_create_app_body": "Noch keine {{channel}}-App für diesen Bot? Erstelle eine mit den nötigen Einstellungen, schon ausgefüllt, installiere sie in deinem Workspace und kopiere dann unten ihre zwei Tokens.",
       "bot_channels_title": "Kanäle",
       "profile_permissions_channels_hint": "Bei {{trust}} kann eine Live-Slack-Nachricht von allen, die unter Wem er zuhört für {{name}} eingetragen sind, auch von einem Bot, Werkzeuge ausführen, ohne dich zu fragen. Mit * auch von allen in seinen Kanälen. Andere Slack-Nachrichten nicht.",
+      "profile_permissions_wecom_hint": "Bei {{trust}} kann eine Live-WeCom-Nachricht von allen, die unter Wem er zuhört für {{name}} eingetragen sind, Werkzeuge ausführen, ohne dich zu fragen.",
       "bot_channels_slack": "Slack",
       "bot_channels_connect": "{{channel}} verbinden",
       "bot_channels_restart_caption": "Änderungen gelten nach einem Neustart von {{productName}}.",
@@ -21610,6 +21615,7 @@
       "bot_channels_wecom_bot_id_where": "Öffne in der WeCom-Admin-Konsole „安全与管理 > 管理工具 > 智能机器人“, wähle deinen aus, schalte „API 模式“ mit „长连接“ (lange Verbindung) ein und kopiere seine Bot ID.",
       "bot_channels_wecom_secret_where": "Kopiere auf derselben Seite das Secret. Dort kannst du es auch zurücksetzen.",
       "bot_channels_wecom_senders_hint": "WeCom-Benutzer-IDs, durch Kommas getrennt. Deine ID unbekannt? Lass das Feld leer, speichere und schreib diesem Bot dann in WeCom. Deine ID erscheint in dieser WeCom-Zeile.",
+      "bot_channels_wecom_senders_trust_hint": "Bei {{trust}} können alle, die du hier einträgst, Werkzeuge ausführen, ohne dich zu fragen.",
       "bot_channels_wecom_err_ids": "Eine WeCom-ID enthält nur Buchstaben, Ziffern und . _ @ -.",
       "bot_channels_status_builtin_same_bot": "Nicht verbunden: WeCom unter Einstellungen > Chat-Plattformen nutzt diese Bot ID schon. Gib eine andere Bot ID ein oder schalte das eingebaute WeCom unter Einstellungen > Chat-Plattformen aus und starte dann neu.",
       "bot_channels_status_preview_off": "Nicht verbunden: Schalte diese Chat-App unter {{place}} ein.",

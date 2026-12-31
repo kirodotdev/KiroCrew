@@ -6225,8 +6225,8 @@
       "allow_origin_failed": "Impossible d’enregistrer l’origine d’aperçu.",
       "ask_kiro": "Demander à Kiro",
       "ask_kiro_prompt": "Ouvre {{url}} dans le navigateur et montre-moi la page.",
-      "no_origins_yet": "Aucun serveur de développement n’est encore autorisé. Ajoute le tien dans Réglages → Navigateur → Aperçu local.",
-      "loopback_not_allowed_body": "C’est un nom localhost, mais l’onglet Aperçu n’ouvre que les adresses locales que tu as autorisées — localhost ou 127.0.0.1 avec un port. Ajoutes-en une dans Réglages → Navigateur → Aperçu local.",
+      "no_origins_yet": "Aucun serveur de développement n’est encore autorisé. Ajoute le tien dans Réglages → Navigateur → Plus → Adresses locales.",
+      "loopback_not_allowed_body": "C’est un nom localhost, mais l’onglet Aperçu n’ouvre que les adresses locales que tu as autorisées : localhost ou 127.0.0.1 avec un port. Ajoutes-en une dans Réglages → Navigateur → Plus → Adresses locales.",
       "loopback_not_allowed_title": "Ce nom localhost ne peut pas être affiché ici",
       "open_in_your_chrome": "Ouvrir dans ton Chrome",
       "origin_not_allowed_body": "L’onglet Aperçu n’ouvre que les adresses locales que tu as autorisées. Autorise celle-ci pour l’afficher ici.",
@@ -7211,7 +7211,7 @@
       "continue": "Continuer",
       "continue_hint": "Appuie sur Continuer pour passer à la partie suivante de ce guide.",
       "take_over": "Reprendre ici",
-      "error_moved": "Ce guide a avancé dans un autre onglet et il est maintenant à jour ici. Réessaie cette étape.",
+      "error_moved": "Ce guide a changé et il est maintenant à jour ici. Réessaie cette étape.",
       "error_ended": "Ce guide est déjà terminé.",
       "error_generic": "Le guide n’a pas pu faire cela. Réessaie.",
       "engine_load_failed_reload": "Impossible de charger ce guide. Le tableau de bord a peut-être été mis à jour : recharge la page ou réessaie.",
@@ -8772,6 +8772,10 @@
     "account_and_settings": "Compte et paramètres"
   },
   "pages": {
+    "cardSecret": {
+      "not_found": "Cette proposition a déjà reçu une réponse ou a expiré. Demande à {{name}} de la reproposer.",
+      "title": "Enregistrer un secret"
+    },
     "crewPopoutFrame": {
       "this_crew_is_not_connected": "Cette crew n'est pas connectée. Connecte-la dans la fenêtre principale, puis détache-la à nouveau.",
       "this_pop_out_cannot_be_opened": "Cette fenêtre détachée ne peut pas s'ouvrir ici."
@@ -21250,6 +21254,7 @@
       "bot_channels_create_app_body": "Pas encore d’app {{channel}} pour ce Bot ? Crée-la avec les réglages nécessaires déjà remplis, installe-la dans ton espace de travail, puis copie ses deux jetons ci-dessous.",
       "bot_channels_title": "Canaux",
       "profile_permissions_channels_hint": "Avec {{trust}}, un message Slack en direct de quiconque est indiqué sous Qui il écoute pour {{name}}, un Bot compris, peut lancer des outils sans te demander. Avec *, tout le monde dans ses canaux aussi. Les autres messages Slack, non.",
+      "profile_permissions_wecom_hint": "Avec {{trust}}, un message WeCom en direct de quiconque est indiqué sous Qui il écoute pour {{name}} peut lancer des outils sans te demander.",
       "bot_channels_slack": "Slack",
       "bot_channels_wecom": "WeCom",
       "bot_channels_wecom_bot_id": "Bot ID",
@@ -21257,6 +21262,7 @@
       "bot_channels_wecom_bot_id_where": "Dans la console d’administration WeCom, ouvre « 安全与管理 > 管理工具 > 智能机器人 », choisis le tien, active « API 模式 » avec « 长连接 » (connexion longue) et copie son Bot ID.",
       "bot_channels_wecom_secret_where": "Sur la même page, copie le Secret. Tu peux aussi le réinitialiser là.",
       "bot_channels_wecom_senders_hint": "ID utilisateur WeCom, séparés par des virgules. Tu ne connais pas ton ID ? Laisse vide, enregistre, puis écris à ce Bot dans WeCom. Ton ID s’affiche sur cette ligne WeCom.",
+      "bot_channels_wecom_senders_trust_hint": "Avec {{trust}}, toute personne que tu indiques ici peut lancer des outils sans te demander.",
       "bot_channels_wecom_err_ids": "Un ID WeCom ne contient que des lettres, des chiffres et . _ @ -.",
       "bot_channels_status_builtin_same_bot": "Non connecté : WeCom dans Paramètres > Canaux de messagerie utilise déjà ce Bot ID. Saisis un autre Bot ID, ou désactive le WeCom intégré dans Paramètres > Canaux de messagerie, puis redémarre.",
       "bot_channels_status_preview_off": "Non connecté : active cette app de chat dans {{place}}.",

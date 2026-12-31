@@ -8991,6 +8991,11 @@ decodes once reads exactly that path. An app that does not opt in receives no pr
 signer refusal returns 502 `proxy_principal_sign_failed` rather than forwarding
 an opted-in request without its claim.
 
+The backend that `kirocrew app init --backend` writes (`_BACKEND_TEMPLATE` in
+`apps/scaffold.py`) serves its sample route at `/api/status`, the target the proxy
+sends for `/apps/<app>/api/status`, and `/health` for the health probe. It compares
+the path without the query, so a query never changes which route answers.
+
 `apps/proxy_auth.py::verify_proxy_principal_claim` fails closed on every
 malformed field, an issue time outside 60 seconds, and a signature mismatch, and
 compares the HMAC as bytes in constant time. It consumes each `requestId` once

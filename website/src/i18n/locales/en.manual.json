@@ -3254,8 +3254,8 @@
       "allow_origin_failed": "Could not save the preview origin.",
       "ask_kiro": "Ask Kiro",
       "ask_kiro_prompt": "Open {{url}} in the browser and show me the page.",
-      "no_origins_yet": "No dev server is allowed yet. Add yours under Settings → Browser → Local preview.",
-      "loopback_not_allowed_body": "This is a localhost name, but the Preview tab opens only the local addresses you have allowed — localhost or 127.0.0.1 with a port. Add one under Settings → Browser → Local preview.",
+      "no_origins_yet": "No dev server is allowed yet. Add yours under Settings → Browser → More → Local addresses.",
+      "loopback_not_allowed_body": "This is a localhost name, but the Preview tab opens only the local addresses you have allowed: localhost or 127.0.0.1 with a port. Add one under Settings → Browser → More → Local addresses.",
       "loopback_not_allowed_title": "This localhost name can't be previewed here",
       "open_in_your_chrome": "Open in your Chrome",
       "origin_not_allowed_body": "The Preview tab opens only the local addresses you have allowed. Allow this one to frame it here.",
@@ -4079,7 +4079,7 @@
       "continue": "Continue",
       "continue_hint": "Press Continue to go to the next part of this guide.",
       "take_over": "Take over",
-      "error_moved": "This guide moved on in another tab and is up to date here now. Try that step again.",
+      "error_moved": "This guide changed and is up to date here now. Try that step again.",
       "error_ended": "This guide has already ended.",
       "error_generic": "The guide couldn’t do that. Try again.",
       "engine_load_failed_reload": "This guide couldn't load. The dashboard may have been updated: reload the page, or try again.",
@@ -5283,6 +5283,10 @@
     "account_and_settings": "Account & Settings"
   },
   "pages": {
+    "cardSecret": {
+      "not_found": "This proposal was answered or has expired. Ask {{name}} to propose it again.",
+      "title": "Save a secret"
+    },
     "mcpPage": {
       "bot_workers_note": "A server added here does not reach Bots' workers. A Bot's workers get a server only when it is added to that Bot.",
       "title": "MCP Servers",
@@ -12335,6 +12339,7 @@
       "bot_channels_create_app_body": "No {{channel}} app for this Bot yet? Create one with the settings it needs already filled in, install it to your workspace, then copy its two tokens below.",
       "bot_channels_title": "Channels",
       "profile_permissions_channels_hint": "On {{trust}}, a live Slack message from anyone listed under Who it listens to for {{name}}, a Bot included, can run tools without asking you. With *, so can anyone in its channels. Other Slack messages do not.",
+      "profile_permissions_wecom_hint": "On {{trust}}, a live WeCom message from anyone listed under Who it listens to for {{name}} can run tools without asking you.",
       "bot_channels_slack": "Slack",
       "bot_channels_connect": "Connect {{channel}}",
       "bot_channels_restart_caption": "Changes take effect after {{productName}} restarts.",
@@ -12509,6 +12514,7 @@
       "bot_channels_wecom_bot_id_where": "In the WeCom admin console, open 安全与管理 > 管理工具 > 智能机器人, pick yours, turn on API mode with a long connection, and copy its Bot ID.",
       "bot_channels_wecom_secret_where": "On the same page, copy the Secret. You can reset it there.",
       "bot_channels_wecom_senders_hint": "WeCom user IDs, separated by commas. Don't know your ID? Leave this empty, save, then message this Bot in WeCom. Your ID shows up on this WeCom row.",
+      "bot_channels_wecom_senders_trust_hint": "On {{trust}}, anyone you list here can run tools without asking you.",
       "bot_channels_wecom_err_ids": "A WeCom ID has only letters, digits and . _ @ -.",
       "bot_channels_status_builtin_same_bot": "Not connected: WeCom in Settings > Messaging Channels already uses this Bot ID. Enter another Bot ID, or turn off the built-in WeCom in Settings > Messaging Channels, then restart.",
       "bot_channels_status_preview_off": "Not connected: turn on this chat app in {{place}}.",

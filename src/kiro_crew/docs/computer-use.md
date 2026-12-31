@@ -251,7 +251,7 @@ while the app is in the background: it goes to the window the agent works in, an
 you have in front stays in front. Shortcuts that quit the app or close, hide or minimize its
 window are refused there. Browsers, Electron apps and the app you have in front still get
 the shortcut. Some apps, Finder and TextEdit for example, do not name what their menu items
-do: there only the usual editing shortcuts are sent, such as Save, Undo, Copy and Paste. If
+do: there only the usual editing shortcuts are sent, such as New, Save, Undo, Copy and Paste. If
 you gave Close one of exactly those shortcuts in such an app, the agent cannot tell, and
 sending it closes the window; the app still asks about unsaved changes as it does when you
 press it. A shortcut the agent does send to an app in the background goes as a key press
@@ -470,7 +470,7 @@ answered with a note that the tree is complete. **Diagnostics** shows reading th
 window as the one capability.
 
 - With no `DISPLAY` set, it reads native Wayland windows through the
-  accessibility bus alone, and the Setup row says to log in with an X11 session
+  accessibility bus alone, and **Diagnostics** says to log in with an X11 session
   for keystrokes, clicks at a point and window capture. The desktop's own shell,
   such as the GNOME top bar or the Plasma panels, is not listed, as on X11.
 - With `DISPLAY` set, or on XWayland, it lists the apps that run under XWayland

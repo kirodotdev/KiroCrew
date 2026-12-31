@@ -5352,8 +5352,10 @@ Contract:
   the same method ahead of its append, because a resumed turn also shows the row in a live dashboard
   window, which re-serializes its rows on every flush: both of its writers get the
   stored text, and a failed store leaves them the text as it came in. Discord's
-  `record` adapter (`DiscordDispatcher._record_turn`) does the same with the
-  pictures its turn downloaded, after its restricted-session check. The other
+  question write (`discord.transport_dispatch_ledger._write_question`, when the
+  owner's own turn is admitted) does the same with the pictures its turn
+  downloaded, after its restricted-session check, as does its `record` adapter
+  (`_record_turn`) for a turn that wrote no question first. The other
   channels still persist the temp path.
 - **A fork owns its pictures.** `chat_fork.fork_slot` copies each picture a
   copied user row names in the attachments directory of a transcript the fork

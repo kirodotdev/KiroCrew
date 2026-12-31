@@ -6225,8 +6225,8 @@
       "allow_origin_failed": "Impossibile salvare l’origine dell’anteprima.",
       "ask_kiro": "Chiedi a Kiro",
       "ask_kiro_prompt": "Apri {{url}} nel browser e mostrami la pagina.",
-      "no_origins_yet": "Nessun server di sviluppo è ancora consentito. Aggiungi il tuo in Impostazioni → Browser → Anteprima locale.",
-      "loopback_not_allowed_body": "È un nome localhost, ma la scheda Anteprima apre solo gli indirizzi locali che hai consentito: localhost o 127.0.0.1 con una porta. Aggiungine uno in Impostazioni → Browser → Anteprima locale.",
+      "no_origins_yet": "Nessun server di sviluppo è ancora consentito. Aggiungi il tuo in Impostazioni → Browser → Altro → Indirizzi locali.",
+      "loopback_not_allowed_body": "È un nome localhost, ma la scheda Anteprima apre solo gli indirizzi locali che hai consentito: localhost o 127.0.0.1 con una porta. Aggiungine uno in Impostazioni → Browser → Altro → Indirizzi locali.",
       "loopback_not_allowed_title": "Questo nome localhost non può essere mostrato in anteprima qui",
       "open_in_your_chrome": "Apri nel tuo Chrome",
       "origin_not_allowed_body": "La scheda Anteprima apre solo gli indirizzi locali che hai consentito. Consenti questo per mostrarlo qui.",
@@ -7211,7 +7211,7 @@
       "continue": "Continua",
       "continue_hint": "Premi Continua per passare alla parte successiva di questa guida.",
       "take_over": "Riprendi qui",
-      "error_moved": "Questa guida è andata avanti in un’altra scheda e ora qui è aggiornata. Riprova quel passaggio.",
+      "error_moved": "Questa guida è cambiata e ora qui è aggiornata. Riprova quel passaggio.",
       "error_ended": "Questa guida è già terminata.",
       "error_generic": "La guida non è riuscita a farlo. Riprova.",
       "engine_load_failed_reload": "Impossibile caricare questa guida. La dashboard potrebbe essere stata aggiornata: ricarica la pagina o riprova.",
@@ -8772,6 +8772,10 @@
     "account_and_settings": "Account e impostazioni"
   },
   "pages": {
+    "cardSecret": {
+      "not_found": "Questa proposta ha già avuto risposta oppure è scaduta. Chiedi a {{name}} di riproporla.",
+      "title": "Salva un segreto"
+    },
     "crewPopoutFrame": {
       "this_crew_is_not_connected": "Questa crew non è connessa. Connettila nella finestra principale, poi riapri il pop-out.",
       "this_pop_out_cannot_be_opened": "Questo pop-out non può essere aperto qui."
@@ -21250,6 +21254,7 @@
       "bot_channels_create_app_body": "Questo Bot non ha ancora un'app {{channel}}? Creane una con le impostazioni necessarie già compilate, installala nel tuo workspace, poi copia qui sotto i suoi due token.",
       "bot_channels_title": "Canali",
       "profile_permissions_channels_hint": "Con {{trust}}, un messaggio Slack dal vivo di chiunque sia indicato sotto Chi ascolta per {{name}}, un Bot compreso, può eseguire strumenti senza chiedertelo. Con *, anche chiunque nei suoi canali. Gli altri messaggi Slack no.",
+      "profile_permissions_wecom_hint": "Con {{trust}}, un messaggio WeCom dal vivo di chiunque sia indicato sotto Chi ascolta per {{name}} può eseguire strumenti senza chiedertelo.",
       "bot_channels_slack": "Slack",
       "bot_channels_connect": "Collega {{channel}}",
       "bot_channels_restart_caption": "Le modifiche valgono dopo il riavvio di {{productName}}.",
@@ -22114,6 +22119,7 @@
       "bot_channels_wecom_bot_id_where": "Nella console di amministrazione WeCom apri «安全与管理 > 管理工具 > 智能机器人», scegli il tuo, attiva «API 模式» con «长连接» (connessione lunga) e copia il suo Bot ID.",
       "bot_channels_wecom_secret_where": "Nella stessa pagina, copia il Secret. Lì puoi anche reimpostarlo.",
       "bot_channels_wecom_senders_hint": "ID utente WeCom, separati da virgole. Non conosci il tuo ID? Lascia vuoto, salva e poi scrivi a questo Bot su WeCom. Il tuo ID comparirà in questa riga WeCom.",
+      "bot_channels_wecom_senders_trust_hint": "Con {{trust}}, chiunque indichi qui può eseguire strumenti senza chiedertelo.",
       "bot_channels_wecom_err_ids": "Un ID WeCom contiene solo lettere, cifre e . _ @ -.",
       "bot_channels_status_builtin_same_bot": "Non collegato: WeCom in Impostazioni > Canali di messaggistica usa già questo Bot ID. Inserisci un altro Bot ID o disattiva il WeCom integrato in Impostazioni > Canali di messaggistica, poi riavvia.",
       "bot_channels_status_preview_off": "Non collegato: attiva questa app di chat in {{place}}.",

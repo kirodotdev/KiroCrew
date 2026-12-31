@@ -103,13 +103,14 @@ def _strict_session_key() -> tuple[str, str]:
 
 #: Gateway refusal codes that mean "this turn was not sent from the dashboard"
 #: (``dashboard.handlers.guide._resolve_agent_caller``): not open in a tab, a
-#: message from a messaging channel, a subagent, a scheduled run, an app, or no
-#: session key at all.
+#: message from a messaging channel (a teammate's included), a subagent, a
+#: scheduled run, an app, or no session key at all.
 _OFF_DASHBOARD_CODES = frozenset(
     {
         "no_live_slot",
         "no_dashboard_turn",
         "channel_caller",
+        "channel_teammate_use_dashboard",
         "subagent_caller",
         "unattended_caller",
         "app_caller",
@@ -479,14 +480,23 @@ def _offer_next(d: dict[str, Any], surface: str) -> str:
             "guide's state, repeat anything said before the card, describe the steps, "
             "recap, or offer a reply option that starts it."
         )
-    ack = (
-        " Applying needs the “I understand” box ticked first: say the change needs that "
-        "confirmation."
-        if d.get("widen") or d.get("risk") == "widen"
-        else ""
-    )
+    from kiro_crew.card_channel_words import channel_name
+
+    channel = channel_name(d)
+    if channel:
+        # The owner's own channel message asked and the card is posted there; an
+        # Apply pressed there needs no box, which only the dashboard's card draws.
+        shown, ack = f"Shown in this {channel} conversation above your reply", ""
+    else:
+        shown = "Shown above your reply"
+        ack = (
+            " Applying needs the “I understand” box ticked first: say the change needs that "
+            "confirmation."
+            if d.get("widen") or d.get("risk") == "widen"
+            else ""
+        )
     return (
-        "Shown above your reply, prepared but not applied. Finish any other offers, then "
+        shown + ", prepared but not applied. Finish any other offers, then "
         "write your one reply, in the language of the user's latest message: frame it "
         "briefly; for setup, also give the next step after it." + ack + " Never name or "
         "point at the card's buttons, and do not repeat anything said before the card, "

@@ -1205,8 +1205,8 @@ def _request_state(request: web.Request) -> Any:
 #: one the navigate gate admits (:func:`committed_url_allowed`).
 URL_BLOCKED_TEXT = (
     "the browser only opens public http(s) pages other than this dashboard, plus the "
-    "local origins the user listed under Settings -> Browser -> Local preview "
-    "origins (exact host:port, such as localhost:5173 or myapp.test:80); this "
+    "local origins the user listed under Settings -> Browser -> More -> Local "
+    "addresses (exact host:port, such as localhost:5173 or myapp.test:80); this "
     "address is refused"
 )
 

@@ -495,19 +495,42 @@ def _running_turn_openers(session_key: str) -> set[str]:
     }
 
 
+def running_turn_opener(session_key: str) -> str:
+    """The person key of the one opener on record of *session_key*'s running turn.
+
+    ``""`` with no opener or more than one. It reads memory only (the running tasks),
+    so the event loop may call it.
+    """
+    from kiro_crew.slack.people import CHANNEL_SLACK, person_key
+
+    openers = _running_turn_openers(session_key)
+    return person_key(CHANNEL_SLACK, openers.pop()) if len(openers) == 1 else ""
+
+
 def running_turn_member(session_key: str) -> "tuple[str, Person] | None":
     """The member whose own Slack message opened *session_key*'s running turn.
 
     ``(person key, person)``, or ``None`` for every other turn: one with no opener
     on record (a wake, a linked slot's queue drain, a button's answer), one a guest
     or the owner opened, one with more than one opener on record, and any failure.
+    It reads the people record, so the event loop awaits
+    :func:`running_turn_member_off_loop` instead.
     """
-    from kiro_crew.slack.people import CHANNEL_SLACK, person_key
-
     try:
-        openers = _running_turn_openers(session_key)
-        key = person_key(CHANNEL_SLACK, openers.pop()) if len(openers) == 1 else ""
+        key = running_turn_opener(session_key)
         person = _member(key) if key else None
+    except Exception:
+        logger.debug("running turn opener read failed for %s", session_key, exc_info=True)
+        return None
+    return (key, person) if person is not None else None
+
+
+async def running_turn_member_off_loop(session_key: str) -> "tuple[str, Person] | None":
+    """:func:`running_turn_member` for the event loop: the running turn's opener is read
+    on the loop, and the people record in a worker thread."""
+    try:
+        key = running_turn_opener(session_key)
+        person = await asyncio.to_thread(_member, key) if key else None
     except Exception:
         logger.debug("running turn opener read failed for %s", session_key, exc_info=True)
         return None

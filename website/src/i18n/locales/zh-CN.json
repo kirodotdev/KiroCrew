@@ -6009,8 +6009,8 @@
       "allow_origin_failed": "无法保存这个预览地址。",
       "ask_kiro": "问 Kiro",
       "ask_kiro_prompt": "在浏览器里打开 {{url}}，把页面给我看。",
-      "no_origins_yet": "还没有允许任何开发服务器。到“设置 → 浏览器 → 本地预览”里添加你的。",
-      "loopback_not_allowed_body": "这是一个 localhost 名称，但预览标签只打开你允许过的本地地址——带端口的 localhost 或 127.0.0.1。到“设置 → 浏览器 → 本地预览”里添加一个。",
+      "no_origins_yet": "还没有允许任何开发服务器。到“设置 → 浏览器 → 更多 → 本地地址”里添加你的。",
+      "loopback_not_allowed_body": "这是一个 localhost 名称，但预览标签只打开你允许过的本地地址：带端口的 localhost 或 127.0.0.1。到“设置 → 浏览器 → 更多 → 本地地址”里添加一个。",
       "loopback_not_allowed_title": "这个 localhost 名称无法在这里预览",
       "open_in_your_chrome": "在你的 Chrome 里打开",
       "origin_not_allowed_body": "预览标签只打开你允许过的本地地址。允许这个地址后就能在这里显示。",
@@ -6949,7 +6949,7 @@
       "continue": "继续",
       "continue_hint": "按“继续”进入这个引导的下一部分。",
       "take_over": "在此接管",
-      "error_moved": "此引导已在另一个标签页中前进，现在这里已同步到最新。再试一次那一步。",
+      "error_moved": "此引导已更改，现在这里已同步到最新。再试一次那一步。",
       "error_ended": "这个引导已经结束。",
       "error_generic": "引导没能完成这一步。请再试一次。",
       "engine_load_failed_reload": "无法加载这个引导。仪表板可能已更新：请重新加载页面，或重试。",
@@ -8436,6 +8436,10 @@
     "account_and_settings": "账号与设置"
   },
   "pages": {
+    "cardSecret": {
+      "not_found": "这个提议已处理或已过期。请让 {{name}} 重新提议。",
+      "title": "保存凭据"
+    },
     "crewPopoutFrame": {
       "this_crew_is_not_connected": "此 Crew 未连接。请在主窗口中连接它，然后重新弹出。",
       "this_pop_out_cannot_be_opened": "无法在此打开这个弹出窗口。"
@@ -20292,6 +20296,7 @@
       "bot_channels_create_app_body": "这个 Bot 还没有 {{channel}} 应用？点按钮创建一个，所需设置已经填好。装到你的工作区后，把它的两个令牌复制到下面。",
       "bot_channels_title": "频道",
       "profile_permissions_channels_hint": "在 {{trust}} 下，“它听谁的消息”里为 {{name}} 列出的任何一方（包括 Bot）发来实时 Slack 消息，都可以直接运行工具，不先问你。用了 *，它频道里的任何人也可以。其他 Slack 消息不行。",
+      "profile_permissions_wecom_hint": "在 {{trust}} 下，“它听谁的消息”里为 {{name}} 列出的任何人发来实时企业微信消息，都可以直接运行工具，不先问你。",
       "bot_channels_slack": "Slack",
       "bot_channels_connect": "连接 {{channel}}",
       "bot_channels_restart_caption": "更改在 {{productName}} 重启后生效。",
@@ -21106,6 +21111,7 @@
       "bot_channels_wecom_bot_id_where": "在企业微信管理后台打开“安全与管理 > 管理工具 > 智能机器人”，选中你的那个，开启“API 模式”并选择“长连接”，然后复制它的 Bot ID。",
       "bot_channels_wecom_secret_where": "在同一页面复制 Secret。也可以在那里重置。",
       "bot_channels_wecom_senders_hint": "企业微信用户 ID，用逗号分隔。不知道你的 ID？先留空并保存，再在企业微信里给这个 Bot 发一条消息。你的 ID 会显示在这一行企业微信上。",
+      "bot_channels_wecom_senders_trust_hint": "在 {{trust}} 下，你在这里列出的人都可以直接运行工具，不先问你。",
       "bot_channels_wecom_err_ids": "企业微信 ID 只能包含字母、数字和 . _ @ -。",
       "bot_channels_status_builtin_same_bot": "未连接：设置 > 聊天平台里的企业微信已在使用这个 Bot ID。换一个 Bot ID，或者在设置 > 聊天平台里关闭内置企业微信，然后重启。",
       "bot_channels_status_preview_off": "未连接：在 {{place}} 中打开这个聊天应用。",
