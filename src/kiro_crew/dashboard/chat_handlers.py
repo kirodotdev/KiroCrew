@@ -1313,6 +1313,7 @@ _TURN_OPENING_INJECT_KINDS = frozenset(
         "resource",
         "subagent_health",
         "terminal_run",
+        "card_result",
         "approval_answered",
         "webhook",
     }

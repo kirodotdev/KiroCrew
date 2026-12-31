@@ -21,6 +21,7 @@ from test_quiet_loops import CHAT, HOUR, Chat, Host, _job, _next_occurrence, _st
 from kiro_crew import autonudge
 from kiro_crew.autonudge import AutoNudgeService, NudgeLoop, join_loop_jobs
 from kiro_crew.autonudge_service.model import AutoNudgeStaleBaseline
+from kiro_crew.channel_host import chat_gone
 from kiro_crew.channel_host.inbox_worker import NOT_OPEN
 from kiro_crew.cron_service.store import CronStoreBusy
 from kiro_crew.portable_events.worker import NotNow
@@ -560,7 +561,7 @@ async def test_a_wake_retried_after_an_edit_runs_the_new_text_and_spends_no_cycl
     async def tell(_state: Any, _at: Any, wake_id: str, **_kw: Any) -> None:
         told.append(wake_id)
 
-    monkeypatch.setattr(chat_wakes, "_is_gone", lambda _state, _chat, _late: False)
+    monkeypatch.setattr(chat_gone, "is_gone", lambda _state, _chat, _late: False)
     monkeypatch.setattr(chat_wakes, "_WAIT_FLOOR_SECS", 0.2)  # flake-ok: the test's own bound
     monkeypatch.setattr(loops, "CAP_GRACE_SECS", 0.0)
     wakes = await _started()

@@ -9737,7 +9737,10 @@ of that chat, written once: what the person picks there replaces them, a chat th
 what it has, and no other chat's default moves. The person's `agent.role_models.ask_panel` and
 `agent.role_efforts.ask_panel` come before the model and the effort, a chosen `auto` included,
 which is the chat default ([model-selection](../common/model-selection.md#the-one-shipped-preference)
-owns the rule). No setting changes the mode; the Default Model, the default effort and Default
+owns the rule). `computer_use.desktop_agent.start_mode` is the owner's choice of the mode, on the
+card's **Approval mode for new chats** row; the Advanced page only shows it. While a stricter mode is
+set for all chats the row shows that one, and a wider one cannot be picked. Where the engine or a
+profile rules the chosen mode out it still shows the choice, as Default Approval Mode does. The Default Model, the default effort and Default
 Approval Mode are for the other chats.
 
 All that takes time comes before the chat exists (`desktop_chat_defaults.opening`): the reads,
@@ -9763,10 +9766,15 @@ chat meanwhile wins. A Stop, or Computer Use turned off, meanwhile is still answ
   than KAS, an engine too old, an `approval_modes` policy or an LTS build that does not permit
   it, a governance profile) the chat is on Normal and asks. So it is when the
   record of the mode could not be saved.
-  Normal turned on for all chats (`normal_all_chats`) and a default of Reads are stricter
-  choices of the owner and win; Normal picked in the Settings row is stored as `off`, the same as
-  nothing chosen, and does not. A default of Trust gives the panel no Trust. While the config
-  cannot be read the chat is on Normal.
+  The start mode is `normal`, `trust_reads` or `approve_for_me`, the default, so a chosen Normal
+  is a value of its own. No mode reaches the [fast runs](#fast-runs), which have a switch of their
+  own. A value nobody can read counts as `normal`. It names no Trust. Reads
+  runs on every harness, so a change card calls each move to it wider; under a profile it is
+  Normal too, unless Reads is the default for every chat. Normal
+  turned on for all chats (`normal_all_chats`) and a default of Reads win where they are
+  stricter than it; Normal as the Default Approval Mode is stored as `off`, the same as nothing
+  chosen, and does not. A default of Trust gives the panel no Trust. While the config
+  cannot be read the chat is on Normal. The key is the machine owner's (`OWNER_RULES`).
 - *What follows its own rule.* A call of a sub-agent asks as under Normal
   ([subagent](subagent.md)), except one that the engine runs inside this chat's session, whose
   calls the engine judges as the chat's. A routine opens its chat in `desktop_routine`, on the default
@@ -11391,7 +11399,8 @@ closes on a null frame. The route never raises. It is not audited when it succee
 is polled four times a second while the guide shows and moves nothing. Pinned by
 `test_computer_use_settings_window.py`.
 
-**Config.** `computer_use.desktop_agent.speak_replies` (default off) is a panel
+**Config.** `computer_use.desktop_agent.start_mode` is told above ("What a new chat starts
+with"). `computer_use.desktop_agent.speak_replies` (default off) is a panel
 preference in `config.json`, parsed in `load()` and reported in the `State`. It
 grants no capability and applies live. While it is on and the panel shows the
 desktop chat, the panel registers that chat with `lib/autoSpeakSlots.ts`

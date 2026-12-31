@@ -96,6 +96,12 @@ async def _restore_dashboard_sessions(
         held_modes = await asyncio.to_thread(chat_trust_restart.arm, state)
         chat_trust_restart.start_prompt_writer(state)
         clean_chats = await asyncio.to_thread(kept_wake_marks.take)
+        from kiro_crew.dashboard import kept_session_yeses, pending_restart
+
+        # A planned restart's session yeses, given back as each chat is rebuilt, and the
+        # restart card it ran for, whose asking chats go on after the restore.
+        kept_yeses, restart_card = await asyncio.to_thread(kept_session_yeses.take)
+        setattr(state, pending_restart.KEPT_ATTR, restart_card)
         from kiro_crew.dashboard import chat_yolo
 
         # Each chat's own YOLO comes back before the chats do, so a restored turn
@@ -143,6 +149,7 @@ async def _restore_dashboard_sessions(
         async def _on_restored(key: str) -> None:
             with state.drop_slots_push():
                 kept_wake_marks.give_back(state, clean_chats, only=key)
+                kept_session_yeses.give_back(state, kept_yeses, only=key)
                 await chat_trust_restart.restore_chat(state, held_modes, key)
                 if owed_tabs.asked_for(state, key):
                     early_posture.follow_creator(state, key)
@@ -258,6 +265,7 @@ async def _restore_dashboard_sessions(
         _greet.add_done_callback(state._background_tasks.discard)
 
         kept_wake_marks.give_back(state, clean_chats)
+        kept_session_yeses.give_back(state, kept_yeses)
         # Give the kept ones their mode back, and tell the owner which came back
         # without it.
         await chat_trust_restart.restore_or_report(state, held_modes)

@@ -1612,7 +1612,7 @@ callers hold up a worker for 30 s and the pause before its next try. If the work
 up on a `claim` while it waited, the service still does it: the row then waits for that
 lease to end, 60 s more at most. A call that is cut off is not done, and the caller makes
 it again.
-`forget(address)` removes an empty inbox and answers `busy` while a row waits, is leased or is parked in it, on the local file and over HTTP alike. The chat wakes call it at their start and once when an inbox is refused as `full`, for each chat that is gone for good with nothing waiting, no schedule and no Event subscription row (`ChatWakes.reclaim`); otherwise an account with 1,000 inboxes makes no more: reuse a key.
+`forget(address)` removes an empty inbox and answers `busy` while a row waits, is leased or is parked in it, on the local file and over HTTP alike. The Receiver calls it at the chat wakes' start and once when `ChatWakes.send` is refused as `full`, for each chat that is gone for good with nothing waiting, no schedule and no Event subscription row (`WakeReceiver.reclaim`); otherwise an account with 1,000 inboxes makes no more: reuse a key. An Event row counts by the store itself (`events.local.addresses_in`), also while no source runs. It marks each inbox it removed, under the sends' lock: a send to it is refused (`forbidden`) while the chat is still gone, so a send on its way never makes it again. Once the chat's own transcript reads again (restored from Trash), the mark goes, also when that chat schedules; a chat still gone then sets no schedule. While that cannot be told, the send goes and the mark stays. The marks are kept in memory, at most 1,000, oldest out: a restart ends every send on its way.
 
 **Service.** `python -m kiro_crew.portable_events.http --db FILE --tokens FILE --port N`
 serves the same calls. It binds loopback only: reach it from another machine through an
@@ -1734,6 +1734,28 @@ it keeps; the time lives in cron instead of the inbox store.
   server did not prove live (one read back from its own file after a restart) gives its
   turn no such right, so a reminder set from it asks. The gateway's own
   name check of the cron tools (`_list_tool_names`) skips the config read this needs.
+- **Webhook connections in `list`.** `list` with no `kind` (or `schedules`) adds, after
+  the schedules, the webhook connections whose target is the calling tab, and in a Bot's
+  own thread (`bot_inbox.own_address`) those whose target is that Bot
+  (`dashboard/webhook_wake_rows.py`). It needs the attested running turn of that tab and
+  nothing else: also with no chat inbox (after "Schedules for this chat are off") and in a
+  chat not saved yet. The rows are read from the token store at each call
+  (`public_entries`, the allow-listed shape) and kept nowhere else; a `new` target belongs
+  to no chat and is listed nowhere. A connection an app made is listed only where delivery
+  would still take it (`webhook_delivery._app_refusal`, and a chat target still the app's
+  chat). A row is the `wht_` id, on, paused or expired, its end, who made it (this chat, the
+  owner, an app, another chat) and its label and instruction, cleaned as delivery cleans
+  them (`webhook_delivery._clean`), with a minted `kc_whk_` or `kc_whs_` value masked, and
+  framed: never the token, the signing secret, a part of either, or the URL. At most 20 rows
+  (`ROWS_SHOWN`; up to `webhooks.MAX_CONNECTIONS`, 100, can target one chat or Bot), the
+  calling session's own first across both groups; the rest are counted per group. With no
+  such connection the answer is the one without this part. When the switch of all webhooks
+  is off (`WebhookTokenStore.is_switch_on`, read in the same call), the first header says
+  none sends now. Any error in this part leaves the schedules answer and adds one "could
+  not be read now" line. A row the calling session made says to end it with
+  `webhook_connection` action `remove`, the one agent path that ends a connection;
+  `cancel` takes no connection id and answers a `wht_` id as any unknown id. Delivery is
+  not touched.
 - **A kept pause.** The gateway sets one such one-time schedule itself: the rest of a
   conductor's `wait` that a queued message ended (`dashboard/kept_pause.py`,
   [learn-cron-dashboard](learn-cron-dashboard.md), "A conductor's kept pause"). Its job is
@@ -1927,7 +1949,7 @@ it keeps; the time lives in cron instead of the inbox store.
   times and the sends, and knows the Receiver only as `ChatWakes.reader` (a `Reader`
   protocol), so it never imports it; `test/test_service_boundaries.py` holds what
   `scheduling/` and `events/` still import from the gateway's side to a list that only
-  shrinks. The gone checks stay on `ChatWakes` for now. It comes after the running turn, never steered, and only to its conversation.
+  shrinks. Only the Receiver reads transcripts to tell that a chat is gone (`channel_host/chat_gone.py`); then it calls `ChatWakes.forget(to)`, then the Event side's `McpEvents.forget(to)`, which ends that address's MCP event rows through the source's own cancel. Neither decides anything, each removes only that address's rows and owed sends, and a second call removes nothing, so a restart between them is finished by the next decision. The MCP source's own check before a poll asks `chat_gone.address_gone`. It comes after the running turn, never steered, and only to its conversation.
   While the tab is closed it waits, with one bell note, and is dropped once another
   conversation has the transcript's name, or a day after its time when the transcript is gone.
   The note (`channel_host/wake_notes.py`) names the chat by its title, when it has one, shows
@@ -1995,6 +2017,7 @@ that was busy through many changes of one resource gets one wake, the newest.
 |---|---|
 | already ran | an id a chat row carries, alone or among a turn's ids, is acknowledged with no turn: the same check `deliver_to_session` makes (`deliver._holds_delivery`, `_row_on_disk`) |
 | stale | a resource wake (signed type `kiro.event.match`, subscription from its signed id `evt_rsub_..._<n>`) whose subscription the session does not hold, or holds paused, is acknowledged with no turn; asked on the tab that takes it, and again right before the turn starts (`dashboard/resource_wake_held.py`, which the chat's queue asks too). Until the subscription service has loaded a readable store, the wake waits |
+| stale watch wake | a pull request watch's wake on MCP events (signed type `kiro.event.match`, id `evt_<row>_<occurrence>` and payload `watch` naming that row) that is not its row's wake in flight now, because the row ended or was cancelled, its budget stopped it, or a newer wake replaced it, is acknowledged with no turn; asked on the tab that takes it and again right before the turn starts (`dashboard/mcp_wake_held.py`, which reads the bound source's flights, `WatchRows.wake_live`). While the source is starting, away or has not read its rows yet, or the question fails, the wake waits; with MCP event subscriptions off it runs as before |
 | `coalesce` | of the waiting events with one key and one trust class whose text is the setter's own (`own`), only the newest is kept; one with a server's words is never replaced |
 | batch | one turn takes the rest, oldest first: at most 20 events and 32 KiB (UTF-8) of the text the model reads |
 | trust | a turn holds one trust class (the chat's own, a listed sender's, untrusted; above); untrusted turns go last |
