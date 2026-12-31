@@ -85,7 +85,7 @@ const ACK = 'Some deletions were confirmed. Check Kiro Files for any memory you 
 const DELETE_NOTE = 'Deleting this Crew permanently destroys its machine and local memory. Your choice only affects its memory records in your Kiro account. If you choose Delete, those records must be erased before the machine is destroyed.'
 const REMOVE_NOTE_PART = /keeps its memory on its own machine/
 const CONFIRM = `Confirm deleting “${NAME}”`
-const RETRY = `Delete memory, then delete ${NAME}`
+const BOTH = `Delete memory, then delete ${NAME}`
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -120,9 +120,9 @@ async function openDelete() {
 const confirm = (u: ReturnType<typeof userEvent.setup>) =>
   u.click(screen.getByRole('button', { name: CONFIRM }))
 
-/** The same button after an erase stopped with deleting still chosen. */
-const retry = (u: ReturnType<typeof userEvent.setup>) =>
-  u.click(screen.getByRole('button', { name: RETRY }))
+/** The same button while deleting is chosen. */
+const confirmBoth = (u: ReturnType<typeof userEvent.setup>) =>
+  u.click(screen.getByRole('button', { name: BOTH }))
 
 const destroyed = () =>
   expect(api.cloudDestroy).toHaveBeenCalledWith(TAG, { profile: 'dev', region: 'us-east-1', instanceId: 'i-0abc123456789def0' })
@@ -161,7 +161,7 @@ describe('Delete on a launched crew asks what to do with its memory in the Kiro 
     const { u, group } = await openDelete()
     await u.click(within(group).getByRole('radio', { name: DELETE }))
 
-    await confirm(u)
+    await confirmBoth(u)
 
     await waitFor(destroyed)
     expect(api.eraseInstanceMemory).toHaveBeenCalledTimes(3)
@@ -178,11 +178,11 @@ describe('Delete on a launched crew asks what to do with its memory in the Kiro 
     const { u, group } = await openDelete()
     await u.click(within(group).getByRole('radio', { name: DELETE }))
 
-    await confirm(u)
+    await confirmBoth(u)
 
     expect(await screen.findByRole('status')).toHaveTextContent('Deleting its memory from your Kiro account…')
     expect(within(group).getByRole('radio', { name: KEEP })).toBeDisabled()
-    expect(screen.getByRole('button', { name: CONFIRM })).toBeDisabled()
+    expect(screen.getByRole('button', { name: BOTH })).toBeDisabled()
     expect(api.cloudDestroy).not.toHaveBeenCalled()
 
     finish(answer('done', 3, 0))
@@ -199,7 +199,7 @@ describe('Delete on a launched crew asks what to do with its memory in the Kiro 
     const { u, row, group } = await openDelete()
     await u.click(within(group).getByRole('radio', { name: DELETE }))
 
-    await confirm(u)
+    await confirmBoth(u)
 
     expect(await within(row).findByText(title)).toBeInTheDocument()
     expect(within(row).getByText(NO_ACK)).toBeInTheDocument()
@@ -208,29 +208,30 @@ describe('Delete on a launched crew asks what to do with its memory in the Kiro 
     // again, and a Delete that keeps the memory is the owner's own move to the keep option.
     expect(within(group).getByRole('radio', { name: DELETE })).toBeChecked()
     expect(within(group).getByRole('radio', { name: KEEP })).toBeEnabled()
-    expect(screen.getByRole('button', { name: RETRY })).toBeEnabled()
+    expect(screen.getByRole('button', { name: BOTH })).toBeEnabled()
     expect(screen.getByText(NAME)).toBeInTheDocument()
   })
 
-  it('names both steps on the button while a stopped erase shows with deleting chosen', async () => {
+  it('names both steps on the button whenever deleting is chosen', async () => {
     vi.mocked(api.eraseInstanceMemory).mockResolvedValue(answer('stopped', 0, 0, 'unreachable'))
     const { u, group } = await openDelete()
-    await u.click(within(group).getByRole('radio', { name: DELETE }))
-    // Deleting chosen and nothing failed yet: the ordinary label.
     expect(screen.getByRole('button', { name: CONFIRM })).toHaveTextContent(`Delete ${NAME}`)
-    expect(screen.queryByRole('button', { name: RETRY })).toBeNull()
 
-    await confirm(u)
+    await u.click(within(group).getByRole('radio', { name: DELETE }))
+
+    // Before the first press: the accessible name and the text are the same two steps.
+    expect(screen.getByRole('button', { name: BOTH })).toHaveTextContent(BOTH)
+    expect(screen.queryByRole('button', { name: CONFIRM })).toBeNull()
+
+    await confirmBoth(u)
     await screen.findByText(NO_ACK)
 
-    // The accessible name and the text on the button are the same two steps.
-    expect(screen.getByRole('button', { name: RETRY })).toHaveTextContent(RETRY)
-    expect(screen.queryByRole('button', { name: CONFIRM })).toBeNull()
+    expect(screen.getByRole('button', { name: BOTH })).toHaveTextContent(BOTH)
 
     await u.click(within(group).getByRole('radio', { name: KEEP }))
 
     expect(screen.getByRole('button', { name: CONFIRM })).toHaveTextContent(`Delete ${NAME}`)
-    expect(screen.queryByRole('button', { name: RETRY })).toBeNull()
+    expect(screen.queryByRole('button', { name: BOTH })).toBeNull()
   })
 
   it('destroys nothing when a later step stops, and says some deletions were confirmed', async () => {
@@ -240,7 +241,7 @@ describe('Delete on a launched crew asks what to do with its memory in the Kiro 
     const { u, group } = await openDelete()
     await u.click(within(group).getByRole('radio', { name: DELETE }))
 
-    await confirm(u)
+    await confirmBoth(u)
 
     expect(await screen.findByText(ACK)).toBeInTheDocument()
     expect(api.cloudDestroy).not.toHaveBeenCalled()
@@ -251,7 +252,7 @@ describe('Delete on a launched crew asks what to do with its memory in the Kiro 
     const { u, group } = await openDelete()
     await u.click(within(group).getByRole('radio', { name: DELETE }))
 
-    await confirm(u)
+    await confirmBoth(u)
 
     expect(await screen.findByText('No reply from this crew')).toBeInTheDocument()
     expect(api.cloudDestroy).not.toHaveBeenCalled()
@@ -263,11 +264,11 @@ describe('Delete on a launched crew asks what to do with its memory in the Kiro 
       .mockResolvedValueOnce(answer('done', 7, 0))
     const { u, group } = await openDelete()
     await u.click(within(group).getByRole('radio', { name: DELETE }))
-    await confirm(u)
+    await confirmBoth(u)
     await screen.findByText(NO_ACK)
     expect(api.cloudDestroy).not.toHaveBeenCalled()
 
-    await retry(u)
+    await confirmBoth(u)
 
     await waitFor(destroyed)
     expect(api.eraseInstanceMemory).toHaveBeenCalledTimes(2)
@@ -277,10 +278,10 @@ describe('Delete on a launched crew asks what to do with its memory in the Kiro 
     vi.mocked(api.eraseInstanceMemory).mockResolvedValue(answer('stopped', 0, 0, 'unreachable'))
     const { u, group } = await openDelete()
     await u.click(within(group).getByRole('radio', { name: DELETE }))
-    await confirm(u)
+    await confirmBoth(u)
     await screen.findByText(NO_ACK)
 
-    await retry(u)
+    await confirmBoth(u)
 
     await waitFor(() => expect(api.eraseInstanceMemory).toHaveBeenCalledTimes(2))
     await screen.findByText(NO_ACK)
@@ -291,7 +292,7 @@ describe('Delete on a launched crew asks what to do with its memory in the Kiro 
     vi.mocked(api.eraseInstanceMemory).mockResolvedValue(answer('stopped', 0, 0, 'unreachable'))
     const { u, group } = await openDelete()
     await u.click(within(group).getByRole('radio', { name: DELETE }))
-    await confirm(u)
+    await confirmBoth(u)
     await screen.findByText(NO_ACK)
 
     await u.click(within(group).getByRole('radio', { name: KEEP }))
@@ -328,7 +329,7 @@ describe('a launched crew that cannot be reached', () => {
     expect(within(group).getByRole('radio', { name: DELETE })).toBeEnabled()
     await u.click(within(group).getByRole('radio', { name: DELETE }))
 
-    await confirm(u)
+    await confirmBoth(u)
 
     expect(await within(row).findByText('No reply from this crew')).toBeInTheDocument()
     expect(within(row).getByText(NO_ACK)).toBeInTheDocument()
