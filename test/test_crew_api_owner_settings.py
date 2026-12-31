@@ -35,6 +35,7 @@ from kiro_crew.agent_sdk.backends import (
     registered_backends,
 )
 from kiro_crew.config import loosening_provenance as lp
+from kiro_crew.config.component_restart import restarts_component
 from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache, config_path
 from kiro_crew.config.loader_locations import config_local_path
 from kiro_crew.config.schema import SCHEMA_REGISTRY, requires_restart
@@ -222,8 +223,11 @@ def test_a_value_waits_for_a_restart_until_it_is_what_the_process_started_with(
 
 def test_each_setting_says_restart_exactly_when_the_schema_does() -> None:
     told = {key: row["takes_effect"] for key, row in _read().items()}
-    assert [k for k in told if requires_restart(k)] == ["cron.max_workers"]
-    assert [k for k, when in told.items() if when == "restart"] == ["cron.max_workers"]
+    assert [k for k, when in told.items() if when == "restart"] == [
+        k for k in told if requires_restart(k)
+    ]
+    # The cron worker pool restarts by itself after a save: no gateway restart.
+    assert told["cron.max_workers"] == "now"
 
 
 def test_a_setting_this_build_fixes_is_said_not_writable(monkeypatch) -> None:
@@ -258,6 +262,13 @@ def test_the_version_moves_with_a_listed_setting_and_with_no_other(config, name)
     assert len(set(seen)) == len(seen) - same
     path.write_text(json.dumps({**doc, "dashboard": {"port": 1}}), encoding="utf-8")
     assert _version() == seen[0]
+
+
+def test_only_the_cron_workers_wait_for_a_restart() -> None:
+    waits = [
+        k for k in settings_api.SETTINGS if requires_restart(k) or restarts_component(k) is not None
+    ]
+    assert waits == ["cron.max_workers"]
 
 
 # ── each field under each policy ─────────────────────────────────────────────

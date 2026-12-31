@@ -55,6 +55,7 @@ from kiro_crew.agent_switch_command import (
     LiveDefaultAgent,
     handle_channel_agent_command,
 )
+from kiro_crew.approval_mode_live import ApprovalModeSource, LiveApprovalMode
 from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections import _clamp_pct
@@ -317,6 +318,8 @@ class DiscordDispatcher:
     _uploads_restricted = _ledger._uploads_restricted
     _persist_turn = _ledger._persist_turn
 
+    approval_mode = LiveApprovalMode()
+
     def __init__(
         self,
         *,
@@ -327,7 +330,7 @@ class DiscordDispatcher:
         allowed_thread_ids: set[str] | None = None,
         agent: str | None = None,
         conv_log: "ConversationLog | None" = None,
-        approval_mode: str = APPROVAL_INTERACTIVE,
+        approval_mode: ApprovalModeSource = APPROVAL_INTERACTIVE,
     ) -> None:
         self.sessions = sessions
         self.ctx_builder = ctx_builder

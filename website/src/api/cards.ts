@@ -90,6 +90,9 @@ export interface CardChange {
   name?: string
   /** A `theme.install` card's `source` row: the folder path, shown as is in the reader's words. */
   path?: string
+  /** A `restarts_part` / `restart_interrupts` row: the backend's name of the part a
+   *  setting's change restarts (`config/component_parts.py::PARTS`). */
+  part?: string
 }
 
 /** One thing a capabilities card gives a crewmate's worker. */

@@ -13,6 +13,7 @@ vi.mock('../../api/client', () => ({
 }))
 
 import { api } from '../../api/client'
+import { i18nT } from '../../i18n/t'
 import { AllSettingsList, CURRENT_PREVIEW_ITEMS, valueAt } from './AllSettingsList'
 
 // Exercise the real select's native path, including its busy guard.
@@ -88,6 +89,31 @@ describe('AllSettingsList', () => {
     expect(within(rowFor('mcp_gateway.idle_timeout_secs')).getByText('Saves when you leave the field')).toBeTruthy()
     expect(within(rowFor('agent.dangerously_skip_permissions')).getByText('Read only')).toBeTruthy()
     expect(within(rowFor('agent.dangerously_skip_permissions')).queryByRole('switch')).toBeNull()
+  })
+
+  it('names the part a key restarts alone, and what that interrupts, instead of a gateway restart', async () => {
+    const part = {
+      path: 'cron.max_workers', type: 'integer', label: 'Cron worker pool size',
+      help: '', defaultValue: 4, restartsComponent: 'cron_pool',
+      allSettings: { mode: 'edit', control: 'int', resettable: true, min: 1, max: 32 },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ entries: [...ENTRIES, part] }), { status: 200 })))
+    ;(api.kirocrewConfig as ReturnType<typeof vi.fn>).mockResolvedValue({ ...CONFIG, cron: { max_workers: 4 } })
+    renderWithProviders(<AllSettingsList />)
+    await screen.findByText('Cron worker pool size')
+    // The catalog words the part by its name, in the reader's language.
+    const row = within(rowFor('cron.max_workers'))
+    const badge = row.getByText(i18nT('components.restartRequiredBadge.parts.cron_pool.label'))
+    // What it costs is text on the row, not a hover title; the rest is behind a tip.
+    expect(badge.getAttribute('title')).toBeNull()
+    // The label is a sentence: on a phone it wraps inside the row instead of running past it.
+    expect(badge.className.split(/\s+/)).not.toContain('whitespace-nowrap')
+    // The owning pages' pill, icon first, so it cannot be taken for a field to type in.
+    expect(row.getByTestId('restarts-part-badge')).toBe(badge)
+    expect(badge.querySelector('svg')).not.toBeNull()
+    expect(row.getByTestId('restarts-part-consequence').textContent?.trim()).toBe(i18nT('components.restartRequiredBadge.parts.cron_pool.consequence'))
+    expect(row.getByRole('button', { name: i18nT('components.infoTip.more_information') })).toBeTruthy()
+    expect(within(rowFor('cron.max_workers')).queryByText('Applies after gateway restart')).toBeNull()
   })
 
   it('saves a list when it loses focus, one item per line, like every other field', async () => {

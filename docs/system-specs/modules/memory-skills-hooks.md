@@ -8824,6 +8824,15 @@ record before the delete wrote it can reinstall that one skill; the record still
 the name, so later starts leave the reinstalled copy untouched (no update, no
 removal) and deleting it again removes it for good.
 
+**A copied built-in skill is on disk before it gets its name.** `_ensure_builtin_skills`
+copies a skill into a hidden folder beside the skill, puts every file there on disk
+(`apps.tree_sync.sync_tree`, eight files at a time) and then renames the folder. A power cut
+at any later moment leaves whole files. Without the sync, a cut some 20 seconds after an
+update left files of zeros. They keep the packaged size and date, so no later start copied
+them again. A disk that refuses the write counts as a failed copy: the installed skill stays
+and the next start tries again. The deploy skills need no sync, because `_is_current_copy`
+compares their bytes at every start.
+
 **A held file never costs a deploy skill its managed marker.** Each gateway start replaces
 every copy that carries `.kirocrew-managed`. Windows refuses to delete a file another process
 holds open, which would stop the removal part way. So on Windows `_register_core_skills`

@@ -52,6 +52,7 @@ _TYPE_LIBRARY_VALUES = {
     "ExpandCollapseState_LeafNode": 3,
     "ToggleState_Off": 0,
     "ToggleState_On": 1,
+    "ToggleState_Indeterminate": 2,
     "TreeScope_Element": 1,
     "TreeScope_Children": 2,
     "TreeScope_Descendants": 4,

@@ -30,16 +30,14 @@ const DURABLE = { name: /File and page updates wait safely for a busy chat/ }
 const INBOX = { name: /Messages from other programs wait safely for a busy chat/ }
 const NEEDS_PARENT = 'Needs the switch above: it works only while that switch is on.'
 const NEEDS_PARENT_SAVED_ON = 'Off for now: saved on, but it works only while the switch above is on.'
-const NEEDS_PARENT_SAVED_ON_RUNNING = 'Saved on: it works only while the switch above is on.'
 const NEEDS_SETUP = 'Setup needed: it cannot work until a one-time setup is done.'
 const SETUP_DOC = 'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/configuration.md#chat-inbox-for-events'
 const EFFECT = /^On, /
 const RESTART_NOTE = /A tag on a switch says how it changes at the next restart\./
 
+// What `/api/status` reports: only the switch that waits for a restart. The three
+// `mcp_gateway` switches apply on the running gateway and have no start value.
 const ALL_OFF = {
-  'mcp_gateway.event_subscriptions.enabled': false,
-  'mcp_gateway.resource_subscriptions.enabled': false,
-  'mcp_gateway.resource_subscriptions.event_service': false,
   'channel_servers.webhook_inbox': false,
 }
 
@@ -102,19 +100,46 @@ describe('DevSwitchesSection', () => {
     expect(screen.queryByText(/Restart .* to apply/)).toBeNull()
   })
 
-  it('tags a changed switch with the way it goes at the next restart', async () => {
-    vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { webhook_inbox: true }, mcp_gateway: { resource_subscriptions: { enabled: false } } })
-    vi.mocked(api.status).mockResolvedValue({ dev_switches_at_start: { ...ALL_OFF, 'mcp_gateway.resource_subscriptions.enabled': true }, dev_switches_wake_inbox: true })
+  it.each([[true, 'turns on at restart'], [false, 'turns off at restart']] as const)(
+    'tags the inbox switch saved %s with the way it goes at the next restart',
+    async (savedOn, tag) => {
+      vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { webhook_inbox: savedOn } })
+      vi.mocked(api.status).mockResolvedValue({ dev_switches_at_start: { 'channel_servers.webhook_inbox': !savedOn }, dev_switches_wake_inbox: true })
+      wrap(<DevSwitchesSection />)
+      const inbox = await screen.findByRole('switch', INBOX)
+      await waitFor(() => expect(within(areaOf(inbox)).getByTestId('restart-required-badge')).toHaveTextContent(tag))
+    },
+  )
+
+  it('tags no switch that applies on the running gateway, right after it is flipped', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
     wrap(<DevSwitchesSection />)
-    const inbox = await screen.findByRole('switch', INBOX)
-    await waitFor(() => expect(within(areaOf(inbox)).getByTestId('restart-required-badge')).toHaveTextContent('turns on at restart'))
-    expect(within(areaOf(screen.getByRole('switch', RESOURCES))).getByTestId('restart-required-badge')).toHaveTextContent('turns off at restart')
+    const events = await screen.findByRole('switch', EVENTS)
+    await waitFor(() => expect(screen.getByRole('switch', RESOURCES)).not.toHaveAttribute('aria-disabled'))
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ mcp_gateway: { resource_subscriptions: { enabled: true, event_service: true } } })
+    fireEvent.click(screen.getByRole('switch', RESOURCES))
+    await waitFor(() => expect(screen.getByRole('switch', RESOURCES)).toHaveAttribute('aria-checked', 'true'))
+    for (const name of [EVENTS, RESOURCES, DURABLE]) {
+      expect(within(areaOf(screen.getByRole('switch', name))).queryByTestId('restart-required-badge')).toBeNull()
+    }
+    expect(events).toBeInTheDocument()
   })
 
-  it('says once, for the whole group, that a change takes effect on a restart', async () => {
+  it('says nothing about a restart while no switch waits for one', async () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({})
     wrap(<DevSwitchesSection />)
     await screen.findByRole('switch', INBOX)
+    await waitFor(() => expect(api.status).toHaveBeenCalled())
+    await waitFor(() => expect(qc.isFetching()).toBe(0))
+    expect(screen.queryByText(RESTART_NOTE)).toBeNull()
+    expect(screen.queryByTestId('restart-required-badge')).toBeNull()
+  })
+
+  it('says once, for the whole group, what a tag means while a switch waits for a restart', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { webhook_inbox: true } })
+    wrap(<DevSwitchesSection />)
+    const inbox = await screen.findByRole('switch', INBOX)
+    await waitFor(() => expect(within(areaOf(inbox)).getByTestId('restart-required-badge')).toBeInTheDocument())
     expect(screen.getAllByText(RESTART_NOTE)).toHaveLength(1)
     for (const name of [EVENTS, RESOURCES, DURABLE, INBOX]) {
       expect(within(areaOf(screen.getByRole('switch', name))).queryByText(RESTART_NOTE)).toBeNull()
@@ -239,10 +264,10 @@ describe('DevSwitchesSection', () => {
     expect(screen.queryByTestId('dev-switches-lts-off-mcp_gateway.resource_subscriptions.event_service')).toBeNull()
     fireEvent.click(durable)
     expect(api.patchConfig).not.toHaveBeenCalled()
-    // The resource row still compares against the start values.
+    // The resource row is not held by the edition, and applies live: on, with no tag.
     const resources = screen.getByRole('switch', RESOURCES)
     expect(resources).toHaveAttribute('aria-checked', 'true')
-    await waitFor(() => expect(within(areaOf(resources)).getByTestId('restart-required-badge')).toBeInTheDocument())
+    expect(within(areaOf(resources)).queryByTestId('restart-required-badge')).toBeNull()
   })
 
   it('takes no "on" on an inbox row before the edition is known', async () => {
@@ -254,28 +279,6 @@ describe('DevSwitchesSection', () => {
     for (const name of [EVENTS, DURABLE, INBOX]) {
       expect(screen.getByRole('switch', name)).toHaveAttribute('aria-disabled', 'true')
     }
-  })
-
-  it('shows no pending change for resource wakes saved off when the parent turns on', async () => {
-    vi.mocked(api.kirocrewConfig).mockResolvedValue({ mcp_gateway: { resource_subscriptions: { enabled: true, event_service: false } } })
-    wrap(<DevSwitchesSection />)
-    const resources = await screen.findByRole('switch', RESOURCES)
-    await waitFor(() => expect(within(areaOf(resources)).getByTestId('restart-required-badge')).toBeInTheDocument())
-    const child = within(areaOf(screen.getByRole('switch', DURABLE)))
-    expect(child.queryByTestId('restart-required-badge')).toBeNull()
-    expect(child.queryByText(/^Saved\./)).toBeNull()
-  })
-
-  it('keeps the resource-wake row waiting while the switch above waits to turn off', async () => {
-    vi.mocked(api.kirocrewConfig).mockResolvedValue({ mcp_gateway: { resource_subscriptions: { enabled: false, event_service: true } } })
-    vi.mocked(api.status).mockResolvedValue({
-      dev_switches_at_start: { ...ALL_OFF, 'mcp_gateway.resource_subscriptions.enabled': true, 'mcp_gateway.resource_subscriptions.event_service': true },
-    })
-    wrap(<DevSwitchesSection />)
-    const durable = await screen.findByRole('switch', DURABLE)
-    await waitFor(() => expect(within(areaOf(durable)).getByTestId('restart-required-badge')).toBeInTheDocument())
-    expect(within(areaOf(durable)).getByText(NEEDS_PARENT_SAVED_ON_RUNNING)).toBeInTheDocument()
-    expect(durable).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('shows no switch when a later config read fails, instead of the values before a save', async () => {

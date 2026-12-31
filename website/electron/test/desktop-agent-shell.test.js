@@ -282,7 +282,7 @@ test("the registrar's gate admits the panel while it is admitted, and no other w
 
 const API_METHODS = [
   "getConfig", "setConfig", "openAskApp", "onShortcut", "onSummon", "onOpenField", "reportState", "hidePanel", "passClicks",
-  "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onPanelShown", "onFirstClick", "onStopOtherVoice", "claimMic",
+  "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onPanelShown", "isPanelShown", "onFirstClick", "onStopOtherVoice", "claimMic",
   "setPanelSize", "openInApp",
 ];
 
@@ -353,6 +353,7 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
   for (const size of notSizes) assert.equal(await api.setPanelSize(size), false, String(JSON.stringify(size)));
   assert.equal(await api.setPanelSize({ width: 160.5, height: 140, x: 3 }), "answer:desktop-agent:panel-size");
   await api.setPanelSize({ width: 0, height: 0 }, "extra");
+  assert.equal(await api.isPanelShown("extra"), "answer:desktop-agent:is-panel-shown");
   assert.deepEqual(calls, [
     ["invoke", "desktop-agent:get-config"],
     ["invoke", "desktop-agent:set-config", { enabled: true, hotkey: "Cmd+Shift+Space" }],
@@ -373,6 +374,7 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
     ["send", "desktop-agent:claim-mic"],
     ["invoke", "desktop-agent:panel-size", { width: 160.5, height: 140 }],
     ["invoke", "desktop-agent:panel-size", { width: 0, height: 0 }],
+    ["invoke", "desktop-agent:is-panel-shown"],
   ]);
 });
 

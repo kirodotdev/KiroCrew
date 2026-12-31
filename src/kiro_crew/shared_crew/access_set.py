@@ -121,6 +121,9 @@ _STATE_HOME = ""
 #: until a readable list was seen. :func:`rebuild` admits only seed entries
 #: still on it, so a seed withdrawal the disk refused to record still holds.
 _SEED_LIMIT: Optional[tuple[frozenset[str], frozenset[str]]] = None
+#: The list the running gateway applied last (:func:`narrow_seed`), replaced by each
+#: live change; None until one. :func:`rebuild` admits only seed entries it names too.
+_LIVE_LIMIT: Optional[tuple[frozenset[str], frozenset[str]]] = None
 
 
 def _state() -> dict[str, Any]:
@@ -166,20 +169,31 @@ def _owner_only(owner_login: str, owner_id: str) -> AccessSnapshot:
 
 
 def install(
-    seed: Optional[tuple[str, ...]], *, owner_login: str = "", owner_user_id: str = ""
+    seed: Optional[tuple[str, ...]],
+    *,
+    readable: bool = True,
+    owner_login: str = "",
+    owner_user_id: str = "",
 ) -> AccessSnapshot:
     """Load (seeding once from *seed*) and publish the set. Blocking.
 
-    *seed* is ``dashboard.tailscale.allowed_logins`` as read; ``None`` (the
-    section could not be read) seeds nothing and leaves seeding for a later start.
+    *seed* is ``dashboard.tailscale.allowed_logins`` as read; ``None`` seeds
+    nothing and leaves seeding for a later start. A list that is not *readable*
+    (read with a part dropped) seeds and writes nothing either, but admits only the
+    seed entries it names until the next live change, as :func:`narrow_seed` does.
     """
-    global _STATE, _SEED_LIMIT
+    global _STATE, _SEED_LIMIT, _LIVE_LIMIT
     with _LOCK:
         _STATE = None
         _OWNER.update(login=_norm(owner_login), user_id=owner_user_id)
         if seed is not None:
             limit_logins, limit_tags = _split_seed(seed)
-            _SEED_LIMIT = (frozenset(limit_logins), frozenset(limit_tags))
+            limit = (frozenset(limit_logins), frozenset(limit_tags))
+            if readable:
+                _SEED_LIMIT = limit
+            else:
+                _LIVE_LIMIT = limit
+                seed = None
         try:
             state = _state()
             if not state["seeded"] and seed is not None:
@@ -188,16 +202,7 @@ def install(
                 state["seeded"] = True
                 _save(state)
             elif seed is not None:
-                # The seed only shrinks: a login removed from allowed_logins is
-                # removed here too, and one added later admits nobody.
-                logins, tags = _split_seed(seed)
-                kept = {
-                    "logins": [lg for lg in state["seed"]["logins"] if lg in logins],
-                    "tags": [t for t in state["seed"]["tags"] if t in tags],
-                }
-                if kept != state["seed"]:
-                    state["seed"] = kept
-                    _save(state)
+                _shrink_stored_seed(*_split_seed(seed))
         except _Unreadable:
             logger.warning("shared crew access set is unreadable; only the owner is admitted")
         except Exception:
@@ -211,6 +216,47 @@ def install(
             snap = _owner_only(_OWNER["login"], _OWNER["user_id"])
             tailnet_live_allowlist.install(snap)
             return snap
+
+
+def _shrink_stored_seed(logins: list[str], tags: list[str]) -> None:
+    """Keep in the stored seed only what *logins* and *tags* name. Raises ``_Unreadable``.
+
+    The seed only shrinks: a login removed from allowed_logins is removed here
+    too, and one added later admits nobody.
+    """
+    state = _state()
+    kept = {
+        "logins": [lg for lg in state["seed"]["logins"] if lg in logins],
+        "tags": [t for t in state["seed"]["tags"] if t in tags],
+    }
+    if kept != state["seed"]:
+        state["seed"] = kept
+        _save(state)
+
+
+def narrow_seed(entries: tuple[str, ...], *, readable: bool) -> AccessSnapshot:
+    """Judge the seed by *entries*, a newly applied allowed_logins, and publish. Blocking.
+
+    A seed entry missing from the list stops being admitted at once; invites and the
+    owner are untouched. Only a *readable* list also shrinks the stored seed, as a
+    start that read it would, so one it adds later admits nobody. A list read with a
+    part dropped (a value that is not a list reads as empty) is never written: it
+    holds until the next change, and the repair admits again.
+    """
+    global _LIVE_LIMIT
+    logins, tags = _split_seed(entries)
+    with _LOCK:
+        _LIVE_LIMIT = (frozenset(logins), frozenset(tags))
+        if readable:
+            try:
+                _shrink_stored_seed(logins, tags)
+            except _Unreadable:
+                logger.warning("shared crew access set is unreadable; only the owner is admitted")
+            except Exception:
+                logger.warning(
+                    "shared crew access set: the narrowed seed was not saved", exc_info=True
+                )
+        return rebuild()
 
 
 def install_placeholder() -> AccessSnapshot:
@@ -275,9 +321,10 @@ def rebuild() -> AccessSnapshot:
             return snap
         seed_logins = frozenset(state["seed"]["logins"])
         seed_tags = frozenset(state["seed"]["tags"])
-        if _SEED_LIMIT is not None:
-            seed_logins &= _SEED_LIMIT[0]
-            seed_tags &= _SEED_LIMIT[1]
+        for limit in (_SEED_LIMIT, _LIVE_LIMIT):
+            if limit is not None:
+                seed_logins &= limit[0]
+                seed_tags &= limit[1]
         snap = AccessSnapshot(
             owner_login=owner_login,
             owner_user_id=owner_id,
@@ -384,10 +431,10 @@ def view() -> dict[str, Any]:
 
 
 def reset_for_tests() -> None:
-    global _STATE, _SEED_LIMIT, clock
+    global _STATE, _SEED_LIMIT, _LIVE_LIMIT, clock
     with _LOCK:
         _STATE = None
-        _SEED_LIMIT = None
+        _SEED_LIMIT = _LIVE_LIMIT = None
         _OWNER.update(login="", user_id="")
         _REMOVED.clear()
     clock = time.time

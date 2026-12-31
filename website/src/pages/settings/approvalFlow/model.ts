@@ -42,7 +42,6 @@ export type Where = 'ka' | 'crew'
 /** Which layer decided. `scope` names a Kiro Agent scope; `mode` names a chat mode. */
 export type DecidedBy =
   | { kind: 'scope'; scope: Scope }
-  | { kind: 'classifier' }
   | { kind: 'crewDenyRows' }
   | { kind: 'hook' }
   | { kind: 'latch' }
@@ -81,12 +80,12 @@ export type StepMsg =
   | 'div_deny' | 'div_allow' | 'div_evaluate' | 'div_ask'
   | 'cls_unsafe' | 'cls_safe' | 'cls_unsure'
   | 'handoff' | 'handoff_auto' | 'handoff_consent' | 'handoff_both'
-  | 'latch_locked' | 'latch_ignored' | 'latch_open'
+  | 'latch_flagged' | 'latch_locked' | 'latch_ignored' | 'latch_open'
   | 'deny_match' | 'deny_none'
   | 'read_approve' | 'read_locked' | 'read_pass'
   | 'hook_block' | 'hook_pass' | 'hook_none'
   | 'mode_locked' | 'mode_already' | 'mode_runs' | 'mode_afm_untagged' | 'mode_card'
-  | 'end_ka_refused' | 'end_ka_blocked' | 'end_ka_runs'
+  | 'end_ka_refused' | 'end_ka_runs'
   | 'end_crew_deny' | 'end_crew_hook' | 'end_crew_runs' | 'end_card'
 
 export interface Step {
@@ -154,6 +153,7 @@ export function run(c: Case): Result {
 
   let auto: 'classifier' | null = null
   let consent: Scope | null = null
+  let flagged = false
   if (effect === 'deny' && winner) {
     steps.push({ part: 'diverter', verdict: 'deny', msg: 'div_deny' })
     return done({ part: 'cupKaRefused', verdict: 'refused', msg: 'end_ka_refused', outcome: 'refused' }, 'ka', { kind: 'scope', scope: winner })
@@ -164,14 +164,11 @@ export function run(c: Case): Result {
   }
   if (effect === 'evaluate') {
     steps.push({ part: 'diverter', verdict: 'evaluate', msg: 'div_evaluate' })
-    // S5: the trust classifier.
+    // S5: the trust classifier. It refuses nothing: an unsafe call goes on, marked.
     const verdict = c.classifier ?? 'unsure'
-    if (verdict === 'unsafe') {
-      steps.push({ part: 'classifier', verdict: 'unsafe', msg: 'cls_unsafe' })
-      return done({ part: 'cupKaRefused', verdict: 'refused', msg: 'end_ka_blocked', outcome: 'refused' }, 'ka', { kind: 'classifier' })
-    }
     if (verdict === 'safe') auto = 'classifier'
-    steps.push({ part: 'classifier', verdict, msg: verdict === 'safe' ? 'cls_safe' : 'cls_unsure' })
+    flagged = verdict === 'unsafe'
+    steps.push({ part: 'classifier', verdict, msg: `cls_${verdict}` })
   } else {
     steps.push({ part: 'diverter', verdict: 'ask', msg: 'div_ask' })
     if (effect === 'ask' && (winner === 'organization' || winner === 'administration')) consent = winner
@@ -181,12 +178,12 @@ export function run(c: Case): Result {
   const handoff: StepMsg = auto && consent ? 'handoff_both' : auto ? 'handoff_auto' : consent ? 'handoff_consent' : 'handoff'
   steps.push({ part: 'chute', verdict: 'ask', msg: handoff, auto, consent, vars: consent ? { scope: consent } : undefined })
 
-  // S7: the person-only check. On LTS an org/admin ask is for a person.
-  const locked = c.edition === 'lts' && !!consent
+  // S7: the person-only check. A call marked unsafe is for a person; on LTS an org/admin ask too.
+  const locked = flagged || (c.edition === 'lts' && !!consent)
   steps.push({
     part: 'latch',
     verdict: locked ? 'locked' : 'pass',
-    msg: locked ? 'latch_locked' : consent ? 'latch_ignored' : 'latch_open',
+    msg: flagged ? 'latch_flagged' : locked ? 'latch_locked' : consent ? 'latch_ignored' : 'latch_open',
     vars: consent ? { scope: consent } : undefined,
     locked,
   })
@@ -244,7 +241,7 @@ export const CASES: readonly Case[] = [
   { id: 'orgask-lts', tool: { label: 'npm_test' }, rules: { organization: 'ask' }, mode: 'trust', edition: 'lts' },
   // No rule, Approve for me on, classifier safe: tagged, then Crew's checks, then runs.
   { id: 'afm-safe', tool: { label: 'npm_test' }, rules: {}, mode: 'afm', classifier: 'safe', edition: 'oss' },
-  // No rule, Approve for me on, classifier unsafe: Kiro Agent refuses it itself.
+  // No rule, Approve for me on, classifier unsafe: marked, so only a person can approve it.
   { id: 'afm-unsafe', tool: { label: 'web_script' }, rules: {}, mode: 'afm', classifier: 'unsafe', edition: 'oss' },
   // No rule anywhere, Normal mode: an approval card.
   { id: 'normal', tool: { label: 'write_app' }, rules: {}, mode: 'normal', edition: 'oss' },

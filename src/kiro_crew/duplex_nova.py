@@ -6,6 +6,9 @@ AWS account the owner confirmed: the profile and region are the grant's (``aws_c
 which stays in this file, and each sentence goes back as "read this". ``dashboard.duplex_voice``
 plays only what is the agent's sentence, so a model that does otherwise is not heard.
 
+A conversation, where the model answers by itself, is another model and another session:
+``duplex_nova_conversation``, on the account check and the stream of this file.
+
 The stream is HTTP/2 with signed events. It runs on ``awscrt`` and the event classes of
 ``amazon-transcribe``, which the ``voice-aws`` extra brings for Amazon Transcribe. They are
 imported when a session starts. No sound, no word, no key and no text of the service is logged.
@@ -21,7 +24,7 @@ import logging
 import threading
 import time
 import uuid
-from typing import Any, AsyncIterator, Optional, cast
+from typing import Any, AsyncIterator, Iterable, Optional, cast
 
 from kiro_crew import aws_consent
 from kiro_crew.extras import (
@@ -42,6 +45,7 @@ from kiro_crew.platform.interfaces import (
     Transcript,
     UtteranceEnd,
 )
+from kiro_crew.platform.interfaces_conversation import ConversationSession, ConversationSetup
 from kiro_crew.provider_checks import bounded
 from kiro_crew.speech_providers import DUPLEX_BUILTIN
 from kiro_crew.spoken_match import says
@@ -194,9 +198,10 @@ def _checked_keys(grant: "aws_consent.Grant") -> Any:
 class _Stream:
     """One signed, bidirectional Bedrock stream: events out, events in."""
 
-    def __init__(self, region: str, keys: Any) -> None:
+    def __init__(self, region: str, keys: Any, model: str = MODEL) -> None:
         self._region = region
         self._keys = keys
+        self._model = model
         self._manager: Any = None
         self._response: Any = None
         self._body: Any = None
@@ -212,7 +217,7 @@ class _Stream:
         from kiro_crew.transcribe import use_proxy, waiting_body
 
         host = f"bedrock-runtime.{self._region}.amazonaws.com"
-        path = f"/model/{MODEL.replace(':', '%3A')}/invoke-with-bidirectional-stream"
+        path = f"/model/{self._model.replace(':', '%3A')}/invoke-with-bidirectional-stream"
         keys = self._keys
         keys = StaticCredentialResolver(keys.access_key, keys.secret_key, keys.token)
         headers = _signed(host, path, self._region, keys)
@@ -352,7 +357,7 @@ class NovaSession:
                 gone.set()
             grant, keys = checked
             self._grant = grant
-            self._stream = _Stream(grant.region, keys)
+            self._stream = self._dial(grant.region, keys)
             await bounded(self._open, min(_ACCEPT_SECS, by - clock()))
         except Exception as exc:
             # Too slow is no step the owner left out: the next try may do.
@@ -360,6 +365,9 @@ class NovaSession:
             logger.warning("Nova Sonic did not start: %s (%s)", word, type(exc).__name__)
             return word
         return None
+
+    def _dial(self, region: str, keys: Any) -> _Stream:
+        return _Stream(region, keys)
 
     async def _open(self) -> None:
         assert self._stream is not None
@@ -376,7 +384,6 @@ class NovaSession:
             waiting.cancel()
 
     async def _begin(self) -> None:
-        plain = {"mediaType": "text/plain"}
         schema = {
             "type": "object",
             "properties": {
@@ -389,6 +396,13 @@ class NovaSession:
             "description": "Passes the person's request to the agent and returns its reply.",
             "inputSchema": {"json": json.dumps(schema)},
         }
+        await self._set_up(_SYSTEM, [tool])
+
+    async def _set_up(
+        self, system: str, tools: "list[dict[str, Any]]", history: "Iterable[tuple[str, str]]" = ()
+    ) -> None:
+        """Send the instructions, the tools and what was said before, and open the microphone."""
+        plain = {"mediaType": "text/plain"}
         sound = {"mediaType": "audio/lpcm", "sampleSizeBits": 16, "channelCount": 1}
         sound |= {"encoding": "base64", "audioType": "SPEECH"}
         await self._send(
@@ -402,9 +416,10 @@ class NovaSession:
             textOutputConfiguration=plain,
             audioOutputConfiguration={**sound, "sampleRateHertz": _RATE, "voiceId": _VOICE},
             toolUseOutputConfiguration={"mediaType": "application/json"},
-            toolConfiguration={"tools": [{"toolSpec": tool}]},
+            toolConfiguration={"tools": [{"toolSpec": tool} for tool in tools]},
         )
-        await self._text("TEXT", "SYSTEM", _SYSTEM, False, textInputConfiguration=plain)
+        for role, text in (("SYSTEM", system), *history):
+            await self._text("TEXT", role, text, False, textInputConfiguration=plain)
         await self._send(
             "contentStart",
             promptName=self._prompt,
@@ -632,6 +647,9 @@ class NovaProvider:
     )
     learn_more_url = "https://docs.aws.amazon.com/bedrock/latest/userguide/data-protection.html"
     ends_utterances = True
+    converses = True
+    #: The service ends a stream after 8 minutes.
+    conversation_secs = 480.0
 
     async def check(self, _stt_config: Any) -> ProviderStatus:
         """Whether this computer has what a session needs. The account is asked at its start."""
@@ -645,6 +663,11 @@ class NovaProvider:
 
     def open_session(self, _stt_config: Any) -> NovaSession:
         return NovaSession()
+
+    def open_conversation(self, setup: ConversationSetup) -> ConversationSession:
+        from kiro_crew.duplex_nova_conversation import NovaConversation
+
+        return NovaConversation(setup)
 
 
 PROVIDER = NovaProvider()

@@ -310,6 +310,24 @@ def test_a_chat_that_opens_during_the_swap_is_reset(broker):
     assert "chat-other" not in sessions.reset
 
 
+def test_an_approval_mode_saved_since_the_start_still_swaps_in_place(broker, tmp_path):
+    """``agent.approval_mode`` applies live, and the stub only carries it as ballast."""
+    (tmp_path / "config.json").write_text(
+        json.dumps(
+            {
+                "agent": {"approval_mode": "interactive"},
+                "mcp_gateway": {"stub_overrides": {"srv": True, "two": True}},
+            }
+        )
+    )
+    _declare(broker.agents, ["-c", "pass"], ["-V"])
+
+    result = asyncio.run(broker.orch._replace_mcp_targets(["srv"]))
+
+    assert result["applied"] is True
+    assert [f["servers"] for f in broker.frames] == [["srv"]]
+
+
 def _route(tmp_path: Path, **stubs: bool) -> None:
     """What a press on the MCP Servers page, or the share pass, saves."""
     (tmp_path / "config.json").write_text(json.dumps({"mcp_gateway": {"stub_overrides": stubs}}))

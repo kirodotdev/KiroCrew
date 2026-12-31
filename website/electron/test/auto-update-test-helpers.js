@@ -64,6 +64,8 @@ function makeDeps(opts = {}) {
     // whatever the host filesystem happens to allow.
     probeBundleWritable: () => bundleWritable,
     externallyManaged,
+    // No test but appimage-disk.test.js opens or syncs a downloaded AppImage.
+    appImageDisk: { downloadToDisk: async () => {}, movedToDisk: () => {} },
     // Whether the test process itself may become root is the host's business.
     rootBarred: () => false,
     feedBase: "https://cdn.example.dev/feed",

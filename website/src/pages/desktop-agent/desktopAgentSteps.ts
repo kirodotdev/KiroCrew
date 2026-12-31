@@ -272,14 +272,20 @@ function isRequestRow(row: ChatMessage): boolean {
   return row.role === 'user' && row.meta?.steer !== true
 }
 
+/** The name of the routine whose run begins at *row*, its notice. */
+const routineOf = (row: ChatMessage): string | undefined =>
+  row.role === 'notice' && typeof row.meta?.routine === 'string' ? row.meta.routine : undefined
+
 const ENDINGS = ['needs-you', 'not-done'] as const
 
-/** The feed of the request the person sent last. *log*: the chat's tool log,
+/** The feed of the request the person sent last, or of the routine's run that began since. *log*: the chat's tool log,
  *  which carries each call's answer while the turn is live. */
 export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly ToolActivity[] = []): DesktopAgentFeed {
   let start = 0
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (isRequestRow(messages[i])) { start = i + 1; break }
+  let asked: ChatMessage | undefined
+  for (let i = messages.length - 1; i >= 0 && !asked; i -= 1) {
+    // A routine works in one chat of its own, and each run begins with its notice.
+    if (isRequestRow(messages[i]) || routineOf(messages[i])) { asked = messages[i]; start = i + 1 }
   }
   const rows = messages.slice(start)
   const computer = new Set(rows.flatMap((row, i) => stepFromRow(row, i)?.id ?? []))
@@ -289,7 +295,7 @@ export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly
   let replyLast = false
   let streaming = false
   let ending: DesktopAgentFeed['ending']
-  let routine: string | undefined
+  const routine = asked && routineOf(asked)
   for (let i = start; i < messages.length; i += 1) {
     const row = messages[i]
     const step = stepFromRow(row, i) ?? otherStep(row, i)
@@ -299,13 +305,11 @@ export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly
       replyLast = false
       continue
     }
-    if (row.role === 'notice' && typeof row.meta?.routine === 'string') routine = row.meta.routine
     if (row.role === 'assistant' || row.role === 'streaming') {
       const text = replyWords(row.content ?? '', row.role === 'streaming')
       if (text) { reply = text; replyLast = true; streaming = row.role === 'streaming'; ending = ENDINGS.find(e => e === row.meta?.ending) }
     }
   }
-  const asked = start > 0 ? messages[start - 1] : undefined
   const request = asked ? [asked.ts ?? '', asked.content ?? ''].join('\u0000') : ''
   return { steps, reply, replyLast, streaming, ending, request, ...(routine ? { routine } : {}) }
 }

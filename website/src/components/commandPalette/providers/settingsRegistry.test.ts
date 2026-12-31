@@ -168,7 +168,8 @@ describe('settings-registry.generated.json — bundled agent registry', () => {
     // — the mistake the prebuilt `route` exists to remove.
     // `guidable`: whether a guide link may open it, which the gateway pins
     // against its own rule (`test_guide_link_routes.py`).
-    const allowed = new Set(['id', 'label', 'tab', 'route', 'description', 'hint', 'configKey', 'guidable'])
+    // `searchWords`: what `find_setting` and an agent reading the file find a row by.
+    const allowed = new Set(['id', 'label', 'tab', 'route', 'description', 'hint', 'configKey', 'searchWords', 'guidable'])
     for (const entry of agentEntries()) {
       expect(Object.keys(entry).filter(k => !allowed.has(k))).toEqual([])
     }
