@@ -328,7 +328,12 @@ def _live_plan_host(
     *own_app_dirs* are the installed app folders the spawn may write (``sandbox_app_seal``).
     """
     namespace = request.backend == sandbox_plan.BACKEND_NAMESPACE
-    from kiro_crew.sandbox_app_layer import NO_APP_LAYER, joint_write_layer  # call-time
+    from kiro_crew.sandbox_app_layer import (  # call-time
+        NO_APP_LAYER,
+        configured_write_rule,
+        exposures_outside,
+        joint_write_layer,
+    )
 
     app_layer = NO_APP_LAYER if app_layer is None else app_layer
     home = str(Path.home())
@@ -1008,11 +1013,15 @@ def _live_plan_host(
         if not os.path.isabs(e) or _held(e, operator_roots) or not _held(e, app_roots)
     )
     # An app agent writes only where its app and the operator both allow (sandbox_app_layer).
-    operator_exceptions, app_writes, app_windows = joint_write_layer(
+    operator_exceptions, app_exceptions, app_writes, app_windows = joint_write_layer(
         app_layer,
         operator_exceptions,
+        app_exceptions,
         held=_held,
-        operator_roots=operator_roots,
+        operator_allows=configured_write_rule(
+            sandbox_plan.stand_in_roots(uid) if namespace else (),
+            (operator_paths, operator_exceptions),
+        ),
         app_roots=app_roots,
         windows=request.extra_private_dirs,
     )
@@ -1121,7 +1130,7 @@ def _live_plan_host(
         moved_store_exposed=moved_carved,
         app_writable_windows=app_windows,
         cc_files=tuple(_CC_FILES),
-        cc_expose_files=tuple(_CC_EXPOSE_FILES),
+        cc_expose_files=exposures_outside(_CC_EXPOSE_FILES, home, request.extra_hidden_dirs),
         unlink_exempt_dirs=tuple(_UNLINK_EXEMPT_DIRS),
         crew_readonly_targets=(*_CREW_READONLY_TARGETS, *app_readonly),
         # The vault's $HOME spellings come from the tier lists, not the hidden leaves, so

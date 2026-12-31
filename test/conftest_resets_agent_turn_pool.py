@@ -39,9 +39,10 @@ def _fresh_app_agent_bindings():
     """Start and end each test with no session bound to an app's spec and no skill pin.
 
     An app turn binds its session key to the app's registered spec
-    (``agent_launch._KAS_BINDINGS``) and pins its skill scope to that file
-    (``skill_scope_pin._PINNED``), both process-global, so a key one test turned on
-    would keep another test's projection or skill scope on that file.
+    (``agent_launch._KAS_BINDINGS``), a scheduled run binds its key to the app whose
+    agent it runs (``agent_launch._SCHEDULED_APPS``), and an app turn pins its skill
+    scope to that file (``skill_scope_pin._PINNED``), all process-global, so a key one
+    test turned on would keep another test's projection, app or skill scope on that file.
     """
 
     def clear():
@@ -49,6 +50,7 @@ def _fresh_app_agent_bindings():
         if launch is not None:
             with launch._KAS_BINDING_LOCK:
                 launch._KAS_BINDINGS.clear()
+                launch._SCHEDULED_APPS.clear()
         pins = sys.modules.get("kiro_crew.skill_scope_pin")
         if pins is not None:
             with pins._PINNED_LOCK:

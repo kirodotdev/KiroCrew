@@ -808,26 +808,53 @@ _SCHEDULED_APPS: dict[str, str] = {}
 
 
 def bind_scheduled_run(session_key: str, agent: str) -> bool:
-    """Bind a scheduled run's *session_key* to the app that declares *agent*, if one does.
+    """Bind a scheduled run's *session_key* to the app whose registered spec of *agent* runs.
 
     A cron or ``agent_sequence`` step runs an app's agent by its bare name on a key no
     palette launch bound, so without this its spawn would start without the app's
-    ``agentHomeMasks`` and ``agentWritableDirs``. Called before the run's session is
-    allocated, so the spawn, the pool and the runtime-sharing checks all see the app;
-    :func:`release_scheduled_run` ends it when the run's session is reset. Blocking (reads
-    the installed apps); call it off the event loop. True when a binding was made.
+    ``agentHomeMasks`` and ``agentWritableDirs``. The app is the owner of the file a
+    session of *agent* runs (``agent.session_agent_spec_path``, pins followed): an
+    ``<app>--<agent>.json`` the app bridge wrote in the user agents folder, never a
+    name match among installed apps. The binding holds whether or not that app's
+    manifest can be read, so the spawn refuses an unreadable one. Called before the
+    run's session is allocated, so the spawn, the pool and the runtime-sharing checks
+    all see the app; :func:`release_scheduled_run` ends it when the run's session is
+    reset or its claim fails. Blocking (reads the agents folder); call it off the event
+    loop. True when a binding was made.
     """
     if not (session_key and agent):
         return False
-    from kiro_crew.apps import manager_lookup
-
-    owner = manager_lookup.owning_app_for_agent(agent)
+    owner = _registered_owner(agent)
     with _KAS_BINDING_LOCK:
-        if owner is None:
+        if not owner:
             _SCHEDULED_APPS.pop(session_key, None)
             return False
-        _SCHEDULED_APPS[session_key] = owner.app
+        _SCHEDULED_APPS[session_key] = owner
     return True
+
+
+def _registered_owner(agent: str) -> str:
+    """The app whose registered ``<app>--<agent>.json`` a session of *agent* runs, or ``""``.
+
+    ``""`` too when the name resolves to no file or the resolver refuses it (two
+    claimants with no pin): the session start's own resolution refuses that.
+    """
+    from kiro_crew.agent import session_agent_spec_path
+    from kiro_crew.apps.bridges import _namespace, _safe_link_name
+    from kiro_crew.apps.manifest import app_name_error
+    from kiro_crew.config.paths import kiro_agents_dir
+
+    try:
+        path = session_agent_spec_path(agent)
+        if path is None or path.parent.resolve() != kiro_agents_dir().resolve():
+            return ""
+    except Exception:  # noqa: BLE001 - the session start's own resolution refuses it
+        logger.debug("scheduled run: spec of agent %r unresolved", agent, exc_info=True)
+        return ""
+    app = path.name.partition("--")[0]
+    if app_name_error(app) is not None:
+        return ""
+    return app if path.name == _safe_link_name(_namespace(app, agent)) + ".json" else ""
 
 
 def release_scheduled_run(session_key: str) -> None:

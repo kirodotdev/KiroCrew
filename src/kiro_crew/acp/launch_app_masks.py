@@ -134,16 +134,22 @@ def _write_dirs(home: str, project_folder: str, listed: tuple[str, ...]) -> tupl
     """The session's working folder and each listed home folder, created when absent.
 
     A listed folder reached through a link below the home folder is left out: it is
-    neither created nor writable (:func:`_make_dir_below`).
+    neither created nor writable (:func:`_make_dir_below`). So is one the operator's
+    read-only layer keeps read-only (``sandbox_app_layer.configured_write_rule``): the
+    plan would refuse it, and the gateway creates nothing there.
     """
+    from kiro_crew.sandbox_app_layer import configured_write_rule
+
     real_home = os.path.realpath(home)
+    operator_allows = configured_write_rule()
     found = []
     if project_folder and os.path.isdir(project_folder):
         found.append(os.path.realpath(project_folder))
     for rel in listed:
+        target = os.path.join(real_home, rel)
         # Created now, so a tool that makes it later is not stopped by a read-only parent.
-        if _make_dir_below(real_home, rel):
-            found.append(os.path.join(real_home, rel))
+        if operator_allows(target) and _make_dir_below(real_home, rel):
+            found.append(target)
     return tuple(dict.fromkeys(found))
 
 
@@ -175,6 +181,14 @@ def _refusal_for(real: str, info: os.stat_result, guarded: tuple[str, ...]) -> s
             "this session runs an app's agent whose app hides a file that has another hard "
             "link, which the mask cannot cover, so it was not started; remove the other "
             "link first"
+        )
+    if not (
+        stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) or stat.S_ISSOCK(info.st_mode)
+    ):
+        return (
+            "this session runs an app's agent whose app hides a home path that is neither a "
+            "folder, a file nor a socket (a named pipe or a device), which the sandbox "
+            "cannot mask, so it was not started"
         )
     return ""
 
@@ -211,6 +225,17 @@ def resolve_app_home_masks(
         ) from exc
     if declared is None or not declared.active():
         return AppHomeMasks(mode=mode)
+    raised = "standard" if _effective_tier(mode) == "off" else mode
+    # Before any path is compared: on Windows a home path and the data home can sit on
+    # two drives, which ``os.path.commonpath`` cannot compare.
+    if sys.platform == "win32" or not credential_mask_applies(raised):
+        # shortcut: the Windows harness mask takes no single files; it refuses here
+        # until it does.
+        raise SessionMaskRefused(
+            "this session runs an app's agent that must not see some home folders, but "
+            "this host's sandbox cannot hide them (no sandbox backend, Windows, or the "
+            "gateway already runs inside a Kiro Crew sandbox), so it was not started"
+        )
     home = os.path.expanduser("~")
     dirs: list[str] = []
     files: list[str] = []
@@ -235,15 +260,6 @@ def resolve_app_home_masks(
     agent_socket = _agent_socket()
     if agent_socket:
         sockets.append(agent_socket)
-    raised = "standard" if _effective_tier(mode) == "off" else mode
-    if sys.platform == "win32" or not credential_mask_applies(raised):
-        # shortcut: the Windows harness mask takes no single files; it refuses here
-        # until it does.
-        raise SessionMaskRefused(
-            "this session runs an app's agent that must not see some home folders, but "
-            "this host's sandbox cannot hide them (no sandbox backend, Windows, or the "
-            "gateway already runs inside a Kiro Crew sandbox), so it was not started"
-        )
     writable = declared.writable
     return AppHomeMasks(
         mode=raised,
