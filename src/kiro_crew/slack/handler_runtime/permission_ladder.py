@@ -73,6 +73,7 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
         run_in_tool_gate_pool,
         sel,
+        shared_trust_of,
         spec_pre_tool_refusal,
         spec_turn,
         steer_refusal_notice,
@@ -229,17 +230,23 @@ async def _answer_permission_request(
     ):
         return await wake_turns.deny_unopened_approval(turn, client, event)
     from kiro_crew import mate_held_rules, person_ask
+    from kiro_crew.config.sections_slack import SHARED_TRUST_OWNER
 
+    # A shared user below the ``owner`` trust level (slack.shared_access.trust): the
+    # call asks, whatever the hook verdict, the spawn rung, the approval mode or an
+    # owner !yolo says. Only the person's own !trust grant (below) skips the prompt,
+    # and a call a person must approve (soft-confirm) is held even under !yolo.
+    _asks = shared_trust_of(getattr(turn, "user_id", "")) not in (None, SHARED_TRUST_OWNER)
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``),
     # or a call no rule may approve (``person_ask``): only YOLO answers the first, and a
     # mode the AWS and plan ones (``held_past_trust``); else it reaches the prompt.
     _limits = await asyncio.to_thread(
         mate_held_rules.held_for, event, session_key=session_key, agent=_agent or ""
     )
-    if _yolo_for(turn, session_key):
+    if not _asks and _yolo_for(turn, session_key):
         _limits = mate_held_rules.past_yolo(_limits)
     _held = list(_limits) + await person_ask.held_phrases(
-        event, soft_confirm=not _yolo_for(turn, session_key)
+        event, soft_confirm=_asks or not _yolo_for(turn, session_key)
     )
     # The security gate's verdict first, then the agent spec's own PreToolUse hooks
     # where Crew runs them (``channel_spec_hooks``): a refusal from either outranks
@@ -307,7 +314,12 @@ async def _answer_permission_request(
         _blocked_title, _ = redact_credentials(_blocked_title)
         await answer.on_notice(f"\n🚫 _Tool `{_blocked_title}` blocked by hooks._")
         return False
-    if tool_result is not None and tool_result.action == TOOL_AUTO_APPROVE and not _held:
+    if (
+        tool_result is not None
+        and tool_result.action == TOOL_AUTO_APPROVE
+        and not _held
+        and not _asks
+    ):
         # The hook granted this by NAME (its `auto_approve_tools`
         # globs, or the read-only allowlist). Honour it only
         # while each program name in the command still resolves
@@ -361,7 +373,7 @@ async def _answer_permission_request(
         )
 
     # auto_approve_subagent_spawn → auto-approve spawn_run tool calls
-    if not _held and _should_auto_approve_spawn(context_builder, event):
+    if not _held and not _asks and _should_auto_approve_spawn(context_builder, event):
         approval_sent = await client.approve_tool(event.request_id)
         if approval_sent is False:
             _outcome, _meta = _batch_refusal_outcome(client, event.request_id)
@@ -390,7 +402,7 @@ async def _answer_permission_request(
     # What a mode leaves to a person here, as on the transport path (``person_holds``).
     from kiro_crew.messaging.person_holds import left_to_person
 
-    _yolo_now = _yolo_for(turn, session_key)
+    _yolo_now = not _asks and _yolo_for(turn, session_key)
     _trust_held = left_to_person(
         _held,
         owners_mode=bool(_held)
@@ -398,7 +410,7 @@ async def _answer_permission_request(
         and (_yolo_now or is_session_trusted(session_key)),
     )
     # A job-end turn takes the thread's own Trust or YOLO below, never the install default.
-    if approval_mode == APPROVAL_AUTO and not _trust_held and not _wake_ask:
+    if approval_mode == APPROVAL_AUTO and not _trust_held and not _wake_ask and not _asks:
         # The dispatcher folds a live YOLO into ``auto``, so ask which one answers.
         person_ask.answered_by_mode(event, "yolo" if _yolo_now else "trust")
         approval_sent = await client.approve_tool(event.request_id)

@@ -289,6 +289,9 @@ async def _commit(mutate_shared: Any) -> dict[str, Any]:
         # Kept as the owner wrote it: an edit here never drops it.
         if "verify_with_slack" in current:
             section["verify_with_slack"] = current.get("verify_with_slack") is True
+        for key in ("trust", "trust_by_user"):  # the trust level, as written
+            if key in current:
+                section[key] = current[key]
         mutate_shared(section)
         slack["shared_access"] = section
         doc["slack"] = slack
@@ -480,6 +483,20 @@ async def api_shared_access_add(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "user": _user_view(verdict)})
 
 
+def drop_shared_user(section: dict, user_id: str) -> None:
+    """Take *user_id* off ``slack.shared_access`` *section*, with their trust override:
+    a person added again starts at the default level, not the one they had."""
+    section["user_ids"] = [u for u in section["user_ids"] if u != user_id]
+    by_user = section.get("trust_by_user")
+    if isinstance(by_user, dict):
+        # The loader trims each key, so an entry written with spaces is theirs too.
+        kept = {
+            k: v for k, v in by_user.items() if not (isinstance(k, str) and k.strip() == user_id)
+        }
+        if len(kept) != len(by_user):
+            section["trust_by_user"] = kept
+
+
 async def api_shared_access_remove(request: web.Request) -> web.Response:
     """DELETE /api/slack/shared-access/users/{user_id} -- applies to the next event."""
     caller = request.get("user", "dashboard")
@@ -496,11 +513,8 @@ async def api_shared_access_remove(request: web.Request) -> web.Response:
     if not is_slack_user_id(user_id):
         return _deny(caller, op, "invalid user ID", code=shared_access.REASON_MALFORMED)
 
-    def _remove(section: dict) -> None:
-        section["user_ids"] = [u for u in section["user_ids"] if u != user_id]
-
     try:
-        stored = await _commit(_remove)
+        stored = await _commit(lambda section: drop_shared_user(section, user_id))
     except PermissionError:
         return _config_busy(caller, op)
     # A re-listed id is checked with Slack again, not admitted from the cache.

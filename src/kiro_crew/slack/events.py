@@ -464,6 +464,19 @@ async def dispatch_envelope(
     )
 
 
+def _chat_user_stop_key(sender_id: str, channel: str, key: str, *, flat: bool) -> str:
+    """The session a ``chat`` user's ``!stop`` ends: their own guest session in this thread
+    (``shared_chat_turn.chat_session_key``), not the thread's, which runs nothing for them.
+    Any other sender keeps *key*."""
+    from kiro_crew.config.sections_slack import SHARED_TRUST_CHAT
+    from kiro_crew.slack.handler import shared_trust_of
+    from kiro_crew.slack.shared_chat_turn import FLAT_DM_THREAD, chat_session_key
+
+    if shared_trust_of(sender_id) != SHARED_TRUST_CHAT:
+        return key
+    return chat_session_key(sender_id, channel, FLAT_DM_THREAD if flat else key)
+
+
 async def _route_message(
     orch: GatewayOrchestrator,
     event: dict,
@@ -1154,6 +1167,13 @@ async def _route_message(
         # A shared user stops nothing in a code channel's session (key checked once final).
         if await shared_stop_refused(orch, sender_id, session_key, thread_ts or msg_ts, channel):
             return
+        # A ``chat`` user's turn runs in their own guest session; the thread's router
+        # task and queue stay keyed by the thread, so only the session to end differs.
+        _stop_target = (
+            session_key
+            if _linked_owner is not None
+            else _chat_user_stop_key(sender_id, channel, session_key, flat=bool(_flat_stop_key))
+        )
         # Recorded BEFORE the liveness checks: a turn between its abandoned
         # attempt and its compaction replay has no session at this moment, and
         # an interaction-originated turn has no registered task either; the
@@ -1164,7 +1184,7 @@ async def _route_message(
         # DM session_key is already the channel-scoped owning key, so the lookup
         # falls back to it unchanged.
         force_stop = False
-        if _compaction_in_flight(orch.sessions, session_key):
+        if _compaction_in_flight(orch.sessions, _stop_target):
             # A repeat !stop within the window is the second press and forces
             # (the Kill Now button is the other route). The first is declined
             # BEFORE any side effect: the Stop record, the queue clear, the
@@ -1173,8 +1193,8 @@ async def _route_message(
             # ends nothing. Same answer ``stop_turn`` gives for the race. Keyed
             # by the presser too: a thread's session key is every member's, and
             # another member's declined !stop must not arm this member's first.
-            force_stop = consume_stop_declined(session_key, sender_id)
-        if _compaction_in_flight(orch.sessions, session_key) and not force_stop:
+            force_stop = consume_stop_declined(_stop_target, sender_id)
+        if _compaction_in_flight(orch.sessions, _stop_target) and not force_stop:
             # Posted before the marker is armed, and nothing is armed when there
             # is no client to post with: an undelivered warning plus an armed
             # escalation is a retry that hard-resets the session with this member
@@ -1190,7 +1210,7 @@ async def _route_message(
                     )
                 )
 
-            await decline_stop(session_key, sender_id, _say_declined)
+            await decline_stop(_stop_target, sender_id, _say_declined)
             sel().log_tool_invocation(
                 session_key=session_key,
                 source="slack",
@@ -1206,10 +1226,17 @@ async def _route_message(
         await note_user_stop(
             orch.sessions, orch.sessions.get_session_for_thread(session_key) or session_key, _owner
         )
-        has_session = orch.sessions.has_session(session_key)
+        has_session = orch.sessions.has_session(_stop_target)
         # READ, not popped: the task is removed only once the cancel is known
         # to have gone through, below.
         active_task = orch._session_tasks.get(session_key)
+        if _stop_target != session_key and active_task is not None:
+            # A guest stops only a turn they started: the thread's router task may be
+            # the owner's or another person's turn, which their !stop must not end.
+            from kiro_crew.slack.events_queue import _router_task_openers  # noqa: F811
+
+            if _router_task_openers.get(active_task) != sender_id:
+                active_task = None
         if has_session or active_task:
             # What Stop is asked to drop is what was queued WHEN IT WAS PRESSED,
             # and it must neither START nor be lost while the stop is in flight:
@@ -1256,7 +1283,7 @@ async def _route_message(
                                 channel,
                                 sender_id,
                                 "Stopping…",
-                                blocks=build_stopping_blocks(session_key),
+                                blocks=build_stopping_blocks(_stop_target),
                                 thread_ts=stop_post_ts,
                             )
                         except SlackChannelRefused:
@@ -1284,12 +1311,16 @@ async def _route_message(
                     # newer intent this Stop was never aimed at.
                     _kw: dict[str, Any] = {"force": True} if force_stop else {}
                     outcome = await orch.sessions.stop_turn(
-                        session_key, preserve_queue=True, on_soft=_on_soft, on_hard=_on_hard, **_kw
+                        _stop_target,
+                        preserve_queue=True,
+                        on_soft=_on_soft,
+                        on_hard=_on_hard,
+                        **_kw,
                     )
                     # ``idle`` with the session still held is most often a turn still
                     # building its prompt, which the Stop recorded above ends unprompted.
                     # Read before the awaits below, which that turn's ending may outpace.
-                    still_held = outcome == "idle" and orch.sessions.is_busy(session_key)
+                    still_held = outcome == "idle" and orch.sessions.is_busy(_stop_target)
                 except BaseException:
                     # The detached work is held only in these locals. If the ephemeral
                     # post or the stop itself raises, nothing below runs: put the work
@@ -1324,7 +1355,7 @@ async def _route_message(
                             )
                         )
 
-                    await decline_stop(session_key, sender_id, _say_declined_race)
+                    await decline_stop(_stop_target, sender_id, _say_declined_race)
                 else:
                     # The destructive half, AFTER the outcome: a Stop that ended a
                     # turn drops what was queued behind it. Placed before the cancel

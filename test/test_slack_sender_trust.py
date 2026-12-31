@@ -621,8 +621,9 @@ def test_transport_driver_reads_every_yolo_slack_honours_as_the_sessions_grant(m
 @pytest.mark.parametrize("sender", [OWNER, FRIEND], ids=["the owner", "a shared user"])
 def test_yolo_confirms_an_aws_account_on_the_owners_slack_turn_alone(monkeypatch, sender, path):
     """Both Slack paths apply one rule (``person_holds.left_to_person``): under a live YOLO
-    a shared user's first use of an AWS account and role still asks a person, and their
-    ordinary call does not."""
+    a shared user's first use of an AWS account and role still asks a person. At the
+    default ``prompt`` trust level (``slack.shared_access.trust``) the owner's YOLO
+    answers none of a shared user's calls, so their ordinary call asks too."""
     from kiro_crew.aws_vend import hold
     from kiro_crew.messaging import person_holds
     from kiro_crew.slack import transport_dispatch
@@ -639,7 +640,7 @@ def test_yolo_confirms_an_aws_account_on_the_owners_slack_turn_alone(monkeypatch
             monkeypatch.setattr(hold, "first_use", AsyncMock(return_value=answer))
             client, _prompt = asyncio.run(_native_call(monkeypatch, sender, Sessions(), yolo=True))
             runs[term] = client.approve_tool.await_count == 1
-    assert runs == {"aws": sender == OWNER, "ordinary": True}
+    assert runs == {"aws": sender == OWNER, "ordinary": sender == OWNER}
 
 
 @pytest.mark.parametrize("marks", _NOT_THE_TURNS_OWN, ids=_NOT_OWN_IDS)

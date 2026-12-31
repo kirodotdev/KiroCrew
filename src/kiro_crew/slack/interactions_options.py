@@ -193,6 +193,39 @@ async def _shared_answer_refused(
     return True
 
 
+async def _chat_user_answer_refused(
+    channel: str, user_id: str, thread_ts: str, tool_name: str, asker: str | None
+) -> bool:
+    """Refuse a ``chat`` user's answer to a question another session asked, BEFORE the
+    card is claimed: their answer only ever reaches their own tool-less session, so the
+    asker would get nothing and the card would be spent. A card whose token names one
+    of their own sessions passes; one with no asker cannot be shown to be theirs, so it
+    is refused too (they can type the answer instead).
+    """
+    from kiro_crew.config.sections_slack import SHARED_TRUST_CHAT
+    from kiro_crew.slack.handler import shared_trust_of
+    from kiro_crew.slack.shared_access import SHARED_CHAT_UNSERVED_TEXT
+    from kiro_crew.slack.shared_chat_turn import is_chat_session, owns_chat_session
+
+    if owns_chat_session(user_id, asker):
+        return False
+    # A guest's card is that guest's alone: anyone else's answer would land in their
+    # tool-less session. Otherwise only a ``chat`` user is held to their own cards.
+    if not is_chat_session(asker) and shared_trust_of(user_id) != SHARED_TRUST_CHAT:
+        return False
+    sel().log_tool_invocation(
+        session_key=thread_ts,
+        agent="kirocrew",
+        source="slack",
+        tool_name=tool_name,
+        tool_kind="interaction",
+        outcome="denied",
+        metadata={"reason": "chat_user_other_asker", "channel": channel},
+    )
+    await _tell_user(channel, user_id, thread_ts, SHARED_CHAT_UNSERVED_TEXT)
+    return True
+
+
 async def _shared_destination_refused(
     channel: str,
     user_id: str,
@@ -268,6 +301,15 @@ async def _route_action_to_session(
     if await _shared_answer_refused(channel, user_id, src_thread, label, context_tag):
         return
     if await _shared_destination_refused(channel, user_id, src_thread, context_tag, pinned_slot):
+        return
+    # The session the click answers: the pinned one, else the thread's owner.
+    _sessions = getattr(getattr(_orch, "dashboard_state", None), "sessions", None)
+    _asker = pinned_slot or (
+        _sessions.get_session_for_thread(src_thread) if (_sessions and src_thread) else None
+    )
+    if await _chat_user_answer_refused(
+        channel, user_id, src_thread, context_tag, _asker if isinstance(_asker, str) else None
+    ):
         return
     if not turn_admitted(
         _orch, channel=channel, sender_id=user_id, thread_ts=thread_ts, entry="action"
@@ -735,6 +777,12 @@ async def _answer_options(
             channel, user_id, thread_ts, tool_name, _early_key, getattr(_early_slot, "key", None)
         ):
             return
+    # A guest's card answers only that guest, and a ``chat`` user answers only their own.
+    _asker_token = decode_options_token(block_id)
+    if await _chat_user_answer_refused(
+        channel, user_id, thread_ts, tool_name, _asker_token[0] if _asker_token else None
+    ):
+        return
 
     # One rule, checked before any work: does this control still belong to the
     # question the conversation is actually on? Judged from the token in the
