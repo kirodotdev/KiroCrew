@@ -34,7 +34,9 @@ export const ComputerUseLiveCard = lazyRetry(loadComputerUseLiveCard, {
 /** What a live card's row holds while its chunk loads. */
 export const liveCardLoading = (
   <LiveCardRow>
-    <div className={`${liveCardClass()} h-11`} aria-busy="true" data-testid="live-card-loading" />
+    <div className={liveCardClass()} aria-busy="true" data-testid="live-card-loading">
+      <div className="h-11" />
+    </div>
   </LiveCardRow>
 )
 
