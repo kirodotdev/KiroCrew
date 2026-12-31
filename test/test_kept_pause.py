@@ -404,9 +404,13 @@ async def test_a_stop_drops_a_wake_that_waits_in_the_inbox(
 ) -> None:
     ran = inbox_worker._receive
     busy = True
+    tab = SimpleNamespace(key="tab-1", linked_session_key="", dashboard_state=None)
 
     async def receive(*args: Any, **kw: Any) -> Any:
-        return NotNow("the session runs a turn") if busy else await ran(*args, **kw)
+        # The tab asks once more as it takes the turn: a Stop can come after the look.
+        if busy or not kw["admit_also"](tab):
+            return NotNow("the session runs a turn")
+        return await ran(*args, **kw)
 
     def no_key() -> bytes:
         raise OSError("no key")
