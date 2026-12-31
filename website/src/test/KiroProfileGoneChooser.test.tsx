@@ -8,6 +8,9 @@ import { useKasLoginStatus } from '../hooks/useKasLogin'
 import type { ChatMessage } from '../types'
 import { renderWithProviders } from './helpers'
 
+// The app loads the error card on first use (lazyErrorCard.tsx); these specs read the loaded card.
+vi.mock('../pages/chat/lazyErrorCard', async () => ({ ErrorCard: (await import('../pages/chat/ErrorCard')).ErrorCard }))
+
 vi.mock('../api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('../api/client')>()
   return {

@@ -38,7 +38,12 @@ import {
   type FreshSessionState, type RepairImagesState,
 } from './errorCardKinds'
 
-export * from './errorCardKinds'
+export {
+  SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isContextOverflow, isImageRepair,
+  isKiroCliMissing, isKiroCliSignIn, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit,
+  kiroCliRowOffersCrewSignIn, limitResetAt, limitResetTime, memberCapabilitiesLink, retryProse, sessionStartFailureStreak,
+} from './errorCardKinds'
+export type { CapabilityFix, FreshSessionState, RepairImagesState } from './errorCardKinds'
 
 /** The one read-only line a usage-limit card adds under the provider's sentence.
  *  A Kiro 402 names no reset: the usage bars show its window's instead. */
