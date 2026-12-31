@@ -945,6 +945,12 @@ turn and an approval request (`hooks/websocket/turnCompletion.ts`,
 `hooks/websocket/chatStream.ts`); the jump and each notification's tag still use the key,
 and a session missing from the slot list keeps its key, since its title is unknown.
 
+Older Sessions omits a script cron's background chat when its transcript key and
+creation time match the gateway's protected birth record. The same check applies
+to cached listing rows. Startup restore and History resume verify the birth record
+off the event loop and pass the result separately from the transcript metadata.
+Permanent deletion retires the record under the transcript lock so a later chat can reuse the name.
+
 An untitled session (no title, or a title equal to its key) reads "Untitled
 session" in an Older Sessions row's text and hover title, in the session grid's
 picker rows (`components/SessionGridView.tsx`) and in the Sessions page rows

@@ -825,6 +825,7 @@ def get_or_create_slot(
     # delays the survey (lost signal); defaulting to count would let
     # unattended agent activity satisfy the gate (corrupted signal).
     count_user_session: bool = False,
+    background: bool = False,
     # Like *model*, applied only to a slot this call mints: an existing slot
     # (a tab opened onto a live conversation) keeps its own level.
     reasoning_effort: str = "",
@@ -894,6 +895,8 @@ def get_or_create_slot(
         memory_mode=memory_mode or "persistent",
         reasoning_effort=reasoning_effort,
     )
+    if background:
+        slot.background = slot.muted = True
     slot._workspace_from_bot = workspace is None
     if requested_name and requested_name != name:
         # The caller asked for a human-readable name (e.g. "Artifact: My

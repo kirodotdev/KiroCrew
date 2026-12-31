@@ -1662,6 +1662,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _scanned_tool_args,
         empty_dashboard_read,
         logger,
+        require_bool_arg,
         require_bool_muted,
     )
     from kiro_crew.cron_script_grants import (  # noqa: F401

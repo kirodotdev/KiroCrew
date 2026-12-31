@@ -286,6 +286,7 @@ class ScriptContext:
         agent: str = "",
         model: str = "",
         muted: bool = False,
+        background: bool = False,
     ) -> str:
         """Open a dashboard session and return its slot key (``POST /api/chat/slots``).
 
@@ -293,7 +294,18 @@ class ScriptContext:
         its own default for it. ``muted=True`` opens a new session muted, as
         its menu's Mute does: no turn-done chime, toast or unread badge, while
         a tool-approval prompt still shows. The person can unmute it, and
-        reopening a session this job closed keeps the mute it had. The name is
+        reopening a session this job closed keeps the mute it had.
+        ``background=True`` opens a new session nobody browses: it is left out of
+        the Chats sidebar, the Sessions page, Older sessions, every "waiting on
+        you" count and :meth:`list_sessions`, and it is muted. It still runs
+        normal turns that :meth:`send_to_session` and :meth:`close_session`
+        drive by its key, and its transcript is kept under ``sessions/``. Any
+        tool-approval prompt or MCP question it would show is declined at once,
+        since nobody could answer it, so set a mode such as ``"trust"`` with
+        :meth:`set_session_mode` first. A gateway older than this argument
+        ignores it and opens a plain session; pass ``muted=True`` too to stay
+        quiet there. Like ``muted`` it applies only to a session this job opens
+        new. The name is
         redacted with ``redact()``, because it is rendered in the dashboard sidebar.
         A name starting with ``cron-`` or ``workflow-`` is the gateway's own
         for a scheduled run's tab and is refused with ``not_creator``.
@@ -303,10 +315,12 @@ class ScriptContext:
         ``member_scope_denied``; ``notify(text, session="origin")`` instead
         starts or queues a turn in the chat that owns the job if that chat is
         reachable, and otherwise sends the text like a plain ``notify(text)``.
-        A *muted* that is not a bool raises TypeError before anything is sent.
+        A *muted* or *background* that is not a bool raises TypeError before
+        anything is sent.
         Raises RuntimeError if the gateway refuses or cannot be reached.
         """
         muted = require_bool_muted(muted)
+        background = require_bool_arg("background", background)
         body = {
             key: value
             for key, value in (
@@ -316,6 +330,7 @@ class ScriptContext:
                 ("agent", agent),
                 ("model", model),
                 ("muted", muted),
+                ("background", background),
             )
             if value
         }
@@ -640,11 +655,16 @@ class ScriptContext:
             return {"error": str(exc)}
 
 
+def require_bool_arg(arg: str, value: object) -> bool:
+    """*value* as given, or TypeError when it is not a bool (a ``"true"`` read from a file)."""
+    if not isinstance(value, bool):
+        raise TypeError(f"open_session() {arg} must be True or False, not {type(value).__name__}")
+    return value
+
+
 def require_bool_muted(muted: object) -> bool:
     """*muted* as given, or TypeError when it is not a bool (a ``"true"`` read from a file)."""
-    if not isinstance(muted, bool):
-        raise TypeError(f"open_session() muted must be True or False, not {type(muted).__name__}")
-    return muted
+    return require_bool_arg("muted", muted)
 
 
 def _redact_pair(key: str, value: str) -> str:

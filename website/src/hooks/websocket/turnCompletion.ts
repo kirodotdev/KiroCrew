@@ -108,7 +108,7 @@ export function useTurnCompletion({ dispatch, queryClient, reconnectingRef }: Tu
         // prompts, via approvals.ts, are the first): the worker has stopped,
         // and a silenced failure stalls it unseen. The unread badge is a
         // separate axis (criterion 7), exempt only for that failure.
-        const muteSuppresses = muted && !completionNeedsInput && !turnErrored
+        const muteSuppresses = data.background === true || (muted && !completionNeedsInput && !turnErrored)
         // The gateway's Do Not Disturb (timed or manual) quiets a routine finish
         // the same way, on every session, with the same two exemptions. It
         // silences the alert only; the unread badge below is history and still marks.
@@ -231,7 +231,7 @@ export function useTurnCompletion({ dispatch, queryClient, reconnectingRef }: Tu
         // counts -- except a turn that ended in a terminal error, which the
         // user must see. Cache is still warmed so switching to the row renders
         // the finished answer instantly (criterion 5: rows stay readable).
-        if ((!muted || turnErrored) && (!memberThread || memberSpoke)) dispatch(markSlotUnread({ slot, ts: (data as { ts?: string }).ts || undefined }))
+        if (data.background !== true && (!muted || turnErrored) && (!memberThread || memberSpoke)) dispatch(markSlotUnread({ slot, ts: (data as { ts?: string }).ts || undefined }))
         if (!idleRowRead) dispatch(warmSlotCache(slot))
       })
       // A pane on screen that is not the Redux active slot -- the Crew Members

@@ -71,11 +71,30 @@ export type AutomationsResponse = {
   total: number
 }
 
+/** One row of `GET /api/background-sessions`: a session a script cron opened in the background.
+ *  Rows come from the gateway's birth records, newest first. `mode` is null once it is closed. */
+export type BackgroundSessionRow = {
+  key: string
+  title: string
+  job_id: string
+  job_name: string
+  created_at: string
+  open: boolean
+  running: boolean
+  mode: 'yolo' | 'trust' | 'trust_reads' | 'normal' | null
+  transcript: boolean
+}
+
+/** `GET /api/background-sessions`: at most `limit` rows; `more` says older ones were left out. */
+export type BackgroundSessionsResponse = { sessions: BackgroundSessionRow[]; limit: number; more: boolean }
+
 export function createCronEndpoints({ post, put, del, j, jfetch: fetch, sessionKeyHeader: _sk }: ClientTransport) {
   const jobs = {
     // Crons
     /** Every trigger store's rows, read-only (Feature Preview `automations`). */
     automations: (): Promise<AutomationsResponse> => fetch('/api/automations').then(j),
+    /** Sessions script crons opened in the background. Owner-only server-side. */
+    backgroundSessions: (): Promise<BackgroundSessionsResponse> => fetch('/api/background-sessions').then(j),
     crons: latestRead((): Promise<{ jobs?: CronJob[]; server_tz?: string | null; default_tz?: string; host_tz?: string | null; host_sign_in?: boolean }> => fetch('/api/crons').then(j)),
     /** One job, with the whole `last_result` and `last_error` the list cuts to a preview. */
     cron: (id: string): Promise<CronJob> => fetch('/api/crons/' + id).then(j),

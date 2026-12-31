@@ -273,6 +273,7 @@ class _ChatSlot:
         "pinned",
         "mutes_opened",
         "muted",
+        "background",
         "tags",
         "_hidden_tag_ids",
         "tags_revision",
@@ -552,6 +553,7 @@ class _ChatSlot:
     pinned: bool
     mutes_opened: bool
     muted: bool
+    background: bool
     tags: list[str]
     _hidden_tag_ids: list[str]
     tags_revision: str

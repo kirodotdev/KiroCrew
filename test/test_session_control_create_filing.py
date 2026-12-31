@@ -773,6 +773,9 @@ def test_the_empty_window_merge_mirrors_the_full_saves_slot_owned_fields(tmp_pat
         # would drop the binding and silently return that session to the global
         # store.
         "memory_store",
+        # Written only for a script cron's background session; absence means a listed
+        # session, so a newborn like this one carries none.
+        "background",
         # A running turn's anchor lives in ``history_turn_state``; no save puts it
         # on the line, and no turn runs here.
         "turn_in_flight_anchor",

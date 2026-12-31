@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
+from kiro_crew.dashboard import background_slots
 from kiro_crew.dashboard.nest_parent import witnessed_nest_parent
 from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.slack_session_list import slack_row_stamper
@@ -1247,7 +1248,7 @@ def _build_rows(
 
     under_construction = getattr(self, "_slots_under_construction", None) or ()
     # A ready worker is open but is no worker yet: it is listed once a dispatch takes it.
-    ready = unlisted_ready_workers(self)
+    ready = unlisted_ready_workers(self) | background_slots.keys(self)
     queued_by_slot = _published_queued_by_slot(subs)
     queued_reason_by_slot = _published_queued_reason_by_slot(subs)
     running_by_slot = _running_by_slot(subs)
@@ -1731,7 +1732,7 @@ def _lineage_rows(self: DashboardState) -> list[dict[str, Any]]:
     detach a session the full frame nests.
     """
     under_construction = getattr(self, "_slots_under_construction", None) or ()
-    ready = unlisted_ready_workers(self)
+    ready = unlisted_ready_workers(self) | background_slots.keys(self)
     rows: list[dict[str, Any]] = []
     for k, slot in list(self._slots.items()):
         if k in under_construction or k in ready:

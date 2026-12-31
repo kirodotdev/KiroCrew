@@ -1557,8 +1557,9 @@ def _cron_preview(args: argparse.Namespace) -> None:
             agent: str = "",
             model: str = "",
             muted: bool = False,
+            background: bool = False,
         ) -> str:
-            from kiro_crew.cron_script import require_bool_muted
+            from kiro_crew.cron_script import require_bool_arg, require_bool_muted
 
             self._suppressed(
                 "open_session",
@@ -1567,6 +1568,7 @@ def _cron_preview(args: argparse.Namespace) -> None:
                 agent=agent,
                 model=model,
                 muted=require_bool_muted(muted),
+                background=require_bool_arg("background", background),
             )
             return f"{self.job.id}-slot"
 

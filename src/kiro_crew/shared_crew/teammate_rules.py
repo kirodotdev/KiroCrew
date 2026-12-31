@@ -422,6 +422,13 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         methods=ANY,
     ),
     OwnerRule("kiro_memory.read", Reason.SECURITY, ("/api/memory/kiro/**",), methods=ANY),
+    # Sessions a cron opened in the background, which may run with Trust and show nowhere else.
+    OwnerRule(
+        "background_sessions.read",
+        Reason.SECURITY,
+        ("/api/background-sessions",),
+        methods=ANY,
+    ),
     OwnerRule(
         "kiro_account.write",
         Reason.SECURITY,

@@ -1237,6 +1237,15 @@ def slot_asks_nobody(slot: Any) -> bool:
         return True
 
 
+def question_has_no_asker(state: Any, slot: Any) -> bool:
+    """Whether a direct or browser question on this slot has anyone to answer it."""
+    from kiro_crew.dashboard.background_slots import is_background
+
+    return slot is not None and (
+        is_background(slot) or slot_asks_nobody(slot) or wake_waits(state, slot)
+    )
+
+
 def wake_waits(state: Any, slot: Any) -> bool:
     """Whether a job's wake waits, unread, on *slot*'s live session in a chat whose wake
     asks nobody (:func:`wake_has_no_asker`).

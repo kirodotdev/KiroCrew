@@ -74,6 +74,7 @@ from kiro_crew.dashboard.chat_delivery import (  # noqa: F401
     ATTACHMENT_PATH_MAX_LEN,
 )
 from kiro_crew.dashboard.chat_title import _TITLE_ORIGINS, _rehydrated_refresh_mark  # noqa: F401
+from kiro_crew.dashboard.chat_utils import own_linked_session_key  # noqa: F401
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     _normalize_model,
     _redact_meta_for_role,
@@ -898,6 +899,7 @@ from kiro_crew.dashboard.slot_persistence.metadata_values import (  # noqa: E402
     first_row_time,
     fork_direction,
     fork_point_text,
+    read_session_birth,
 )
 from kiro_crew.dashboard.slot_persistence.restore_inputs import (  # noqa: E402,F401
     RestoreReads,

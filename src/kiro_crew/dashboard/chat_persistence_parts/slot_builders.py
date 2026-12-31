@@ -49,8 +49,8 @@ if TYPE_CHECKING:
         carry_provenance,
         default_row_cls,
         effective_session_key,
-        first_row_time,
         logger,
+        read_session_birth,
         recent_session_wanted,
         redact_display_content,
         remember_unknown_row_fields,
@@ -212,6 +212,7 @@ def _apply_restored_open_slot(
     agent: str | None = None,
     effort_marker: bool = False,
     first_row_at: str | None = None,
+    background_verified: bool = False,
     conv_log: ConversationLog | None = None,
     started: float | None = None,
     preserve_remote_only: bool = False,
@@ -336,6 +337,7 @@ def _apply_restored_open_slot(
         _prefetched_agent=agent,
         _prefetched_effort_marker=effort_marker,
         _prefetched_first_row_at=first_row_at,
+        _prefetched_background_verified=background_verified,
         _lazy_tail=tail if messages is None else None,
         pending_backfills=pending_backfills,
         _history_key=history_key,
@@ -517,6 +519,7 @@ def _rehydrate_slot_from_history(
     _prefetched_agent: str | None = None,
     _prefetched_effort_marker: bool = False,
     _prefetched_first_row_at: str | None = None,
+    _prefetched_background_verified: bool = False,
     _lazy_tail: list[dict] | None = None,
     pending_backfills: list[tuple[str, dict]] | None = None,
     _history_key: str | None = None,
@@ -574,11 +577,13 @@ def _rehydrate_slot_from_history(
     # loop-affine: it broadcasts through ``asyncio.Queue.put_nowait`` and
     # ``Event.set``, neither of which is thread-safe. Omit them and the reads
     # happen inline, which is what the synchronous callers want.
-    meta = (
-        _prefetched_meta
-        if _prefetched_meta is not None
-        else (state.conversation_log.get_metadata(history_key))
-    )
+    if _prefetched_meta is None:
+        meta = state.conversation_log.get_metadata(history_key)
+        _prefetched_first_row_at, _prefetched_background_verified = read_session_birth(
+            state.conversation_log, history_key, meta
+        )
+    else:
+        meta = _prefetched_meta
     # No metadata → session was never persisted. Don't create a phantom slot.
     if not meta:
         return None
@@ -628,6 +633,7 @@ def _rehydrate_slot_from_history(
         model_map=kiro_model_map,
         effort_marker=_prefetched_effort_marker,
         first_row_at=_prefetched_first_row_at,
+        background_verified=_prefetched_background_verified,
         transcript_key=_history_key or "",
     )
     try:
@@ -931,10 +937,8 @@ async def _rehydrate_slot_from_history_noted(
     if messages is None:
         return None
     meta = _meta
-    first_row_at = (
-        await asyncio.to_thread(first_row_time, conv_log, history_key, meta)
-        if not meta.get("created_at")
-        else ""
+    first_row_at, background_verified = await asyncio.to_thread(
+        read_session_birth, conv_log, history_key, meta
     )
     # Read the spool HERE, before the build: an await after it would let a
     # deletion land while the published slot is held. Filesystem work stays in
@@ -995,6 +999,7 @@ async def _rehydrate_slot_from_history_noted(
         _prefetched_agent=agent,
         _prefetched_effort_marker=effort_marker,
         _prefetched_first_row_at=first_row_at,
+        _prefetched_background_verified=background_verified,
         pending_backfills=pending_backfills,
         _reads=reads,
     )
@@ -1174,6 +1179,7 @@ def _apply_recent_session(
     agent: str | None = None,
     effort_marker: bool = False,
     first_row_at: str | None = None,
+    background_verified: bool = False,
     pending_backfills: list[tuple[str, dict]] | None = None,
     lazy_tail: list[dict] | None = None,
 ) -> None:
@@ -1228,6 +1234,7 @@ def _apply_recent_session(
         model_map=kiro_model_map,
         effort_marker=effort_marker,
         first_row_at=first_row_at,
+        background_verified=background_verified,
         listing=session,
         history_key=key,
     )

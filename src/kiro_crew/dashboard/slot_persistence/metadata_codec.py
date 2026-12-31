@@ -120,6 +120,7 @@ class Restore:
     model_map: Mapping[str, str] = field(default_factory=dict)
     effort_marker: bool = False
     first_row_at: str | None = None
+    background_verified: bool = field(default=False, kw_only=True)
     transcript_key: str = ""
 
     def own_transcript_key(self) -> str:
@@ -166,6 +167,7 @@ class Resume:
     #: caller (``apps.hidden_sessions.resume_keeps_mode``); otherwise it resumes plain.
     keeps_mode: bool = True
     first_row_at: str | None = None
+    background_verified: bool = field(default=False, kw_only=True)
 
 
 Purpose = Restore | Resume
@@ -271,6 +273,7 @@ class Field:
 
 
 _PICKED = operator.attrgetter("_project_picked")
+_BG = operator.attrgetter("background")  # set at birth only (dashboard.background_slots)
 
 
 def _titled(slot: Any) -> bool:
@@ -722,6 +725,11 @@ def _read_mutes_opened(r: _Read) -> None:
 def _read_muted(r: _Read) -> None:
     if r.meta.get("muted"):
         r.slot.muted = True
+
+
+def _read_background(r: _Read) -> None:
+    r.slot.background = r.purpose.background_verified
+    r.slot.muted = r.slot.muted or r.slot.background
 
 
 def _read_source_links_off(r: _Read) -> None:
@@ -1366,6 +1374,7 @@ FIELDS: tuple[Field, ...] = (
         merge=lambda s, f: bool(s.muted if f.muted is None else f.muted),
         read=_read_muted,
     ),
+    Field("background", _ALL, "background", _flag(_BG), _flag(_BG), _read_background),
     Field(
         "source_links_off",
         _ALL,
@@ -1707,6 +1716,7 @@ LINE_ORDER: tuple[str, ...] = (
     "pinned",
     "mutes_opened",
     "muted",
+    "background",
     "source_links_off",
     "color_index",
     "color_hex",
@@ -1740,6 +1750,7 @@ MERGE_ORDER: tuple[str, ...] = (
     "pinned",
     "mutes_opened",
     "muted",
+    "background",
     "source_links_off",
     "mode",
     "artifact",

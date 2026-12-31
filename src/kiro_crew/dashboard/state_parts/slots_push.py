@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
 from aiohttp import web
 
-from kiro_crew.dashboard import crew_api_chat_list_events, short_list
+from kiro_crew.dashboard import background_slots, crew_api_chat_list_events, short_list
 from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.state_parts import refresh_coalesce as _refresh_coalesce
 from kiro_crew.dashboard.state_parts.dashboard_services import _persistence_for, _websocket_for
@@ -865,7 +865,12 @@ def push_slot_patch(self: DashboardState, key: str, fields: Iterable[str]) -> No
         raise ValueError(f"unsupported slot patch fields: {', '.join(unsupported)}")
     slot = self._slots.get(key)
     under_construction = getattr(self, "_slots_under_construction", None) or ()
-    if slot is None or key in under_construction or key in unlisted_ready_workers(self):
+    if (
+        slot is None
+        or key in under_construction
+        or key in unlisted_ready_workers(self)
+        or background_slots.is_background(slot)
+    ):
         self.push_slots_update()
         return
     if "title" in field_names:
@@ -984,7 +989,7 @@ def push_subagent_patch(self: DashboardState) -> None:
     under_construction = getattr(self, "_slots_under_construction", None) or ()
     queued_by_slot = _published_queued_by_slot(subs)
     running_by_slot = _running_by_slot(subs)
-    ready = unlisted_ready_workers(self)
+    ready = unlisted_ready_workers(self) | background_slots.keys(self)
     rows: list[dict[str, Any]] = []
     for s in self._slots.values():
         if s.key in under_construction or s.key in ready:
@@ -1282,6 +1287,10 @@ def clear_update_progress(self: DashboardState, *, announce: bool = False) -> No
 
 def _broadcast(self: DashboardState, note: dict[str, Any]) -> None:
     """Send a message to all connected SSE and WS clients."""
+    if note.get("_type") == "chat_message" and background_slots.is_background(
+        self._slots.get(note.get("slot", ""))
+    ):
+        note = {**note, "background": True}
     for q in self._sse_queues:
         try:
             q.put_nowait(note)
@@ -1444,6 +1453,10 @@ def _send_ws_owners(
 
 
 def broadcast_ws(self: DashboardState, msg_type: str, data: WsPayload) -> None:
+    if msg_type == "chat_message" and background_slots.is_background(
+        self._slots.get(str(data.get("slot", "")))
+    ):
+        data = {**data, "background": True}
     _websocket_for(self).broadcast_ws(msg_type, data)
     # A chat's own Crew API stream reads its tool and plan frames here, after the
     # frame is sent: a type check first, no await and nothing raised.

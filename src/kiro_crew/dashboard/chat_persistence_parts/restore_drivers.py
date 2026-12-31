@@ -51,11 +51,11 @@ if TYPE_CHECKING:
         _window_tail,
         crew_bound_on_disk,
         effective_session_key,
-        first_row_time,
         foreground_slot_keys,
         live_loop_slot_keys,
         logger,
         notify_left_in_history,
+        read_session_birth,
         recent_candidates,
         redact_display_content,
         slot_closed_since,
@@ -549,13 +549,17 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
                 # These reads MUST stay inside the per-tab guard. The async driver
                 # has no except at its call site either, so anything escaping here
                 # aborts dashboard startup and costs every LATER tab too.
+                history_key = _open_slot_transcript_key(transcripts, key)
                 meta, readable, messages, model_map, member_identity, agent, effort_marker, tail = (
                     _prefetch_open_slot_inputs(
                         state.conversation_log,
-                        _open_slot_transcript_key(transcripts, key),
+                        history_key,
                         reads=reads,
                         lazy=_may_restore_as_row(restored, key, looped),
                     )
+                )
+                first_row_at, background_verified = read_session_birth(
+                    state.conversation_log, history_key, meta
                 )
                 restored += _apply_restored_open_slot(
                     state,
@@ -567,11 +571,13 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
                     member_identity=member_identity,
                     agent=agent,
                     effort_marker=effort_marker,
+                    first_row_at=first_row_at,
+                    background_verified=background_verified,
                     unrestored=unrestored,
                     preserve_remote_only=preserve_remote_only,
                     tail=tail,
                     dropped=dropped,
-                    history_key=_open_slot_transcript_key(transcripts, key),
+                    history_key=history_key,
                     reads=reads,
                 )
             except Exception:
@@ -835,10 +841,8 @@ async def _restore_one_tab(
         ) = await files.read(
             _prefetch_open_slot_inputs, conv_log, history_key, reads=run.reads, lazy=lazy
         )
-        first_row_at = (
-            await files.read(first_row_time, conv_log, history_key, meta)
-            if meta and not meta.get("created_at")
-            else ""
+        first_row_at, background_verified = await files.read(
+            read_session_birth, conv_log, history_key, meta
         )
         # No await from here to the build.
         if conv_log.delete_in_flight(history_key):
@@ -856,6 +860,7 @@ async def _restore_one_tab(
                 agent=agent,
                 effort_marker=effort_marker,
                 first_row_at=first_row_at,
+                background_verified=background_verified,
                 unrestored=run.unrestored,
                 # Opts into the post-hop re-checks (close tombstone + deletion): the
                 # read ran in a worker thread, so its answers can have gone stale.
@@ -1217,6 +1222,7 @@ def _restore_recent_sessions_steps(
                 raise
             if meta is None or messages is None:
                 continue
+            first_row_at, background_verified = read_session_birth(conv_log, key, meta)
             _apply_recent_session(
                 state,
                 key,
@@ -1230,6 +1236,8 @@ def _restore_recent_sessions_steps(
                 member_identity=_member_id,
                 agent=agent,
                 effort_marker=effort_marker,
+                first_row_at=first_row_at,
+                background_verified=background_verified,
             )
         except Exception:
             # One bad session must not stop the rest; the build undid its own slot.
@@ -1508,10 +1516,8 @@ async def _build_recent_session(
         )
         if meta is None or (messages is None and tail is None):
             return False
-        first_row_at = (
-            await files.read(first_row_time, conv_log, key, meta)
-            if not meta.get("created_at")
-            else ""
+        first_row_at, background_verified = await files.read(
+            read_session_birth, conv_log, key, meta
         )
     except (NoAnswer, FolderNotAnswering):
         raise  # a file that does not answer is named by ``_note_unread``
@@ -1575,6 +1581,7 @@ async def _build_recent_session(
             agent=agent,
             effort_marker=effort_marker,
             first_row_at=first_row_at,
+            background_verified=background_verified,
             pending_backfills=run.pending_backfills,
             lazy_tail=tail,
         )

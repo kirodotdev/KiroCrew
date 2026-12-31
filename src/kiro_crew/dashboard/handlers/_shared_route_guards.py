@@ -223,7 +223,14 @@ async def cron_creator_admission(
         def _persisted_slot() -> tuple[bool, dict[str, Any]]:
             if not history.has_log(history_key):
                 return False, {}
-            return True, history.get_metadata(history_key)
+            from kiro_crew.background_session_birth import recorded
+
+            meta = dict(history.get_metadata(history_key))
+            if recorded(history_key, meta.get("created_at")):
+                meta["background"] = True
+            else:
+                meta.pop("background", None)
+            return True, meta
 
         try:
             persisted, persisted_meta = await asyncio.to_thread(_persisted_slot)

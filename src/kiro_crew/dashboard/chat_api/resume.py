@@ -90,6 +90,7 @@ def _materialise_slot_from_history(
     mint_missing_mids: bool = False,
     keeps_mode: bool = True,
     first_row_at: str | None = None,
+    background_verified: bool = False,
 ) -> _ChatSlot:
     """Build and hydrate a slot from a persisted history snapshot, UNPUBLISHED.
 
@@ -181,6 +182,7 @@ def _materialise_slot_from_history(
     # guard), so the rollback is conditional on it existing.
     from kiro_crew.dashboard.relay_archive import mark_cron_run_read_only
     from kiro_crew.dashboard.slot_persistence import metadata_codec
+    from kiro_crew.history_files import transcript_stem
 
     slot = None
     try:
@@ -235,6 +237,8 @@ def _materialise_slot_from_history(
             mint_missing_mids=mint_missing_mids,
             keeps_mode=keeps_mode,
             first_row_at=first_row_at,
+            background_verified=background_verified
+            and transcript_stem(history_key) == transcript_stem(slot_history_key(slot)),
         )
         read = disk_meta_observed and bool(meta or all_messages)
         mark_cron_run_read_only(slot, history_key=history_key, app=app, transcript_read=read)
@@ -284,6 +288,7 @@ def _hydrate_slot_from_history(
     mint_missing_mids: bool = False,
     keeps_mode: bool = True,
     first_row_at: str | None = None,
+    background_verified: bool = False,
 ) -> None:
     """Apply persisted metadata to *slot* and hydrate its message window.
 
@@ -319,6 +324,7 @@ def _hydrate_slot_from_history(
             history_key=slot_history_key(slot),
             keeps_mode=keeps_mode,
             first_row_at=first_row_at,
+            background_verified=background_verified,
         ),
     )
     # ``window_limit`` is a fact about the data, not a caller switch: how many of
@@ -1064,20 +1070,17 @@ async def _resume_slot_from_history_noted(
     _prefetched_effort = meta.get("reasoning_effort")
     from kiro_crew.apps.hidden_sessions import resume_keeps_mode
     from kiro_crew.dashboard.slot_persistence import write_guards
-    from kiro_crew.dashboard.slot_persistence.metadata_values import first_row_time
+    from kiro_crew.dashboard.slot_persistence.metadata_values import read_session_birth
 
-    restore_cfg, effort_marker, keeps_mode = await asyncio.to_thread(
-        lambda: (
-            _load_restore_cfg(),
-            _has_validated_effort_marker(_prefetched_effort),
-            resume_keeps_mode(meta.get("mode")),
+    restore_cfg, effort_marker, keeps_mode, (first_row_at, background_verified) = (
+        await asyncio.to_thread(
+            lambda: (
+                _load_restore_cfg(),
+                _has_validated_effort_marker(_prefetched_effort),
+                resume_keeps_mode(meta.get("mode")),
+                read_session_birth(state.conversation_log, history_key, meta),
+            )
         )
-    )
-    # A line with no creation time takes its first row's, read off the loop too.
-    first_row_at = (
-        await asyncio.to_thread(first_row_time, state.conversation_log, history_key, meta)
-        if meta and not meta.get("created_at")
-        else ""
     )
     # The checks below read on the loop and search no file. So one that grew or was replaced
     # since the read above is searched here. For an unchanged one this is a ``stat``.
@@ -1490,6 +1493,7 @@ async def _resume_slot_from_history_noted(
         folder_checked_id=folder_checked_id,
         keeps_mode=keeps_mode,
         first_row_at=first_row_at,
+        background_verified=background_verified and pre_identity == meta.get("created_at"),
     )
     slot._disk_older_generation = rows_generation
     if _member_binding is None:

@@ -112,6 +112,8 @@ def chat_message_frame(note: dict, *, include_metadata: bool) -> dict[str, Any]:
     }
     if not include_metadata:
         return frame
+    if note.get("background") is True:
+        frame["background"] = True
     if note.get("cls"):
         frame["cls"] = note["cls"]
     if note.get("meta"):

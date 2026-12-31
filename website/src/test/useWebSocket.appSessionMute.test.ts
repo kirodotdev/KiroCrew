@@ -115,6 +115,17 @@ describe('a muted app over the dashboard socket', () => {
     ws.simulateMessage({ type: 'chat_message', data: { slot, role: 'assistant', content: 'x', ts: '2026-11-05T00:00:01Z' } })
     ws.simulateMessage({ type: 'chat_done', data: { slot, ts: '2026-11-05T00:00:05Z', continuing: false } })
   })
+  it('delivers an unlisted background turn without ringing or marking it unread', () => {
+    const ws = mount(false)
+    const slot = 'nightly'
+    act(() => {
+      ws.simulateMessage({ type: 'chat_message', data: { slot, background: true, role: 'assistant', content: 'report' } })
+      ws.simulateMessage({ type: 'chat_done', data: { slot, background: true, continuing: false } })
+    })
+    expect(globalStore.getState().dashboard.unreadSlots).not.toContain(slot)
+    expect(turnChimes()).toBe(0)
+    expect(postNativeNotification).not.toHaveBeenCalled()
+  })
   const unread = () => globalStore.getState().dashboard.unreadSlots
   const turnChimes = () => chimes.filter(k => k === TURN_DONE_KIND).length
 

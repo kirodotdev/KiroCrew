@@ -1591,6 +1591,10 @@ def seed_reopened_cron_chat(state: DashboardState, slot: Any, line: Mapping[str,
     name, so the automatic titler leaves it and a rename the person made stays; the
     tab's marks and project directory come back through :func:`seed_minted_cron_tab`.
     """
+    from kiro_crew.dashboard.background_slots import is_background
+
+    if is_background(slot):
+        take_stored_created_at(slot, line)
     title = line.get("title")
     if isinstance(title, str) and title:
         _rehydrate_slot_title(slot, title, titled=True, metadata=line)

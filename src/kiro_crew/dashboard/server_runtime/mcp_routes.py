@@ -427,6 +427,11 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/chat/slots/{slot}/background-tasks/{task_id}/output",
         _deferred("background_tasks", "api_background_task_output"),
     )
+    # The owner's list of the sessions cron jobs opened in the background.
+    app.router.add_get(
+        "/api/background-sessions",
+        _deferred("background_sessions", "api_background_sessions"),
+    )
     # A cron run's and a sub-agent's background jobs (``handlers/run_background_jobs.py``).
     app.router.add_get(
         "/api/crons/{job_id}/background-jobs",

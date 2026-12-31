@@ -827,12 +827,12 @@ def asks_nobody(state: Any, session_key: str, request: Any = None) -> bool:
     still cover a call there, as on any other turn (:func:`trusts_all_tools`).
     *request* also answers yes when it arrived from such a turn. Never raises.
     """
-    from kiro_crew.dashboard.background_tasks import slot_asks_nobody, wake_waits
+    from kiro_crew.dashboard.background_tasks import question_has_no_asker
 
     if arrived_asking_nobody(request):
         return True
     slot = _person_slot(state, session_key)
-    return slot is not None and (slot_asks_nobody(slot) or wake_waits(state, slot))
+    return question_has_no_asker(state, slot)
 
 
 #: Request key: whether the caller's turn was a job's wake that takes no grant when the
