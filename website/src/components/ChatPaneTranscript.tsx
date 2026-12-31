@@ -1,5 +1,6 @@
 import { useState, useCallback, useMemo } from 'react'
 import { createTranscriptRenderers, type TranscriptRendererOptions } from '../pages/chat/transcriptRenderers'
+import { admissionFields, useQueuedLabel, type AdmissionFields } from '../pages/chat/shared-crew/useQueuedLabel'
 import type { ComposerBusyMode } from './ChatInput'
 import type { CrewmateIdentity } from '../pages/chat/CrewmateMessage'
 import ErrorNotice, { HiddenWhileWaiting } from './ErrorNotice'
@@ -28,7 +29,9 @@ type Messages = Parameters<typeof foldEarlierConversation>[0]
  *  says this surface offers Kiro Crew's sign-in, so there is nothing to call. */
 const SIGN_IN_IN_PLACE = () => {}
 
-export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, appInPanel, onOpenApp, onSessionOpen, sessions, activeSession, messages, foldBefore, noSignIn = false, revealActions = false, linkPreviews = false, onSwitchProject, onOpenProjectPicker, resume: { continuable, interrupted, continuing, onContinue } }: {
+const NO_ADMISSION = admissionFields(undefined)
+
+export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, appInPanel, onOpenApp, onSessionOpen, sessions, activeSession, messages, admissionRows, admission = NO_ADMISSION, foldBefore, noSignIn = false, revealActions = false, linkPreviews = false, onSwitchProject, onOpenProjectPicker, resume: { continuable, interrupted, continuing, onContinue } }: {
   slotKey: string
   busyMode: ComposerBusyMode
   onFileOpen?: ChatPaneProps['onFileOpen']
@@ -43,6 +46,12 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
   sessions?: ReadonlyMap<string, string>
   activeSession?: string
   messages: Messages
+  /** The slot's rows before the crewmate filter, which drops notification rows: the
+   *  row a waiting turn runs on is looked up there. Defaults to `messages`. */
+  admissionRows?: Messages
+  /** The slot row's admission fields (`admissionFields`), from the row the pane already
+   *  reads, so this hook adds no store read. Omitted: nothing waits. */
+  admission?: AdmissionFields
   foldBefore?: string
   /** The Resume press for this slot (`useChatPaneContinue`), for the newest error row. */
   resume: { continuable: boolean; interrupted: boolean; continuing: boolean; onContinue: () => void }
@@ -87,10 +96,19 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
     () => foldEarlierConversation(messages, foldBefore, foldOpen),
     [messages, foldBefore, foldOpen],
   )
+  // A crewmate's chat draws the Shared Crew queued line and Start now on the row
+  // the waiting turn runs on, chosen by the same rule as the Sessions chat.
+  const queuedLabel = useQueuedLabel(listMessages, slotKey, admission, admissionRows ?? listMessages)
+  const queuedTs = crewmate && queuedLabel.row >= 0 ? listMessages[queuedLabel.row]?.ts ?? '' : ''
+  const queuedSend = useMemo(
+    () => (queuedTs ? { ts: queuedTs, admissionQueued: admission.queued, workId: queuedLabel.workId } : undefined),
+    [queuedTs, admission.queued, queuedLabel.workId],
+  )
   const baseRenderers = useMemo(
     () => createTranscriptRenderers({
       slot: slotKey,
       revealSlot: slotKey,
+      queuedSend,
       toolDisclosure,
       onToolDisclosureChange: setToolDisclosureFor,
       // A steer-only surface has no steer/queue concept to explain, so a
@@ -130,7 +148,7 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
       onSwitchProject,
       onOpenProjectPicker,
     }),
-    [slotKey, noSignIn, toolDisclosure, setToolDisclosureFor, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, continuable, interrupted, continuing, onContinue, onSpeak, revealActions, copyOnSelect, linkPreviews, onSwitchProject, onOpenProjectPicker],
+    [slotKey, queuedSend, noSignIn, toolDisclosure, setToolDisclosureFor, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, continuable, interrupted, continuing, onContinue, onSpeak, revealActions, copyOnSelect, linkPreviews, onSwitchProject, onOpenProjectPicker],
   )
   const renderers = useMemo(() => {
     // A crewmate's chat keeps each turn's browser and Computer Use call as a card

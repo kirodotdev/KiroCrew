@@ -139,7 +139,7 @@ The remaining gap is therefore an **A/B task-lift harness** (Tier 2), plus a flo
 | `knowledge/store_parts/source_rows.py` | source rows: registration, the properties blob and its one-status rule, auto-registration retirement |
 | `knowledge/store_parts/item_ownership.py` | which sources hold an item (`source_locations`) and which document row owns it (`_DOC_STATE_TABLES`): adoption, detach, claim release |
 | `knowledge/store_parts/item_rows.py` | item rows and every delete: one item, a batch, a whole source, a replaced group unless an old item was edited (`delete_group_unless_edited`) |
-| `knowledge/store_parts/schema_migrations.py` | the DDL, the per-open column migrations, the deferred `_SEARCH_INDEXES` (search and item-delete speed-ups) and the vector-generation triggers |
+| `knowledge/store_parts/schema_migrations.py` | the DDL, the per-open column migrations, the deferred `_SEARCH_INDEXES` (search and item-delete speed-ups) and the vector-generation triggers. The column migrations take no lock, so two stores opening one library at once both add each column it lacks: `_add_column` counts a column the other open added first as added, and any other error still fails the open |
 | `knowledge/store_parts/maintenance_sweeps.py` | the post-bind sweeps: orphan sources and entities, interrupted agent-ingest residue |
 | `knowledge/store_parts/content_stats.py` | read-only library statistics (`aggregate_stats`, `get_stats`) |
 | `knowledge/store_parts/bundle_transfer.py` | `.knowledge` export and import, and `KnowledgeBundleError` for malformed input |

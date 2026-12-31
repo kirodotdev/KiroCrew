@@ -14,7 +14,7 @@ import type { Pace } from './pace'
 
 const now = () => performance.now()
 /** A keyboard shorter than this is a browser's own bar. */
-const KEYBOARD_PX = 80
+export const KEYBOARD_PX = 80
 /** The inputs no keyboard is for. */
 const keyless = ['button', 'checkbox', 'radio', 'range', 'submit', 'reset', 'file', 'color']
 /** A click later than this after the finger came down is another press. */

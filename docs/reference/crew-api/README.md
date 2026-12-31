@@ -47,6 +47,9 @@ Endpoints an app calls with a credential the user granted it.
 | [`POST /v1/crew/chats/{chat_id}/close`](public-chats.md#post-v1crewchatschat_idclose) | Close one of the user's chats | Available now: owner only | preview |
 | [`POST /v1/crew/chats/{chat_id}/reopen`](public-chats.md#post-v1crewchatschat_idreopen) | Open one of the user's closed chats again | Available now: owner only | preview |
 | [`POST /v1/crew/chats/{chat_id}/messages`](public-chats.md#post-v1crewchatschat_idmessages) | Send a message to one of the user's chats | Available now: owner only | preview |
+| [`GET /v1/crew/chats/{chat_id}/queue`](public-chats.md#get-v1crewchatschat_idqueue) | List the messages that wait in a chat | Available now: owner only | preview |
+| [`DELETE /v1/crew/chats/{chat_id}/queue/{message_id}`](public-chats.md#delete-v1crewchatschat_idqueuemessage_id) | Take back a message that waits in a chat | Available now: owner only | preview |
+| [`POST /v1/crew/chats/{chat_id}/queue/{message_id}/run`](public-chats.md#post-v1crewchatschat_idqueuemessage_idrun) | Run a message that waits in a chat now | Available now: owner only | preview |
 | [`POST /v1/crew/chats/{chat_id}/cancel`](public-chats.md#post-v1crewchatschat_idcancel) | Stop the running turn of one of the user's chats | Available now: owner only | preview |
 | [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Available now: owner and apps | preview |
 | [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Available now: owner and apps | preview |

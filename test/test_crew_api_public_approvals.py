@@ -10,7 +10,6 @@ import asyncio
 from typing import Any
 
 import pytest
-import yaml
 from test_crew_api_approvals import _background
 from test_crew_api_approvals import _cancel as _end_tasks
 from test_crew_api_approvals import _native, _serve, _state
@@ -19,6 +18,7 @@ from test_crew_api_responses import _hermetic_home  # noqa: F401  (autouse: its 
 from test_crew_api_responses import AS_OWNER, CALLERS, SPEC_DIR, _ask, _valid
 from test_crew_api_responses import client as _responses_client
 from test_crew_api_turn_end_stall import _held
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_approval_records as approval_records
 from kiro_crew.dashboard import crew_api_public_approvals as public
@@ -29,7 +29,7 @@ from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK, STORE_
 from kiro_crew.testing.wait import await_until
 
 client = _responses_client  # the route fixture of the POST tests
-PATHS = yaml.safe_load((SPEC_DIR / "crew-public.yaml").read_text(encoding="utf-8"))["paths"]
+PATHS = load_yaml_file(SPEC_DIR / "crew-public.yaml")["paths"]
 LIST = PATHS[public.LIST_PATH]["get"]
 READ = PATHS[public.READ_PATH]["get"]
 OWNER_ROUTE = "/v1/crew/owner/approvals"

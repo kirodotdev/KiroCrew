@@ -224,7 +224,6 @@ if TYPE_CHECKING:
         _HEARTBEAT_SUBAGENTS_MAX,
         _MODEL_THINK_WINDOW_DEFAULT_SECS,
         _end_on_own_job,
-        _end_reason_fields,
         _keepalive_body,
         _model_think_window,
         _note_tool_heartbeat,
@@ -336,6 +335,7 @@ if TYPE_CHECKING:
     from kiro_crew.cron import cron_owner_matches  # noqa: F401
     from kiro_crew.cron_service.identity import is_stateless_cron_run_key  # noqa: F401
     from kiro_crew.dashboard import directive_queue  # noqa: F401
+    from kiro_crew.dashboard import kept_pause  # noqa: F401
     from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
     from kiro_crew.dashboard.chat_utils import effective_session_key  # noqa: F401
     from kiro_crew.dashboard.chat_utils import slot_history_key  # noqa: F401

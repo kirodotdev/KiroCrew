@@ -246,7 +246,9 @@ What <author> asked for when this arrives: <instruction>
 
 ## Chat wake-up
 
-A chat's own `schedule` or `subscribe` came due (`channel_host/wake_receiver.py`, `wake_line`):
+A chat's own `schedule` or `subscribe` came due (`channel_host/wake_receiver.py`, `wake_line`).
+The rest of a conductor's `wait` that a queued message ended comes back the same way
+(`dashboard/kept_pause.py`):
 
 ```
 [Wake-up this chat scheduled for itself, due 2026-12-28 20:01:54 UTC] <text>
@@ -588,6 +590,23 @@ it generic (`build_refusal_steer_notice`'s `reason_sent`, from the same
 (`supports_refusal_steer`, i.e. `ACP_BACKENDS_STEER`), so a harness without mid-turn
 steer is unchanged, and so is codex: its user steer rides `_session/steering`, but its
 approval answer cancels the turn and drops what was injected into it.
+
+**A person's own reason on KAS.** The same `_meta.kiro.rejectionReason` carries what
+a person types with their Reject, from three cards, each offering a box only on a
+request that takes one: the dashboard chat card (the slot approve route's `reason`,
+sent by `permission_prompt.py`), the channel page card
+(`POST /api/channels/{id}/agents/{aid}/approve`'s `reason`, sent by
+`channel._stream_task`) and the transport Slack card's Deny with reason modal
+(`slack/approval_reason.py`, sent by `TurnDriver._steer_deny_cause` through
+`deny_notice.decider_reject_kwargs`). Each is cleaned and refused over the cap by
+`rejection_reason_text` where it arrives, and rides the reject as the person wrote it
+(`deny_notice.person_reject_kwargs`) with no steered notice: KAS's own "The user
+rejected this tool call:" is true for it. Every other harness gets the bare reject and
+no box, as `test/harness_parity_declared.py` declares for `reject_tool`.
+A no given after a channel's turn went on (its card stays open, `late_approvals`)
+comes after that call's reject, so the late answer the agent is told quotes the
+reason instead, redacted: "They wrote: ..." in `deferred_approvals.answer_text`, as
+the dashboard chat's own late answer does.
 
 A policy notice, and the fallback recovery prompt, say that none of the refused call
 ran, a chained shell command's earlier steps included: in `git add && git commit &&

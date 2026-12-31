@@ -276,6 +276,7 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, rendered: 'tuple[tuple[str, str, bool], ...]') -> 'None'",
     ),
     "mark_todo_recovery_pending": ("function", False, False, "(self) -> 'None'"),
+    "mcp_report_panel_payload": ("function", False, False, "(self) -> 'dict[str, Any] | None'"),
     "mcp_report_payload": ("function", False, False, "(self) -> 'dict[str, Any] | None'"),
     "mentions_source_identity": ("function", False, False, "(self, identity_key: 'str') -> 'bool'"),
     "messages": ("property", False, False, "(self) -> 'list[dict[str, Any]]'"),
@@ -360,7 +361,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, report: 'dict[str, Any] | None', session_id: 'str' = '') -> " "'bool'",
+        "(self, report: 'dict[str, Any] | None', session_id: 'str' = '', "
+        "panel: 'dict[str, Any] | None' = None) -> 'bool'",
     ),
     "set_todo": ("function", False, False, "(self, todo: 'dict[str, Any] | None') -> 'bool'"),
     "set_todo_task_completed": (
@@ -601,6 +603,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_work_aggregate": ("value", "None"),
     "_lock": ("type", "asyncio.locks.Lock"),
     "_mcp_report": ("value", "None"),
+    "_mcp_report_panel": ("value", "None"),
     "_mcp_report_session_id": ("value", "''"),
     "_tool_row_sessions": ("value", "{}"),
     "_mcp_banner_shown": ("value", "{}"),
@@ -622,6 +625,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_on_message": ("value", "None"),
     "_on_question_retired": ("value", "None"),
     "_on_row": ("value", "None"),
+    "_own_mode": ("value", "''"),
     "_origin": ("value", "''"),
     "_owed_segment_cut": ("value", "None"),
     "_pending": ("value", "[]"),

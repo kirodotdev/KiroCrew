@@ -235,7 +235,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
     def test_core_grants_are_named_verbs_never_the_whole_server(self, tmp_path, monkeypatch):
         """Both directions of the core narrowing, because only one of them can rot.
 
-        The positive half — the 14 verbs the charter needs are granted — passes
+        The positive half — the verbs the charter needs are granted — passes
         just as well against the server-wide ``@kirocrew-core`` this replaced, so
         on its own it is vacuous on the thing being changed. The negative half is
         the real assertion: the verbs the charter never names must be DENIED, and
@@ -258,8 +258,14 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert core == {
             "@kirocrew-core/monitor_start",
             "@kirocrew-core/monitor_update",
+            "@kirocrew-core/monitor_watch",
+            "@kirocrew-core/monitor_inspect",
+            "@kirocrew-core/monitor_stop",
             "@kirocrew-core/autonudge_stop",
             "@kirocrew-core/wait",
+            "@kirocrew-core/schedule",
+            "@kirocrew-core/list",
+            "@kirocrew-core/cancel",
             "@kirocrew-core/resource_status",
             "@kirocrew-core/list_sessions",
             "@kirocrew-core/session_ledger_read",
@@ -825,8 +831,14 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "report",
             "tool_search",
             "@kirocrew-core/monitor_update",
+            "@kirocrew-core/monitor_watch",
+            "@kirocrew-core/monitor_inspect",
+            "@kirocrew-core/monitor_stop",
             "@kirocrew-core/autonudge_stop",
             "@kirocrew-core/wait",
+            "@kirocrew-core/schedule",
+            "@kirocrew-core/list",
+            "@kirocrew-core/cancel",
             "@kirocrew-core/resource_status",
             "@kirocrew-core/list_sessions",
             "@kirocrew-core/session_ledger_read",
@@ -867,12 +879,18 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         core_resources = [
             "kirocrew-core/ask_question",
             "kirocrew-core/autonudge_stop",
+            "kirocrew-core/cancel",
+            "kirocrew-core/list",
             "kirocrew-core/list_sessions",
+            "kirocrew-core/monitor_inspect",
             "kirocrew-core/monitor_start",
+            "kirocrew-core/monitor_stop",
             "kirocrew-core/monitor_update",
+            "kirocrew-core/monitor_watch",
             "kirocrew-core/nothing_to_do",
             "kirocrew-core/reset_conversation",
             "kirocrew-core/resource_status",
+            "kirocrew-core/schedule",
             "kirocrew-core/select_crew",
             "kirocrew-core/send_message",
             "kirocrew-core/send_notification",
@@ -1026,8 +1044,14 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "tool_search",
             "@kirocrew-core/monitor_start",
             "@kirocrew-core/monitor_update",
+            "@kirocrew-core/monitor_watch",
+            "@kirocrew-core/monitor_inspect",
+            "@kirocrew-core/monitor_stop",
             "@kirocrew-core/autonudge_stop",
             "@kirocrew-core/wait",
+            "@kirocrew-core/schedule",
+            "@kirocrew-core/list",
+            "@kirocrew-core/cancel",
             "@kirocrew-core/resource_status",
             "@kirocrew-core/list_sessions",
             "@kirocrew-core/session_ledger_read",
@@ -1092,6 +1116,12 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "`session_stop` (it discards the target's in-flight work), `execute_bash`"
             " and every other core tool prompt"
         ) in text
+        # Its list of core verbs is the spec's own, name for name.
+        verbs = re.search(r"these `@kirocrew-core` verbs only: (.+?)\. ", text)
+        assert verbs is not None
+        assert {f"@kirocrew-core/{verb}" for verb in re.findall(r"`(\w+)`", verbs[1])} == set(
+            agent._CONDUCTOR_CORE_GRANTS
+        )
         # The checks run as granted tools; only their shell fallback prompts.
         assert "`accept_eval` tool" in text
         assert "so every shell call prompts" in text

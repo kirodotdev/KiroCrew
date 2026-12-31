@@ -396,8 +396,12 @@ marked command that is the harness's only child is still a root.
 when one is seen to grow.` Many small `rg`, each under the floor, stop
 nothing: on this host about 360 of them would be needed to exhaust memory.
 
-**Ranking.** Within a tier, by tree RSS
-(`_rss_tree_mb_for_pids`, `runtime_process_tree.py`). A tree under
+**Ranking.** Within a tier, by the memory the tree holds. On Linux that is the
+sum of its members' proportional set size (`smaps_rollup`, `_linux_pss_mb`):
+resident pages count a page the members share once in each of them, so a forked
+tree would read several times what stopping it frees. A member whose
+`smaps_rollup` cannot be read counts by its resident pages. macOS sums
+footprints. A tree under
 **512 MB** is never picked in any tier: stopping it frees too little to be
 worth the lost work. On Linux, the trees of a runtime whose scope uses more
 than its own `memory.high` (`memory.current` over it, which Crew sets at 99%

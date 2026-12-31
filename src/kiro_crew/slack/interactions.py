@@ -69,6 +69,7 @@ from kiro_crew.slack.allowlist import (
     persist_allowed_user,
     persist_tracking_channel,
 )
+from kiro_crew.slack.approval_reason import TOOL_DENY_REASON_ACTION_PREFIX
 from kiro_crew.slack.channel_policy import channel_refusal
 from kiro_crew.slack.events_queue import (
     _configured_approval_mode,
@@ -714,6 +715,12 @@ async def dispatch(payload: dict) -> None:
         await _handle_channel_remove(payload, action, channel, msg_ts, user_id)
         return
 
+    # ── Deny with reason on a transport card: the modal for the reason ──
+    # Its submit (interactions_approvals) is the Deny; this press only opens it.
+    if action_id.startswith(TOOL_DENY_REASON_ACTION_PREFIX):
+        await _open_deny_reason_modal(payload, action, channel, msg_ts, user_id)
+        return
+
     # ── Messaging-transport interactive tool approval (decider-backed) ──
     # These buttons come from the new transport path's SlackRenderer
     # (build_approval_blocks → mc_tool_approve_/trust_/deny_<rid>).
@@ -1229,6 +1236,7 @@ from kiro_crew.slack.interactions_approvals import _handle_review_revise  # noqa
 from kiro_crew.slack.interactions_approvals import BRIDGE_ACTION_STALE_NOTICE  # noqa: E402
 from kiro_crew.slack.interactions_approvals import _handle_bridge_action  # noqa: E402
 from kiro_crew.slack.interactions_approvals import _handle_tool_approval  # noqa: E402
+from kiro_crew.slack.interactions_approvals import _open_deny_reason_modal  # noqa: E402
 from kiro_crew.slack.interactions_approvals import _owner_only_text  # noqa: E402
 from kiro_crew.slack.interactions_approvals import APPROVAL_NOT_WAITING_TEXT  # noqa: E402
 from kiro_crew.slack.interactions_approvals import SHARED_TRUST_ON_TEXT  # noqa: E402
@@ -1314,6 +1322,18 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.interactions_approvals import _post_review_auth_error  # noqa: F401
     from kiro_crew.slack.interactions_approvals import _restore_review_card  # noqa: F401
     from kiro_crew.slack.interactions_approvals import _revision_destination  # noqa: F401
+    from kiro_crew.slack.interactions_approvals import REASON_ONLY_REQUESTER_TEXT  # noqa: F401
+    from kiro_crew.slack.interactions_approvals import _refuse_transport_answer  # noqa: F401
+    from kiro_crew.slack.interactions_approvals import _tell_transport_refusal  # noqa: F401
+    from kiro_crew.slack.interactions_approvals import _handle_deny_reason_submit  # noqa: F401
+    from kiro_crew.slack.interactions_approvals import (
+        _refuse_reason_from_non_requester,
+    )  # noqa: F401
+    from kiro_crew.slack.approval_reason import DENY_REASON_CALLBACK_ID  # noqa: F401
+    from kiro_crew.slack.approval_reason import deny_reason_modal  # noqa: F401
+    from kiro_crew.slack.approval_reason import keep_person_reason  # noqa: F401
+    from kiro_crew.slack.approval_reason import modal_card  # noqa: F401
+    from kiro_crew.slack.approval_reason import typed_reason  # noqa: F401
     from kiro_crew.slack.format import OPTIONS_SEVERAL_BLOCK  # noqa: F401
     from kiro_crew.slack.format import OPTIONS_SEVERAL_CALLBACK  # noqa: F401
     from kiro_crew.slack.format import OPTIONS_SEVERAL_INPUT  # noqa: F401

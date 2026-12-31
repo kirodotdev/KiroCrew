@@ -8,6 +8,7 @@ validation modules.
 from __future__ import annotations
 
 import difflib
+import errno
 import hashlib
 import logging
 import typing
@@ -894,8 +895,15 @@ def tailnet_effective_allowed_logins(
 #: process could still act on that value.
 #:
 #: The operator's fix is to correct the file and restart the gateway, which is
-#: the same ceremony every other boot-time config decision already requires.
+#: the same ceremony every other boot-time config decision already requires. A read
+#: the host was too short of descriptors or memory to make is kept apart, in
+#: :data:`_OBSERVED_SHORTAGES`.
 _OBSERVED_DEGRADED_SECTIONS: set[str] = set()
+
+#: Whole-file marks of reads that failed on a host shortage (:func:`_mark_file_degraded`).
+#: Such a read degrades only its own load, so no later load consults this. It is part of
+#: :func:`observed_degraded_sections`, whose callers hold values without their flags.
+_OBSERVED_SHORTAGES: set[str] = set()
 
 
 def observed_degraded_sections() -> frozenset[str]:
@@ -905,7 +913,7 @@ def observed_degraded_sections() -> frozenset[str]:
     ``degraded_sections`` along (a live reload that copies fields onto a cached
     config): the sticky record is the one answer every path agrees on.
     """
-    return frozenset(_OBSERVED_DEGRADED_SECTIONS)
+    return frozenset(_OBSERVED_DEGRADED_SECTIONS | _OBSERVED_SHORTAGES)
 
 
 def reset_degraded_observations() -> None:
@@ -918,6 +926,7 @@ def reset_degraded_observations() -> None:
     which is the same ceremony every other boot-time config decision requires.
     """
     _OBSERVED_DEGRADED_SECTIONS.clear()
+    _OBSERVED_SHORTAGES.clear()
     _LOGGED_NOT_UTF8.clear()
 
 
@@ -976,14 +985,32 @@ def log_unread_config(log: logging.Logger, message: str, error: Exception) -> No
         log.warning(text, error, extra={NOT_UTF8_NOTICE: True})
 
 
-def _mark_file_degraded(path: Path) -> None:
-    """Record that a whole config FILE could not be read as a JSON object.
+#: The host was short of descriptors or memory, which says nothing about the file.
+#: ``EIO`` and ``EACCES`` are absent on purpose: there the file itself is unreadable.
+_HOST_SHORTAGE_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE, errno.ENOMEM})
 
-    Adds both the generic marker (so a gate can ask one question) and the file's
-    name (so the refusal can tell the operator which file to go and fix).
+
+def whole_file_marks(name: str) -> frozenset[str]:
+    """The ``degraded_sections`` keys for config file *name* not read as a JSON object.
+
+    The generic marker (so a gate can ask one question) and the file's name (so the
+    refusal can tell the operator which file to go and fix).
     """
-    _OBSERVED_DEGRADED_SECTIONS.add(DEGRADED_WHOLE_CONFIG)
-    _OBSERVED_DEGRADED_SECTIONS.add(f"{DEGRADED_WHOLE_CONFIG}{path.name}")
+    return frozenset({DEGRADED_WHOLE_CONFIG, f"{DEGRADED_WHOLE_CONFIG}{name}"})
+
+
+def _mark_file_degraded(path: Path, error: Exception | None = None) -> bool:
+    """Remember that a whole config FILE could not be read; True for a host shortage.
+
+    A host shortage (*error*) is remembered apart and closes no later load: that read
+    saw none of the file, so no write-back can have hidden damage in it, and the next
+    whole read is the truth. The load it failed in is still degraded
+    (``ConfigDocument.unread_marks``).
+    """
+    shortage = isinstance(error, OSError) and error.errno in _HOST_SHORTAGE_ERRNOS
+    record = _OBSERVED_SHORTAGES if shortage else _OBSERVED_DEGRADED_SECTIONS
+    record.update(whole_file_marks(path.name))
+    return shortage
 
 
 def degraded_config_files(sections: frozenset[str]) -> list[str]:

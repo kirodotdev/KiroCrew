@@ -212,7 +212,7 @@ async def test_a_re_run_that_leaves_the_file_ignored_is_reviewed_again(
 
     prompts = await _execute(monkeypatch, tmp_path, run, turn, judge)
 
-    assert len(turns) == 2 and len(prompts) == (1 if force_add else 2)
+    assert len(turns) == 2 and len(prompts) == 2
     assert step.status is (StepStatus.PASSED if force_add else StepStatus.FAILED)
     assert ("out/report.txt" in await _branch_files(run)) is force_add
     if not force_add:

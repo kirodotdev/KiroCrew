@@ -52,12 +52,12 @@ from kiro_crew.acp._dispatch import (
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_agents_session_hoist import waited_start_secs
 from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on, moves_long_calls
-from kiro_crew.acp.kas_client_secret import client_credentials_names
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.mcp_projection_fingerprint import projection_fingerprint
 from kiro_crew.acp.mcp_prune import PruneResult, prune_session_servers, record_pruned
 from kiro_crew.acp.mcp_reattempt import retried_over_loopback
 from kiro_crew.acp.mcp_relay_note import record_stand_ins
+from kiro_crew.acp.mcp_start_reason import record_sent_entries
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.member_goal_mount import mount_member_goal_tools
 from kiro_crew.acp.runtime_models import _substitute_model_from_advisory
@@ -1428,8 +1428,8 @@ async def _finish_create_session(
         withheld,
         wait_for_host=not mirror_used or registry_record_waits(self.acp_backend, session_key),
     )
-    # Which servers it sent as client-credentials ones, read off the sent entry.
-    report.record_client_credentials(client_credentials_names(kas_agents, active_agent))
+    # What it sent: the client-credentials servers, and each entry for a failed start's reason.
+    record_sent_entries(report, kas_agents, active_agent, mcp_servers)
     # A host with per-session state (claude) can start a turn on its own; its
     # queue tells the handle (``session_handle_agent_turns``). One flag read.
     # A KAS chat with background jobs on reads the turn a job's end starts, too.

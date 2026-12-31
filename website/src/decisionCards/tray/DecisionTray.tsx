@@ -17,14 +17,16 @@
  * it (`cardSwipe`) and never answers.
  *
  * The tray stands over the page, at the middle of the window's bottom edge, takes no room from
- * it and is minimized until something brings it up: a press on its icon, or a new
- * card while the owner is not using a chat's input box (`composerUse`). A card that comes while
- * they are brings it up once they are done; no card does so twice. Escape or a press anywhere else
- * makes an open card small again, and one more puts the tray away. Minimize, typing in a chat and the
- * last answer put it away at once. The answers picked and not sent are kept.
+ * it and is minimized until something brings it up: a press on its icon, or, unless its setting is
+ * off (`opensNewCards`), a new card while the owner is not using a chat's input box (`composerUse`)
+ * and has no dialog open. A card that comes while they are brings it up once they are done; no card
+ * does so twice (`arrival`). Escape or a press anywhere else makes an open card small again, and one
+ * more puts the tray away. Minimize, typing in a chat and the last answer put it away at once. The
+ * answers picked and not sent are kept.
  *
  * A phone (`useIsMobile`) has no tray, only the pill and the open cards. A new card moves the pill a
- * little and brings nothing up. A press on it opens the first card. Minimize, Escape, a press beside
+ * little and brings nothing up; with the setting on it opens itself, by the same rules and once the
+ * keyboard has gone. A press on the pill opens the first card. Minimize, Escape, a press beside
  * it and the last answer go back to the pill; a finger that pulls the card down does not. The cards
  * stand clear of the home bar and the keyboard.
  */
@@ -75,12 +77,13 @@ import { keepView, RowQuiet, rowView } from './rowKeep'
 import { RowShift } from './rowShift'
 import { TrayBarIcon } from './TrayBarIcon'
 import { TraySettingsMenu } from './TraySettingsMenu'
-import { useTraySettings } from './traySettings'
+import { opensNewCards, useTraySettings } from './traySettings'
 import { TraySlide, drawPin } from './traySlide'
+import { PageStill, comingOf, noteOpened, notOpenedYet } from './arrival'
 import { ComposerUse } from './composerUse'
 import { computerPace, cssEase, phonePace } from './pace'
-import { watchDialogs } from './dialogOver'
-import { TrayStand, isText } from './trayStand'
+import { dialogOpen, watchDialogs } from './dialogOver'
+import { KEYBOARD_PX, TrayStand, isText } from './trayStand'
 import { escapeFromAnotherDialog, escapeFromOpenMenu } from '../../components/chat-input/escapeOwners'
 
 /** The tray's settings stand open. */
@@ -581,6 +584,9 @@ export default function DecisionTray() {
     if (!minimized) note()
   }, [minimized])
 
+  /** The card a phone opened by itself (`bringUp`), until another is open or none is. */
+  const byItself = useRef<string | null>(null)
+  useLayoutEffect(() => { if (byItself.current !== openId) byItself.current = null }, [openId])
   /** The focus of the open card *id*. */
   const focusOpen = useCallback((id: string) => {
     // Send when it can go. With no answer picked (none recommended, none chosen) the
@@ -588,11 +594,13 @@ export default function DecisionTray() {
     // picked; the next Tab reaches the first answer, or the page link on a card with a
     // page. Else the first answer to pick, else any control still enabled, so focus
     // never stays on the hidden opener.
+    // A card nobody pressed for takes it on its title alone: an Enter meant for the page sends nothing.
     const large = partsOf(id)?.large
-    const picked = large?.querySelector('[role="radio"][aria-checked="true"]')
+    const alone = byItself.current === id
+    const picked = !alone && large?.querySelector('[role="radio"][aria-checked="true"]')
     const title = picked ? null : large?.querySelector<HTMLElement>('h3')
     if (title) title.tabIndex = -1
-    const to = large?.querySelector<HTMLElement>('[data-decision-send]:not(:disabled)')
+    const to = alone ? title : large?.querySelector<HTMLElement>('[data-decision-send]:not(:disabled)')
       ?? title
       ?? large?.querySelector<HTMLElement>('[role="radio"]:not(:disabled)')
       ?? large?.querySelector<HTMLElement>('button:not(:disabled), [role="button"]')
@@ -1004,7 +1012,7 @@ export default function DecisionTray() {
     // The toggle that was pressed leaves the tree; a keyboard user's focus moves to the one that replaces it.
     refocusToggle.current = !!tray.current?.contains(active) || (icon !== null && icon === active)
     // Coming up, it shows every card there is: none is left to bring it up again.
-    if (!v) { kept.current = new Set(); setWaits(false) }
+    if (!v) seenAll()
     pillStood.current = v && pillUp
     slide.current.stop()
     const box = trayBox.current
@@ -1061,16 +1069,15 @@ export default function DecisionTray() {
     return () => { clearTimeout(wait); window.removeEventListener('pointerup', lifts); window.removeEventListener('pointercancel', disarm) }
   }, [armed, disarm])
 
-  /** A press on the icon. On a phone the row's first card comes up open, with no row of small cards before it. */
-  const bringOpen = () => {
+  /** A press on the icon, or on a phone a new card. On a phone *which*, else the row's first card, comes up open, with no row of small cards before it. */
+  const bringOpen = (which: DecisionCard | undefined = cards[0]) => {
     // A card still on its way into the pill is there at once, and comes out of it again.
     if (goesDown) flushSync(() => { iconFlight.current?.stop(); iconFlight.current = null; inFlight.current = false; inPill() })
     else if (!minimized && !armed) { minimize(true); return }
     const icon = barIconIn(barSlot), plate = trayBox.current?.querySelector('[data-tray-plate]')
     if (armed && openId !== null && lifted.current?.id === openId && icon && plate) {
       keyboardGoes()
-      kept.current = new Set()
-      setWaits(false)
+      seenAll()
       takeOff.current = { copy: still(icon), box: boxOf(icon), shadow: getComputedStyle(plate).boxShadow, parts: partsIn(icon) }
       icon.style.visibility = 'hidden'
       setArmed(false)
@@ -1078,7 +1085,7 @@ export default function DecisionTray() {
       // The card it was laid out with has gone meanwhile.
       if (armed) flushSync(disarm)
       keyboardGoes()
-      const first = narrow ? cards[0] : undefined
+      const first = narrow ? which : undefined
       if (!first) { if (!phone) minimize(false); return }
       // Laid out, then opened, then flown to, all in this frame.
       openAtOnce(first, () => minimize(false, false))
@@ -1124,47 +1131,64 @@ export default function DecisionTray() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flying, barSlot])
 
-  // A card that comes while the tray is minimized opens it, once the owner is not using a chat's input box.
-  // On a phone it brings nothing up: the pill comes, or counts one more, moves a little and is read out.
-  // The first list a page reads is not news.
+  // A card that comes while the tray is minimized opens it, or on a phone opens itself, where the setting lets it
+  // (`opensNewCards`) and once nothing is in its way (`busy`). Else the pill comes, or counts one more, and is read
+  // out; a phone's moves a little. The first list a page reads is not news.
+  const auto = opensNewCards(settings, phone)
   const composer = useRef(new ComposerUse())
+  const pageStill = useRef(new PageStill())
   const known = useRef<ReadonlySet<string> | null>(null)
-  /** The cards that came while the owner was using the box: each still brings the tray up, once. */
+  /** The cards that came while something was in their way: each still opens, once. */
   const kept = useRef<ReadonlySet<string>>(new Set())
   const [waits, setWaits] = useState(false)
   /** The last card had gone when the list was read before this one. */
   const emptied = useRef(false)
-  const bringUp = () => {
-    // It takes no focus: `minimize` hands on only focus the tray or its icon already had.
-    if (kept.current.size > 0 && !composer.current.active) minimize(false)
-    else setWaits(kept.current.size > 0)
+  /** The owner has every card before them, those of the first list too. */
+  const seenAll = () => {
+    noteOpened(listed.map(comingOf))
+    kept.current = new Set()
+    setWaits(false)
+  }
+  /** The owner writes, has a dialog open or is in another tab; on a phone also a field that has the cursor, or a frame that may hold one, a keyboard not gone yet, or a finger on the page. */
+  const busy = () => composer.current.active || dialogOpen() || document.hidden
+    || (phone && (isText(document.activeElement) || document.activeElement instanceof HTMLIFrameElement || lift >= KEYBOARD_PX || !pageStill.current.now))
+  const bringUp = (polled = false) => {
+    // Another tab may have opened for them meanwhile.
+    if (kept.current.size > 0) kept.current = notOpenedYet(kept.current)
+    // A phone's card is laid out and opened in one go, which an effect cannot do: the next poll does.
+    if (kept.current.size === 0 || busy() || (phone && (!polled || !minimized))) { setWaits(kept.current.size > 0); return }
+    // The tray takes no focus: `minimize` hands on only focus it or its icon already had.
+    if (!phone) { minimize(false); return }
+    const which = cards.find(c => kept.current.has(comingOf(c))) ?? cards[0]
+    byItself.current = which?.card_id ?? null
+    bringOpen(which)
   }
   const bringUpRef = useRef(bringUp)
   bringUpRef.current = bringUp
+  const busyRef = useRef(busy)
+  busyRef.current = busy
   useEffect(() => {
     if (!loaded || flying || armed) return
-    const now = listed.map(c => `${c.card_id}:${c.created_at ?? ''}`), was = known.current
+    const now = listed.map(comingOf), was = known.current
     known.current = new Set([...(was ?? []), ...now])
-    const news = was ? now.filter(k => !was.has(k)) : []
-    if (phone) {
-      kept.current = new Set()
-      setWaits(false)
-      if (!news.length) return
-      setNudge(n => n + 1)
+    const news = was ? now.filter(k => !was.has(k)) : [], stays = !auto || busyRef.current()
+    if (news.length > 0 && (phone || !auto)) {
+      if (phone && stays) setNudge(n => n + 1)
       setSaid(t('decisionCards.tray_count', { n: fmtNumber(listed.length) }))
-      return
     }
-    // Caught on its way out by a card that must wait: it goes on going, and the card counts in the bar.
-    const goes = !minimized && emptied.current && news.length > 0 && composer.current.active
+    // Caught on its way out by a card that does not open now: it goes on going, and the card counts in the bar.
+    const goes = !phone && !minimized && emptied.current && news.length > 0 && stays
     if (goes) setMinimized(true)
+    const away = minimized || goes || (phone && emptied.current)
     // Up already: the owner sees every card there is.
-    kept.current = new Set(minimized || goes ? [...kept.current, ...news].filter(k => now.includes(k)) : [])
+    if (!away && !document.hidden) noteOpened(now)
+    kept.current = new Set(auto && away ? [...kept.current, ...news].filter(k => now.includes(k)) : [])
     bringUpRef.current()
-  }, [loaded, listed, flying, armed, minimized, phone, t])
+  }, [loaded, listed, flying, armed, minimized, phone, auto, t])
   useEffect(() => {
     if (!waits) return
     // Nothing on the page tells when a draft is sent or its chat is left, so it is asked, only while a card is kept.
-    const again = setInterval(() => bringUpRef.current(), WAIT_POLL_MS)
+    const again = setInterval(() => bringUpRef.current(true), WAIT_POLL_MS)
     return () => clearInterval(again)
   }, [waits])
 
@@ -1178,9 +1202,10 @@ export default function DecisionTray() {
   putAway.current = pressed => { if (up && pressed && openId && !phone && !flying) setOpenId(null); else if (up) minimize(true) }
   useEffect(() => {
     if (!on) return
-    const c = composer.current
-    // A phone's cards never come up over a box in use, and the dimmed page under an open one takes no typing.
-    if (!phone) c.start(() => putAway.current())
+    const c = composer.current, s = pageStill.current
+    // The dimmed page under a phone's open card takes no typing, so none puts it away.
+    c.start(() => { if (!phone) putAway.current() })
+    if (phone) s.start()
     // A dialog, or a card's picture opened large, stands over the tray: a press in it, or on the page it dims, is not one beside the tray.
     const pressed = (at: EventTarget | null) => {
       // On the dimmed page with the settings open, it closes only them (the scrim's own press, below).
@@ -1193,7 +1218,7 @@ export default function DecisionTray() {
     const intoFrame = () => { const at = document.activeElement; if (at instanceof HTMLIFrameElement && at.matches(':hover')) pressed(at) }
     document.addEventListener('pointerdown', press, true)
     window.addEventListener('blur', intoFrame)
-    return () => { c.stop(); document.removeEventListener('pointerdown', press, true); window.removeEventListener('blur', intoFrame) }
+    return () => { c.stop(); s.stop(); document.removeEventListener('pointerdown', press, true); window.removeEventListener('blur', intoFrame) }
   }, [on, phone])
   // With a card open, Escape closes the card first (above).
   useEscapeLayer(up && !openId, e => {
@@ -1473,7 +1498,7 @@ export default function DecisionTray() {
         )}
       </AnimatePresence>
       </div>
-      <TrayBarIcon slot={barSlot} shown={trayShown && (minimized || pillUp || armed || goesDown)} count={pillCount} allDone={allDone} faces={faces} reduced={reduced} countFg={rgbCss(palette.countFg)} coming={flying === 'bar' && !pillStood.current} nudge={nudge} notices={notices} onPress={notices ? undefined : arm} onOpen={bringOpen} />
+      <TrayBarIcon slot={barSlot} shown={trayShown && (minimized || pillUp || armed || goesDown)} count={pillCount} allDone={allDone} faces={faces} reduced={reduced} countFg={rgbCss(palette.countFg)} coming={flying === 'bar' && !pillStood.current} nudge={nudge} notices={notices} onPress={notices ? undefined : arm} onOpen={() => bringOpen()} />
     </section>
     {/* Over the page and under its drawers, their dimmed page and its dialogs (from z 46). */}
     <span ref={setPageSlot} data-testid="decision-bar-slot" data-place="page" className="fixed z-[44] flex items-center empty:hidden" />

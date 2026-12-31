@@ -2739,7 +2739,7 @@ runs three stages in `config/loader_pipeline.py`, each callable on its own:
 | Stage | Does | Never does |
 |---|---|---|
 | `read_config_document() -> ConfigDocument` | Draws the load-order ticket, takes one fingerprint stat pass of both files, and serves the cache entry that fingerprint names or reads, merges, repairs, validates, clamps and caches the document (a security clamp that fires records a SEL event; a repair that drops the `agents` value or an agents entry sets `agents_repaired`, which marks `agents` degraded for that load only and rides the cache entry, so a crewmate it drops does not read as deleted and a fixed file stops deferring the live appliers). Reports superseded defaults, and on a disk read decides which ones are adoptable and whether the legacy `skills.lazy_load` rewrite is due. | Raise for a missing, unreadable or malformed file, or write a config file. |
-| `build_config(doc, config_cls=KiroCrewConfig) -> KiroCrewConfig` | Reads `doc` and the process-wide sticky set of degraded-section observations, and extends that set. Extracts and degrades every section, runs the section builders, assembles the config and captures unknown sections and keys from the base view. Applies the fail-closed overrides for what it finds degraded itself or the sticky set records: Temporary memory mode for a degraded dashboard section or file, and publish denial for a malformed narrowing. An unloaded document (neither file read) gives the field defaults plus the seeded default crew, with the project-skills off-switch an unreadable file leaves. | Any filesystem I/O, a read-stage repair (the agent off-switch coercion, validation, the security clamp), or the write-back. |
+| `build_config(doc, config_cls=KiroCrewConfig) -> KiroCrewConfig` | Reads `doc` and the process-wide sticky set of degraded-section observations, and extends that set. Extracts and degrades every section, runs the section builders, assembles the config and captures unknown sections and keys from the base view. Applies the fail-closed overrides for what it finds degraded itself or the sticky set records: Temporary memory mode for a degraded dashboard section or file (a file this read could not open included, `doc.unread_marks`), and publish denial for a malformed narrowing. An unloaded document (neither file read) gives the field defaults plus the seeded default crew, with the project-skills off-switch an unreadable file leaves. | Any filesystem I/O, a read-stage repair (the agent off-switch coercion, validation, the security clamp), or the write-back. |
 | `persist_write_back(cfg, doc)` | Returns at once for an unloaded document. Otherwise decides the pending migrations, seeds the default crew and `default_agent` into `cfg`, writes the delta under the lock, moves `cfg` to each confirmed adoption, records the `connections_ui` marker, and drops the cache when an adoption did not land. | Read or write `config.json` for an upgrade on the event loop (below), write after a load that degraded a section, create `config.json` (a home with only `config.local.json` keeps a crew the load seeds in memory), or raise. |
 
 **An upgrade is written only off the event loop.** Many loads run on the loop, and a write
@@ -4304,8 +4304,10 @@ is. A file still unreadable and unchanged after 15 such ticks in a row (about 30
 cause such as a permission, not a hold) settles: the tick is held the same way, the
 tear reporter is told "<path> could not be read.", and the fingerprint is kept, so
 the file is read again only once its stat changes (an edit, or a permission fix on
-POSIX), with 15 ticks again for that change. A tear the probe finds in the same
-tick takes the tear path above.
+POSIX), with 15 ticks again for that change. A read that failed because the host was
+short of descriptors or memory never settles: it ends without the file changing, so
+every tick reads the file again and no tear is reported. A tear the probe finds in the
+same tick takes the tear path above.
 
 A fail-closed refusal is **deferred, never dropped**: the applier raises
 `ConfigDeferred(paths)` and the watcher records those paths in the same stale
@@ -4333,7 +4335,8 @@ restarts a channel twice.
 The refusal keys on the applier's OWN section being in `degraded_sections`, never
 on the whole-config marker `*` alone. The loader keeps every degradation it has
 observed for the life of the process (`resolution._OBSERVED_DEGRADED_SECTIONS`:
-its gates must stay closed after a save has normalized the evidence away), so a
+its gates must stay closed after a save has normalized the evidence away; a read
+that only ran out of file descriptors or memory is the exception, below), so a
 document loaded after a since-repaired tear still carries `*`; an applier that
 refused on it would defer every tick until a restart while each save reported
 applied — a revocation written after one transient typo would never land. It
@@ -4351,6 +4354,17 @@ non-object anywhere else before the loader could flag it) — are the ones a tea
 never produces and a save destroys the evidence of, hence the ones that stay
 sticky and keep their appliers deferred until the restart main documents for a
 malformed fail-closed section.
+
+A read that fails with `EMFILE`, `ENFILE` or `ENOMEM` says the host was short, not
+that the file is damaged, and it saw nothing a save could hide. It degrades only the
+load it failed in (`ConfigDocument.unread_marks`: `*` and the file's name, so that load
+is Temporary, admits no tailnet login and writes nothing back), and the next load that
+reads the file whole is clean. Every other failure (`EIO`, `EACCES`, bytes that are not
+UTF-8, text that is not a JSON object) stays until a restart.
+`observed_degraded_sections()` still lists a shortage until a restart, because its
+callers judge values that do not carry `degraded_sections`: the code-channel dispatch
+switch stays refused, since the live Slack config can predate an opt-out written
+during the shortage.
 
 Where appliers live: an applier owned by a long-lived object registers in that
 object's constructor (session manager, subagent manager, each channel
@@ -4403,7 +4417,8 @@ on the way to `gateway.log`: the file handler and the queue handler
 `cli._setup_cli_logging` installs carry no level of their own (kiro_crew
 records are gated at the kiro_crew logger, an admitted edition companion's
 records with them because discovery makes its top-level logger a child of
-`kiro_crew` (`platform.discovery._log_through_kiro_crew`), third-party records on the detached
+`kiro_crew` (`platform.discovery._log_through_kiro_crew`), records from an app's hook modules and
+its `ctx.logger` the same way (`apps.module_loader._log_through_kiro_crew`), third-party records on the detached
 gateway's root-attached handler at the root logger's WARNING), so the runtime
 change reaches the file with nothing else to update. A level set on either
 handler would be a boot-time copy that nothing updates, so a gateway booted at

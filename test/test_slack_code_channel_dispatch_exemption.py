@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import errno
 import json
 import time
 from types import SimpleNamespace
@@ -1472,10 +1473,12 @@ def test_a_degraded_config_refuses_the_exemption(tmp_path, monkeypatch, degraded
     assert "could not be read whole" in exc.message
 
 
-def test_a_degradation_the_live_config_did_not_carry_still_refuses(tmp_path, monkeypatch):
+@pytest.mark.parametrize("error", [None, OSError(errno.EMFILE, "Too many open files")])
+def test_a_degradation_the_live_config_did_not_carry_still_refuses(tmp_path, monkeypatch, error):
     """The live Slack config is a cached object a reload copies fields onto; it does
     not carry ``degraded_sections``. The process-wide record every read writes is
-    consulted too (verifier: watcher reload path)."""
+    consulted too (verifier: watcher reload path), a shortage of descriptors included:
+    the values in force can predate an opt-out written during it."""
     from pathlib import Path as _Path
 
     from kiro_crew.config import resolution
@@ -1484,7 +1487,8 @@ def test_a_degradation_the_live_config_did_not_carry_still_refuses(tmp_path, mon
     slot, _ = _channel(state, tmp_path)
     _owner_turn(slot)
     assert cce.admits(cce.judge_code_channel(state, slot, operation="create"))
-    resolution._mark_file_degraded(_Path("config.local.json"))  # what a failed read records
+    # What a failed read records.
+    resolution._mark_file_degraded(_Path("config.local.json"), error)
     monkeypatch.setattr(cce, "_live_config", lambda: _cfg(dispatch=True))  # no degradation on it
     exc = _refused_create(state, slot)
     assert "could not be read whole" in exc.message

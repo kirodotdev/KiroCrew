@@ -266,11 +266,20 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # or deferred when the caller asked not to skip running slots.
                 ("chat_api/slot_model.py", "_bulk_effort_only_switch"),
                 ("chat_api/continue_turn.py", "continue_slot_turn"),
+                # A run of a waiting chat message looks for the end of the turn it stopped; a
+                # reserved slot is about to start the next one.
+                ("crew_api_chat_queue.py", "_came_of"),
+                # The same run refuses while the chat's own turn is a typed /compact.
+                ("crew_api_chat_queue.py", "_run_now"),
+                # A message that asks to wait waits for a turn that is reserved too.
+                ("crew_api_chat_when_busy.py", "cannot_wait"),
                 # A paused member's own Continue drains what queued for it only
                 # on an unreserved slot, as continue_slot_turn below refuses one.
                 ("chat_api/continue_turn.py", "api_chat_slot_continue"),
                 # Resume all hands back only a slot no turn has reserved.
                 ("handlers/crew_pause.py", "_hand_back"),
+                # A stop that was refused counts only while the slot still has a turn.
+                ("handlers/crew_pause.py", "_pause"),
                 # The held-queue drain Resume and a member's Continue share starts
                 # a turn only on an unreserved slot, under its lock.
                 ("handlers/crew_pause.py", "drain_held_queue"),
@@ -414,7 +423,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("crew_api_bot_messaging.py", "_working"),
                 # A Crew API send asks to join the turn executing now, as the composer
                 # does; ``chat_send`` still settles the reservation.
-                ("crew_api_chat_send.py", "_through_the_dashboard"),
+                ("crew_api_chat_when_busy.py", "delivery_fields"),
                 # The gateway's Connect card is raised for the refused tool call of
                 # the turn executing now, the same admission as the guide caller's.
                 ("connect_card_raise.py", "dashboard_user_turn_slot"),

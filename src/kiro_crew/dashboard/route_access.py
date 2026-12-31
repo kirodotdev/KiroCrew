@@ -85,6 +85,18 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/watches/test"): RouteAccess("watches.test", UNSTABLE),
     ("PATCH", "/api/watches/{watch_id}"): RouteAccess("watches.update", UNSTABLE),
     ("DELETE", "/api/watches/{watch_id}"): RouteAccess("watches.delete", UNSTABLE),
+    # A chat's schedules, for the nudge popover (handlers/chat_schedules.py): the owner
+    # gate, or an app token for its own slot, as the /api/autonudge writes.
+    ("GET", "/api/chat-schedules/slot/{slot_key}"): RouteAccess("chat_schedules.list", UNSTABLE),
+    ("PATCH", "/api/chat-schedules/slot/{slot_key}/{job_id}"): RouteAccess(
+        "chat_schedules.update", UNSTABLE
+    ),
+    ("DELETE", "/api/chat-schedules/slot/{slot_key}/{job_id}"): RouteAccess(
+        "chat_schedules.delete", UNSTABLE
+    ),
+    ("POST", "/api/chat-schedules/slot/{slot_key}/{job_id}/run"): RouteAccess(
+        "chat_schedules.run", UNSTABLE
+    ),
     # Strict internal paths: the ``webhook_connection`` tool's gateway legs, called with
     # the internal secret for an attested session (same module). A session reaches only
     # connections it made, each bound to its own chat.
@@ -1067,6 +1079,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # dashboard's own Stop: the machine owner only, never an app credential.
     # Contract test: test_crew_api_chat_cancel.py.
     ("POST", crew_api_chat_names.CANCEL_PATH): RouteAccess("crew_api.chats.turn.cancel", PREVIEW),
+    # Lists, takes back and runs the messages that wait in one of those chats
+    # (crew_api_chat_queue), through the dashboard's own queue handlers: the machine owner
+    # only, never an app credential. Contract test: test_crew_api_chat_queue.py.
+    ("GET", crew_api_chat_names.QUEUE_PATH): RouteAccess("crew_api.chats.queue.list", PREVIEW),
+    ("DELETE", crew_api_chat_names.QUEUED_PATH): RouteAccess(
+        "crew_api.chats.queue.delete", PREVIEW
+    ),
+    ("POST", crew_api_chat_names.RUN_QUEUED_PATH): RouteAccess("crew_api.chats.queue.run", PREVIEW),
     # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
     # checks as the Bot list: a verified app credential reads a Bot of its grant, the
     # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.

@@ -1461,7 +1461,9 @@ def test_a_gateway_stop_ends_running_jobs_and_says_so_in_the_chat(monkeypatch, _
     job = _fresh_store.get("sid-1", "j")
     assert job is not None and job.status == bt.STATUS_OUTCOME_UNKNOWN and job.notice
     assert _fresh_store.get("sid-1", "done").status == bt.STATUS_COMPLETED
-    assert [key for key, _text in notices] == ["chat-1"] and "1 background job" in notices[0][1]
+    assert [key for key, _text in notices] == ["chat-1"]
+    assert "1 background job" in notices[0][1]
+    assert "send a message to go on" in notices[0][1]
 
 
 def _bound(monkeypatch: Any, provider: Any = None) -> tuple[Any, Any]:
@@ -1558,7 +1560,9 @@ def test_an_engine_exit_tells_each_chat_that_lost_jobs(monkeypatch, _fresh_store
     )
     dash_bt._on_runtime_death(state)(runtime, None)
     assert _fresh_store.get("sid-1", "j").status == bt.STATUS_OUTCOME_UNKNOWN
-    assert [key for key, _t in notices] == [slot.key] and "1 background job" in notices[0][1]
+    assert [key for key, _t in notices] == [slot.key]
+    assert "1 background job" in notices[0][1]
+    assert "send a message to go on" in notices[0][1]
 
 
 def test_install_holds_busy_chats_and_uninstall_lets_go(_fresh_store):

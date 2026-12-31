@@ -695,6 +695,17 @@ The message to send. Amendment, 2026-12-23, proposed.
 |---|---|---|---|
 | `text` | string | yes | The message, as typed in the dashboard. Not empty and not only white space, unless files is given. |
 | `files` | array of string | no | The ids of files the machine owner uploaded with POST /v1/files, to attach to the message. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529. |
+| `when_busy` | string: `steer`, `queue` | no | What the message does while a turn runs. steer, also when the field is absent, it joins that turn as the dashboard's default does. queue, it waits for a later turn and leaves the running one alone; 409 chat_busy when a scheduled job holds the chat's session as the gateway takes the send. |
+
+## ChatQueue
+
+The messages that wait in a chat for a later turn. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [QueuedChatMessage](schemas.md#queuedchatmessage) | yes | The waiting messages sent with POST /v1/crew/chats/{chat_id}/messages, in the order of the queue. |
+| `other_waiting` | integer (at least 0) | yes | How many other entries wait in the same queue. They are not described. |
 
 ## ChatReopened
 
@@ -2125,6 +2136,18 @@ A change to one or more gateway-wide settings.
 |---|---|---|---|
 | `version` | string | yes | The version of the last read. |
 | `settings` | object | yes | The new value of each setting to change, by its key. |
+
+## QueuedChatMessage
+
+One waiting message. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes | The id the send answered; crew.message_ids of the turn that takes the message holds it. |
+| `object` | `chat.queued_message` | yes |  |
+| `text` | string | yes | The message as the dashboard's queue shows it, with each attached file given by its name, never by its path. After a restart of the gateway, secrets in it are redacted here; the agent still gets the message as sent. |
+| `held` | boolean | yes | Whether the message waits for the owner. The gateway restarted while it waited, and no turn takes it now; it runs when the owner runs it. Resume all or Continue also runs the first one, when Pause all had stopped the chat's turn and nothing newer waits. On a Shared Crew gateway with Fair Admission on, a message that waited normally runs by itself after the restart. |
+| `deletable` | boolean | yes | Whether it can be taken back. False when the chat already shows it, as far as the gateway holds the chat's messages in memory, and while POST /v1/crew/chats/{chat_id}/queue/{message_id}/run runs it. |
 
 ## Quota
 

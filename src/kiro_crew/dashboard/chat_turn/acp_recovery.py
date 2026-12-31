@@ -42,7 +42,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.recovery_replays import SHARED_DEATH, replays_of
 from kiro_crew.dashboard.state import retry_wait
-from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers, person_took_over_cut_turn
 from kiro_crew.llm_helpers import (
     acp_error_is_connection_failure,
     acp_error_is_pipe_death,
@@ -202,7 +202,8 @@ async def _recover_posttoken_transient(
         # have it resume the abandoned turn on a LATER drain, when the
         # intervention signal is gone. Dropping costs nothing: the partial
         # stands and the give-up row's Continue affordance is the way on.
-        _posttoken_took_over = bool(_has_user_queued_followup(slot) or person_pending_steers(slot))
+        # A work-ledger wake is nobody's answer: it goes behind the continuation.
+        _posttoken_took_over = person_took_over_cut_turn(slot)
         if _should_suppress_requeue(slot) or _stop_pressed() or _posttoken_took_over:
             # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure -- the rule matches the word "token" in "Post-token" (this arm runs on `_turn_emitted`, i.e. after the turn streamed its first token); the format string holds no secret and every interpolated value is non-sensitive: a session slot key, a float delay and a bool  # noqa: E501
             logger.info(
