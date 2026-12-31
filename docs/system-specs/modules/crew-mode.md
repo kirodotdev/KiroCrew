@@ -2046,7 +2046,12 @@ Until that turn is handed back, whatever starts or queues without a person (a lo
 finished terminal command, another chat's or an app's message, a job's or a sub-agent's
 report) waits behind it and then runs once, in order. All of them ask one question,
 `crew_pause.holds_automatic` (`holds_queue` for a queue). A person's own words run first,
-and carry the thread on in place of a Continue. The pause also cancels a retry the stopped
+and carry the thread on in place of a Continue. A session
+whose turn or job the pause stopped is then told so in that message's prompt: one line says
+the pause cut its last turn and background commands, and to answer and then carry on unless
+the message changes that (`dashboard/pause_cut_note.py`). The line is added only when the
+message starts a turn, stays owed while the model has not read it, and a person's Stop takes
+it back. The pause also cancels a retry the stopped
 turn had queued for itself, so the turn is continued in its place, by Resume all and by the
 member's own Continue (`handlers/crew_pause.py::continues_first`), which runs it before what
 queued without a person, as Resume all does. A person's Stop ends what is owed, before,
