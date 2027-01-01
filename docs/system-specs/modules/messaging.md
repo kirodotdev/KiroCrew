@@ -120,6 +120,8 @@ legacy metadata do not override a canonical execution.
 | `teams/cards.py` | Adaptive Card construction (the approval card takes the renderer's MCP server line, `identity`, as a TextBlock under its question) + `parse_submit` — the strict, total validation of an untrusted card payload. Mints no nonce of its own: every clickable widget's token comes from `messaging.renderer.new_approval_nonce` |
 | `teams/approvals.py` | `TeamsApprovalDecider` — awaits one Approve / Approve+auto-approve / Deny click, deny-by-default on every non-answer. Holds NO grant: the button's press is recorded and the dispatcher arms the shared process-wide grant through `messaging.commands.run_yolo_command` |
 | `teams/session_resume.py` | Teams' half: the Adaptive Card picker, its display redaction, and the owner rule — which is STRICTER than Discord's for a reason (see the Teams section) |
+| `teams/transport_dispatch_line.py` | `_Line` and `_Place`: the line a chat's later messages wait in while an earlier message's file downloads, with its limits. The routing stays in `teams/transport_dispatch.py` |
+| `teams/transport_dispatch_commands.py` | The `/yolo` and `/dashboard` handlers, bound as `TeamsDispatcher` methods |
 | `teams/attachments.py` | Teams' file halves — the two inbound shapes with OPPOSITE fetch auth, the inline-image outbound policy, and `quoted_reply_text` (a 1:1 quote-reply's own words, which `activity.text` does not carry cleanly) |
 | `slack/transport.py` | Slack reference `MessagingTransport` (`SlackTransport`) over `SlackClientOps` |
 | `slack/renderer.py` | Slack reference `Renderer` (`SlackRenderer`) + `SlackApprovalDecider`; re-exports `build_approval_blocks` |
@@ -7355,7 +7357,17 @@ DoD or 21Vianet.
 load-bearing rather than tidiness. It sits after the governance gate, after the
 command intercept and after the busy check, so: nothing is fetched for a message
 that ends up QUEUED (a mid-turn arrival may wait minutes), and the temp files are
-unlinked by the same frame that awaits the turn reading them. Downloading at arrival
+unlinked by the same frame that awaits the turn reading them. A message with a file
+holds its conversation's line (`TeamsDispatcher._lines`, one lock per conversation) from
+before the download until its turn holds the session, so a later message waits and then
+queues behind it instead of starting a turn first. A failed download, an auto-reply or
+any other end lets the next one in, and so does another turn that took the session during
+the download: the rest then meet the usual busy path. `/stop`, `/compact`, `/yolo`, `/help`, `/dashboard` and approval
+presses never wait; what changes where messages go (`/new`, `/unlink`, a session pick)
+keeps its place, and an option press is refused before its chips settle. A sender's `/stop` drops
+what they have downloading or waiting, unless a compaction declines it. Eight
+new messages may wait over all chats, replays of queued ones aside; past that the sender
+is told to send again. Downloading at arrival
 and unlinking in that frame left the drained turn a prompt naming a file that no
 longer existed — `acp/prompt_blocks.py` skips a path that is not a file, so the model
 received a bare `/tmp` path and answered about nothing, silently. Two rules follow
@@ -8469,8 +8481,8 @@ so the user row names a copy kept with the session rather than the deleted temp
 file ([history](history.md#inline-image-attachments-chat_attachmentspy)). A refused
 download raises and becomes the ingest's `download failed` rejection, so the
 turn still runs and the agent can say so. `_handle_busy` never steers a message
-carrying files (steer forwards text only); it gets the resend reply. As on
-Webex and Teams, a message that arrives while the files are downloading is not
+carrying files (steer forwards text only); it gets the resend reply. Unlike
+on Webex and Teams, a message that arrives while the files are downloading is not
 mid-turn: it can start its own turn first.
 
 In a group a picture, file or voice message cannot @-mention the bot, so it

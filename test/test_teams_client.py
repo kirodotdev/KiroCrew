@@ -466,6 +466,25 @@ class TestIngressSaturation:
                 task.cancel()
 
     @pytest.mark.asyncio
+    async def test_a_message_that_only_waits_takes_no_slot(self) -> None:
+        """One waiting behind a file's download runs no turn, so another chat gets in."""
+        c = _client_with_validator(accept=True)
+        c.waiting = lambda: 1
+        reached = asyncio.Event()
+
+        async def handler(_inb: TeamsInbound) -> None:
+            reached.set()
+
+        c.set_message_handler(handler)
+        tasks = self._saturate(c)
+        try:
+            await c.on_activity(_FakeRequest({"Authorization": "Bearer ok"}, _msg_activity()))
+            await asyncio.wait_for(reached.wait(), 30)
+        finally:
+            for task in tasks:
+                task.cancel()
+
+    @pytest.mark.asyncio
     async def test_a_card_click_is_never_shed(self) -> None:
         """Teams delivers an Action.Submit as an ordinary `message` activity.
 
