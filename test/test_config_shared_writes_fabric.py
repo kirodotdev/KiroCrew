@@ -488,6 +488,7 @@ def test_readers_see_an_ordinary_configuration(home):
 _MAKES: dict[str, Callable[[KiroCrewConfig], Any]] = {
     "asdict": dataclasses.asdict,
     "deepcopy": copy.deepcopy,
+    # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle -- the bytes are this test's own dumps of its own configuration
     "pickle": lambda shared: pickle.loads(pickle.dumps(shared)),
     "replace": lambda shared: dataclasses.replace(shared.agent, model="other"),
     "type of a section": lambda shared: type(shared.agent)(model="other"),
@@ -522,7 +523,7 @@ def test_a_shallow_copy_is_writable_and_what_it_holds_is_not(home):
 
 
 def test_the_watcher_keeps_a_last_good_section_without_touching_either(home):
-    """The live watcher answers a section that no longer parses from the one before."""
+    """The live watcher answers a section that does not parse from the one before."""
     before = _shared()
     _write(home / "config.json", {**_RICH, "agent": "broken"})
     after = _shared()
