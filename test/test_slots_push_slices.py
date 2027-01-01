@@ -1170,6 +1170,48 @@ async def test_the_list_never_undoes_a_chats_own_frame_sent_while_it_was_built(
 
 
 @pytest.mark.asyncio
+async def test_two_chats_that_change_while_the_list_is_built_both_keep_it(
+    monkeypatch, built, clock
+):
+    state = _state(monkeypatch, built, clock)
+    sent = _sent(monkeypatch, state)
+    state.register_ws(_Ws("owner"), owner=True)
+    _sliced(state)
+    state._slots_broadcast_last = -1e9
+    state.push_slots_update()
+    await _to_first_slice()
+    changed = [state._slots["chat-0"], state._slots["chat-1"]]
+    assert {slot.key for slot in changed} <= set(built), "the pass has not built both yet"
+    for slot in changed:
+        _plan_moves(state, slot)
+    await _settle(state)
+    (listed,) = _slots_lists(sent)
+    assert [row["todo"] for row in listed["data"][:2]] == [s.todo_payload() for s in changed]
+
+
+@pytest.mark.asyncio
+async def test_a_chat_that_changes_while_an_owed_list_is_built_keeps_it(monkeypatch, built, clock):
+    """Every round notes its own changes, not only the first."""
+    state = _state(monkeypatch, built, clock)
+    sent = _sent(monkeypatch, state)
+    state.register_ws(_Ws("owner"), owner=True)
+    _sliced(state)
+    state._slots_broadcast_last = -1e9
+    state.push_slots_update()
+    await _to_first_slice()
+    state._slots_broadcast_last = -1e9
+    state.push_slots_update()  # owes one more round
+    await _step_until(lambda: len(_slots_lists(sent)) == 1, "the first round's list")
+    built.clear()
+    await _step_until(lambda: "chat-0" in built, "the owed round's first slice")
+    slot = state._slots["chat-0"]
+    _plan_moves(state, slot)
+    await _settle(state)
+    _first, owed = _slots_lists(sent)
+    assert owed["data"][0]["todo"] == slot.todo_payload()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "change, field",
     [
