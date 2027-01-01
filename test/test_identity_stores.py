@@ -31,6 +31,10 @@ from kiro_crew.identity_stores import (
 )
 from kiro_crew.testing.links import make_dir_link
 
+#: The moment the store recency cases count their stamps from: a whole even second after 1980,
+#: so every offset from it is a stamp that a volume keeping two-second stamps stores as set.
+_PAST = 946_684_800
+
 
 class TestTableInvariants:
     def test_every_row_dir_is_in_fenced_home_dirs(self) -> None:
@@ -1206,8 +1210,8 @@ class TestGoldenSelectedStore:
         for db in (local, roaming):
             db.parent.mkdir(parents=True)
             db.write_bytes(b"x")
-        os.utime(local, (1000, 1000))
-        os.utime(roaming, (2000, 2000))
+        os.utime(local, (_PAST + 1000, _PAST + 1000))
+        os.utime(roaming, (_PAST + 2000, _PAST + 2000))
         assert selected_store("win32", tmp_path) == roaming
 
     def test_win32_equal_mtime_prefers_local(self, tmp_path: Path) -> None:
@@ -1218,7 +1222,7 @@ class TestGoldenSelectedStore:
         for db in (local, roaming):
             db.parent.mkdir(parents=True)
             db.write_bytes(b"x")
-            os.utime(db, (1500, 1500))
+            os.utime(db, (_PAST + 1500, _PAST + 1500))
         assert selected_store("win32", tmp_path) == local
 
     def test_win32_wal_sidecar_counts_as_recency(self, tmp_path: Path) -> None:
@@ -1231,11 +1235,11 @@ class TestGoldenSelectedStore:
             db.write_bytes(b"x")
         # Local main file is newest, but Roaming's WAL sidecar is newer still,
         # so Roaming (the actually-written store) must win.
-        os.utime(local, (3000, 3000))
-        os.utime(roaming, (1000, 1000))
+        os.utime(local, (_PAST + 3000, _PAST + 3000))
+        os.utime(roaming, (_PAST + 1000, _PAST + 1000))
         wal = roaming.with_name(roaming.name + "-wal")
         wal.write_bytes(b"x")
-        os.utime(wal, (4000, 4000))
+        os.utime(wal, (_PAST + 4000, _PAST + 4000))
         assert selected_store("win32", tmp_path) == roaming
 
 
