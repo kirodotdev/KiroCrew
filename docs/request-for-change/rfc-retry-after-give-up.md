@@ -324,7 +324,7 @@ tool-free prompt the same way.
   prompt and the discard described in section 2. That one-way door stays behind a
   person's press (decision R4).
 
-The numbers are picks, not measurements. Two is the count main already accepts for work
+The numbers are picks, not measurements. Two is a count main already accepts for work
 the gateway starts by itself: two automatic resumes of one sub-agent conversation across
 restarts (`MAX_AUTOMATIC_RESUMES` in `subagent_restart_resume.py`) and two crash wakes
 per chat in 24 hours (D2). The waits are meant to sample the provider later than the
