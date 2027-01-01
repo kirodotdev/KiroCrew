@@ -799,6 +799,8 @@ class ContinuationCoordinator(ManagerComponent):
                     f"conversation_busy: run {leaked}'s process was not confirmed "
                     "stopped and may still hold this conversation — retry shortly"
                 )
+        if not busy_error and _before_accept is not None:  # asked last: nothing else holds it
+            busy_error = await _before_accept() or ""
         if busy_error:
             return SubagentInfo(
                 id=self._manager._mint_agent_id(),
@@ -806,15 +808,6 @@ class ContinuationCoordinator(ManagerComponent):
                 done=True,
                 parent_session_key=parent_session_key,
                 error=busy_error,
-            )
-        # Nothing else holds the conversation now, and the caller's claim keeps it so.
-        if _before_accept is not None and (refused := await _before_accept()):
-            return SubagentInfo(
-                id=self._manager._mint_agent_id(),
-                task=_redact(task),
-                done=True,
-                parent_session_key=parent_session_key,
-                error=refused,
             )
         settings_id = _settings_from or conv_id
         original = self._manager._agents.get(settings_id)
