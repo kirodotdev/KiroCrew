@@ -951,6 +951,19 @@ itself and the injection works as described above.
   check and host sample off both pools for the same reason, on its own two-worker `mc-memscope` pool
   (`dashboard.memory_scope_pool.memory_scope_executor`): its caller waits 8 s
   (`test/test_session_memory_scope.py::TestBusyHost`).
+  Session listing and the hourly scratch sweeps are off the default executor too
+  (`background_pools.py`, [#63756](https://github.com/kirodotdev/KiroCrew/issues/63756)).
+  The async callers of `list_sessions_indexed` (the sessions route, the Shared Crew catalog,
+  the channel resume picker and folder backfill, Webex `/sessions`) await
+  `history_listing_async.list_sessions_indexed`: one listing per log runs at a time on the
+  two-worker `mc-chatlist` pool (`chat_list_pool`), a caller that arrives meanwhile joins the next one and every
+  caller gets its own row copies, so a burst on a cold index holds one pool worker where it
+  held one default worker per caller, all parked on the index lock. The hourly wake's sweeps
+  run one after another on the one-worker `mc-sweep` pool, and the single-tree reclaim of a
+  runtime kill on the one-worker `mc-reclaim` pool so it never waits behind that sweep. A
+  consolidation pass's semantic snapshot reads on `mc-membg`. This does not cover the
+  telemetry page's own reads (`telemetry._cost_block`, the folder-spend listing), which still
+  run on the default executor (`test/test_background_pools.py`).
   The artifact routes' store calls (`artifacts_parts/route_plumbing._run_off_loop`, which
   runs their reads, writes and listings, and its folder-reference resolver) run on their
   own four-worker `mc-artifacts` pool (`artifact_store_pool.artifact_store_executor`), and
