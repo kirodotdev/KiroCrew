@@ -99,6 +99,10 @@ def _own_registry_serves_serve_sim() -> bool:
     return probe.returncode == 0 and probe.stdout.strip() == SERVE_SIM_VERSION
 
 
+# ``--kill`` runs the copy an earlier ``start`` cached, so it needs no registry probe.
+NPX_CACHED = ["npx", "--yes", "--prefer-offline", f"serve-sim@{SERVE_SIM_VERSION}"]
+
+
 @functools.lru_cache(maxsize=None)
 def npx() -> list[str]:
     """The serve-sim command, chosen once per run of this launcher."""
@@ -273,7 +277,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     # whose it is, so a weaker gate (pidfile merely present) would let a `start`
     # here tear down a live mirror another KIROCREW_HOME owns for the device.
     if _live_owned_pid(udid) is not None:
-        sh_best_effort(npx() + ["--kill", udid])
+        sh_best_effort(NPX_CACHED + ["--kill", udid])
     pidfile = STATE_DIR / f"{udid}.pid"
     if pidfile.exists():
         pidfile.unlink(missing_ok=True)
@@ -381,7 +385,7 @@ def stop_one(udid: str, shutdown_device: bool) -> dict:
         # here would have authorized tearing down another home's live mirror for
         # the same device. If our process is gone there is nothing of ours left
         # to clean up, so the correct action is to drop the pidfile and stop.
-        sh_best_effort(npx() + ["--kill", udid])
+        sh_best_effort(NPX_CACHED + ["--kill", udid])
     if tracked:
         pidfile.unlink(missing_ok=True)
     if shutdown_device:
