@@ -1287,6 +1287,13 @@ shares every item an entry leaves alone with the state before it
 value is charged by its own serialized size, and the state carries both totals its charge
 is made of, so a report on a board of thousands costs what it costs on a board of ten.
 
+With the runtime fabric on, a state is rendered once per publish. A pass that continues a
+cell renders each state it moved, so that one no reader can render is refused before the
+cell is stored, and the folder publishes that same render
+(`projection/checked_view_fabric.py`). Only the folding thread keeps a render, only until
+the publish that follows, and it goes to one reader: everyone else renders their own, so
+no two readers share a value.
+
 One figure per fold covers its widest row kind, so a `work` event row is charged as a
 whole item. That over-charges every cell but one made of full items, which is the safe
 direction: the table then holds fewer cells than its bytes allow, never more.

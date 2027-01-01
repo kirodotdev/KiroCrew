@@ -93,6 +93,7 @@ from typing import Any, Final, NamedTuple
 
 from kiro_crew.config import paths as _paths
 from kiro_crew.crew_log.errors import CrewLogError
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -644,7 +645,15 @@ def _run() -> None:
             # :func:`_publish_fold`'s fan-out, so this loop names none of them.
             with _fold_gate:
                 try:
-                    _fold_coalesced(batch, closers)
+                    if runtime_fabric_on():
+                        from kiro_crew.projection import (  # noqa: PLC0415 -- on only
+                            checked_view_fabric,
+                        )
+
+                        with checked_view_fabric.one_render():
+                            _fold_coalesced(batch, closers)
+                    else:
+                        _fold_coalesced(batch, closers)
                 except Exception:  # pragma: no cover - the loop outlives one bad batch
                     _log_exc(logging.WARNING, "crew log eager fold batch failed")
         finally:
@@ -897,8 +906,6 @@ def _fold_batch(
             # render would be for no one. The read path folds it when someone reads.
             continue
         _advance(slot, name)
-    from kiro_crew.edition_locks import runtime_fabric_on
-
     if runtime_fabric_on():
         from kiro_crew.crew_log import unwatched_folds_fabric  # noqa: PLC0415 -- on only
 
