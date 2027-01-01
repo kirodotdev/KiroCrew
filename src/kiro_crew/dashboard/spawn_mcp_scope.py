@@ -8,7 +8,7 @@ anything is spawned. A refusal is answered before the manager counts the submiss
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, NamedTuple
 
 from aiohttp import web
 
@@ -52,6 +52,55 @@ def turn_is_a_persons_own(slot: Any) -> bool:
         getattr(slot, "_turn_channel_origin", False)
         or getattr(slot, "_turn_channel_narrowed", False)
     )
+
+
+class Caller(NamedTuple):
+    """Who sent a spawn request: its session, the parent it names, its turn on arrival."""
+
+    session: str
+    parent: str
+    turn: Any
+
+
+async def _keeps_every_server(state: Any, execution: Any, caller: Caller) -> bool:
+    """Whether the run is a person's own typed turn's, in their own unnarrowed chat."""
+    from kiro_crew.agent_sdk.kas_subagent_runs import own_agents_keep_their_servers
+    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+
+    if caller.turn is None or caller.parent != caller.session:
+        return False
+    if state.sessions.turn_token(caller.session) != caller.turn:
+        return False
+    slot = state.get_slot(dashboard_slot_key(caller.session))
+    if slot is None or not turn_is_a_persons_own(slot) or execution.mcp_selection is not None:
+        return False
+    return await asyncio.to_thread(
+        own_agents_keep_their_servers, execution.template_id, caller.session
+    )
+
+
+async def scope_of_request(
+    state: Any,
+    raw: object,
+    execution: Any,
+    caller: Caller,
+    *,
+    agent: str,
+    backend: str | None,
+    cwd: str,
+) -> tuple[Any, dict[str, Any], web.Response | None]:
+    """:func:`spawn_mcp_scope` for a request *caller* sent, the receipt with its ``mcp_note``.
+
+    A person's own typed turn that names no server keeps every one, as on main.
+    """
+    if raw is None and await _keeps_every_server(state, execution, caller):
+        return execution, {}, None
+    scoped, receipt, refusal = await spawn_mcp_scope(
+        raw, execution, agent=agent, backend=backend, cwd=cwd
+    )
+    if note := receipt_note(receipt):
+        receipt = {**receipt, "mcp_note": note}
+    return scoped, receipt, refusal
 
 
 def receipt_note(receipt: dict[str, Any]) -> str:

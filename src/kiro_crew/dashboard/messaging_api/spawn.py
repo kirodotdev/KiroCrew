@@ -916,23 +916,19 @@ async def api_spawn(request: web.Request) -> web.Response:
     fabric = runtime_fabric_on()
     mcp_receipt: dict[str, Any] = {}
     if fabric:
-        from kiro_crew.agent_sdk.kas_subagent_runs import own_agents_keep_their_servers as own
-        from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
-        from kiro_crew.dashboard.spawn_mcp_scope import spawn_mcp_scope, turn_is_a_persons_own
+        from kiro_crew.dashboard import spawn_mcp_scope
 
-        # A person's own typed turn in their own unnarrowed chat: every server, as on main.
-        held = arrived_under is not None and parent_session == caller_session
-        held = held and state.sessions.turn_token(caller_session) == arrived_under
-        slot = state.get_slot(dashboard_slot_key(caller_session)) if held else None
-        wide = slot is not None and turn_is_a_persons_own(slot)
-        wide = wide and body.get("mcp_servers") is None and admitted_execution.mcp_selection is None
-        wide = wide and await asyncio.to_thread(own, admitted_execution.template_id, caller_session)
-        if not wide:
-            admitted_execution, mcp_receipt, mcp_refusal = await spawn_mcp_scope(
-                body.get("mcp_servers"), admitted_execution, agent=agent, backend=backend, cwd=cwd
-            )
-            if mcp_refusal is not None:
-                return mcp_refusal
+        admitted_execution, mcp_receipt, mcp_refusal = await spawn_mcp_scope.scope_of_request(
+            state,
+            body.get("mcp_servers"),
+            admitted_execution,
+            spawn_mcp_scope.Caller(caller_session, parent_session, arrived_under),
+            agent=agent,
+            backend=backend,
+            cwd=cwd,
+        )
+        if mcp_refusal is not None:
+            return mcp_refusal
     model = cleaned.get("model") or ""
     reasoning_effort = cleaned.get("reasoning_effort") or ""
     # A worker naming its own agent is the omitted spawn (``resolve_spawn_agent``
@@ -1329,11 +1325,7 @@ async def api_spawn(request: web.Request) -> web.Response:
         prior = str(resp.get("warning") or "")
         resp["warning"] = "; ".join(w for w in (prior, _redact(light_warning)) if w)
     if fabric:
-        from kiro_crew.dashboard.spawn_mcp_scope import receipt_note
-
         resp.update(mcp_receipt)
-        if mcp_note := receipt_note(mcp_receipt):
-            resp["mcp_note"] = mcp_note
     if keep:
         # The conversation id is the FIRST run's id: spawn_continue targets it.
         resp["conversation"] = info.id
