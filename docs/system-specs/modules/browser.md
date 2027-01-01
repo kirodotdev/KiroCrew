@@ -466,18 +466,21 @@ and a stop that hangs is cut after `PRE_EXEC_STOP_TIMEOUT_SECS`, for the next us
 finish. A browser with a window on a screen, the person's own included, is never stopped.
 
 - **The window of a run.** That of a sub-agent or cron run that ended keeps the browser
-  only while a person watches or holds its page. After a stop, as after another chat's next
-  step (`reap_ended`, below), a continuation of the run, the job's next run and a person who
-  types in the job's tab begin on a blank page. Nothing tells when a step of a workflow or
-  of the task runner ends, so its page keeps the browser until its window closes.
+  only while a person watches or holds its page, which is closed in the last two minutes
+  before the stop. After that, as after another chat's next step (`reap_ended`, below), a
+  continuation of the run, the job's next run and a person who types in the job's tab begin
+  on a blank page. Nothing tells when a step of a workflow or of the task runner ends, so its
+  page keeps the browser until its window closes.
 - **Sign-ins.** The full build writes every cookie of the shared profile to disk within 30
-  seconds, a session-only one too. A session-only cookie is read at the next start only
-  because the full build continues the last session, which Chromium's field trial testing
-  config turns on for Chrome for Testing (`SessionRestoreInfobar`), so a version bump checks
-  it again. The headless shell (below) never writes one: it is in use from its first tab on,
-  and only one that never had a tab is stopped. Two kinds are in memory only: the sign-ins of
-  a `per_session` context, which go with its window, and a user and password given in an
-  address, which no look can see and the site asks for again after a stop.
+  seconds, a session-only one too. The stop does not wait for that, and a page can renew a
+  sign-in until it closes: so the pages of ended runs are closed before it. A session-only
+  cookie is read at the next start only because the full build continues the last session,
+  which Chromium's field trial testing config turns on for Chrome for Testing
+  (`SessionRestoreInfobar`), so a version bump checks it again. The headless shell (below)
+  never writes one: it is in use from its first tab on, and only one that never had a tab is
+  stopped. Two kinds are in memory only: the sign-ins of a `per_session` context, which go
+  with its window, and a user and password given in an address, which no look can see and the
+  site asks for again after a stop.
 
 Each child stop writes one record, so a process that outlived a stop can be matched
 to it: `child stop: what=browser_child pid=… outcome=… waited=…s` after

@@ -241,6 +241,32 @@ async def test_the_page_of_a_run_holds_it_only_while_the_run_goes_on(
     assert not await gateway.up_after(1)
 
 
+@pytest.mark.asyncio
+async def test_the_page_of_an_ended_run_is_closed_two_minutes_before_the_stop(
+    gateway: _Gateway, relay: CdpRelay  # noqa: F811
+) -> None:
+    """A page can renew a sign-in until it closes, and a stop keeps only what is on disk, where
+    Chromium writes it up to 30 seconds later."""
+    gateway.start_browser(relay)
+    await gateway.open_window(live_session_key("subagent:run-1"), "T1")
+    assert await gateway.up_after(27) and relay.agent_targets() == ["T1"]
+    assert await gateway.up_after(1) and relay.agent_targets() == []
+    assert await gateway.up_after(1)
+    assert not await gateway.up_after(1)
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_does_not_close_does_not_keep_the_browser(
+    gateway: _Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    own = gateway.start_browser().relay
+    await gateway.open_window(live_session_key("subagent:run-1"), "T1")
+    monkeypatch.setattr(own, "close_agent_targets", AsyncMock(side_effect=asyncio.TimeoutError))
+    with pytest.raises(asyncio.TimeoutError):
+        await gateway.up_after(29)
+    assert not await gateway.up_after(1)
+
+
 @pytest.mark.parametrize("how", ["watches", "took_over"])
 @pytest.mark.asyncio
 async def test_a_person_at_the_page_of_an_ended_run_holds_it(gateway: _Gateway, how: str) -> None:

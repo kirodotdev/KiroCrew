@@ -11,8 +11,9 @@ the last helper call and the last word of a download. So a chat's window stays f
 its chat. One with a window on a screen, the person's own browser first of all, is not ours to
 stop.
 
-The window of a sub-agent or cron run that ended does not count: after a stop, the run's
-continuation, the job's next run and a person who types in the job's tab begin on a blank
+The window of a sub-agent or cron run that ended does not count. Its page is closed in the last
+two minutes before the stop, so that what it did last to a sign-in is on disk too; the run's
+continuation, the job's next run and a person who types in the job's tab then begin on a blank
 page. Nothing tells when a step of a workflow or of the task runner ends, so its page keeps the
 browser until its window closes.
 """
@@ -138,7 +139,12 @@ async def _stop_unused(
         if _in_use(state, sup, handle, running_cron):
             return now
         told = _DOWNLOADS.get(handle.relay, 0.0)
-        if now - max(in_use_at, handle.started_at, handle.last_ok_at or 0.0, told) < IDLE_STOP_S:
+        idle = now - max(in_use_at, handle.started_at, handle.last_ok_at or 0.0, told)
+        if idle < IDLE_STOP_S:
+            if idle >= IDLE_STOP_S - 2 * LOOK_S:
+                # What is open is of runs that ended. A page can renew a sign-in until it closes,
+                # Chromium takes up to 30 seconds to write it, and the stop does not wait for that.
+                await handle.relay.close_agent_targets()
             return in_use_at
     elif sup._cut_handle is None:
         return in_use_at
