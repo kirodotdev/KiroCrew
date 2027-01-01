@@ -162,9 +162,12 @@ def _register_mcp_routes(app: web.Application) -> None:
     # The workers a restart brings back are read from their bindings off-loop, so
     # their frames stay quiet from the first turn (``quiet_workers``).
     if fabric:
+        from kiro_crew import fabric_slots_push
         from kiro_crew.dashboard import quiet_workers
 
         app.on_startup.append(quiet_workers.startup_seed)
+        # A page has an answered change on its chat's row: the list in flight keeps it.
+        app.on_response_prepare.append(fabric_slots_push.note_answer)
     app.router.add_post("/api/spawn", handlers.api_spawn)
     app.router.add_post("/api/spawn/lost", handlers.api_spawn_lost)
     app.router.add_post("/api/spawn/mark-collected", handlers.api_spawn_mark_collected)

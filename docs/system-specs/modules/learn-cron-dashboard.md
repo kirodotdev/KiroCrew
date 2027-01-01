@@ -4458,7 +4458,7 @@ The owners, lowest layer first:
   runs at a time; a broadcast due while it runs makes exactly one more. The list it
   sends is the slots registered when it is sent, in their order, as the inline pass
   gives it: a row is built again when its slot was created, replaced, or re-stated
-  by another frame during the pass, or its turn started or
+  by another frame or an answer during the pass, or its turn started or
   ended since the row was built (its `running` no longer matches), and every row when the
   display redaction moved; a sub-agent patch due meanwhile has its two counts copied
   onto the rows already built, whether or not a page is connected to receive it. A row
@@ -4472,7 +4472,12 @@ The owners, lowest layer first:
   a page that opens before the pass ends has read the newer row. An agent's own
   `chat_message` rows are left out, because every running chat sends them and the rows
   to build again are built in one step. A new frame that a page puts on a chat's row
-  joins that table. A sliced pass that an inline pass overtook never sends
+  joins that table. What a person changes on the page itself (a chat's color, model,
+  effort, agent, project, channel link or chip switch) stands on that page's row from the
+  click or from the answer, and the next list is a window away. So the answer to a
+  request that changes one chat notes that chat too (`fabric_slots_push.note_answer`, a
+  response hook `_register_mcp_routes` adds only with the fabric on); a read and a
+  refused request note nothing. A sliced pass that an inline pass overtook never sends
   the rows it built: it builds again and sends once. So no frame carries a row older
   than one an earlier frame carried. Its failure is logged, as a trailing
   flush's is, because the push that started it has returned. Off the serving loop,

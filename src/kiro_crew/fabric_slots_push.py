@@ -6,8 +6,9 @@ runs inline in ``slots_push._do_slots_broadcast``, exactly as on main.
 A pass over a long list builds its bare rows on a task, :data:`SLOT_PASS_SLICE_S`
 at a time, letting a waiting person's turn take the loop between slices; then every
 frame is still sent in one step by ``slots_push.broadcast(state, rows, ...)``. The rows
-another frame re-states while a pass runs are noted here, so the pass builds those rows
-again (:func:`note_frame`, :func:`note_restated`, :func:`note_subagent_rows`).
+another frame or an answer re-states while a pass runs are noted here, so the pass builds
+those rows again (:func:`note_answer`, :func:`note_frame`, :func:`note_restated`,
+:func:`note_subagent_rows`).
 The window after a pass is stretched by the pass's own time
 (:func:`pass_interval`).
 
@@ -37,6 +38,8 @@ from kiro_crew.dashboard.state import (
 )
 
 if TYPE_CHECKING:
+    from aiohttp import web
+
     from kiro_crew.dashboard.state import DashboardState
 
 logger = logging.getLogger("kiro_crew.dashboard.state")
@@ -188,8 +191,8 @@ def note_inline_pass(self: DashboardState, bare: list[dict] | None) -> None:
 
 
 def note_restated(self: DashboardState, keys: Iterable[str]) -> None:
-    """Rows a frame re-stated while a sliced pass runs: the pass builds them again."""
-    patched = self._slots_pass_patched
+    """Rows re-stated while a sliced pass runs: the pass builds them again."""
+    patched = getattr(self, "_slots_pass_patched", None)  # an answer's app may carry no slot list
     if patched is not None:
         patched.update(keys)
 
@@ -221,6 +224,16 @@ def note_frame(self: DashboardState, msg_type: str, data: Mapping[str, Any]) -> 
     if msg_type in _ROW_FRAMES or (msg_type == "chat_message" and data.get("role") in _ROW_ROLES):
         # A title names its chat in ``key``, every other frame in ``slot``.
         note_restated(self, (data.get("slot", data.get("key", "")),))
+
+
+async def note_answer(request: web.Request, response: web.StreamResponse) -> None:
+    """An answer on its way to a page (``on_response_prepare``): note the chat it changed.
+
+    The page has the change on its own row, and the next list is a window away.
+    """
+    slot = request.match_info.get("slot")
+    if slot and request.method not in ("GET", "HEAD") and response.status < 400:
+        note_restated(request.app["state"], (slot,))
 
 
 def note_subagent_rows(self: DashboardState, rows: list[dict[str, Any]]) -> None:

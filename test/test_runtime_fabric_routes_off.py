@@ -141,7 +141,7 @@ async def test_the_fabric_routes_are_unknown_paths_off(fabric):
 
 #: Registers main's route table in a fresh interpreter and prints what the fabric
 #: added there: the watch handler's module (loaded at its first request, so never
-#: here), and the worker-seed startup hook.
+#: here), the worker-seed startup hook, and the slot list's answer hook.
 _FRESH_REGISTER = """
 import sys
 from aiohttp import web
@@ -150,6 +150,7 @@ app = web.Application()
 server._register_mcp_routes(app)
 print("kiro_crew.dashboard.handlers.agent_ask_watch" in sys.modules)
 print(any(getattr(h, "__module__", "") == "kiro_crew.dashboard.quiet_workers" for h in app.on_startup))
+print(any(getattr(h, "__module__", "") == "kiro_crew.fabric_slots_push" for h in app.on_response_prepare))
 """
 
 
@@ -157,8 +158,8 @@ print(any(getattr(h, "__module__", "") == "kiro_crew.dashboard.quiet_workers" fo
 @pytest.mark.xdist_group(name="subprocess_spawn")
 def test_route_registration_imports_and_hooks_no_fabric_work_off(on, tmp_path):
     """Off, registering the table imports no fabric handler module and appends no
-    fabric startup hook: both are boot work main does not have. On, the watch route's
-    module is not imported either (``_deferred``): only the hook is added."""
+    fabric hook: both are boot work main does not have. On, the watch route's
+    module is not imported either (``_deferred``): only the hooks are added."""
     import os
     import subprocess
     import sys
@@ -176,4 +177,4 @@ def test_route_registration_imports_and_hooks_no_fabric_work_off(on, tmp_path):
         timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert res.returncode == 0, res.stderr
-    assert res.stdout.split() == ["False", str(on)]
+    assert res.stdout.split() == ["False", str(on), str(on)]

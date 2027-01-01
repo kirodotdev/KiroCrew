@@ -17,12 +17,16 @@ import asyncio
 import copy
 import gc
 import json
+import re
 import threading
 import warnings
+from types import SimpleNamespace
 from typing import Any, Callable
 from unittest.mock import MagicMock
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
 from runtime_fabric_fakes import Clock
 
 from kiro_crew import fabric_slots_push as slots_push_fabric
@@ -1202,3 +1206,116 @@ async def test_an_agents_own_frames_build_no_row_again(monkeypatch, built, clock
     state.broadcast_ws("tool_call", {"slot": "chat-0", "tool_call_id": "tc-1"})
     await _settle(state)
     assert built.count("chat-0") == 1 and len(built) == SLOTS
+
+
+async def _answer(
+    state: DashboardState, method: str, route: str, *, status: int = 200, slot: str = "chat-0"
+) -> None:
+    """The gateway's answer to a request about one chat, up to the first byte it would send.
+
+    The app carries the hooks the gateway's own registrar puts on it.
+    """
+    from kiro_crew.dashboard import server
+
+    registered, app = web.Application(), web.Application()
+    server._register_mcp_routes(registered)
+    app["state"] = state
+    app.on_response_prepare.extend(registered.on_response_prepare)
+    app.on_response_prepare.freeze()
+    path = f"/api/chat/slots/{slot}{route}"
+    request = make_mocked_request(method, path, app=app, match_info={"slot": slot})
+    await web.json_response({"ok": status < 400}, status=status).prepare(request)
+
+
+def _sets(field: str, picked: Any) -> Callable[[DashboardState, Any], None]:
+    return lambda _state, slot: setattr(slot, field, picked)
+
+
+def _pauses_slack(state: DashboardState, _slot: Any) -> None:
+    state.sessions.is_slack_paused = lambda _key: True  # type: ignore[method-assign]
+
+
+def _answers_the_approval(_state: DashboardState, slot: Any) -> None:
+    slot._approval_futures["tc-1"].set_result("allow")
+
+
+#: What a person changes on one chat: the request, what it changes, the row's field.
+_OWN_CHANGES = {
+    "color": ("PATCH", "/color", _sets("color_index", 7), "color_index"),
+    "model": ("POST", "/model", _sets("model", "auto"), "model"),
+    "effort": ("POST", "/reasoning-effort", _sets("reasoning_effort", "high"), "reasoning_effort"),
+    "agent": ("POST", "/agent", _sets("agent", "kirocrew-plan"), "agent"),
+    "project": ("POST", "/project", _sets("project", "/work/app"), "project"),
+    "chips": ("PATCH", "/source-links-off", _sets("source_links_off", True), "source_links_off"),
+    "channel-link": ("POST", "/slack-pause", _pauses_slack, "links"),
+    "approval": ("POST", "/approve", _answers_the_approval, "pending_approval"),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "method, route, change, field", list(_OWN_CHANGES.values()), ids=list(_OWN_CHANGES)
+)
+async def test_the_list_never_undoes_a_change_the_person_made_while_it_was_built(
+    monkeypatch, built, clock, method, route, change, field
+):
+    """The page shows the change at once, and the next list is a window away."""
+    state = _state(monkeypatch, built, clock)
+    sent = _sent(monkeypatch, state)
+    state.register_ws(_Ws("owner"), owner=True)
+    slot = state._slots["chat-0"]
+    slot._slack_thread_ts, slot._slack_channel = "1700000000.000100", "C0123456789"
+    slot._approval_futures["tc-1"] = asyncio.get_running_loop().create_future()
+    older = state.serialize_slot(slot)
+    built.clear()
+    _sliced(state)
+    state._slots_broadcast_last = -1e9
+    state.push_slots_update()
+    await _to_first_slice()
+    assert "chat-0" in built, "the pass has not built chat-0 yet"
+    change(state, slot)
+    state.push_slots_update()
+    await _answer(state, method, route)
+    newer = state.serialize_slot(slot)
+    assert newer[field] != older[field], "the change moved no field"
+    await _settle(state)
+    assert _slots_lists(sent)[0]["data"][0][field] == newer[field]
+
+
+@pytest.mark.asyncio
+async def test_a_read_and_a_refused_change_build_no_row_again(monkeypatch, built, clock):
+    """An open chat is read all the time, and a refused request changed nothing."""
+    state = _state(monkeypatch, built, clock)
+    _sent(monkeypatch, state)
+    state.register_ws(_Ws("owner"), owner=True)
+    _sliced(state)
+    state._slots_broadcast_last = -1e9
+    state.push_slots_update()
+    await _to_first_slice()
+    assert "chat-0" in built, "the pass has not built chat-0 yet"
+    await _answer(state, "GET", "")
+    await _answer(state, "PATCH", "/color", status=403)
+    await _settle(state)
+    assert built.count("chat-0") == 1 and len(built) == SLOTS
+
+
+@pytest.mark.asyncio
+async def test_an_answer_leaves_whatever_state_its_app_carries() -> None:
+    """Every app that registers the gateway's table has the hook, with a slot list or without."""
+    await _answer(SimpleNamespace(), "POST", "/model")  # type: ignore[arg-type]
+
+
+def test_every_route_that_changes_one_chat_names_it_slot() -> None:
+    """``note_answer`` finds the chat by that name, and the first route that matches answers."""
+    from test_dashboard_route_table import _slice_routes
+
+    from kiro_crew.dashboard import routes
+
+    first: dict[tuple[str, str], str] = {}
+    for part in ("../server_runtime/mcp_routes", *routes.REGISTRAR_NAMES):
+        for method, path in _slice_routes(part):
+            named = re.fullmatch(r"/api/chat/slots/\{(\w+)\}(.*)", path)
+            if named and method != "GET":
+                first.setdefault((method, named[2]), named[1])
+    assert set(first.values()) == {"slot"}
+    assert {(method, route) for method, route, *_ in _OWN_CHANGES.values()} <= set(first)
