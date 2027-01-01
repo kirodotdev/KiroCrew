@@ -1,7 +1,7 @@
 """A second reading of a shell line, with each word the shell fills in kept in its command.
 
 :func:`shell_commands.read_commands` ends a command's words at an unquoted ``$(…)``,
-``<(…)``, ``>(…)`` or backtick span (#31979), and readers depend on that. This gives the
+``<(…)``, ``>(…)`` or backtick span, and its readers depend on that. This gives the
 line again with each such span as one plain word, so a check can read the words after it
 beside the program they belong to. It is for a check that says yes when either reading
 does: it adds to what the first reading finds and takes nothing away.
