@@ -122,43 +122,44 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         maybe_pin,
     )
     from kiro_crew.dashboard.handlers.cron_lesson_supersede import (  # noqa: F401
-        _CLI_FLAG_RE,
-        _CODE_SPAN_RE,
+        _ASCII_PROSE_PUNCT,
+        _CJK_SEPARATOR_PUNCT,
+        _CLOSE_BOUNDARY_CHARS,
         _CONTRADICTION_MODEL,
         _CONTRADICTION_NOTICE_CAP,
         _CONTRADICTION_NOTICES,
         _CONTRADICTION_NOTICES_DROPPED,
         _CONTRADICTION_PROMPT,
         _CONTRADICTION_TIMEOUT,
+        _LIST_MARKER_RE,
+        _OPEN_BOUNDARY_CHARS,
         _PAIRED_DELIMITERS,
         _PLACEHOLDER_SITUATIONS,
+        _PROSE_CLOSE_DELIMS,
+        _PROSE_EMPHASIS_PATTERNS,
         _TERMINAL_SENTENCE_PUNCT,
-        _WHITESPACE_RE,
         LESSON_SWEPT_KIND,
         _action_comparison_key,
         _candidate_sweepable_source,
         _classify_contradiction,
         _contradiction_verdict,
         _has_word_boundary,
-        _is_spaced_word_char,
-        _is_unspaced_script_char,
+        _is_word_char,
         _lesson_sweep_notice_shown,
-        _matches_strict_case,
         _normalize_verdict_text,
-        _prepare_quote_text,
         _quote_in_rule,
         _record_contradiction_notice,
+        _render_action_markdown,
         _resolve_and_supersede,
         _resolve_contradictions,
         _show_removal_in_saving_chat,
         _situation_key,
-        _strict_case_positions,
         _strip_invisible_nfc,
         _strip_outer_punctuation,
+        _strip_prose_emphasis,
         _take_contradiction_notices,
         _unique_key_object,
         _unwrap_paired_backticks,
-        _unwrap_paired_delimiters,
         _verdict_words,
     )
     from kiro_crew.dashboard.handlers.cron_lessons import (  # noqa: F401
@@ -233,6 +234,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import (  # noqa: F401
         model_registry,
+    )
+    from kiro_crew.cjk_script import (  # noqa: F401
+        is_cjk_char,
     )
     from kiro_crew.config.fields import _coerce_bool  # noqa: F401
     from kiro_crew.config.loader import (  # noqa: F401

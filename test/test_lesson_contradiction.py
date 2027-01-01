@@ -48,7 +48,7 @@ _CRON_LOGGER = "kiro_crew.dashboard.handlers.cron"
 #: A contradiction verdict in the prompt's full JSON shape; a bare verdict keeps the lesson.
 _CONTRADICTS = (
     '{"verdict": "CONTRADICTORY", "situation": "formatting a file", '
-    '"old": "use X format", "new": "do not use X format"}'
+    '"old": "Use X format", "new": "Do NOT use X format"}'
 )
 
 

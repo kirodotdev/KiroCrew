@@ -18,7 +18,7 @@ from kiro_crew.dashboard.handlers.cron import (
 )
 
 _OLD_RULE = "Always use X format when writing reports."
-_NEW_RULE = "Do not use X format when writing reports."
+_NEW_RULE = "Please do not use X format when writing reports."
 
 
 def _reply(situation="formatting a file", old="use X format", new="do not use X format"):
@@ -36,6 +36,8 @@ def _reply(situation="formatting a file", old="use X format", new="do not use X 
         ("run tests.", "run tests"),
         ("run tests!", "run tests."),
         ("`pytest`", "pytest"),
+        ("- Run `pytest`", "Run pytest"),
+        ("- [x] **Run** `pytest`.", "Run pytest"),
         ('"run tests"', "run tests"),
         ("(use X format)", "use X format"),
         ("\u300crun tests\u300d", "run tests"),
@@ -49,6 +51,8 @@ def _reply(situation="formatting a file", old="use X format", new="do not use X 
         "trailing-period",
         "different-terminal-punctuation",
         "backtick-wrapped-vs-bare",
+        "checklist-bullet-and-inline-code",
+        "checkbox-emphasis-and-code",
         "double-quoted-vs-bare",
         "parenthesized-vs-bare",
         "corner-bracketed-vs-bare",
@@ -58,8 +62,8 @@ def test_old_equal_to_new_keeps(old, new):
     assert (
         _contradiction_verdict(
             _reply(old=old, new=new),
-            'Always use X format (use X format) when writing reports. Before release, "run tests". Run tests! \u300crun tests\u300d Run `pytest`.',
-            "Do not use X format when writing reports. For release builds, run tests before packaging. Run tests. Run pytest.",
+            'Always use X format (use X format) when writing reports. Before release, "run tests". Run tests! \u300crun tests\u300d - Run `pytest` - [x] **Run** `pytest`.',
+            "Please do not use X format when writing reports. For release builds, run tests before packaging. Run tests. Run pytest.",
         )
         == "KEEP"
     )
@@ -188,6 +192,42 @@ def test_korean_mid_word_quote_dropping_negation_keeps():
             "a b.csv",
             "Never load `a b.csv`",
         ),
+        (
+            "Load `a b.csv` from fixtures.",
+            "Never load `a  b.csv` from fixtures.",
+            "a  b.csv",
+            "Never load `a  b.csv`",
+        ),
+        (
+            "Run ``SELECT * FROM `Ledger` `` daily.",
+            "Never read `ledger`.",
+            "ledger",
+            "Never read `ledger`",
+        ),
+        (
+            "Always use --tlsv1.2 for upstream TLS.",
+            "Never use --tlsv1 for upstream TLS.",
+            "Always use --tlsv1",
+            "Never use --tlsv1",
+        ),
+        (
+            "Put `!dist/` as the final gitignore pattern.",
+            "Never put `dist/` in gitignore.",
+            "dist/",
+            "Never put `dist/`",
+        ),
+        (
+            "Keep backups for \u0f21\u0f24 days.",
+            "Never keep backups for \u0f24 days.",
+            "\u0f24 days",
+            "Never keep backups for \u0f24 days",
+        ),
+        (
+            "Always ignore `dist?` artifacts.",
+            "Never ignore `dist` artifacts.",
+            "dist",
+            "Never ignore `dist`",
+        ),
     ],
     ids=[
         "backtick-flag-case",
@@ -197,6 +237,12 @@ def test_korean_mid_word_quote_dropping_negation_keeps():
         "prefix-flag-hyphen-boundary",
         "unquoted-code-span-case",
         "code-span-internal-spaces",
+        "bare-double-space-vs-single-space-code-span",
+        "nested-backtick-sql-identifier-case",
+        "dotted-flag-version-truncation",
+        "leading-negation-dropped",
+        "tibetan-digit-truncation",
+        "trailing-glob-operator-dropped-inside-code-span",
     ],
 )
 def test_mismatched_command_literal_case_or_flag_boundary_keeps(
@@ -204,6 +250,22 @@ def test_mismatched_command_literal_case_or_flag_boundary_keeps(
 ):
     reply = _reply(situation="branch cleanup", old=old_quote, new=new_quote)
     assert _contradiction_verdict(reply, old_rule, new_rule) == "KEEP"
+
+
+def test_code_span_trailing_operator_difference_still_contradicts():
+    reply = _reply(
+        situation="final gitignore pattern",
+        old="`dist?`",
+        new="`dist`",
+    )
+    assert (
+        _contradiction_verdict(
+            reply,
+            "Ignore `dist?` in gitignore.",
+            "Ignore `dist` in gitignore.",
+        )
+        == "CONTRADICTORY"
+    )
 
 
 def test_leading_operator_difference_still_contradicts():
@@ -269,9 +331,25 @@ def test_real_conflict_is_still_contradictory():
     assert _contradiction_verdict(_reply(), _OLD_RULE, _NEW_RULE) == "CONTRADICTORY"
 
 
-def test_folded_whitespace_and_case_quotes_still_match():
+def test_recased_or_space_altered_quote_keeps():
     reply = _reply(old="  Use\nX\tFORMAT ", new="DO\tnot   use x format")
-    assert _contradiction_verdict(reply, _OLD_RULE, _NEW_RULE) == "CONTRADICTORY"
+    assert _contradiction_verdict(reply, _OLD_RULE, _NEW_RULE) == "KEEP"
+
+
+def test_turkish_dotted_i_outside_quote_still_matches_verbatim_quote():
+    reply = _reply(
+        situation="Istanbul backup policy",
+        old="enable backups",
+        new="Disable backups",
+    )
+    assert (
+        _contradiction_verdict(
+            reply,
+            "For \u0130stanbul, enable backups.",
+            "Disable backups there.",
+        )
+        == "CONTRADICTORY"
+    )
 
 
 def test_fenced_json_reply_still_parsed():

@@ -18,6 +18,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.cjk_script import is_cjk_char
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers._shared import _redact_memory_field
 from kiro_crew.dashboard.handlers.cron_shared import _sel
@@ -274,12 +275,18 @@ def _contradiction_verdict(text: str, old_rule: str, new_rule: str) -> str:
     return "KEEP"
 
 
-_CODE_SPAN_RE = re.compile(r"(`+)([^`]+?)\1")
-_CLI_FLAG_RE = re.compile(
-    r"(?<![\w-])(?:--?[A-Za-z][A-Za-z0-9_-]*|\+[A-Za-z][A-Za-z0-9_-]*)(?![A-Za-z0-9_-])"
+_LIST_MARKER_RE = re.compile(r"^(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ x]\]\s+)?")
+_PROSE_EMPHASIS_PATTERNS = (
+    re.compile(r"(?<!\w)\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\w)"),
+    re.compile(r"(?<!\w)(?<!\*)\*(?!\*)(?=\S)(.+?)(?<=\S)(?<!\*)\*(?!\*)(?!\w)"),
+    re.compile(r"(?<!\w)(?<!_)_(?!_)(?=\S)(.+?)(?<=\S)(?<!_)_(?!_)(?!\w)"),
 )
-_WHITESPACE_RE = re.compile(r"\s+")
 _TERMINAL_SENTENCE_PUNCT = ".,:;!?\u2026\u3002\uff01\uff1f "
+_OPEN_BOUNDARY_CHARS = frozenset("(\"'[{<`\u00ab\u300c\u300e\uff08\u3010\u300a\u3008\u201c\u2018")
+_CLOSE_BOUNDARY_CHARS = frozenset(")\"']}>`\u00bb\u300d\u300f\uff09\u3011\u300b\u3009\u201d\u2019")
+_PROSE_CLOSE_DELIMS = _CLOSE_BOUNDARY_CHARS - {"`"}
+_CJK_SEPARATOR_PUNCT = frozenset("\uff0c\u3002\uff1b\uff1a\uff01\uff1f\u3001")
+_ASCII_PROSE_PUNCT = frozenset(".,:;!?\u2026")
 _PAIRED_DELIMITERS = (
     ('"', '"'),
     ("'", "'"),
@@ -301,8 +308,8 @@ def _strip_invisible_nfc(value: str) -> str:
         "",
         "".join(
             ch
-            for ch in value
-            if ch in (" ", "\t", "\n", "\r") or unicodedata.category(ch)[0] != "C"
+            for ch in value.replace("\r\n", "\n").replace("\r", "\n")
+            if ch in (" ", "\t", "\n") or unicodedata.category(ch)[0] != "C"
         ),
     )
     return unicodedata.normalize("NFC", cleaned)
@@ -353,20 +360,56 @@ def _unwrap_paired_backticks(value: str) -> str:
     return s
 
 
-def _unwrap_paired_delimiters(value: str) -> str:
-    """Remove matching outer backticks, quotes, or brackets around the whole string."""
+def _strip_prose_emphasis(text: str) -> str:
+    """Strip paired Markdown emphasis markers in prose while leaving identifiers intact."""
     prev = None
-    cur = value.strip()
+    cur = text
     while cur != prev:
         prev = cur
-        cur = _unwrap_paired_backticks(cur)
-        for open_d, close_d in _PAIRED_DELIMITERS:
-            if len(cur) > 2 and cur.startswith(open_d) and cur.endswith(close_d):
-                inner = cur[1:-1]
-                if close_d not in inner:
-                    cur = inner.strip()
-                    break
+        for pattern in _PROSE_EMPHASIS_PATTERNS:
+            cur = pattern.sub(r"\1", cur)
     return cur
+
+
+def _render_action_markdown(value: str) -> str:
+    """Render inline Markdown formatting while preserving operators/punctuation inside code spans."""
+    out: list[str] = []
+    pos = 0
+    n = len(value)
+    while pos < n:
+        tick = value.find("`", pos)
+        if tick == -1:
+            out.append(_strip_prose_emphasis(value[pos:]))
+            break
+        if tick > pos:
+            out.append(_strip_prose_emphasis(value[pos:tick]))
+        end_open = tick
+        while end_open < n and value[end_open] == "`":
+            end_open += 1
+        ticks = end_open - tick
+        scan = end_open
+        close_start = -1
+        while scan < n:
+            if value[scan] != "`":
+                scan += 1
+                continue
+            run_end = scan
+            while run_end < n and value[run_end] == "`":
+                run_end += 1
+            if run_end - scan == ticks:
+                close_start = scan
+                break
+            scan = run_end
+        if close_start == -1:
+            out.append(value[tick:end_open])
+            pos = end_open
+            continue
+        inner = value[end_open:close_start]
+        if len(inner) >= 2 and inner.startswith(" ") and inner.endswith(" ") and inner.strip(" "):
+            inner = inner[1:-1]
+        out.append(inner)
+        pos = close_start + ticks
+    return " ".join("".join(out).split())
 
 
 def _situation_key(value: str) -> str:
@@ -380,152 +423,95 @@ def _situation_key(value: str) -> str:
 
 
 def _action_comparison_key(value: str) -> str:
-    """Normalized action quote for equality checking, preserving leading operators like ``!``."""
+    """Normalized displayed action for equality checking.
+
+    Strips Markdown list markers, outer paired prose delimiters, terminal prose
+    punctuation (outside code spans), inline code delimiters, and paired prose
+    emphasis, while preserving operators and punctuation inside code spans.
+    """
     prev = None
     cur = _verdict_words(value)
     while cur != prev:
         prev = cur
-        cur = _unwrap_paired_delimiters(cur).rstrip(_TERMINAL_SENTENCE_PUNCT).strip()
-    if not _strip_outer_punctuation(cur):
+        cur = _LIST_MARKER_RE.sub("", cur).strip()
+        for open_d, close_d in _PAIRED_DELIMITERS:
+            if len(cur) > 2 and cur.startswith(open_d) and cur.endswith(close_d):
+                inner = cur[1:-1]
+                if close_d not in inner:
+                    cur = inner.strip()
+                    break
+        cur = cur.rstrip(_TERMINAL_SENTENCE_PUNCT).strip()
+    rendered = _render_action_markdown(cur)
+    if not _strip_outer_punctuation(rendered):
         return ""
-    return cur
+    return rendered
 
 
-def _prepare_quote_text(value: str) -> tuple[str, list[tuple[int, int]]]:
-    """Normalize *value* for source matching while keeping code-span case and spaces verbatim.
-
-    Returns ``(normalized_text, code_spans)`` where ``code_spans`` holds ``(start, end)``
-    character offsets of every backtick code span in ``normalized_text``.
-    """
-    cleaned = _strip_invisible_nfc(value).strip()
-    if not cleaned:
-        return "", []
-    parts: list[str] = []
-    code_spans: list[tuple[int, int]] = []
-    pos = 0
-    out_len = 0
-    for match in _CODE_SPAN_RE.finditer(cleaned):
-        if match.start() > pos:
-            prose = _WHITESPACE_RE.sub(" ", cleaned[pos : match.start()])
-            if not parts:
-                prose = prose.lstrip(" ")
-            parts.append(prose)
-            out_len += len(prose)
-        span_text = match.group(0)
-        code_spans.append((out_len, out_len + len(span_text)))
-        parts.append(span_text)
-        out_len += len(span_text)
-        pos = match.end()
-    if pos < len(cleaned):
-        prose = _WHITESPACE_RE.sub(" ", cleaned[pos:])
-        if not parts:
-            prose = prose.lstrip(" ")
-        prose = prose.rstrip(" ")
-        parts.append(prose)
-    return "".join(parts), code_spans
+def _is_word_char(ch: str) -> bool:
+    """Whether *ch* is an identifier/word character (letter, number, mark, or underscore)."""
+    return ch == "_" or unicodedata.category(ch)[0] in ("L", "N", "M")
 
 
-def _is_unspaced_script_char(ch: str) -> bool:
-    """Scripts that do not separate words with spaces (Han, Kana, Thai, Lao, Myanmar, Khmer, Tibetan)."""
-    cp = ord(ch)
-    return (
-        0x3040 <= cp <= 0x312F  # Hiragana, Katakana, Bopomofo
-        or 0x31A0 <= cp <= 0x31FF  # Bopomofo Extended, Katakana Phonetic Extensions
-        or 0x3400 <= cp <= 0x4DBF  # CJK Unified Ideographs Extension A
-        or 0x4E00 <= cp <= 0x9FFF  # CJK Unified Ideographs
-        or 0xF900 <= cp <= 0xFAFF  # CJK Compatibility Ideographs
-        or 0xFF66 <= cp <= 0xFF9F  # Halfwidth Katakana
-        or 0x20000 <= cp <= 0x323AF  # CJK Extensions B-I
-        or 0x0E00 <= cp <= 0x0FFF  # Thai, Lao, Tibetan
-        or 0x1000 <= cp <= 0x109F  # Myanmar
-        or 0x1780 <= cp <= 0x17FF  # Khmer
-    )
-
-
-def _is_spaced_word_char(ch: str) -> bool:
-    """Whether *ch* joins adjacent characters inside a space-delimited word (including Hangul)."""
-    if ch == "_":
-        return True
-    if unicodedata.category(ch)[0] not in ("L", "N", "M"):
-        return False
-    return not _is_unspaced_script_char(ch)
-
-
-def _has_word_boundary(rule: str, start: int, end: int, flag_spans: list[tuple[int, int]]) -> bool:
-    """Whether ``rule[start:end]`` avoids cutting through a word or recognized CLI flag."""
+def _has_word_boundary(rule: str, start: int, end: int) -> bool:
+    """Whether ``rule[start:end]`` sits on clean token boundaries in *rule*."""
     if start > 0:
         left, first = rule[start - 1], rule[start]
-        if (_is_spaced_word_char(left) and _is_spaced_word_char(first)) or (
-            left == "-" and first == "-"
-        ):
+        if left.isspace() or left in _CJK_SEPARATOR_PUNCT:
+            pass
+        elif left in _OPEN_BOUNDARY_CHARS:
+            if (
+                left == "'"
+                and start >= 2
+                and _is_word_char(rule[start - 2])
+                and _is_word_char(first)
+            ):
+                return False
+        elif is_cjk_char(left) and is_cjk_char(first):
+            pass
+        else:
             return False
+
     if end < len(rule):
         last, right = rule[end - 1], rule[end]
-        if (_is_spaced_word_char(last) and _is_spaced_word_char(right)) or (
-            last == "-" and right == "-"
-        ):
+        if right.isspace() or right in _CJK_SEPARATOR_PUNCT:
+            pass
+        elif right in _CLOSE_BOUNDARY_CHARS:
+            if (
+                right == "'"
+                and end + 1 < len(rule)
+                and _is_word_char(last)
+                and _is_word_char(rule[end + 1])
+            ):
+                return False
+        elif is_cjk_char(last) and is_cjk_char(right):
+            pass
+        elif right in _ASCII_PROSE_PUNCT:
+            nxt = rule[end + 1] if end + 1 < len(rule) else ""
+            if nxt and not (
+                nxt.isspace()
+                or nxt in _PROSE_CLOSE_DELIMS
+                or nxt in _ASCII_PROSE_PUNCT
+                or nxt in _CJK_SEPARATOR_PUNCT
+            ):
+                return False
+        else:
             return False
-    return all(
-        not (f_start < start < f_end or f_start < end < f_end) for f_start, f_end in flag_spans
-    )
 
-
-def _strict_case_positions(
-    code_spans: list[tuple[int, int]], flag_spans: list[tuple[int, int]]
-) -> set[int]:
-    """Character indices in normalized text that must match with exact case."""
-    positions: set[int] = set()
-    for s, e in code_spans:
-        positions.update(range(s, e))
-    for s, e in flag_spans:
-        positions.update(range(s, e))
-    return positions
-
-
-def _matches_strict_case(
-    rule_raw: str,
-    quote_raw: str,
-    start: int,
-    rule_strict: set[int],
-    quote_strict: set[int],
-) -> bool:
-    """Verify exact case on any position inside a source/quote code span or CLI flag."""
-    for offset, qch in enumerate(quote_raw):
-        r_idx = start + offset
-        if (r_idx in rule_strict or offset in quote_strict) and rule_raw[r_idx] != qch:
-            return False
     return True
 
 
 def _quote_in_rule(quote: str, rule: str) -> bool:
-    """Whether *quote* appears in *rule* on valid word/flag boundaries with literal case preserved."""
-    quote_raw, quote_codes = _prepare_quote_text(quote)
-    rule_raw, rule_codes = _prepare_quote_text(rule)
-    if not quote_raw or not rule_raw:
+    """Whether *quote* appears verbatim in *rule* on clean token boundaries."""
+    quote_clean = _strip_invisible_nfc(quote).strip()
+    rule_clean = _strip_invisible_nfc(rule).strip()
+    if not quote_clean or not rule_clean:
         return False
-    rule_flags = [m.span() for m in _CLI_FLAG_RE.finditer(rule_raw)]
-    quote_flags = [m.span() for m in _CLI_FLAG_RE.finditer(quote_raw)]
-    rule_strict = _strict_case_positions(rule_codes, rule_flags)
-    quote_strict = _strict_case_positions(quote_codes, quote_flags)
-
-    # Fold with 1:1 lower() when length-preserving so offsets stay aligned with rule_raw;
-    # fall back to exact matching if a character expands under case folding.
-    rule_lower = rule_raw.lower()
-    quote_lower = quote_raw.lower()
-    if len(rule_lower) != len(rule_raw) or len(quote_lower) != len(quote_raw):
-        rule_search, quote_search = rule_raw, quote_raw
-    else:
-        rule_search, quote_search = rule_lower, quote_lower
-
     pos = 0
     while True:
-        idx = rule_search.find(quote_search, pos)
+        idx = rule_clean.find(quote_clean, pos)
         if idx == -1:
             return False
-        end = idx + len(quote_search)
-        if _has_word_boundary(rule_raw, idx, end, rule_flags) and _matches_strict_case(
-            rule_raw, quote_raw, idx, rule_strict, quote_strict
-        ):
+        if _has_word_boundary(rule_clean, idx, idx + len(quote_clean)):
             return True
         pos = idx + 1
 
