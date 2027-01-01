@@ -398,17 +398,33 @@ def is_under(path, root):
     return target == base or target.startswith(base.rstrip("\\/") + os.sep)
 
 
-def is_inside_entry(path, root, strict=False, *, match_absent=True):
-    """:func:`is_under`, where the folder on *path*'s way whose name folds to *root*'s
-    must also be *root* itself: a case-sensitive folder can hold ``Hooks`` and
-    ``hooks`` side by side, and only one of them is *root*. A hide rule keeps
-    :func:`is_under`, so a name that folds to a hidden one is hidden too.
+def _absent(path):
+    """Whether nothing is at *path*; an entry that cannot be read is there."""
+    try:
+        os.lstat(path)
+    except OSError as exc:
+        return isinstance(exc, (FileNotFoundError, NotADirectoryError))
+    return False
 
-    shortcut: while either name does not exist yet, its folded name alone decides, as
-    in :func:`is_under`; enough where a wrong yes only makes the mask stricter. A caller
-    that leaves something off the mask on a yes passes *strict*: two names spelled
-    differently, of which one exists, are then two entries. Before creating a folder,
-    pass ``match_absent=False`` to distinguish the spellings even when both are absent.
+
+def _same_entry(one, other, stat, strict=True, match_absent=True):
+    """Whether *stat* shows one entry; if it cannot tell, *strict* says no."""
+    try:
+        left, right = stat(one), stat(other)
+        if left.st_ino and right.st_ino:
+            return os.path.samestat(left, right)
+        # Windows can return ID 0 for an entry it cannot open.
+    except OSError:
+        pass
+    return not strict or (match_absent and _absent(one) and _absent(other))
+
+
+def is_inside_entry(path, root, strict=False, *, match_absent=True):
+    """Compare the ancestor whose name folds to *root* with *root* itself.
+
+    shortcut: an unreadable ID uses the folded name where a match only restricts access.
+    Other callers pass *strict*. Before creating a folder, pass ``match_absent=False``
+    to keep two absent spellings distinct too.
     """
     if not is_under(path, root):
         return False
@@ -418,50 +434,20 @@ def is_inside_entry(path, root, strict=False, *, match_absent=True):
         if os.path.dirname(head) == head:
             return True
         head = os.path.dirname(head)
-    try:
-        same = os.path.samefile(head, base)
-        if same and strict and not os.stat(head).st_ino:
-            # Python answers 0 for an entry Windows does not let it open.
-            raise OSError(0, "no file ID")
-        return same
-    except OSError:
-        if strict and head != base:
-            return match_absent and not (os.path.lexists(head) or os.path.lexists(base))
-        return True
+    return head == base or _same_entry(head, base, os.stat, strict, match_absent)
 
 
 def is_entry(path, named):
-    """Whether *path* is the entry *named* itself, and not its case sibling.
-
-    Each part the two spell differently must be one entry, a link not followed: a link
-    to its case sibling is not that sibling. Two parts that both do not exist match, and
-    a part whose file ID cannot be read does not.
-    """
+    """Compare every differently spelled component without following its final link.
+    The caller has found *path*, so a name that is gone by now is not a match."""
     if os.path.normcase(path) != os.path.normcase(named):
         return False
-
-    def entry_stat(name):
-        try:
-            return os.lstat(name)
-        except FileNotFoundError:
-            return None
-
     path, named = os.path.normpath(path), os.path.normpath(named)
-    while path != named:
+    while path != named and path != os.path.dirname(path):
         parent, leaf = os.path.split(path)
         other_parent, other_leaf = os.path.split(named)
-        if leaf != other_leaf or path == parent:
-            try:
-                one, other = entry_stat(path), entry_stat(named)
-            except OSError:
-                return False
-            if one is None or other is None:
-                if one is not other:
-                    return False
-            elif not one.st_ino or not os.path.samestat(one, other):
-                return False
-        if path == parent:
-            break
+        if leaf != other_leaf and not _same_entry(path, named, os.lstat, match_absent=False):
+            return False
         path, named = parent, other_parent
     return True
 
@@ -1011,11 +997,12 @@ class Mask:
             "kiro_home": [os.path.normpath(p) for p in self._plan.get("kiro_home", [])],
         }
 
-    def _holds_policy_file(self, folder):
-        """Whether an existing policy file is *folder* or in it."""
-        return any(
+    def _check_policy_files(self, folder):
+        if any(
             os.path.lexists(path) and is_inside_entry(path, folder) for path in self._ceiling_paths
-        )
+        ):
+            reason = "a folder the harness writes holds a governance policy file"
+            raise Refusal(f"{reason}; the harness was not started")
 
     def apply(self, user):
         """Label everything once, before the harness starts. Raises :class:`Refusal`."""
@@ -1044,11 +1031,10 @@ class Mask:
             )
             if not reason and any(is_under(folder, hidden) for hidden in self._hide):
                 reason = "a folder the harness writes is on the credential mask"
-            if not reason and self._holds_policy_file(folder):
-                reason = "a folder the harness writes holds a governance policy file"
             if reason:
                 # No path: a state folder's location can come from the environment.
                 raise Refusal(f"{reason}; the harness was not started")
+            self._check_policy_files(folder)
         self._read_exposed()
         try:
             for folder in self._plan.get("grant", []):
@@ -1465,8 +1451,7 @@ class Mask:
             )
             if reason:
                 raise OSError(0, reason)
-            if self._holds_policy_file(real):
-                raise OSError(0, "the folder holds a governance policy file")
+            self._check_policy_files(real)
             if not self._walk(folder, self._write_label, lambda _entry, _error: None):
                 raise OSError(_ERROR_PATH_NOT_FOUND, "the folder is a link")
         finally:
@@ -1913,7 +1898,7 @@ def _own_temp(mask, environ):
     a folder of its own, removed when it exits.
     """
     current = environ.get("TEMP", "")
-    if current and any(is_inside_entry(current, folder) for folder in mask.write_folders()):
+    if current and any(is_inside_entry(current, folder, True) for folder in mask.write_folders()):
         return None
     return tempfile.mkdtemp(prefix="kirocrew-mask-")
 
