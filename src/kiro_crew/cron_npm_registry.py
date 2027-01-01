@@ -62,6 +62,9 @@ COPY_NAME = "npmrc-registry"
 # Guards the gateway's memory against a huge file planted at ~/.npmrc; a real one is a
 # few hundred bytes. Past it the job simply gets no copy (today's behaviour).
 _MAX_BYTES = 1 << 20
+# A key or value longer than this is skipped before any pattern runs on it, so one long
+# line cannot make the gateway's regex checks slow. A real registry line is far shorter.
+_MAX_FIELD = 2048
 
 _SCOPE_KEY = re.compile(r"@[a-z0-9][a-z0-9._~-]*:registry", re.IGNORECASE)
 # Keys npm treats as credentials, per registry (``//host/path/:<suffix>``) or top level.
@@ -244,22 +247,32 @@ def _keylike_segment(path: str) -> bool:
     return False
 
 
+def _short(key: str, value: str) -> bool:
+    return len(key) <= _MAX_FIELD and len(value) <= _MAX_FIELD
+
+
 def registry_lines(text: str, env: Mapping[str, str]) -> list[str]:
     """The ``key="value"`` lines of *text* that may reach a job's npm (see the module doc)."""
-    pairs = [(_expand(k, env) or k, v) for k, v in _parse(text)]
-    auth_hosts, auth_everywhere = _auth_hosts(pairs)
-    secrets = _secrets(pairs, env)
-    needs_more = any(key.lower() in _MIRROR_NEEDS for key, _value in pairs)
+    pairs = [(_expand(k, env) or k, v) if _short(k, v) else (k, v) for k, v in _parse(text)]
+    kept = [(k, v) for k, v in pairs if _short(k, v)]
+    auth_hosts, auth_everywhere = _auth_hosts(kept)
+    # A skipped line may be a long sign-in, so it counts as auth for every host.
+    auth_everywhere = auth_everywhere or len(kept) < len(pairs)
+    secrets = _secrets(kept, env)
+    needs_more = any(key.lower() in _MIRROR_NEEDS for key, _value in kept)
     chosen: dict[str, str] = {}
     for key, value in pairs:  # a later duplicate replaces an earlier one, as in npm
         plain = key == "registry"
         if not plain and not _SCOPE_KEY.fullmatch(key):
             continue
         chosen.pop(key, None)
+        if not _short(key, value):
+            continue
         expanded = _expand(value, env)
         # npm expands the copy again, so an escaped ``\${VAR}`` left in it would turn into
-        # the variable's value in the child: a URL still holding ``${`` is dropped.
-        if expanded is None or "${" in expanded:
+        # the variable's value in the child: a URL still holding ``${`` is dropped. A job's
+        # env can make the value long, so the bound is checked again after expansion.
+        if expanded is None or "${" in expanded or len(expanded) > _MAX_FIELD:
             continue
         if any(ch.isspace() or ord(ch) < 0x20 for ch in expanded):
             continue

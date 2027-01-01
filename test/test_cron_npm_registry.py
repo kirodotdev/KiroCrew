@@ -132,6 +132,27 @@ def test_a_plain_registry_that_needs_more_settings_is_not_passed(
     assert text == line("@acme:registry", "https://acme.example.test/")
 
 
+LONG_URL = "https://long.example.test/" + "a" * 4096 + "/"
+
+
+def test_a_very_long_line_is_skipped_and_the_others_are_kept(home, scratch, caplog) -> None:
+    npmrc = (
+        f"registry={MIRROR}\n"
+        "@long:registry=https://short.example.test/\n"
+        f"@long:registry={LONG_URL}\n"  # npm takes this later one, so neither is copied
+        "@acme:registry=https://acme.example.test/\n"
+    )
+    text, _env = _run(home, scratch, npmrc, caplog)
+    # The skipped line may be a long sign-in, so the plain registry stays out too.
+    assert text == line("@acme:registry", "https://acme.example.test/")
+
+
+def test_a_value_made_long_by_the_job_env_is_skipped(home, scratch, caplog) -> None:
+    npmrc = "@long:registry=${R}\n@acme:registry=https://acme.example.test/\n"
+    text, _env = _run(home, scratch, npmrc, caplog, env={"R": LONG_URL})
+    assert text == line("@acme:registry", "https://acme.example.test/")
+
+
 def test_scope_is_always_passed_without_its_sign_in_and_logged(home, scratch, caplog) -> None:
     npmrc = (
         f"@acme:registry=https://me:{TOKEN}@private.example.test/npm/\n"
