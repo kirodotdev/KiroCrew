@@ -1,5 +1,6 @@
 # A Bot's Sessions tab opens a session from its recap, and a session with no report shows the task the Bot last gave it
 
+Summary: On a Bot's Sessions tab a row click still expands the recap in place; the opened recap has a button that opens the session in the chat view ("Reopen session" for a closed one); a session with no report, or with no work item, shows a bounded excerpt of the latest message the Bot sent to that worker in place of "No report yet" (supersedes, in part, the crew-log-only recap of the 2026-11-03 Sessions tab entry).
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-11-12
 Supersedes: 2026-11-03-a-crewmates-sessions-leave-the-sidebar-for-its-sessions-tab.md

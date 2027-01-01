@@ -15,6 +15,8 @@ import { useDoneFlash } from '../../hooks/useDoneFlash'
 interface PinnedMessagesPanelProps {
   pins: ChatPin[]
   loading: boolean
+  /** The list read failed: an error in place of the empty state. */
+  loadFailed?: boolean
   slotKey: string
   slotTitle?: string
   mode?: string
@@ -78,7 +80,7 @@ function pinEntryName(pin: ChatPin): string {
  * make Pins the only one that does, against the menu's return-focus contract.
  */
 const PinnedMessagesPanel = memo(function PinnedMessagesPanel({
-  pins, loading, slotKey, slotTitle, mode, onJumpToMessage, onPutInComposer, onUnpin,
+  pins, loading, loadFailed = false, slotKey, slotTitle, mode, onJumpToMessage, onPutInComposer, onUnpin,
 }: PinnedMessagesPanelProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [now, setNow] = useState(() => Date.now())
@@ -162,7 +164,11 @@ const PinnedMessagesPanel = memo(function PinnedMessagesPanel({
       {/* Body */}
       <div className="flex-1 overflow-y-auto px-3 py-2">
         {loading && <div className="text-muted text-sm text-center py-4">{i18nT('pages.chat.pins.loading')}</div>}
-        {!loading && pins.length === 0 && (
+        {/* No hand-off: the read retries on its own; the chat's draft stays put. */}
+        {!loading && loadFailed && pins.length === 0 && (
+          <ErrorNotice message={i18nT('components.chatHistorySearch.preview_error')} testId="pins-load-error" />
+        )}
+        {!loading && !loadFailed && pins.length === 0 && (
           <div className="text-muted text-sm text-center py-8" data-testid="pins-empty-state">
             {i18nT('pages.chat.pins.no_pinned_messages')}
           </div>

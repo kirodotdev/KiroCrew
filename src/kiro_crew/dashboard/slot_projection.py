@@ -46,6 +46,13 @@ def _admission_queue_ids(slot_key: str) -> list[str]:
     return pending_queue_ids(slot_key)
 
 
+def _admission_row_mid(slot_key: str) -> str:
+    """The ``meta.mid`` of the row the waiting turn runs on, so Start now sits on it."""
+    from kiro_crew.shared_crew.admission_entry import pending_row_mid
+
+    return pending_row_mid(slot_key)
+
+
 #: What a deny-rule override card draws beside its tool: the rule, what it protects, the
 #: refused command, and how far a yes reaches.
 _OVERRIDE_CARD_FIELDS = (
@@ -74,6 +81,10 @@ def _card_marks(marks: Mapping[str, Any], redact: Callable[[str], str]) -> dict[
     if marks.get("soft_confirm"):
         out["soft_confirm"] = redact(str(marks["soft_confirm"]))
         out["soft_confirm_why"] = redact(str(marks.get("soft_confirm_why") or ""))
+    # Kiro Agent's own safety check left the call to the person (``person_ask``). Why, in words
+    # that quote the call, stays on the chat's own card.
+    if marks.get("safety_flagged") == "1":
+        out["safety_flagged"] = "1"
     # The card stays open after its turn goes on (``deferred_approvals``).
     if marks.get("outlives_turn") == "1":
         out["outlives_turn"] = "1"
@@ -706,6 +717,7 @@ class SlotProjection:
             "admission_queued": _admission_queued(slot.key),
             "admission_work_id": _admission_work_id(slot.key),
             "admission_queue_ids": _admission_queue_ids(slot.key),
+            "admission_row_mid": _admission_row_mid(slot.key),
             # The same for a turn waiting for a background-turn permit
             # (``DashboardState.run_background_turn``).
             "background_queued": bool(getattr(slot, "_background_waits", 0)),
@@ -725,6 +737,11 @@ class SlotProjection:
             # row lands.
             "wake_starting": bool(
                 slot.turn_running and getattr(slot, "_wake_starting_task", None) is slot.task
+            ),
+            # The running turn still waits for its agent session, whose start is slow
+            # (``slot_preparing.slow_start_shown``). Display only.
+            "session_starting": bool(
+                slot.turn_running and getattr(slot, "_session_starting", False)
             ),
             **turn_identity,
             # The directory the running turn's process works in, which a
@@ -809,7 +826,8 @@ class SlotProjection:
             # /api/mcp/probe answer questions about the host, this answers one
             # about this session, and conflating them is what let a dashboard
             # look like it had confirmed a server the session never mounted.
-            "mcp_report": slot.mcp_report_payload(),
+            # The panel's copy: a named start failure's row text and detail.
+            "mcp_report": slot.mcp_report_panel_payload(),
             "has_options": has_options,
             "options_ts": options_ts,
             "options": list(summary.options),

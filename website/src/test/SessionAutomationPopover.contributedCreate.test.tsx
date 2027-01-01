@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SessionAutomationPopover from '../components/SessionAutomationPopover'
 import { resetRuntimeMonitorContract, setRuntimeMonitorContract } from '../monitoring/automation'
@@ -14,6 +14,7 @@ vi.mock('../api/client', async importOriginal => ({
     monitorStop: vi.fn(),
     monitorClear: vi.fn(),
     monitorRestart: vi.fn(),
+    chatSchedules: vi.fn().mockResolvedValue({ enabled: true, schedules: [] }),
   },
 }))
 
@@ -35,7 +36,10 @@ function startMonitor(target: string) {
       />
     </QueryClientProvider>,
   )
-  fireEvent.click(screen.getByRole('button', { name: 'Watch a pull request instead' }))
+  act(() => {
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Add a wake-up' }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+  })
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Pull request watch' }))
   fireEvent.change(screen.getByRole('textbox', { name: 'Pull request URL' }), {
     target: { value: target },
   })

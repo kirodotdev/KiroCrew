@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import random
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from overload_fakes import Clock, FixedRng, backoff, open_task_store
 
 from kiro_crew.taskq import model
 from kiro_crew.taskq.dependency import (
+    DEFAULT_WAIT_DEADLINE_SECS,
     EVENT_FAILED,
     EVENT_WAIT,
     EVENT_WAKE,
@@ -515,6 +517,48 @@ class TestStagedWake:
         assert not coord.recovered("nope")
         assert coord.tick() == ["t0"]
         assert coord.next_deadline() == T0 + 5.0
+
+    def test_recovered_wakes_a_wait_older_than_the_deadline(
+        self, store: TaskStore, clock: Clock
+    ) -> None:
+        coord = _coord(store, clock)
+        signal = _signal(kind=KIND_QUOTA_EXHAUSTED, retry_at=T0 + 86400.0)
+        coord.report("a", signal, generation=_running(store, "a"))
+        clock.advance(2 * DEFAULT_WAIT_DEADLINE_SECS)
+        assert coord.recovered(GH)
+        assert coord.tick() == ["a"]
+
+    @pytest.mark.parametrize("ticks", [1, 2], ids=["probe-out", "ramp-out"])
+    def test_recovered_while_a_wave_is_out_sends_one_new_probe(
+        self, store: TaskStore, clock: Clock, ticks: int
+    ) -> None:
+        coord = _coord(store, clock, capacity=lambda: 2)
+        for i in range(6):
+            signal = _signal(retry_at=T0 + 1.0)
+            coord.report(f"t{i}", signal, generation=_running(store, f"t{i}"))
+        for _ in range(ticks):
+            clock.advance(5.0)
+            out = coord.tick()
+        assert coord.recovered(GH)
+        assert len(coord.tick()) == 1
+        # The wave from before the recovery says nothing about the new probe.
+        coord.report(out[0], _signal(), generation=_rewoken(store, out[0]))
+        sched = coord.schedule(GH)
+        assert sched is not None and sched.attempts == 1 and sched.phase == PHASE_PROBE
+
+    @pytest.mark.parametrize("parked", [True, False], ids=["others-wait", "first-to-wait"])
+    @pytest.mark.parametrize("as_of, waits", [(T0, False), (T0 + 1.0, True), (None, True)])
+    def test_a_reset_looked_up_before_the_recovery_is_due_now(
+        self, store: TaskStore, clock: Clock, as_of: float | None, waits: bool, parked: bool
+    ) -> None:
+        coord = _coord(store, clock)
+        if parked:
+            coord.report("b", _signal(retry_at=T0 + 600.0), generation=_running(store, "b"))
+        assert coord.recovered(GH) is parked
+        signal = replace(_signal(KIND_QUOTA_EXHAUSTED, retry_at=T0 + 86400.0), as_of=as_of)
+        verdict = coord.report("a", signal, generation=_running(store, "a"))
+        assert verdict.retry_at == (T0 + 86400.0 if waits else T0)
+        assert bool(coord.tick()) is not waits
 
     def test_reports_during_ramp_reset_the_scope(self, store: TaskStore, clock: Clock) -> None:
         coord = _coord(store, clock, capacity=lambda: 2, wake_spacing_secs=1.0)

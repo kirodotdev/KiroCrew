@@ -716,7 +716,8 @@ class AppMembersSDK:
         The add runs as the Bot editor's does: under the MCP overlay refresh and the
         dashboard's config lock (``save_and_refresh_overlays``), so a gateway-routed
         server it copies reaches the Bot's overlay, then announced as a write into the
-        agents folder. A refused or failed add deletes the Bot through
+        agents folder. A server the running broker cannot take in place is not
+        applied, never a broker restart: no owner saw this add before it ran. A refused or failed add deletes the Bot through
         :meth:`_undo_create`, so no Bot is left without the agent it was made for.
         """
         from kiro_crew.apps.app_members_agent import (
@@ -727,8 +728,10 @@ class AppMembersSDK:
         from kiro_crew.dashboard.handlers.agent_capabilities import save_and_refresh_overlays
 
         try:
+            # No owner saw a preview of this add, so it never restarts the broker.
             await save_and_refresh_overlays(
-                lambda: add_agent_abilities(self._app, member.name, member.member_id, agent)
+                lambda: add_agent_abilities(self._app, member.name, member.member_id, agent),
+                may_restart_broker=False,
             )
         except AgentAbilitiesRefused as exc:
             await self._undo_create(member)

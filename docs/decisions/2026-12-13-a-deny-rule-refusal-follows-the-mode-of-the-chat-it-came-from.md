@@ -1,5 +1,6 @@
 # A refusal by an unlocked deny rule follows the mode of the chat it came from, for sub-agents and background turns too
 
+Summary: On a person's dashboard chat, a refusal by an unlocked deny rule follows the chat's mode for the agent, its sub-agents and the chat's background turns: a live YOLO passes it with the same second judgement, transport floor and audit, Normal and Trust show the override card in the chat that started the work, and floors, pins, self-guard rules, app-, channel- and teammate-sent turns and cron are unchanged (supersedes, in part, the 2026-12-08 and 2026-12-12 entries' owner-sent-turn condition).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-13
 Supersedes: 2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md (in part: its condition that a live YOLO answers an override card only on a turn the owner sent and only for the agent's own call), 2026-12-12-yolo-also-answers-the-held-override-rules.md (in part: the same condition, restated)

@@ -25,7 +25,6 @@ from kiro_crew.dashboard.refresh_tokens import (
     MAX_REFRESH_TTL_SECS,
     REFRESH_GRACE_SECS,
     RefreshStateManager,
-    cookie_jar_needs_pruning,
     foreign_port_cookies,
     generate_refresh_token,
     refresh_cookie_name,
@@ -1164,19 +1163,12 @@ def test_foreign_port_cookies_ignores_non_port_names():
     assert stale == [("mc_token_5599", "/")]
 
 
-def test_cookie_jar_needs_pruning_threshold():
-    """The size gate is False for a small jar (live gateways coexist) and True
-    once the approximate Cookie header size crosses the threshold."""
-    from kiro_crew.dashboard.refresh_tokens import COOKIE_JAR_PRUNE_THRESHOLD_BYTES
-
-    small = {"mc_token_7777": "abc", "mc_refresh_7777": "def"}
-    assert cookie_jar_needs_pruning(small) is False
-
-    # One oversized value pushes the jar past the threshold.
-    big = {"mc_token_7777": "x" * (COOKIE_JAR_PRUNE_THRESHOLD_BYTES + 1)}
-    assert cookie_jar_needs_pruning(big) is True
-
-    assert cookie_jar_needs_pruning({}) is False
+def test_undated_foreign_cookie_expires_only_above_size_threshold():
+    limit = _refresh_tokens.COOKIE_JAR_PRUNE_THRESHOLD_BYTES
+    trim = _refresh_tokens.prunable_foreign_port_cookies
+    assert trim({}, 7777) == []
+    assert trim({"mc_token_5599": "abc"}, 7777) == []
+    assert ("mc_token_5599", "/") in trim({"mc_token_5599": "x" * limit}, 7777)
 
 
 # -- Atomic write under crash (TR-U-19) — best-effort smoke test --------------

@@ -299,6 +299,19 @@ async def api_stash_sandbox_doc(request: web.Request) -> web.Response:
     return web.json_response({"url": f"{SANDBOX_DOC_PREFIX}{doc_id}/{token}"})
 
 
+#: What a refused address answers with. It is drawn inside a card, a widget or an
+#: artifact until the frame has a new address, so it says nothing and paints
+#: nothing. Not empty: Chromium puts an error page of its own over an empty 404.
+_GONE_PAGE = "<!doctype html><title></title>"
+
+
+def _gone() -> web.HTTPNotFound:
+    """The one answer for every address that opens nothing."""
+    return web.HTTPNotFound(
+        text=_GONE_PAGE, content_type="text/html", headers={"Cache-Control": "no-store"}
+    )
+
+
 async def serve_sandbox_doc(request: web.Request) -> web.Response:
     """``GET /sandbox-doc/{doc_id}/{token}`` — the document itself, ONCE.
 
@@ -316,7 +329,7 @@ async def serve_sandbox_doc(request: web.Request) -> web.Response:
 
     The cost is that a frame the BROWSER reloads on its own (rather than a page
     reload, which remounts the app and mints again) finds its document spent and
-    gets this 404 inside the frame. The parent cannot read the GET: the
+    gets this blank 404 inside the frame. The parent cannot read the GET: the
     document is served with an opaque origin. Every visible frame that runs
     script detects it anyway: its document carries a host script that answers a ping
     the parent sends on every frame ``load``, and a load with no answer before
@@ -329,7 +342,7 @@ async def serve_sandbox_doc(request: web.Request) -> web.Response:
     client = request.remote or ""
     if not _signer.verify(token, doc_id, client):
         _audit("denied", doc_id[:8])
-        raise web.HTTPNotFound()
+        raise _gone()
     now = time.time()
     with _lock:
         entry = _stash.pop(doc_id, None)
@@ -337,7 +350,7 @@ async def serve_sandbox_doc(request: web.Request) -> web.Response:
             entry = None
     if entry is None:
         _audit("denied", doc_id[:8])
-        raise web.HTTPNotFound()
+        raise _gone()
     _audit("allowed", doc_id[:8])
 
     # Already bytes: the encode happens at MINT time, so serving cannot raise.

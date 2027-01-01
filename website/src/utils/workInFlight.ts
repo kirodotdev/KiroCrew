@@ -16,7 +16,8 @@ import { i18nT } from '../i18n/t'
 /** One thing a restart would cut, as the gateway names it. */
 export interface WorkHolder {
   kind: string
-  /** A slot key or a cron job name; empty for work the gateway counts unnamed. */
+  /** A slot key or a cron job name; empty for work the gateway counts unnamed. The
+   *  restart question shows a chat's title instead of its key (`workHolderTitles.ts`). */
   name: string
   /** How long it has run, or `null` where no start was recorded. */
   sinceSecs: number | null
@@ -72,19 +73,34 @@ function kindLabel(kind: string): string {
     : i18nT('components.updateFoundModal.work_kind_other')
 }
 
+/** The kinds whose `name` is a dashboard slot key; a scheduled job's is its job name. */
+const SLOT_NAMED_KINDS: ReadonlySet<string> = new Set(['turn', 'queued', 'approval', 'background_job'])
+
+/** Whether *h*'s name is a chat's slot key, which a reader knows by the chat's title. */
+export function namesAChat(h: WorkHolder): boolean {
+  return SLOT_NAMED_KINDS.has(h.kind)
+}
+
+/** What a holder's name reads as: the gateway's own name unless a caller knows better,
+ *  or "" for a holder the caller can only name by its kind. */
+export type HolderName = (h: WorkHolder) => string
+
+const gatewayName: HolderName = h => h.name
+
 /** `nightly-sync (scheduled job, 21s)`, `sub-agent ×3`: one holder as the dialog lists it. */
-function describeHolder(h: WorkHolder): string {
+function describeHolder(h: WorkHolder, nameOf: HolderName): string {
+  const name = h.name ? nameOf(h) : ''
   // One chat can have several background jobs; a named turn's count is not a number of turns.
-  const kind = h.kind === 'background_job' && h.name && h.count > 1
+  const kind = h.kind === 'background_job' && name && h.count > 1
     ? i18nT('components.updateFoundModal.work_holder_times', { kind: kindLabel(h.kind), n: fmtNumber(h.count) })
     : kindLabel(h.kind)
   // An unreadable source's name is the gateway's own label for it: the kind says enough.
   if (h.kind === 'unreadable') return kind
   const age = h.sinceSecs === null ? '' : fmtElapsed(h.sinceSecs * 1000, { wholeSeconds: true })
-  if (h.name) {
+  if (name) {
     return age
-      ? i18nT('components.updateFoundModal.work_holder_named_age', { name: h.name, kind, age })
-      : i18nT('components.updateFoundModal.work_holder_named', { name: h.name, kind })
+      ? i18nT('components.updateFoundModal.work_holder_named_age', { name, kind, age })
+      : i18nT('components.updateFoundModal.work_holder_named', { name, kind })
   }
   if (h.count > 1) return i18nT('components.updateFoundModal.work_holder_times', { kind, n: fmtNumber(h.count) })
   return age ? i18nT('components.updateFoundModal.work_holder_age', { kind, age }) : kind
@@ -95,14 +111,22 @@ export function asWorkHolders(list: unknown): WorkHolder[] {
   return Array.isArray(list) ? list.flatMap(asHolder) : []
 }
 
-/** `Running now: nightly-sync (scheduled job, 21s) and 2 more.`, or "" with no holders. */
-export function runningNowLine(holders: WorkHolder[], more: number): string {
+/** `nightly-sync (scheduled job, 21s) and 2 more`, or "" with no holders.
+ *  *nameOf* names a holder, for a caller that can name a slot key by its chat's title. */
+export function holdersList(holders: WorkHolder[], more: number, nameOf: HolderName = gatewayName): string {
   if (holders.length === 0) return ''
-  const listed = holders.map(describeHolder)
+  const listed = holders.map(h => describeHolder(h, nameOf))
   if (more > 0) {
     listed.push(i18nT('components.updateFoundModal.work_holders_more', { count: more, n: fmtNumber(more) }))
   }
-  return i18nT('components.updateFoundModal.work_running_now', { holders: fmtList(listed) })
+  return fmtList(listed)
+}
+
+/** `Running now: nightly-sync (scheduled job, 21s) and 2 more.`, or "" with no holders. */
+export function runningNowLine(holders: WorkHolder[], more: number, nameOf: HolderName = gatewayName): string {
+  const listed = holdersList(holders, more, nameOf)
+  if (!listed) return ''
+  return i18nT('components.updateFoundModal.work_running_now', { holders: listed })
 }
 
 /** The running work an answer reports, or `null` for any other answer. */

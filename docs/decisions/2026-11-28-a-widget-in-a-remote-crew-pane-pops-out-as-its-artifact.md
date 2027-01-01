@@ -1,5 +1,6 @@
 # A widget's Open in new tab in a Remote Crew pane opens its artifact pop-out
 
+Summary: In the desktop app, a widget's Open in new tab in a Remote Crew's pane opens the widget's artifact page in the framed pop-out window, not the bare widget; a local instance and the browser keep the bare widget, and a widget with no artifact of its own still shows the refusal notice.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

@@ -434,9 +434,9 @@ class TestCIProgress(unittest.TestCase):
         # and logs both the count and the host's peak memory.
         self.assertNotIn("-n auto", command)
         self.assertIn('echo "pytest workers: $WORKERS"', command)
-        # One worker per 1.5 GiB after 2 GiB for the host: 8 on the 16,111 MiB
+        # One worker per 1.75 GiB after 2 GiB for the host: 7 on the 16,095 MiB
         # fleet runner. Still capped by the core count and never below 1.
-        self.assertIn("by_mem=$(( (mem_mib - 2048) / 1536 ))", command)
+        self.assertIn("by_mem=$(( (mem_mib - 2048) / 1792 ))", command)
         self.assertIn("WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))", command)
         self.assertIn('[ "$WORKERS" -ge 1 ] || WORKERS=1', command)
         peak = next(s for s in job["steps"] if s.get("name") == "Report peak memory")
@@ -508,10 +508,10 @@ class TestCIProgress(unittest.TestCase):
         self.assertGreater(int(dump_after.group(1)), 0)
         self.assertEqual(command.count('-n "$WORKERS"'), 4)
         self.assertNotIn("-n auto", command)
-        # One worker per 2.5 GiB after 2 GiB for the host: 5 on the 15,738 MiB
-        # fleet runner. At 2 GiB (6 workers) shard 6 peaked at 15,101 MiB and
-        # the host stalled every worker at once.
-        self.assertIn("by_mem=$(( (mem_mib - 2048) / 2560 ))", command)
+        # One worker per 3 GiB after 2 GiB for the host: 4 on the 15,738 MiB
+        # fleet runner. At 2.5 GiB (5 workers) shard 3 peaked at 15,219 MiB and
+        # the host stalled or killed a worker.
+        self.assertIn("by_mem=$(( (mem_mib - 2048) / 3072 ))", command)
         self.assertIn("WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))", command)
         self.assertEqual(command.count("-p scripts.ci_file_shards"), 3)
         self.assertIn("--cov=kiro_crew", command.split())

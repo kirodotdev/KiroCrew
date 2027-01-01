@@ -404,7 +404,6 @@ export function WeixinPanel() {
       <div data-testid="weixin-session-folder">
         <SettingsToggle
           label={i18nT('pages.settings.botChannelPanel.file_sessions_in_folder')}
-          hint={i18nT('pages.settings.botChannelPanel.file_sessions_in_folder_desc', { channel: CHANNEL_NAME })}
           checked={folderOn}
           disabled={readOnly}
           onChange={toggleFolder}
@@ -413,7 +412,6 @@ export function WeixinPanel() {
           <div className="mt-4">
             <SettingsInput
               label={i18nT('pages.settings.botChannelPanel.session_folder_name')}
-              hint={i18nT('pages.settings.weixinPanel.created_for_you_when_you_turn_this_on_if_it_does')}
               value={folderName}
               disabled={readOnly}
               placeholder={CHANNEL_NAME}

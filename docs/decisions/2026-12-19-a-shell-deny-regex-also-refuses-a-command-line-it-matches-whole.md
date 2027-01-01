@@ -1,5 +1,6 @@
 # A shell deny regex also refuses a command line it matches whole, as kiro-cli read it
 
+Summary: The gate also reads each `shell.deniedCommands` entry it judges against the whole command line, anchored at both ends as kiro-cli did, and refuses a command it matches whole, one inside `( )`, `$( )` or backticks included; a reading it cannot finish never clears a command (supersedes, in part, the 2026-12-15 per-command entry).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-19
 Supersedes: 2026-12-15-a-shell-deny-with-an-alternation-inside-a-group-a-dollar-assertion-or-a-named-group-is-judged-per-command.md (in part: "such an entry refuses a command only when it matches one of the command's pieces"; every other part stands, including what a Bot's worker holds for a person's answer)

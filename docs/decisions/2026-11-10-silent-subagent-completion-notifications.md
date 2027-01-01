@@ -1,5 +1,6 @@
 # A silent parent's sub-agent completions never ring the bell
 
+Summary: A silent cron's sub-agents — and any they spawn — never ring the bell on completion, failed and cancelled included; `spawn_run` and `spawn_sub_agents` take a call-level `silent` (default false) passed to the gate's existing parameter, dropping only completion notifications (every bell route; under a cron also the channel post of the cron's reply) and changing no delivery and no approval alert.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-10
 

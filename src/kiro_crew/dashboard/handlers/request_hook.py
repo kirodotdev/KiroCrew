@@ -1,7 +1,7 @@
 """``POST /api/cards/agent/request-hook``: an agent's ``propose_hook`` becomes a hook card.
 
-Any chat or bot can ask, from a turn the person sent in the dashboard
-(:func:`handlers.guide._resolve_agent_caller`). The body names the hook (``name``,
+Any chat or bot can ask, from a turn the person sent in the dashboard or the
+owner's own Slack or Discord message (:func:`handlers.guide._resolve_agent_caller`). The body names the hook (``name``,
 ``does``, ``matcher``, ``command``, ``block_message``) and why; it never names a scope. The gateway works out
 what the card offers from the asking session itself:
 
@@ -23,6 +23,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.change_card_asks import NO_PERSON_ASKED, NO_PERSON_ASKED_CODES
 from kiro_crew.change_card_hook import (
     KIND_HOOK_CREATE,
     PARAM_OFFER_BOT,
@@ -43,22 +44,12 @@ _BODY_KEYS = frozenset({"name", "does", "matcher", "command", "block_message", "
 
 #: Why a caller gets words instead of a card: nobody who could press it sees it.
 _CALLER_REFUSALS: dict[str, str] = {
-    "subagent_caller": (
-        "a subagent cannot raise a card; tell your parent session which hook would "
-        "catch the mistake and let it ask"
-    ),
-    "unattended_caller": (
-        "a scheduled run has nobody watching to create a hook; say in your result "
-        "which hook would catch the mistake"
-    ),
+    # Automation and apps: only a person asks for a change (``change_card_asks``).
+    **dict.fromkeys(NO_PERSON_ASKED_CODES, NO_PERSON_ASKED),
     "channel_caller": (
-        "this message came from a messaging channel, and a hook card is shown only in "
-        "the dashboard; tell the user which hook would catch the mistake"
-    ),
-    "not_user_turn": (
-        "only a message the user sent in the dashboard can raise a hook card, not a "
-        "task, a wake, a schedule or another session's message; a task tells its bot, "
-        "and the bot asks when the user writes next"
+        "this message came from a messaging channel, where only the owner's own Slack "
+        "or Discord message can raise a hook card; tell the user which hook would catch "
+        "the mistake"
     ),
 }
 

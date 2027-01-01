@@ -1,5 +1,6 @@
 # A same-channel signed update installs with one click
 
+Summary: On a managed-venv install the dashboard owner's Update installs a newer release of the same channel, from the official update CDN, with that one click, staged for the next restart a person chooses; a channel move, a downgrade, an overridden update source and a policy-managed host keep the host approval (`kirocrew update approve`).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-26
 Supersedes: 2026-11-10-updates-never-restart-a-running-gateway.md (in part: a clicked same-channel update builds beside the running gateway; nothing restarts it)

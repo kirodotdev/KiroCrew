@@ -389,6 +389,8 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # tell whether the job's result is still the one it carries.
                 "last_result_ts": j.last_result_ts or None,
                 "last_error": _result_text(withheld_note(j) or j.last_error or "") or None,
+                # A change of the routine paused it, beside how its last run went.
+                "routine_ended": j.routine_ended is True,
                 "is_running": live[j.id][1],
                 "running_since": live[j.id][2],
                 # Epoch time a claimed run starts executing, while it waits out

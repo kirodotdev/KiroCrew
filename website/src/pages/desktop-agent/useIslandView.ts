@@ -1,24 +1,22 @@
 /**
- * Which face the desktop agent's panel shows, and how an ended run says it.
+ * Which face the desktop agent's pill shows beside the icon, and how an ended run
+ * says it.
  *
- * - `orb`: the round icon. Always, while the person does not attend to the
- *   panel (`useAttention`), whatever runs, waits or went wrong; the icon's
- *   ring, pose and mark say it (`orbRuling.ts`). Attended by a hover alone with
- *   nothing to show, it is the icon with the button that hides the panel.
- * - `pill`: nothing runs. The one-row input (the ghost, the field, the voice
- *   switch) once asked for or while it holds words, the listening faces of a
- *   hands-free session, and any notice.
- * - `mark`: a run's one row, live or ended. Ended, `caption` is the reply, or
- *   else the failed step's words: an error shown at the end is the face's error
- *   line (`Mark`, through `ErrorNotice`), never the caption. A capture's error
- *   shows the same way, and never makes a run not done.
- * - `island`: the opened panel. The steps, Stop and the field. A press on the
- *   run's one row opens it; its orb, Escape or the end of the attention closes
- *   it. A card the chat waits on holds it open until it is answered, and an
- *   error during a run opens it.
+ * - `orb`: none, the icon alone. While the person does not attend to the panel
+ *   (`useAttention`) and no run is live, whatever waits or went wrong; the icon's
+ *   ring, pose and mark say it (`orbRuling.ts`).
+ * - `mark`: the one line beside the icon of a live run nobody attends to, or of a
+ *   request that waits for its turn.
+ * - `pill`: attended, and nothing runs. The field and the ways to type and speak,
+ *   the listening faces of a hands-free session, and any notice.
+ * - `island`: attended, with a run live or just ended, or a card the chat waits on.
+ *   Ended, the run says its reply, or else `caption`, the failed step's words: an
+ *   error shown at the end is the face's error line (through `ErrorNotice`), never
+ *   the caption. A capture's error shows the same way, and never makes a run not
+ *   done.
  *
- * A done or not done ending is unread (`unread`) until its face or the opened
- * run was on screen (a card's own face shows the card alone), so its mark stays
+ * A done or not done ending is unread (`unread`) until the run's own face
+ * was on screen (a card's own face shows the card alone), so its mark stays
  * for as long as nobody looks; once read and left, the icon rests. A stop is the
  * person's own doing: the icon says it for `STOPPED_MS`. A new run, a summons or
  * a way out of that run (New, another chat, its rows gone) ends it too. A summons
@@ -81,6 +79,8 @@ function stillShows(run: EndedRun, chat: string, request: string, steps: readonl
 
 export interface IslandViewInputs {
   live: boolean
+  /** A request of the person's waits for its turn. */
+  waiting: boolean
   /** The live run is one whose own turn is over: only its sub-agents work. */
   goesOn: boolean
   /** The chat the feed is of, or '' before there is one. */
@@ -95,27 +95,21 @@ export interface IslandViewInputs {
   reason: string
   /** The run's own failure shown now, or '': it alone ends a run not done. */
   failure: string
-  /** The error shown now, or '': the run's failure, else a capture's. */
-  alert: string
   /** The panel is on a screen the person can see: not hidden, not locked. */
   inView: boolean
   /** An approval or question card the run waits on is showing. */
   cardUp: boolean
   /** That card is the island's own face (`DesktopAgentPage` `cardFace`): the
    *  card alone, not the run's steps and reply. A question's notice alone
-   *  shows on the opened run. */
+   *  shows on the run. */
   cardFace: boolean
   /** `useDesktopAgentPanel().summons`. */
   summons: number
-  /** The person attends to the panel, and holds it (`useAttention`). */
+  /** The person attends to the panel (`useAttention`). */
   attended: boolean
-  held: boolean
-  /** With no run there is nothing to show but an empty field. */
-  empty: boolean
 }
 
-export function useIslandView({ live, goesOn, chat, steps, reply, replyLast, request, reason, failure, alert, inView, cardUp, cardFace, summons, attended, held, empty }: IslandViewInputs) {
-  const [expanded, setExpanded] = useState(false)
+export function useIslandView({ live, waiting, goesOn, chat, steps, reply, replyLast, request, reason, failure, inView, cardUp, cardFace, summons, attended }: IslandViewInputs) {
   const [ending, setEnding] = useState<IslandEnding | null>(null)
   /** The ending the person has not seen yet: any but their own stop. */
   const [unread, setUnread] = useState<IslandEnding | null>(null)
@@ -135,7 +129,6 @@ export function useIslandView({ live, goesOn, chat, steps, reply, replyLast, req
   if (wasLive !== live) {
     setWasLive(live)
     if (live) {
-      setExpanded(false)
       setEnding(null)
       setUnread(null)
       setEndedRun(null)
@@ -168,7 +161,6 @@ export function useIslandView({ live, goesOn, chat, steps, reply, replyLast, req
   const [summonsSeen, setSummonsSeen] = useState(summons)
   if (summonsSeen !== summons) {
     setSummonsSeen(summons)
-    setExpanded(live || unread !== null)
     if (unread === null) setEnding(null)
   }
 
@@ -177,13 +169,11 @@ export function useIslandView({ live, goesOn, chat, steps, reply, replyLast, req
   if (wasAttended !== attended) {
     setWasAttended(attended)
     if (!attended) {
-      setExpanded(false)
       if (unread === null) setEnding(null)
     }
   }
 
-  const face: IslandView = expanded || cardUp ? 'island' : live || ending ? 'mark' : held || !empty ? 'pill' : 'orb'
-  const view: IslandView = attended ? face : 'orb'
+  const view: IslandView = attended ? (cardUp || live || ending ? 'island' : 'pill') : live || waiting || cardFace ? 'mark' : 'orb'
 
   // What the person can see, the one rule for all that reads an ending: the
   // panel is in view, and its surface shows this very face (`show`), not a face
@@ -194,16 +184,10 @@ export function useIslandView({ live, goesOn, chat, steps, reply, replyLast, req
   const shown = surface.on === on && surface.shown
   const seen = inView && shown
   const show = useCallback((yes: boolean) => setSurface(now => (now.on === on && now.shown === yes ? now : { on, shown: yes })), [on])
-  // The opened run shows its steps and reply: an ending there is read, as it
+  // The run shows its reply or how it ended: an ending there is read, as it
   // comes or once a card's own face gives way to it. A card's own face shows
   // the card alone, so an ending under it stays unread.
-  if (unread !== null && seen && (view === 'island' || view === 'mark') && !cardFace) {
-    setUnread(null)
-    if (view === 'island') setEnding(null)
-  }
-
-  // An error during a run opens the island once; the person may close it.
-  useEffect(() => { if (attended && live && alert) setExpanded(true) }, [attended, live, alert])
+  if (unread !== null && seen && view === 'island' && !cardFace) setUnread(null)
 
   // A stop is the person's own doing: the icon says so for a moment and rests.
   const rests = ending === 'stopped' && !attended
@@ -213,23 +197,17 @@ export function useIslandView({ live, goesOn, chat, steps, reply, replyLast, req
     return () => clearTimeout(timer)
   }, [rests])
 
-  // A send's own request is not in the feed until `ask` readied the chat, so
-  // until then the feed is still the last run's: none of its steps is this
-  // run's, to show or to announce.
-  const stale = live && spanStart === mark
-  // An unread ending is read, and goes, once the opened run is seen (above).
-  const expand = useCallback(() => {
-    setExpanded(true)
-    if (unread === null) setEnding(null)
-  }, [unread])
-  const collapse = useCallback(() => setExpanded(false), [])
   // Words from before a step that failed say nothing of it: its own do.
   const failedStep = steps.at(-1)?.failed ? steps.at(-1) : undefined
   /** How the run that ended says it: its reply, or the step that failed. A reply from before
    *  its helpers were lost sight of says no longer how it is. */
   const caption = live || !ending ? '' : failedStep && !(reply && replyLast) ? stepLabel(failedStep) : reason === 'activity_unreadable' ? '' : stripMd(reply)
 
-  return { view, expanded: view === 'island', ending: live ? null : ending, unread, caption, stale, inView, shown, show, expand, collapse }
+  // A send's own request is not in the feed until `ask` readied the chat, so
+  // until then the feed is still the last run's.
+  const stale = live && spanStart === mark
+
+  return { view, stale, ending: live ? null : ending, unread, caption, inView, shown, show }
 }
 
 export type IslandViewState = ReturnType<typeof useIslandView>

@@ -2,7 +2,7 @@ import { api } from './client'
 import type { Notification, NoteAnswer, NoteLearnedRule, NotificationBotRule } from '../types'
 
 /**
- * "Learn when to ping from my answers" (`dashboard.note_feedback`): the shape
+ * "Let me choose how bots notify me" (`dashboard.note_feedback`): the shape
  * checks for the five note fields the gateway stamps, and the learned-rules read.
  *
  * The gateway stamps `learn_bot` on a Bot's note that can teach, stores the

@@ -1,5 +1,6 @@
 # A crewmate the person created is listed on the Mates page even with an empty chat; the reserved default member only once the person talked to it
 
+Summary: A crewmate the person created (on the Mates page, or by approving Mate's card) is listed even with an empty chat; product-made rows still wait for a message, and the reserved `default` member waits for a message the person sent.
 Decided by: Ray Xu (owner of the crewmate design, @buluoray)
 Date: 2026-10-27
 

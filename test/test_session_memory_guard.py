@@ -355,6 +355,90 @@ class TestVictimChoice:
         assert chosen is not None and chosen.root_pid == 210
 
 
+class TestTreeSize:
+    """What each host's view reads as a member's size, over fabricated readers."""
+
+    @pytest.fixture
+    def sized(self, monkeypatch: pytest.MonkeyPatch) -> Any:
+        """``sized(host, pss)``: *host*'s view with the Linux view's size reader.
+
+        *host*'s own figures are the resident sizes; *pss* is each pid's proportional
+        size in MB, and a pid it leaves out has an unreadable ``smaps_rollup``.
+        """
+        from kiro_crew import session_pid_rss
+
+        monkeypatch.setattr(platform_compat, "IS_LINUX", True)
+        monkeypatch.setattr(platform_compat, "proc_child_map", lambda: {})
+
+        def build(host: FakeHost, pss: dict[int, int]) -> ProcessView:
+            resident = host.view().rss_mb
+            monkeypatch.setattr(session_pid_rss, "_process_mb", lambda pid: int(resident(pid)))
+            monkeypatch.setattr(
+                platform_compat, "_proc_pss_kb", lambda pid: pss[pid] * 1024 if pid in pss else -1
+            )
+            linux = session_memory_guard.host_view()
+            assert linux is not None
+            return dataclasses.replace(host.view(), rss_mb=linux.rss_mb)
+
+        return build
+
+    def test_the_tree_holding_the_most_beats_a_forked_tree_sharing_its_pages(
+        self, sized: Any
+    ) -> None:
+        # A root and five forked children share one 200 MB buffer: 1200 MB resident,
+        # 204 MB held. The other chat's tree holds 600 MB of its own.
+        host = FakeHost()
+        _runtime(host, 100)
+        host.add(110, b"/bin/bash\x00-c\x00train", 200.0, 100)
+        for pid in range(111, 116):
+            host.add(pid, b"/usr/bin/python3\x00train.py", 200.0, 110)
+        _runtime(host, 200)
+        _shell_tree(host, 200, 210, 600.0)
+        view = sized(host, {**dict.fromkeys(range(110, 116), 34), 210: 2, 211: 600})
+        found = scan({100: "chat-a", 200: "chat-b"}, frozenset({100, 200}), view)
+        assert {c.root_pid: c.rss_mb for c in found} == {110: 204, 210: 602}
+        chosen = pick(found, {}, 0.0)
+        assert chosen is not None and chosen.root_pid == 210
+
+    def test_forking_workers_that_share_pages_is_not_growth(self, sized: Any) -> None:
+        host = FakeHost()
+        _runtime(host, 100)
+        host.add(110, b"/bin/bash\x00-c\x00train", 600.0, 100)
+        before = scan({100: "chat-a"}, frozenset({100}), sized(host, {110: 600}))
+        host.add(111, b"/usr/bin/python3\x00train.py", 600.0, 110)
+        after = scan({100: "chat-a"}, frozenset({100}), sized(host, {110: 300, 111: 300}))
+        assert session_memory_guard.pick_growing(before, after) is None
+
+    def test_a_member_with_no_pss_reading_counts_by_its_resident_size(self, sized: Any) -> None:
+        # 112 cannot be read (another user's, or not dumpable); 113 exited before its
+        # size was read, so neither reader has a figure for it.
+        host = FakeHost()
+        _runtime(host, 100)
+        host.add(110, b"/bin/bash\x00-c\x00make", 90.0, 100)
+        for pid, resident in ((111, 300.0), (112, 500.0), (113, 0.0)):
+            host.add(pid, b"/usr/bin/node\x00build.js", resident, 110)
+        view = sized(host, {110: 10, 111: 200})
+        (tree,) = scan({100: "chat-a"}, frozenset({100}), view)
+        assert (tree.rss_mb, tree.procs) == (10 + 200 + 500, 4)
+
+    def test_a_tree_of_one_is_its_own_share(self, sized: Any) -> None:
+        host = FakeHost()
+        _runtime(host, 100)
+        host.add(110, b"/bin/bash\x00-c\x00train", 612.0, 100)
+        (tree,) = scan({100: "chat-a"}, frozenset({100}), sized(host, {110: 604}))
+        assert (tree.rss_mb, tree.procs) == (604, 1)
+
+    def test_macos_sizes_a_member_by_its_footprint(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from kiro_crew import session_pid_rss
+
+        monkeypatch.setattr(platform_compat, "IS_LINUX", False)
+        monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+        monkeypatch.setattr(session_pid_rss, "_process_mb", lambda pid: 700)
+        monkeypatch.setattr(platform_compat, "_proc_pss_kb", lambda pid: 1024)
+        view = session_memory_guard.host_view()
+        assert view is not None and view.rss_mb(110) == 700
+
+
 class TestScope:
     """The Linux view's reads of a runtime's own cgroup scope, on a fabricated tree."""
 

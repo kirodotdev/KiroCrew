@@ -139,6 +139,7 @@ _CARVED_OWNERS: tuple[str, ...] = (
     "kiro_crew.sandbox_tiers",
     "kiro_crew.sandbox_precreate",
     "kiro_crew.sandbox_seals",
+    "kiro_crew.sandbox_use_checks",
     "kiro_crew.sandbox_aliases",
     "kiro_crew.sandbox_staging",
     "kiro_crew.sandbox_workspace",
@@ -269,14 +270,20 @@ __all__ = sorted(
 
 if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     from kiro_crew.sandbox_aliases import (  # noqa: F401
+        _ALIAS_SCAN_DEADLINE_SECS,
+        _ALIAS_SCAN_SLOTS,
         _ALIAS_WALK_MAX_ENTRIES,
         _CREW_ALIAS_CHAIN_DEGRADE_LEAVES,
         _CREW_ALIAS_TOLERATED_LEAVES,
         _CREW_HARDLINK_REFUSED_LEAVES,
+        AliasCheckUnavailable,
+        _alias_scan,
         _AliasMask,
         _app_data_dir_settled,
         _app_declared_leaves,
         _app_declared_readonly_leaves,
+        _bounded_alias_scan,
+        _children_hold,
         _establish_app_readonly_dirs,
         _first_linked_component_below,
         _hardlink_refused_leaves,
@@ -287,9 +294,19 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _masked_leaf_alias_search_hint,
         _masked_leaf_multilink_detail,
         _masked_leaf_pathonly_alias_detail,
+        _matching_entries,
+        _may_have_another_name,
+        _name_check_targets,
         _referent_identity,
         _refuse_aliased_masked_leaves,
         _refuse_multilinked_credential_leaves,
+        _same_entry,
+        _spelling_memo,
+        _spellings_on_disk,
+        _SpellingsUnknown,
+        _tree_holds,
+        _with_resolved,
+        credential_alias_refused,
         masked_credential_leaf_aliases,
     )
     from kiro_crew.sandbox_argv import (  # noqa: F401
@@ -297,6 +314,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _LAUNCHER_INTERPRETER_FLAGS,
         _build_launcher_script,
         _build_seatbelt_profile,
+        _carveout_candidates,
         _carveout_probes,
         _launcher_script_of,
         _live_plan_host,
@@ -464,12 +482,17 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _SANDBOX_BACKEND_PROBE_TIMEOUT_SECS,
         _TRANSIENT_PROBE_ERRNOS,
         _WARM_JOIN_TIMEOUT_SECS,
+        _WSL_DISTRO_NAME_RE,
+        _WSL_NAME_HINT,
+        CONTAINER_APPARMOR_GUIDE_URL,
         REMEDY_APPARMOR_USERNS,
+        REMEDY_CONTAINER_APPARMOR_USERNS,
         REMEDY_MAX_USER_NAMESPACES,
         REMEDY_MOUNT_DENIED,
         REMEDY_NO_USER_NS,
         REMEDY_USERNS_CAP_ZERO,
         REMEDY_USERNS_DENIED,
+        REMEDY_WSL_NO_USER_NS,
         _close_fd_ranges,
         _close_probe_fds,
         _fd_sweep_ranges,
@@ -504,6 +527,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         is_docker_container,
         is_wsl,
         sandbox_exec_failure_reason,
+        wsl_distro_name,
     )
     from kiro_crew.sandbox_rlimit import (  # noqa: F401
         _BUILD_NOFILE_CEILING,
@@ -593,7 +617,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _broken_hook_link_seals,
         _configured_kiro_hooks_dirs,
         _default_kiro_hooks_dirs,
-        _delete_file_command,
         _is_link_or_junction,
         _linked_kiro_hook_files,
         _materialize_configured_kiro_hooks_dir,
@@ -623,9 +646,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _warn_unsealed_ceiling,
         _warn_unsealed_ceiling_parent_missing,
         require_real_model_path,
-        require_unaliased_cloud_config,
-        require_unaliased_launch_state,
-        require_unaliased_model_file,
     )
     from kiro_crew.sandbox_seatbelt import _SEATBELT_PROFILE  # noqa: F401
     from kiro_crew.sandbox_session_services import (  # noqa: F401
@@ -885,6 +905,12 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         refused_by_config_save,
         ssh_auth_sock_consent_notice,
         unsandboxed_exec_permitted_by,
+    )
+    from kiro_crew.sandbox_use_checks import (  # noqa: F401
+        _delete_file_command,
+        require_unaliased_cloud_config,
+        require_unaliased_launch_state,
+        require_unaliased_model_file,
     )
     from kiro_crew.sandbox_workspace import (  # noqa: F401
         _MAX_LINK_HOPS,

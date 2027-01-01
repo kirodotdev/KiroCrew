@@ -1,5 +1,6 @@
 # A conductor mode chat shows the Board and no Dashboard tab
 
+Summary: A conductor mode chat (a root or one of its crew members) shows the Board and no Dashboard tab (strip, + menu, composer chip); a stored Dashboard tab is kept and shows again when the chat leaves conductor mode; normal chats, Bot chats, sessions under a Bot and the LTS edition keep the Dashboard tab; the gateway still adopts `goal-board` and names it in `[DASHBOARD]`, so the Conductor still skips its intro card and writes no in-chat board (supersedes in part the 2026-10-13 skip-intro entry: in a conductor mode chat the Board takes the Dashboard tab's role).
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-11-28
 Supersedes: 2026-10-13-conductor-with-a-dashboard-tab-skips-its-intro-card.md (in part: in a conductor mode chat the Board is the tab that shows the task board and lets the Conductor skip its introduction card, in place of the Dashboard tab)

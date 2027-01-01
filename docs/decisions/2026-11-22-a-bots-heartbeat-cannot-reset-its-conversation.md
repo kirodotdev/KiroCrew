@@ -1,5 +1,6 @@
 # A bot's heartbeat cannot reset its conversation
 
+Summary: `reset_conversation` on a turn the gateway starts in a bot's chat (its heartbeat, a goal check-in or a worker report) is refused; the tool's reply and description name these turns, and the Bots guide says a heartbeat wake cannot reset it.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-22
 

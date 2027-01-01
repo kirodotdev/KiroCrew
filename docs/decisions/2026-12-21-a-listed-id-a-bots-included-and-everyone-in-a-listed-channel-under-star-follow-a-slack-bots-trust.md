@@ -1,5 +1,6 @@
 # On a Bot connected to Slack through a channel server, an id written in `allow_senders` follows the chat's approval settings whoever posts under it, another Bot included, and `*` is every person in the Bot's listed channels
 
+Summary: On a Bot connected to Slack through a channel server, a live message from an id written in the Bot's `allow_senders` follows the chat's approval settings whoever posts under it, another Bot or an app's post included, and `*` there is every person in the conversations the Bot's `allow_conversations` lists: never a bot, never a one-to-one direct message, and saved from the Bots page only beside a channel; the owner label stays a person's own post; supersedes the 2026-12-18 entry in that part.
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-21
 Supersedes: 2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md (in part: who counts as a listed sender; `*` and an app's post)

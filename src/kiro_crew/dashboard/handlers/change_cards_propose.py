@@ -15,6 +15,15 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from kiro_crew.dashboard import change_card_channel
+
+
+async def _turn_carries_a_persons_request(state: Any, slot_key: str) -> bool:
+    from kiro_crew.dashboard.handlers.guide_turn_origin import turn_carries_a_persons_request
+
+    slot = state.get_slot(slot_key)
+    return slot is not None and await turn_carries_a_persons_request(state, slot)
+
 
 async def propose_in_slot(
     state: Any,
@@ -27,6 +36,8 @@ async def propose_in_slot(
     app: Any = None,
     claim: Callable[[], Awaitable[Callable[[], Awaitable[None]]]] | None = None,
     heartbeat_untouched: bool = False,
+    raised_on_person_turn: bool | None = None,
+    after_restart_note: str = "",
 ) -> dict[str, Any]:
     """Propose one card of *kind* in *slot_key* and return its public record.
 
@@ -34,10 +45,21 @@ async def propose_in_slot(
     to the readers of the kinds that need one; *claim* is
     :func:`change_cards.propose_for_caller`'s, with the same contract;
     *heartbeat_untouched* is :func:`change_cards.build`'s.
+    *raised_on_person_turn* records that a person's request raised the card (their
+    own message, or the turn continuing their card), so the turn after its press may
+    raise the next one (``handlers.guide_turn_origin``). ``None`` reads it off the
+    slot's running turn, as the card route's admission does: a card the gateway raises
+    on that turn (a Connect card, a held-back project server) is the person's request
+    too. A setting that needs a restart
+    joins the one restart card instead, with *after_restart_note* for this chat's turn
+    after the restart (``pending_restart``).
     """
+    from kiro_crew.dashboard import pending_restart
     from kiro_crew.dashboard.handlers import change_cards as routes
 
     cards, catalog, chat_cards = routes.cards, routes.catalog, routes.chat_cards
+    if raised_on_person_turn is None:
+        raised_on_person_turn = await _turn_carries_a_persons_request(state, slot_key)
     # An app's kind and an app's card key are never a chat caller's: see
     # propose_app_card.
     if kind in catalog.APP_ONLY_KINDS or slot_key.startswith(
@@ -53,6 +75,17 @@ async def propose_in_slot(
             params = catalog.validate_params(kind, params)
         params = await cards.resolve_params(kind, params)
         cards.check_param_text(params)
+        if await pending_restart.needs_restart(kind, params):
+            return await pending_restart.join(
+                state,
+                slot_key,
+                sk,
+                change=params,
+                note=after_restart_note,
+                reason=reason,
+                app=app,
+                raised_on_person_turn=raised_on_person_turn,
+            )
         reason = cards.clean_reason(reason)
         preview, before, context = await cards.build(
             kind, params, state=state, app=app, heartbeat_untouched=heartbeat_untouched
@@ -76,6 +109,7 @@ async def propose_in_slot(
             preview=preview,
             before=before,
             context=context,
+            raised_on_person_turn=raised_on_person_turn,
         )
     except (routes.CardError, catalog.CardCatalogError) as exc:
         if undo_claim is not None:
@@ -100,5 +134,10 @@ async def propose_in_slot(
     await chat_cards.load_conversation_window(state, public)
     chat_cards.record_change_proposed(state, public)
     delivered = await routes._broadcast(state, public)
+    # The owner's own channel message asked: the card is shown in its thread too, and
+    # counts as shown (``shown_in_channel`` names where, for the agent's next words).
+    shown_in = await change_card_channel.card_raised(state, slot_key, public)
     routes._audit(sk, "cards.propose", "ok", resources=routes._card_resources(public))
+    if shown_in:
+        return {**public, "delivered_clients": delivered + 1, "shown_in_channel": shown_in}
     return {**public, "delivered_clients": delivered}

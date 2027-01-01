@@ -1,5 +1,6 @@
 # The crewmate Profile card's tabs are Sessions, Schedules, Goals, Profile, and it opens on Sessions
 
+Summary: The crewmate Profile card's tabs are Sessions, Schedules, Goals, Profile, and it opens on Sessions.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-10-08
 

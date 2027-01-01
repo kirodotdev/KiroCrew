@@ -97,6 +97,14 @@ esac
 cp "$FAKE_CDN_ROOT/$rel" "$out"
 """
 
+# What a fake venv's interpreter does when cli.sh has it sync the new tree: list which
+# trees and links are there at that moment, and exit as told.
+_FAKE_SYNC = """#!/bin/sh
+{ ls -d "$KIROCREW_HOME"-venv* "$FAKE_PIPX_VENVS"/* "$HOME"/.local/bin/kirocrew
+  ls "$FAKE_ARGV_FILE.memory-index"; } > "$FAKE_ARGV_FILE.sync" 2>/dev/null
+exit "${FAKE_SYNC_EXIT:-0}"
+"""
+
 # Records every argument; FAKE_PIP_FAIL_WITH replays a file as pip's output and fails.
 # Like real pipx, a failed install deletes the venv and a --force install writes into it.
 # FAKE_PIPX_STARTED/HOLD/WAIT_FOR/DONE let a test order two concurrent runs.
@@ -133,6 +141,8 @@ case "$1" in
     mkdir -p "$FAKE_PIPX_VENVS/kirocrew/bin"
     printf 'home = fresh\\n' > "$FAKE_PIPX_VENVS/kirocrew/pyvenv.cfg"
     printf 'fresh\\n' > "$FAKE_PIPX_VENVS/kirocrew/bin/kirocrew"
+    rm -f "$FAKE_PIPX_VENVS/kirocrew/bin/python"
+    cp "$FAKE_SYNC" "$FAKE_PIPX_VENVS/kirocrew/bin/python"
     if [ -n "${FAKE_PIPX_DONE:-}" ]; then : > "$FAKE_PIPX_DONE"; fi ;;
   environment)
     case "${3:-}" in
@@ -201,6 +211,7 @@ if { [ "${1:-}" = "-I" ] && [ "${2:-}" = "-c" ]; } || [ "${1:-}" = "-c" ]; then
   case " $* " in
     # `-m venv` is faked above, so the host's Python needs no ensurepip.
     *"import ensurepip, venv"*) exit 0 ;;
+    *"import sync_tree"*) exec "$FAKE_SYNC" ;;
     *"import kiro_crew"*)
       _self_bin="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
       [ -f "$(dirname -- "$_self_bin")/.kiro_crew_installed" ] && exit 0 || exit 1 ;;
@@ -238,6 +249,8 @@ def _write_tools(root: Path, *, with_pipx: bool, cp_fails: bool = False) -> tupl
     pip_script = root / "fake-pip"
     pip_script.write_text(_FAKE_PIP, encoding="utf-8")
     pip_script.chmod(0o755)
+    (root / "fake-sync").write_text(_FAKE_SYNC, encoding="utf-8")
+    (root / "fake-sync").chmod(0o755)
     # Shadow EVERY candidate in cli.sh's ladder (same reasoning as the manifest
     # harness: a host shim under an empty HOME wedges instead of answering).
     for name in ("python3.13", "python3.12", "python3"):
@@ -303,6 +316,7 @@ def _prepare_installer(
             "FAKE_ARGV_FILE": str(argv_file),
             "FAKE_PIPX_VENVS": str(pipx_venvs),
             "FAKE_PIP_SCRIPT": str(run_root / "fake-pip"),
+            "FAKE_SYNC": str(run_root / "fake-sync"),
             "FAKE_REAL_PYTHON": sys.executable,
         }
     )
@@ -759,6 +773,44 @@ def test_venv_rerun_failure_names_the_carried_extra_but_not_a_base_one(
     assert (venv / "bin" / "kirocrew").read_text(encoding="utf-8") == "#!/bin/sh\necho previous\n"
 
 
+@pytest.mark.parametrize("sync_exit", ["0", "1"], ids=["synced", "disk-refuses"])
+@pytest.mark.parametrize("with_pipx", [False, True], ids=["venv", "pipx"])
+def test_the_new_install_is_on_disk_before_the_old_one_goes(
+    tmp_path: Path, signing_key: SigningKey, with_pipx: bool, sync_exit: str
+) -> None:
+    """A power cut soon after a finished run must not leave empty files as the only
+    install: the finished tree is synced while the old one is there and no link names the
+    new, and a disk that refuses keeps the old one."""
+    case = tmp_path / "case"
+    if not with_pipx:
+        _existing_managed_venv(case)
+    result, _argv = _run_installer(
+        case,
+        signing_key,
+        with_pipx=with_pipx,
+        existing_pipx_venv=with_pipx,
+        extra_env={"FAKE_SYNC_EXIT": sync_exit},
+    )
+
+    assert result.returncode == 0, result.stderr
+    listed = (case / "run" / "install-argv.sync").read_text(encoding="utf-8").splitlines()
+    names = [Path(line).name for line in listed]
+    tree = "kirocrew" if with_pipx else "data-home-venv"
+    assert tree in names, names
+    (backup,) = [name for name in names if name.startswith(f"{tree}.pre-rebuild.")]
+    assert not any(name.endswith("-current") for name in names), names
+    if not with_pipx:
+        assert "kirocrew" not in names, names
+    # Nothing writes into the tree after its sync.
+    assert "install-argv.memory-index" in names, names
+    kept = list((case / "run").glob(f"**/{backup}"))
+    if sync_exit == "0":
+        assert kept == []
+    else:
+        assert len(kept) == 1
+        assert f"The previous install is kept at {kept[0]}" in result.stderr
+
+
 def test_venv_rebuild_verifies_before_dropping_the_backup() -> None:
     """The import/console-script check sits inside the transactional span: it
     runs after the wheel install and BEFORE _VENV_MOVED is cleared and the
@@ -1026,14 +1078,12 @@ def test_pipx_lock_wait_is_the_kernel_lock_not_a_directory() -> None:
     take = body.index("_wait_install_lock 900")
     check = body.index('[ -f "$_PIPX_VENV/pyvenv.cfg" ] && [ ! -L "$_PIPX_VENV" ]')
     release = body.index("exec 9>&-")
-    drop = body.index(
-        'rm -rf "$_PIPX_VENV_BACKUP" 2>/dev/null || true\n  fi\n  # `pipx install --force` rebuilt'
-    )
-    # The best-effort extra writes into the new venv, so it also runs under the lock.
+    drop = body.index('_drop_backup "$_PIPX_VENV" "$_PIPX_VENV_BACKUP"')
+    # The best-effort extra writes into the new venv, so it runs under the lock and before
+    # the sync that lets the backup go.
     # Into the venv this channel installed (`kirocrew` or `kirocrew-lts`).
     extra = body.index('_add_memory_index_extra pipx runpip "$_PIPX_PKG"')
-    assert drop < extra < release
-    assert take < check < drop < release
+    assert take < check < extra < drop < release
     # No mkdir-style lock directory: that shape needs stale-lock reclaim.
     assert "install.lock.d" not in body and 'mkdir "$_PIPX_LOCK"' not in body
 

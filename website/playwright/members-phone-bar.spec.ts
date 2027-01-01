@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
+import { turnOnDecisionCards } from './helpers/decisionCards'
 
 /**
  * The Bots page's phone bar: the Bot's identity stack (face and name chip,
@@ -204,6 +205,53 @@ test.describe('phone bar at 320x740, stable order', () => {
     await expect(page.getByRole('menuitemradio', { name: /^staging\b/ }).getByTestId('crew-row-no-room')).toBeVisible()
   })
 })
+
+// The minimized decision tray's pill hangs under the Bot's name at every width, over the page.
+for (const width of [320, 390, 430, 668]) {
+  test.describe(`decision icon in the phone bar at ${width}px`, () => {
+    test.use({ viewport: { width, height: 740 }, isMobile: true, hasTouch: true })
+    for (const length of ['short', 'long'] as const) {
+      test(`a tap on the Bot, ${length} name, never reaches the decision icon`, async ({ page, request }) => {
+        // The same name on every run, so every run measures the same bar; a second run finds the Bot there.
+        const name = length === 'short' ? `Ivy-at-${width}` : `phone-bar-long-bot-name-${width}`
+        const made = await request.post('/api/agents', { data: { name, kiro_agent: 'kirocrew' } })
+        expect([200, 201, 409], await made.text()).toContain(made.status())
+        await stubInstances(page, [])
+        await page.route(url => url.pathname === '/api/decision-cards', route => route.fulfill({ json: { epoch: 1, seq: 1, cards: [{
+          card_id: 'a'.repeat(32), open_id: 'open-1', slot: `member-${name}`, owner_kind: 'bot', owner_name: name, kind: 'choose', title: 'Merge now?', subtitle: 'All checks pass.',
+          answers: [{ id: 'a', label: 'Merge', send: 'yes' }, { id: 'b', label: 'Wait', send: 'no' }],
+        }] } }))
+        await turnOnDecisionCards(page)
+        await page.goto(`/members?member=${encodeURIComponent(name)}`)
+        await expect(page.getByTestId('member-pill-name')).toHaveText(name, { timeout: 20_000 })
+        await expect(page.getByTestId('member-header-search')).toBeVisible()
+        await expect(page.getByTestId('member-panel-toggle')).toBeVisible()
+        const icon = page.getByTestId('decision-bar-icon')
+        await expect(icon).toBeVisible()
+        // Every pixel of the bar: whose tap it is, and the face and the chip keep all of theirs.
+        await expect.poll(() => page.evaluate(() => {
+          const box = (el: Element) => el.getBoundingClientRect()
+          const face = box(document.querySelector('[data-testid="member-pill-face"]')!)
+          const chip = box(document.querySelector('[data-testid="member-pill-name"]')!.closest('.glass-shadow')!)
+          const pill = box(document.querySelector('[data-testid="decision-bar-icon"]')!)
+          const opener = box(document.querySelector('[data-testid="member-header-search"]')!)
+          let taps = 0, stolen = 0, intoOpener = 0
+          // Down to the pill's foot: a notice at the top of the page puts it lower.
+          for (let y = 0.5; y < Math.max(80, pill.bottom + 10); y++) for (let x = 0.5; x < innerWidth; x++) {
+            if (!document.elementFromPoint(x, y)?.closest('[data-testid="decision-bar-icon"]')) continue
+            taps++
+            const inside = (b: DOMRect) => x > b.left && x < b.right && y > b.top && y < b.bottom
+            if (inside(face) || inside(chip)) stolen++
+            if (y < opener.bottom && x > opener.left + opener.width / 2 - 22) intoOpener++
+          }
+          const over = (b: DOMRect) => pill.left < b.right && pill.right > b.left && pill.top < b.bottom && pill.bottom > b.top
+          const middle = (b: DOMRect) => b.left + b.width / 2
+          return { stolen, intoOpener, drawnOver: over(face) || over(chip), big: taps >= 36 * 36, under: pill.top >= chip.bottom && Math.abs(middle(pill) - middle(chip)) < 1 }
+        })).toEqual({ stolen: 0, intoOpener: 0, drawnOver: false, big: true, under: true })
+      })
+    }
+  })
+}
 
 // Wider phones, where whole pinned chips fit beside the caret and the toggle.
 for (const [width, shown] of [[414, 1], [500, 2]] as const) {

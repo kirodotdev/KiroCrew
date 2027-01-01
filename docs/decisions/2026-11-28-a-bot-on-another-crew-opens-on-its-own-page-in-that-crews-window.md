@@ -1,5 +1,6 @@
 # A click on a bot on another crew opens that crew's window on the bot's own page
 
+Summary: A click on a bot in the Bots page's other-crews section switches to that crew's window, then sends it a message naming the bot, which opens the bot's page there without a reload; no capability is read, so a crew on an older build opens its window as before.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

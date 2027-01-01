@@ -620,6 +620,15 @@ export interface AssistantBubbleOptions {
    *  a composer other than the main chat's (the Side Chat). Absent: the
    *  main-chat hint. */
   quoteHint?: string
+  /** The reply menu's Copy link, Pin and Mark unread, for a host that can land
+   *  on the reply again (a Bot's chat). Each is AssistantMessage's own prop of
+   *  the same name; absent, that item is not offered. */
+  slotKey?: string
+  pinned?: boolean
+  onTogglePin?: () => void
+  onShowPins?: () => void
+  markedUnread?: boolean
+  onToggleUnread?: () => void
 }
 
 /**
@@ -697,6 +706,12 @@ export function renderAssistantBubble(
       sessions={opts.sessions}
       activeSession={opts.activeSession}
       messageTs={opts.messageTs}
+      slotKey={opts.slotKey}
+      pinned={opts.pinned}
+      onTogglePin={opts.onTogglePin}
+      onShowPins={opts.onShowPins}
+      markedUnread={opts.markedUnread}
+      onToggleUnread={opts.onToggleUnread}
       variants={m.variants}
       variantIdx={m.variant_idx}
       turnStats={opts.hideTurnStats ? undefined : replyTurnStats(m, ctx.messages, ctx.index)}
@@ -934,6 +949,13 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     render: () => null,
   },
   {
+    // Where a reset_conversation landed: the gateway's replay boundary, not a message.
+    id: 'conversation_reset',
+    roles: ['*'],
+    match: m => m.meta?.kind === 'conversation_reset',
+    render: () => null,
+  },
+  {
     // The notice that a backend runs none of the agent spec's hooks, with its
     // Dismiss link. Shape-matched, so a host claiming the notice role does not
     // take the link away; once dismissed, the row draws nothing anywhere.
@@ -1048,7 +1070,7 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     roles: ['file'],
     render: (m, ctx) => {
       const file = parseFileRecord(m.content)
-      return file ? ctx.row(<FileCard file={file} />) : null
+      return file ? ctx.row(<FileCard file={file} onFileOpen={ctx.onFileOpen} />) : null
     },
   },
   {

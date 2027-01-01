@@ -1,3 +1,4 @@
+import { caretToEnd } from '../../components/composerCaretEnd'
 import { isChatPageSurface } from '../../utils/channelOrigin'
 import { activeElementIsEditable } from '../../utils/editableTarget'
 import { isTouchDevice } from '../../utils/isTouchDevice'
@@ -154,12 +155,18 @@ export function queryComposerOrExpand(then: (ta: HTMLElement) => void): void {
  * the end, so `focus()` alone is right there. The Lexical composer (Style
  * Markdown While Typing) is a contenteditable div that follows the DOM
  * selection, and a bare `focus()` puts the caret at offset 0, so the next key
- * would land in front of a pre-filled quote or `@`-mention. Collapse the
- * selection to the end there, as the side chat's seed nudge already does.
+ * would land in front of a pre-filled quote or `@`-mention. Put the caret at
+ * the end there: through the editor when it registered the element, else by
+ * collapsing the DOM selection.
  */
 export function focusComposerElement(el: HTMLElement): void {
   el.focus()
   if (el instanceof HTMLTextAreaElement) return
+  // A raw DOM point at the end of the root is mapped back by Lexical, and
+  // browsers disagree on where it lands when the draft ends in line breaks (a
+  // Quote's trailing blank line): Firefox resolves it to the end of the first
+  // line. The editor sets the caret in its own model, after those breaks.
+  if (caretToEnd(el)) return
   const sel = window.getSelection()
   if (!sel) return
   sel.selectAllChildren(el)

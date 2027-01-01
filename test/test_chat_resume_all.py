@@ -387,6 +387,37 @@ def test_a_turn_longer_than_the_window_is_resumed_as_its_request_ran(tmp_path, d
     assert bool(entry.get("_directive_user_origin")) is not card
 
 
+@pytest.mark.parametrize(
+    ("outside", "card"),
+    [(False, False), (True, False), (None, True)],
+    ids=["ran-in-the-chats-mode", "ran-as-an-outside-text", "does-not-say"],
+)
+def test_a_webhook_chat_cut_in_its_first_turn_goes_on_as_that_turn_ran(
+    tmp_path, dispatched, outside, card
+):
+    """The webhook's message is the only request in the chat. The continuation keeps the
+    mode its turn ran with, and never gets a person's authority."""
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+    from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("hook")
+    said = {} if outside is None else {OUTSIDE_TEXT_META_KEY: outside}
+    slot.append("inject", "report the build", "msg", meta={"injectKind": "webhook", **said})
+    slot.append("tool", "echo a", "tool", meta={"done": True})
+    slot.append("error", "cut", "msg", meta={"kind": "gateway_restart_interruption"})
+    assert slot.to_dict().get("has_conversation") is True
+
+    out = _run(state)
+
+    assert out["resumed"] == ["hook"]
+    (entry,) = list(slot._queue)
+    assert entry["content"] == _MANUAL_RESUME_MSG
+    assert entry["meta"].get(CARD_ORIGIN_META_KEY) is (True if card else None)
+    assert entry["meta"][OUTSIDE_TEXT_META_KEY] is bool(outside)
+    assert not entry.get("_directive_user_origin")
+
+
 def test_a_long_turn_with_no_request_on_disk_continues_with_a_cards_limits(tmp_path, dispatched):
     """A heartbeat prompt opened the turn, so no request row is among the older rows:
     the chat resumes as its row says, and the continuation has no person's authority."""
@@ -972,6 +1003,7 @@ def test_a_second_press_during_a_run_is_refused_and_dispatches_nothing(
             "code": mod.RESUME_ALL_RUNNING_CODE,
             "run_id": first[1]["run_id"],
             "total": 3,
+            "wake": False,
         },
     )
     assert sorted(starts_after_first) == ["s0", "s1", "s2"], "one run, one start per slot"

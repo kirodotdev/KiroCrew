@@ -38,10 +38,10 @@ import json
 import logging
 import re
 import threading
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
-from kiro_crew import worker_ended
+from kiro_crew import crew_pause, worker_ended
 from kiro_crew.agent_sdk.kas_tool_names import kas_mcp_tool_id
 from kiro_crew.agent_sdk.unresolved_tool_answers import (
     UnresolvedToolAnswer,
@@ -55,6 +55,7 @@ __all__ = [
     "WORK_SERVER",
     "UndeliveredCallWatch",
     "person_stops",
+    "person_stops_idle",
     "record_undelivered_call",
     "tell_person_ended",
     "undelivered_work_tool",
@@ -201,50 +202,90 @@ _telling: "set[asyncio.Task[None]]" = set()
 async def person_stops(slot: Any, stop: "Awaitable[dict[str, Any]]") -> dict[str, Any]:
     """Await *stop*, a person's Stop of *slot*'s turn, and tell its conductor if it took.
 
-    Noted before *stop* runs, so a turn that starts while it waits ends the note.
+    Noted before *stop* runs, so a turn that starts while it waits ends the note. A turn
+    that Pause all stopped counts too: this Stop is why Resume all does not continue it.
     """
     turn = getattr(slot, "task", None)
-    ended = worker_ended.note(slot.key, worker_ended.STOPPED) if slot.running else None
+    paused = not slot.running and crew_pause.owes(slot.key)
+    ended = worker_ended.note(slot.key, worker_ended.STOPPED) if slot.running or paused else None
     if ended is None:
         return await stop
     took = False
+    kept: asyncio.Event | None = None
     try:
         answer = await stop
         took = answer.get("ok") is True and not answer.get("compacting")
-        took = took and answer.get("info") != "no active turn"
+        took = took and (paused or answer.get("info") != "no active turn")
     finally:
         if took:
-            tell_person_ended(slot.key, ended, turn)
+            kept = tell_person_ended(slot.key, ended, turn, chat=lambda _conductor: slot)
         else:
             worker_ended.forget(slot.key, ended)
+    if kept is not None:
+        await kept.wait()  # A restart right after the answer still knows of the Stop.
     return answer
 
 
+def person_stops_idle(slot: Any) -> asyncio.Event | None:
+    """:func:`person_stops` where a Stop of an idle *slot* has no turn to stop.
+
+    What it returns is to be awaited before the Stop answers, as in
+    :func:`tell_person_ended`; ``None`` when Pause all owes *slot* no turn.
+    """
+    if slot.running or not crew_pause.owes(slot.key):
+        return None
+    ended = worker_ended.note(slot.key, worker_ended.STOPPED)
+    return tell_person_ended(slot.key, ended, chat=lambda _conductor: slot)
+
+
 def tell_person_ended(
-    worker_key: str, ended: worker_ended.Ended, turn: "asyncio.Task[Any] | None" = None
-) -> None:
-    """Tell *worker_key*'s conductor that a person stopped or closed it. Returns at once.
+    worker_key: str,
+    ended: worker_ended.Ended,
+    turn: "asyncio.Task[Any] | None" = None,
+    *,
+    chat: Callable[[str], Any],
+) -> asyncio.Event:
+    """Tell *worker_key*'s conductor that a person stopped or closed it. Returns at once,
+    with an event set once *ended* is stored: the caller awaits it before it answers. When
+    the disk refused it, a notice says so first in *chat*, given the conductor's key.
 
     Such a worker sends no report either. *turn* is the stopped turn: the watch passes
     over a worker still running, so it is pulled forward when that turn has ended.
     """
-    task = asyncio.create_task(_tell_person_ended(worker_key, ended, turn))
+    kept = asyncio.Event()
+    task = asyncio.create_task(_tell_person_ended(worker_key, ended, turn, kept, chat))
     _telling.add(task)
     task.add_done_callback(_telling.discard)
+    return kept
 
 
 async def _tell_person_ended(
-    worker_key: str, ended: worker_ended.Ended, turn: "asyncio.Task[Any] | None"
+    worker_key: str,
+    ended: worker_ended.Ended,
+    turn: "asyncio.Task[Any] | None",
+    kept: asyncio.Event,
+    chat: Callable[[str], Any],
 ) -> None:
     from kiro_crew import conductor_wake
     from kiro_crew.dashboard import crew_work
+    from kiro_crew.dashboard import gateway_notice as gn
 
     try:
-        bound = await asyncio.to_thread(_open_binding, worker_key)
-        if bound is None:
-            worker_ended.forget(worker_key, ended)
-            return
-        ended.item_id = bound[1]
+        try:
+            bound = await asyncio.to_thread(_open_binding, worker_key)
+            if bound is None:
+                worker_ended.forget(worker_key, ended)
+                return
+            ended.item_id = bound[1]
+            if not await asyncio.to_thread(worker_ended.save) and (told := chat(bound[0])):
+                told.append(
+                    "notice",
+                    gn.GATEWAY_WORKER_STOP_UNSAVED_TEXT,
+                    "msg msg-info",
+                    meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_WORKER_STOP_UNSAVED),
+                )
+        finally:
+            kept.set()
         if turn is not None and not turn.done():
             await asyncio.wait({turn})
         if worker_ended.current(worker_key) is not ended:

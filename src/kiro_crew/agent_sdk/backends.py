@@ -88,6 +88,9 @@ with no row here.
        accept being refused when a frame classifies as nothing)
    * - ``ACP_BACKENDS_SESSION_SHARING``
      - pre-session registry query (subagent session allocation)
+   * - ``ACP_BACKENDS_SUBAGENT_CONTINUATION``
+     - pre-session registry query (whether a finished subagent run is shown to
+       go on with its context after ``spawn_continue``; the card line's set)
    * - ``ACP_BACKENDS_CHAT_RUNTIME_SHARING``
      - pre-session registry query (whether a top-level dashboard chat slot may
        share a runtime -- distinct from subagent sharing because the chat
@@ -137,6 +140,10 @@ with no row here.
      - pre-session registry query (whether manual ``/compact`` is offered at all)
    * - ``ACP_BACKENDS_INLINE_COMPACTION``
      - semantic question (``SessionCapabilities.compacts_inline``)
+   * - ``ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION``
+     - semantic question (``SessionCapabilities.keeps_session_on_unhelpful_compaction``:
+       whether an automatic ``/compact`` that fails or frees too little is answered
+       by the cooldown and not by a restart or a reset)
    * - ``ACP_BACKENDS_UNMARKED_COMPACTION_PAIR``
      - frame translation (whether a compaction pair with no marker is read)
    * - ``ACP_BACKENDS_SENT_IMAGE_RECORD``
@@ -449,6 +456,9 @@ with no row here.
    * - ``ACP_BACKENDS_MCP_FAILURE_ENDS_START``
      - driver-internal (whether every server starts through Crew's relay, because one
        that does not come up would refuse the whole session)
+   * - ``ACP_BACKENDS_MCP_FAILURE_ENDS_TURN``
+     - driver-internal (whether a server that failed its last status check starts
+       through Crew's relay, because one that does not load would end every turn)
    * - ``ACP_BACKENDS_MCP_SILENCE_HOLDS_START``
      - driver-internal (whether a server that failed its last status check starts
        through Crew's relay, because a silent one would hold the start of the chat)
@@ -1365,6 +1375,7 @@ from kiro_crew.agent_sdk.backends_mcp import (  # noqa: E402,F401 - re-exported 
     ACP_BACKENDS_MARKDOWN_AGENT_SPECS,
     ACP_BACKENDS_MCP_CONFIG_HOT_RELOAD,
     ACP_BACKENDS_MCP_FAILURE_ENDS_START,
+    ACP_BACKENDS_MCP_FAILURE_ENDS_TURN,
     ACP_BACKENDS_MCP_RELAUNCH_RELOAD,
     ACP_BACKENDS_MCP_SILENCE_HOLDS_START,
     ACP_BACKENDS_MCP_SSE_BY_TYPE,
@@ -1497,6 +1508,7 @@ from kiro_crew.agent_sdk.backends_sessions import (  # noqa: E402,F401 - re-expo
     ACP_BACKENDS_SESSION_EVICTION,
     ACP_BACKENDS_SESSION_SHARING,
     ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS,
+    ACP_BACKENDS_SUBAGENT_CONTINUATION,
     CHAT_RUNTIME_SHARING_HARNESSES,
     can_restore_session,
 )
@@ -1535,6 +1547,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKENDS_SUMMARIZED_THINKING,
     ACP_BACKENDS_TOOL_TITLE_REFINEMENT,
     ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR,
+    ACP_BACKENDS_UNHELPFUL_COMPACT_KEEPS_SESSION,
     ACP_BACKENDS_UNMARKED_COMPACTION_PAIR,
     ADVERTISED_PROMPT_TYPE,
     CLAUDE_PROMPT_CACHE_TTL_ENV,

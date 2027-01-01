@@ -1101,6 +1101,9 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         dependency_wake_spacing_secs=section.read(
             "dependency_wake_spacing_secs", _safe_float, 0.0, 60.0
         ),
+        # Kiro request limit gate (acp/request_limit_gate.py).
+        request_limit_gate=section.read("request_limit_gate", _safe_bool),
+        request_limit_wait_secs=section.read("request_limit_wait_secs", _safe_float, 0.0, 86400.0),
         # Tool-stall watchdog (acp/session_handle_watchdog.py WatchdogSettings).
         interactive_command_policy=(
             "wait"
@@ -1301,6 +1304,13 @@ def _build_session_config(session_data: dict) -> SessionConfig:
         ),
         semantic_search=section.read("semantic_search", _safe_bool),
         watchdog_rss_max_mb=section.read("watchdog_rss_max_mb", _safe_int),
+        pressure_recycle=section.read("pressure_recycle", _safe_bool),
+        pressure_recycle_hold_secs=section.read("pressure_recycle_hold_secs", _safe_int, 10, 3600),
+        pressure_recycle_min_idle_secs=section.read(
+            "pressure_recycle_min_idle_secs", _safe_int, 300, 86400
+        ),
+        # Under the guard's start bar of 10, so an episode does not flap at one bar.
+        pressure_recycle_stop_psi=section.read("pressure_recycle_stop_psi", _safe_float, 0.0, 10.0),
         watchdog_end_leftovers_mid_turn=section.read("watchdog_end_leftovers_mid_turn", _safe_bool),
         harness_background_hold_secs=_load_background_hold_secs(section),
         # Clamped HERE as well as in the `_SECURITY_BOUNDED_FIELDS` sweep, for the

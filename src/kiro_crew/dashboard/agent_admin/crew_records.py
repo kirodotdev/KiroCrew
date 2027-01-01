@@ -208,8 +208,9 @@ async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Respons
         # until a live session on it answers. Otherwise the editor judges the model.
         body.update(effort)
 
-    # The crewmate's harness pin is served HERE and nowhere else on the dashboard
-    # (GET /api/agents and GET /api/members leave it out), and only to the owner.
+    # The crewmate's harness pin is served only to the owner: here and in the
+    # crewmate_harness block of GET /api/acp-backends (GET /api/agents and
+    # GET /api/members leave it out).
     def _crew_harness_readout(cfg: KiroCrewConfig, crew: str, app_kw: dict) -> dict[str, object]:
         """The harness half of the resolved-model readout for crew *crew*. Blocking.
 

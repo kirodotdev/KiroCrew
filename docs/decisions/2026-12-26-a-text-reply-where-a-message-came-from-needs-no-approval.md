@@ -1,5 +1,6 @@
 # A Bot's text reply into the conversation someone it listens to messaged it from needs no approval
 
+Summary: When someone a Bot listens to messages it, the Bot's text reply (`send_message`, `reply_in_thread`) into that same conversation needs no approval in any chat mode: a plain message its own channel server received on a page that server vouched for, live or read back after a restart, from a sender its list admits (`*` only in a conversation the Bot lists, never a one-to-one direct message). Everything else keeps its current rule.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-12-26
 

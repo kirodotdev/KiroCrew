@@ -603,11 +603,16 @@ _UNGRANTED_ANSWERS: "dict[str, tuple[Callable[[], Any], Any]]" = {
     "ax_attr": (lambda: macos_ffi.ax_attr(_d(), "AXRole"), (None, _API_DISABLED)),
     "ax_owned_attr": (_owned_attr, (None, _API_DISABLED)),
     "ax_str": (lambda: macos_ffi.ax_str(_d(), "AXTitle"), ""),
+    "ax_range": (lambda: macos_ffi.ax_range(_d(), "AXSelectedTextRange"), None),
+    "ax_set_range": (
+        lambda: macos_ffi.ax_set_range(_d(), "AXSelectedTextRange", 1, 0),
+        _API_DISABLED,
+    ),
     "ax_range_length": (lambda: macos_ffi.ax_range_length(_d(), "AXSelectedTextRange"), None),
     "ax_url": (lambda: macos_ffi.ax_url(_d(), "AXURL"), ""),
     "ax_bool": (lambda: macos_ffi.ax_bool(_d(), "AXEnabled"), True),
     "ax_bool_opt": (lambda: macos_ffi.ax_bool_opt(_d(), "AXFrontmost"), None),
-    "ax_switch_opt": (lambda: macos_ffi.ax_switch_opt(_d(), "AXValue"), None),
+    "ax_switch_opt": (lambda: macos_ffi.ax_switch_opt(_d(), "AXValue"), (None, False)),
     "ax_is_settable": (lambda: macos_ffi.ax_is_settable(_d(), "AXValue"), False),
     "ax_settable_opt": (lambda: macos_ffi.ax_settable_opt(_d(), "AXValue"), None),
     "ax_parent": (lambda: macos_ffi.ax_parent(_d()), None),
@@ -642,6 +647,10 @@ _UNGRANTED_ANSWERS: "dict[str, tuple[Callable[[], Any], Any]]" = {
     "ax_set_true": (lambda: macos_ffi.ax_set_true(_d(), "AXFocused"), _API_DISABLED),
     "ax_set_bool": (lambda: macos_ffi.ax_set_bool(_d(), "AXHidden", False), _API_DISABLED),
     "ax_window_id": (lambda: macos_ffi.ax_window_id(_d()), 0),
+    "ax_app_element_at": (
+        lambda: macos_ffi.ax_app_element_at(_d(), 10.0, 20.0, _APP.window_id),
+        None,
+    ),
     "ax_element_at": (lambda: macos_ffi.ax_element_at(_d(), 10.0, 20.0, _APP.pid), None),
 }
 

@@ -20,8 +20,9 @@ such a card covers the one call: a plain approve from a surface that shows no sc
 saved Always allow, a Trust press, an app's or a relayed pane's.
 
 The kinds live on the slot (``_ChatSlot._session_approvals``), in memory only: they
-end with the slot or a gateway restart, and never touch a settings file. A sub-agent
-reads the chat its spawn tree started from.
+end with the slot or a gateway restart, and never touch a settings file. A planned
+restart alone carries them to the next process, in a signed record
+(``kept_session_yeses``). A sub-agent reads the chat its spawn tree started from.
 """
 
 from __future__ import annotations

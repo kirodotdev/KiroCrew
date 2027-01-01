@@ -14,6 +14,7 @@ import logging
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from kiro_crew import agent as agent_mod
 from kiro_crew.agent import _declares_server
 from kiro_crew.agent_discovery import _read_agent_spec
 from kiro_crew.config.paths import kiro_agents_dir
@@ -32,6 +33,7 @@ from kiro_crew.dashboard.handlers.mcp_config_files import (
 )
 from kiro_crew.mcp_cleanup import mcp_entry_is_muted
 from kiro_crew.mcp_utils import mcp_server_alias
+from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.mcp")
 
@@ -457,6 +459,166 @@ def _name_held_elsewhere(name: str) -> bool:
         if isinstance(servers, dict) and name in servers:
             return True
     return False
+
+
+class SwitchTargetAmbiguous(AmbiguousServerKey):
+    """A provider global declares *name* and a Kiro global raw key aliases onto it:
+    two servers, and the Kiro global has no entry that is the provider's alone."""
+
+    def __init__(self, name: str, key: str) -> None:
+        LookupError.__init__(
+            self,
+            f"server {name!r} is declared by a provider global and is also the alias of "
+            f"the Kiro global's {key!r}; switch it in the file that declares it",
+        )
+        self.name = name
+        self.count = 2
+
+
+def _kiro_global_key_for_row(servers: Any, name: str, *, server: bool = False) -> str | None:
+    """The Kiro global key a switch on the row *name* edits, or ``None``.
+
+    The row's exact key, else the one raw key whose alias it is -- unless the Kiro
+    Crew store or a provider global holds *name* itself: that entry is the mount and
+    the raw key mounts beside it as ``<name>-2``. Raises :class:`AmbiguousServerKey`
+    for an alias of several raw keys.
+
+    A tool switch defers on any entry under *name* (:func:`_name_held_elsewhere`,
+    the rule the session's ``disabledTools`` reader follows). A *server* switch
+    defers only to a store entry that installs a server (a launch or a registry
+    pointer), since a modifier-only one mounts nothing, and raises :class:`SwitchTargetAmbiguous` when a provider global
+    declares *name* beside a raw key: a stub under *name* would sit in front of the
+    provider's declaration in the rebuild.
+    """
+    if not isinstance(servers, dict) or name in servers:
+        return _config_key_for(servers, name)
+    if not server:
+        return None if _name_held_elsewhere(name) else _config_key_for(servers, name)
+
+    from kiro_crew.mcp_cleanup import mcp_entry_installs_server  # noqa: PLC0415
+
+    def declared(paths: list[Path]) -> bool:
+        for path in paths:
+            held = _load_json_or_empty(path).get("mcpServers")
+            entry = held.get(name) if isinstance(held, dict) else None
+            if mcp_entry_installs_server(entry):
+                return True
+        return False
+
+    if declared([_kirocrew_mcp_json()]):
+        return None
+    key = _config_key_for(servers, name)
+    if key is not None and declared([s.global_json for s in _extra_mcp_scopes()]):
+        raise SwitchTargetAmbiguous(name, key)
+    return key
+
+
+def _kiro_global_key_for_enable(servers: Any, name: str) -> str | None:
+    """The Kiro global key a server switch-on edits, or ``None`` for the store alone.
+
+    The switch-off's key (:func:`_kiro_global_key_for_row` with ``server=True``),
+    so a mute the store holds is lifted in the store. It reaches past that to the
+    one raw key whose alias is *name* when that key is muted, whatever the store
+    entry says: one muted key keeps every server with its alias off
+    (``mcp_scope_muted_aliases``), so the row stays off until both mutes go. A
+    provider global beside a raw key resolves the raw key. Raises
+    :class:`AmbiguousServerKey` as :func:`_config_key_for` does, and for an alias
+    of several raw keys of which one is muted, since none of them is the row's.
+    """
+    try:
+        key = _kiro_global_key_for_row(servers, name, server=True)
+    except SwitchTargetAmbiguous:
+        return _config_key_for(servers, name)
+    if key is not None:
+        return key
+    try:
+        raw = _config_key_for(servers, name)
+    except AmbiguousServerKey:
+        if _muted_raw_keys(servers, name):
+            raise
+        return None
+    entry = servers.get(raw) if raw is not None else None
+    return raw if isinstance(entry, dict) and mcp_entry_is_muted(entry) else None
+
+
+def _launch_relation(a: Any, b: Any) -> str:
+    """How the rebuild treats two entries under one alias, judged on what is launched.
+
+    Each entry, apart from ``disabled``, is put in the form the rebuild compares:
+    emitted as the rebuild emits it (``emit_mcp_entry``, with gatewayd's resolver,
+    which applies the rebuild's rule: full command path, ``~`` and ``${HOME}``
+    expanded), then ``_norm_mcp_spec``; a command that does not resolve stays as
+    written. ``"different"`` when the launch fields (``STORE_LAUNCH_KEYS``: command,
+    args and env, or url and headers) differ, or only ``disabledTools`` does, since
+    the rebuild keeps that apart: two servers. ``"same"`` when the whole entries are
+    equal: they mount once. ``"unsure"`` when the launch is the same and any other
+    field differs: the rebuild may carry fields over (sign-in fields,
+    ``autoApprove``, ``type``) and mount them once, so no switch is sure to land
+    where the person meant. Blocking: the command lookup stats the filesystem.
+    """
+    from kiro_crew.agent_spec_mcp_helpers import STORE_LAUNCH_KEYS  # noqa: PLC0415
+    from kiro_crew.mcp_gateway.rewriter_launch import _resolve_target_command  # noqa: PLC0415
+
+    def form(entry: dict) -> dict:
+        rest = {k: v for k, v in entry.items() if k != "disabled"}
+        if isinstance(rest.get("command"), str) and rest["command"]:
+            emitted, _ = agent_mod.emit_mcp_entry(
+                rest, lambda cmd, env: (_resolve_target_command(cmd, env or {}, None), "")
+            )
+            rest = emitted if emitted is not None else rest
+        normed = agent_mod._norm_mcp_spec(rest)
+        return normed if isinstance(normed, dict) else {}
+
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return "different"
+    fa, fb = form(a), form(b)
+    if {k: fa.get(k) for k in STORE_LAUNCH_KEYS} != {k: fb.get(k) for k in STORE_LAUNCH_KEYS}:
+        return "different"
+    if fa == fb:
+        return "same"
+    differ = {k for k in fa.keys() | fb.keys() if fa.get(k) != fb.get(k)}
+    return "different" if differ == {"disabledTools"} else "unsure"
+
+
+def _kiro_global_switch_targets(servers: Any, name: str, enabled: bool) -> tuple[str | None, bool]:
+    """The Kiro global key a server switch edits, and whether the store is switched too.
+
+    A switch-on takes :func:`_kiro_global_key_for_enable` and lifts a store mute
+    beside it. A switch-off takes :func:`_kiro_global_key_for_row`; when that leaves
+    the switch to the store, a raw key that launches the store's server is muted
+    with it, since two equal entries mount once and a mute on one alone makes them
+    differ, so the rebuild would mount the raw key again as ``<name>-2``
+    (:func:`_launch_relation`). A raw key with the same launch and any other field
+    different raises :class:`AmbiguousServerKey`, as main refuses what it is not sure
+    of. When a raw key that launches the store's server shares the alias with
+    another raw key, the switch-off raises
+    :class:`AmbiguousServerKey`, as on main: the switch-on of the muted pair would
+    then be refused too, and the server could not come back from the dashboard.
+    """
+    if enabled:
+        key = _kiro_global_key_for_enable(servers, name)
+        return key, key is not None and _kirocrew_entry_is_muted(name)
+    key = _kiro_global_key_for_row(servers, name, server=True)
+    if key is not None or not isinstance(servers, dict):
+        return key, False
+    held = _load_json_or_empty(_kirocrew_mcp_json()).get("mcpServers")
+    entry = held.get(name) if isinstance(held, dict) else None
+    family = [k for k in servers if k != name and mcp_server_alias(k) == name]
+    relation = {k: _launch_relation(servers[k], entry) for k in family}
+    same = [k for k in family if relation[k] == "same"]
+    if "unsure" in relation.values() or (same and len(family) > 1):
+        raise AmbiguousServerKey(name, len(family) + 1)
+    return (same[0], True) if same else (None, False)
+
+
+def _audit_flag_write(operation: str, name: str, path: Path, was_on: bool, enabled: bool) -> None:
+    """One security event for a server whose ``disabled`` flag *path* now holds."""
+    sel().log_api_access(
+        caller="dashboard",
+        operation=operation,
+        outcome="ok",
+        resources=f"{name} file={path} enabled={str(was_on).lower()}->{str(enabled).lower()}",
+    )
 
 
 def _set_kirocrew_entry(

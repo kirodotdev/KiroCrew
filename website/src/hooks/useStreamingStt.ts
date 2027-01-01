@@ -358,20 +358,22 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     // attached so it still settles readyPromise (no startup wedge).
     const ws = wsRef.current
     if (ws) ws.onmessage = null
+    // Nobody is given what was heard any more, so it does not stay in memory either.
+    finalsRef.current = []
     cleanup(false)
   }, [cleanup])
 
   /**
    * Open a capture. `endpoint: 'vad'` asks the server to end each utterance on
-   * silence alone, with no model (the desktop agent's hands-free session, whose
-   * words must not reach a model before its addressee check); every other
+   * silence alone, with no model (the desktop agent's hands-free session); every other
    * capture keeps the server's default. `wanted` is asked after each wait of
    * the start (the microphone, the audio module, the context's resume), before
    * the next step is built: false stops the tracks, closes what the start built
    * as a cancel does and starts nothing, for a start whose asker gave it up
-   * while it waited.
+   * while it waited. `socket` opens another one in speech-to-text's place, for a session that
+   * takes the same sound and `stop` and answers `ready`, `final` and `error` as it does.
    */
-  const start = useCallback(async (opts?: { endpoint?: 'vad'; wanted?: () => boolean }) => {
+  const start = useCallback(async (opts?: { endpoint?: 'vad'; wanted?: () => boolean; socket?: () => WebSocket }) => {
     if (!streamingSupported) return false
     // A previous session's socket is still set. Callers refuse a start while
     // one is draining, so this one is left over: cancel it and start fresh
@@ -416,7 +418,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     const query = opts?.endpoint === 'vad' ? '?endpoint=vad' : ''
     const url = `${proto}//${window.location.host}/api/ws/stt${query}`
     // A hands-free session may run over the duplex provider the owner picked.
-    const ws = opts?.endpoint === 'vad' ? voiceSessionSocket(url) : new WebSocket(url)
+    const ws = opts?.socket ? opts.socket() : opts?.endpoint === 'vad' ? voiceSessionSocket(url) : new WebSocket(url)
     ws.binaryType = 'arraybuffer'
     wsRef.current = ws
     /** The asker gave the start up during a later wait: what it built goes as
@@ -477,7 +479,8 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
           onPartialRef.current(joinTranscript(parts), { parts, finals: finalsRef.current.length })
         }
         else if (msg.type === 'final') {
-          finalsRef.current.push(msg.text || '')
+          // Another socket's words are its caller's, which shows them and can take them back.
+          if (!opts?.socket) finalsRef.current.push(msg.text || '')
           lastPartial = ''  // this partial has been finalized by Transcribe
           // Re-emit so UI reflects the new committed segment even if no
           // follow-up partial arrives (e.g. user stops mid-silence).
@@ -500,6 +503,16 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
           // Fatal frames end capture immediately; a native decoder may take
           // time to abort before the server's close reaches the browser.
           cleanup()
+        } else if (msg.type === 'stop') {
+          // The gateway transcribes slower than the person talks and is about to run
+          // out of room. Stopped as a track that ended is: with the reason, and
+          // through `stop()`, so everything said so far still arrives.
+          if (!captureStoppedRef.current) {
+            const code = String(msg.code || '')
+            announceStopped(onStoppedRef.current)
+            onErrorRef.current?.(streamErrorMessage(code), code)
+            stop()
+          }
         } else if (msg.type === 'endpoint') {
           // Backend semantic endpointer judged the utterance complete.
           // The composer already holds the streamed transcript (via onPartial),

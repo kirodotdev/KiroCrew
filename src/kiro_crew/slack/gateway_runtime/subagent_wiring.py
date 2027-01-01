@@ -163,14 +163,16 @@ def _subagent_coalescer(self: GatewayOrchestrator) -> "SubagentEventCoalescer":
 def _init_subagents(self: GatewayOrchestrator) -> None:
     """Initialize the subagent manager."""
     from kiro_crew.recovery.ladder import configure_default_ladder
+    from kiro_crew.recovery_schedule import follow_recovery_schedule
 
-    # The process recovery ladder is snapshotted from config HERE because
+    # The process recovery ladder takes its schedule from config HERE because
     # this step is unconditional and runs before the task runner, the
     # dashboard and any chat slot — i.e. before any layer can decide a
     # retry, and outside the event-loop failure branch that would otherwise
-    # be the first to want a delay. `agent.recovery_backoff_*` are
-    # restart=True, so one snapshot is the whole contract.
+    # be the first to want a delay. A saved change of either key reaches it
+    # through the applier subscribed next.
     configure_default_ladder(self._cfg)
+    follow_recovery_schedule()
 
     # Per-slot WS events route by EXACT slot-key match in the frontend —
     # `subagent_event_slot` maps a parent session key to the tab that
@@ -854,4 +856,12 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
     self.subagent_mgr.spawn_place = lambda parent, root: spawn_place(
         self.dashboard_state, parent, root
     )
+
+    def _crash_wake(parents: frozenset[str]) -> None:
+        # After a crash, the boot sweep's idle dashboard parents get one turn each.
+        from kiro_crew.dashboard.crash_wake import schedule_crash_wakes  # not on a clean boot
+
+        schedule_crash_wakes(self.dashboard_state, parents)
+
+    self.subagent_mgr.on_crash_wake = _crash_wake
     self.subagent_mgr.start_reaper()

@@ -130,7 +130,7 @@ async function main() {
 
     const goalField = await has('textbox', 'Goal description')
     const prField = await has('textbox', 'Pull request URL')
-    const offer = await has('button', 'Watch a pull request instead')
+    const offer = await has('button', 'Add a wake-up')
 
     await page.screenshot({
       path: `${OUT}/${name}.png`,

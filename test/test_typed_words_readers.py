@@ -298,6 +298,17 @@ READERS: dict[str, Reader] = {
         "a plain message is one user segment; `_segment_user_span` replaces it for a "
         "turn marked injected",
     ),
+    "src/kiro_crew/prompt_segments.py::text_only_except": Reader(
+        {"SOURCE_USER": 3},
+        0,
+        "narrows a tool-less channel turn's user segments to the lines the channel "
+        "staged; it adds none, so a turn marked injected still has none",
+    ),
+    "src/kiro_crew/slack/turn_requester.py::note_dashboard_opener": Reader(
+        {"_message_is_typed": 1},
+        0,
+        "a turn marked injected has returned by then (`_NOT_TYPED`), or notes another person",
+    ),
     "src/kiro_crew/slack/turn_requester.py::note_dashboard_turn": Reader(
         {"_message_is_typed": 1}, 1, _EVERY_USE_GATED
     ),

@@ -1,5 +1,6 @@
 # A sub-agent card's tool-call row opens to show the call
 
+Summary: Every Subagents card's Tool calls row opens in place to its full title; on a `spawn_run` card it also shows the call's input, result, status (a call that did not complete is marked on its collapsed row) and duration, sent as `subagent_tool_result` to the open panel only, redacted and bounded (newest 50 calls, 2,000 / 4,000 characters), kept with a persistent run and read back as `tool_calls` by `GET /api/spawn/{id}`.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-17
 

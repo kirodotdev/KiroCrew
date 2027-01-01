@@ -223,6 +223,17 @@ def discard(previous: Path | None) -> None:
         shutil.rmtree(previous, ignore_errors=True)
 
 
+def discard_set_aside(app_name: str) -> None:
+    """Drop every copy a killed update of *app_name* left aside, once its record stands.
+
+    Keeps them while the live copy is missing: one of them is then the live copy
+    (:func:`_recover_set_aside`). Raises ``OSError``.
+    """
+    if copy_root(app_name).exists():
+        for aside in _set_aside_copies(app_name):
+            shutil.rmtree(aside)
+
+
 def enabled() -> bool:
     """Whether ``agent.apps_ui_protected_copy`` is on. Off, the default, is main's
     behaviour: scripts are served from the app's folder. Blocking (a config read)."""
