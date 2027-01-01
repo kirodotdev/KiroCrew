@@ -113,22 +113,29 @@ _ADD_DOCUMENT_TIMEOUT_SECS = 180.0
 _SEARCH_TIMEOUT_SECS = 60.0
 
 
+def _refused_as_text(handler: Callable[[str, dict[str, Any]], str]):
+    """Answer a shared turn's refusal as the tool's result: no row was read.
+
+    ``Error:`` is what ``call_tool_with_logging`` records as a failed call.
+    """
+
+    @functools.wraps(handler)
+    def wrapped(name: str, args: dict[str, Any]) -> str:
+        try:
+            return handler(name, args)
+        except _SharedTurnRefused as refused:
+            return f"Error: {refused}"
+
+    return wrapped
+
+
+@_refused_as_text
 def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, LOCAL_KNOWLEDGE_SEARCH_SCHEMA)
     query = args["query"]
     limit = args.get("limit", 3)
     source_id = args.get("source_id") or None
     namespace = args.get("namespace") or None
-
-    db_path = Path(mcp_core.config_dir()) / "workspace" / "knowledge" / "knowledge.db"
-    if not db_path.exists():
-        mcp_core.sel().log_tool_invocation(
-            session_key=mcp_core._resolve_session_key(),
-            source="mcp",
-            tool_name="local_knowledge_search",
-            outcome="not_configured",
-        )
-        return "Knowledge Library is not configured. Ingest documents via the dashboard first."
 
     # The search runs in the gateway, on its one embedding model
     # (``POST /api/knowledge/agent-search``); this process loads none. Who reads
@@ -141,6 +148,20 @@ def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
         )
     except Exception as exc:
         resp = {"error": str(exc) or exc.__class__.__name__}
+    refusal = _refusal_of(resp)
+    if refusal is not None:
+        raise _SharedTurnRefused(refusal)
+    # Only after a clean answer: a caller the gateway has not let through must
+    # not learn from this file whether the owner has a library.
+    db_path = Path(mcp_core.config_dir()) / "workspace" / "knowledge" / "knowledge.db"
+    if isinstance(resp, dict) and not resp.get("error") and not db_path.exists():
+        mcp_core.sel().log_tool_invocation(
+            session_key=mcp_core._resolve_session_key(),
+            source="mcp",
+            tool_name="local_knowledge_search",
+            outcome="not_configured",
+        )
+        return "Knowledge Library is not configured. Ingest documents via the dashboard first."
     return _render(resp, query, source_id)
 
 
@@ -336,19 +357,6 @@ def knowledge_add_document(name: str, args: dict[str, Any]) -> str:
     # already takes the redacted form. Redaction is a no-op for an ordinary name.
     added = f"Added {audit_title!r} to the knowledge library ({resp.get('items', 0)} chunk(s))."
     return added + (_partial_note(resp) or " It is now searchable via local_knowledge_search.")
-
-
-def _refused_as_text(handler: Callable[[str, dict[str, Any]], str]):
-    """Answer a shared turn's refusal as the tool's result: no row was read."""
-
-    @functools.wraps(handler)
-    def wrapped(name: str, args: dict[str, Any]) -> str:
-        try:
-            return handler(name, args)
-        except _SharedTurnRefused as refused:
-            return str(refused)
-
-    return wrapped
 
 
 @_refused_as_text

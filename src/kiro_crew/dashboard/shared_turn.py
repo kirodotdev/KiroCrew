@@ -56,12 +56,13 @@ from kiro_crew.sel import sel
 from kiro_crew.slack.turn_requester import (
     SHARED_TURN_REFUSAL,
     SHARED_TURN_REFUSED_CODE,
-    any_session_marked,
     marked_sessions,
+    marked_sessions_in_memory,
     running_turn_member,
     session_all_members,
     session_mark_key,
     shared_session_marked,
+    shared_session_marked_in_memory,
 )
 
 logger = logging.getLogger(__name__)
@@ -175,10 +176,14 @@ async def shared_turn_arrival_middleware(request: web.Request, handler: Any) -> 
     still on its way through auth. Every refusal reads :func:`_marked_for`, so that
     request stays refused. Taken only for a request a refusal can judge (an
     owner-data route or the cron tools route), so no other request copies the set
-    or, while the record is unreadable, retries its read.
+    or, while the record is unreadable, retries its read. A record not read yet is
+    read on a worker thread; every later check here reads memory alone.
     """
     if _judged_route(request.method, request.path):
-        request[_MARKED_AT_ARRIVAL] = marked_sessions()
+        marks = marked_sessions_in_memory()
+        if marks is None:
+            marks = await asyncio.to_thread(marked_sessions)
+        request[_MARKED_AT_ARRIVAL] = marks
         request[_WAKES_AT_ARRIVAL] = _unattended_wakes()
     return await handler(request)
 
@@ -194,9 +199,12 @@ def _marked_for(request: Any, session_key: str) -> bool:
     """Whether *session_key* is marked now, or was when *request* arrived."""
     if not session_key:
         return False
-    if shared_session_marked(session_key) or _wake_running_for(request, session_key):
-        return True
     arrived = request.get(_MARKED_AT_ARRIVAL)
+    # After the arrival layer the record was already read off the loop, so memory
+    # answers. Without it nothing has read the record, and this read does.
+    read = shared_session_marked if arrived is None else shared_session_marked_in_memory
+    if read(session_key) or _wake_running_for(request, session_key):
+        return True
     return isinstance(arrived, frozenset) and session_mark_key(session_key) in arrived
 
 
@@ -227,7 +235,7 @@ async def _marked_callers(request: web.Request) -> list[str]:
     marked = [declared] if _marked_for(request, declared) else []
     token = request.headers.get("X-Session-Token", "")
     if not token or not (
-        any_session_marked()
+        marked_sessions_in_memory() != frozenset()
         or request.get(_MARKED_AT_ARRIVAL)
         or _unattended_wakes() != frozenset()
         or request.get(_WAKES_AT_ARRIVAL)
