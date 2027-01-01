@@ -894,7 +894,7 @@ class TestHandlerBoundary:
         store = SimpleNamespace(
             resolve=lambda: token,
             signin_generation=lambda: "1",
-            with_signout_lock=lambda read: read(),
+            with_signout_lock=lambda read, shared=False: read(),
         )
         monkeypatch.setattr(bridge, "default_token_store", lambda: store)
 
