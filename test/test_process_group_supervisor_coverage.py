@@ -299,11 +299,32 @@ def test_main_applies_leading_flags_before_it_forks_and_reaps_only_where_it_can(
     specs = [f.split("=", 1)[1] for f in flags if f.startswith("--rlimits=")]
     host, _, done = _run_main(monkeypatch, [*flags, _COMMAND], pgid=pgid, pinnable=pinnable)
     assert done.code == 3
-    first = [c[0] for c in host.mock_calls][: len(specs) + 3]
-    assert first == ["_bias_oom_score", *["_apply_rlimits"] * len(specs), "signal", "fork"]
+    first = [c[0] for c in host.mock_calls][: len(specs) + 2]
+    assert first == [*["_apply_rlimits"] * len(specs), "signal", "fork"]
     assert host._apply_rlimits.call_args_list == [mock.call(s) for s in specs]
     reaped = [mock.call(900, 900, supervisor._REAP_GRACE_SECONDS)]
     assert host._terminate_survivors.call_args_list == (reaped if reaps else [])
+
+
+@pytest.mark.parametrize(
+    ("flags", "biased"),
+    [
+        ([], False),
+        (["--rlimits=NOFILE:64", "--reap-survivors"], False),
+        (["--oom-bias"], True),
+        (["--oom-bias", "--rlimits=NOFILE:64"], True),
+    ],
+    ids=["no-flags", "limits-only", "oom-bias", "oom-bias-and-limits"],
+)
+def test_main_biases_the_oom_killer_only_when_asked_and_before_it_forks(monkeypatch, flags, biased):
+    host, _, done = _run_main(monkeypatch, [*flags, _COMMAND])
+    assert done.code == 3
+    calls = [c[0] for c in host.mock_calls]
+    if biased:
+        assert calls.count("_bias_oom_score") == 1
+        assert calls.index("_bias_oom_score") < calls.index("fork")
+    else:
+        assert "_bias_oom_score" not in calls
 
 
 @pytest.mark.parametrize(
@@ -340,7 +361,7 @@ def test_main_applies_leading_flags_before_it_forks_and_reaps_only_where_it_can(
 def test_main_refuses_a_bad_command_line_with_127_before_it_forks(monkeypatch, argv):
     host, _, done = _run_main(monkeypatch, argv)
     assert done.code == 127
-    host._bias_oom_score.assert_called_once_with()  # the OOM bias comes first, whatever the flags
+    host._bias_oom_score.assert_not_called()  # never without --oom-bias
     host.fork.assert_not_called()
     host.signal.assert_not_called()
 

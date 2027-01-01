@@ -108,6 +108,8 @@ class TestKiroPrerequisiteWorkflowSandbox:
             prerequisite_module._PROCESS_GROUP_SUPERVISOR_CODE,
             # Resource limits ride on the supervisor's argv, not preexec_fn.
             *prerequisite_module.resource_limit_supervisor_argv(),
+            # A one-shot install or probe is a tool spawn: the OOM killer's first pick.
+            "--oom-bias",
             "/sandbox/launcher",
             "/usr/bin/env",
             "/tmp/agent-writable/kiro-cli",
@@ -197,8 +199,8 @@ class TestKiroPrerequisiteWorkflowSandbox:
 
         assert result.ok is True
         # 5 supervisor items (python, -I, -S, -c, code) plus the optional --rlimits=
-        # fragment, then the resolved sandbox wrapper.
-        wrapper_index = 5 + len(prerequisite_module.resource_limit_supervisor_argv())
+        # fragment and --oom-bias, then the resolved sandbox wrapper.
+        wrapper_index = 6 + len(prerequisite_module.resource_limit_supervisor_argv())
         assert captured["spawn_argv"][wrapper_index] == f"/usr/bin/{wrapper}"
 
     @pytest.mark.skipif(
