@@ -388,6 +388,17 @@ class TestTheInstalledAgents(_Admitted):
         assert share._listed(share.surface_of(rt)) == set()
         assert share.surface_of(rt) != placed
 
+    def test_a_sub_agents_file_that_moved_closes_it_too(self, monkeypatch):
+        """That sub-agent runs on this engine, and would see the other agent's tool."""
+        self.specs["child"] = self.spec(tools=["read"])
+        self.specs["lead"] = self.spec(tools=["subagent", "@srv/one"], **_LISTS)
+        self.specs["mate"] = self.spec(tools=["subagent", "@srv/two"], **_LISTS)
+        placed = self.surface("lead")
+        assert share._listed(placed) == {"srv::one", "srv::two"}
+        self.specs["child"] = self.spec(tools=["@srv/two"])
+        rt = self._handshaken(monkeypatch, "lead", placed)
+        assert share._listed(share.surface_of(rt)) == {"srv::one"}
+
     def test_chats_of_two_agents_run_on_one_engine_and_the_third_on_its_own(self):
         first, second = self.engine("one"), self.engine("whole", 7002)
         spawn = spawner(first, second)
@@ -443,6 +454,16 @@ class TestAChildOnItsChatsEngine(_Specs):
     )
     def test_it_rides_only_when_the_joined_list_shows_it_no_more(self, tools, outgrows):
         assert self._asked(self.spec(tools=tools)) is outgrows
+
+    @pytest.mark.parametrize("names_loader", [True, False])
+    def test_a_loader_it_names_keeps_a_servers_tools_behind_it(self, monkeypatch, names_loader):
+        """Without one its own engine has every tool Crew knows of the server up front."""
+        known = {"srv": ("one",), "far": ("one", "two")}
+        monkeypatch.setattr(runtime_spawn_launch, "_known_server_tool_names", known.get)
+        child = self.spec(
+            tools=["@far", *["tool_search"] * names_loader], mcpServers={"far": {"command": "x"}}
+        )
+        assert self._asked(child) is names_loader
 
     def test_an_unreadable_one_takes_its_own(self):
         assert self._asked(self.spec(tools=["@far"]), parent="gone") is True
@@ -556,6 +577,16 @@ class TestThePassOverTheInstalledAgents(_Gate):
         (self.folder / "pkg-agent-5.json").unlink()
         assert "agent-5" not in share._installed(_ON, _CHAT.format(5))
         assert (True, "agent-5") not in share._LAST
+
+    def test_tool_names_learned_since_are_in_the_next_answer(self, monkeypatch):
+        """An agent none of whose tools wait lists each one Crew knows of a whole server."""
+        known: dict[str, tuple[str, ...]] = {}
+        monkeypatch.setattr(runtime_spawn_launch, "_known_server_tool_names", known.get)
+        self.write("whole", tools=["@srv"])
+        before = share._installed(_ON, "cron:job")["whole"].own
+        known["srv"] = ("a", "b")
+        after = share._installed(_ON, "cron:job")["whole"].own
+        assert after - before == {"srv::a", "srv::b"}
 
     @pytest.mark.parametrize("enabled", [True, False])
     def test_a_chat_after_the_gateways_start_reads_no_other_agent(self, monkeypatch, enabled):

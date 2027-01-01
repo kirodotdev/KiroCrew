@@ -54,6 +54,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 _ON = ToolSearchSettings(True, 5, 50_000)
+_OFF = ToolSearchSettings(False, 5, 50_000)
 _ENGINE = "0.66.179-node22.23.4"
 _SHIPPED = sorted(name[: -len(".json")] for name in OWNED_KIRO_AGENT_FILES)
 _CHAT, _WORKER, _CONDUCTOR = "kirocrew", "kirocrew-worker", "kirocrew-conductor"
@@ -377,16 +378,28 @@ class TestOrdinaryUse(_Shipped):
     def test_with_tool_search_off_both_share_an_engine_and_no_tool_of_either_waits(self, order):
         """Every tool of a chat is up front then, so its engine is told those of both."""
         self.mp.setattr(runtime_spawn_launch, "_known_server_tool_names", _served)
-        off = ToolSearchSettings(False, 5, 50_000)
 
         async def go() -> None:
             for agent in order:
-                await self.open(agent, settings=off)
+                await self.open(agent, settings=_OFF)
 
         asyncio.run(go())
         [engine] = self.engines
         for agent in order:
             assert self.shown(agent, engine) == self.mounted(agent)
+
+    def test_with_tool_search_off_a_bots_chat_sees_no_more_beside_a_conductor(self):
+        """The dashboard server comes with its session, not its file, and its own engine is
+        told that server's job tools alone. A conductor's is told them all."""
+        self.mp.setattr(runtime_spawn_launch, "_known_server_tool_names", _served)
+
+        async def go() -> None:
+            alone = self.shown(_BOT_CHAT, await self.told(_BOT_CHAT, settings=_OFF))
+            conductor = await self.open(_CONDUCTOR, settings=_OFF)
+            assert self.shown(_BOT_CHAT, conductor) > alone
+            assert self.shown(_BOT_CHAT, await self.open(_BOT_CHAT, settings=_OFF)) == alone
+
+        asyncio.run(go())
 
     def test_bots_share_with_bots_and_their_workers_with_workers(self):
         async def go() -> None:
