@@ -359,8 +359,8 @@ class _StepPool:
                 except BaseException as exc:  # noqa: BLE001 - delivered through the future
                     fut.set_exception(exc)
             # An idle worker keeps no reference to the call it last ran or its result,
-            # and the item no longer holds the future, so the result is freed once
-            # its last reader drops the future.
+            # and the item let go of the future when this worker took it, so the
+            # result is freed once its last reader drops the future.
             del item, fut, fn, args
 
     def shutdown(self) -> None:
