@@ -73,6 +73,16 @@ def _names_a_share(raw: str) -> bool:
     return is_unc_shape(raw) and not unc_probe_allowed(raw)
 
 
+def _is_gateway_home(raw: str) -> bool:
+    try:
+        home = str(Path.home())
+    except (RuntimeError, KeyError):
+        return False
+    return os.path.normcase(os.path.normpath(str(Path(raw)))) == os.path.normcase(
+        os.path.normpath(home)
+    )
+
+
 def opencode_db_path(env_overrides: Mapping[str, str] | None = None) -> Path | str | None:
     """The store a Crew OpenCode session writes, ``":memory:"``, or ``None``.
 
@@ -81,7 +91,7 @@ def opencode_db_path(env_overrides: Mapping[str, str] | None = None) -> Path | s
     directory is relative: OpenCode resolves that from its own working directory,
     which this side cannot name. ``None`` too when a Windows home override names a
     network share outside the roots the gateway writes to, which the gateway would
-    reach under its own identity.
+    reach under its own identity. The gateway's own home is the exception.
     """
     overrides = env_overrides if isinstance(env_overrides, Mapping) else {}
     home_env = _WINDOWS_HOME_ENV if platform_compat.IS_WINDOWS else _HOME_ENV
@@ -97,8 +107,12 @@ def opencode_db_path(env_overrides: Mapping[str, str] | None = None) -> Path | s
             return None
     elif home_env in overrides:
         home = Path(overrides[home_env])
-        if not home.is_absolute() or _names_a_share(overrides[home_env]):
+        if not home.is_absolute():
             return None
+        if _names_a_share(overrides[home_env]):
+            if not _is_gateway_home(overrides[home_env]):
+                return None
+            home = Path.home()
         base = home / ".local" / "share"
     else:
         try:

@@ -23,6 +23,7 @@ from kiro_crew.agent_sdk.opencode_transcripts import (
     delete_opencode_session_rows,
     opencode_db_path,
 )
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.providers import acp_lifecycle
 
 _SCHEMA = """
@@ -227,6 +228,26 @@ def test_a_windows_userprofile_on_a_share_is_never_touched(tmp_path: Path, monke
     )
 
 
+def test_a_windows_userprofile_naming_the_gateway_share_home_resolves(monkeypatch) -> None:
+    monkeypatch.delenv("OPENCODE_DB", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    gateway_home = "//gw-host/share/users/owner"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path(gateway_home)))
+    gateway_store = Path(gateway_home) / ".local" / "share" / "opencode" / "opencode.db"
+    assert opencode_transcripts._names_a_share(gateway_home)
+    assert opencode_db_path({"USERPROFILE": gateway_home}) == gateway_store
+    assert opencode_db_path({"USERPROFILE": gateway_home + "/"}) == gateway_store
+    assert opencode_db_path({"USERPROFILE": gateway_home}) == opencode_db_path({})
+    assert opencode_db_path({"USERPROFILE": gateway_home + "/child/.."}) == gateway_store
+    assert opencode_db_path({"USERPROFILE": "//gw-host/share/users/other"}) is None
+    share_root = "//gw-host/share"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path(share_root)))
+    root_store = Path(share_root) / ".local" / "share" / "opencode" / "opencode.db"
+    assert opencode_db_path({"USERPROFILE": share_root}) == root_store
+    assert opencode_db_path({"USERPROFILE": share_root + "/"}) == root_store
+
+
 def test_a_windows_cleanup_deletes_from_the_userprofile_store(
     store: Path, tmp_path: Path, monkeypatch
 ) -> None:
@@ -237,7 +258,7 @@ def test_a_windows_cleanup_deletes_from_the_userprofile_store(
     run_home = tmp_path / "run-home"
     run_store = run_home / ".local" / "share" / "opencode" / "opencode.db"
     run_store.parent.mkdir(parents=True)
-    store.rename(run_store)
+    replace_with_retry(store, run_store)
     assert delete_opencode_session_rows(_GONE, {"USERPROFILE": str(run_home)}) is True
     assert _rows(run_store, _GONE) == 0
     assert _rows(run_store, _KEPT) == 6
