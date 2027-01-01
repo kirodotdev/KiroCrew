@@ -28,7 +28,7 @@ from kiro_crew import sandbox
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.dashboard.handlers import api_project_git
 from kiro_crew.testing.synthetic_credentials import github_classic
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 _POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="the stub jj is a POSIX shell script")
 
@@ -325,13 +325,15 @@ class TestProjectChipLabel:
             return trusted(root)
 
         monkeypatch.setattr(files_mod, "_jj_repo_dir", hung)
-        monkeypatch.setattr(files_mod, "_JJ_LABEL_DEADLINE_S", 0.1)
+        monkeypatch.setattr(files_mod, "_JJ_LABEL_DEADLINE_S", 0)
         try:
             for _poll in range(2):
                 resp, data = await _route(repo)
                 assert resp.status == 200
                 _today(data)
-                assert await asyncio.to_thread(entered.wait, FALLBACK_TIMEOUT_SECS)
+                await async_wait_until(
+                    entered.is_set, describe=lambda: "no lookup reached the mount"
+                )
         finally:
             release.set()
             for thread in stuck:
@@ -377,9 +379,9 @@ class TestProjectChipLabel:
         monkeypatch.setattr(files_mod, "_JJ_LABEL_DEADLINE_S", FALLBACK_TIMEOUT_SECS)
         monkeypatch.setattr(files_mod, "_jj_repo_dir", held)
         first = asyncio.ensure_future(files_mod._with_jj_label_by_deadline(a, {}))
-        assert await asyncio.to_thread(first_in.wait, FALLBACK_TIMEOUT_SECS)
+        await async_wait_until(first_in.is_set, describe=lambda: "the first lookup never started")
         second = asyncio.ensure_future(files_mod._with_jj_label_by_deadline(b, {}))
-        assert await asyncio.to_thread(second_asked.wait, FALLBACK_TIMEOUT_SECS)
+        await async_wait_until(second_asked.is_set, describe=lambda: "the second never asked")
         release.set()
         assert await asyncio.gather(first, second) == [{"jjLabel": _LABEL}] * 2
 
