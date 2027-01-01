@@ -1,5 +1,6 @@
 ---
 title: Shared runners -- run a chat's agent on compute an organization shares, through a server it hosts itself
+summary: "Nothing on main; it changes no code. Proposes runners: machines, containers or cloud sandboxes an organization shares through a Kiro Crew Server it hosts itself, so a chat's agent keeps running with the person's computer off; asks for an exception to the rule that a session environment is a disposable worker. Verified at `46308db5ff`."
 status: draft
 author: trev-null
 created: 2026-12-23
