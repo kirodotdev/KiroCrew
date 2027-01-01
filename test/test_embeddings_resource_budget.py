@@ -262,14 +262,6 @@ def test_full_pending_queue_enforces_interactive_reserve(backend, monkeypatch):
         return {"data": [{"embedding": [1.0]} for _ in texts]}
 
     backend._llm = SimpleNamespace(create_embedding=infer)
-    original = backend._jobs.put
-
-    def put(item):
-        original(item)
-        with condition:
-            condition.notify_all()
-
-    monkeypatch.setattr(backend._jobs, "put", put)
     bound = emb._MAX_PENDING_EMBEDS
     reserve = emb._INTERACTIVE_QUEUE_RESERVE
     interactive_bound = emb._MAX_INTERACTIVE_PENDING_EMBEDS
@@ -279,6 +271,15 @@ def test_full_pending_queue_enforces_interactive_reserve(backend, monkeypatch):
         jobs = []
         try:
             assert entered.wait(5)
+            # The first embed started the worker and replaced the queue: patch the live one.
+            original = backend._jobs.put
+
+            def put(item):
+                original(item)
+                with condition:
+                    condition.notify_all()
+
+            monkeypatch.setattr(backend._jobs, "put", put)
             jobs = [pool.submit(backend.embed, f"normal {i}") for i in range(bound - reserve)]
             with condition:
                 assert condition.wait_for(lambda: backend._jobs.qsize() == bound - reserve, 5)
