@@ -18,8 +18,13 @@ from kiro_crew.auth.store import KasToken
 from kiro_crew.auth.whoami import recorded_start_url
 
 
-def choice_answer(profiles: list[control_plane.KiroProfile], selected: str) -> dict[str, Any]:
-    """The ``choose_profile`` poll answer: the profiles offered, token-free."""
+def choice_answer(
+    profiles: list[control_plane.KiroProfile], selected: str, hidden: int = 0
+) -> dict[str, Any]:
+    """The ``choose_profile`` poll answer: the profiles offered, token-free.
+
+    *hidden* counts the listed ones left out because the sign-in was made with a code.
+    """
     return {
         "status": "choose_profile",
         "profiles": [
@@ -27,6 +32,7 @@ def choice_answer(profiles: list[control_plane.KiroProfile], selected: str) -> d
             for p in profiles
         ],
         "selected": selected,
+        **({"hidden_profiles": hidden} if hidden else {}),
     }
 
 

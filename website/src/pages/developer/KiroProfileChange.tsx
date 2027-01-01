@@ -90,14 +90,22 @@ export function KiroProfileChange({ disabled = false, auto = false }: { disabled
   const failure = begin.error ?? pick.error
   // The gateway's sentence for this code is English; the card's is translated.
   const beginCode = apiErrorCode(begin.error)
+  // Observed only: the sign-in's own status read. Kiro Crew may itself take only codes
+  // (a container, started over SSH), and then opening it on its own computer does not help.
+  const { data: signIn } = useQuery({ queryKey: KAS_LOGIN_STATUS_KEY, queryFn: api.kasLoginStatus, enabled: false })
   const noProfile = beginCode === 'no_kiro_profile'
   const blocked = beginCode === 'organization_blocked'
   const failureText = noProfile
     ? i18nT('components.kasLogin.no_kiro_profile_body')
     : blocked
       ? i18nT('pages.chat.gatewayNotice.organization_blocked')
+      : beginCode === 'device_code_sign_in_off'
+      ? i18nT(signIn?.transport === 'loopback'
+        ? 'pages.developer.kiroSignInCard.change_profile_code_sign_in_off'
+        : 'pages.developer.kiroSignInCard.change_profile_code_sign_in_off_code_only')
       : failure ? signInErrorText(failure) : ''
-  const cannotChatOnKas = noProfile || blocked || beginCode === 'sign_in_expired'
+  const deletedWithCodesOff = auto && beginCode === 'device_code_sign_in_off'
+  const cannotChatOnKas = noProfile || blocked || beginCode === 'sign_in_expired' || deletedWithCodesOff
   // Same config read (and key) as the card: on KAS every agent runs as this sign-in.
   const cfgQuery = useQuery<AcpBackendConfig>({ queryKey: ['kirocrewConfig'], queryFn: () => api.kirocrewConfig() })
   const mainOnKas = cfgQuery.data !== undefined && configuredAcpBackend(cfgQuery.data) === ACP_BACKEND_KAS
@@ -116,7 +124,9 @@ export function KiroProfileChange({ disabled = false, auto = false }: { disabled
           ? 'on KAS every agent runs as this stored sign-in, which has no Kiro profile, so the chat the hand-off would open cannot run'
           : blocked
             ? "on KAS every agent runs as this stored sign-in, which the organization's own rule blocks, so the chat the hand-off would open cannot run"
-            : 'on KAS every agent runs as this stored sign-in, which has expired, so the chat the hand-off would open fails on the same credential'}
+            : deletedWithCodesOff
+              ? 'on KAS every agent runs as this stored sign-in, whose profile was deleted, so the chat the hand-off would open cannot run'
+              : 'on KAS every agent runs as this stored sign-in, which has expired, so the chat the hand-off would open fails on the same credential'}
       />
     ) : (
       // askAgent on: the dialog holds no draft, and the hand-off closes it.
@@ -127,6 +137,11 @@ export function KiroProfileChange({ disabled = false, auto = false }: { disabled
     const onlyCurrent = choice.profiles.length === 1 && choice.profiles[0].arn === choice.current
     // Opened by itself: say why, unless the profile turns out to be there.
     const deleted = auto && !choice.profiles.some(profile => profile.arn === choice.current)
+    // With others hidden, "one Kiro profile" would be false: the hidden line says it instead.
+    const hidden = choice.hidden_profiles ?? 0
+    const onlyOne = hidden > 0
+      ? i18nT('components.kasLogin.choose_profile_hidden', { hidden })
+      : i18nT('pages.developer.kiroSignInCard.change_profile_only_one')
     const effect = deleted ? 'pages.developer.kiroSignInCard.change_profile_effect_gone' : 'pages.developer.kiroSignInCard.change_profile_effect'
     body = (
       <KasProfileChoice
@@ -138,7 +153,8 @@ export function KiroProfileChange({ disabled = false, auto = false }: { disabled
         askAgent={false}
         cancelLabel={i18nT(onlyCurrent ? 'app.close' : 'components.confirmDialog.cancel')}
         continueLabel={i18nT('pages.developer.kiroSignInCard.change_profile_continue')}
-        intro={i18nT(onlyCurrent ? 'pages.developer.kiroSignInCard.change_profile_only_one' : effect)}
+        intro={onlyCurrent ? onlyOne : i18nT(effect)}
+        hidden={onlyCurrent ? 0 : hidden}
         canContinue={!onlyCurrent}
         onContinue={arn => pick.mutate({ loginId: choice.login_id, arn })}
         onCancel={close}

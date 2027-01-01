@@ -1077,6 +1077,7 @@ function refusalLine(refusal: KasLoginRefusal): string {
 
 function SignInProblem({
   expired,
+  codeOnly,
   code,
   refusal,
   connectionLost,
@@ -1088,6 +1089,8 @@ function SignInProblem({
   onCancel,
 }: {
   expired: boolean
+  /** Kiro Crew itself takes only codes (a container, started over SSH): no browser there helps. */
+  codeOnly: boolean
   code?: string
   /** What Kiro answered to a profile lookup it did not finish, when the poll says. */
   refusal?: KasLoginRefusal
@@ -1122,6 +1125,8 @@ function SignInProblem({
       ? i18nT('components.kasLogin.connection_lost_body')
       : code === 'no_kiro_profile'
         ? i18nT('components.kasLogin.no_kiro_profile_body')
+        : code === 'device_code_sign_in_off'
+        ? i18nT(codeOnly ? 'components.kasLogin.code_sign_in_off_body_code_only' : 'components.kasLogin.code_sign_in_off_body')
         : code === 'organization_blocked'
           ? i18nT('pages.chat.gatewayNotice.organization_blocked')
           : code === 'profile_lookup_throttled'
@@ -1445,6 +1450,7 @@ function KasLoginFlow({
       return (
         <SignInProblem
           expired={codeExpired}
+          codeOnly={status.transport === 'device'}
           code={pollQuery.error ? undefined : pollQuery.data?.code}
           refusal={pollQuery.error ? undefined : pollQuery.data?.refusal}
           // A coded refusal is the gateway's own answer (its 502 when the auth
@@ -1472,6 +1478,7 @@ function KasLoginFlow({
           <KasProfileChoice
             profiles={pollQuery.data.profiles ?? []}
             selected={pollQuery.data.selected ?? ''}
+            hidden={pollQuery.data.hidden_profiles}
             busy={pollQuery.isFetching || settling}
             notice={settleError}
             askAgent={chrome.card}
