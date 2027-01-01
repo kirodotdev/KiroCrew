@@ -24,6 +24,7 @@ from kiro_crew.mcp_provenance import (
     ASK_TOOLS_KEY,
     COPIED_KEY,
     DERIVED_KEY,
+    EDITION_ENV_KEY,
     MOUNT_ONLY_KEY,
     SOURCE_KEY,
 )
@@ -47,14 +48,17 @@ def _norm_mcp_spec(spec: Any) -> Any:
     app declared the entry, not how the server launches. So is
     :data:`~kiro_crew.mcp_provenance.COPIED_KEY`, which records who copied the entry,
     and :data:`~kiro_crew.mcp_provenance.MOUNT_ONLY_KEY`, which records that a change
-    card added it, with :data:`~kiro_crew.mcp_provenance.ASK_TOOLS_KEY` beside it.
+    card added it, with :data:`~kiro_crew.mcp_provenance.ASK_TOOLS_KEY` beside it, and
+    :data:`~kiro_crew.mcp_provenance.EDITION_ENV_KEY`, which records which env values
+    the rebuild wrote.
     """
     if not isinstance(spec, dict):
         return spec
     return {
         k: v
         for k, v in spec.items()
-        if k not in (DERIVED_KEY, SOURCE_KEY, COPIED_KEY, MOUNT_ONLY_KEY, ASK_TOOLS_KEY)
+        if k
+        not in (DERIVED_KEY, SOURCE_KEY, COPIED_KEY, MOUNT_ONLY_KEY, ASK_TOOLS_KEY, EDITION_ENV_KEY)
         and not (k in ("env", "args") and not v)
     }
 

@@ -218,7 +218,7 @@ Onto that base:
    A spec built from
    `build_agent_config` rather than by this rebuild (a Bot's worker, research and
    the team lead among them) gets the same merged `env` on the edition entry it
-   is seeded with (`mcp_sources.seed_edition_servers`), emitted as here: `PATH`
+   is seeded with (`agent_parts/spec_build.py`, `seed_edition_servers`), emitted as here: `PATH`
    and home names expanded. A store key holding a `secret://` reference is left
    out of it (the shipped value, if any, stands): that reference resolves only
    where the gateway starts the server for a session, and some sessions of such

@@ -24,7 +24,7 @@ from typing import Any
 
 from kiro_crew import platform_compat
 from kiro_crew.config.paths import kiro_home
-from kiro_crew.mcp_provenance import COPIED_KEY, SOURCE_KEY, WITHHELD_KEY
+from kiro_crew.mcp_provenance import COPIED_KEY, EDITION_ENV_KEY, SOURCE_KEY, WITHHELD_KEY
 from kiro_crew.user_json import loads_user_json
 
 #: kiro-cli's enterprise-governance discriminator. The spec WRITER owns the
@@ -174,7 +174,9 @@ def mcp_entry_is_remote(entry: Any) -> bool:
 #: (``timeout`` and its ``timeoutMs`` alias), the pooling hint ``poolable``, and the
 #: mute, which decides WHETHER an entry starts (:func:`mcp_entry_is_muted`), not what,
 #: and the app-source stamp (:data:`~kiro_crew.mcp_provenance.SOURCE_KEY`), which
-#: records which app declared the entry. Every other key counts as launch input, so a
+#: records which app declared the entry, and the record of the env values the rebuild
+#: wrote for an edition server (:data:`~kiro_crew.mcp_provenance.EDITION_ENV_KEY`).
+#: Every other key counts as launch input, so a
 #: key not named here is never ignored by a site that compares launches
 #: (``acp.kas_subagent_targets``, and ``project_mcp_approvals.fingerprint`` through
 #: :data:`NOT_APPROVAL_KEYS`).
@@ -187,6 +189,7 @@ NOT_LAUNCH_KEYS = frozenset(
         "timeout",
         "timeoutMs",
         SOURCE_KEY,
+        EDITION_ENV_KEY,
     }
 )
 

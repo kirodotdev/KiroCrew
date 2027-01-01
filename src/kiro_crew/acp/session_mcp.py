@@ -1370,6 +1370,7 @@ _NATIVE_INERT_KEYS = frozenset(
         mcp_provenance.DERIVED_KEY,
         mcp_provenance.SOURCE_KEY,
         mcp_provenance.COPIED_KEY,
+        mcp_provenance.EDITION_ENV_KEY,
         SESSION_LABEL_MARKER,
         MERGED_MARK,
     }

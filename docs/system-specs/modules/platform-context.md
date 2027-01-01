@@ -1043,12 +1043,25 @@ Wired sites:
 - `agent_parts/spec_build.py` and `agent.py` — `current_context().mcp_tooling.extra_mcp_servers()` merged
   additively into the agent config build, each entry carrying the `env` the user
   set on that server in `~/.kiro/crew/mcp.json` over the shipped keys
-  (`agent_materialization/mcp_sources.py`, `seed_edition_servers`), so a spec
+  (`agent_parts/spec_build.py`, `seed_edition_servers`), so a spec
   derived from the build (a Bot's worker, research, the team lead) runs it with
   that env (minus a key holding a `secret://` reference, which only the gateway
   resolves); the dynamic refresh also re-pins an existing entry's
   `command`/`args`, puts back any `env` key the edition ships that the entry
-  lacks (a key the user set keeps the user's value), and keeps its other keys. A
+  lacks, replaces a shipped key whose value is still the one an earlier
+  rebuild wrote there (the entry's `x-kirocrew-edition-env` record,
+  `mcp_provenance.EDITION_ENV_KEY`, which names each env key the rebuild took
+  from the shipped env with a SHA-256 digest of the value it wrote, never the
+  value; the seed (`agent_parts/spec_build.py`) and the store merge
+  in `mcp_sources.py` record the shipped keys they keep, and emission moves the
+  record onto the expanded value), so a path into a
+  removed install follows the edition to the new one, keeps any other value the
+  user set (an entry with no record, one an older build wrote, keeps every stored
+  value, so a path into a removed install stays until the user deletes that key
+  from the server's `env` and restarts with the feature on: the refresh then
+  restores the shipped value and records it), and keeps its
+  other keys. The record is Kiro Crew bookkeeping: it is not launch input
+  (`mcp_cleanup.NOT_LAUNCH_KEYS`) and is not sent to KAS. A
   server first
   supplied on an existing spec gains its `@name` ref in `tools` once
   (`agent_materialization/guide_platform.py`, `grant_edition_refs_once`).
@@ -1873,7 +1886,7 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   `acp/default_crew_servers.with_default_crew_servers` adds each named
   `extra_mcp_servers()` entry this host supplies to the spec a custom agent's
   session runs, at spawn and never in the user's file, built as
-  `mcp_sources.seed_edition_servers` builds it and without `autoApprove`, under
+  `agent_parts/spec_build.seed_edition_servers` builds it and without `autoApprove`, under
   the custom-agent opt-outs, and not for a Crew Mode conductor. Where a wildcard
   of the agent's own `allowedTools` reaches it, kiro-cli does not get it. KAS
   adds an `ask` rule for `<server>/*` whenever `allowedTools` is a non-empty

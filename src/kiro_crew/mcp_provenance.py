@@ -35,8 +35,10 @@ agent spec is rendered rather than owned, so both stay unmarked.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any, Final
 
 logger = logging.getLogger(__name__)
@@ -136,6 +138,69 @@ MOUNT_ONLY_KEY = "x-kirocrew-mount-only"
 # name. Read from that store and only beside the stamp, so a build without this key
 # asks for every tool of the server and never runs one of these unasked.
 ASK_TOOLS_KEY = "x-kirocrew-ask-tools"
+
+# A NINTH reserved key, on an edition server's entry in the rendered agent spec:
+# the ``env`` keys the rebuild itself wrote there from the edition's shipped env,
+# each with a SHA-256 digest of the value it wrote (never the value, which can be
+# a credential the dashboard and exports redact). A key whose value still has
+# that digest is the rebuild's and follows the shipped env when it changes (a new
+# install folder, say); a key the user set, or edited since, is not listed and
+# keeps its value. Only ever lets the rebuild REPLACE a value with the edition's
+# own, so a hand planted record costs that entry alone.
+EDITION_ENV_KEY = "x-kirocrew-edition-env"
+
+
+def env_value_digest(value: Any) -> str:
+    """The digest :data:`EDITION_ENV_KEY` records for one env *value*."""
+    text = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def edition_env_record(entry: Any) -> dict[str, str]:
+    """The env keys *entry*'s :data:`EDITION_ENV_KEY` says the rebuild wrote, with digests.
+
+    Anything but an object of strings reads as no record (an older build's
+    entry), so the entry keeps today's behaviour: every stored value is kept.
+    """
+    record = entry.get(EDITION_ENV_KEY) if isinstance(entry, dict) else None
+    if not isinstance(record, dict):
+        return {}
+    return {k: v for k, v in record.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def edition_owns(record: Mapping[str, str], env: Any, key: str) -> bool:
+    """True when *env*'s value for *key* is still the one *record* says the rebuild wrote."""
+    return isinstance(env, dict) and key in env and record.get(key) == env_value_digest(env[key])
+
+
+def record_edition_env(entry: dict[str, Any], keys: Collection[str]) -> None:
+    """Record *entry*'s current env values for *keys* as the rebuild's own, in place.
+
+    Replaces any earlier record; with no such key in the env the record is removed.
+    The search path (``PATH`` in any casing) is never recorded: emission rewrites it
+    from the host's own search path and canonical key, so it is not a value the
+    rebuild wrote verbatim, and it stays as the agent spec holds it.
+    """
+    env = entry.get("env")
+    owned = {
+        k: env_value_digest(env[k])
+        for k in keys
+        if isinstance(env, dict) and k in env and k.upper() != "PATH"
+    }
+    entry.pop(EDITION_ENV_KEY, None)
+    if owned:
+        entry[EDITION_ENV_KEY] = owned
+
+
+def follow_emitted_env(entry: dict[str, Any], before: Any) -> None:
+    """Move *entry*'s record onto the env its rebuild just emitted from *before*, in place.
+
+    Emission expands a value (a home reference takes its folder), so a key the rebuild owns in *before* is recorded at
+    its emitted value; any other key leaves the record.
+    """
+    record = edition_env_record(entry)
+    if record:
+        record_edition_env(entry, [k for k in record if edition_owns(record, before, k)])
 
 
 def ask_tools(entry: Any) -> list[str] | None:

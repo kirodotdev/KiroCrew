@@ -34,6 +34,7 @@ from kiro_crew.env_spec import (  # noqa: F401  (re-exported from env)
     _SPEC_ENV_RESERVED_PREFIXES,
     denied_spec_env_keys,
     emit_env,
+    expand_env_values,
     expand_spec_args,
     sanitize_spec_env,
     spec_path_key,

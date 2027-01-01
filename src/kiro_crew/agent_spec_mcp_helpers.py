@@ -5,7 +5,7 @@ url (the KAS header bridge runs it). It belongs to the declaration that supplied
 the url, so a rebuild moves it with the url and never pairs it with another one.
 :func:`update_from_store` is called by ``mcp_sources.merge_mcp_sources`` for each
 store declaration, and :func:`reconcile_edition_helper` by it and by
-``agent._refresh_dynamic_fields`` for an edition's own servers.
+``agent._refresh_edition_servers`` for an edition's own servers.
 """
 
 from __future__ import annotations

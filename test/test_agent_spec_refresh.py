@@ -163,6 +163,158 @@ class TestRefreshDynamicFieldsStripsStaleUrl:
         # An edition spec with no env leaves the user's env alone.
         assert config["mcpServers"]["no-env"]["env"] == {"K": "v"}
 
+    def test_edition_extra_env_the_rebuild_wrote_follows_the_shipped_env(self):
+        """An env value an earlier rebuild wrote takes the new shipped value.
+
+        An update moves the edition to a new install folder; the spec's env must
+        follow it as ``command`` does, a JSON list of paths included. A value the
+        user edited since, or a key only the user set, is kept. The record holds
+        digests, never the values, which can be credentials.
+        """
+        from kiro_crew.agent import _refresh_dynamic_fields
+        from kiro_crew.mcp_provenance import EDITION_ENV_KEY, env_value_digest
+
+        def shipped_for(version: str) -> dict:
+            root = f"/opt/kc/{version}/libexec"
+            return {
+                "command": f"{root}/bin/python3",
+                "env": {
+                    "PY": f"{root}/bin/python3",
+                    "PATHS": json.dumps([f"{root}/share", f"{root}/lib"]),
+                    "EDITED": f"{root}/share",
+                    "TOKEN": "fake-shipped-token",
+                },
+            }
+
+        old, new = shipped_for("0.15.0.4"), shipped_for("0.16.1.1")
+        config: dict = {"mcpServers": {}}
+        with patch("kiro_crew.agent._extra_mcp_servers", return_value={"edition-extra": old}):
+            _refresh_dynamic_fields(config)
+        entry = config["mcpServers"]["edition-extra"]
+        assert entry["env"] == old["env"]
+        assert entry[EDITION_ENV_KEY] == {k: env_value_digest(v) for k, v in old["env"].items()}
+        assert "fake-shipped-token" not in json.dumps(entry[EDITION_ENV_KEY])
+        entry["env"]["EDITED"] = "/srv/user/my-share"
+        entry["env"]["MINE"] = "/srv/user/extra"
+
+        with patch("kiro_crew.agent._extra_mcp_servers", return_value={"edition-extra": new}):
+            _refresh_dynamic_fields(config)
+        entry = config["mcpServers"]["edition-extra"]
+        assert entry["command"] == new["command"]
+        assert entry["env"] == {
+            "PY": new["env"]["PY"],
+            "PATHS": new["env"]["PATHS"],
+            "EDITED": "/srv/user/my-share",
+            "TOKEN": "fake-shipped-token",
+            "MINE": "/srv/user/extra",
+        }
+        # The user's edit leaves the record, so a later update keeps it too.
+        assert set(entry[EDITION_ENV_KEY]) == {"PY", "PATHS", "TOKEN"}
+
+    def test_edition_extra_env_with_no_record_keeps_every_stored_value(self):
+        """An entry no rebuild recorded keeps its values; a missing key is restored."""
+        from kiro_crew.agent import _refresh_dynamic_fields
+        from kiro_crew.mcp_provenance import EDITION_ENV_KEY
+
+        shipped = {"PY": "/opt/kc/2/bin/python3", "DATA": "/opt/kc/2/share"}
+        extra = {"edition-extra": {"command": "/opt/kc/2/bin/python3", "env": shipped}}
+        for record in (None, "not-an-object", ["PY"], {"PY": "/opt/kc/1/bin/python3"}):
+            entry: dict = {"command": "/v1/python3", "env": {"PY": "/opt/kc/1/bin/python3"}}
+            if record is not None:
+                entry[EDITION_ENV_KEY] = record
+            config = {"mcpServers": {"edition-extra": entry}}
+            with patch("kiro_crew.agent._extra_mcp_servers", return_value=extra):
+                _refresh_dynamic_fields(config)
+            refreshed = config["mcpServers"]["edition-extra"]
+            assert refreshed["env"] == {"PY": "/opt/kc/1/bin/python3", "DATA": shipped["DATA"]}
+            assert set(refreshed[EDITION_ENV_KEY]) == {"DATA"}
+
+    def test_edition_extra_env_key_shipped_again_after_a_gap_follows(self):
+        """A recorded key a release stops shipping stays the rebuild's while untouched."""
+        from kiro_crew.agent import _refresh_dynamic_fields
+
+        def edition(env: dict | None) -> dict:
+            spec: dict = {"command": "/opt/kc/bin/python3"}
+            if env is not None:
+                spec["env"] = env
+            return {"edition-extra": spec}
+
+        config: dict = {"mcpServers": {}}
+        for env in ({"A": "/opt/kc/1/a", "B": "/opt/kc/1/b"}, {"B": "/opt/kc/2/b"}, None):
+            with patch("kiro_crew.agent._extra_mcp_servers", return_value=edition(env)):
+                _refresh_dynamic_fields(config)
+        assert config["mcpServers"]["edition-extra"]["env"] == {
+            "A": "/opt/kc/1/a",
+            "B": "/opt/kc/2/b",
+        }
+        later = edition({"A": "/opt/kc/3/a", "B": "/opt/kc/3/b"})
+        with patch("kiro_crew.agent._extra_mcp_servers", return_value=later):
+            _refresh_dynamic_fields(config)
+        assert config["mcpServers"]["edition-extra"]["env"] == later["edition-extra"]["env"]
+
+    def test_edition_extra_env_record_follows_the_emitted_value(self, monkeypatch, tmp_path):
+        """A value emission expanded is still the rebuild's, so an update moves it."""
+        from kiro_crew.agent_materialization.mcp_sources import emit_mcp_entry
+        from kiro_crew.mcp_provenance import edition_env_record, edition_owns, record_edition_env
+
+        home = str(tmp_path.resolve())
+        monkeypatch.setenv("HOME", home)
+        entry: dict = {"command": "/opt/kc/1/bin/python3", "env": {"DATA": "${HOME}/kc/1"}}
+        entry["env"]["MINE"] = "${HOME}/mine"
+        record_edition_env(entry, ["DATA"])
+        emitted, _ = emit_mcp_entry(entry, lambda cmd, env: (cmd, ""), server="edition-extra")
+        assert emitted is not None
+        assert emitted["env"]["DATA"] == f"{home}/kc/1"
+        record = edition_env_record(emitted)
+        assert set(record) == {"DATA"}
+        assert edition_owns(record, emitted["env"], "DATA")
+        # A value the user edited before emission is not followed.
+        entry["env"]["DATA"] = "${HOME}/mine-now"
+        emitted, _ = emit_mcp_entry(entry, lambda cmd, env: (cmd, ""), server="edition-extra")
+        assert emitted is not None
+        assert edition_env_record(emitted) == {}
+
+    def test_edition_extra_search_path_is_never_recorded(self):
+        """Emission rewrites the search path from the host's, so it stays the spec's."""
+        from kiro_crew.mcp_provenance import edition_env_record, record_edition_env
+
+        for key in ("PATH", "Path"):
+            entry: dict = {"env": {key: "/opt/kc/1/bin", "DATA": "/opt/kc/1/share"}}
+            record_edition_env(entry, [key, "DATA"])
+            assert set(edition_env_record(entry)) == {"DATA"}
+
+    def test_seeded_edition_server_records_the_shipped_keys(self, tmp_path):
+        """A fresh spec's seeded edition entry records the shipped keys the store leaves."""
+        from kiro_crew.agent import seed_edition_servers
+        from kiro_crew.mcp_provenance import edition_env_record
+
+        shipped = {"PY": "/opt/kc/1/bin/python3", "DATA": "/opt/kc/1/share"}
+        extra = {"edition-extra": {"command": "/opt/kc/1/bin/python3", "env": shipped}}
+        (tmp_path / "mcp.json").write_text(
+            json.dumps({"mcpServers": {"edition-extra": {"env": {"DATA": "/srv/user/data"}}}})
+        )
+        mcp: dict = {}
+        with (
+            patch("kiro_crew.agent._extra_mcp_servers", return_value=extra),
+            patch("kiro_crew.agent._user_dir", return_value=tmp_path),
+        ):
+            seed_edition_servers(mcp)
+        assert mcp["edition-extra"]["env"]["DATA"] == "/srv/user/data"
+        assert set(edition_env_record(mcp["edition-extra"])) == {"PY"}
+
+    def test_edition_extra_env_record_is_dropped_when_nothing_is_shipped(self):
+        """A record outlives no shipped env once its value is the user's."""
+        from kiro_crew.agent import _refresh_dynamic_fields
+        from kiro_crew.mcp_provenance import EDITION_ENV_KEY
+
+        extra = {"edition-extra": {"command": "/opt/kc/2/bin/python3"}}
+        entry = {"command": "/v1/python3", "env": {"K": "v"}, EDITION_ENV_KEY: {"K": "other"}}
+        config = {"mcpServers": {"edition-extra": entry}}
+        with patch("kiro_crew.agent._extra_mcp_servers", return_value=extra):
+            _refresh_dynamic_fields(config)
+        assert config["mcpServers"]["edition-extra"]["env"] == {"K": "v"}
+        assert EDITION_ENV_KEY not in config["mcpServers"]["edition-extra"]
+
     def test_edition_extra_env_restored_when_entry_has_none(self):
         """An entry with no env at all takes a copy of the edition's env."""
         from kiro_crew.agent import _refresh_dynamic_fields
