@@ -303,11 +303,24 @@ describe('the sessions list beside a reported fold', () => {
         act(() => { setRailWidth(236); setBottomTerminalWidth(dock) })
         const { result } = renderHook(() => useSidebarResize({ onWidthChange: undefined, onDragChange: undefined, boardActive: false }))
         const list = result.current.paintedSidebarWidth
-        // The row left beside rail and dock goes to the chat pane first, up to its minimum.
-        expect(list).toBeGreaterThanOrEqual(0)
-        expect(867 - dock - 236 - list).toBeGreaterThanOrEqual(Math.min(CHAT_PANE_MIN_W, 867 - dock - 236))
+        // The row left beside rail and dock goes to the chat pane first: under
+        // 320px the list collapses to 0 and the chat takes every remaining pixel.
+        const left = 867 - dock - 236
+        expect(list).toBe(Math.max(0, left - CHAT_PANE_MIN_W))
+        expect(left - list).toBe(Math.min(left, Math.max(CHAT_PANE_MIN_W, left - list)))
       })
     }
+
+    it('in focus mode, the content column\'s 8px gutter comes out of the list, not the chat pane', () => {
+      act(() => { setRailWidth(0); setFocusModeEnabled(true, { echo: false }) })
+      try {
+        const { result } = renderHook(() => useSidebarResize({ onWidthChange: undefined, onDragChange: undefined, boardActive: false }))
+        const list = result.current.paintedSidebarWidth
+        expect(867 - 420 - 8 - list).toBeGreaterThanOrEqual(CHAT_PANE_MIN_W)
+      } finally {
+        act(() => { __resetFocusMode() })
+      }
+    })
 
     it('with the terminal closed or fullscreen, the list ends at the fold again', () => {
       act(() => { setRailWidth(74) })
