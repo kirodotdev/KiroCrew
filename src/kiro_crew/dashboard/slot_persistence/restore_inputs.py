@@ -371,7 +371,12 @@ def _read_open_slots_keys() -> list[object]:
 def _read_open_slots_snapshot() -> "tuple[list[object], dict[str, str], bool]":
     """Read the open-tab keys and transcript map from one generation."""
     from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import open_tabs_fabric  # noqa: PLC0415 -- on only
+
+        return open_tabs_fabric.read(cp.config_dir())
     return read_open_slot_snapshot(cp.config_dir())
 
 

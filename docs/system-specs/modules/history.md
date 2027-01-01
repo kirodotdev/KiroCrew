@@ -2076,7 +2076,8 @@ it. Pinned by `test/test_closed_or_deleted_in_the_window.py`.
 **The registry while the restore runs.** `_persist_open_slots` runs every 5 s from the start
 on. Until the open-tab restore has ended, with the recent-session pass and the slow chats of
 both, it merges: the keys on disk stay, and a chat opened meanwhile joins them, so a stop, a
-kill or an in-app restart in those seconds loses neither. It also merges for the rest of the
+kill or an in-app restart in those seconds loses neither. With the Runtime Fabric on the chats
+the registry missed join too (session.md "A chat the registry misses"). It also merges for the rest of the
 process when that restore did not finish or the registry could not be read.
 `_persist_context_snapshots` removes no reading while that holds, and never one of a tab in
 `unrestored_slot_keys`.
@@ -2095,7 +2096,8 @@ still checked against the live slot table. The recent-session pass reads
 which leaves the listing index built for the first Older Sessions read. The restore starts no
 agent process, so it takes no cautious-boot pause. Close and delete are still re-checked with
 no await before each build, slots are still built on the event loop, and `open_slots.json`
-stays the only record of which tabs are open. Pinned by `test/test_restore_reads_once.py`
+stays the only record of which tabs are open (with the Runtime Fabric on, beside the chats it
+missed). Pinned by `test/test_restore_reads_once.py`
 and, for a slow chat, `test/test_restore_file_limit.py`.
 
 **The open tabs' last rows are kept for the next start.** `<sessions>/.index/open_rows.json`
@@ -3527,7 +3529,8 @@ no longer destroy older turns.
   Privacy, a close, the creator, the title, tags, the folder, the queue and
   consolidation progress stay on the line, and a change to one still replaces the
   file. The file holds no message text. Lost or old, it costs one interruption
-  notice or an older place in a list: `overlay` ignores a file that cannot be read, that is
+  notice or an older place in a list (and, with the Runtime Fabric on, what session.md "A chat
+  the registry misses" names): `overlay` ignores a file that cannot be read, that is
   a link or sits in a linked `.turn-state/` (a linked sessions folder or data home is fine), that names
   another `created_at`, or a time more than five seconds past the transcript's own mtime
   (a restored backup), and `anchor_holds` ignores a turn whose rows the transcript

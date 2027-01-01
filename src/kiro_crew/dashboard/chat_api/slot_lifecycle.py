@@ -840,12 +840,14 @@ async def _close_slot(
 
     if runtime_fabric_on():
         from kiro_crew.dashboard import (  # noqa: PLC0415 -- on only
+            open_tabs_fabric,
             start_waits_push_fabric,
             transient_resume,
         )
 
         transient_resume.close(state, slot)  # past every refusal, before the archive saves
         start_waits_push_fabric.slot_closing()  # a ledger start may wait for its seat
+        open_tabs_fabric.slot_closing(state, slot)
     # ── Teardown takeover watch ─────────────────────────────────────────
     # Opened BEFORE the pop, because the pop is what frees the key for a
     # same-name recreate: every await in the teardown below (the task-cancel

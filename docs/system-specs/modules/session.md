@@ -7727,6 +7727,24 @@ refused like any other request, and the gateway ends too.
   new-chat number moves past every one of them. Until that read any key may be a saved
   tab, so a request naming one with no live slot waits for it too, inside the same bound.
   A new chat sends no name and never waits. Boot reads nothing extra from disk for this.
+- **A chat the registry misses.** `open_slots.json` is written every 5 s, so a gateway that
+  dies in a new chat's first seconds leaves that chat out of it, while the chat's turn state
+  is on disk before its first turn starts (history.md "What changes on every turn stays off
+  the first line"). With the Runtime Fabric on, the open-tab snapshot and the registry write
+  during the restore name those chats too (`open_tabs_fabric.read`), so such a chat is owed,
+  built and listed like a tab of the registry, with the same card for its cut turn, and
+  nothing runs in it that would not run in such a tab. A turn counts only when its file is at
+  most 5 s older than the registry: every run writes the registry in its first seconds, so
+  what an earlier run left behind is older. The chat's first line still decides: one that is
+  closed, deleted, incognito or temporary stays away, and so does a worker with open work,
+  which a start would run by itself and whose board deals with the item. A close removes the
+  turn state as the chat leaves the tabs, before the save that says closed, and so does a turn
+  that ends after its chat has left them. The look costs a start one listing of `.turn-state/`
+  and one first line per chat it finds; a folder that cannot be read costs only the look. A
+  lost turn file leaves its chat in Older Sessions, as with the Runtime Fabric off, and one
+  that looks newer than it is (a data home copied without its file times) can open its chat
+  once more. Pinned by `test/test_open_tabs_cut_turn_fabric.py` and, with a gateway that is
+  killed, `test/integration/test_chat_back_after_kill_fabric.py`.
 - **Chats the registry does not list.** A chat filed or pinned while it was in Older
   Sessions is open at the next start, and no registry names it. The recent-sessions pass
   owes every one it will build from the moment it has chosen them (`name_unlisted`), and

@@ -378,8 +378,14 @@ class DashboardPersistenceCoordinator:
         from kiro_crew.dashboard.slot_persistence.restore_inputs import (
             read_open_slot_snapshot,
         )
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
-        keys, transcripts, known = read_open_slot_snapshot(path.parent)
+        if runtime_fabric_on():
+            from kiro_crew.dashboard import open_tabs_fabric  # noqa: PLC0415 -- on only
+
+            keys, transcripts, known = open_tabs_fabric.read(path.parent)
+        else:
+            keys, transcripts, known = read_open_slot_snapshot(path.parent)
         if not known:
             self._logger_provider().debug("open_slots.json unreadable; skipping pre-restore write")
             return None
