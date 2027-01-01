@@ -48,24 +48,10 @@ a missing field, null or wrong type is still a case the page needs to handle.
 A pass means the first paint raised no script errors: later pushes, small
 screens, visual quality and colour contrast still need their own checks.
 
-**Look at the page.** `dashboard_snapshot` draws your applied page in the
-same offline run, over your real data, and returns a PNG file path; open it
-with your file-read tool. By default the picture is one 1280x800 view of the
-top of the page, as the person's tab shows it in the default light theme, so
-judge what it says as well as layout, colour, type and fit. Ask for more with
-its optional arguments: `scheme: "dark"` for the default dark theme, `width: 320`
-for a small phone (320 to 1600), and `full_page: true` for the whole page height.
-A dark or narrow look is worth one picture when you change colours or layout;
-the person's own theme pack can still show other colours. The answer also prints the rendered text of the WHOLE
-page, below the first screen too, between two fixed lines: check each bound
-value there, and look after a field for `[not current]` (the read had no value
-for it) or `[updated <age> · ...]` / `[may be out of date · ...]` (its value is
-stale), in the Dashboard's language. The
-text leaves out canvas drawings and form-control values, and is cut at 6000 characters (the answer says so). A page
-you only saved has no picture: apply it first. When the run cannot start it
-answers "no image" with the reason and no file; an earlier picture is not the
-page as it is now. A template page has no picture. The file and the text hold
-real values: leave them where they are.
+**Look at the page.** `dashboard_snapshot` draws your applied page over your
+real data and returns a PNG file path; open it with your file-read tool. The
+picture and the text it prints hold real values: leave them where they are.
+Before you call it or judge what it returns, read `references/snapshot.md`.
 
 The gateway's secret filter also processes markup and script. A note reports
 how many places changed and the first line, without revealing the replaced
@@ -237,23 +223,10 @@ Fold-backed fields update by themselves. Choose evidence that explains this
 project, including relevant goals and milestones when they reveal progress;
 repeating the Profile form is different from drawing a useful project view.
 
-**Reply buttons.** A button you draw can offer the reader a reply. Post
-`parent.postMessage({type: 'kirocrew-dashboard:act', text}, '*')` to put `text`
-in the reader's chat box; they press send. Post `type: 'kirocrew-dashboard:send'`
-to send it into this crewmate's own chat in one click. `send` is only a request:
-the host sends it only after a recent real interaction with the window while your page
-holds focus, never to a target you name, at most once every few seconds, and it falls back to `act` when the reader
-switched one-click sends off on the Profile tab or when the chat is busy or
-waiting on an approval or a question. The text is trimmed, at most 600 characters,
-with no control characters but a newline. When a reply arrives it begins
-`[Dashboard card]`: the reader clicked one of the replies you offered. It is not
-an approval of a tool call or permission and does not answer an open question,
-and the tools Kiro Crew gates ask the reader first while you answer it, even in a chat
-that otherwise trusts your tools (a tool your own agent file pre-allows is not gated
-here and runs as usual). You cannot hand work on from that turn (no
-sub-agent, other session, workflow, task, cron job or loop); ask the reader to request it
-in the chat.
-Keep `act` for replies that need the reader's edit before they go.
+**Reply buttons.** A button you draw can offer the reader a reply. A turn that
+begins `[Dashboard card]` is a click on one: it is not an approval of a tool
+call or permission and does not answer an open question. Before you draw a
+button or answer such a turn, read `references/reply-buttons.md`.
 
 | Evidence | Fold and shape |
 |---|---|
@@ -291,37 +264,13 @@ live session only, from when it last started; spend across the project is each
 workstream's `credits`, with `credits_reported` false where nothing was measured. Lists expose omitted counts; retain that
 meaning when drawing a subset. Unreported spend differs from measured zero.
 
-**Refresh scripts.** For outside data (CI, tickets), put the poll in the page
-itself: `dashboard_save` takes `refresh`, up to four `{type, every_min,
-script}` entries. `script` is Python source defining `def refresh(ctx)` that
-calls `ctx.crew_log_append(type, data, max_age_s=2 * every_min * 60)`; bind
-`custom.latest.<type>`. It is versioned with the page and runs only once the
-page is applied and the person has turned it on in Schedule (a new or changed
-script waits for that; tell them it does): every `every_min` minutes, on each
-Heartbeat, and when the person presses **Refresh data** on the tab, all with no model turn. A rollback runs the older script. Leave `refresh` out of a save to keep the stored scripts; pass
-`[]` to remove them. Summaries: read `references/summaries.md`.
-
-`custom` is what a script cron bound to you feeds without a model turn: each
-`ctx.crew_log_append(type, data)` call lands as the latest record under
-`custom.latest.<type>`, with the script's `data`, its ISO `at` and the `writer`
-(`cron:<job id>`) the gateway stamped. Bind `custom.latest.<type>.data.<key>` for
-a cell, or the whole `data` object for a script to draw. The record is the
-script's own words: draw it as text, and show its `at` so a stale poll reads as
-stale. Only a cron bound to you can write here, and it can never name who wrote.
-The same cron can read your applied page and its current values back with
-`ctx.dashboard_read()` (`page_html`, `page_version`, `fields`, `read`); a value it
-could not resolve is in `read["missing"]`, never a default.
-
-A record is not current just because it is the latest. Have the script pass
-`max_age_s` (about twice its interval) to `ctx.crew_log_append`; the row then
-carries `stale_after`, the gateway's write time plus that. When the job's run
-fails, the gateway adds `failed_at` and `last_error` to each record that job
-wrote, and lists the job in `custom.failures` even when it never landed a record.
-Bind the row, not only its `data`, and draw it as stale or failed, never as
-current, when `failed_at` is present or `Date.now()` is past `stale_after`. A
-record exactly at `stale_after` is still current. Both marks clear only when
-the job writes again, so a job that writes only on change stays marked failed
-until its next change; write each run if the page must show recovery.
+**Outside data.** For CI, tickets and the like, the page carries its own poll
+through `dashboard_save`'s `refresh`, and a script cron bound to you feeds
+`custom.latest.<type>`. Draw such a record as stale or failed, never as current,
+when `failed_at` is present or `Date.now()` is past `stale_after`. Before you
+bind `custom.latest.*` or write a refresh script, read
+`references/script-records.md`; before you declare `summaries`, read
+`references/summaries.md`.
 
 For a project fact absent from folds, first look for its recording tool or an
 existing project artifact. An agentic field can hold a verified snapshot as a
