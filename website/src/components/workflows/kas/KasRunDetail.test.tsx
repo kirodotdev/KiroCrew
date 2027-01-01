@@ -657,9 +657,10 @@ describe("KasStepsTree: a step's failure reason", () => {
     const notice = within(screen.getByTestId('kas-step-reason')).getByRole('status')
     expect(within(notice).getByText('Failed')).toBeInTheDocument()
     expect(within(notice).getByText('Tests still failing')).toBeInTheDocument()
-    // In a narrow panel the reason is what is cut: its title keeps its width, and it has only the room the step's name leaves.
+    // In a narrow panel the title keeps its width.
     expect(notice.className).toContain('[&>strong]:shrink-0')
-    expect(screen.getByTestId('kas-step-reason')).toHaveClass('flex-1', 'min-w-[5.5rem]')
+    // The reason has a line of its own and wraps there.
+    expect(within(notice).getByText('Tests still failing')).not.toHaveClass('truncate')
   })
 
   it("a step retrying after an error shows Kiro Agent's reason in a notice titled Retrying after an error.", () => {
