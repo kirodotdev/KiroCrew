@@ -1,5 +1,6 @@
 ---
 title: A routed sub-agent start that ran out of room raises its parent's next routed start one tier
+summary: "Nothing built; it changes no code. Proposes that, with `decisions.model_route_derive` on, a routed `simple` sub-agent start that ends at a limit stop (`max_tokens` or `max_turn_requests`) makes its parent's next `simple` starts run at `medium` until one of them ends ok, the same one-tier floor a chat turn already leaves (`decisions/points/model_route.py`); five decisions for a maintainer are in its section 9."
 status: draft
 author: javenciu
 created: 2026-12-18
