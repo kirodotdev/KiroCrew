@@ -11281,7 +11281,7 @@
         "engine_wait_model_load": "{{model}} está ocupado. Reintentando.",
         "engine_wait_model_load_unnamed": "El modelo seleccionado está ocupado. Reintentando.",
         "engine_wait_gateway": "El gateway de tu organización está limitando las solicitudes. Reintentando.",
-        "session_held_elsewhere": "Este chat está abierto en otro programa{{holder}}. Tu mensaje se enviará cuando se cierre allí.",
+        "session_held_elsewhere": "Este chat está abierto en otro programa{{holder}}. Tu mensaje espera hasta 5 minutos a que se cierre allí.",
         "crew_name_undispatchable": "No se puede usar el nombre de crew de este hilo. Cambia el nombre del Bot o vuelve a crearlo.",
         "code_channel_worktree_not_ready": "El worktree de este canal de código aún no está listo. Vuelve a enviar el mensaje en un momento.",
         "remote_crew_read_only": "Este chat se ejecutó en una crew remota y ahora es de solo lectura. Abre la sesión propia de la crew para continuar.",

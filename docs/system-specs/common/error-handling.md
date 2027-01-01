@@ -240,13 +240,14 @@ close runs beside the turn (`abandoned_load_fabric.close_beside`), so a Stop nev
 for it. A process that still holds the session after that close is treated as any other
 program: one that the engine started, or an engine that did not answer.
 
-A dashboard chat waits for any other holder as it waits for a lost connection
-(`CONNECTION_RECOVERY_WINDOW_SECS`): it sends the message again on the same live session,
-which reads the newer transcript by itself, so nothing is loaded again. A hold ends when
-its process closes the session or ends, or 135 s after that process last renewed it, which
-is inside the window. One `session_held_elsewhere` notice row names the program when the
-second send is refused too. When the window is over, the error card names it, and Resume
-sends a typed message again.
+A dashboard chat waits for any holder as it waits for a lost connection
+(`CONNECTION_RECOVERY_WINDOW_SECS`, 5 minutes): it sends the message again on the same live
+session, which reads the newer transcript by itself, so nothing is loaded again. A hold
+ends when its process closes the session or ends, or 135 s after that process last renewed
+it, which is inside the window. One `session_held_elsewhere` notice row per wait names the
+program, from its first refusal on, whatever other errors the turn met before it. There is
+none while an engine of this gateway closes the session. When the window is over, the error
+card names the program, and Resume sends a typed message again.
 
 Neither the chat nor a run nobody watches changes the model or starts a new conversation
 for this error, because the other program would still hold the session. That run

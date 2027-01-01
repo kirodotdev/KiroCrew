@@ -11032,7 +11032,7 @@
         "engine_wait_model_load": "{{model}} ist ausgelastet. Es wird erneut versucht.",
         "engine_wait_model_load_unnamed": "Das ausgewählte Modell ist ausgelastet. Es wird erneut versucht.",
         "engine_wait_gateway": "Das Gateway deiner Organisation begrenzt Anfragen. Es wird erneut versucht.",
-        "session_held_elsewhere": "Dieser Chat ist in einem anderen Programm geöffnet{{holder}}. Deine Nachricht wird gesendet, sobald er dort geschlossen ist.",
+        "session_held_elsewhere": "Dieser Chat ist in einem anderen Programm geöffnet{{holder}}. Deine Nachricht wartet bis zu 5 Minuten darauf, dass er dort geschlossen wird.",
         "crew_name_undispatchable": "Der Crew-Name dieses Threads kann nicht verwendet werden. Benenne den Bot um oder erstelle ihn neu.",
         "code_channel_worktree_not_ready": "Der Worktree dieses Code-Kanals ist noch nicht bereit. Sende die Nachricht gleich noch einmal.",
         "remote_crew_read_only": "Dieser Chat lief auf einer entfernten Crew und ist jetzt schreibgeschützt. Öffne die eigene Sitzung der Crew, um weiterzumachen.",

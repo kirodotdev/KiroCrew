@@ -163,24 +163,28 @@ def waits_for_holder(turn: Any, exc: Any, retry: bool) -> bool:
 def note_holder(slot: Any, exc: Any) -> None:
     """One row names the program that runs the session, for as long as the message waits.
 
-    The first refusal writes none: an engine of this gateway has let the session go by then,
-    and takes the next send.
+    None while an engine of this gateway closes it there, because a later send is taken
+    then. The re-sends are the only rows of a wait, so any other row after it ended that.
     """
     from kiro_crew.dashboard import gateway_notice as gn
-    from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND
+    from kiro_crew.dashboard.state import _TURN_CONTINUING_INJECT_KINDS
     from kiro_crew.security import redact
 
-    if slot._transient_5xx_retries != 2:
+    if exc.closing:
         return
     holder = redact(exc.holder)
+    for row in reversed(slot.messages):
+        meta = row.get("meta") or {}
+        if meta.get(gn.GATEWAY_NOTICE_ARGS_KEY) == {"holder": holder}:
+            return
+        if meta.get("injectKind") not in _TURN_CONTINUING_INJECT_KINDS:
+            break
     slot.append(
         "notice",
-        f"This chat is open in another program{holder}. Your message is sent when it closes there.",
+        f"This chat is open in another program{holder}. "
+        "Your message waits up to 5 minutes for it to close there.",
         "msg msg-info",
-        meta={
-            "kind": TRANSIENT_RETRY_KIND,
-            **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SESSION_HELD_ELSEWHERE, holder=holder),
-        },
+        meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SESSION_HELD_ELSEWHERE, holder=holder),
     )
 
 

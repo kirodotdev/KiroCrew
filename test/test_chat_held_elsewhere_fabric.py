@@ -19,6 +19,7 @@ from chat_runner_coverage_helpers import _errors, _quiet_sel
 from chat_test_helpers import drain_background_tasks
 from test_resent_first_turn_spawn_context import _SPAWN, _Chat
 
+from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.held_elsewhere_fabric import SessionHeldElsewhere
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard import gateway_notice as gn
@@ -40,8 +41,9 @@ HOLDER = " (node, pid 4242)"
 ENGINE_HOLD_SECS = 135.0
 
 
-def _refusal(holder: str = HOLDER) -> SessionHeldElsewhere:
-    return SessionHeldElsewhere("sess-1", holder, {"code": -32000, "message": "held"})
+def _refusal(holder: str = HOLDER, *, closing: bool = False) -> SessionHeldElsewhere:
+    error = {"code": -32000, "message": "held"}
+    return SessionHeldElsewhere("sess-1", holder, error, closing=closing)
 
 
 def _first(sends: int) -> Callable[[_HeldChat], bool]:
@@ -62,11 +64,17 @@ class _HeldChat(_Chat):
         held: Callable[[_HeldChat], bool],
         *,
         holder: str = HOLDER,
+        closing: bool = False,
+        other_errors: int = 0,
         spawn_output: str = "",
     ) -> None:
         super().__init__(tmp_path, spawn_output=spawn_output)
         self.held = held
         self.holder = holder
+        #: Whether an engine of this gateway closes the session as it refuses.
+        self.closing = closing
+        #: How many sends end on another error before the first refusal.
+        self.other_errors = other_errors
         self.waited = 0.0
         #: Runs while the ladder waits for its next send.
         self.in_the_wait: Callable[[], None] = lambda: None
@@ -87,9 +95,11 @@ class _HeldChat(_Chat):
 
     async def _stream(self, prompt: Any, *args: Any, **kwargs: Any) -> Any:
         self.sent.append(str(prompt))
+        if len(self.sent) <= self.other_errors:
+            raise AcpError("The model backend answered HTTP 500.", transient=True)
         if self.held(self):
             self._stored = self._answered = False
-            raise _refusal(self.holder)
+            raise _refusal(self.holder, closing=self.closing)
         self.sent.pop()
         async for event in super()._stream(prompt, *args, **kwargs):
             yield event
@@ -114,7 +124,7 @@ class _HeldChat(_Chat):
 @pytest.mark.asyncio
 async def test_a_session_our_own_engine_let_go_takes_the_second_send(tmp_path, monkeypatch):
     """The refusal closed it there, so there is nobody to name and nothing to do."""
-    chat = _HeldChat(tmp_path, monkeypatch, _first(1))
+    chat = _HeldChat(tmp_path, monkeypatch, _first(1), closing=True)
 
     await chat.send("hello")
 
@@ -138,13 +148,50 @@ async def test_another_program_is_named_and_the_message_goes_when_its_hold_ends(
     assert [row["content"] for row in chat.rows("assistant")] == ["Fix it."]
     # One row for the whole wait, and no row about a connection that never failed.
     [row] = chat.rows("notice")
+    minutes = backend_errors.CONNECTION_RECOVERY_WINDOW_SECS / 60
     assert row["content"] == (
         "This chat is open in another program (node, pid 4242). "
-        "Your message is sent when it closes there."
+        f"Your message waits up to {minutes:.0f} minutes for it to close there."
     )
     assert row["meta"]["notice"] == gn.GATEWAY_NOTICE_SESSION_HELD_ELSEWHERE
     assert row["meta"]["notice_args"] == {"holder": HOLDER}
     assert chat.rows("error") == []
+    # Told before the first re-send, not after it.
+    assert chat.slot.messages.index(row) < chat.slot.messages.index(chat.rows("inject")[0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other_errors", [1, 2, 3])
+async def test_errors_before_it_do_not_hide_the_program(tmp_path, monkeypatch, other_errors):
+    """The ladder's count is shared by every error that its re-sends meet."""
+    chat = _HeldChat(tmp_path, monkeypatch, _first(other_errors + 2), other_errors=other_errors)
+
+    await chat.send("hello")
+
+    assert chat.history == ["hello"]
+    assert len(chat.rows("error")) == other_errors
+    [row] = chat.rows("notice")
+    assert HOLDER in row["content"]
+
+
+@pytest.mark.asyncio
+async def test_an_error_before_it_does_not_make_our_own_engine_a_program(tmp_path, monkeypatch):
+    chat = _HeldChat(tmp_path, monkeypatch, _first(2), closing=True, other_errors=1)
+
+    await chat.send("hello")
+
+    assert (chat.history, chat.rows("notice")) == (["hello"], [])
+
+
+@pytest.mark.asyncio
+async def test_another_program_that_takes_the_chat_over_is_named_too(tmp_path, monkeypatch):
+    chat = _HeldChat(tmp_path, monkeypatch, _first(4))
+    chat.in_the_wait = lambda: setattr(chat, "holder", " (pid 99)")
+
+    await chat.send("hello")
+
+    named = [row["meta"]["notice_args"]["holder"] for row in chat.rows("notice")]
+    assert (chat.history, named) == (["hello"], [HOLDER, " (pid 99)"])
 
 
 @pytest.mark.asyncio
@@ -174,7 +221,8 @@ async def test_a_chat_held_through_two_waits_keeps_its_conversation(tmp_path, mo
     await chat.send("hello")
     await chat.send("are you there?")
 
-    assert len(chat.rows("error")) == 2
+    # Each message that waits says so, and ends on a card of its own.
+    assert len(chat.rows("notice")) == len(chat.rows("error")) == 2
     chat.canary.assert_not_awaited()
     chat.state.sessions.discard_conversation.assert_not_awaited()
 
@@ -188,7 +236,7 @@ async def test_a_stop_in_the_wait_ends_it_with_no_row_of_its_own(tmp_path, monke
     await chat.send("hello")
 
     assert chat.sent == ["hello"]
-    assert chat.rows("error") == chat.rows("notice") == []
+    assert (len(chat.rows("notice")), chat.rows("error")) == (1, [])
     assert (chat.slot._queue, chat.slot._transient_5xx_retries) == ([], 0)
 
 

@@ -10783,7 +10783,7 @@
         "engine_wait_model_load": "{{model}} 正忙，正在重试。",
         "engine_wait_model_load_unnamed": "所选模型正忙，正在重试。",
         "engine_wait_gateway": "你所在组织的网关正在限制请求，正在重试。",
-        "session_held_elsewhere": "此聊天已在另一个程序中打开{{holder}}。在那里关闭后，你的消息会自动发送。",
+        "session_held_elsewhere": "此聊天已在另一个程序中打开{{holder}}。你的消息会等它在那里关闭，最多等 5 分钟。",
         "crew_name_undispatchable": "无法使用此话题的团队名称。请重命名或重新创建该 Bot。",
         "code_channel_worktree_not_ready": "此代码频道的 worktree 尚未就绪。稍后重新发送消息。",
         "remote_crew_read_only": "此聊天在远程团队上运行，现在为只读。要继续，请打开该团队自己的会话。",

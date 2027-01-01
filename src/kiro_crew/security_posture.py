@@ -175,6 +175,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The server and chat names of the runtime fabric's sign-in rows, redacted before the
         # row is handed to `append_and_surface`; the transcript broadcast is the registered sink.
         "dashboard/mcp_sign_in_elsewhere_fabric.py",
+        # The name of the program that holds a chat's session, redacted before its notice row
+        # is appended; the transcript broadcast is the registered sink.
+        "dashboard/chat_recovery_fabric.py",
         # `kirocrew project-settings status`: values and hook commands, redacted before
         # they are printed to the owner's own terminal.
         "project_settings_cli.py",

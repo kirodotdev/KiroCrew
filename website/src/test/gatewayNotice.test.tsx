@@ -542,7 +542,7 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
     for (const [holder, program] of [[' (node, pid 4242)', 'another program (node, pid 4242)'], ['', 'another program']] as const) {
       expect(resolveGatewayNotice(row('notice', 'session_held_elsewhere', { holder }), [], 0)).toEqual({
         card: 'notice',
-        text: `This chat is open in ${program}. Your message is sent when it closes there.`,
+        text: `This chat is open in ${program}. Your message waits up to 5 minutes for it to close there.`,
         tone: 'warn',
       })
     }

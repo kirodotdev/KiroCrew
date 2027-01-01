@@ -10783,7 +10783,7 @@
         "engine_wait_model_load": "{{model}}에 요청이 몰리고 있습니다. 다시 시도하는 중입니다.",
         "engine_wait_model_load_unnamed": "선택한 모델에 요청이 몰리고 있습니다. 다시 시도하는 중입니다.",
         "engine_wait_gateway": "조직의 게이트웨이가 요청을 제한하고 있습니다. 다시 시도하는 중입니다.",
-        "session_held_elsewhere": "이 채팅은 다른 프로그램에서 열려 있습니다{{holder}}. 그 프로그램에서 닫히면 메시지가 전송됩니다.",
+        "session_held_elsewhere": "이 채팅은 다른 프로그램에서 열려 있습니다{{holder}}. 메시지는 그 프로그램에서 닫힐 때까지 최대 5분 동안 기다립니다.",
         "crew_name_undispatchable": "이 스레드의 크루 이름은 사용할 수 없습니다. Bot의 이름을 바꾸거나 다시 만드세요.",
         "code_channel_worktree_not_ready": "이 코드 채널의 worktree가 아직 준비되지 않았습니다. 잠시 후 메시지를 다시 보내세요.",
         "remote_crew_read_only": "이 채팅은 원격 크루에서 실행되어 이제 읽기 전용입니다. 계속하려면 크루의 자체 세션을 여세요.",

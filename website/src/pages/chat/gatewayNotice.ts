@@ -590,7 +590,7 @@ const LEGACY: readonly Legacy[] = [
     token: 'shared_runtime_restarting',
   },
   { re: /^⟳ The agent process this chat shares restarted — retrying…$/u, token: 'shared_runtime_retrying' },
-  { re: /^This chat is open in another program(?<holder>.*)\. Your message is sent when it closes there\.$/u, token: 'session_held_elsewhere' },
+  { re: /^This chat is open in another program(?<holder>.*)\. Your message waits up to 5 minutes for it to close there\.$/u, token: 'session_held_elsewhere' },
   { re: /^ℹ\uFE0F? The model returned nothing this turn\. Just send your message again to continue\.$/u, token: 'empty_turn_give_up' },
   {
     re: /^ℹ\uFE0F? The model returned nothing this turn \(automatic recovery was attempted\)\. Just send your message again to continue\.$/u,

@@ -4701,7 +4701,7 @@
         "engine_wait_model_load": "{{model}} is busy. Trying again.",
         "engine_wait_model_load_unnamed": "The selected model is busy. Trying again.",
         "engine_wait_gateway": "Your organization's gateway is limiting requests. Trying again.",
-        "session_held_elsewhere": "This chat is open in another program{{holder}}. Your message is sent when it closes there.",
+        "session_held_elsewhere": "This chat is open in another program{{holder}}. Your message waits up to 5 minutes for it to close there.",
         "crew_name_undispatchable": "This thread's crew name cannot be dispatched. Rename or recreate the bot.",
         "code_channel_worktree_not_ready": "This code channel’s worktree is not ready yet. Send the message again in a moment.",
         "remote_crew_read_only": "This chat ran on a remote crew and is read-only now. Open the crew's own session to keep going.",
