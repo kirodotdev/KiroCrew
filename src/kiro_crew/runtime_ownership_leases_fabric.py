@@ -727,7 +727,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         return any(self._takes_back(e, key, session_key, cap) for e in self._entries)
 
     def _takes_back(self, entry: _Entry, key: Hashable, session_key: str, cap: int) -> bool:
-        from kiro_crew.acp.kas_deferral_share_fabric import same_but_the_list
+        from kiro_crew.agent_sdk.chat_runtime_sharing_fabric import same_but_the_list
 
         return (
             entry.holds_unconfirmed(session_key)

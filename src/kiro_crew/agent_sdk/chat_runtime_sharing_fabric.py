@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         chat_sharing_ineligible_reason as chat_sharing_ineligible_reason,
     )
     from kiro_crew.acp.chat_runtime_sharing_fabric import last_kas_ready as last_kas_ready
+    from kiro_crew.acp.kas_deferral_share_fabric import same_but_the_list as same_but_the_list
 
 _FABRIC = "kiro_crew.acp.chat_runtime_sharing_fabric"
 #: Each name read on each import, and the dotted name of the module it is read from.
@@ -36,6 +37,7 @@ _OWNED = {
     "chat_runtime_sharing_harness_enabled": "kiro_crew.acp.chat_runtime_sharing",
     "chat_sharing_ineligible_reason": _FABRIC,
     "last_kas_ready": _FABRIC,
+    "same_but_the_list": "kiro_crew.acp.kas_deferral_share_fabric",
 }
 
 
@@ -53,4 +55,5 @@ __all__ = [
     "chat_runtime_sharing_harness_enabled",
     "chat_sharing_ineligible_reason",
     "last_kas_ready",
+    "same_but_the_list",
 ]
