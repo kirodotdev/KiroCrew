@@ -273,9 +273,9 @@ grants and eval commands.
 
 Read `references/security-and-governance.md` for the governance policy commands.
 
-## Cloud (Bring-Your-Own AWS)
+## Cloud and Remote Crew
 
-Read `references/cloud-network-desktop.md` for the `kirocrew cloud` commands.
+Read `references/cloud-network-desktop.md` for `kirocrew cloud` and `remote-crew`.
 
 ## Tailnet (Tailscale)
 
