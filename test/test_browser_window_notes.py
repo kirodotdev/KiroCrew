@@ -27,6 +27,8 @@ from test_browser_walker_held_frames import (  # noqa: F401
 )
 from test_browser_walker_shadow import CHROMIUM_ENV
 
+from kiro_crew.browser_harness import live_hub as hub_mod
+from kiro_crew.dashboard.handlers import browser_live, browser_windows
 from kiro_crew.testing.wait import async_wait_until
 
 pytestmark = [
@@ -401,3 +403,23 @@ async def test_a_page_gone_back_to_has_a_note(
 
                 await async_wait_until(back)
                 assert await _holds(tab) is True
+
+
+@pytest.mark.parametrize("theirs", [False, True])
+async def test_a_chats_own_context_goes_with_its_window_unless_it_holds_another_tab(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, theirs: bool
+) -> None:
+    async with _tab(tmp_path) as tab:
+        monkeypatch.setattr(browser_live, "_current_relay", lambda: tab.relay)
+        monkeypatch.setattr(browser_windows, "running_supervisor", lambda: None)
+        context, _new = await tab.relay.ensure_session_context("chat")
+        hub_mod.get_live_hub().bind_target("chat", await tab.relay.open_agent_tab(context))
+        if theirs:
+            params = {"url": "about:blank", "browserContextId": context}
+            other = (await tab.relay.send("Target.createTarget", params))["targetId"]
+        assert await browser_windows.close_window("chat", keep_others=True) is True
+        there = (await tab.relay.send("Target.getBrowserContexts"))["browserContextIds"]
+        assert (context in there) is theirs is bool(tab.relay.session_context_ids())
+        if theirs:
+            infos = (await tab.relay.send("Target.getTargets", {}))["targetInfos"]
+            assert other in {info["targetId"] for info in infos}

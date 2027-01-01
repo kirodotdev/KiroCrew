@@ -41,16 +41,17 @@ order, and continuing a chat goes on in its window. A subagent gets a window of
 its own too; the chat that started it can list that window's tabs but never drives
 them, and no chat sees another chat's window, a scheduled job's included. Taking
 over one window holds only that chat. A window stays open for as long as its chat, with what you
-typed in it. Up to `browser.windows.max_open` windows (4 by default) are open at once. When a
+typed in it. Up to `browser.windows.max_open` windows (12 by default) are open at once. When a
 chat needs one more, or your computer is short of memory, one window that nobody needs closes:
 first one in which nothing was typed or chosen, and only when there is none, one whose page shows
 nothing that was not sent yet. A window that is in use, plays something or was taken over by you
 stays. On your own screen a window also stays for 15 minutes after its last step, and for as long
 as its page shows something that was not sent; a new tab that you opened there yourself is never
-closed. When no window can close, the agent says so. Close a chat that is done browsing, or its
-browser window, and the place is free at once; sending what is waiting in one can free it too. To
-have more windows open at once, up to 16, run
-`kirocrew config set browser.windows.max_open <number>`. To have windows
+closed. When no window can close, the agent says so. Close a chat that is done browsing, or every
+browser window of it, and the place is free at once; sending what is waiting in one can free it too.
+While memory is short and the number is the default, closing one may not be enough: there is room
+again when fewer than four windows are left or memory comes free. To have another number of windows
+open at once, up to 16, run `kirocrew config set browser.windows.max_open <number>`. To have windows
 close after some minutes without a step, whatever they hold, set `browser.windows.idle_minutes`. A subagent's or a
 scheduled job's window closes once that run has ended, at the next browser step of
 any chat.
