@@ -1518,6 +1518,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         caller_home_slot,
         channel_reachable_refusal,
         chat_folder_subtree_ids,
+        chat_folder_subtrees_ids,
         clean_folder_chat_expiry_hours,
         clean_folder_default_prompt,
         create_folder_record,

@@ -25,7 +25,7 @@ from kiro_crew.dashboard.sessions_badge_skip import (
 )
 from kiro_crew.dashboard.state import DashboardState, SlotOrigin
 from kiro_crew.dashboard.token_auth_callers import KNOWN_INTERNAL_CALLERS
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, finished
 
 
 @pytest.fixture
@@ -339,7 +339,7 @@ async def test_rows_are_stamped_only_from_committed_folder_state(state) -> None:
             assert "sessions_badge_skipped" not in row()
         finally:
             release.set()
-            resp = await asyncio.wait_for(patch, 15)
+            resp = await finished(patch, "flag PATCH")
         assert resp.status == 500, await resp.text()
     assert "skip_sessions_badge" not in _stored(state, folder["id"])
     assert "sessions_badge_skipped" not in row()
@@ -374,7 +374,7 @@ async def test_a_move_stamps_the_row_only_after_its_save_commits(state, monkeypa
 
         async def _slow_save(_state, _slot, **kwargs) -> bool:
             saving.set()
-            await asyncio.wait_for(release.wait(), 10)
+            await finished(release.wait(), "release")
             if (committed := kwargs.get("after_commit_under_lock")) is not None:
                 committed()
             return True
@@ -388,12 +388,12 @@ async def test_a_move_stamps_the_row_only_after_its_save_commits(state, monkeypa
             client.patch("/api/chat/slots/chat-a/folder", json={"folder_id": quiet})
         )
         try:
-            await asyncio.wait_for(saving.wait(), 10)
+            await finished(saving.wait(), "save started")
             assert row()["folder_id"] == quiet
             assert "sessions_badge_skipped" not in row()
         finally:
             release.set()
-            resp = await asyncio.wait_for(move, 15)
+            resp = await finished(move, "folder move")
         assert resp.status == 200, await resp.text()
         assert row()["sessions_badge_skipped"] is True
         assert pending_moves(state) == {}
@@ -537,8 +537,9 @@ async def test_a_move_cancelled_during_its_save_keeps_the_move(state, monkeypatc
         patches = _record_patches(state, monkeypatch)
         slot._dirty = False
         try:
-            resp = await asyncio.wait_for(
-                client.patch("/api/chat/slots/chat-a/folder", json={"folder_id": quiet}), 15
+            resp = await finished(
+                client.patch("/api/chat/slots/chat-a/folder", json={"folder_id": quiet}),
+                "folder move",
             )
         except aiohttp.ClientError:
             pass
@@ -600,8 +601,9 @@ async def test_a_late_commit_of_a_cancelled_move_leaves_a_newer_move_pending(
 
         monkeypatch.setattr("kiro_crew.dashboard.chat_folders.save_slot_off_loop", _cancelled_save)
         try:
-            await asyncio.wait_for(
-                client.patch("/api/chat/slots/chat-a/folder", json={"folder_id": quiet}), 15
+            await finished(
+                client.patch("/api/chat/slots/chat-a/folder", json={"folder_id": quiet}),
+                "folder move",
             )
         except aiohttp.ClientError:
             pass
