@@ -772,8 +772,6 @@ async def start_items(
     from kiro_crew.dashboard.setup_failure_report import record_setup_failure
     from kiro_crew.start_priority import StartPriority
 
-    # Nobody waits on a batch's starts: their gateway work yields to a person's turn.
-    cpu_lane.set_priority(StartPriority.BACKGROUND)
     record = write
 
     async def logged(action: str, fields: dict[str, Any]) -> str:
@@ -786,6 +784,9 @@ async def start_items(
     write = logged
 
     async def start_queued(item_id: str, spec: dict[str, Any]) -> None:
+        # Nobody waits on a batch's starts: their gateway work yields to a person's turn,
+        # each start for its own ``cpu_lane.THREAD_HOLD_TOTAL_SECS``.
+        cpu_lane.set_priority(StartPriority.BACKGROUND)
         try:
             while True:
                 # Outside the lane: one conductor at its own cap must not hold every

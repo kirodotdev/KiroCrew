@@ -64,11 +64,11 @@ _PERSON_WAITS: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 
 
-#: The most one piece of background work (a session open, a turn: whatever one
-#: :func:`set_priority` marks, its child tasks included) is held in all. A start makes
-#: 30 to 70 held calls one after another, and with dozens of people sending there is
-#: always somebody's window open: each call then waited its full 2 s, and with 64 busy
-#: chats a cron's session took 180 s to open against 40 s on main.
+#: The most one piece of background work (a session open, a turn, one start of a batch:
+#: whatever one :func:`set_priority` marks, its child tasks included) is held in all. A
+#: start makes 30 to 70 held calls one after another, and with dozens of people sending
+#: there is always somebody's window open: each call then waited its full 2 s, and with 64
+#: busy chats a cron's session took 180 s to open against 40 s on main.
 THREAD_HOLD_TOTAL_SECS = 5.0
 
 

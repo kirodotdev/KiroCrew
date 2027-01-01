@@ -3,10 +3,10 @@
 Covers the start lane of ``dashboard/work_dispatch_batch.py``: one batch opens up to
 the lane's width at once, and a second conductor's start takes the next free place
 first; no start waits on a timer, and one waits only while a person's turn is being
-built. The parts one start at a time gave for free still hold at that width: the
-board's start record is appended by one start at a time, one start of an item runs at
-a time, and a start's seat counts from its seat check until its create returns. A
-cancel or a raise ends the batch's starts and frees every place.
+built, for a total of its own. The parts one start at a time gave for free still hold
+at that width: the board's start record is appended by one start at a time, one start
+of an item runs at a time, and a start's seat counts from its seat check until its
+create returns. A cancel or a raise ends the batch's starts and frees every place.
 
 ``_start_one`` (create, bind, seed) is a stub that parks on an event, so a test reads
 how many starts are in flight, or it runs for real past stubbed session verbs. Every
@@ -229,6 +229,24 @@ async def test_a_start_waits_while_a_persons_turn_is_being_built(monkeypatch, op
     await finished(task, "the batch")
     assert starts.ended == ["a0"]
     assert gate.running == 0  # a start leaves no background place held
+
+
+@pytest.mark.asyncio
+async def test_each_start_of_a_batch_is_held_for_its_own_total(monkeypatch, open_seats):
+    """The gateway calls of a start may still wait for a person's turn although the starts
+    before it waited their whole ``THREAD_HOLD_TOTAL_SECS``."""
+    may_wait: list[bool] = []
+
+    async def start_one(*_a: Any, **_k: Any) -> None:
+        may_wait.append(cpu_lane.THREAD_GATE.background_now())
+        budget = cpu_lane._HOLD_BUDGET.get()
+        assert budget is not None
+        budget.left = 0.0  # this start's calls were held for the whole total
+
+    monkeypatch.setattr(batch, "_start_one", start_one)
+    n = batch.BATCH_START_WIDTH + 2
+    await finished(_batch("a", n), "the batch")
+    assert may_wait == [True] * n
 
 
 @pytest.mark.asyncio
