@@ -2850,6 +2850,16 @@ the account the newest caller read.
     "Auto-compacted at N%.", and there is no reset. It does not reach a
     rotation: with `session.compaction_method` `soft` a Strands chat is rotated
     at the threshold like every other chat.
+    A harness that refuses `/compact` because it has nothing to summarize has not
+    failed (`session_compaction_kept_session.nothing_to_compact`; Pi answers with
+    the error `Nothing to compact (session too small)` or `Already compacted`).
+    The session stays, no failure is announced or counted, and the outcome is
+    `"nothing_to_compact"`. The cooldown is armed, so the next turn end does not
+    ask again. A critical reading resets nothing either, since a reset would
+    lose the conversation. A chat whose recent tool output fills a small window
+    so stays full until the person starts a new one. A channel message queued behind
+    the `/compact` is woken (`_wake_drains`). A Stop during the `/compact`
+    settles as `"cancelled"`.
     A harness-managed backend
     outside `ACP_BACKENDS_COMPACT` stays declined, with or without an explicit
     threshold.

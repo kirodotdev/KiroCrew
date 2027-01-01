@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         _segment_row_meta,
     )
     from kiro_crew.dashboard.chat_turn.stream_chunks import _settle_held_notices
+    from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
     from kiro_crew.dashboard.chat_turn.turn_stats import (
@@ -931,16 +932,29 @@ _TURN_DIED_BODIES: dict[_TurnDiedNote, str] = {
 }
 
 
-def _notify_turn_limit(state, slot, turn_exit) -> None:
-    """Ring the bell for a turn its time limit stopped, from the turn's tail.
+def _notify_turn_tail(state, slot, turn_exit, turn) -> None:
+    """Ring the bell, from the turn's tail, for the two stops known only after the turn.
 
-    No arm sets ``died_notice`` for it: the limit cancels a turn as a Stop does. Silent when the
-    turn rang or a person stopped it (``bell_settled``), or a close took the chat away."""
-    if not turn_limit_fired(turn_exit.runner) or turn_exit.bell_settled:
+    Its time limit, for which no arm sets ``died_notice`` (the limit cancels a turn as a Stop
+    does), and a retry or continuation it queued that the hand-off then dropped. Silent when
+    the turn rang (``bell_settled``), a person stopped it, during the hand-off included, or a
+    close took the chat away."""
+    from kiro_crew.dashboard.slot_queue_repository import ADMISSION_DROPPED_KEY
+
+    if turn_exit.bell_settled or state._slots.get(slot.key) is not slot:
         return
-    if state._slots.get(slot.key) is slot:
-        ended = SimpleNamespace(state=state, slot=slot, session_key=turn_exit.session_key)
-        _notify_turn_died(ended, "chat_stopped_time_limit")
+    if turn is not None and _stop_pressed(turn):
+        return
+    dropped = turn._queued_recovery if turn is not None else None
+    note: _TurnDiedNote
+    if turn_limit_fired(turn_exit.runner):
+        note = "chat_stopped_time_limit"
+    elif dropped is not None and dropped[1] and dropped[0].get(ADMISSION_DROPPED_KEY):
+        note = dropped[1]
+    else:
+        return
+    ended = SimpleNamespace(state=state, slot=slot, session_key=turn_exit.session_key)
+    _notify_turn_died(ended, note)
 
 
 def _turn_chat_is_private(turn) -> bool:

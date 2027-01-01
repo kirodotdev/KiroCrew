@@ -287,6 +287,7 @@ async def wait_for_compaction(
                     # (compact() surfaces this to the dashboard).
                     summary = redact_text(str(params.get("summary", "") or ""))
                     if s_type == "failed":
+                        reason = summary or compaction_failure_detail(params, with_raw=True)
                         if not summary:
                             # kiro-cli leaves `summary` empty on failure, so the
                             # manual /compact notice would say nothing — carry
@@ -294,16 +295,18 @@ async def wait_for_compaction(
                             # extractor the dispatch loop uses for the streaming
                             # notice. Mirrors AcpClient.wait_for_compaction.
                             summary = compaction_failure_detail(params)
-                        # The same record the prompt dispatch loop writes.
-                        logger.warning(
-                            "Compaction failed on session %s: %s",
-                            self._session_id,
-                            (
-                                summary
-                                if self._runtime.recording_allowed
-                                else "reason not logged outside persistent memory"
-                            ),
-                        )
+                        # The same record the prompt dispatch loop writes,
+                        # which leaves a frame that names no session to the reader loop.
+                        if not msg.fanout_no_owner:
+                            logger.warning(
+                                "Compaction failed on session %s: %s",
+                                self._session_id,
+                                (
+                                    reason
+                                    if self._runtime.recording_allowed
+                                    else "reason not logged outside persistent memory"
+                                ),
+                            )
                     return {"type": s_type, "summary": summary}
                 continue
             # Track metadata if it arrives (also consumes it).
@@ -605,5 +608,11 @@ def _codex_compaction_event(self: AcpSessionHandle, update: dict[str, Any]) -> A
         # for. A native frame carries its reason in the update itself.
         self._compaction_failed_at = platform_compat.awake_now()
         self.last_compaction_transient = compaction_failure_is_transient(update)
+        if self._runtime.recording_allowed:
+            logger.warning(
+                "Compaction failed on session %s: %s",
+                self._session_id,
+                compaction_failure_detail(update, with_raw=True),
+            )
     title = compaction_failure_detail(update) if status_type == "failed" else ""
     return AcpEvent(kind=EVENT_COMPACTION_STATUS, text=status_type, title=title)
