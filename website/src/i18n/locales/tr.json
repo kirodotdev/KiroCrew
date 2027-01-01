@@ -7050,7 +7050,7 @@
       "limit_range": "{{min}} ile {{max}} arasında bir tam sayı girin.",
       "limit_range_duration": "{{min}} ile {{max}} arasında bir tam sayı girin ({{duration}}).",
       "maximum_agent_turns": "En fazla ajan turu",
-      "maximum_provider_errors": "En fazla sağlayıcı hatası",
+      "maximum_provider_errors": "Ek pull request bırakılmadan önceki başarısız okuma sayısı",
       "maximum_runtime": "En uzun çalışma süresi (saniye)",
       "maximum_tokens": "En fazla token",
       "monitor_status": "İzleyici durumu: {{status}}",

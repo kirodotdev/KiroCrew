@@ -8857,30 +8857,17 @@ the event has arrived. Legacy dashboard nudge
 scheduling still returns immediately and still rearms from
 `notify_turn_complete` in the turn's tail (`_end_turn_tail`); the completion hook
 neither replaces nor moves that lifecycle call. The pure `decide_monitor` policy performs no I/O. It
-checks the non-zero runtime/turn/token/provider-error budgets first, classifies provider errors
+checks the non-zero runtime/turn/token budgets first, classifies provider errors
 without a model turn, suppresses an unchanged observation, and permits
 `wake_actionable` only when the actionable fingerprint differs from the last
 acknowledged wake fingerprint. The defaults are 14,400 seconds, eight completed
-agent turns, 250,000 aggregate input/output tokens, and three cumulative
-provider errors. A successful probe resets retry backoff but does not refund the
-finite provider-error budget. Because that budget is finite and never refunded, it
-counts refusals the HOST gave this watch and nothing else: a tick that sent no
-request is a third outcome (`github_provider_errors.is_unattempted_probe`, marked
-by the `provider_rate_limited_shared` reason code a GitHub monitor sets when it
-declines its own probe on a shared `github:api` or `github:secondary` schedule) and
-it moves neither the cumulative count nor the consecutive streak. Charging it would retire a
-healthy watch on the cadence of work that never touched its subject, and clearing
-the streak instead would be the opposite defect — a provider failing on alternate
-ticks with a cooldown between would blind the watch for ever. BOTH counting sites
-separate the three, and they have to: `shadow.py::run_shadow_probe` is the
-shadow path, and `autonudge.AutoNudgeService.apply_monitor_probe` (defined in
-`autonudge_service/monitor_records.py`) is the one a wired controller drives, so a
-rule held in only one of them is a rule held
-nowhere. Pinned on each — `test_monitoring_github_shared_cooldown.py` for the
-shadow path, `test_monitor_controller.py::test_a_shared_cooldown_skip_does_not_retire_a_healthy_watch`
-for the production one — and each pin also asserts that a refusal the HOST gave
-still retires the watch on schedule, so the skip cannot be widened into a way of
-surviving a real outage. The substrate itself schedules no provider probes: `monitoring/controller.py`,
+agent turns and 250,000 aggregate input/output tokens. A transient or
+rate-limited provider error is retried with backoff until a read succeeds or the
+runtime budget is spent; every other provider error stops the watch at once. No
+count of errors stops a watch. A tick that sent no request
+(`github_provider_errors.is_unattempted_probe`) moves neither the cumulative count
+nor the consecutive streak, at both counting sites (`shadow.py::run_shadow_probe`
+and `autonudge.AutoNudgeService.apply_monitor_probe`). The substrate itself schedules no provider probes: `monitoring/controller.py`,
 wired as `on_monitor_tick` by `slack/gateway_runtime/nudge_wiring.py`, drives them,
 and the `monitor_watch` MCP tool creates the records.
 

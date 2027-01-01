@@ -3772,7 +3772,7 @@
       "limit_range": "Enter a whole number from {{min}} to {{max}}.",
       "limit_range_duration": "Enter a whole number from {{min}} to {{max}} ({{duration}}).",
       "maximum_agent_turns": "Maximum agent turns",
-      "maximum_provider_errors": "Maximum provider errors",
+      "maximum_provider_errors": "Failed reads before dropping an extra pull request",
       "maximum_runtime": "Maximum runtime in seconds",
       "maximum_tokens": "Maximum tokens",
       "monitor_status": "Monitor status: {{status}}",

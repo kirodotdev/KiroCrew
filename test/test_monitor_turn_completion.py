@@ -761,7 +761,7 @@ def test_zero_agent_turns_never_exhausts_the_turn_budget() -> None:
 
 
 def test_zero_agent_turns_still_lets_the_other_budgets_stop_the_watch() -> None:
-    """Unlimited wakes are still bounded by runtime, tokens and provider errors."""
+    """Unlimited wakes are still bounded by runtime and tokens."""
 
     def _state() -> MonitorState:
         return MonitorState(
@@ -786,11 +786,6 @@ def test_zero_agent_turns_still_lets_the_other_budgets_stop_the_watch() -> None:
     tokens.input_tokens = 300
     tokens.output_tokens = 200
     assert monitor_budget_reason(tokens, now=1_000.0) == "token_budget"
-
-    errors = _state()
-    errors.agent_turns = 10_000
-    errors.provider_error_count = 3
-    assert monitor_budget_reason(errors, now=1_000.0) == "provider_error_budget"
 
 
 @pytest.mark.asyncio

@@ -6531,7 +6531,7 @@
       "limit_range": "{{min}} から {{max}} までの整数を入力してください。",
       "limit_range_duration": "{{min}} から {{max}}（{{duration}}）までの整数を入力してください。",
       "maximum_agent_turns": "エージェント起動回数の上限",
-      "maximum_provider_errors": "プロバイダーエラー数の上限",
+      "maximum_provider_errors": "追加のプルリクエストを除外するまでの読み取り失敗回数",
       "maximum_runtime": "最大実行時間（秒）",
       "maximum_tokens": "最大トークン数",
       "monitor_status": "モニターの状態：{{status}}",

@@ -6531,7 +6531,7 @@
       "limit_range": "{{min}}에서 {{max}} 사이의 정수를 입력하세요.",
       "limit_range_duration": "{{min}}에서 {{max}}({{duration}}) 사이의 정수를 입력하세요.",
       "maximum_agent_turns": "최대 에이전트 호출 수",
-      "maximum_provider_errors": "최대 제공자 오류 수",
+      "maximum_provider_errors": "추가 풀 리퀘스트를 제외하기까지의 읽기 실패 횟수",
       "maximum_runtime": "최대 실행 시간(초)",
       "maximum_tokens": "최대 토큰 수",
       "monitor_status": "모니터 상태: {{status}}",
