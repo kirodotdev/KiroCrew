@@ -45,8 +45,8 @@ ENGINE_NATIVE_LEAVE: Final = "engine_native_leave"
 
 
 def leaves_shared_engine(exc: BaseException) -> bool:
-    """Whether *exc* is a chat leaving its shared engine for one of its own: nothing was
-    lost, and it cannot repeat, because the next engine is not shared."""
+    """Whether *exc* is a chat leaving its shared engine: nothing was lost, and it cannot
+    repeat, because the next engine is not shared or was just picked for its room."""
     return getattr(exc, "session_lost_reason", "") == ENGINE_NATIVE_LEAVE
 
 

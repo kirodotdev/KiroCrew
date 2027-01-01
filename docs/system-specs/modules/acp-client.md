@@ -2963,7 +2963,8 @@ of this: whether its agent now has the engine start MCP servers itself. If so th
 leaves for an engine of its own through the lost-session recovery, or, with live work,
 takes the change here with those servers held back
 (`acp.engine_native_leave`; [runtime-ownership](runtime-ownership.md), "A chat on a shared
-engine whose agent turns to such servers").
+engine whose agent turns to such servers"). If not, it leaves only where other chats' web
+servers that do not answer hold every connection KAS gives such servers there.
 
 The turn's two opt-ins sit on the handle, so a handle the load returns starts without them.
 `child_fidelity_aware` is copied from the one it replaces. With the runtime fabric on

@@ -524,18 +524,25 @@ async def test_rf_row_54_a_cancelled_move_is_tried_at_the_next_turn(running):
         assert running.provider._mcp_reinject_pending is False
 
 
-@pytest.mark.parametrize("native", [Tri.YES, Tri.UNKNOWN, OSError("unreadable")])
+@pytest.mark.parametrize(
+    ("native", "full"),
+    [(Tri.YES, False), (Tri.UNKNOWN, False), (OSError("unreadable"), False), (Tri.NO, True)],
+)
 @pytest.mark.asyncio
 async def test_rf_row_54_a_chat_the_resend_would_take_off_its_engine_is_not_moved(
-    running, monkeypatch, native
+    running, monkeypatch, native, full
 ):
     def read(*_a: Any) -> Tri:
         if isinstance(native, Exception):
             raise native
         return native
 
+    async def lacks_a_web_place(*_a: Any) -> bool:
+        return full
+
     running.provider._shared_runtime = True
     monkeypatch.setattr(upgrade, "read_engine_native", read)
+    monkeypatch.setattr(upgrade, "lacks_a_web_place", lacks_a_web_place)
     await running.provider.apply_pending_mcp_reinjection()
     assert running.tries == 0 and running.sent == [] and upgrade._MOVED == {}
 

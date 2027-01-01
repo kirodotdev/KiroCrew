@@ -635,7 +635,14 @@ a kept run, which never shares. Pinned by `test_kas_engine_native.py`.
 applied at the session's next turn ([acp-client](acp-client.md), the MCP re-injection).
 On a shared KAS engine that turn first reads `engine_native` again, and only it, off the
 event loop and before anything is closed (`acp.engine_native_leave.settle_engine_native`).
-NO goes on as main. On YES or an unreadable answer:
+NO goes on as main, but for a chat with no live work whose web servers would find no place on
+the engine (`lacks_a_web_place`: the count a start is placed by, `StartLoad.web_places` below,
+less what the chat itself asks for there). The load connects each of its servers again, so its
+turn would wait minutes for Kiro Crew's own; it leaves as the first case below describes, and
+the next start finds an engine with room. A chat that has answered nothing on this engine yet
+stays: its start was placed by that count, so one turn never leaves twice. Chats loaded again in
+the same second or two do not see each other there, since KAS lists none of their servers yet:
+counting them would send healthy chats away for nothing. On YES or an unreadable answer:
 
 - **No live work: the chat leaves.** The session is closed with its record kept and the
   turn raises `EngineNativeLeave`, an `AcpError` marked `session_unknown` whose

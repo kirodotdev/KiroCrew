@@ -24,6 +24,7 @@ from acp_runtime_helpers import _fast_no_report_ceiling  # noqa: F401
 from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _stub_sel_for_permission_tests  # noqa: F401
 from chat_runtime_sharing_helpers import _PlacementProvider
+from runtime_fabric_fakes import runtime_spawner
 from test_chat_session_not_found_recovery import (
     _NOT_FOUND,
     _client,
@@ -31,6 +32,7 @@ from test_chat_session_not_found_recovery import (
     _state,
     _wire,
 )
+from test_engine_start_load import _hanging, _kas_lists, _web
 from test_kas_mcp_reinject_unchanged_set import _SID, _session
 
 import kiro_crew.runtime_ownership as ro
@@ -50,6 +52,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
+from kiro_crew.engine_start_load_fabric import arriving
 from kiro_crew.fabric_session_verdict import Tri, facts_at_placement, join_refusal
 from kiro_crew.llm_helpers import acp_error_is_session_not_found
 from kiro_crew.providers import chat_share_fabric
@@ -113,12 +116,12 @@ class _Shared:
 
         ro.table().live_work = live_work
 
-    async def place(self) -> None:
-        async def spawn() -> Any:
-            return self.runtime
+    async def spawn(self) -> Any:
+        return self.runtime
 
+    async def place(self) -> None:
         for key in (OTHER, KEY):
-            got = await ro.table().acquire("k", key, spawn, cap=64)
+            got = await ro.table().acquire("k", key, self.spawn, cap=64)
             ro.table().mark_started(got.lease)
         self.provider._runtime_lease = got.lease
         self.provider._shared_runtime = True
@@ -236,6 +239,51 @@ async def test_a_cancel_while_the_agent_is_read_keeps_the_change_pending(shared,
         await shared.turn()
     assert shared.provider._mcp_reinject_pending is True
     assert shared.sent == []
+
+
+# ── No connection left for its servers ───────────────────────────────────────────
+
+
+@fabric
+@pytest.mark.parametrize(
+    ("others", "answered", "busy", "leaves"),
+    [
+        (3, True, False, True),
+        (2, True, False, False),  # its own five hang as well, and the load gives their places back
+        (3, False, False, False),  # its start was placed by the same count a moment ago
+        (3, True, True, False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_chat_leaves_where_servers_that_hang_hold_every_connection(
+    shared, agents, others, answered, busy, leaves
+):
+    """Each chat has five web servers that never answer and KAS connects 16 at a time, so a
+    fourth chat loaded again there would wait minutes for Kiro Crew's own."""
+    url = {"url": "https://web.example/mcp"}
+    agents("mine", False, tools=["read"], mcpServers=dict.fromkeys(_web(5), url))
+    await shared.place()
+    for n in range(others):
+        await _hanging(str(n), 5, shared.spawn)
+    handle = shared.provider._handle
+    own = _kas_lists(SimpleNamespace(runtime=shared.runtime, lease=handle.session_id), _web(5))
+    handle.mcp_session_report = lambda: own
+    handle._last_stop_reason = "end_turn" if answered else ""
+    shared.busy = busy
+
+    if not leaves:
+        await shared.turn()
+        assert shared.sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
+        return
+    with pytest.raises(leave.EngineNativeLeave) as raised:
+        await shared.turn()
+
+    assert shared.sent == [METHOD_SESSION_CLOSE]
+    assert acp_error_is_session_not_found(raised.value)
+    assert shared.provider._mcp_reinject_pending is False and not shared.deferred
+    await ro.table().release(shared.provider._runtime_lease)
+    with arriving(7, _web(5)):
+        assert not (await ro.table().acquire("k", KEY, runtime_spawner(), cap=64)).joined
 
 
 # ── The close goes unanswered ────────────────────────────────────────────────────

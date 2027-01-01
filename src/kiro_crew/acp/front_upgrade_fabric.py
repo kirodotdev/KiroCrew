@@ -40,7 +40,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Final
 
 from kiro_crew.acp._dispatch import _kiro_mcp_server_name
-from kiro_crew.acp.engine_native_leave import _must_stay
+from kiro_crew.acp.engine_native_leave import _must_stay, lacks_a_web_place
 from kiro_crew.acp.types import STOP_REASON_STALE_RECOVER
 from kiro_crew.engine_start_load_fabric import SERVERS_AHEAD
 from kiro_crew.fabric_session_verdict import Tri, read_engine_native
@@ -190,19 +190,21 @@ async def _engine_native(self: AcpSessionProvider, key: str) -> bool:
     """Whether the re-injection would take the chat off its shared engine, or could not tell.
 
     It asks that of every session it re-sends (``engine_native_leave.settle_engine_native``)
-    and closes one whose agent has the engine start servers itself.
+    and closes one whose agent has the engine start servers itself, or whose servers find no
+    connection left there.
     """
     if getattr(self, "_shared_runtime", False) is not True:
         return False
     old, runtime = self._handle, self._runtime
+    agent = old.active_agent or runtime._agent or ""
     native = await asyncio.to_thread(
         read_engine_native,
         key,
         runtime.acp_backend,
-        old.active_agent or runtime._agent or "",
+        agent,
         old._bound_cwd or getattr(runtime, "_work_dir", None),
     )
-    return native is not Tri.NO
+    return native is not Tri.NO or await lacks_a_web_place(self, agent)
 
 
 def given_up(old: Any, exc: BaseException) -> bool:

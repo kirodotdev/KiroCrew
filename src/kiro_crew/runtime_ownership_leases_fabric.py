@@ -665,6 +665,14 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             entry.load.session_up(lease, report, self._wake_place_waiters, also, now=_now())
         self._wake_place_waiters()
 
+    def waits_for_a_web_place(self, lease: str | None, report: Any) -> bool:
+        """Whether *lease*'s session, loaded again on its engine as the arriving start, would
+        wait there for a place of its web servers (``StartLoad.web_places``). *report* is its
+        own MCP report: what it asks for now, the load gives back."""
+        entry = self._by_lease.get(lease) if lease else None
+        places = entry.load.web_places(_now(), but=report) if entry is not None else 0
+        return places >= engine_start_load_fabric.WEB_SLOTS
+
     def close_to_joins(self, pid: int) -> int:
         """Main's :meth:`~kiro_crew.runtime_ownership_leases.RuntimeOwnership.close_to_joins`,
         then a place change: a closed engine does not count toward :func:`engine_ceiling`, so a

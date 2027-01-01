@@ -183,7 +183,7 @@ class StartLoad:
             self.drop(lease)
         return sum(start.connecting(web=web) for start in self.starts.values())
 
-    def web_places(self, now: float, *, waited: float = 0.0) -> int:
+    def web_places(self, now: float, *, waited: float = 0.0, but: Any = None) -> int:
         """How many of KAS's :data:`WEB_SLOTS` places web servers ask for here: each one of a
         start whose session is not up yet; each one KAS lists as connecting in a session, also
         long after its start, when its chat asks for a failed one again (a session that just
@@ -191,10 +191,12 @@ class StartLoad:
         chat here still waits for, since it may hang.
 
         *waited*: only the servers of sessions that began as long ago, which are not about to
-        come up."""
+        come up. *but*: the report of the session that is loaded again, left out."""
         reports = (getattr(self.runtime, "_session_mcp_reports", None) or {}).values()
         asked = [
-            self.web & report._host_pending for report in reports if now - report.began_at >= waited
+            self.web & report._host_pending
+            for report in reports
+            if report is not but and now - report.began_at >= waited
         ]
         again = _ARRIVING_WEB.get() & set().union(*asked)
         if not waited:
