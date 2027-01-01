@@ -983,6 +983,13 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.chat_turn.tool_rows", "_rows_of_other_sessions"),
         ("kiro_crew.dashboard.chat_turn.tool_rows", "_write_tool_call"),
         ("kiro_crew.security.redaction", "_credential_redaction_plan"),
+        ("kiro_crew.dashboard.chat_tool_data", "_patch"),
+        ("kiro_crew.dashboard.chat_tool_data", "note"),
+        ("kiro_crew.hook_runtime.script_hooks", "ScriptHookStore.fire"),
+        ("kiro_crew.hook_runtime.script_hooks", "run_script_hook"),
+        ("kiro_crew.lesson_triggers_runtime", "configured_mode"),
+        ("kiro_crew.messaging.renderer", "Renderer.dispatch"),
+        ("kiro_crew.subagent_manager.card_tool_results", "CardToolResults.finish"),
     }
 )
 

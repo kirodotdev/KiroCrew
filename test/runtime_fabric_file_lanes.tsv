@@ -474,3 +474,8 @@ src/kiro_crew/security/redaction.py	L7b
 src/kiro_crew/redaction_seams.py	L3
 src/kiro_crew/process_identity.py	L7b
 src/kiro_crew/slack/gateway_runtime/start_stop.py	L5a
+src/kiro_crew/hook_audit_fabric.py	L5b-2
+src/kiro_crew/hook_runtime/script_hooks.py	L5b-2
+src/kiro_crew/lesson_triggers_runtime.py	L8a
+src/kiro_crew/subagent_manager/card_tool_results.py	L4
+src/kiro_crew/messaging/renderer.py	L7a
