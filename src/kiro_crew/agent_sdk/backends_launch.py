@@ -249,17 +249,19 @@ STRANDS_NODE_FLOOR = (22, 12, 0)
 GOOSE_TESTED_VERSION = "1.64.0"
 GOOSE_TESTED_RANGE = ((1, 64, 0), (1, 65, 0))
 GOOSE_WINDOWS_INSTALL_COMMAND = (
-    f'$env:GOOSE_VERSION="{GOOSE_TESTED_VERSION}"; '
+    "$gooseVersion = $env:GOOSE_VERSION; "
     "$gooseInstall = Join-Path $env:TEMP ([guid]::NewGuid()); "
     "New-Item -ItemType Directory -Path $gooseInstall -ErrorAction Stop | Out-Null; "
-    "try { Push-Location -LiteralPath $gooseInstall -ErrorAction Stop; "
+    f'try {{ $env:GOOSE_VERSION="{GOOSE_TESTED_VERSION}"; '
+    "Push-Location -LiteralPath $gooseInstall -ErrorAction Stop; "
     "try { Invoke-WebRequest -Uri "
     "https://raw.githubusercontent.com/block/goose/main/download_cli.ps1 "
     "-OutFile download_cli.ps1 -ErrorAction Stop; "
     "powershell -NoProfile -ExecutionPolicy Bypass -File .\\download_cli.ps1; "
     'if ($LASTEXITCODE -ne 0) { throw "the goose installer exited $LASTEXITCODE" } } '
     "finally { Pop-Location } } "
-    "finally { Remove-Item -Recurse -Force -LiteralPath $gooseInstall }"
+    "finally { $env:GOOSE_VERSION = $gooseVersion; "
+    "Remove-Item -Recurse -Force -LiteralPath $gooseInstall }"
 )
 
 #: The pi-acp release the Real Adapter Contract lane pins (spawning pi 1.11.0), which the

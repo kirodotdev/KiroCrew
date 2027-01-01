@@ -222,6 +222,19 @@ def build_session_goose_root(env: Mapping[str, str], parent: Path) -> Path:
         ) from None
 
 
+def _goose_preflight(backend: str, mode: str) -> tuple[str, ...]:
+    hidden = launch_mod._sandbox_preflight(backend, mode)
+    if not platform_compat.IS_WINDOWS:
+        return hidden
+    from kiro_crew.agent_sdk import tool_gate
+
+    own = (
+        *tool_gate.windows_mask_own_hidden(backend),
+        str(goose_config_dir(os.environ) / "secrets.yaml"),
+    )
+    return tuple(dict.fromkeys((*hidden, *own)))
+
+
 def _link_entry(target: Path, link: Path) -> None:
     """Link *link* to *target*: a symlink on POSIX.
 
@@ -319,7 +332,7 @@ class GooseLaunch(ProcessAdapter):
         # passive reads ACP v1 cannot make it ask about. FIRST, before the binary
         # lookup, so a host that refuses the session never names an install command.
         hidden = await launch_mod._run_preflight_bounded(
-            launch_mod._sandbox_preflight, self.backend, ctx.sandbox_mode
+            _goose_preflight, self.backend, ctx.sandbox_mode
         )
         _goose_bin, argv, spawn_label, stderr_label = await launch_mod.resolve_self_served_launch(
             self.backend
@@ -505,7 +518,7 @@ class GooseHarness(MembershipHarness):
         # The same refuse-then-mask preflight ``GooseLaunch`` runs, for goose's own
         # backend: its credential mask and the files it hands back read-only.
         hidden = await launch_mod._run_preflight_bounded(
-            launch_mod._sandbox_preflight, self.backend, ctx.sandbox_mode
+            _goose_preflight, self.backend, ctx.sandbox_mode
         )
         return SpawnPlan(
             argv=[*argv, _GOOSE_BUILTIN_ARG, _GOOSE_BUILTIN_DEVELOPER],

@@ -657,10 +657,13 @@ def windows_mask_hidden(hidden: tuple) -> tuple:
     )
 
 
-def windows_mask_own_hidden(backend: str) -> tuple:
-    """*backend*'s own leaves if listed and ``$GOOSE_PATH_ROOT/config/secrets.yaml`` if absolute."""
+def windows_mask_own_hidden(backend: str, *, leaves: bool = True) -> tuple:
+    """*backend*'s own leaves if listed and *leaves*.
+
+    And ``$GOOSE_PATH_ROOT/config/secrets.yaml`` if absolute.
+    """
     own_spellings: tuple = ()
-    if backend in WINDOWS_MASK_HIDDEN_OWN_LEAVES:
+    if leaves and backend in WINDOWS_MASK_HIDDEN_OWN_LEAVES:
         from kiro_crew.security import sandbox_credential_targets
 
         own = ADAPTER_OWN_CREDENTIAL_LEAVES.get(backend, ())

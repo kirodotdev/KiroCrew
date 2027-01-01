@@ -630,8 +630,9 @@ What to know before you rely on it:
   Each goose session reads the other files in goose's config folder through hard
   links in its scratch folder, so that folder and `%APPDATA%` must be on one
   drive, or the session is refused. A link a killed session left behind is removed
-  with its scratch folder, by the gateway's hourly scratch sweep once the folder
-  has been idle for an hour.
+  with its scratch folder by the gateway's hourly scratch sweep. While the chat
+  still exists the sweep waits until the folder has been idle for seven days, so
+  the chat can resume in it. Once the chat is deleted, an idle hour is enough.
 - The sign-in of GitHub Copilot CLI lives in Windows Credential Manager, which a
   Low-integrity process of your account can read. The mask does not cover it.
 - A program that reads the Windows certificate store, such as a credential

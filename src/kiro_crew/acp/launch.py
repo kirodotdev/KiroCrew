@@ -841,7 +841,7 @@ def _windows_mask_argv(
         mode=mode,
         hidden=(
             *tool_gate.windows_mask_hidden(hidden),
-            *tool_gate.windows_mask_own_hidden(backend),
+            *tool_gate.windows_mask_own_hidden(backend, leaves=False),
         ),
         expose=tool_gate.windows_mask_expose_files(backend, hidden, expose),
         state=state,

@@ -1245,17 +1245,20 @@ def test_the_windows_install_command_downloads_into_a_new_folder_and_removes_it(
     )
 
     steps = GOOSE_WINDOWS_INSTALL_COMMAND
-    assert steps.startswith(f'$env:GOOSE_VERSION="{GOOSE_TESTED_VERSION}"; ')
+    assert steps.startswith("$gooseVersion = $env:GOOSE_VERSION; ")
+    assert steps.count("$env:GOOSE_VERSION") == 3
     assert "Join-Path $env:TEMP ([guid]::NewGuid())" in steps
     assert "'" not in steps
     order = [
         "New-Item -ItemType Directory -Path $gooseInstall -ErrorAction Stop | Out-Null; try { ",
+        f'$env:GOOSE_VERSION="{GOOSE_TESTED_VERSION}"; ',
         "Push-Location -LiteralPath $gooseInstall -ErrorAction Stop; try { ",
         "-OutFile download_cli.ps1 -ErrorAction Stop; "
         "powershell -NoProfile -ExecutionPolicy Bypass -File .\\download_cli.ps1; ",
         'if ($LASTEXITCODE -ne 0) { throw "the goose installer exited $LASTEXITCODE" } } ',
         "finally { Pop-Location } } ",
-        "finally { Remove-Item -Recurse -Force -LiteralPath $gooseInstall }",
+        "finally { $env:GOOSE_VERSION = $gooseVersion; ",
+        "Remove-Item -Recurse -Force -LiteralPath $gooseInstall }",
     ]
     assert [steps.index(step) for step in order] == sorted(steps.index(step) for step in order)
 

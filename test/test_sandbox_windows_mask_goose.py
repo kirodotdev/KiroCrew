@@ -17,6 +17,7 @@ from kiro_crew import platform_compat, sandbox, sandbox_windows
 from kiro_crew import sandbox_windows_launcher as launcher
 from kiro_crew import security
 from kiro_crew.acp import launch as launch_mod
+from kiro_crew.acp.harness import goose
 from kiro_crew.agent_sdk import tool_gate as gate
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_GOOSE
 from kiro_crew.testing.links import make_dir_link
@@ -86,10 +87,49 @@ def _plans(monkeypatch) -> dict:
         return ["launcher", *argv], "plan.json"
 
     monkeypatch.setattr(sandbox_windows, "mask_argv", mask_argv)
+    monkeypatch.setattr(launch_mod, "_sandbox_preflight", lambda b, _m: _floor(b))
     for backend in MASKED:
-        hidden = gate.adapter_hidden_credential_dirs(backend)
+        hidden = (
+            goose._goose_preflight(backend, "auto")
+            if backend == ACP_BACKEND_GOOSE
+            else gate.adapter_hidden_credential_dirs(backend)
+        )
         launch_mod._windows_mask_argv(backend, [backend], "auto", hidden, (), (), (), "")
     return seen
+
+
+def _floor(backend: str) -> tuple:
+    return gate.adapter_hidden_credential_dirs(backend)
+
+
+def test_wrapping_goose_resolves_no_credential_root(monkeypatch, tmp_path) -> None:
+    _host(monkeypatch, windows=True, verdict="")
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setattr(sandbox_windows, "mask_argv", lambda argv, **_: (argv, "plan.json"))
+    hidden = gate.adapter_hidden_credential_dirs(ACP_BACKEND_GOOSE)
+
+    def stalled(*_args):
+        raise AssertionError("the credential roots were resolved after the preflight")
+
+    monkeypatch.setattr(security, "sandbox_credential_targets", stalled)
+    launch_mod._windows_mask_argv(ACP_BACKEND_GOOSE, ["goose"], "auto", hidden, (), (), (), "")
+
+
+def test_goose_s_plan_hides_the_key_in_the_roaming_folder_the_shell_names(
+    monkeypatch, tmp_path
+) -> None:
+    _host(monkeypatch, windows=True, verdict="")
+    home, roaming = tmp_path / "home", tmp_path / "redirected" / "Roaming"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("APPDATA", raising=False)
+    monkeypatch.delenv("GOOSE_PATH_ROOT", raising=False)
+    monkeypatch.setattr(platform_compat, "windows_known_folder", lambda *_a, **_k: str(roaming))
+    key = str(roaming / "Block" / "goose" / "config" / "secrets.yaml")
+    assert key not in security.sandbox_credential_targets()
+    seen = _plans(monkeypatch)
+    assert key in seen[ACP_BACKEND_GOOSE]["hidden"]
+    assert key not in seen[ACP_BACKEND_GOOSE]["expose"]
 
 
 @pytest.mark.parametrize("appdata", ["set", "unset", "relative"])
