@@ -4057,6 +4057,7 @@
       "unlink_stale": "यह मेनू खुला रहते हुए {{label}} कनेक्शन बदल गया। कुछ भी अनलिंक नहीं किया गया; पंक्ति ताज़ा कर दी गई।",
       "held_elsewhere": "{{label}} किसी अन्य सेशन द्वारा उपयोग में है।",
       "conductor_needs_owner_dm": "Conductor चैट {{label}} से कनेक्ट नहीं हो सकता। वहाँ लिंक होने पर यह अपने वर्कर्स को शुरू या प्रबंधित नहीं कर पाएगा। इसके बजाय इसे Slack · Direct Message से कनेक्ट करो।",
+      "conductor_needs_owner_dm_setup": "Conductor चैट {{label}} से कनेक्ट नहीं हो सकता। वहाँ लिंक होने पर यह अपने वर्कर्स को शुरू या प्रबंधित नहीं कर पाएगा। पहले Slack · Direct Message सेट अप करो, फिर दोबारा कोशिश करो।",
       "conductor_unlink_first": "पहले इस चैट से {{label}} अनलिंक करो, फिर {{target}} कनेक्ट करो।",
       "conductor_origin_no_unlink": "यह Conductor चैट {{label}} में शुरू हुई। {{target}} कनेक्ट करने के लिए डैशबोर्ड में नई Conductor चैट शुरू करो।",
       "conductor_target_not_owner_dm": "यह Conductor चैट {{target}} से कनेक्ट नहीं हो सकती क्योंकि यह तुम्हारा Slack DM नहीं है। डैशबोर्ड में नई Conductor चैट शुरू करो और वहाँ Slack · Direct Message चुनो।",

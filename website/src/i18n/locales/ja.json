@@ -3978,6 +3978,7 @@
       "unlink_stale": "このメニューを開いている間に {{label}} の接続が変わりました。何も解除されていません。行は更新されました。",
       "held_elsewhere": "{{label}} は別のセッションで使用中です。",
       "conductor_needs_owner_dm": "Conductor チャットは {{label}} に接続できません。そこにリンクすると、ワーカーを開始したり管理したりできなくなります。代わりに Slack · Direct Message に接続してください。",
+      "conductor_needs_owner_dm_setup": "Conductor チャットは {{label}} に接続できません。そこにリンクすると、ワーカーを開始したり管理したりできなくなります。先に Slack · Direct Message を設定してから、もう一度お試しください。",
       "conductor_unlink_first": "先にこのチャットから{{label}}のリンクを解除し、その後{{target}}に接続してください。",
       "conductor_origin_no_unlink": "この Conductor チャットは {{label}} で開始されました。{{target}} に接続するには、ダッシュボードで新しい Conductor チャットを開始してください。",
       "conductor_target_not_owner_dm": "この Conductor チャットは、{{target}} が Slack の DM ではないため接続できません。ダッシュボードで新しい Conductor チャットを開始し、そこで Slack · Direct Message を選択してください。",

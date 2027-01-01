@@ -4215,6 +4215,7 @@
       "unlink_stale": "Соединение с {{label}} изменилось, пока это меню было открыто. Ничего не отвязано; строка обновлена.",
       "held_elsewhere": "{{label}} используется другой сессией.",
       "conductor_needs_owner_dm": "Чат Conductor не может подключиться к {{label}}. Связанный там, он не сможет запускать воркеров и управлять ими. Подключи его к Slack · Direct Message.",
+      "conductor_needs_owner_dm_setup": "Чат Conductor не может подключиться к {{label}}. Связанный там, он не сможет запускать воркеров и управлять ими. Сначала настрой Slack · Direct Message, затем попробуй снова.",
       "conductor_unlink_first": "Сначала отвяжи {{label}} от этого чата, затем подключи {{target}}.",
       "conductor_origin_no_unlink": "Этот чат Conductor начался в {{label}}. Запусти новый чат Conductor в панели, чтобы подключить {{target}}.",
       "conductor_target_not_owner_dm": "Этот чат Conductor не может подключиться к {{target}}, потому что это не твои личные сообщения Slack. Начни новый чат Conductor на панели и выбери там Slack · Direct Message.",

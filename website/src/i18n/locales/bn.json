@@ -4057,6 +4057,7 @@
       "unlink_stale": "এই মেনু খোলা থাকার সময় {{label}} সংযোগ বদলে গেছে। কিছুই আনলিঙ্ক করা হয়নি; সারিটি রিফ্রেশ করা হয়েছে।",
       "held_elsewhere": "{{label}} অন্য একটি সেশন ব্যবহার করছে।",
       "conductor_needs_owner_dm": "Conductor চ্যাট {{label}}-এ সংযোগ করতে পারে না। সেখানে লিঙ্ক করলে এটি তার ওয়ার্কারদের শুরু বা পরিচালনা করতে পারবে না। এর বদলে এটিকে Slack · Direct Message-এ সংযোগ করো।",
+      "conductor_needs_owner_dm_setup": "Conductor চ্যাট {{label}}-এ সংযোগ করতে পারে না। সেখানে লিঙ্ক করলে এটি তার ওয়ার্কারদের শুরু বা পরিচালনা করতে পারবে না। আগে Slack · Direct Message সেট আপ করো, তারপর আবার চেষ্টা করো।",
       "conductor_unlink_first": "আগে এই চ্যাট থেকে {{label}} আনলিঙ্ক করো, তারপর {{target}} সংযোগ করো।",
       "conductor_origin_no_unlink": "এই Conductor চ্যাট {{label}}-এ শুরু হয়েছে। {{target}} সংযোগ করতে ড্যাশবোর্ডে একটি নতুন Conductor চ্যাট শুরু করো।",
       "conductor_target_not_owner_dm": "এই Conductor চ্যাট {{target}}-এ সংযোগ করতে পারে না কারণ এটি তোমার Slack DM নয়। এর বদলে Slack · Direct Message বেছে নাও।",
