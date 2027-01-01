@@ -556,9 +556,19 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
 def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
     """Warm *tool* once, then time it at each shape and level; one row each."""
     # PROBE: the warm round as a sequence of bursts, each one timed.
-    bursts = [int(n) for n in args.warm_bursts.split(",") if n] or [max(levels)]
+    # "s60" sleeps 60 s from the end of the burst before it.
+    plan = [n for n in args.warm_bursts.split(",") if n] or [str(max(levels))]
+    bursts = []
+    for token in plan:
+        if token.startswith("s"):
+            bursts.append(-float(token[1:]))
+        else:
+            bursts.append(int(token))
     asked = 0
     for number, size in enumerate(bursts):
+        if size < 0:
+            time.sleep(-size)
+            continue
         started_at = time.time()
         rows = _round(client, slots, tool, "per-session", size, work, f"{tool}-warm{number}", asked)
         asked += size
