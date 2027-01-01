@@ -1,73 +1,55 @@
-"""What gatewayd's HTTP front tells its gateway so the next daemon can rebuild a session.
+"""The MCP sessions of gatewayd's HTTP front, on file for the daemon after this one.
 
 An engine keeps its MCP session id when gatewayd is replaced, and the next daemon can
-rebuild that session only from what the one before knew of it: the engine's
-``initialize`` params and the handshake answer the session was given. A stdio stub
-outlives the daemon and keeps both itself (``stub_bridge``); here the gateway does, on the
-session's grant record. It asks about once a second while sessions open, on each liveness
-pong and before a restart it starts (``http_session.keep_handshakes``), and the re-grant
-brings them back, so a crash loses only what the last ask did not see, and a session it
-did not see is not rebuilt.
+rebuild that session only from what the one before wrote down. A stdio stub outlives the
+daemon and keeps its handshake itself (``stub_bridge``); here the daemon keeps one row per
+session in a file beside its socket, written before the client is answered, so a kill at any
+moment loses no session a client holds. A row has what an honest takeover needs:
 
-What must never be rebuilt cannot wait for an ask: a session its client deleted, and one
-that asks for a resource subscription, which dies with the daemon. :func:`end_rebuilds`
-writes such an id to a file beside the daemon's socket before the DELETE is answered or
-the subscribe is sent on, and the next daemon reads the file before it serves
-(:func:`open_ended`).
+* the client's ``initialize`` params, which open the session again;
+* a digest of the handshake it was answered. A server that answers differently now is
+  another one to that client, so the session is not resumed;
+* whether the session had state in its chat's own copy of the server (``http_per_chat``).
+  The copy ended with the daemon, and the chat is told so.
 
-:func:`may_rebuild` and :func:`same_handshake` decide from the two. As with a stub, a
-session whose server now answers its handshake differently is not resumed either. Its
-engine is told the id is unknown and opens the server again.
+Only a session on file is rebuilt. Of any other the engine is told that the id is unknown,
+and it opens the server again. So a session that must not come back is marked over before
+its DELETE is answered, or before its server gets a resource subscription, which dies with
+the daemon (:func:`end_rebuilds`).
+
+The daemon that holds the socket's singleton lock is the file's one reader and writer
+(:class:`_File`). Grants and sessions are named by digest: no bearer and no session id is
+in the file.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import functools
 import hashlib
-import itertools
 import json
 import logging
 import os
 import re
-import threading
-from collections.abc import Collection
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple, Optional
 
-from kiro_crew.bounded_read import bounded_read
-from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS, MANAGED_STUB_LEADER
+from kiro_crew.atomic_write import append_line, replace_with_retry
+from kiro_crew.bounded_read import bounded_read_fd
+from kiro_crew.mcp_gateway.per_chat_record import MAX_HANDSHAKE_KEY_BYTES
 
 logger = logging.getLogger("kiro_crew.mcp_gateway.http_front")
 
-CONTROL_PLANE = frozenset({MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS})
-#: The grant and re-grant frame field, and the answer's: MCP session id ->
-#: the digest of the handshake result its client was given, and :data:`_HAD_STATE`.
-SESSIONS_FIELD = "mcp_sessions"
-#: Behind that digest: a call that can hold state ran on the session's per-chat copy.
-_HAD_STATE = "+"
-#: Numbers each change of what a grant would tell the gateway, so a pong's ask is
-#: answered with the grants changed since the last one and costs nothing at rest.
-_CHANGES = itertools.count(1)
-
-
-#: ``(grant key, session digest)`` of each session no daemon may rebuild, oldest first
-#: (:data:`_WHOLE` for all of a grant's).
-_ENDED: dict[tuple[str, str], None] = {}
-#: ``path``: the file :data:`_ENDED` is kept in; none for a front started without one.
-#: ``unread``: set when what the daemon before left there could not be read.
-_ENDED_FILE: dict[str, Path] = {}
-_ENDED_LINE = re.compile(r"([0-9a-f]{32}) ([0-9a-f]{32})")
-_ENDED_LOCK = threading.Lock()
-#: In place of a session's digest: no session of that grant may be rebuilt.
-_WHOLE = "0" * 32
-#: Past this many the ids of grants that are gone are dropped (:func:`_compact`).
-_ENDED_MAX = 16384
-#: The longest file read: twice the bound's lines, 67 bytes and a blank one each.
-_ENDED_READ_MAX = 2 * _ENDED_MAX * 68
-
-
+#: ``<grant> <session> <initialize params> <digest of the answer> <1 when it had state>``, or
+#: ``<grant> <session> over``. The last row of a session counts. One cut short by a kill is
+#: neither: nobody was answered on it.
+_ROW = re.compile(r"([0-9a-f]{32}) ([0-9a-f]{32}) (?:(\{.*\}) ([0-9a-f]{32}) ([01])|over)")
+#: A file up to this size is left to grow (:func:`tidy`).
+_SMALL = 1 << 20
+#: The longest file read.
+_READ_MAX = 64 << 20
 #: Beside each open's own flags. Windows has none of the first three.
 _OPEN_FLAGS = (
     getattr(os, "O_CLOEXEC", 0)
@@ -77,240 +59,271 @@ _OPEN_FLAGS = (
 )
 
 
-def ended_path(socket_path: Any) -> Path:
-    """Where the daemon serving *socket_path* keeps the sessions not to be rebuilt."""
-    return Path(f"{socket_path}.mcp-ended")
+class _Row(NamedTuple):
+    init: str  #: The client's ``initialize`` params, as JSON.
+    told: str
+    had_state: bool
 
 
-def _ended_key(grant: Any, session_id: str) -> tuple[str, str]:
-    return grant.key[:32], hashlib.sha256(session_id.encode("utf-8", "replace")).hexdigest()[:32]
+_Rows = dict[str, dict[str, _Row]]
 
 
-def _read(path: Path) -> list[tuple[str, str]]:
-    """The ids at *path*, in the order written. ``OSError`` when they cannot be read whole."""
-    try:
-        fd = os.open(path, os.O_RDONLY | _OPEN_FLAGS)
-    except FileNotFoundError:
-        return []
-    with os.fdopen(fd, encoding="ascii", errors="replace") as f:
-        text = bounded_read(f, _ENDED_READ_MAX + 1)
-    if len(text) > _ENDED_READ_MAX:
-        raise OSError(errno.EFBIG, "too long", str(path))
-    # A line cut short belongs to a write that was never acknowledged.
-    found = (_ENDED_LINE.fullmatch(line) for line in text.splitlines())
-    return [(match[1], match[2]) for match in found if match is not None]
+class _File:
+    """The rows by grant and session, and the file that has them for the next daemon.
 
-
-async def open_ended(path: Path) -> None:
-    """Take over the file the daemon before left at *path*. Before the front serves.
-
-    When it cannot be read this daemon rebuilds no session at all: any of them may be
-    over, and an engine that is told an id is unknown opens the server again.
+    The rows are the loop's. The file is written in a thread, one write at a time, each with
+    every row added by then: a slow disk holds only the answers that wait for a row of theirs
+    (:func:`on_file`). It is not synced to the disk, since no engine outlives the host.
     """
-    _ENDED.clear()
-    _ENDED_FILE.clear()
+
+    def __init__(self, path: Optional[Path] = None) -> None:
+        #: None for a front started without one.
+        self.path = path
+        self.rows: _Rows = {}
+        self.size = 0
+        #: Its size when it last held these rows and nothing else.
+        self.whole = 0
+        #: A write failed: the log has it once, and the next :func:`tidy` writes all anew.
+        self.behind = False
+        #: The rows no write has taken yet, and the write that will.
+        self.due: list[str] = []
+        self.write: Optional[asyncio.Task[bool]] = None
+        #: Held by the one write under way.
+        self.turn = asyncio.Lock()
+
+    def add(self, row: str) -> asyncio.Task[bool]:
+        """Append *row*. Returns the write that takes it, which tells whether the file has it."""
+        self.due.append(row)
+        if self.write is None:
+            self.write = asyncio.ensure_future(self._write_due())
+        return self.write
+
+    async def _write_due(self) -> bool:
+        async with self.turn:
+            rows, self.due, self.write = self.due, [], None
+            if self.path is not None:
+                try:
+                    self.size = await asyncio.to_thread(_append, self.path, rows)
+                except OSError:
+                    self.failed()
+                    return False
+            return True
+
+    def failed(self) -> None:
+        if not self.behind:
+            logger.warning("http_front: %s could not be written", self.path, exc_info=True)
+        self.behind = True
+
+
+_FILE = _File()
+
+
+def sessions_path(socket_path: Any) -> Path:
+    """Where the daemon serving *socket_path* keeps its MCP sessions."""
+    return Path(f"{socket_path}.mcp-sessions")
+
+
+def _open(path: str, flags: int) -> int:
+    return os.open(path, flags | _OPEN_FLAGS, 0o600)
+
+
+def _read(path: Path) -> tuple[_Rows, int]:
+    """The rows at *path* and its size. ``OSError`` when it cannot be read whole, or not written."""
+    rows: _Rows = {}
     try:
-        _ENDED.update(dict.fromkeys(await asyncio.to_thread(_read, path)))
+        fd = _open(str(path), os.O_RDWR)
+    except FileNotFoundError:
+        return rows, 0
+    try:
+        data = bounded_read_fd(fd, _READ_MAX + 1)
+    finally:
+        os.close(fd)
+    if len(data) > _READ_MAX:
+        raise OSError(errno.EFBIG, "too long", str(path))
+    for line in data.decode("ascii", "replace").splitlines():
+        if (row := _ROW.fullmatch(line)) is None:
+            continue
+        grant, session, init, told, had_state = row.groups()
+        if init is None:
+            rows.get(grant, {}).pop(session, None)
+        else:
+            rows.setdefault(grant, {})[session] = _Row(init, told, had_state == "1")
+    return rows, len(data)
+
+
+async def open_sessions(path: Path) -> None:
+    """Take over the sessions the daemon before left at *path*. Before the front serves.
+
+    A file that cannot be read, or not written, may lack that a session is over or had state.
+    None of its sessions is resumed then, and it goes.
+    """
+    global _FILE
+    _FILE = _File(path)
+    try:
+        _FILE.rows, _FILE.size = await asyncio.to_thread(_read, path)
     except OSError:
         logger.warning("http_front: %s is unreadable; no session is resumed", path, exc_info=True)
-        _ENDED_FILE["unread"] = path
-    _ENDED_FILE["path"] = path
-
-
-def _append(path: Path, key: tuple[str, str]) -> None:
-    # On a line of its own whatever a failed write left before it. Written to the file, not
-    # synced: the engines whose ids these are do not outlive the host.
-    line = f"\n{key[0]} {key[1]}\n".encode("ascii")
-    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | _OPEN_FLAGS
-    with _ENDED_LOCK:
-        fd = os.open(path, flags, 0o600)
-        try:
-            if os.write(fd, line) != len(line):
-                raise OSError(errno.ENOSPC, "cut short", str(path))
-        finally:
-            os.close(fd)
-
-
-def _compact(
-    path: Path, grants: Collection[str]
-) -> tuple[set[tuple[str, str]], dict[tuple[str, str], None]]:
-    """Bring the file under half the bound: ``(what was dropped, what it holds now)``.
-
-    An id no live grant can name goes. Past that the oldest go too, and a live grant that
-    loses one is marked whole (:data:`_WHOLE`) in its place: its engine then opens each of
-    its servers again after a restart, where a session resumed without its mark would look
-    whole and get no update. Reads the file, so an id being added meanwhile stays.
-    """
-    from kiro_crew.atomic_write import atomic_write
-
-    with _ENDED_LOCK:
-        held = _read(path)
-        # Read after the file: whichever grant an id in it was added for is among them.
-        live = {digest[:32] for digest in list(grants)}
-        named = [key for key in held if key[0] in live]
-        cut = max(0, len(named) - _ENDED_MAX // 2)
-        whole = {g for g, _s in named[:cut]} | {g for g, s in named if s == _WHOLE}
-        kept = {(g, _WHOLE if g in whole else s): None for g, s in named}
-        atomic_write(path, "".join(f"{g} {s}\n" for g, s in kept), mode=0o600)
-    return set(held) - set(kept), kept
-
-
-async def end_rebuilds(grant: Any, session_id: str) -> bool:
-    """Record that no daemon may rebuild *session_id*; False when it could not be written.
-
-    Awaited before what it follows from is let happen: a DELETE's answer, or the first
-    subscribe going to the server.
-    """
-    if is_ended(grant, session_id):
-        return True
-    key = _ended_key(grant, session_id)
-    path = _ENDED_FILE.get("path")
-    if path is not None:
-        try:
-            await asyncio.to_thread(_append, path, key)
-        except OSError:
-            logger.warning("http_front: %s could not be written", path, exc_info=True)
-            return False
-    _ENDED[key] = None
-    if grant.carried:
-        grant.carried.pop(session_id, None)
-    changed(grant)
-    if path is not None and len(_ENDED) > _ENDED_MAX:
-        await _drop_gone(path)
-    return True
-
-
-async def _drop_gone(path: Path) -> None:
-    from kiro_crew.mcp_gateway import http_front as front
-
-    if not front._STATE.get("regrant_done", True):
-        return  # the grants of the daemon before are not all back yet
-    try:
-        gone, kept = await asyncio.to_thread(_compact, path, front._GRANTS)
-    except OSError:
-        logger.warning("http_front: %s could not be rewritten", path, exc_info=True)
-        return
-    _ENDED.update(kept)  # the marks first: no id is without one or the other
-    for key in gone:
-        _ENDED.pop(key, None)
-
-
-def is_ended(grant: Any, session_id: str) -> bool:
-    key = _ended_key(grant, session_id)
-    return key in _ENDED or (key[0], _WHOLE) in _ENDED
+        with contextlib.suppress(OSError):
+            await asyncio.to_thread(path.unlink)
 
 
 def digest(result: Any) -> str:
     return hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()[:32]
 
 
-def changed(grant: Any) -> None:
-    grant.changed = next(_CHANGES)
+def _names(grant: Any, session_id: str) -> tuple[str, str]:
+    return grant.key[:32], hashlib.sha256(session_id.encode("utf-8", "replace")).hexdigest()[:32]
 
 
-def note_handshake(grant: Any, session: Any, reply: Any) -> None:
-    """*session*'s client was given *reply* to its ``initialize``."""
-    if isinstance(reply, dict) and isinstance(reply.get("result"), dict):
-        session.told = digest(reply["result"])
-        session.on_state_changed = functools.partial(changed, grant)
-        changed(grant)
+def _row(grant: Any, session_id: str) -> Optional[_Row]:
+    named, session = _names(grant, session_id)
+    return _FILE.rows.get(named, {}).get(session)
 
 
-def note_answered(grant: Any, session: Any, call: "asyncio.Future[Any]") -> None:
-    """:func:`note_handshake` for *call*, the ``initialize`` just answered."""
-    if not call.cancelled() and call.exception() is None:
-        note_handshake(grant, session, call.result())
+def _line(grant: str, session: str, row: _Row) -> str:
+    return f"{grant} {session} {row.init} {row.told} {row.had_state:d}"
 
 
-def _sessions(grant: Any) -> dict[str, str]:
-    """What *grant* knows of each session: those not rebuilt yet, then its own."""
-    own = {}
-    for sid, s in grant.sessions.items():
-        if told := getattr(s, "told", None):
-            # State a copy lost and its chat was not told of yet is owed on the next daemon too.
-            had = getattr(s, "stateful", False) or getattr(s, "state_lost", False)
-            own[sid] = told + _HAD_STATE * had
-    known = {**(grant.carried or {}), **own}
-    return {sid: told for sid, told in known.items() if not is_ended(grant, sid)}
+def note_opened(grant: Any, session: Any, params: Any, reply: dict[str, Any]) -> None:
+    """Write *session* down. Its client, which sent *params*, is answered *reply* after that
+    (:func:`on_file`).
 
-
-def answer(grants: Any, since: Any) -> dict[str, Any]:
-    """The answer to the gateway's ask: what changed after *since* (all, when it names none).
-
-    Each distinct ``initialize`` params object once, with the ``(pid, start id)`` of every
-    engine that sent it: KAS sends one shape, so a thousand engines stay a small answer.
-    An engine with no start id is left out: a reused pid could match it.
+    One that cannot be written is served all the same, and is not resumed after this daemon.
+    As many rows are kept as the grant keeps sessions, the open ones among them.
     """
-    after = since if type(since) is int else 0
-    groups: dict[str, Any] = {}
-    sessions: dict[str, Any] = {}
-    newest = after
-    for g in grants:
-        if g.changed <= after and after:
-            continue
-        newest = max(newest, g.changed)
-        if g.init_params and g.pid_start_id is not None:
-            group = groups.setdefault(json.dumps(g.init_params, sort_keys=True), {})
-            group.setdefault("init_params", g.init_params)
-            group.setdefault("engines", {})[(g.pid, g.pid_start_id)] = None
-        if g.stub_session_token and g.changed:
-            # Named with none too: what the gateway holds is replaced by it.
-            sessions[g.stub_session_token] = _sessions(g)
-    return {
-        "type": "http-handshakes",
-        "handshakes": [dict(v, engines=list(v["engines"])) for v in groups.values()],
-        SESSIONS_FIELD: sessions,
-        "seq": newest,
-    }
+    from kiro_crew.mcp_gateway import http_front as front
 
-
-def take(grant: Any, frame: dict[str, Any], cap: int) -> None:
-    """Keep the sessions a re-grant *frame* carries on *grant*, the newest *cap* of them."""
-    raw = frame.get(SESSIONS_FIELD)
-    if not isinstance(raw, dict):
+    init = json.dumps(params, separators=(",", ":")) if isinstance(params, dict) else ""
+    if not init or len(init) > MAX_HANDSHAKE_KEY_BYTES:
         return
-    kept = {sid: told for sid, told in raw.items() if isinstance(told, str)}
-    grant.carried = dict(list(kept.items())[-cap:])
+    named, key = _names(grant, session.session_id)
+    rows = _FILE.rows.setdefault(named, {})
+    rows[key] = row = _Row(init, digest(reply["result"]), False)
+    if (many := len(rows) - front._session_cap(grant)) > 0:
+        held = {_names(grant, sid)[1] for sid in grant.sessions}
+        for old in [k for k in rows if k not in held][:many]:
+            del rows[old]
+    session.on_state_changed = functools.partial(_note_state, grant, session)
+    session.noted = _FILE.add(_line(named, key, row))
 
 
-def may_rebuild(grant: Any, server: str, session_id: str) -> bool:
-    """Whether *session_id* may be resumed on this daemon, before anything is opened.
+def _note_state(grant: Any, session: Any) -> None:
+    """Write down whether *session*'s chat would lose state with this daemon.
 
-    Never one that is over (:func:`end_rebuilds`). Nor one the gateway had not heard of
-    when the daemon died: nothing says what it was told. Kiro Crew's own servers answer
-    every client alike.
+    Called before the client is given the answer that changed it (:func:`on_file`,
+    ``http_per_chat.PerChatSession.on_state_changed``).
     """
-    if is_ended(grant, session_id) or "unread" in _ENDED_FILE:
-        return False
-    if grant.carried is None:
-        return True  # a frame that names no sessions: nothing to judge by
-    return session_id in grant.carried or server in CONTROL_PLANE
+    named, key = _names(grant, session.session_id)
+    row = _FILE.rows.get(named, {}).get(key)
+    # State a copy lost and its chat was not told of yet is owed on the next daemon too.
+    had_state = session.stateful or session.state_lost
+    if row is None or row.had_state == had_state:
+        return
+    _FILE.rows[named][key] = row = row._replace(had_state=had_state)
+    session.noted = _FILE.add(_line(named, key, row))
+
+
+async def on_file(session: Any) -> None:
+    """Wait until the file has what was noted of *session*, or could not take it.
+
+    Awaited before its client is given any answer.
+    """
+    write = getattr(session, "noted", None)
+    if write is not None and not write.done():
+        # Not awaited itself: a request cut here would end it, with the rows of others in it.
+        await asyncio.wait({write})
+
+
+async def end_rebuilds(grant: Any, session_id: str) -> bool:
+    """Mark *session_id* over: no daemon rebuilds it. False when that could not be written.
+
+    Awaited before what it follows from is let happen: a DELETE's answer, or a subscribe
+    going to the server.
+    """
+    named, key = _names(grant, session_id)
+    _FILE.rows.get(named, {}).pop(key, None)
+    return await asyncio.shield(_FILE.add(f"{named} {key} over"))
+
+
+def init_of(grant: Any, session_id: str) -> Optional[dict[str, Any]]:
+    """The params *session_id* was opened with, or ``None`` when no daemon may rebuild it."""
+    row = _row(grant, session_id)
+    try:
+        return None if row is None else json.loads(row.init)
+    except ValueError:
+        return None  # a row the disk damaged
 
 
 def same_handshake(grant: Any, session: Any, reply: dict[str, Any]) -> bool:
-    """Whether the rebuilt *session* was answered as before the restart; noted if so.
+    """Whether the rebuilt *session* was answered as before the restart.
 
-    A per-chat one is then owed the notice that its state is gone, when the record says it
-    had some or names nothing for it (``http_per_chat.PerChatSession.state_lost``).
+    One on its chat's own copy is then owed the notice that its state is gone, when it had
+    some (``http_per_chat.PerChatSession.state_lost``).
     """
-    told = (grant.carried or {}).get(session.session_id)
-    if told is not None and told.rstrip(_HAD_STATE) != digest(reply["result"]):
+    row = _row(grant, session.session_id)
+    if row is None:
+        return False  # deleted meanwhile
+    if row.told != digest(reply["result"]):
         logger.warning(
             "http_front: %r answers its handshake differently now; the session is not resumed",
             session.server,
         )
         return False
-    if hasattr(session, "state_lost"):
-        session.state_lost = told is None or told.endswith(_HAD_STATE)
-    note_handshake(grant, session, reply)
+    session.state_lost = row.had_state
+    session.on_state_changed = functools.partial(_note_state, grant, session)
     return True
 
 
-def kept_init(params: dict[str, Any]) -> dict[str, Any] | None:
-    """*params*, or ``None`` when longer than the record keeps (``per_chat_record``).
+def _append(path: Path, rows: list[str]) -> int:
+    """Append *rows* to the file at *path*. Returns its size.
 
-    Every grant holds its engine's, and one answer carries them all at a restart.
+    The file may lack a row that says no state: its session is not resumed then, or its chat is
+    told once more that the state is gone. Without any other row the file is wrong about one,
+    that it is not over or had no state. So it goes then, which needs no room.
     """
-    from kiro_crew.mcp_gateway.per_chat_record import MAX_HANDSHAKE_KEY_BYTES
+    try:
+        append_line(path, "\n".join(rows), opener=_open)
+        return path.stat().st_size
+    except OSError:
+        if not all(row.endswith(" 0") for row in rows):
+            with contextlib.suppress(OSError):
+                path.unlink()
+        raise
 
-    return params if len(json.dumps(params)) <= MAX_HANDSHAKE_KEY_BYTES else None
+
+def _write(path: Path, rows: _Rows) -> int:
+    """Write *rows* to *path*, in place of what is there. Returns the size."""
+    with open(path, "w", encoding="ascii", opener=_open) as f:
+        for grant, sessions in rows.items():
+            f.writelines(f"{_line(grant, key, row)}\n" for key, row in sessions.items())
+        return f.tell()
+
+
+async def tidy() -> None:
+    """Write the file anew when it is twice as long as its rows need, or lacks one.
+
+    Called by the front's sweep. The sessions of a grant that ended go with it, so not before
+    the gateway gave this daemon the grants of the one before. The rows added meanwhile wait
+    for the new file: a kill at any moment leaves one with every row a client was answered on.
+    """
+    from kiro_crew.mcp_gateway import http_front as front
+
+    file, path = _FILE, _FILE.path
+    if path is None or not front._STATE.get("regrant_done"):
+        return
+    if not file.behind and file.size <= max(_SMALL, 2 * file.whole):
+        return
+    new = path.with_name(f"{path.name}.new")
+    async with file.turn:
+        live = {key[:32] for key in front._GRANTS}
+        file.rows = {named: rows for named, rows in file.rows.items() if named in live}
+        try:
+            size = await asyncio.to_thread(_write, new, {g: dict(r) for g, r in file.rows.items()})
+            # In a call of its own: the thread that writes may outlive this daemon's stop.
+            await asyncio.to_thread(replace_with_retry, new, path)
+            file.whole = file.size = size
+            file.behind = False
+        except OSError:
+            file.failed()
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(new.unlink)

@@ -38,7 +38,6 @@ from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR, ORIGIN_PERSON
 from kiro_crew.mcp_gateway import http_listener, http_rule, transport
 from kiro_crew.mcp_gateway.claim import build_claim_frame
 from kiro_crew.mcp_gateway.hashing import expand_stub_flags
-from kiro_crew.mcp_gateway.http_front_carry import SESSIONS_FIELD
 from kiro_crew.mcp_gateway.http_rule import FRONT_RULE_VERSION
 from kiro_crew.start_priority import START_PRIORITY_ENV, StartPriority
 
@@ -54,9 +53,6 @@ _DAEMON_WAIT_SECS = 10.0
 #: How often it asks meanwhile.
 _DAEMON_LOOK_SECS = 0.25
 _TOKEN_BYTES = 32
-#: The longest answer read from the daemon: every engine's handshake params come in one
-#: line (:func:`keep_handshakes`), each of them up to ``per_chat_record``'s bound.
-_ANSWER_LIMIT_BYTES = 64 * 1024 * 1024
 _CONTROL_PLANE = frozenset({MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS})
 #: The callback path in a front element's pinned ``oauth.redirectUri`` (KAS's own
 #: default path for a callback it chooses).
@@ -205,17 +201,6 @@ def claim_may_wait(stub_session_token: str) -> bool:
     return granted is not None and granted.claim_may_wait
 
 
-#: socket path -> the daemon pid :func:`keep_handshakes` last heard from, and the number
-#: of the last change it named: the next ask is answered with what changed since.
-_HEARD: dict[str, tuple[int, int]] = {}
-#: The pause between two asks of :func:`_follow_handshakes`.
-_FOLLOW_GAP_SECS = 1.0
-#: How long it goes on after the last grant or change: past one liveness interval (30 s).
-_FOLLOW_SECS = 35.0
-_follow_clock = time.monotonic
-#: socket path -> its asks between pongs, and when they end.
-_FOLLOWING: dict[str, asyncio.Task[None]] = {}
-_FOLLOW_UNTIL: dict[str, float] = {}
 #: socket path -> the daemon pid told its first re-grant pass is over.
 _PASS_TOLD: dict[str, int] = {}
 
@@ -258,7 +243,7 @@ def stands_for_stub(element: Any) -> bool:
 
 async def _ask(socket_path: str, frame: dict[str, Any]) -> Any:
     """The daemon's answer to one control frame (``{}`` when it sent none)."""
-    reader, writer = await transport.connect(socket_path, limit=_ANSWER_LIMIT_BYTES)
+    reader, writer = await transport.connect(socket_path)
     try:
         writer.write(json.dumps(frame).encode("utf-8") + b"\n")
         await writer.drain()
@@ -568,14 +553,12 @@ async def _serve_over_http(
             frame,
             servers={n: servers[n] for n in servers if n in names},
             per_chat_names=sorted(set(per_chat) & names),
-            **{SESSIONS_FIELD: {}},
         )
         record = _GRANTED[stub_session_token] = _Granted(socket_path, regrant, port, daemon_pid)
         minted = _START_GRANTS.get()
         if minted is not None:
             minted.append(stub_session_token)
         kept_a_stub = any(isinstance(e, dict) and STUB_MODULE in (e.get("args") or ()) for e in out)
-        _follow(socket_path)
         record.claim_may_wait = names <= _CONTROL_PLANE and not (kept_a_stub or confined)
     return out
 
@@ -785,91 +768,6 @@ def _pass_rank(item: tuple[str, _Granted]) -> tuple[float, int]:
     return item[1].stalled_at, first.index(origin) if origin in first else len(first)
 
 
-def _follow(socket_path: str) -> None:
-    """Ask between the pongs too for a while: a grant was made, or a session changed."""
-    _FOLLOW_UNTIL[socket_path] = _follow_clock() + _FOLLOW_SECS
-    task = _FOLLOWING.get(socket_path)
-    if task is None or task.done():
-        _FOLLOWING[socket_path] = asyncio.ensure_future(_follow_handshakes(socket_path))
-
-
-async def _follow_handshakes(socket_path: str) -> None:
-    """:func:`keep_handshakes` every :data:`_FOLLOW_GAP_SECS` while sessions still open.
-
-    One line of asks for every session on the daemon, one at a time, so at most one a gap
-    however many chats open. It ends when nothing changed for :data:`_FOLLOW_SECS`, with
-    the last grant, or when the daemon does not answer; the pongs go on.
-    """
-    while True:
-        await asyncio.sleep(_FOLLOW_GAP_SECS)
-        if _follow_clock() >= _FOLLOW_UNTIL[socket_path]:
-            return
-        if not any(record.socket_path == socket_path for record in _GRANTED.values()):
-            return
-        heard = _HEARD.get(socket_path)
-        if not await keep_handshakes(socket_path):
-            return
-        if _HEARD.get(socket_path) != heard:
-            _FOLLOW_UNTIL[socket_path] = _follow_clock() + _FOLLOW_SECS
-
-
-async def keep_handshakes(socket_path: str) -> bool:
-    """Keep, on each grant record, what the next daemon rebuilds its sessions from.
-
-    The handshake its engine sent the daemon on *socket_path*, and what each of its MCP
-    sessions was told and asked for (``http_front_carry``). Asked while sessions open
-    (:func:`_follow`), so a crash loses about the last second's, on each liveness pong
-    (:func:`regrant_after_restart`), and before a restart the gateway starts; the re-grant
-    carries it back (``http_front._rejoin``). Bounded by the grant timeout; any failure
-    keeps nothing new. Whether the daemon answered.
-    """
-    daemon = http_listener.serving_daemon(socket_path)
-    heard_from, seq = _HEARD.get(socket_path, (0, 0))
-    since = seq if heard_from == daemon else 0
-    try:
-        answer = await asyncio.wait_for(
-            _ask(socket_path, {"type": "http_grant", "handshakes": True, "since": since}),
-            _GRANT_TIMEOUT_SECS,
-        )
-    except (ValueError, asyncio.TimeoutError):  # before OSError: TimeoutError is one
-        answer = None
-    except OSError:
-        answer = {"reason": "no listener"}  # gone: nothing could have been carried
-    if isinstance(answer, dict) and answer.get("reason") == "no listener":
-        logger.debug("http MCP handshakes not carried: no gatewayd or no HTTP front")
-        return False
-    handshakes = answer.get("handshakes") if isinstance(answer, dict) else None
-    if not isinstance(handshakes, list):
-        logger.warning("http MCP handshakes not carried: the old gatewayd's answer was unreadable")
-        return False
-    last = answer.get("seq") if isinstance(answer, dict) else None
-    heard_from, seq = _HEARD.get(socket_path, (0, 0))
-    if heard_from == daemon and type(last) is int and last < seq:
-        return True  # a later ask was answered first, with all this one names and more
-    by_engine: dict[tuple[Any, Any], dict[str, Any]] = {}
-    for group in handshakes:
-        params = group.get("init_params") if isinstance(group, dict) else None
-        if not isinstance(params, dict):
-            continue
-        engines = group.get("engines")
-        for engine in engines if isinstance(engines, list) else ():
-            # A (pid, start id) pair; no start id names no one process.
-            if isinstance(engine, list) and [type(e) for e in engine] == [int, str]:
-                by_engine[(engine[0], engine[1])] = params
-    for record in _GRANTED.values():
-        params = by_engine.get((record.frame.get("pid"), record.frame.get("pid_start_id")))
-        if record.socket_path == socket_path and params is not None:
-            record.frame = dict(record.frame, init_params=params)
-    sessions = answer.get(SESSIONS_FIELD) if isinstance(answer, dict) else None
-    for stub, known in sessions.items() if isinstance(sessions, dict) else ():
-        held = _GRANTED.get(stub)
-        if held is not None and held.socket_path == socket_path and isinstance(known, dict):
-            held.frame = dict(held.frame, **{SESSIONS_FIELD: known})
-    if type(last) is int:
-        _HEARD[socket_path] = (daemon, last)
-    return True
-
-
 async def _regrant(
     socket_path: str,
     daemon_pid: int,
@@ -1012,9 +910,4 @@ async def regrant_after_restart(
         _PASS_TOLD[socket_path] = daemon_pid
     if granted:
         logger.info("http MCP re-granted %d session(s) to restarted gatewayd", granted)
-    if any(record.socket_path == socket_path for record in _GRANTED.values()):
-        heard = _HEARD.get(socket_path)
-        await keep_handshakes(socket_path)
-        if granted or _HEARD.get(socket_path) != heard:
-            _follow(socket_path)
     return granted

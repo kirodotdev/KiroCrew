@@ -102,7 +102,7 @@ async def start_front(
         )
 
     async def _serve(sock: socket.socket) -> None:
-        await http_front_carry.open_ended(http_front_carry.ended_path(socket_path))
+        await http_front_carry.open_sessions(http_front_carry.sessions_path(socket_path))
         await http_front.start(handle, sock, _shared_backend_up, _retreated, _attested)
 
     _AWAITS_LISTENER.clear()

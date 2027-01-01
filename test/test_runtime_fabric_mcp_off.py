@@ -675,16 +675,12 @@ def _broker_orch(started: set[str], configured: list[str]):
 
 
 @pytest.mark.asyncio
-async def test_the_handshakes_are_kept_only_with_the_fabric_on(fabric, monkeypatch) -> None:
-    kept: list[str] = []
-
-    async def _keep(path: str) -> None:
-        kept.append(path)
-
-    monkeypatch.setattr(http_session, "keep_handshakes", _keep)
+async def test_a_stop_for_a_restart_is_noted_only_with_the_fabric_on(fabric, monkeypatch) -> None:
+    noted: list[str] = []
+    monkeypatch.setattr(http_session.http_listener, "note_cut", noted.append)
     orch = _broker_orch(set(), [])
     await orch._keep_mcp_handshakes(restarting=True)
-    assert bool(kept) is fabric
+    assert bool(noted) is fabric
 
 
 async def _flip_sharing(orch, monkeypatch) -> list[Any]:

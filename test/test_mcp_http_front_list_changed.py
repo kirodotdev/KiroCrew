@@ -77,8 +77,8 @@ async def test_the_client_is_told_and_the_servers_own_answer_is_kept(monkeypatch
         told = {**_OWN_ANSWER, "capabilities": {"tools": {"listChanged": True}}}
         assert answer == {"jsonrpc": "2.0", "id": 0, "result": told}
         (grant,) = http_front._GRANTS.values()
-        kept = grant.sessions[session_id].told
-        assert kept == http_front_carry.digest(_OWN_ANSWER)
+        kept = http_front_carry._row(grant, session_id)
+        assert kept.told == http_front_carry.digest(_OWN_ANSWER)
     finally:
         await http_front.stop()
         release()

@@ -119,6 +119,7 @@ async def sweep_gone() -> int:
 
 async def _sweep_loop() -> None:
     from kiro_crew.mcp_gateway import http_front as front
+    from kiro_crew.mcp_gateway import http_front_carry
 
     while True:
         await asyncio.sleep(front._SWEEP_SECS)
@@ -127,6 +128,7 @@ async def _sweep_loop() -> None:
 
             facade.flush_front_refusals()
             dropped = await front.sweep_gone()
+            await http_front_carry.tidy()
         except Exception:  # noqa: BLE001 - one failed pass leaves the next to run
             logger.debug("http MCP grant sweep failed", exc_info=True)
             continue

@@ -73,9 +73,9 @@ async def test_a_stop_during_a_rebuild_withdraws_the_call(daemon, how):  # noqa:
 
 
 async def test_a_stop_while_the_rule_is_pending_withdraws_the_call(daemon):  # noqa: F811
-    port = await _front(daemon, seen=True)
-    grant = _grant_of(rj.SEEN)
-    headers = _headers(rj.SEEN, next(iter(grant.sessions)))
+    port = await _front(daemon, rj._frame(regrant=False))
+    headers = _headers(sid=await _opened(port, "fetch"))
+    grant = _grant_of(TOKEN)
     http_rule._put(grant, http_rule.PENDING)
     try:
         call = asyncio.ensure_future(rj._post(port, headers))
@@ -83,7 +83,7 @@ async def test_a_stop_while_the_rule_is_pending_withdraws_the_call(daemon):  # n
         assert await finished(_send(port, headers, _STOP), "the cancel") == 202
         http_rule._put(grant, http_rule.NOT_IN_FORCE)
         assert (await finished(call, "the call"))[1]["error"]["message"] == "request cancelled"
-        assert "tools/call" not in [m.get("method") for m in _mine(daemon, rj.SEEN)[0]["msgs"]]
+        assert "tools/call" not in [m.get("method") for m in _mine(daemon)[0]["msgs"]]
     finally:
         await http_front.stop()
 
@@ -91,7 +91,7 @@ async def test_a_stop_while_the_rule_is_pending_withdraws_the_call(daemon):  # n
 @pytest.mark.parametrize("names", [("fetch", "git"), ("fetch", "fetch")])
 async def test_a_chats_servers_opened_at_once_under_one_id_all_answer(daemon, names):  # noqa: F811
     """KAS opens every server of a chat together and numbers each handshake 0."""
-    port = await _front(daemon, rj._frame(regrant=False, servers=("fetch", "git")), seen=False)
+    port = await _front(daemon, rj._frame(regrant=False, servers=("fetch", "git")))
     daemon.gate = asyncio.Event()
     init = {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": rj.ENGINE}
     headers = {"Authorization": f"Bearer {TOKEN}"}
@@ -118,9 +118,9 @@ async def test_a_chats_servers_opened_at_once_under_one_id_all_answer(daemon, na
 async def test_a_daemon_stop_gives_no_verdict_to_a_request_waiting_for_one(  # noqa: F811
     daemon, monkeypatch  # noqa: F811
 ):
-    port = await _front(daemon, seen=True)
-    grant = _grant_of(rj.SEEN)
-    http_rule._put(grant, http_rule.PENDING)
+    port = await _front(daemon, rj._frame(regrant=False))
+    await _opened(port, "fetch")
+    http_rule._put(_grant_of(TOKEN), http_rule.PENDING)
     real, asked = http_rule.held_back, asyncio.Event()
 
     async def held_back(*args: Any) -> Any:
@@ -129,7 +129,7 @@ async def test_a_daemon_stop_gives_no_verdict_to_a_request_waiting_for_one(  # n
 
     monkeypatch.setattr(http_rule, "held_back", held_back)
     init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": rj.ENGINE}
-    headers = {"Authorization": f"Bearer {rj.SEEN}"}
+    headers = {"Authorization": f"Bearer {TOKEN}"}
     waiting = asyncio.ensure_future(_send(port, headers, init))
     await finished(asked.wait(), "the initialize asking for its verdict")
     await http_front.begin_stop()
@@ -146,7 +146,7 @@ async def test_a_server_that_never_comes_up_costs_the_working_ones_no_session(  
     refused,
 ):
     monkeypatch.setattr(http_front, "_MAX_SESSIONS_PER_GRANT", 2)
-    port = await _front(daemon, rj._frame(regrant=False, servers=("fetch", "git")), seen=False)
+    port = await _front(daemon, rj._frame(regrant=False, servers=("fetch", "git")))
     grant = _grant_of(TOKEN)
     init = {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": rj.ENGINE}
     headers = {"Authorization": f"Bearer {TOKEN}"}
@@ -183,7 +183,7 @@ async def test_a_server_opened_over_and_over_closes_its_own_sessions(
     daemon, monkeypatch  # noqa: F811
 ):
     monkeypatch.setattr(http_front, "_MAX_SESSIONS_PER_GRANT", 2)
-    port = await _front(daemon, rj._frame(regrant=False, servers=("fetch", "git")), seen=False)
+    port = await _front(daemon, rj._frame(regrant=False, servers=("fetch", "git")))
     grant = _grant_of(TOKEN)
     try:
         first = await _opened(port, "fetch")
@@ -209,10 +209,10 @@ async def _opened(port: int, name: str) -> str:
 
 # -- an event nobody was given --------------------------------------------------
 async def test_an_event_a_dropped_stream_took_goes_to_the_next_stream_first(daemon):  # noqa: F811
-    port = await _front(daemon, seen=True)
-    grant = _grant_of(rj.SEEN)
-    session_id, session = next(iter(grant.sessions.items()))
-    headers, url = _headers(rj.SEEN, session_id), f"http://127.0.0.1:{port}/mcp/fetch"
+    port = await _front(daemon, rj._frame(regrant=False))
+    session_id = await _opened(port, "fetch")
+    session = _grant_of(TOKEN).sessions[session_id]
+    headers, url = _headers(sid=session_id), f"http://127.0.0.1:{port}/mcp/fetch"
     first = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
     second = {"jsonrpc": "2.0", "method": "notifications/prompts/list_changed"}
     try:
@@ -517,11 +517,11 @@ async def test_a_copy_keeps_its_openers_folder_until_it_ends(  # noqa: F811
                 rj._frame(token),
                 servers={"git": []},
                 per_chat_names=["git"],
-                init_params=rj.ENGINE,
                 work_dir=str(tmp_path),
                 caller={"session_key": key, "session_type": "dashboard"},
             )
             http_front.apply_grant(frame, pid, pid, {"launch": launch, "secret": set()})
+        rj.opened_before(OTHER, rj.OLD, told=rj.RECORDED)
         assert (await rj._post(port, _headers(OTHER), server="git"))[0] == 200  # it opens the copy
         http_front.apply_revoke({"stub_session_token": f"stub-{OTHER[:4]}"}, pid, pid)
         assert folder_scope.session_folder("subagent:x") == str(tmp_path)

@@ -28,7 +28,13 @@ from mcp_http_front_helpers import (
     start_front,
 )
 
-from kiro_crew.mcp_gateway import http_front, http_per_chat, per_chat_copy, per_chat_record
+from kiro_crew.mcp_gateway import (
+    http_front,
+    http_front_carry,
+    http_per_chat,
+    per_chat_copy,
+    per_chat_record,
+)
 from kiro_crew.testing.wait import finished
 
 pytestmark = [pytest.mark.usefixtures("runtime_fabric_on"), needs_listener_handoff]
@@ -158,6 +164,7 @@ async def _killed() -> None:
     http_front._STATE["sweep"].cancel()
     for digest in list(http_front._GRANTS):
         http_front._drop(digest)  # the process's memory: its clients are gone already
+    http_front_carry._FILE = http_front_carry._File()  # its sessions too: on no file here
 
 
 @pytest_asyncio.fixture

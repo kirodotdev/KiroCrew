@@ -188,14 +188,9 @@ async def test_a_slow_start_with_no_restart_holds_no_turn(chat, held, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_the_stop_before_a_restart_is_noted_once_the_daemon_was_asked(held, monkeypatch):
+async def test_the_stop_before_a_restart_is_noted(held):
     from kiro_crew.slack import mcp_broker_fabric
 
-    noted_at_ask = []
-
-    async def ask(path):
-        noted_at_ask.append(held.cut_at)
-
-    monkeypatch.setattr(http_session, "keep_handshakes", ask)
+    assert held.cut_at is None
     await mcp_broker_fabric.keep_handshakes(SimpleNamespace(socket_path=_SOCK), restarting=True)
-    assert noted_at_ask == [None] and http_listener.cut_ago(_SOCK) < FALLBACK_TIMEOUT_SECS
+    assert http_listener.cut_ago(_SOCK) < FALLBACK_TIMEOUT_SECS

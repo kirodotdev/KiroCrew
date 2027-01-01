@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import json
 import socket
 import uuid
@@ -23,7 +24,7 @@ from test_http_per_chat_calls import _INIT, _Server
 from test_mcp_http_per_chat_sender_audit import RUNTIME_PID, STARTER, _clean, _mock_backend
 
 from kiro_crew.mcp_gateway import gatewayd as gw
-from kiro_crew.mcp_gateway import http_front_carry, http_per_chat, per_chat_record
+from kiro_crew.mcp_gateway import http_front, http_front_carry, http_per_chat, per_chat_record
 from kiro_crew.mcp_gateway.daemon import connection as connection_mod
 from kiro_crew.mcp_gateway.hashing import hash_effective_env
 from kiro_crew.mcp_gateway.http_front import VirtualIdentity
@@ -287,57 +288,131 @@ async def test_rf_row_59_the_daemon_asks_the_front_before_a_resend(
         parked.cancel()
 
 
-def _grant(carried: Any) -> Any:
-    return SimpleNamespace(key="g" * 64, sessions={}, carried=carried, changed=0)
+_REPLY = {"result": {"capabilities": {}}}
+
+
+@pytest.fixture
+def grant() -> Any:
+    """The chat's grant, as each daemon takes it from the gateway."""
+    return SimpleNamespace(key="a" * 64, sessions={}, registers={})
+
+
+async def _on_next_daemon(path: Path, grant: Any, session: Any) -> Any:
+    """*session* as the daemon after this one rebuilds it from the file at *path*."""
+    session.copy.close()
+    await http_front_carry.open_sessions(path)
+    rebuilt = http_per_chat.PerChatSession(
+        _chat(_Dies()).copy, lambda sid: None, session_id=session.session_id
+    )
+    assert http_front_carry.same_handshake(grant, rebuilt, _REPLY)
+    return rebuilt
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("before", ["login", "a list alone", "login, then the copy died", None])
-async def test_a_rebuilt_session_is_told_its_state_is_gone_only_if_it_had_some(server, before):
-    """*before*: what it ran on the daemon before; ``None`` when nothing is on record."""
-    reply = {"result": {"capabilities": {}}}
-    old, session = _grant(None), _chat(server)
-    old.sessions[session.session_id] = session
-    http_front_carry.note_handshake(old, session, reply)
-    pong = old.changed
+@pytest.mark.parametrize("before", ["login", "a list alone", "login, then the copy died"])
+async def test_a_rebuilt_session_is_told_its_state_is_gone_only_if_it_had_some(
+    server, grant, tmp_path, before
+):
+    """*before*: what it ran on the daemon before."""
+    path, session = tmp_path / "sessions", _chat(server)
+    await http_front_carry.open_sessions(path)
+    http_front_carry.note_opened(grant, session, _INIT, _REPLY)
+
+    async def on_file() -> bytes:
+        """What the file has once the chat may have its answer."""
+        await http_front_carry.on_file(session)
+        return path.read_bytes()
+
+    opened = await on_file()
     await _ask(session, "", "tools/list")
     if before == "a list alone":
-        assert old.changed == pong  # nothing new for the gateway
+        assert await on_file() == opened  # nothing the next daemon should know
     else:
         await _ask(session, "login")
-        assert old.changed > pong  # so the next pong's answer names it
+        noted = await on_file()
+        assert noted != opened, "the chat has its answer, and no daemon knows of its state"
         await _ask(session, "again")
+        assert await on_file() == noted  # one row says it
     if before == "login, then the copy died":
         server.kill()
         await _ask(session, "", "tools/list")
         assert session.state_lost
-    carried = http_front_carry._sessions(old) if before else None
-    session.copy.close()
 
-    rebuilt = http_per_chat.PerChatSession(
-        _chat(_Dies()).copy, lambda sid: None, session_id=session.session_id
-    )
-    new = _grant(carried)
-    assert http_front_carry.same_handshake(new, rebuilt, reply)
+    for _ in range(2):  # owed still when the next daemon ends before the chat calls
+        session = await _on_next_daemon(path, grant, session)
     if before != "a list alone":
-        new.sessions[rebuilt.session_id] = rebuilt
-        if carried:  # owed still, should this daemon end before the chat calls
-            assert http_front_carry._sessions(new) == carried
-        told = _said(await _ask(rebuilt, "click"))
+        told = _said(await _ask(session, "click"))
         assert http_per_chat.STATE_GONE in told and "not run" in told
-    assert "result" in await _ask(rebuilt, "navigate")
+    assert "result" in await _ask(session, "navigate")
+    await http_front_carry.on_file(session)
+    session = await _on_next_daemon(path, grant, session)  # what it got since goes with this one
+    assert http_per_chat.STATE_GONE in _said(await _ask(session, "click"))
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("told_by", ["the next call", "the call the end cut"])
-async def test_a_notice_given_is_not_owed_on_the_next_daemon(server, told_by):
-    grant, session = _grant(None), _chat(server)
-    grant.sessions[session.session_id] = session
-    http_front_carry.note_handshake(grant, session, {"result": {}})
+async def test_a_notice_given_is_not_owed_on_the_next_daemon(server, grant, tmp_path, told_by):
+    path, session = tmp_path / "sessions", _chat(server)
+    await http_front_carry.open_sessions(path)
+    http_front_carry.note_opened(grant, session, _INIT, _REPLY)
     await _ask(session, "login")
-    pong = grant.changed
     if told_by == "the next call":
         server.kill()
     assert http_per_chat.STATE_GONE in _said(await _ask(session, "cut"))
-    assert grant.changed > pong  # so the next pong's answer takes the mark back
-    assert http_front_carry._sessions(grant) == {session.session_id: session.told}
+    await http_front_carry.on_file(session)
+
+    rebuilt = await _on_next_daemon(path, grant, session)
+    assert not rebuilt.state_lost and "result" in await _ask(rebuilt, "navigate")
+
+
+@pytest.mark.asyncio
+async def test_state_got_while_a_sessions_end_is_written_does_not_bring_it_back(
+    server, grant, tmp_path
+):
+    path, session = tmp_path / "sessions", _chat(server)
+    await http_front_carry.open_sessions(path)
+    http_front_carry.note_opened(grant, session, _INIT, _REPLY)
+    await http_front_carry.on_file(session)
+    file = http_front_carry._FILE
+    async with file.turn:  # as while the disk takes another's row
+        ending = asyncio.ensure_future(http_front_carry.end_rebuilds(grant, session.session_id))
+        await async_wait_until(lambda: bool(file.due))
+        assert "result" in await _ask(session, "login")
+    assert await finished(ending, "the write of its end")
+    await http_front_carry.on_file(session)
+    await http_front_carry.open_sessions(path)
+    assert http_front_carry.init_of(grant, session.session_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "unwritten, room_again",
+    [("its state", True), ("its state", False), ("its end, then its state", False)],
+)
+async def test_state_that_cannot_be_written_down_is_never_hidden(
+    server, grant, tmp_path, monkeypatch, unwritten, room_again
+):
+    """Resumed from the row before, the chat would not be told that its state is gone."""
+    path, session = tmp_path / "sessions", _chat(server)
+    await http_front_carry.open_sessions(path)
+    http_front_carry.note_opened(grant, session, _INIT, _REPLY)
+    await http_front_carry.on_file(session)
+
+    def full(at: str, _flags: int) -> int:
+        raise OSError(errno.ENOSPC, "No space left on device", at)
+
+    with monkeypatch.context() as disk:
+        disk.setattr(http_front_carry, "_open", full)
+        if unwritten != "its state":  # its DELETE is refused then, and it goes on
+            assert not await http_front_carry.end_rebuilds(grant, session.session_id)
+        assert "result" in await _ask(session, "login")  # the chat is served all the same
+        await http_front_carry.on_file(session)
+    if room_again:
+        monkeypatch.setitem(http_front._STATE, "regrant_done", True)
+        monkeypatch.setitem(http_front._GRANTS, grant.key, grant)
+        await http_front_carry.tidy()
+        rebuilt = await _on_next_daemon(path, grant, session)
+        assert http_per_chat.STATE_GONE in _said(await _ask(rebuilt, "click"))
+    else:
+        await http_front_carry.open_sessions(path)
+        assert http_front_carry.init_of(grant, session.session_id) is None

@@ -3831,12 +3831,14 @@ servers before the restart and may never initialize one again, so each session o
 at the engine's own `initialize` instead.
 The engine also keeps each session's `Mcp-Session-Id`, which only the daemon before the
 restart knew; a `404` for it makes KAS reset that server and tell the model the call may
-not have run. So on a grant this daemon took as a re-grant (`_Grant.rejoined`, set only
-when the frame's `regrant` built a new grant) a POST or GET naming an id it does not know,
-for a server the grant serves, is served on a session rebuilt under that id
-(`http_front._rejoin`): opened as an `initialize` would open it (a per-chat server on the
-chat's copy), sent an `initialize` built from the last one this daemon took from the same
-engine process (the grant's pid and start id, `_Grant.init_params`), then
+not have run. So every daemon writes each of its sessions down for the next one, before the
+session's `initialize` is answered, and a kill at any moment loses none of them
+([the MCP sessions on file](../system-specs/modules/mcp-gateway-daemon-lifecycle.md#the-mcp-sessions-on-file)).
+On a grant this daemon took as a re-grant (`_Grant.rejoined`, set only
+when the frame's `regrant` built a new grant) a POST or GET naming an id it does not hold,
+for a server the grant serves, is served on a session rebuilt under that id when the file
+has it (`http_front._rejoin`): opened as an `initialize` would open it (a per-chat server on
+the chat's copy), sent the `initialize` the engine opened that session with, then
 `notifications/initialized`, then the request (`http_front._rejoin_init`). A shared backend
 gets those params with the request's `MCP-Protocol-Version`, the version the engine speaks
 on that session. A per-chat copy gets them whole, the engine's own version included (the
@@ -3845,75 +3847,26 @@ copy's start records its answer under those params (`PerChatCopy._ensure_started
 `per_chat_record.note_handshake`), and a later `initialize` on that copy is answered from
 the record (`PerChatCopy.answer_from_record`) only when its params are the same. They are
 when it comes from the same engine process, which sends one params object from every MCP
-client (KAS 0.66.117, the fact the handshake carry below states), as a session load after
-an MCP change does. An `initialize` with other params on a running copy finds no record,
-and the copy does not shake hands again, so it is answered with an error (`gave no
-handshake answer`). Kiro Crew's own servers (`MANAGED_STUB_LEADER` and
-`MANAGED_STUB_FOLLOWERS`) read nothing of a
-client's `initialize` but the in-flight key the daemon adds itself, so before any such
-`initialize` is seen theirs carries the request's protocol version and no capabilities. A
-backend or a per-chat copy is so never handed capabilities the engine did not declare, and
-a server request on a rebuilt session reaches only that session, as on any other. No such
-`initialize` seen yet, no protocol version header, a failed handshake, or a first grant
-(whose unknown id is one this daemon ended itself) answers as before: `404` to a POST,
-`405` to a GET; a DELETE never rebuilds. The session cap and the grant check are
-unchanged, and an id is only ever looked up in its own grant's sessions. There is one
-rebuild per id (`_Grant.rebuilding`), shielded from the request that started it: every
-request naming that id waits for its handshake's answer, with no timeout of its own, and
-is then served on it or answered as an unknown id. A per-chat id already in the chat
-copy's table (another grant's live session there) is never rebuilt. A grant revoked
+client (KAS 0.66.117), as a session load after an MCP change does. An `initialize` with
+other params on a running copy finds no record, and the copy does not shake hands again, so
+it is answered with an error (`gave no handshake answer`). A backend or a per-chat copy is
+so never handed capabilities the engine did not declare, and a server request on a rebuilt
+session reaches only that session, as on any other.
+A session is not resumed when its server answers the handshake differently now, as a stdio
+stub does not on its reconnect (`stub_link._replay_initialize`). Nor is one its client
+deleted, or one that asked for a resource subscription, which dies with the daemon (a stub
+refuses to reconnect for the same reason). Such an id, one not on file, a request with no
+protocol version header, a failed handshake, or a first grant (whose unknown id is one this
+daemon ended itself) gets the answer of any unknown id, `404` to a POST and `405` to a GET,
+and the engine opens the server again; a DELETE never rebuilds. The session cap and the
+grant check are unchanged, and an id is only ever looked up in its own grant's sessions.
+There is one rebuild per id (`_Grant.rebuilding`), shielded from the request that started
+it: every request naming that id waits for its handshake's answer, with no timeout of its
+own, and is then served on it or answered as an unknown id. A per-chat id already in the
+chat copy's table (another grant's live session there) is never rebuilt. A grant revoked
 while a session of it opened, on this path or a first `initialize`, keeps nothing: the
-session is closed and the request answered `401`. A restart the gateway itself starts (a
-server added, edited or deleted: `start_stop._keep_mcp_handshakes` before
-`_stop_mcp_broker` when the broker starts again) first asks the old daemon, and each
-liveness pong (30 s) asks the running one (`http_session.regrant_after_restart`). Between
-pongs the gateway asks once a second (`_FOLLOW_GAP_SECS`) from a grant, a re-grant or a
-change it heard of until nothing changed for 35 s (`_FOLLOW_SECS`,
-`http_session._follow_handshakes`), so a crash loses what about the last second brought.
-A session it loses meets a `404`, and the engine reports that call's outcome as unknown.
-There is one line of these asks for each daemon, one at a time, never one per chat or
-session: at most 60 short-lived control connections a minute with any number of chats
-opening, about 35 after a lone chat's last change, and none at rest. They end when the
-daemon does not answer, and start again with the next grant or change. Up to one pong
-interval is still lost for a session that opens after 35 s with no grant and no change,
-as one whose server takes longer than that to answer its handshake. The ask goes over the
-owner-checked control socket, names the last change the gateway heard of (`since`, so an
-unchanged grant is not sent again), and is for the `initialize` params each engine process sent it
-(`http_grant` with `handshakes`; KAS 0.66.117 sends the same params from every MCP client of
-a process, so the answer names each distinct params object once with the pid and start id
-of every engine that sent it: about 23 bytes an engine, 46 KB at 2000, under the
-transport's 64 KiB read limit up to about 2800). An engine with no start id is not listed,
-and a record with none takes nothing, since a reused pid could match it. The gateway keeps
-the params on that process's grant records (`http_session.keep_handshakes`, one pass over
-its records), the re-grant frame carries them,
-and the new daemon sets them, whole, only from a `regrant` frame that passed the owner
-check, so `_engine_init` finds them. The ask is bounded by `_GRANT_TIMEOUT_SECS`; an
-answer that is missing, late, past the read limit or malformed keeps nothing and the
-restart goes on; it logs one warning (`handshakes not carried`) when an answer came but
-could not be read or used, and only a debug line when no daemon answered at all or the
-daemon runs no HTTP front (`no listener`), where nothing could have been carried. The
-answer also names, per grant, each MCP session with a digest of the handshake result its
-client was given and whether a call that can hold state ran on its per-chat copy
-(`http_front_carry.SESSIONS_FIELD`), and the new daemon does not resume
-one whose server now answers its handshake differently, as a stdio stub does not on its
-reconnect (`stub_link._replay_initialize`), nor a third-party session the gateway had not
-heard of: the request meets the `404` and the engine opens the server again.
-The rule for what a session carries across a restart: what lets a later daemon rebuild it
-may reach the gateway late, because missing it costs one `404`; what forbids a rebuild is
-written down before it takes effect. A session its client deleted, and one that asks for a
-resource subscription (it dies with the daemon, and a stub refuses to reconnect for the
-same reason), are appended to `<socket>.mcp-ended` (owner-only, digests only,
-`http_front_carry.end_rebuilds`) before the DELETE is answered or the subscribe is sent on;
-when that write fails the DELETE is answered `500` with the session left open, so a retry
-writes it first, and the subscribe is answered with an error, unsent.
-The next daemon reads the file before its front serves (`open_ended`) and, when it cannot,
-resumes nothing. The file outranks what the gateway carries, and past 16,384 ids it forgets
-those of grants that are gone. A live chat that still loses one to that bound is marked
-whole in its place, so its engine opens each of its servers again after a restart and
-subscribes again (`_compact`, `test_mcp_http_ended_sessions.py`).
-Left over: when nothing was carried, until an engine process sends
-the restarted daemon one `initialize` (a new chat, a session load, or the first such
-reset), each of its sessions' first request per server still meets the `404` once.
+session is closed and the request answered `401`.
+
 Every shared server's session belongs to its grant from the start of its open, and a chat
 copy's from its handshake, until the server answered that handshake or it closes
 (`_Grant.opening`, `http_front_handshakes`), whoever waits for it: the first

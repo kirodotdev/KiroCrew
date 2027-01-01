@@ -70,17 +70,12 @@ _CONTAINERS = (
     ("kiro_crew.mcp_gateway.folder_scope_fabric", "_RUNTIMES"),
     ("kiro_crew.mcp_gateway.http_front", "_GRANTS"),
     ("kiro_crew.mcp_gateway.http_front", "_REVOKED_STUBS"),
-    ("kiro_crew.mcp_gateway.http_front_carry", "_ENDED"),
-    ("kiro_crew.mcp_gateway.http_front_carry", "_ENDED_FILE"),
     ("kiro_crew.mcp_gateway.http_per_chat", "_COPIES"),
     ("kiro_crew.mcp_gateway.http_per_chat", "_HOLDERS"),
     ("kiro_crew.mcp_gateway.http_front_probes", "_STARTS"),
     ("kiro_crew.mcp_gateway.http_session", "_GRANTED"),
     ("kiro_crew.acp.kas_deferral_share_fabric", "_GROUPS"),
     ("kiro_crew.acp.kas_deferral_share_fabric", "_LAST"),
-    ("kiro_crew.mcp_gateway.http_session", "_FOLLOWING"),
-    ("kiro_crew.mcp_gateway.http_session", "_FOLLOW_UNTIL"),
-    ("kiro_crew.mcp_gateway.http_session", "_HEARD"),
     ("kiro_crew.acp.abandoned_load_fabric", "_CLOSING"),
     ("kiro_crew.agent_scratch_trees_fabric", "_FILES_UNSAVED"),
     ("kiro_crew.mcp_gateway.http_session", "_KEPT_STUBS"),
@@ -136,7 +131,10 @@ _DICTS_AT_IMPORT = (
 
 #: ``(module, name, class)``: an instance replaced by a fresh one of its class; the
 #: batch start lane holds an ``asyncio.Lock`` bound to the loop that first used it.
-_FRESH_INSTANCES = (("kiro_crew.dashboard.work_dispatch_batch", "STARTS", "_Starts"),)
+_FRESH_INSTANCES = (
+    ("kiro_crew.dashboard.work_dispatch_batch", "STARTS", "_Starts"),
+    ("kiro_crew.mcp_gateway.http_front_carry", "_FILE", "_File"),
+)
 
 
 def _to_import_state() -> None:

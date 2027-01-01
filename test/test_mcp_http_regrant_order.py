@@ -98,7 +98,7 @@ class _Daemon:
         self.stuck: set[str] = set()
         self.after, self.enough = after, asyncio.Event()
         self.sent: list[str] = []
-        self.asked: list[str] = []
+        self.asked: list[dict[str, Any]] = []
         monkeypatch.setattr(http_session, "_GRANTED", self.records)
         monkeypatch.setattr(http_session, "_PASS_TOLD", {})
         monkeypatch.setattr(http_session, "_SLOW_GRANT_SECS", 0)
@@ -122,8 +122,8 @@ class _Daemon:
         return 1, DAEMON, [], []
 
     async def ask(self, _path: str, frame: dict[str, Any]) -> Any:
-        self.asked.append("done" if "regrant_done" in frame else "handshakes")
-        return {"type": "http-regrant-done", "handshakes": []}
+        self.asked.append(frame)
+        return {"type": "http-regrant-done"}
 
     async def run(self) -> int:
         self.sent.clear()
@@ -137,8 +137,8 @@ async def test_a_grant_that_hangs_keeps_no_other_chat_from_its_own(monkeypatch):
     daemon.stuck = {"stuck-1", "stuck-2"}
     assert await daemon.run() == 2
     assert daemon.sent == ["stuck-1", "a", "stuck-2", "b"]
-    # Not over while a record is pending; what the granted ones need is still carried.
-    assert daemon.asked == ["handshakes"] and http_session._PASS_TOLD == {}
+    # Not over while a record is pending.
+    assert daemon.asked == [] and http_session._PASS_TOLD == {}
 
     # Later passes ask for one that still hangs, the longest untried first, behind the rest.
     daemon.records["new"] = _record("new")
@@ -149,7 +149,8 @@ async def test_a_grant_that_hangs_keeps_no_other_chat_from_its_own(monkeypatch):
 
     daemon.stuck = set()
     assert await daemon.run() == 2
-    assert daemon.sent == ["stuck-1", "stuck-2"] and daemon.asked == ["done", "handshakes"]
+    assert daemon.sent == ["stuck-1", "stuck-2"]
+    assert daemon.asked == [{"type": "http_grant", "regrant_done": True}]
 
 
 @pytest.mark.asyncio
@@ -165,7 +166,7 @@ async def test_a_daemon_that_answers_no_grant_is_asked_for_few(monkeypatch):
     assert daemon.sent == stubs[:most]
     daemon.enough.set()  # each runs out of time now
     assert await passing == 0
-    assert daemon.sent == stubs[:most] and daemon.asked == ["handshakes"]
+    assert daemon.sent == stubs[:most] and daemon.asked == []
 
 
 @pytest.mark.asyncio

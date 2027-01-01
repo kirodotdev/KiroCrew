@@ -66,7 +66,8 @@ gatewayd serves only the listening socket the gateway handed it
 the port is never free while the gateway lives and a token is only honoured on a
 listener that has been ours since it was minted. A gatewayd handed none runs no front.
 A restarted gatewayd is handed the same socket and has no grant, so the gateway grants
-each live session again (``regrant`` in the frame).
+each live session again (``regrant`` in the frame). The MCP sessions of those grants are
+in a file the daemon before kept (:mod:`kiro_crew.mcp_gateway.http_front_carry`).
 
 What a request reaches
 ----------------------
@@ -294,14 +295,7 @@ class _Grant:
         #: minted by the daemon before, so an id it does not know is rebuilt
         #: (:func:`_rejoin`). A first grant's unknown id is one this daemon ended.
         self.rejoined = False
-        #: The params of the last ``initialize`` the engine sent this daemon on this
-        #: grant, for its process's rebuilt sessions (:func:`_engine_init`).
-        self.init_params: Optional[dict[str, Any]] = None
-        #: What a re-grant says of the sessions of the daemon before, and when what this
-        #: grant would say last changed (:mod:`http_front_carry`).
-        self.carried: Optional[dict[str, str]] = None
-        self.changed = 0
-        #: Its bearer's digest: names its sessions in :data:`http_front_carry._ENDED`.
+        #: Its bearer's digest: names its sessions on file (:mod:`http_front_carry`).
         self.key = ""
         #: ``(server, session id, request id)`` of each request of a session, its handshake
         #: apart, that arrived and is not sent yet -> whether a cancel or a hard stop named
@@ -470,9 +464,6 @@ def apply_grant(
         _STATE["regrant_done"] = True
         _wake_held()
         return {"type": "http-regrant-done"}
-    if frame.get("handshakes") is True:
-        # What a later daemon needs to rebuild these sessions; the re-grants bring it back.
-        return http_front_carry.answer(_GRANTS.values(), frame.get("since"))
     if frame.get("ready") is True:
         # A session on stubs asks whether a new grant would serve them; it grants nothing.
         return _ready(
@@ -587,11 +578,6 @@ def apply_grant(
     grant.rejoined = rejoin
     grant.key = digest
     http_rule.take_from_frame(grant, frame, (prepared or {}).get("arrived", 0))
-    if rejoin and isinstance(frame.get("init_params"), dict):
-        # Its engine's own handshake, as this daemon's predecessor took it, whole.
-        grant.init_params = frame["init_params"]
-    if rejoin:
-        http_front_carry.take(grant, frame, _session_cap(grant))
     _GRANTS[digest] = grant
     # The session's folder, as its claim carries it, from the same owner a claim's
     # folder is taken from: a third-party call is scoped to it even when the claim
@@ -1271,8 +1257,8 @@ async def _handle_message(
         session = await _rejoin(request, grant, server, session_id)
     if session is None:
         if grant.rejoined and msg.get("method") == "notifications/initialized":
-            # Its ``initialize`` was answered by a daemon already stopping, so the gateway
-            # never heard of this session. A 404 ends the connect; unanswered, as if that
+            # The daemon before answered its ``initialize`` and the session cannot be resumed
+            # (:mod:`http_front_carry`). A 404 ends the connect; unanswered, as if that
             # daemon had cut it, the engine connects again (``mcp_reattempt``).
             return _hang_up(request, 503)
         if session_id or msg.get("method") != "initialize":
@@ -1289,9 +1275,6 @@ async def _handle_message(
                 return _refuse(request, 503 if grant in _GRANTS.values() else 401)
         if not http_front_handshakes.begin(grant, session, request):
             return _refuse(request, 401)
-        if isinstance(msg.get("params"), dict):
-            grant.init_params = http_front_carry.kept_init(msg["params"])
-            http_front_carry.changed(grant)
     elif session.server != server:
         return _refuse(request, 404, grant)
     if msg.get("method") == "resources/subscribe":
@@ -1329,19 +1312,6 @@ async def _open_virtual(
     return session
 
 
-def _engine_init(grant: _Grant) -> Optional[dict[str, Any]]:
-    """The params of an ``initialize`` this daemon took from *grant*'s engine process.
-
-    The first live grant of that process found that has one: KAS builds these params
-    once per process, so any of its grants gives the same.
-    """
-    for other in _GRANTS.values():
-        same = (other.pid, other.pid_start_id) == (grant.pid, grant.pid_start_id)
-        if same and other.init_params is not None:
-            return other.init_params
-    return None
-
-
 def _keep(grant: _Grant, session: Any) -> bool:
     """Record *session*, its handshake answered, on *grant*; past the cap one is closed
     (:func:`http_front_handshakes.to_close`).
@@ -1364,27 +1334,23 @@ async def _rejoin(request: Any, grant: _Grant, server: str, session_id: str) -> 
     """The session *session_id* named at the daemon before a restart, rebuilt here.
 
     Only on a re-granted grant, for a server it serves, from a request naming its
-    protocol version: the engine keeps its session id across the restart, and a 404
-    makes it reset the server and report the call as maybe not run. The session's own
-    ``initialize`` died with that daemon, so the rebuilt one replays one this daemon
-    took from the same engine process: on a shared backend with the request's protocol
-    version, on a per-chat copy whole (with the request's version only when it names
-    none), as a first start of the copy sends it (:func:`_rejoin_init`). The copy's
+    protocol version, and only a session on file (:mod:`http_front_carry`): the engine keeps
+    its session id across the restart, and a 404 makes it reset the server and report the
+    call as maybe not run. The session's own ``initialize`` died with that daemon, so the
+    rebuilt one sends its params again: on a shared backend with the request's protocol
+    version, on a per-chat copy whole (with the request's version only when they name
+    none), as a first start of the copy sends them (:func:`_rejoin_init`). The copy's
     record then answers a later ``initialize`` with those same params, which one engine
     process sends from every client; one with other params gets an error from a running
-    copy. Neither is handed capabilities the engine did not declare. A
-    server request on it reaches only this session. Kiro Crew's own servers, which take
-    nothing from it, need none seen. ``None`` when it does not qualify, no such
-    ``initialize`` was seen yet, it cannot be resumed as it was (:mod:`http_front_carry`),
-    or it takes no handshake: the caller answers as for
-    any unknown id. One rebuild per id, which every request naming the id waits for:
-    none is served on the session before its handshake is answered.
+    copy. Neither is handed capabilities the engine did not declare. A server request on it
+    reaches only this session. ``None`` when it does not qualify, when it cannot be resumed
+    as it was, or when it takes no handshake: the caller answers as for any unknown id. One
+    rebuild per id, which every request naming the id waits for: none is served on the
+    session before its handshake is answered.
     """
     pending = grant.rebuilding.get(session_id)
     if pending is None:
-        init = None
-        if http_front_carry.may_rebuild(grant, server, session_id):
-            init = _rejoin_init(request, grant, server)
+        init = _rejoin_init(request, grant, server, session_id)
         if init is None:
             return None
         pending = asyncio.ensure_future(_rebuild(grant, server, session_id, init))
@@ -1395,24 +1361,19 @@ async def _rejoin(request: Any, grant: _Grant, server: str, session_id: str) -> 
     return session if session is not None and not session.closed else None
 
 
-def _rejoin_init(request: Any, grant: _Grant, server: str) -> Optional[dict[str, Any]]:
-    """The ``initialize`` params a rebuild of *server* on *grant* sends, or ``None``."""
+def _rejoin_init(
+    request: Any, grant: _Grant, server: str, session_id: str
+) -> Optional[dict[str, Any]]:
+    """The ``initialize`` params a rebuild of *session_id* on *grant* sends, or ``None``."""
     version = request.headers.get("MCP-Protocol-Version", "")
     if not (grant.rejoined and version and server in grant.registers):
         return None
-    from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS, MANAGED_STUB_LEADER
-
-    params = _engine_init(grant)
-    managed = {MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS}
-    if params is None and server in managed and server in grant.own:
-        # Kiro Crew's own servers read nothing of a client's ``initialize`` but the
-        # in-flight key the daemon adds itself, so the version is all it needs.
-        params = {"capabilities": {}}
-    if params is not None and server in grant.per_chat and "protocolVersion" in params:
+    params = http_front_carry.init_of(grant, session_id)
+    if params is None or (server in grant.per_chat and "protocolVersion" in params):
         # A chat's copy starts on the engine's own handshake, as a first start does, so the
         # record it fills answers the engine's next ``initialize`` (http_per_chat).
-        return dict(params)
-    return None if params is None else dict(params, protocolVersion=version)
+        return params
+    return dict(params, protocolVersion=version)
 
 
 async def _rebuild(grant: _Grant, server: str, session_id: str, init: dict[str, Any]) -> Any:
@@ -1425,9 +1386,6 @@ async def _rebuild(grant: _Grant, server: str, session_id: str, init: dict[str, 
     else:
         session = await _open_virtual(grant, server, session_id)
     if session is None:
-        return None
-    if http_front_carry.is_ended(grant, session_id):  # deleted while it opened
-        session.close()
         return None
     # The grant's from here, so a revoke or the stop ends it while its handshake is out. A
     # per-chat one was refused above if revoked; a shared one revoked while it opened is
@@ -1443,8 +1401,7 @@ async def _rebuild(grant: _Grant, server: str, session_id: str, init: dict[str, 
             await session.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
     except ConnectionError:
         reply = {}
-    # A DELETE meanwhile found no session to close: its mark says so.
-    if "result" not in reply or session.closed or http_front_carry.is_ended(grant, session_id):
+    if "result" not in reply or session.closed:
         session.close()
         return None
     session.asker = None
@@ -1460,10 +1417,11 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     arriving = (session.server, request.headers.get("Mcp-Session-Id", ""), id_key(msg.get("id")))
     msg = naming_limit(msg, session.server in grant.own)
     call = asyncio.ensure_future(_answer(session, msg, grant.arriving, arriving))
-    opens = http_front_handshakes.is_out(grant, session)
-    if msg.get("method") == "initialize":
-        note = http_front_handshakes.answered if opens else http_front_carry.note_answered
-        call.add_done_callback(functools.partial(note, grant, session))
+    if http_front_handshakes.is_out(grant, session):  # *msg* is its ``initialize``
+        answered = functools.partial(
+            http_front_handshakes.answered, grant, session, msg.get("params")
+        )
+        call.add_done_callback(answered)
     plain = _ANSWER_AS_JSON_SECS
     if msg.get("method") == "tools/call":
         plain = min(plain, _CALL_AS_JSON_SECS)
@@ -1476,7 +1434,8 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     if done:
         if isinstance(call.exception(), ConnectionError):
             return _refuse(request, 503)  # stopping: closed unanswered, for the next daemon
-        return web.json_response(http_front_handshakes.told(msg, call), headers=headers)
+        told = await http_front_handshakes.told(session, msg, call)
+        return web.json_response(told, headers=headers)
     # A held call (an unanswered question, a long wait): the client's HTTP stack ends a
     # request that sends no response headers within its own timeout (300 s in KAS's
     # fetch), so the answer goes as an SSE stream: headers now, keepalives, the message.
@@ -1489,8 +1448,8 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
         while there and not (await asyncio.wait({call}, timeout=_SSE_KEEPALIVE_SECS))[0]:
             there = await _sent(response.write(b": keepalive\n\n"))
         if there:
-            answer = json.dumps(http_front_handshakes.told(msg, call)).encode("utf-8")
-            await _sent(response.write(b"event: message\ndata: " + answer + b"\n\n"))
+            answer = json.dumps(await http_front_handshakes.told(session, msg, call))
+            await _sent(response.write(f"event: message\ndata: {answer}\n\n".encode()))
     finally:
         # Still waited for: the client went away, and nobody reads this answer, as with a
         # JSON reply it hung up on. The call itself is not cancelled in the backend.
@@ -1532,11 +1491,9 @@ async def _handle_delete(request: Any) -> Any:
     held = grant.sessions.get(session_id)
     if held is not None and held.server != server:
         return web.Response(status=200)
-    # On record before it is answered: no daemon, this one included, may rebuild it. A
-    # grant's first daemon rebuilds none, so an id it does not hold is over already.
-    if held is not None or grant.rejoined:
-        if not await http_front_carry.end_rebuilds(grant, session_id):
-            return _refuse(request, 500)  # nothing closed: a retry has it to write again
+    # On file before it is answered: no daemon, this one included, may rebuild it.
+    if not await http_front_carry.end_rebuilds(grant, session_id):
+        return _refuse(request, 500)  # nothing closed: a retry has it to write again
     # Looked up again: a rebuild under way may have kept it meanwhile.
     session = grant.sessions.get(session_id)
     if session is not None:

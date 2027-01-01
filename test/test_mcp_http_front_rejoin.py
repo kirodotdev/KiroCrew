@@ -2,12 +2,10 @@
 
 The engine keeps the ``Mcp-Session-Id`` the daemon before the restart gave it. A 404
 makes KAS reset the server and tell the model the call may not have run, so under a
-grant this daemon took as a re-grant an unknown id is rebuilt: a new session, a
-handshake replaying an ``initialize`` this daemon took from the same engine process
-(with the request's protocol version on a shared server, whole on a per-chat copy),
-then the request on it. A first grant's
-unknown id stays 404, as does one before the engine process sent this daemon any
-``initialize``, and nothing is served without a live grant.
+grant this daemon took as a re-grant an id that is on file is rebuilt: a new session, the
+``initialize`` it was opened with (with the request's protocol version on a shared
+server, whole on a per-chat copy), then the request on it. An id that is not on file and
+a first grant's unknown id stay 404, and nothing is served without a live grant.
 """
 
 from __future__ import annotations
@@ -30,13 +28,19 @@ from mcp_http_front_helpers import (
     start_front,
 )
 
-from kiro_crew.mcp_gateway import http_front, http_per_chat, per_chat_copy, per_chat_record
+from kiro_crew.kas_mcp_lazy_records import announced_handshake
+from kiro_crew.mcp_gateway import (
+    http_front,
+    http_front_carry,
+    http_per_chat,
+    per_chat_copy,
+    per_chat_record,
+)
 from kiro_crew.testing.wait import finished
 
 TOKEN = "e" * 64
 OTHER = "f" * 64
 THIRD = "9" * 64
-SEEN = "5" * 64
 OLD = "a1" * 16
 VERSION = "2025-11-25"
 ENGINE = {
@@ -44,6 +48,10 @@ ENGINE = {
     "capabilities": {"elicitation": {}, "roots": {"listChanged": True}},
     "clientInfo": {"name": "kas", "version": "1"},
 }
+#: What a server answers an ``initialize``, on this daemon and the one before.
+TOLD = {"jsonrpc": "2.0", "result": {"capabilities": {"resources": {}}}}
+#: The same from the record of a per-chat server, as the tests here stub it.
+RECORDED = {"result": {"capabilities": {}}}
 
 
 _LAUNCH = {
@@ -66,7 +74,7 @@ class _Daemon:
         #: When set, each connection waits for it before ``registered``.
         self.gate: Optional[asyncio.Event] = None
         self.refuse = False
-        self.init_reply: Any = None
+        self.init_reply: Any = TOLD
         #: When set, an ``initialize`` is answered only once it is set, while the
         #: connection goes on reading; what arrives meanwhile is noted in ``early``.
         self.init_hold: Optional[asyncio.Event] = None
@@ -114,7 +122,7 @@ class _Daemon:
                     held.append(asyncio.ensure_future(self._answer_late(writer, msg)))
                     self.changed.set()
                     continue
-                if msg.get("method") == "initialize" and self.init_reply is not None:
+                if msg.get("method") == "initialize":
                     if self.init_reply == "hang up":
                         return
                     reply = dict(self.init_reply, id=msg["id"])
@@ -135,7 +143,7 @@ class _Daemon:
     async def _answer_late(self, writer: Any, msg: dict[str, Any]) -> None:
         assert self.init_hold is not None
         await self.init_hold.wait()
-        reply = dict(self.init_reply or {"jsonrpc": "2.0", "result": {}}, id=msg["id"])
+        reply = dict(self.init_reply, id=msg["id"])
         with contextlib.suppress(ConnectionError):
             # The front may have ended the session first (a cancel, a revoke).
             writer.write(json.dumps(reply).encode() + b"\n")
@@ -158,17 +166,13 @@ def _frame(
     token: str = TOKEN,
     *,
     regrant: bool = True,
-    pid: int = 0,
     servers: tuple = ("fetch",),
-    start_id: Optional[str] = None,
 ) -> dict[str, Any]:
     frame = grant_frame(
         token,
         f"stub-{token[:4]}",
         caller={"session_key": "dashboard:chat-a", "session_type": "dashboard"},
         servers={name: [] for name in servers},
-        pid=pid or os.getpid(),
-        pid_start_id=start_id,
         # No organization sandbox rule is in force (``http_rule``); a re-grant carries it.
         rule="not_in_force",
     )
@@ -193,26 +197,26 @@ async def _post(port: int, headers: dict, server: str = "fetch", msg_id: int = 7
             return resp.status, body, resp.headers.get("Mcp-Session-Id")
 
 
-async def _front(daemon: _Daemon, *frames: dict[str, Any], seen: bool = True) -> int:
-    """A front with *frames* granted; with *seen*, after the engine's own initialize."""
+def opened_before(token: str, *session_ids: str, told: Any = TOLD) -> Any:
+    """Have each of *session_ids* on file as the daemon before, which *told* it, left it.
+
+    Returns the last one, which ``http_front_carry.on_file`` waits for.
+    """
+    grant = SimpleNamespace(key=http_front.token_digest(token), registers={}, sessions={})
+    session = None
+    for sid in session_ids:
+        session = SimpleNamespace(session_id=sid)
+        http_front_carry.note_opened(grant, session, ENGINE, told)
+    return session
+
+
+async def _front(daemon: _Daemon, *frames: dict[str, Any], before: tuple = (OLD,)) -> int:
+    """A front with *frames* granted, each grant's sessions *before* the restart on file."""
     port = await start_front(daemon.serve, backend_up=lambda register: True)
-    if seen:
-        await _engine_initialize(port)
     for frame in frames:
+        opened_before(frame["token"], *before)
         http_front.apply_grant(frame, os.getpid(), os.getpid())
     return port
-
-
-async def _engine_initialize(port: int, pid: int = 0, start_id: Optional[str] = None) -> None:
-    """The engine process opening a new session on this daemon (a first grant)."""
-    frame = _frame(SEEN, regrant=False, pid=pid, start_id=start_id)
-    http_front.apply_grant(frame, os.getpid(), os.getpid())
-    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ENGINE}
-    async with aiohttp.ClientSession() as http:
-        url = f"http://127.0.0.1:{port}/mcp/fetch"
-        headers = {"Authorization": f"Bearer {SEEN}"}
-        async with http.post(url, json=init, headers=headers) as resp:
-            assert resp.status == 200
 
 
 def _mine(daemon: _Daemon, token: str = TOKEN) -> list[dict[str, Any]]:
@@ -263,42 +267,12 @@ async def test_a_request_naming_no_protocol_version_stays_404(daemon):
 
 
 @pytest.mark.asyncio
-async def test_an_initialize_without_params_keeps_the_engines_last_declaration(daemon):
-    port = await _front(daemon, _frame())
+async def test_an_id_that_is_not_on_file_stays_404_and_opens_nothing(daemon):
+    port = await _front(daemon, _frame(servers=("fetch", "kirocrew-cron")), before=())
     try:
-        bare = {"jsonrpc": "2.0", "id": 2, "method": "initialize"}
-        async with aiohttp.ClientSession() as http:
-            url = f"http://127.0.0.1:{port}/mcp/fetch"
-            async with http.post(url, json=bare, headers={"Authorization": f"Bearer {SEEN}"}) as r:
-                assert r.status == 200
-        assert (await _post(port, _headers()))[0] == 200
-        assert _mine(daemon)[0]["msgs"][0]["params"] == dict(ENGINE, protocolVersion=VERSION)
-    finally:
-        await http_front.stop()
-
-
-@pytest.mark.asyncio
-async def test_a_crew_servers_old_id_is_rebuilt_before_any_engine_initialize(daemon):
-    port = await _front(daemon, _frame(servers=("fetch", "kirocrew-cron")), seen=False)
-    try:
-        # A person's server in the same state still meets the 404.
-        assert (await _post(port, _headers()))[0] == 404
-        status, _, sid = await _post(port, _headers(), server="kirocrew-cron")
-        assert (status, sid) == (200, OLD)
-        (conn,) = _mine(daemon)
-        assert conn["msgs"][0]["params"] == {"capabilities": {}, "protocolVersion": VERSION}
-    finally:
-        await http_front.stop()
-
-
-@pytest.mark.asyncio
-async def test_before_the_engine_sent_this_daemon_an_initialize_an_old_id_stays_404(daemon):
-    port = await _front(daemon, _frame(), seen=False)
-    try:
-        assert (await _post(port, _headers()))[0] == 404
-        # Another engine process's initialize is not this one's declaration.
-        await _engine_initialize(port, pid=os.getppid())
-        assert (await _post(port, _headers()))[0] == 404
+        # On Kiro Crew's own server no less than on a person's.
+        for server in ("fetch", "kirocrew-cron"):
+            assert (await _post(port, _headers(), server=server))[0] == 404
         assert _mine(daemon) == []
     finally:
         await http_front.stop()
@@ -315,24 +289,27 @@ async def test_another_grants_token_never_reaches_this_session(daemon):
         # The same first grant sent again to this daemon stays a first grant.
         http_front.apply_grant(_frame(OTHER), os.getpid(), os.getpid())
         assert (await _post(port, _headers(OTHER)))[0] == 404
-        # A second re-granted grant gets a session of its own, never the first's.
+        # On a second re-granted grant the first's session on file counts for nothing.
         http_front.apply_grant(_frame(THIRD), os.getpid(), os.getpid())
+        assert (await _post(port, _headers(THIRD)))[0] == 404
+        # With one of its own under that id it gets its own, never the first's.
+        opened_before(THIRD, OLD)
         assert (await _post(port, _headers(THIRD)))[0] == 200
-        served = [c["token"] for c in daemon.conns if c["msgs"] and c["token"] != "stub-5555"]
-        assert served == ["stub-eeee", "stub-9999"]
+        assert [c["token"] for c in daemon.conns if c["msgs"]] == ["stub-eeee", "stub-9999"]
     finally:
         await http_front.stop()
 
 
 @pytest.mark.asyncio
 async def test_the_session_cap_evicts_the_oldest_rebuilt_session(daemon, monkeypatch):
+    ids = tuple(f"{n}" * 32 for n in range(3))
+    port = await _front(daemon, _frame(), before=ids)
     monkeypatch.setattr(http_front, "_MAX_SESSIONS_PER_GRANT", 1)
-    port = await _front(daemon, _frame())
     try:
-        for n in range(3):
-            assert (await _post(port, _headers(sid=f"{n}" * 32)))[0] == 200
+        for sid in ids:
+            assert (await _post(port, _headers(sid=sid)))[0] == 200
         grant = http_front._GRANTS[http_front.token_digest(TOKEN)]
-        assert sorted(grant.sessions) == ["1" * 32, "2" * 32]
+        assert tuple(sorted(grant.sessions)) == ids[1:]
         first = _mine(daemon)[0]
         await finished(daemon.until(lambda: first["closed"]), "the evicted one ends")
     finally:
@@ -346,11 +323,11 @@ async def test_a_failed_handshake_answers_404_and_keeps_nothing(daemon, fails):
     port = await _front(daemon, _frame())
     error = {"jsonrpc": "2.0", "error": {"code": -32603, "message": "no"}}
     daemon.refuse = fails == "refused register"
-    daemon.init_reply = {"error": error, "hang up": "hang up"}.get(fails)
+    daemon.init_reply = {"error": error, "hang up": "hang up"}.get(fails, TOLD)
     try:
         assert (await _post(port, _headers()))[0] == 404
         assert http_front._GRANTS[http_front.token_digest(TOKEN)].sessions == {}
-        daemon.refuse, daemon.init_reply = False, None
+        daemon.refuse, daemon.init_reply = False, TOLD
         assert (await _post(port, _headers()))[0] == 200
     finally:
         await http_front.stop()
@@ -440,7 +417,7 @@ async def test_a_per_chat_server_is_rebuilt_on_the_chats_copy_under_the_old_id(m
         (grant,) = http_front._GRANTS.values()
         request = SimpleNamespace(headers={"MCP-Protocol-Version": VERSION})
         assert await http_front._rejoin(request, grant, "browser", OLD) is None
-        grant.init_params = ENGINE
+        opened_before(TOKEN, OLD, told=RECORDED)
         session = await http_front._rejoin(request, grant, "browser", OLD)
         assert isinstance(session, http_per_chat.PerChatSession)
         assert grant.sessions == {OLD: session} and session.copy.sessions == {OLD: session}
@@ -648,8 +625,7 @@ async def test_a_per_chat_request_waits_for_the_ids_handshake(daemon, entered, m
     launch = per_chat_copy.parse_launch(dict(_LAUNCH))
     frame = dict(_frame(), servers={"browser": []}, per_chat_names=["browser"])
     http_front.apply_grant(frame, os.getpid(), os.getpid(), {"launch": launch, "secret": set()})
-    grant = http_front._GRANTS[http_front.token_digest(TOKEN)]
-    grant.init_params = ENGINE
+    opened_before(TOKEN, OLD, told=RECORDED)
     try:
         first = asyncio.ensure_future(_post(port, _headers(), server="browser", msg_id=1))
         await finished(daemon.until(lambda: len(entered) >= 1), "first in")
@@ -672,19 +648,20 @@ async def test_a_per_chat_request_waits_for_the_ids_handshake(daemon, entered, m
 async def test_the_cap_evicting_an_id_in_its_handshake_answers_its_waiters(
     daemon, entered, monkeypatch
 ):
+    others = ("1" * 32, "2" * 32)
+    port = await _front(daemon, _frame(), before=(OLD, *others))
     monkeypatch.setattr(http_front, "_MAX_SESSIONS_PER_GRANT", 1)
-    port = await _front(daemon, _frame())
     daemon.init_hold = asyncio.Event()
     try:
         first = asyncio.ensure_future(_post(port, _headers(), msg_id=1))
         await _handshake_out(daemon)
         waiter = asyncio.ensure_future(_post(port, _headers(), msg_id=2))
         await finished(daemon.until(lambda: len(entered) >= 2 or _early(daemon)), "waiter in")
-        others = [asyncio.ensure_future(_post(port, _headers(sid=f"{n}" * 32))) for n in (1, 2)]
+        more = [asyncio.ensure_future(_post(port, _headers(sid=sid))) for sid in others]
         await finished(daemon.until(lambda: _mine(daemon)[0]["closed"]), "the cap ends the first")
         daemon.init_hold.set()
         assert [(await finished(t, "answer"))[0] for t in (first, waiter)] == [404, 404]
-        assert [(await finished(t, "other"))[0] for t in others] == [200, 200]
+        assert [(await finished(t, "other"))[0] for t in more] == [200, 200]
         grant = http_front._GRANTS[http_front.token_digest(TOKEN)]
         assert OLD not in grant.sessions
     finally:
@@ -726,7 +703,7 @@ async def test_a_per_chat_rebuild_never_takes_another_grants_entry_in_the_copy(m
             frame = dict(_frame(token), servers={"browser": []}, per_chat_names=["browser"])
             http_front.apply_grant(frame, os.getpid(), os.getpid(), prepared)
             grants.append(http_front._GRANTS[http_front.token_digest(token)])
-            grants[-1].init_params = ENGINE
+            opened_before(token, OLD, told=RECORDED)
         a, b = grants
         mine = await http_front._rejoin(request, a, "browser", OLD)
         assert await http_front._rejoin(request, b, "browser", OLD) is None
@@ -766,7 +743,7 @@ async def test_a_revoke_during_an_initializes_open_keeps_nothing_and_answers_401
     daemon, monkeypatch
 ):
     monkeypatch.setattr(http_front, "_open_ahead", lambda grant: None)
-    port = await _front(daemon, _frame(regrant=False), seen=False)
+    port = await _front(daemon, _frame(regrant=False))
     daemon.gate = asyncio.Event()
     try:
         init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ENGINE}
@@ -786,18 +763,6 @@ async def test_a_revoke_during_an_initializes_open_keeps_nothing_and_answers_401
         assert await finished(call, "the initialize") == 401
         assert grant.sessions == {}
         await finished(daemon.until(lambda: _mine(daemon)[0]["closed"]), "its connection ends")
-    finally:
-        await http_front.stop()
-
-
-@pytest.mark.asyncio
-async def test_an_initialize_from_a_process_with_another_start_id_does_not_count(daemon):
-    port = await _front(daemon, _frame(start_id="start-b"), seen=False)
-    try:
-        # The same pid, started again: another process.
-        await _engine_initialize(port, start_id="start-a")
-        assert (await _post(port, _headers()))[0] == 404
-        assert _mine(daemon) == []
     finally:
         await http_front.stop()
 
@@ -825,7 +790,7 @@ async def test_a_session_that_closes_after_a_good_handshake_answers_404_and_keep
     frame = dict(_frame(), servers={"browser": []}, per_chat_names=["browser"])
     http_front.apply_grant(frame, os.getpid(), os.getpid(), {"launch": launch, "secret": set()})
     grant = http_front._GRANTS[http_front.token_digest(TOKEN)]
-    grant.init_params = ENGINE
+    opened_before(TOKEN, OLD, told=RECORDED)
     try:
         call = asyncio.ensure_future(_post(port, _headers(), server="browser"))
         await finished(daemon.until(asked.is_set), "the handshake is out")
@@ -868,9 +833,7 @@ async def test_a_per_chat_rebuild_on_a_revoked_grant_runs_no_handshake(monkeypat
         frame = dict(_frame(), servers={"browser": []}, per_chat_names=["browser"])
         http_front.apply_grant(frame, os.getpid(), os.getpid(), {"launch": launch, "secret": set()})
         grant = http_front._GRANTS[http_front.token_digest(TOKEN)]
-        # Another live grant of the same engine process still holds its initialize.
-        http_front.apply_grant(_frame(SEEN, regrant=False), os.getpid(), os.getpid())
-        http_front._GRANTS[http_front.token_digest(SEEN)].init_params = ENGINE
+        opened_before(TOKEN, OLD)
         http_front._drop(http_front.token_digest(TOKEN))
         assert await http_front._rejoin(request, grant, "browser", OLD) is None
         assert started == []
@@ -932,22 +895,19 @@ ANSWERED = "2024-11-05"
 
 
 def test_the_rejoin_handshake_is_the_engines_own_only_for_a_per_chat_server(monkeypatch):
-    monkeypatch.setattr(http_front, "_engine_init", lambda grant: ENGINE)
+    sent = {OLD: ENGINE, "bare": {"capabilities": {}}}
+    monkeypatch.setattr(http_front_carry, "init_of", lambda grant, sid: sent[sid])
     grant = SimpleNamespace(
         rejoined=True, registers={"browser": {}, "fetch": {}}, per_chat={"browser": ()}
     )
     request = SimpleNamespace(headers={"MCP-Protocol-Version": ANSWERED})
-    assert http_front._rejoin_init(request, grant, "browser") == ENGINE
-    # A shared server keeps the version the engine's request names, as before.
-    assert http_front._rejoin_init(request, grant, "fetch") == dict(
-        ENGINE, protocolVersion=ANSWERED
-    )
-    # A carried handshake naming no version takes the request's.
-    monkeypatch.setattr(http_front, "_engine_init", lambda grant: {"capabilities": {}})
-    assert http_front._rejoin_init(request, grant, "browser") == {
-        "capabilities": {},
-        "protocolVersion": ANSWERED,
-    }
+    assert http_front._rejoin_init(request, grant, "browser", OLD) == ENGINE
+    # A shared server is asked in the version the engine's request names.
+    named = dict(ENGINE, protocolVersion=ANSWERED)
+    assert http_front._rejoin_init(request, grant, "fetch", OLD) == named
+    # A handshake that named no version takes the request's.
+    bare = {"capabilities": {}, "protocolVersion": ANSWERED}
+    assert http_front._rejoin_init(request, grant, "browser", "bare") == bare
 
 
 async def _rejoined_copy(daemon: _Daemon, monkeypatch) -> tuple[Any, Any]:
@@ -965,7 +925,8 @@ async def _rejoined_copy(daemon: _Daemon, monkeypatch) -> tuple[Any, Any]:
     frame = dict(_frame(), servers={"browser": []}, per_chat_names=["browser"])
     http_front.apply_grant(frame, os.getpid(), os.getpid(), prepared)
     old = http_front._GRANTS[http_front.token_digest(TOKEN)]
-    old.init_params = ENGINE
+    answer = announced_handshake(daemon.init_reply["result"])
+    opened_before(TOKEN, OLD, told={"result": answer})
     request = SimpleNamespace(headers={"MCP-Protocol-Version": ANSWERED})
     return old, (request, prepared)
 

@@ -44,7 +44,7 @@ def begin(grant: Any, session: Any, request: Any = None) -> bool:
     return True
 
 
-def answered(grant: Any, session: Any, call: "asyncio.Future[Any]") -> None:
+def answered(grant: Any, session: Any, params: Any, call: "asyncio.Future[Any]") -> None:
     """*call*, the ``initialize`` that opened *session*, ended: keep the session or close it."""
     from kiro_crew.mcp_gateway import http_front as front
     from kiro_crew.mcp_gateway import http_front_carry
@@ -55,16 +55,20 @@ def answered(grant: Any, session: Any, call: "asyncio.Future[Any]") -> None:
     if not isinstance(reply, dict) or "result" not in reply or _hung_up(request):
         session.close()  # no client has its id, or will use it
     elif not session.closed and front._keep(grant, session):
-        http_front_carry.note_handshake(grant, session, reply)
+        http_front_carry.note_opened(grant, session, params, reply)
 
 
-def told(msg: dict[str, Any], call: "asyncio.Future[Any]") -> Any:
-    """What the client that sent *msg* gets for *call*, its answer.
+async def told(session: Any, msg: dict[str, Any], call: "asyncio.Future[Any]") -> Any:
+    """What the client that sent *msg* on *session* gets for *call*, its answer, once what it
+    changed is on file (``http_front_carry``).
 
     An ``initialize`` answer says ``listChanged`` for what the server declared, since the
     daemon itself announces a changed list (``daemon.replacement``). :func:`answered` notes
     the server's own answer, which the next daemon compares with a fresh one.
     """
+    from kiro_crew.mcp_gateway import http_front_carry
+
+    await http_front_carry.on_file(session)
     reply = call.result()
     if msg.get("method") != "initialize" or not isinstance(reply, dict) or "result" not in reply:
         return reply

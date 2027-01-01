@@ -9,7 +9,7 @@ ordinary exit path. That path stops whatever there is: each service it stops may
 missing, and the server is taken from the start that did not return it.
 
 The MCP broker also stops and starts again while the gateway runs;
-:func:`_keep_mcp_handshakes` is what it keeps over that.
+:func:`_keep_mcp_handshakes` notes each such stop for the turns it cuts.
 
 Orchestrator fields read: ``_dashboard_runner``, ``_listener``,
 ``_mcp_gateway_manager``, ``_start_can_be_cut``, ``_starting_server``.
@@ -101,7 +101,7 @@ def _take_starting_server(self: GatewayOrchestrator) -> None:
 
 
 async def _keep_mcp_handshakes(self: GatewayOrchestrator, *, restarting: bool) -> None:
-    """Before a stop of the broker: keep each engine's handshake for the next, if one comes."""
+    """Before a stop of the broker: note it, and whether a next one comes."""
     from kiro_crew.edition_locks import runtime_fabric_on
 
     if runtime_fabric_on():

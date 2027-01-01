@@ -105,7 +105,7 @@ async def test_rf_row_22_the_front_and_the_daemon_agree_on_who_is_shared(
         return None
 
     monkeypatch.setattr(http_front, "start", start)
-    monkeypatch.setattr(http_front_carry, "open_ended", no_carry)
+    monkeypatch.setattr(http_front_carry, "open_sessions", no_carry)
     monkeypatch.setattr(http_listener, "adopt_handed", lambda fd: object())
     monkeypatch.setattr(backend_record, "set_target", lambda *a: None)
     monkeypatch.setattr(gatewayd_fabric.platform_compat, "raise_nofile_soft_limit", lambda *a: None)
