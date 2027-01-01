@@ -1,5 +1,6 @@
 # A teammate has the owner's rights, except security settings and destroying the owner's work for good
 
+Summary: On a Shared Crew a teammate has the owner's rights, except security settings (whole-Crew export and import and invites included) and destroying the owner's work for good; one table, `shared_crew/teammate_rules.py`, holds the list and applies with or without a roles file. "Always allow" on the card of a cloud command that cannot be undone is the owner's. Supersedes the 2026-11-01 roles entry and the 2026-12-22 teammate permission settings entry in part.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-26
 Supersedes: 2026-11-01-shared-crews-give-each-person-one-role.md (in part: "with no file, every admitted person keeps the equal rights Shared Crew gives them today" no longer covers the two kinds of action below; roles themselves, and what each role gives, are unchanged); 2026-12-22-shared-crew-teammates-get-the-owners-permission-settings.md (in part: "Always allow" on the approval card of a cloud command that cannot be undone, which is the owner's; every other card and setting in that entry is unchanged)

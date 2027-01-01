@@ -1,5 +1,6 @@
 # The second of two actions allowed for one window asks again once the first changed the window
 
+Summary: When the person allowed two Computer Use actions for one window and the first changed that window, the second is not carried out and a new card asks, also for a click at a point whose card named no control.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-31
 

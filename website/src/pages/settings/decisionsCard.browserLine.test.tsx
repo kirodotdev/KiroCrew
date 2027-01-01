@@ -234,7 +234,7 @@ describe('each sentence says what the gate does (test_decisions_gate_table.py wr
   const ELSEWHERE: Record<string, readonly string[]> = {
     'what a switch, a limit or an option does': [
       'egress', 'egress_local', 'egress_others', 'tool_args', 'tool_args_desc', 'compaction', 'compaction_desc', 'memory_text', 'memory_text_desc', 'history_desc', 'history_desc_summary',
-      'history_pointer', 'what_skills_select', 'what_message_steer', 'provider_jev_detail', 'provider_sagemaker_detail',
+      'history_pointer', 'provider_jev_detail', 'provider_sagemaker_detail',
       'nudge_evidence', 'nudge_evidence_desc', 'nudge_evidence_desc_small', 'nudge_evidence_hint', 'judge_provider_auto_desc',
       'browser', 'browser_desc', 'browser_desc_fast', 'browser_desc_limits', 'browser_images', 'browser_images_desc', 'desktop_app_text_desc', 'desktop_app_text_hint', 'desktop_app_text_guard', 'desktop_app_text_hint_password', 'text_keys', 'text_limits',
     ],

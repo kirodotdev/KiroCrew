@@ -1,5 +1,6 @@
 # A Bot's Usage card lists what each model used
 
+Summary: A Bot's Usage card lists **By model** what each model the period's counted rows name used, its credits and its dollar cost (both when both are set), a blank model as **Model not reported**, credit models first by credits, then dollar-only ones by cost, every model listed and none while the figures read "At least".
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-04
 

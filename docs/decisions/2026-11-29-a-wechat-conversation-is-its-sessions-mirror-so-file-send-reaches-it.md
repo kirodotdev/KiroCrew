@@ -1,5 +1,6 @@
 # A WeChat conversation is its session's mirror, so `file_send` reaches it
 
+Summary: A Weixin conversation binds itself as its session's origin and mirror, as six other channels' conversations do, so `file_send` delivers into the WeChat chat (an image up to 10 MB as a picture, any other file as a file) and a dashboard turn on that session is sent there too; Pause replies stops it.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-29
 

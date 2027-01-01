@@ -1,5 +1,6 @@
 # A session card can show only its title, with one mark after it for what needs the person
 
+Summary: Settings > Chat > Sessions has "Title-Only Session Cards", off by default and kept per browser; on, a session card shows only its title, hiding the agent, status and linked-items lines, with one labelled mark after the title for what needs the person or live work, plus the mute mark, the runs-elsewhere badge, a code channel's marks and a Conductor mode root's bolt.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-29
 

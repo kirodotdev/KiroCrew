@@ -50,7 +50,8 @@ Starred filter off, since Home itself ignores that filter.
 Both draw the same equal-height cards as Home (`ArtifactCardGrid`), not the
 masonry, in page flow; each card fetches its content only near the viewport. New
 doc, Import and New folder (the quick-create tiles and the side list's +) file
-into the selected folder in either view, whatever the search or Starred filter. A phone keeps the folder-card browse
+into the selected folder in either view, whatever the search or Starred filter. The filter box and a provider's own one ignore
+a space before or behind the typed words. A phone keeps the folder-card browse
 layout below, with no side list and no Home.
 
 ### Library scrolling
@@ -2814,6 +2815,22 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   the origin model and `connect-src 'none'` are unchanged. A published widget
   (`publish_sync.wrap_widget_html`) gets neither the kit nor the chart libraries
   yet: it draws a kit fragment with Tailwind only, and a chart stays empty.
+  The `widgets` skill (`builtin_skills/widgets/SKILL.md` and its `references/`)
+  teaches the kit: every widget it writes opens with the `kc` root, and it says
+  the kit draws in the chat frame only. Its lint (`scripts/lint.py`) draws a kit
+  fragment with the kit, the `KC` runtime, d3 and Plot when it charts, and its
+  Lucide icons inlined, at 800 px light and dark and 390 px, with reduced
+  motion, and saves the three drawings with `--shots`. Besides the geometry and
+  contrast faults it reports `script-error` (a throw, or a script file that did
+  not load), `csp-refused`, `wider-than-frame`, `unknown-icon`,
+  `icon-from-script` (an icon a script writes, which the frame never inlines)
+  and `no-kc-root`. An installed package has no web source, so the build emits
+  the lint's copies beside the chart libraries
+  (`website/vite.config.ts`'s `vendorRuntimePlugin`): `vendor/widget-kit/kit.css`,
+  `runtime.js` and `lucide-icons.json`, each Lucide name mapped to the path list
+  `iconNodeFor` reads (`website/scripts/lib/lucideIconsFile.mjs`). No page loads
+  them, and the dev server does not serve them. Without a built bundle the lint
+  says on stderr what it drew without.
 - **A `data-action` button in an html or widget artifact fills the composer of the
   chat on the same page**, on the artifact page (Agent chat open beside it) and in
   the side panel, and never sends. Only the artifact in view may do it, not a hidden
@@ -3328,6 +3345,8 @@ and opens no other session in place of the active one it discards: the user is o
 another page, so a landing would open, and mark read, a session they never chose.
 That route refuses with 409 `turn_in_flight` when the slot holds a reservation,
 `slot_not_empty` when it has a transcript row or a queued prompt,
+`workflow_run_held` when a Kiro Workflows run belongs to it, finished ones included,
+or the gateway's runs cannot be read ([kas-workflows](kas-workflows.md#the-dashboard)),
 `automation_active` when a goal loop or monitor is bound to it, paused included as
 the idle sweep counts it (another window can arm one the page has not seen yet, and
 the close would retire it), `automation_unknown` when the auto-nudge service is

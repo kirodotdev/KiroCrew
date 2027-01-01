@@ -21,6 +21,14 @@ What keeps it apart from the old patrol:
   (:func:`reason_of`), so the report (:mod:`kiro_crew.events.ledger_report`) can pair
   them. A shadow charge is recorded as it lands, before its budget write, so a tick
   that dies between the two records it once (:meth:`ShadowStore.add_charge`).
+* Each board keeps its own clock, the one the Event patrol will run (:data:`CLOCK`):
+  after a wake its next tick is one interval after the conductor's turn ends
+  (:meth:`LedgerShadow.note_turn_end`), a quiet tick arms the next one an interval out,
+  and a tick that comes due while the conductor is mid-turn waits for the turn's end.
+* Two things the old side does are recorded for the report, not compared: each old tick
+  that gave no turn (:meth:`LedgerShadow.note_old_tick`), and, when the shadow next looks
+  after an old stale or recheck wake it did not give, whether that wake was already
+  answered (a ``fixed:`` row).
 
 Every call blocks. Nothing here imports the gateway: the gateway hands in the
 liveness answers and the old patrols' state (:mod:`kiro_crew.dashboard.patrol_shadow`).
@@ -39,10 +47,13 @@ from kiro_crew import irq, ledger_wake
 from kiro_crew.autonudge_service.patrol_floor import _PATROL_BACKSTOP_SECS, _STAMP_SKEW_SECS
 from kiro_crew.conductor_patrol import PATROL_INTERVAL_SECS
 from kiro_crew.events.ledger_shadow_store import (
+    CLOCK,
+    FIXED_PREFIX,
     MAX_BOARDS,
     SIDE_OLD,
     SIDE_SHADOW,
     STATE_PREFIX,
+    TICK_PREFIX,
     Board,
     ShadowStore,
     Wake,
@@ -60,8 +71,6 @@ TICK_SECS = PATROL_INTERVAL_SECS
 #: How often the shadow looks for a worker's waking report between ticks: the old
 #: patrol's push batch window (``conductor_wake.wake_batch_secs``, 10 s as shipped).
 PUSH_POLL_SECS = 10.0
-#: The soonest a first tick runs after a start.
-FIRST_TICK_MIN_SECS = 10.0
 #: The prefix of the shadow's budget key and kernel identity, before the board key.
 SHADOW_PREFIX = "patrol-shadow:"
 #: Old charges held per board until a delivered turn claims them.
@@ -79,6 +88,8 @@ REASON_FALLBACK = "fallback"
 #: explains (a retry of a failed turn, a person's Nudge now).
 REASON_WAKE = "wake"
 REASON_OTHER = "other"
+#: The old wakes a shadow that looks later may find already answered.
+ANSWERABLE = ("stale", "recheck")
 
 #: A charge token's prefix, and the reason it stands for. A token with none of these is a
 #: report's event id.
@@ -114,6 +125,9 @@ class Liveness:
     held: Callable[[str], bool] = _never
     failing: Callable[[str], bool] = _never
     background: Callable[[str], float | None] | None = None
+    #: Whether a slot has a turn running or admitted: what the old fire path declines
+    #: a busy slot on. Narrower than :attr:`running`, which also counts background work.
+    turn: Callable[[str], bool] = _never
 
 
 @dataclass(frozen=True)
@@ -151,6 +165,14 @@ def reason_of(token: str, item_id: str, statuses: Callable[[str], dict[str, str]
         return REASON_WAKE
     status = statuses(item_id).get(token, "")
     return f"report:{status}" if status else "report"
+
+
+def _newest_report(board: str, item_id: str) -> str:
+    """The id of *item_id*'s newest report event (one with a status) in the tail the
+    probe reads, or ``""``. A failed read also answers ``""`` (the store returns no
+    events for an unreadable log), so ``""`` is never evidence of anything."""
+    reports = [event for event, status in _event_statuses(board, item_id).items() if status]
+    return reports[-1] if reports else ""
 
 
 def _event_statuses(board: str, item_id: str) -> dict[str, str]:
@@ -247,18 +269,12 @@ class LedgerShadow:
         self._budget = ShadowBudget(store)
         self._pending: dict[str, list[tuple[float, str, str]]] = {}
         self._pending_lock = threading.Lock()
+        #: Per board: old stale and recheck wakes the shadow checks at its next look,
+        #: as (item, reason, the item's newest report event at the old wake).
+        self._answerable: dict[str, list[tuple[str, str, str]]] = {}
         #: Per board: the store's change mark and the waking reports last seen.
         self._marks: dict[str, int] = {}
         self._news: dict[str, frozenset[tuple[str, str]]] = {}
-
-    def next_delay(self) -> float:
-        """Seconds to the next tick: one interval after the last stored one, so a restart
-        keeps the cadence, at least :data:`FIRST_TICK_MIN_SECS` after a start."""
-        ticks = [b.last_tick for b in self._store.boards().values() if b.last_tick]
-        if not ticks:
-            return float(TICK_SECS)
-        due = max(ticks) + TICK_SECS - self._clock()
-        return min(float(TICK_SECS), max(FIRST_TICK_MIN_SECS, due))
 
     # -- the old side ---------------------------------------------------------
 
@@ -303,12 +319,62 @@ class LedgerShadow:
         if not rows:
             rows.append(Wake(fire.fired_at, fire.board, SIDE_OLD, "", REASON_OTHER))
         self._store.save([], rows, now=self._clock())
+        answerable = [(r.item, r.reason) for r in rows if r.item and r.reason in ANSWERABLE]
+        if answerable:
+            checks = self._answerable.setdefault(fire.board, [])
+            checks += [
+                (item, reason, _newest_report(fire.board, item)) for item, reason in answerable
+            ]
+            del checks[:-MAX_PENDING_CHARGES]
+
+    def note_old_tick(self, board: str, kind: str) -> None:
+        """Record one old patrol tick that gave no turn: ``quiet``, or ``refused`` (the
+        fire found the conductor mid-turn, or its callback failed)."""
+        now = self._clock()
+        self._store.save([], [Wake(now, board, SIDE_OLD, "", TICK_PREFIX + kind)], now=now)
+
+    def note_turn_end(self, board: str, at: float | None = None) -> None:
+        """The conductor's patrol turn on *board* ended at *at* (now when not given). A
+        board waiting on it after its own wake counts its next tick from there; a turn
+        that ended before that wake is not the one it waits on."""
+        now = self._clock()
+        ended = now if at is None else at
+        found = self._store.boards().get(board)
+        if found is None or found.ended or not found.await_end:
+            return
+        if found.last_wake is not None and ended < found.last_wake:
+            return
+        found.next_due, found.await_end = ended + TICK_SECS, False
+        self._store.save([found], [], now=now)
 
     # -- the shadow side ------------------------------------------------------
 
-    def pushed(self, patrols: dict[str, OldPatrol]) -> list[Wake]:
-        """Tick at once each board where a worker's waking report is new, or whose old
-        loop is new or replaced; the rows.
+    def poll(self, patrols: dict[str, OldPatrol]) -> list[Wake]:
+        """One push window: tick each board whose news is new (:meth:`_news_due`) or whose
+        own next tick is due; the rows.
+
+        A due board whose conductor is mid-turn waits: it is looked at again next window
+        and ticks once the turn has ended, as the old patrol's timer does not fire into a
+        running turn. News does not wait: a report wake is steered into a running turn.
+        """
+        news = self._news_due(patrols)
+        now = self._clock()
+        due: set[str] = set()
+        for key, board in self._store.boards().items():
+            if board.ended or key in news:
+                continue
+            next_due = board.next_due
+            if next_due is None:
+                next_due = (board.last_tick or board.created) + TICK_SECS
+            if next_due <= now and not self._live.turn(key):
+                due.add(key)
+        if not news and not due:
+            return []
+        return self.tick(patrols, only=news | due, pushed=news)
+
+    def _news_due(self, patrols: dict[str, OldPatrol]) -> set[str]:
+        """The boards to tick at once: each where a worker's waking report is new, or whose
+        old loop is new or replaced.
 
         The old patrol is pulled forward by such a report (``conductor_wake``) and reads
         the board before the conductor can close the item; a shadow that waited for its
@@ -335,7 +401,7 @@ class LedgerShadow:
             self._news[key] = news
             if before is not None and news - before:
                 due.add(key)
-        return self.tick(patrols, only=due) if due else []
+        return due
 
     @staticmethod
     def _waking_reports(key: str) -> frozenset[tuple[str, str]]:
@@ -349,7 +415,13 @@ class LedgerShadow:
                 found.add((item.item_id, f"deliverable:{item.deliverables[0]['seq']}"))
         return frozenset(found)
 
-    def tick(self, patrols: dict[str, OldPatrol], *, only: set[str] | None = None) -> list[Wake]:
+    def tick(
+        self,
+        patrols: dict[str, OldPatrol],
+        *,
+        only: set[str] | None = None,
+        pushed: set[str] | frozenset[str] = frozenset(),
+    ) -> list[Wake]:
         """One shadow tick over every watched board; the rows it recorded, its charges'
         rows (already written as each landed) first.
 
@@ -358,7 +430,12 @@ class LedgerShadow:
         never-resumed old loop shows as ``old`` state rows, not as wakes missing on one
         side. A board whose old loop is replaced by another starts over, as the new loop
         does. A board one side raises on is skipped this tick. *only* limits the tick to
-        those boards (:meth:`pushed`).
+        those boards (:meth:`poll`).
+
+        Each board's next tick: after a wake, one interval out until its conductor's
+        turn end moves it (:meth:`note_turn_end`); after a quiet tick, one interval out,
+        except that a tick in *pushed* (brought forward by news) never delays one already
+        due sooner.
         """
         boards = self._store.boards()
         now = self._clock()
@@ -384,22 +461,76 @@ class LedgerShadow:
                 touched.append(board)
                 continue
             self._budget.recorded = []
+            woke_before = board.last_wake
             try:
                 rows += self._tick_board(board, old, now)
             except Exception:  # noqa: BLE001 - one board's fault must not stop the others
                 logger.warning("patrol shadow: tick failed for one board", exc_info=True)
             charged += self._budget.recorded
+            rows += self._answered(key, self._budget.recorded, now)
+            self._schedule(board, now, woke=board.last_wake != woke_before, pushed=key in pushed)
             touched.append(board)
         self._store.save(touched, rows, now=now)
         return charged + rows
 
     @staticmethod
+    def _schedule(board: Board, now: float, *, woke: bool, pushed: bool) -> None:
+        """Set *board*'s next tick after one at *now*."""
+        fresh = now + TICK_SECS
+        if woke:
+            board.next_due, board.await_end = fresh, True
+        elif pushed and board.next_due is not None and board.next_due > now:
+            board.next_due = min(board.next_due, fresh)
+        else:
+            board.next_due, board.await_end = fresh, False
+
+    def _answered(self, key: str, charged: list[Wake], now: float) -> list[Wake]:
+        """At the shadow's first look after an old stale or recheck wake: a ``fixed:``
+        row for each one the shadow did not give and that is already answered. Answered
+        means the item is gone from a board read whole, or closed, its worker is
+        running, or it has a report event other than its newest at the old wake, both
+        read (an empty read at either look proves nothing).
+
+        shortcut: the checks live in memory, so a restart between the old wake and the
+        shadow's next look drops them and those wakes stay in ``only old``; persist
+        them if the report shows such rows after a restart.
+        """
+        checks = self._answerable.pop(key, [])
+        if not checks:
+            return []
+        mine = {(w.item, w.reason) for w in charged}
+        read = ledger_probe._read_board(key)
+        whole = read is not None and read.all_readable
+        items = {item.item_id: item for item in (read.items if read is not None else [])}
+        rows: list[Wake] = []
+        for item_id, reason, report in checks:
+            if (item_id, reason) in mine:
+                continue
+            item = items.get(item_id)
+            if item is None:
+                # Gone only when the board read whole; an unreadable item proves nothing.
+                answered = whole
+            else:
+                newest = _newest_report(key, item_id)
+                answered = (
+                    item.is_terminal
+                    or self._live.running(item.worker_session_key or "")
+                    or bool(report and newest and newest != report)
+                )
+            if answered:
+                rows.append(Wake(now, key, SIDE_SHADOW, item_id, FIXED_PREFIX + reason))
+        return rows
+
+    @staticmethod
     def _starts_over(board: Board, old: OldPatrol) -> bool:
-        """Whether *board* starts over: a new loop replaced its old one, or it ended and
-        its old loop (resumed, or still active past a terminal read) has open work."""
+        """Whether *board* starts over: a new loop replaced its old one, it ended and its
+        old loop (resumed, or still active past a terminal read) has open work, or it
+        was made under an earlier clock, whose streak is not counted the same way."""
         if old.state != OLD_ACTIVE:
             return False
         if old.loop_id and old.loop_id != board.old_loop:
+            return True
+        if board.clock != CLOCK and not board.ended:
             return True
         return board.ended and ledger_probe.has_open_items(board.board)
 

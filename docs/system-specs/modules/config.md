@@ -1767,7 +1767,12 @@ A renamed key (`agent.dangerously_skip_permissions`, read also as
 `dangerouslySkipPermissions` and `yolo`; `knowledge.auto_add_documents`, read
 also as `auto_ingest_doc_links`) is matched under its current name on both sides
 (`resolution._canonical_renamed_keys`), with the spelling and value conversion
-its reader uses. When the overlay owns it and `config.json` stores it only
+its reader uses. The load does the same to the overlay before merging it
+(`resolution._overlay_under_current_names`), so the overlay wins whichever
+spelling either file uses, and `overlay_pins` counts an older spelling as setting
+the current name. One exception: an older spelling never turns
+`agent.dangerously_skip_permissions` on over what `config.json` holds, so it only
+pins auto-approve off. When the overlay owns it and `config.json` stores it only
 under an older spelling, `save()` keeps that older spelling and value
 (`resolution._restore_stored_renamed_spellings`) instead of migrating it to the
 current name: the current name would outrank the overlay's older spelling and
@@ -6120,7 +6125,8 @@ keeps it for the next load. Settle-time invalidation draws the stored value.
 `manual` is the person's own order. The order itself is not config: it lives in
 the pinned order's store (`dashboard/pinned_session_order.py`), as a second file,
 `chat_manual_order.json`, in the same fenced `pinned-order` directory (which also holds
-the session read times, `chat_read_state.json`), and reaches
+the session read times, `chat_read_state.json`, and the person's "Use workflows"
+pick for new chats, `workflow_launch_pick.json`), and reaches
 the browser on every slot row as `manual_rank` / `manual_rev`. Under `manual`,
 pinned rows stay on top in their own order, unpinned rows show a drag handle in
 the row's left pad, outside the text column, so the agent name, title and folder

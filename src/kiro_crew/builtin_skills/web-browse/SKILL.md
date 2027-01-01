@@ -25,8 +25,8 @@ such as `alt` still carry words), then
 (replace a field's value with real key presses when `type` is ignored) /
 `paste` / `press_key` / `dispatch_key` / `hover` / `drag` / `scroll` /
 `select_option` / `upload` (local files, folders or globs into a `[file]`
-field, a button's file picker with `via: chooser`, or a drop zone with
-`via: drop`) / `wait_for` /
+field, also one with a frame ref like `f1e2`, a button's file picker with
+`via: chooser`, or a drop zone with `via: drop`) / `wait_for` /
 `wait_for_element` / `wait_for_network_idle` / `back` / `console` /
 `screenshot` / `tabs` (list, switch or close the tabs you opened) / `dialog` /
 `set_appearance` (light, dark or reset) / `resize` (viewport width and

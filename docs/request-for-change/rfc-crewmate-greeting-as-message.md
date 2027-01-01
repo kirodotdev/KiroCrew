@@ -1,5 +1,6 @@
 ---
 title: The crewmate greeting is a message in its chat, not a card above it
+summary: "Superseded by [rfc-delayed-task-brief.md](rfc-delayed-task-brief.md). It shipped in [#18651](https://github.com/kirodotdev/KiroCrew/pull/18651); the warm message was then replaced by the warm task brief and [#23829](https://github.com/kirodotdev/KiroCrew/pull/23829) removed the cold Recap, so `MateResumeCard` and `MateWelcomeCard` are gone. Re-audited 2026-11-20 against `0c5d8bd5f3`."
 status: superseded
 author: iamwhatever
 created: 2026-10-09

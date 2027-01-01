@@ -16,6 +16,7 @@
  *     limit, so the detail pane shows the reason (the script selects the row).
  *   - ?state=install-refused -> the same row; install answers 422 with the
  *     provider's refusal, shown in the detail pane (the script presses Install).
+ *   - ?state=installed -> the same row, installed and selected: Reinstall and its note.
  *
  * Theme comes from the query string: ?theme=dark|light
  */
@@ -83,7 +84,7 @@ const RESPONSES: Record<string, DiscoverSkillsResponse> = {
   },
 }
 
-// The two detail-pane states start from one GitHub row the user selects.
+// The detail-pane states start from one selected GitHub row.
 const GITHUB_ROW: DiscoveredSkill = {
   id: 'acme/release-notes@0a1b2c3d4e5f60718293a4b5c6d7e8f901234567:skills/release-notes',
   name: 'release-notes',
@@ -99,6 +100,9 @@ RESPONSES['preview-error'] = {
   provider_outcomes: [{ name: 'github', display_name: 'GitHub repo', status: 'ok' }],
 }
 RESPONSES['install-refused'] = RESPONSES['preview-error']
+RESPONSES.installed = { ...RESPONSES['preview-error'], results: [{ ...GITHUB_ROW, installed: true }] }
+const select = () => { const row = document.querySelector<HTMLElement>('[role=option]'); if (row) row.click(); else setTimeout(select, 50) }
+if (state === 'installed') select()
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })

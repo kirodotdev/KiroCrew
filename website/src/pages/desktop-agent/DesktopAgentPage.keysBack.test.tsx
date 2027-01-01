@@ -12,6 +12,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { bridge, endDesktopAgentPageCase, enter, field, firstClick, fx, mount, press, pressOn, ready, resetDesktopAgentPageCase, runningStore, sendDispatched, SLOT, state, summon, type, viewIs, windowKeys } from '../../test/desktopAgentPageSetup'
 import { api } from '../../api/client'
 import { appendSlotMessage, resolveNativeApprovalRows, setQuestionCard } from '../../store/chatSlice'
+import { actAs } from './desktopAgentActs'
 import { INPUT_MODE_STORAGE_KEY } from './useDesktopAgentPanel'
 
 let pressed = 40
@@ -172,6 +173,7 @@ describe('desktop agent panel: the keyboard during a run', () => {
   it.each<[string, (was: HTMLElement) => void]>([
     ['another control', () => { document.elementFromPoint = () => screen.getByTestId('desktop-agent-deny') }],
     ['the same one with another name', was => { was.setAttribute('aria-label', 'Resume') }],
+    ['the same one that sends other words', was => { for (const [name, value] of Object.entries(actAs('send', 'other words'))) was.setAttribute(name, value) }],
   ])('a place with %s once the presses are counted takes no click', async (_what, change) => {
     await atNextCard()
     let answer = (_count: number) => {}

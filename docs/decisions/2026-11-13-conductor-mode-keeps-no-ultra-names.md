@@ -1,5 +1,6 @@
 # Conductor mode keeps no Ultra names, and Title Case labels write it in lower case
 
+Summary: Conductor mode keeps no Ultra name for compatibility (refusal code, config key and trace values are conductor-mode forms, no fallback), and Title Case labels write it in lower case (supersedes, in part, the 2026-11-13 entry that named the feature).
 Decided by: @bolichen97 (maintainer)
 Date: 2026-11-13
 Supersedes: 2026-11-13-the-crew-mode-feature-is-named-conductor-mode.md (in part: "Title Case only inside a label whose own convention is Title Case", and the values that "keep their spelling")

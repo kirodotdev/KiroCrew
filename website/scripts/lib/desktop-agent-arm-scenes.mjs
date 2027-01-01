@@ -424,7 +424,7 @@ export function armScenes(kit) {
       },
     },
     {
-      // A card opens as the pointer comes onto the icon, which goes on to the card from there.
+      // A card opens as the pointer comes onto the icon, which goes on to the card once that is open.
       ...base,
       name: 'check-first-click',
       clock: false,
@@ -470,7 +470,7 @@ export function armScenes(kit) {
           bring()
           await icon()
           await shows(id)
-          // At once, as the panel still grows to the card.
+          await page.waitForFunction(() => !document.querySelector('[data-morphing="true"]'))
           await go(await placeOf(page, id))
           await page.waitForTimeout(1_600)
           assert(`${what} the pointer went to takes the first click`, await counts(id))

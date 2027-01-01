@@ -1,5 +1,6 @@
 ---
 title: One exploratory tip beside "Thinking..." while a turn runs, on by default
+summary: "Nothing on main follows it; it changes no code. Verified at `cb3c2f0703`: the chat's \"Thinking...\" row shows only the ghost and the word, and tips reach users through the card above the composer and the Settings list of curated tips, under `dashboard.tips_enabled` (default `True`). Proposes one tip per turn beside \"Thinking...\" from a shipped list of 11, on by default under the same Feature Tips switch, dismissible per tip, counted as `source=exploratory` on `kirocrew.tips.feedback`, with a per-user daily cap as the follow-up if more than 30% of `shown` end in `dismiss` over the first two weeks. Built in [#39769](https://github.com/kirodotdev/KiroCrew/pull/39769); tracking issue [#39753](https://github.com/kirodotdev/KiroCrew/issues/39753); acceptance requested from a maintainer."
 status: draft
 author: chenmingwei23, with a kirocrew agent session
 created: 2026-11-22

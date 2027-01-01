@@ -71,7 +71,7 @@ or was never filled in. Check each line below before every `gh pr create|edit`.
   frames: capture first, then open or edit the PR.
 - **An RFC's `status:` says what is true at merge.** A PR that adds or edits
   `docs/request-for-change/rfc-*.md` sets the front matter `status:` and its
-  `README.md` index row together: `accepted`, linking the maintainer's sign-off,
+  one-line `summary:` together: `accepted`, linking the maintainer's sign-off,
   once a maintainer accepted it on the PR; `draft` only when the body says the
   document lands as a draft and asks for acceptance. A code PR implements only an
   RFC that main already shows `accepted`, `in-progress`, `partial` or `implemented`.

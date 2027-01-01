@@ -1,5 +1,6 @@
 # The desktop build's Python build-step refusal says Kiro Crew's own interpreter cannot be installed into
 
+Summary: When the desktop build refuses a Python build step, its message says that Kiro Crew's own interpreter is inside the signed application bundle and cannot be installed into, never that the desktop build cannot install packages.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 

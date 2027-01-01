@@ -50,6 +50,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
     TEXT_INJECTED_META_KEY,
+    TYPED_ONLY_META_KEY,
     WIRE_AUTOMATION_META_KEY,
     resource_inject_row,
 )
@@ -1009,6 +1010,9 @@ async def _start_next_queued_turn(
     if started_consumption is not None:
         _STARTED_TURN_CONSUMPTION.set(None)
     _record_queued_crew_steers(state, consumed)
+    from kiro_crew.dashboard import pause_cut_note
+
+    pause_cut_note.tell(slot, consumed)
 
     # A successor turn is now certain to dispatch (every no-successor path above
     # already returned False), so the predecessor turn's assistant bubble must be
@@ -1462,6 +1466,8 @@ async def _start_next_queued_turn(
         "author",
         "slack_sender",
         "relay",
+        # A merged row is all typing only when every entry in it is.
+        TYPED_ONLY_META_KEY,
     ):
         _addresses = [_address_of(item, _address_key) for item in consumed]
         if any(_address != _addresses[0] for _address in _addresses):

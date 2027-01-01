@@ -1,5 +1,6 @@
 # After `nothing_to_do` the model writes only a fixed end token, which Kiro Crew drops where the model's text first arrives
 
+Summary: After `nothing_to_do` the model writes only a fixed end token, which Kiro Crew drops where the model's text first arrives, so no chat, channel, cron or sub-agent result shows it; every other rule of the 2026-10-03 turn-end entry stands (supersedes, in part, that entry).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-07
 Supersedes: 2026-10-03-every-agent-turn-ends-with-text-or-nothing-to-do.md (in part: "a `nothing_to_do` call with nothing after it")

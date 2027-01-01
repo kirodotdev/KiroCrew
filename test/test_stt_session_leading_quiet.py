@@ -47,6 +47,7 @@ async def test_the_final_starts_just_ahead_of_the_speech(fake, quiet_secs):  # n
     spoken = len(speech) // 2
     assert LEAD + spoken - vad.FRAME_SAMPLES <= fake.decodes[-1][0] <= LEAD + spoken
     assert event.audio_end_sample == len(quiet + speech) // 2, "positions count the quiet"
+    assert event.audio_start_sample == event.audio_end_sample - fake.decodes[-1][0] + LEAD
 
 
 @pytest.mark.asyncio
@@ -57,8 +58,9 @@ async def test_a_later_utterance_leaves_out_its_own_quiet(fake):  # noqa: F811
     assert [e.kind for e in first].count(session_mod.KIND_FINAL) == 1
     fake.decodes.clear()
     await _feed(session, _room_tone(20.0) + _int16(1.5))
-    await session.finish()
+    event = await session.finish()
     assert max(samples for samples, _ in fake.decodes) <= LEAD + int(1.5 * SR)
+    assert event.audio_start_sample == event.audio_end_sample - fake.decodes[-1][0] + LEAD
 
 
 @pytest.mark.asyncio
@@ -102,18 +104,25 @@ async def test_nothing_is_left_out_when_the_quiet_may_hold_a_word(fake, ahead): 
     await _feed(session, recording)
     start = session._endpointer.speech_start_sample
     assert start is not None and start >= len(ahead) // 2 - vad.FRAME_SAMPLES, "heard early"
-    await session.finish()
+    event = await session.finish()
     assert fake.decodes[-1][0] == len(recording) // 2
+    assert (event.text, event.audio_start_sample) == ("spoken words", 0), "from the soft part on"
 
 
 @pytest.mark.asyncio
-async def test_a_dictation_after_a_pause_keeps_the_whole_buffer(fake):  # noqa: F811
-    recording = _room_tone(5.0) + _int16(1.0)
+@pytest.mark.parametrize("quiet_secs", [0.4, 1.0, 5.0])
+async def test_a_dictation_after_a_pause_keeps_the_whole_buffer(fake, quiet_secs):  # noqa: F811
+    recording = _room_tone(quiet_secs) + _int16(1.0)
     session = _session()
     await session.prepare()
     await _feed(session, recording)
-    await session.finish()
+    event = await session.finish()
     assert fake.decodes[-1][0] == len(recording) // 2
+    if quiet_secs < 0.5:
+        assert event.audio_start_sample is None, "too little ahead of the speech to tell"
+        return
+    after = event.audio_start_sample - quiet_secs * SR
+    assert abs(after) <= 2 * vad.FRAME_SAMPLES, "its words begin after the quiet"
 
 
 @pytest.mark.asyncio

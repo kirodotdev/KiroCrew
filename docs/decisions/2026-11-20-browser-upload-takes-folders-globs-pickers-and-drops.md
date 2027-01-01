@@ -1,5 +1,6 @@
 # Browser upload takes folders, globs, file pickers and drops, and a site's act grant covers it
 
+Summary: The browser `upload` op takes folders, globs, a button's file picker (`via: chooser`) and drop zones (`via: drop`), and a person's act site grant on a host covers it there; a read grant, `js`, `cdp` and `http_get` keep their card.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-20
 

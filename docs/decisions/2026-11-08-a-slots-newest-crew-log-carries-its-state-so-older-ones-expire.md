@@ -1,5 +1,6 @@
 # A slot's newest crew log carries the slot's state, so the older ones expire with the retention setting
 
+Summary: When a slot moves to a new session id, its newest crew log carries every slot fold's state, its work tree and its session status, and each older crew log nothing still holds is closed `superseded`, which retention collects past `session.archive_retention_days` like `destroyed`.
 Decided by: Bolin Chen (bolichen97), Kiro Crew maintainer
 Date: 2026-11-08
 Replaces: the rule in [`crew-log-core.md`](../system-specs/modules/crew-log-core.md),

@@ -1,5 +1,6 @@
 # A meeting's sketch exports as one self-contained HTML file
 
+Summary: A meeting's More menu exports each sketch agent's output as one self-contained HTML file built with the sketch frame's own sanitising and content policy, keeping diagrams and tables; an all-outputs bundle is a separate request.
 Decided by: Bolin Chen (@bolichen97), maintainer
 Date: 2026-11-08
 

@@ -172,71 +172,16 @@ def _append_judge_labels(
     reply_chars: int,
     tool_names_known: bool = False,
 ) -> None:
-    """Write one calibration row per label just earned. Never raises.
-
-    Rows go to the decisions log beside the verdict they judge, keyed by the same
-    id, so the thresholds this seam reads can be tuned from one file. A row with no
-    id is skipped: the judge was not asked for that verdict, so no decision row
-    exists for a label to join to. Offloaded to a thread because the append opens
-    and writes a file and this runs on the event loop; called only once the loop
-    record's own write has landed, so no row here claims a label the record lacks.
-    """
-    # The local imports keep the decisions graph off the gateway boot path.
-    from kiro_crew.decisions import log as decisions_log
-    from kiro_crew.decisions.points import nudge_wake as point_nudge_wake
-
-    rows: list[dict[str, Any]] = []
-    for row in changed:
-        verdict_id = row.get("id")
-        if not isinstance(verdict_id, str) or not verdict_id:
-            continue
-        label = "owner_acted" if isinstance(row.get("owner_acted"), bool) else "missed"
-        value = row.get(label)
-        if not isinstance(value, bool):
-            continue
-        rows.append(
-            decisions_log.build_wake_label_row(
-                verdict_id=verdict_id,
-                point=point_nudge_wake.POINT,
-                session_key=loop.slot_key,
-                label=label,
-                value=value,
-                tool_calls=tool_calls,
-                reply_chars=reply_chars,
-                tool_names_known=tool_names_known,
-                position_back=row.get("position_back"),
-                age_s=row.get("age_s"),
-            )
-        )
-    if not rows:
-        return
-
-    def _write() -> None:
-        for row in rows:
-            decisions_log.append(row)
-
-    coroutine = asyncio.to_thread(_write)
-    try:
-        task = asyncio.ensure_future(coroutine)
-    except RuntimeError:
-        coroutine.close()
-        # No running loop -- a synchronous test driving the hook directly. The
-        # write is an observation, so doing it inline is correct here and costs
-        # nothing a test cannot afford.
-        _write()
-        return
-    self._inflight_adds.add(task)
-
-    def _finish(t: "asyncio.Task[None]") -> None:
-        self._inflight_adds.discard(t)
-        if not t.cancelled() and t.exception() is not None:
-            logger.warning(
-                "AutoNudge: detached judge-label append failed for loop %s",
-                loop.id,
-                exc_info=t.exception(),
-            )
-
-    task.add_done_callback(_finish)
+    """:func:`~kiro_crew.monitoring.gated_tick.append_judge_labels`, kept in the service's
+    in-flight set."""
+    gated_tick.append_judge_labels(
+        self._inflight_adds,
+        loop,
+        changed,
+        tool_calls=tool_calls,
+        reply_chars=reply_chars,
+        tool_names_known=tool_names_known,
+    )
 
 
 async def _persist_judge_state(self: AutoNudgeService, loop: NudgeLoop) -> bool:

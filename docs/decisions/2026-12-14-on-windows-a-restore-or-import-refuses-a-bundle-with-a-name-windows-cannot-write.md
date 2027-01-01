@@ -1,5 +1,6 @@
 # On Windows a restore or an Import refuses a bundle that holds a name Windows cannot write as given
 
+Summary: On Windows, `kirocrew restore` and the dashboard Import refuse a bundle holding a name Windows cannot write as given (a part with a character Win32 refuses, such as `:` or `?`, or a control character, ending in a dot or space, a device name, or two files differing only in case) and name it; the whole bundle is refused, and Linux and macOS are unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-14
 

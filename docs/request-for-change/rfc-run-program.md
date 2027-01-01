@@ -1,5 +1,6 @@
 ---
 title: Chain tool calls in one program step, with every call through the tool gate
+summary: "Nothing built; it changes no code. Acceptance requested from a maintainer. Verified at `50c7d6eee84`: a chat's tool results reach the model one call at a time, only script crons let agent-written code call tools (`ScriptContext.call_tool` through `cron_script_mcp.KeptMcpServers`, which asks `permission_floor.refusal_for` and refuses only a deny), and the default spec pre-approves the whole `@kirocrew-core` server (`config/defaults.json`). Proposes `run_program`, an off-by-default `kirocrew-core` tool: a run gets the verdict the chat's own shell call of its start command gets (allow, an in-band Allow or Deny ask showing the program, as the browser's `js` op asks, or deny), then runs in a child with the chat shell's sandbox plan, and the gateway judges and sends each `ctx.call_tool` through the same tool gate as a direct call; only the return value reaches the model. Phase 1 runs read-only calls the gate already auto-approves, capped at 120 s, 100 calls and an 8,000-character result."
 status: draft
 author: jingchaodev
 created: 2026-12-16

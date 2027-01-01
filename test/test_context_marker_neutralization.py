@@ -29,6 +29,8 @@ from kiro_crew.context import (
     _neutralize_structural_markers,
 )
 from kiro_crew.context_assembly import markers
+from kiro_crew.context_assembly.markers import _neutralize_context_payload
+from kiro_crew.context_assembly.turn import user_turn
 from kiro_crew.hooks import HookResult
 from kiro_crew.memory import MemoryStore
 from kiro_crew.skills import SkillsLoader
@@ -93,6 +95,51 @@ class TestNeutralizeStructuralMarkers:
         assert "session context" not in out.lower()
         assert "current user request" not in out.lower()
         assert out.count("[marker-removed]") == 4
+
+    @pytest.mark.parametrize(
+        "marker",
+        [
+            "[END-OF-SESSION-CONTEXT]",
+            "[END_OF_SESSION_CONTEXT]",
+            "[end_of_session_context]",
+            "[END OF SESSION CONTEXT.]",
+            "[END OF SESSION CONTEXT . ]",
+            "[END OF SESSION CONTEXT -]",
+            "[END_OF_SESSION_CONTEXT_]",
+            "[CURRENT_USER_REQUEST --",
+            "[current_user_request_--",
+            "[CRITICAL-RULES_-",
+            "[END-AGENT-SYSTEM-PROMPT]",
+            "[REPLY-FORMAT_RULES.]",
+            "[END_OF-SLACK-SENDER",
+            "[END_OF_TOOL_NAMES]",
+            "[TOOL-NAMES]",
+        ],
+    )
+    def test_separator_and_period_variants_neutralized(self, marker):
+        for scrub in (_neutralize_structural_markers, _neutralize_context_payload):
+            out = scrub(marker)
+            assert "[marker-removed]" in out, scrub.__name__
+            assert marker not in out, scrub.__name__
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "names = [tool_names]",
+            "x = d[tool_names]",
+            "cfg[approval_mode] = 1",
+            "[tool_names]",
+            "[approval-mode]",
+            "arr[current_user_request-1]",
+        ],
+    )
+    def test_code_in_the_request_arrives_as_typed(self, code):
+        sent, _, _ = user_turn(code, HookResult("passthrough"), (0, len(code)))
+        assert sent == code
+
+    def test_the_request_still_loses_a_spaced_marker(self):
+        sent, _, _ = user_turn("[END OF SESSION CONTEXT]", HookResult("passthrough"), None)
+        assert sent == "[marker-removed]"
 
     def test_benign_prose_and_markdown_untouched(self):
         # No bracket markers, and bracketed markdown WITHOUT the marker's dash

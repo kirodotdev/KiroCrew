@@ -1,5 +1,6 @@
 # A Bot's worker launches an enabled app's MCP server with the launch line the gateway registers for it now
 
+Summary: A Bot's worker launches an enabled app's MCP server with the launch line the gateway registers for it now; every other server in the Bot's file keeps the launch line the file recorded; the file's tool selection, approvals and switch-offs apply to both.
 Decided by: Bolin Chen (bolichen97), Kiro Crew maintainer, 2026-11-18
 Date: 2026-11-18
 

@@ -1,5 +1,6 @@
 # A stored `agent.session_control: false` still lets the Conductor in the owner's own tab drive the workers it created
 
+Summary: A stored `agent.session_control: false` keeps letting the Conductor in the owner's own dashboard tab drive only the workers it created, as a Bot's DM session already could; `agent.member_dispatch: false` withdraws that too, and the stale-default notice for a stored `false` says so.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-06
 

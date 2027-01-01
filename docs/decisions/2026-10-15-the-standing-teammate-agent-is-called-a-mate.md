@@ -1,5 +1,6 @@
 # The standing teammate agent is called a Mate, not a Crewmate
 
+Summary: Everywhere a person reads it, the standing teammate agent is a Mate (plural Mates); translations keep their teammate word, and code identifiers keep the `crewmate` spelling.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-10-15
 

@@ -1,5 +1,6 @@
 ---
 title: Question card submits on the pick that finishes it
+summary: "Nothing. Acceptance requested from a maintainer; the status flips to `accepted` when one records it in that document's §6. This document lands first because it changes how every single-select `ask_question` card ends, and the First Principles lane reads that decision from the base branch. Verified at `781294256f`: `QuestionCard.tsx` sends answers only through `handleSubmit`, called from the Submit button and `Enter` on the last page, so a pick that answers the last open question waits for Submit. The implementation is [#17542](https://github.com/kirodotdev/KiroCrew/pull/17542)"
 status: draft
 author: Pearcekieser
 created: 2026-10-07

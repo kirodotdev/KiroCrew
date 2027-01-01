@@ -243,7 +243,9 @@ says your focus may have moved.
 
 When the agent opens an app, macOS starts it behind the app you are using, so
 your typing keeps going where it was. Some apps still bring themselves to the
-front as they finish starting.
+front as they finish starting. When you ask to open an app that is open already, or to see it or go back to it, the
+agent can bring its window to the front, also from the Dock, out of hiding or from another
+desktop. Your next keystrokes go to that app then, and the result says so.
 
 The agent sees whether a switch, a check box or a radio button is on, in apps and on web
 pages. After each action it is told what is different in the window, or that nothing is. What
@@ -913,7 +915,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   app, the first click on the panel only brings you to it, except on the **x** or **Hide**, which
   closes it at once, on the icon, which opens it, and in the field, where you can type at once. It
   also counts on a request for your OK or a question that was there, unchanged, for more than a second, if
-  you moved the pointer onto it after it came. While a request runs, the panel hands
+  you moved the pointer onto it once it was open. While a request runs, the panel hands
   the keyboard back to the app you were in after each message you send and each card you answer with a click, so what you type goes there. If you did nothing
   elsewhere since, your next click on the panel counts at once. Escape closes the panel too while it has the
   keyboard and nothing runs. What you typed is kept. Your shortcut or the menu bar icon brings the
@@ -974,7 +976,11 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   **Approve for me**: the engine judges each step, such as a click, a command or a file change.
   What it finds safe runs without a card. What it is unsure of or finds unsafe, such as a
   message to somebody else, asks you first, and the card of a flagged step says why.
-  That also holds for what you say in hands-free voice, and for what
+  A click on a button such as **Send**, **Delete** or **Pay now**, and Return in a message field,
+  ask you in any case. Kiro Crew goes by the button's name, so an unusual name, or a button with
+  none, can run without asking. Of several clicks or keys in a row, each is looked at again in the
+  window as it is by then: one whose button has become **Delete** meanwhile does not run, and the
+  agent looks again. That also holds for what you say in hands-free voice, and for what
   somebody else says near the microphone. To be asked before the agent clicks, types or changes
   a file, and before a command that does more than look something up, open the chat in the
   dashboard and pick **Normal** under the message box; the model and the effort are there too.
@@ -1054,6 +1060,10 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   out, so "Kiro, what is Kiro Crew?" asks "what is Kiro Crew?".
   Only speech that repeats what it
   just said is not sent, since it may be its own voice: the ghost pulses once, and you can say it again.
+  The local speech-to-text (the default) can hear a reply read aloud so softly that it writes up to a minute of
+  it at once. The sentences it just read are then taken off the start, and what you said after them is sent. When
+  it misheard the first of them, or wrote no full stops (Chinese), that text can still be sent. A Live conversation
+  was not measured for this.
   A reply does not begin while you speak. If
   the panel keeps hearing its own voice on your speakers, talking over a reply
   stops working for that session; the shortcut still stops it. What you say while

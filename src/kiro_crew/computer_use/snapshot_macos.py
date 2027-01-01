@@ -73,6 +73,7 @@ from kiro_crew.computer_use.types import (
     AX_SELECTED_TEXT,
     AX_SELECTED_TEXT_RANGE,
     AX_SUBROLE,
+    AX_TEXT_ROLES,
     AX_TITLE,
     AX_VALUE,
     AX_VISIBLE_CHILDREN,
@@ -1497,7 +1498,7 @@ def _walk(
                 # read-then-redacted: the bytes never enter the process, so no
                 # later bug — a debug log, an exception message, a serialization —
                 # can leak what was never fetched.
-                value, described = ("", False) if secure else _first_text(element)
+                value, described = ("", False) if secure else _first_text(element, role, title)
                 actions = (
                     () if secure else macos_ffi.ax_actions(element, limit=MAX_ACTIONS_PER_NODE)
                 )
@@ -1878,10 +1879,13 @@ def _traits(element: object, *, secure: bool) -> tuple[str, ...]:
 
 
 def _title(element: object, role: str, *, secure: bool) -> str:
-    """*element*'s title, or the text of the label beside it."""
+    """*element*'s title, or the text of the label beside it, or a field's description."""
     title = macos_ffi.ax_str(element, AX_TITLE)
     if not title and not secure and role in LABELLED_ROLES:
         title = macos_ffi.ax_label_text(element, AX_TITLE_UI_ELEMENT)
+        title = title or (
+            macos_ffi.ax_str(element, AX_DESCRIPTION) if role in AX_TEXT_ROLES else ""
+        )
     return title
 
 
@@ -1889,13 +1893,14 @@ def read_again(element: object, rec: ElementRec) -> ElementRec:
     """*rec* with what names *element* read once more, as :func:`_walk` reads it."""
     role, subrole = macos_ffi.ax_str(element, AX_ROLE), macos_ffi.ax_str(element, AX_SUBROLE)
     secure = _is_secure(role, subrole)
-    value, described = ("", False) if secure else _first_text(element)
+    title = _title(element, role, secure=secure)
+    value, described = ("", False) if secure else _first_text(element, role, title)
     now = replace(
         rec,
         role=role,
         subrole=subrole,
         secure=secure,
-        title=_title(element, role, secure=secure),
+        title=title,
         value=value,
         described=described,
         on=None,
@@ -1931,19 +1936,13 @@ def holds_focus(app: AppRef, element: object) -> bool:
                 macos_ffi.release_all([parent] if parent else [])
 
 
-def _first_text(element: object) -> tuple[str, bool]:
+def _first_text(element: object, role: str, title: str) -> tuple[str, bool]:
     """First non-empty text attribute of *element* (value, then description), and whether it
-    is the description.
-
-    ``AXTitle`` is never read here: the walk already read it for the title, so a
-    node neither reports the same string twice nor pays a second round trip for a
-    title it found empty. ``AXDescription`` is the last resort: icon-only buttons
-    carry their meaning ONLY there, and without it the model sees an unlabelled
-    button it cannot reason about.
-    """
+    is the description. Icon-only buttons carry their meaning ONLY there. The one that is the
+    *title* of a field (:func:`_title`) is not told twice."""
     for name in _VALUE_ATTRIBUTES:
         text = macos_ffi.ax_str(element, name)
-        if text:
+        if text and (name == AX_VALUE or text != title or role not in AX_TEXT_ROLES):
             return text, name == AX_DESCRIPTION
     return "", False
 

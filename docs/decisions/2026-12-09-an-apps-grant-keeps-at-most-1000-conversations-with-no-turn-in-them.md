@@ -1,5 +1,6 @@
 # An app's grant keeps at most 1,000 conversations with no turn in them
 
+Summary: While an app credential's grant keeps 1,000 conversations with no turn in them, `POST /v1/conversations` is 403 `conversation_limit_reached` and writes nothing; a turn in one or a delete makes room, a turn that starts a conversation is not refused, and the machine owner has no such limit.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-09
 

@@ -11,8 +11,11 @@ Design constraints:
   by the deploy region's location name).
 - Responses are large stringified JSON documents; every extraction step is
   wrapped so a shape drift degrades to the fallback price, never a 500.
-- Results are cached per (profile, region) for 24h -- unit prices change on
-  the order of months.
+- A round where every lookup returned a price is cached per (profile, region)
+  for 24h -- unit prices change on the order of months. A round where a lookup
+  returned none (an expired SSO session, no network, no pricing:GetProducts
+  permission) is kept for 5 minutes, so a profile that works again gets live
+  prices soon and one that stays broken is not asked on every request.
 """
 from __future__ import annotations
 
@@ -27,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 _PRICING_API_REGION = "us-east-1"
 _CACHE_TTL_SECS = 24 * 3600
+_INCOMPLETE_TTL_SECS = 5 * 60
 _CACHE: dict[tuple[str, str], tuple[float, "UnitPrices"]] = {}
 _CACHE_MAX = 64
 
@@ -112,33 +116,24 @@ def get_unit_prices(profile: str, region: str) -> UnitPrices:
     location = _REGION_LOCATIONS.get(region, "")
     values = _FALLBACK.to_dict()
     values.pop("source")
-    live = 0
+    asked: dict[str, float | None] = {}
 
     if location:
-        s3 = _query_price(profile, "AmazonS3", [
+        asked["s3_gb_month"] = _query_price(profile, "AmazonS3", [
             ("location", location),
             ("storageClass", "General Purpose"),
             ("volumeType", "Standard"),
         ])
-        if s3 is not None:
-            values["s3_gb_month"] = s3
-            live += 1
 
-        lam_req = _query_price(profile, "AWSLambda", [
+        asked["lambda_per_request"] = _query_price(profile, "AWSLambda", [
             ("location", location),
             ("group", "AWS-Lambda-Requests"),
         ])
-        if lam_req is not None:
-            values["lambda_per_request"] = lam_req
-            live += 1
 
-        lam_gbs = _query_price(profile, "AWSLambda", [
+        asked["lambda_gb_second"] = _query_price(profile, "AWSLambda", [
             ("location", location),
             ("group", "AWS-Lambda-Duration"),
         ])
-        if lam_gbs is not None:
-            values["lambda_gb_second"] = lam_gbs
-            live += 1
 
     # CloudFront prices by geographic zone, not AWS region.
     cf_req = _query_price(profile, "AmazonCloudFront", [
@@ -146,20 +141,20 @@ def get_unit_prices(profile: str, region: str) -> UnitPrices:
         ("location", "United States"),
         ("requestType", "HTTPS"),
     ])
-    if cf_req is not None:
-        values["cf_per_10k_requests"] = cf_req * 10000
-        live += 1
+    asked["cf_per_10k_requests"] = None if cf_req is None else cf_req * 10000
 
-    cf_gb = _query_price(profile, "AmazonCloudFront", [
+    asked["cf_gb_egress"] = _query_price(profile, "AmazonCloudFront", [
         ("productFamily", "Data Transfer"),
         ("location", "United States"),
     ])
-    if cf_gb is not None:
-        values["cf_gb_egress"] = cf_gb
-        live += 1
 
+    live = {field: price for field, price in asked.items() if price is not None}
+    values.update(live)
     prices = UnitPrices(**values, source="live" if live else "fallback")
+    ttl = _CACHE_TTL_SECS if len(live) == len(asked) else _INCOMPLETE_TTL_SECS
     if len(_CACHE) >= _CACHE_MAX:
         _CACHE.clear()
-    _CACHE[key] = (now + _CACHE_TTL_SECS, prices)
+    # Read the clock again: a round of timed-out lookups can take over a minute,
+    # and that time would come off the 5-minute window.
+    _CACHE[key] = (time.time() + ttl, prices)
     return prices

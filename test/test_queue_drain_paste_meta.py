@@ -158,3 +158,29 @@ class TestDrainedRow:
         await _drain_once(state, slot)
 
         assert _last_user_meta(slot).get("pastes") == [first, second]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "marks, typed", [((True, True), True), ((True, None), None), ((None, True), None)]
+    )
+    async def test_a_merged_row_is_typing_only_when_every_send_was(
+        self, tmp_path, monkeypatch, marks, typed
+    ):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.broadcast_ws = MagicMock()
+        state.subagents = None
+        slot = state.get_or_create_slot("typed-chat")
+
+        from kiro_crew.dashboard import chat_runner
+
+        for mark in marks:
+            meta = {} if mark is None else {"typedOnly": mark}
+            slot.queue_append("delete it", meta=meta, directive_user_origin=True)
+        cfg = MagicMock()
+        cfg.load.return_value.dashboard.merge_queued_messages = True
+        monkeypatch.setattr(chat_runner, "KiroCrewConfig", cfg)
+        await _drain_once(state, slot)
+
+        assert not slot._queue
+        assert _last_user_meta(slot).get("typedOnly") is typed
