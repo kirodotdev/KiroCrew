@@ -19663,6 +19663,8 @@
         "remove_memory_deleting": "Kiro アカウントからメモリを削除しています…",
         "remove_memory_failed_none": "削除を確認できたメモリはありません。削除したいメモリが残っていないか、Kiro Files で確認してください。",
         "remove_memory_failed_partial": "一部のメモリの削除を確認しました。削除したいメモリが残っていないか、Kiro Files で確認してください。",
+        "remove_memory_failed_not_removed": "このクルーは削除されていません。",
+        "remove_memory_failed_not_deleted": "このクルーは削除されていません。",
         "remove_memory_reason_unreachable": "このクルーからの応答がありません",
         "remove_memory_reason_sign_in": "このクルーは Kiro にサインインしていません",
         "remove_memory_reason_policy": "このクルーのセキュリティポリシーでは、Kiro アカウントでのメモリの使用が許可されていません",

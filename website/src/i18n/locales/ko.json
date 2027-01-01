@@ -19663,6 +19663,8 @@
         "remove_memory_deleting": "Kiro 계정에서 메모리를 삭제하는 중…",
         "remove_memory_failed_none": "삭제가 확인된 메모리가 없습니다. Kiro Files에서 삭제하려는 메모리가 남아 있는지 확인하세요.",
         "remove_memory_failed_partial": "일부 메모리의 삭제가 확인되었습니다. Kiro Files에서 삭제하려는 메모리가 남아 있는지 확인하세요.",
+        "remove_memory_failed_not_removed": "이 크루는 제거되지 않았습니다.",
+        "remove_memory_failed_not_deleted": "이 크루는 삭제되지 않았습니다.",
         "remove_memory_reason_unreachable": "이 크루의 응답을 받지 못했습니다",
         "remove_memory_reason_sign_in": "이 크루는 Kiro에 로그인되어 있지 않습니다",
         "remove_memory_reason_policy": "이 크루의 보안 정책은 Kiro 계정의 메모리를 허용하지 않습니다",

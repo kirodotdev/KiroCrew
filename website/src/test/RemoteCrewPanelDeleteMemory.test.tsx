@@ -80,8 +80,8 @@ const answer = (state: 'done' | 'more' | 'stopped', deleted = 0, remaining = 0, 
 const LEGEND = 'This crew’s memory in your Kiro account'
 const KEEP = 'Keep its memory in my Kiro account'
 const DELETE = 'Delete its memory from my Kiro account'
-const NO_ACK = 'No deletions were confirmed. Check Kiro Files for any memory you still want to delete.'
-const ACK = 'Some deletions were confirmed. Check Kiro Files for any memory you still want to delete.'
+const NO_ACK = 'This Crew was not deleted. No deletions were confirmed. Check Kiro Files for any memory you still want to delete.'
+const ACK = 'This Crew was not deleted. Some deletions were confirmed. Check Kiro Files for any memory you still want to delete.'
 const DELETE_NOTE = 'Deleting this Crew permanently destroys its machine and local memory. Its Kiro account records are erased first.'
 const REMOVE_NOTE_PART = /The crew keeps its memory and does not send it again/
 const CONFIRM = `Confirm deleting “${NAME}”`

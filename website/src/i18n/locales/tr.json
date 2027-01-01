@@ -20430,6 +20430,8 @@
         "remove_memory_deleting": "Belleği Kiro hesabından siliniyor…",
         "remove_memory_failed_none": "Hiçbir kaydın silindiği doğrulanmadı. Silmek istediğin kayıt kalıp kalmadığını Kiro Files üzerinden kontrol et.",
         "remove_memory_failed_partial": "Bazı kayıtların silindiği doğrulandı. Silmek istediğin kayıt kalıp kalmadığını Kiro Files üzerinden kontrol et.",
+        "remove_memory_failed_not_removed": "Bu ekip kaldırılmadı.",
+        "remove_memory_failed_not_deleted": "Bu ekip silinmedi.",
         "remove_memory_reason_unreachable": "Bu ekipten yanıt alınamadı",
         "remove_memory_reason_sign_in": "Bu ekip Kiro’da oturum açmamış",
         "remove_memory_reason_policy": "Bu ekibin güvenlik politikası Kiro hesabında belleğe izin vermiyor",

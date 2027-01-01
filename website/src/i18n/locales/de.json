@@ -20137,6 +20137,8 @@
         "remove_memory_deleting": "Der Speicher der Crew wird aus deinem Kiro-Konto gelöscht…",
         "remove_memory_failed_none": "Keine Löschung wurde bestätigt. Prüfe in Kiro Files, ob du noch Einträge löschen möchtest.",
         "remove_memory_failed_partial": "Löschungen wurden bestätigt. Prüfe in Kiro Files, ob du noch Einträge löschen möchtest.",
+        "remove_memory_failed_not_removed": "Diese Crew wurde nicht entfernt.",
+        "remove_memory_failed_not_deleted": "Diese Crew wurde nicht gelöscht.",
         "remove_memory_reason_unreachable": "Keine Antwort von dieser Crew",
         "remove_memory_reason_sign_in": "Diese Crew ist nicht bei Kiro angemeldet",
         "remove_memory_reason_policy": "Die Sicherheitsrichtlinie dieser Crew erlaubt keinen Speicher im Kiro-Konto",

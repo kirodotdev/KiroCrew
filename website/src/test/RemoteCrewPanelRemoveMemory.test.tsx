@@ -66,8 +66,8 @@ const answer = (state: 'done' | 'more' | 'stopped', deleted = 0, remaining = 0, 
 
 const KEEP = 'Keep its memory in my Kiro account'
 const DELETE = 'Delete its memory from my Kiro account'
-const NO_ACK = 'No deletions were confirmed. Check Kiro Files for any memory you still want to delete.'
-const ACK = 'Some deletions were confirmed. Check Kiro Files for any memory you still want to delete.'
+const NO_ACK = 'This crew was not removed. No deletions were confirmed. Check Kiro Files for any memory you still want to delete.'
+const ACK = 'This crew was not removed. Some deletions were confirmed. Check Kiro Files for any memory you still want to delete.'
 const REMOVE = 'Remove dev-box-1'
 const BOTH = 'Delete memory, then remove dev-box-1'
 const DELETE_NOTE = 'Permanently deletes only the copy in your Kiro account. The crew keeps its memory and does not send it again.'

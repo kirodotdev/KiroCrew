@@ -20137,6 +20137,8 @@
         "remove_memory_deleting": "इसकी मेमोरी तुम्हारे Kiro खाते से हटाई जा रही है…",
         "remove_memory_failed_none": "किसी भी मेमोरी के हटने की पुष्टि नहीं हुई। Kiro Files में देखो कि क्या कोई ऐसी मेमोरी बची है जिसे तुम हटाना चाहते हो।",
         "remove_memory_failed_partial": "कुछ मेमोरी के हटने की पुष्टि हुई है। Kiro Files में देखो कि क्या कोई ऐसी मेमोरी बची है जिसे तुम हटाना चाहते हो।",
+        "remove_memory_failed_not_removed": "यह क्रू हटाया नहीं गया।",
+        "remove_memory_failed_not_deleted": "यह क्रू मिटाया नहीं गया।",
         "remove_memory_reason_unreachable": "इस क्रू से कोई जवाब नहीं मिला",
         "remove_memory_reason_sign_in": "यह क्रू Kiro में साइन इन नहीं है",
         "remove_memory_reason_policy": "इस क्रू की सुरक्षा नीति Kiro खाते में मेमोरी की अनुमति नहीं देती",

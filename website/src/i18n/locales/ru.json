@@ -21085,6 +21085,8 @@
         "remove_memory_deleting": "Удаление её памяти из твоей учётной записи Kiro…",
         "remove_memory_failed_none": "Ни одно удаление не подтверждено. Проверь в Kiro Files, остались ли записи, которые ты хочешь удалить.",
         "remove_memory_failed_partial": "Удаление некоторых записей подтверждено. Проверь в Kiro Files, остались ли записи, которые ты хочешь удалить.",
+        "remove_memory_failed_not_removed": "Эта команда не удалена.",
+        "remove_memory_failed_not_deleted": "Эта команда не удалена.",
         "remove_memory_reason_unreachable": "От команды не получен ответ",
         "remove_memory_reason_sign_in": "Эта команда не вошла в Kiro",
         "remove_memory_reason_policy": "Политика безопасности этой команды не разрешает хранить память в учётной записи Kiro",

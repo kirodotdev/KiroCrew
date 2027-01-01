@@ -19663,6 +19663,8 @@
         "remove_memory_deleting": "正在从你的 Kiro 账户中删除它的记忆…",
         "remove_memory_failed_none": "尚未确认删除了任何记忆。请在 Kiro Files 中检查是否还有你想删除的记忆。",
         "remove_memory_failed_partial": "已确认删除了部分记忆。请在 Kiro Files 中检查是否还有你想删除的记忆。",
+        "remove_memory_failed_not_removed": "此 Crew 未被移除。",
+        "remove_memory_failed_not_deleted": "此 Crew 未被删除。",
         "remove_memory_reason_unreachable": "未收到此 Crew 的回复",
         "remove_memory_reason_sign_in": "此 Crew 未登录 Kiro",
         "remove_memory_reason_policy": "此 Crew 的安全策略不允许在 Kiro 账户中保存记忆",

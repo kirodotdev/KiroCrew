@@ -20137,6 +20137,8 @@
         "remove_memory_deleting": "তোমার Kiro অ্যাকাউন্ট থেকে এর মেমোরি মুছে ফেলা হচ্ছে…",
         "remove_memory_failed_none": "কোনো মেমোরি মোছার নিশ্চিত খবর পাওয়া যায়নি। তুমি মুছতে চাও এমন কোনো মেমোরি বাকি আছে কি না Kiro Files-এ দেখো।",
         "remove_memory_failed_partial": "কয়েকটি মেমোরি মোছার নিশ্চিত খবর পাওয়া গেছে। তুমি মুছতে চাও এমন কোনো মেমোরি বাকি আছে কি না Kiro Files-এ দেখো।",
+        "remove_memory_failed_not_removed": "এই ক্রু সরানো হয়নি।",
+        "remove_memory_failed_not_deleted": "এই ক্রু মুছে ফেলা হয়নি।",
         "remove_memory_reason_unreachable": "এই ক্রুর কোনো উত্তর পাওয়া যায়নি",
         "remove_memory_reason_sign_in": "এই ক্রু Kiro-তে সাইন ইন করা নেই",
         "remove_memory_reason_policy": "এই ক্রুর নিরাপত্তা নীতি Kiro অ্যাকাউন্টে মেমোরি রাখার অনুমতি দেয় না",

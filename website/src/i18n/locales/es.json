@@ -20611,6 +20611,8 @@
         "remove_memory_deleting": "Eliminando su memoria de tu cuenta de Kiro…",
         "remove_memory_failed_none": "No se confirmó ninguna eliminación. Revisa Kiro Files por si aún quieres borrar alguna memoria.",
         "remove_memory_failed_partial": "Se confirmaron algunas eliminaciones. Revisa Kiro Files por si aún quieres borrar alguna memoria.",
+        "remove_memory_failed_not_removed": "Este crew no se quitó.",
+        "remove_memory_failed_not_deleted": "Este crew no se eliminó.",
         "remove_memory_reason_unreachable": "No se recibió respuesta de este crew",
         "remove_memory_reason_sign_in": "Este crew no ha iniciado sesión en Kiro",
         "remove_memory_reason_policy": "La política de seguridad de este crew no permite memoria en la cuenta de Kiro",

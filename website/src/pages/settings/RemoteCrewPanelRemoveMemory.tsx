@@ -189,7 +189,10 @@ export function RemoveMemoryChoiceField({
           askAgent
           className="mt-1.5"
           title={eraseReasonText(failure.reason)}
-          message={eraseFailureText(failure)}
+          // The crew's own state first: a reader must not wonder whether it is gone.
+          message={`${crewDeleted
+            ? i18nT('pages.settings.remoteCrewPanel.remove_memory_failed_not_deleted')
+            : i18nT('pages.settings.remoteCrewPanel.remove_memory_failed_not_removed')} ${eraseFailureText(failure)}`}
         />
       )}
     </div>
