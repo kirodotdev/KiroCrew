@@ -959,6 +959,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.batch_guard", "note_refined"),
         ("kiro_crew.acp.batch_guard", "screen_approval"),
         ("kiro_crew.acp.batch_guard_tokens", "_pieces"),
+        ("kiro_crew.dashboard.handlers.work_ledger_worker", "_report"),
+        ("kiro_crew.dashboard.session_control_replay", "once"),
     }
 )
 
