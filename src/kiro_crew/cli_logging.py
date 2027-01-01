@@ -30,6 +30,8 @@ from kiro_crew import console_streams
 from kiro_crew.cli_log_files import (
     BOOT_LOG_GENERATIONS,
     BOOT_LOG_GENERATIONS_MAX_BYTES,
+    GATEWAY_LOG_FORMAT,
+    GatewayLogFormatter,
     _AppendOnlyLogFileHandler,
     _OwnerOnlyRotatingFileHandler,
     boot_log_dir,
@@ -891,12 +893,9 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
         return
     # No level on the handler: the loggers already gate every record, and a
     # runtime agent.log_level change moves only the logger level.
-    fh.setFormatter(
-        logging.Formatter(
-            "%(asctime)s %(levelname)s %(name)s [PID %(process)d]: %(message)s",
-            datefmt="%H:%M:%S",
-        )
-    )
+    # On the queue path the traceback is already in the message when the record
+    # gets here, so this one formatter marks the whole record on both paths.
+    fh.setFormatter(GatewayLogFormatter(GATEWAY_LOG_FORMAT, datefmt="%H:%M:%S"))
     if detached:
         # Root attach: kiro_crew records arrive once via propagation, and
         # third-party WARNINGs land formatted rather than as an unformatted
