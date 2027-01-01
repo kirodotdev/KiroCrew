@@ -470,8 +470,9 @@ a screen, the person's own included, is never stopped.
   only while a person watches or holds its page, which is closed in the last two minutes
   before the stop. After that, as after another chat's next step (`reap_ended`, below), a
   continuation of the run, the job's next run and a person who types in the job's tab begin
-  on a blank page. Nothing tells when a step of a workflow or of the task runner ends, so its
-  page keeps the browser until its window closes.
+  on a blank page. Nothing tells when any other run ends (a step of a workflow or of the task
+  runner, an app's own turn, a webhook's run), so its page keeps the browser until its window
+  closes.
 - **Sign-ins.** The full build writes every cookie of the shared profile to disk within 30
   seconds, a session-only one too. The stop does not wait for that, and a page can renew a
   sign-in until it closes: so the pages of ended runs are closed before it. A session-only

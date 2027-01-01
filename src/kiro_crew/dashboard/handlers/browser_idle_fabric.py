@@ -14,8 +14,8 @@ stop.
 The window of a sub-agent or cron run that ended does not count. Its page is closed in the last
 two minutes before the stop, so that what it did last to a sign-in is on disk too; the run's
 continuation, the job's next run and a person who types in the job's tab then begin on a blank
-page. Nothing tells when a step of a workflow or of the task runner ends, so its page keeps the
-browser until its window closes.
+page. Nothing tells when any other run ends (a step of a workflow or of the task runner, an app's
+own turn, a webhook's run), so its page keeps the browser until its window closes.
 """
 
 from __future__ import annotations
