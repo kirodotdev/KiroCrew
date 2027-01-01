@@ -131,6 +131,10 @@ def clock(monkeypatch) -> dict[str, float]:
     return at
 
 
+def _kas(tmp_path) -> AcpRuntime:
+    return AcpRuntime(work_dir=tmp_path / "ws", sandbox_mode="off", acp_backend=ACP_BACKEND_KAS)
+
+
 @pytest.fixture
 def engine(tmp_path, monkeypatch, runtime_fabric_on, clock) -> _Engine:
     home = tmp_path / "kiro"
@@ -138,8 +142,7 @@ def engine(tmp_path, monkeypatch, runtime_fabric_on, clock) -> _Engine:
     monkeypatch.delenv(sandbox_launch_mark.SANDBOX_MARKER, raising=False)
     monkeypatch.setattr(kas_record_files, "kiro_home", lambda: home)
     monkeypatch.setattr(kas_session_end_fabric, "_PAUSES", (0.0,) * 4)
-    runtime = AcpRuntime(work_dir=tmp_path / "ws", sandbox_mode="off", acp_backend=ACP_BACKEND_KAS)
-    one = _Engine(home, runtime)
+    one = _Engine(home, _kas(tmp_path))
     held = kas_record_files._held
     monkeypatch.setattr(kas_record_files, "_held", lambda sid: one.look(sid, held))
     return one
@@ -164,6 +167,11 @@ async def _sweep(engine: _Engine) -> None:
     background = SimpleNamespace(_runtime=engine.runtime, destroy=AsyncMock())
     manager = SimpleNamespace(get_bg_session=AsyncMock(return_value=background))
     await released_sessions.sweep(manager, ACP_BACKEND_KAS)
+
+
+def _asyncio_with(**own) -> SimpleNamespace:
+    """``asyncio`` for the module under test alone, some of it the test's own."""
+    return SimpleNamespace(**vars(asyncio) | own)
 
 
 def _said(caplog, module) -> list[str]:
@@ -356,6 +364,37 @@ async def test_a_caller_leaves_at_its_bound_and_the_ending_goes_on(engine, monke
 
 
 @pytest.mark.asyncio
+async def test_a_wave_of_endings_takes_one_step_at_their_files_at_a_time(engine, monkeypatch):
+    """The steps hold the interpreter lock: 64 in as many threads keep the loop from it."""
+    wave = [f"{_SID[:-1]}{n}" for n in range(6)]
+    for sid in wave:
+        engine.start(sid)
+    at_once, most, go = 0, 0, asyncio.Event()
+
+    async def to_thread(step, *args):
+        nonlocal at_once, most
+        at_once += 1
+        most = max(most, at_once)
+        await go.wait()
+        try:
+            return step(*args)
+        finally:
+            at_once -= 1
+
+    monkeypatch.setattr(kas_session_end_fabric, "asyncio", _asyncio_with(to_thread=to_thread))
+    endings = asyncio.gather(*(engine.runtime.terminate_session(sid) for sid in wave))
+    for _turn in range(9):  # each ending is at its first step now, or waits for it
+        await asyncio.sleep(0)
+
+    assert at_once == 1
+    go.set()
+    await finished(endings, "the wave")
+    assert most == 1
+    assert engine.sent == [_CLOSE] * 6
+    assert list(engine.folder.iterdir()) == []
+
+
+@pytest.mark.asyncio
 async def test_a_cancelled_caller_does_not_stop_the_ending(engine):
     record = engine.start()
     engine.answering.clear()
@@ -393,6 +432,25 @@ async def test_two_endings_of_one_session_are_one(engine, monkeypatch):
     assert removed == [_SID]
     assert gone is True
     assert kas_session_end_fabric._ENDING == {}
+
+
+@pytest.mark.asyncio
+async def test_each_engine_asked_to_end_a_session_ends_its_own(engine, tmp_path):
+    """The chat's engine, and the one a cleanup asks for the same record."""
+    engine.start()
+    second = _Engine(engine.home, _kas(tmp_path))
+    engine.answering = second.answering = asyncio.Event()
+
+    both = asyncio.gather(
+        engine.runtime.terminate_session(_SID), second.runtime.delete_session_record(_SID)
+    )
+    await async_wait_until(lambda: engine.sent == second.sent == [_CLOSE])
+    engine.answering.set()
+    await finished(both, "both callers")
+    await async_wait_until(lambda: not kas_session_end_fabric._ENDING)
+
+    assert engine.sent == second.sent == [_CLOSE]
+    assert engine.left_of() == []
 
 
 @pytest.mark.asyncio

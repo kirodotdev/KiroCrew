@@ -21,15 +21,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from kiro_crew import cpu_lane, kas_record_files, released_sessions
 from kiro_crew.edition_locks import preview_on
 from kiro_crew.kas_record_retirement import _schedule
+from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform_compat_files import open_file_for_shared_read
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 #: When the sweep may take a record over: later than an ending on its way is done with it.
 _SWEEP_AFTER_SECS = 60.0
@@ -50,6 +54,10 @@ _HELPER = b'"kirocrew-helper"'
 
 #: The endings under way, by engine (its ``id``: the task holds the engine) and session id.
 _ENDING: dict[tuple[int, str], asyncio.Task[bool]] = {}
+
+#: Held for each step at a record's files. In threads of their own the steps of 64 endings
+#: at once keep the loop from the interpreter lock for 90 ms at a time, and take longer.
+_ONE_STEP = LoopBoundLock()
 
 
 async def end(runtime: Any, session_id: str, timeout: float) -> bool | None:
@@ -75,15 +83,15 @@ async def end(runtime: Any, session_id: str, timeout: float) -> bool | None:
 
 async def _end(runtime: Any, session_id: str) -> bool:
     answer = kas_record_files.ENGINE
-    if await asyncio.to_thread(_claim, session_id):
+    if await _off_loop(_claim, session_id):
         if not await runtime.evict_session(session_id):
             return False
-        answer = await asyncio.to_thread(_remove, session_id)
+        answer = await _off_loop(_remove, session_id)
         for pause in _PAUSES:
             if answer != kas_record_files.LATER:
                 break
             await asyncio.sleep(pause)
-            answer = await asyncio.to_thread(_remove, session_id)
+            answer = await _off_loop(_remove, session_id)
     if answer == kas_record_files.ENGINE and not await runtime.delete_session_record(
         session_id, timeout=released_sessions._DELETE_TIMEOUT_SECS
     ):
@@ -92,6 +100,11 @@ async def _end(runtime: Any, session_id: str) -> bool:
     runtime._unconfirmed_teardowns.discard(session_id)
     logger.debug("the record of %s as its session ended: %s", session_id, answer)
     return answer != kas_record_files.LATER
+
+
+async def _off_loop(step: Callable[..., _T], *args: Any) -> _T:
+    async with _ONE_STEP:
+        return await asyncio.to_thread(step, *args)
 
 
 def _claim(session_id: str) -> bool:
