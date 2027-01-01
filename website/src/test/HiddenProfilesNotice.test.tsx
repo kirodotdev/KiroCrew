@@ -165,7 +165,6 @@ describe('the landed sign-in notice', () => {
     await act(async () => { finish({ status: 'authorized', provider: 'Enterprise', hidden_profiles: hidden }) })
     await waitFor(() => expect(screen.queryByTestId('kiro-sign-in-dialog')).not.toBeInTheDocument())
     expect(screen.getByTestId('kiro-sign-in-summary')).toBeInTheDocument()
-    expect(screen.queryByTestId('kas-login-hidden-profiles')).not.toBeInTheDocument()
     if (hidden) expectNotice(hidden)
     else expect(screen.queryByTestId('hidden-profiles-notice')).not.toBeInTheDocument()
   })

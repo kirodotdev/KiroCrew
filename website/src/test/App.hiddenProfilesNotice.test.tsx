@@ -24,6 +24,7 @@ vi.mock('../pages/ArtifactDetailPage', () => ({ default: () => <div data-testid=
 import App from '../App'
 import { setHiddenProfiles } from '../lib/hiddenProfilesNotice'
 import { renderWithProviders } from './helpers'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 
 beforeEach(() => {
   localStorage.clear()
@@ -44,7 +45,8 @@ describe('the notice about hidden Kiro profiles', () => {
     onTestFinished(() => window.history.replaceState(null, '', original))
     // App pop-outs receive app-space routes from their /popout/app router basename.
     renderWithProviders(<App />, { route: route.replace(/^\/popout\/app(?=\/)/, '') })
-    await screen.findByTestId('page')
+    // The page mounts only once the route's lazy chunk has loaded.
+    await screen.findByTestId('page', undefined, LAZY_ROUTE_CHUNK)
     expect(screen.queryByTestId('hidden-profiles-notice')).not.toBeInTheDocument()
 
     act(() => setHiddenProfiles(2))

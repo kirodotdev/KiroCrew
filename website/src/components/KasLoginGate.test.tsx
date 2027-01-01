@@ -628,7 +628,7 @@ describe('KasLoginGate', () => {
     renderWithProviders(<KiroSignInFlow onSignedIn={onSignedIn} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Continue with AWS Builder ID' }))
     await waitFor(() => expect(onSignedIn).toHaveBeenCalledTimes(1))
-    expect(screen.queryByTestId('kas-login-hidden-profiles')).toBeNull()
+    expect(screen.queryByTestId('hidden-profiles-notice')).toBeNull()
   })
 
   it('company SSO form remembers the URL and region of a sign-in that succeeded', async () => {
