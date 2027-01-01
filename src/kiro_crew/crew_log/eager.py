@@ -728,7 +728,9 @@ def _await_wake() -> "_Wake | None":
         _stopping.wait(_POLL_SECONDS)
         return None
     try:
-        taken = pending.get(timeout=_POLL_SECONDS)
+        # With the fabric on nothing is polled for: an append and a stop both put something
+        # on the queue.
+        taken = pending.get(timeout=None if runtime_fabric_on() else _POLL_SECONDS)
     except queue.Empty:
         return None
     if taken is _STOP_SENTINEL:

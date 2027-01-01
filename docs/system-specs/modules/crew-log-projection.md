@@ -1150,7 +1150,9 @@ not the fold, and not the frame. `emit`'s append job calls
 `emit_state._note_eager`) after the append
 returns, and EVERY committed type wakes: `status` and `class` read the whole
 vocabulary, so a type filter would pass everything and cost a lookup to say so. One
-daemon thread drains the queue and coalesces a burst to one fold per (unit, fold).
+daemon thread drains the queue and coalesces a burst to one fold per (unit, fold). With
+the runtime fabric on it sleeps until an append or a stop puts something on the queue, and
+wakes on no timer.
 `_WAKE_TYPES` is the set of the slot folds' types plus the closer, and
 `test_the_slot_wake_types_cover_every_eager_slot_folds_types` derives it from the
 registry so a slot fold's type is named where a reader finds it.
