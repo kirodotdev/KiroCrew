@@ -1013,6 +1013,16 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.agent_sdk.mcp_problems", "TurnMcpStatesReader.__call__"),
         ("kiro_crew.context_assembly.mcp_servers", "_block"),
         ("kiro_crew.metrics.schema", "validate_attrs"),
+        ("kiro_crew.apps.dev_mode", "_watch_loop"),
+        ("kiro_crew.dashboard.handlers.terminal", "api_terminal_ws"),
+        ("kiro_crew.dashboard.handlers.terminal", "poll_terminal_titles"),
+        ("kiro_crew.dashboard.websocket_hub", "WebSocketHub.register_ws"),
+        ("kiro_crew.diag.threads", "_Probe._run"),
+        ("kiro_crew.diag.threads", "_Probe.stop"),
+        ("kiro_crew.diag.threads", "_distribution"),
+        ("kiro_crew.diag.threads", "ledger_now"),
+        ("kiro_crew.diag.threads", "sample"),
+        ("kiro_crew.subprocess_pool.executor", "SubprocessPoolExecutor._reap"),
     }
 )
 
