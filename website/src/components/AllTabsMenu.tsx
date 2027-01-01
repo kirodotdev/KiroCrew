@@ -107,8 +107,9 @@ export function AllTabsMenu({ groups, currentId, onSelect, label, onCloseRow, cl
     return keepRowInMenuView(contentEl, () => rowEls.current.get(currentId))
   }, [open, currentId, contentEl])
 
+  // Non-modal when rows can close: a confirm that close raises then takes focus and dismisses the menu, where a modal menu's focus trap would pull focus back off the dialog.
   return (
-    <DropdownMenu open={open} onOpenChange={handleOpenChange} guideScope={guideScope} guideProbe={guideProbe}>
+    <DropdownMenu open={open} onOpenChange={handleOpenChange} modal={onCloseRow ? false : undefined} guideScope={guideScope} guideProbe={guideProbe}>
       <DropdownMenuTrigger asChild ref={triggerRef} onPointerDown={layer.rememberOpener} onKeyDown={layer.rememberOpener} onClick={layer.rememberOpener}>
         {trigger ?? (
         <IconButton
@@ -223,17 +224,16 @@ function GroupRows({ group, separatorBefore, currentId, onSelect, onCloseRow, cl
             </span>
             {row.badge}
             {closable && (
-              <button
-                type="button"
+              <IconButton
                 tabIndex={-1}
                 data-testid="all-tabs-close-row"
                 aria-label={closeLabel}
                 title={closeLabel}
                 onClick={(e) => { e.stopPropagation(); closeRow() }}
-                className="shrink-0 flex items-center justify-center w-[18px] h-[18px] rounded-full bg-transparent border-none cursor-pointer text-muted hover:text-text hover:bg-bg-hover opacity-0 group-hover:opacity-70 group-focus:opacity-70 focus-visible:opacity-70 [@media(hover:none)]:opacity-70"
+                className="shrink-0 flex items-center justify-center w-[18px] h-[18px] rounded-full p-0 text-muted hover:text-text hover:bg-bg-hover opacity-0 group-hover:opacity-70 group-focus:opacity-70 focus-visible:opacity-70 [@media(hover:none)]:opacity-70"
               >
                 <X size={12} aria-hidden="true" />
-              </button>
+              </IconButton>
             )}
             <span className={ALL_TABS_MARK_SLOT_CLASS}>
               {current ? <Check size={13} className="text-accent" aria-hidden="true" /> : null}
