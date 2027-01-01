@@ -228,11 +228,21 @@ def test_the_digests_are_salted(memory, monkeypatch) -> None:
     ask(TEXT)
     first = held(memory)
     memory._young.clear()
-    monkeypatch.setattr(memory, "_KEY", bytes(32))
+    monkeypatch.setattr(memory, "_KEYS", ("a" * 32, "b" * 32))
     ask(TEXT)
     assert len(first) == len(held(memory)) == 1
     assert not first & held(memory)
-    assert {len(digest) for digest in first | held(memory)} == {16}
+    for digest in first | held(memory):
+        assert digest >> 64 != digest & memory._HALF, "the two halves are two hashes"
+
+
+def test_texts_of_the_same_bytes_have_two_digests(memory) -> None:
+    """The interpreter hashes the bytes a text is held in, and those of two Latin letters are
+    those of one wider character."""
+    letters = "ab"
+    wide = letters.encode().decode(f"utf-16-{sys.byteorder[0]}e")
+    assert hash(letters) == hash(wide) and letters != wide
+    assert memory._digest(letters) != memory._digest(wide)
 
 
 # -- Where nothing is looked up or kept
