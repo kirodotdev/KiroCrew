@@ -1,5 +1,6 @@
 ---
 title: "@ picker extra folders: offer a notes folder's files in a project's chats"
+summary: "Nothing built on main; it changes no code. Proposes `files.picker_extra_roots` (a project folder to up to two extra folders) and an `extra_roots=1` flag only the `@` picker sends, so a project's chats can pick files from a notes folder served from ready name indexes, for part of [#7837](https://github.com/kirodotdev/KiroCrew/issues/7837)."
 status: draft
 author: donivatamazondotcom
 created: 2026-12-25
