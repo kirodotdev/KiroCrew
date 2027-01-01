@@ -83,8 +83,7 @@ class _World:
             when, _order, happen = heapq.heappop(self._due)
             self.now = max(self.now, when)
             happen()
-        if not woken():
-            self.now = max(end, self._lock_free_at)
+        self.now = max(self.now if woken() else end, self._lock_free_at)
 
     def _look(self, secs: float) -> None:
         self.looks.append(round(self.elapsed, 6))
@@ -380,17 +379,28 @@ def test_a_standing_loop_is_recorded_at_rest_as_at_the_full_rate(
     either rate records it as the call returns.
     """
     for begin in (2.0 + 0.01 * step for step in range(50)):
-        stalls = []
+        stalls, longest = [], []
         for work in (_page, lambda _world: None):
             world = make_world()
             work(world)
             stand(world, begin, secs)
             stalls.append(world.run(begin + secs + 1.0).stalls)
+            longest.append(max(ms for _at, ms in world.probe._readings))
         at_work, at_rest = stalls
         assert len(at_rest) <= 1
         assert all(drift >= 999.9 for _when, drift in at_rest)
+        assert longest[0] - 500.0 <= longest[1] <= longest[0] + 20.0, (begin, longest)
         for when, _drift in at_work:
             assert at_rest and at_rest[0][0] <= when + FULL + 1e-6, (begin, at_work, at_rest)
+
+
+def test_a_call_that_takes_the_lock_as_work_begins_is_recorded_and_read(make_world) -> None:
+    world = make_world()
+    world.hold_lock(10.2, 2.0)
+    world.at(10.2, lambda: _page(world))
+    world.run(13.0)
+    assert [round(drift / 1000.0, 1) for _when, drift in world.stalls] == [2.2]
+    assert max(ms for _at, ms in world.probe._readings) > 1500.0
 
 
 def test_a_loop_blocked_for_two_seconds_is_recorded_once_and_again_the_next_time(
