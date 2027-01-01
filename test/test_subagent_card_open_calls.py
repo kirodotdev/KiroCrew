@@ -337,6 +337,94 @@ async def test_a_call_an_earlier_prompt_left_open_gets_no_row_at_the_end() -> No
 
 
 @pytest.mark.asyncio
+async def test_a_native_childs_request_under_an_open_calls_id_changes_nothing_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = ManualClock()
+    clock.install(monkeypatch, card_tool_results)
+    info = SubagentInfo(id="oc-child-id", task="t", memory_mode="temporary")
+    manager = SimpleNamespace(_fire_event=AsyncMock())
+    info._card_calls = card = card_tool_results.CardCalls(object())
+    parent = _call("tc-1", title="Run", tool_input="ls -la")
+    SubagentManager._note_tool_dispatch(info, parent)
+    card.note_call(parent)
+    clock.advance(3.0)
+    # A native child asks under the parent's id: its details and its approval are not the parent's.
+    child = LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        tool_call_id="tc-1",
+        title="Write",
+        tool_input="echo secret > out.txt",
+        sub_session_id="child-1",
+    )
+    SubagentManager._note_tool_dispatch(info, child)
+    card.note_call(child)
+    card.settled(child, approved=True)
+    clock.advance(1.0)
+
+    await card_tool_results.close_open_calls(manager, info)
+
+    (row,) = info.tool_calls
+    assert (row["tool"], row["input"], row["duration_ms"]) == ("Run", "ls -la", 4000)
+
+
+@pytest.mark.asyncio
+async def test_a_call_id_the_next_prompt_reuses_starts_its_call_afresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = ManualClock()
+    clock.install(monkeypatch, card_tool_results)
+    info = SubagentInfo(id="oc-reused-id", task="t", memory_mode="temporary")
+    manager = SimpleNamespace(_fire_event=AsyncMock())
+    info._card_calls = card = card_tool_results.CardCalls(object())
+    SubagentManager._clear_tool_dispatch(info)
+    first = _call("tc-1", title="Run", tool_input="first prompt")
+    SubagentManager._note_tool_dispatch(info, first)
+    card.note_call(first)
+    # A progress result of the first prompt's call, held for a terminal one that never comes.
+    await card.finish(manager, info, _result("tc-1", tool_output="progress of the first prompt"))
+    clock.advance(5.0)
+    SubagentManager._clear_tool_dispatch(info)  # the next prompt starts with nothing in flight
+    second = _call("tc-1", title="Search", tool_input="second prompt")
+    SubagentManager._note_tool_dispatch(info, second)
+    card.note_call(second)
+    clock.advance(1.0)
+
+    await card_tool_results.close_open_calls(manager, info)
+
+    (row,) = info.tool_calls
+    assert (row["tool"], row["input"], row["duration_ms"]) == ("Search", "second prompt", 1000)
+    assert "output" not in row
+
+
+@pytest.mark.asyncio
+async def test_a_second_tool_call_frame_for_an_id_starts_its_call_afresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A harness that announces one call twice: the row is the second announcement's.
+    clock = ManualClock()
+    clock.install(monkeypatch, card_tool_results)
+    info = SubagentInfo(id="oc-twice", task="t", memory_mode="temporary")
+    manager = SimpleNamespace(_fire_event=AsyncMock())
+    info._card_calls = card = card_tool_results.CardCalls(object())
+    first = _call("tc-1", title="Run", tool_input="attempt one")
+    SubagentManager._note_tool_dispatch(info, first)
+    card.note_call(first)
+    await card.finish(manager, info, _result("tc-1", tool_output="half way"))
+    clock.advance(5.0)
+    second = _call("tc-1", title="Run", tool_input="attempt two")
+    SubagentManager._note_tool_dispatch(info, second)
+    card.note_call(second)
+    clock.advance(1.0)
+
+    await card_tool_results.close_open_calls(manager, info)
+
+    (row,) = info.tool_calls
+    assert (row["input"], row["duration_ms"]) == ("attempt two", 1000)
+    assert "output" not in row
+
+
+@pytest.mark.asyncio
 async def test_a_run_handed_to_its_recovery_closes_no_call() -> None:
     info = SubagentInfo(id="oc-recovery", task="t", memory_mode="temporary")
     manager = SimpleNamespace(_fire_event=AsyncMock())

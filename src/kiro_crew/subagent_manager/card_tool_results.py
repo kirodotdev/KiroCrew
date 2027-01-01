@@ -51,7 +51,11 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.agent_sdk.capabilities import capabilities_of
-from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_TOOL_RESULT, TERMINAL_TOOL_STATUSES
+from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    EVENT_TOOL_CALL,
+    EVENT_TOOL_RESULT,
+    TERMINAL_TOOL_STATUSES,
+)
 from kiro_crew.hook_output import bounded_hook_output, join_dropped_output
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.subagent_manager.card_tool_titles import (
@@ -168,10 +172,19 @@ class CardToolResults:
     def note_call(self, event: Any) -> None:
         """Remember a call a ``tool_call`` or permission request names, its clock started."""
         call_id = event.tool_call_id or ""
-        if not call_id or len(call_id) > MAX_CALL_ID_CHARS:
+        # A native child's request lends nothing to the run's own rows, also under the
+        # id of a call of the run's own (``output_of``).
+        if (
+            not call_id
+            or len(call_id) > MAX_CALL_ID_CHARS
+            or bool(getattr(event, "sub_session_id", ""))
+        ):
             return
         call = self._calls.get(call_id)
-        if call is None:
+        # A ``tool_call`` frame starts its call afresh: the id of a call an earlier prompt
+        # left open comes round again with nothing of that call's, and a call a harness
+        # announces twice runs from its second announcement.
+        if call is None or event.kind == EVENT_TOOL_CALL:
             call = self._calls[call_id] = _Call(started=time.monotonic())
             if len(self._calls) > MAX_LISTED_CALLS:
                 del self._calls[next(iter(self._calls))]
@@ -186,7 +199,7 @@ class CardToolResults:
     def settled(self, event: Any, approved: bool) -> None:
         """Restart a gated call's clock at its approval: it runs from there."""
         call = self._calls.get(event.tool_call_id or "")
-        if approved and call is not None:
+        if approved and call is not None and not getattr(event, "sub_session_id", ""):
             call.started = time.monotonic()
 
     async def finish(self, manager: Any, info: Any, event: Any, terminal: bool) -> None:
