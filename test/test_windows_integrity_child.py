@@ -1,6 +1,8 @@
+import ctypes
 import itertools
 import os
 import secrets
+import sys
 import types
 
 import pytest
@@ -15,7 +17,10 @@ import windows_integrity_probe as ops  # noqa: E402
 from kiro_crew import sandbox_windows_launcher as launcher  # noqa: E402
 from kiro_crew.mcp_gateway import transport  # noqa: E402
 
-pytestmark = pytest.mark.timeout(180)
+pytestmark = [
+    pytest.mark.timeout(180),
+    pytest.mark.xdist_group(name="windows_integrity_children"),
+]
 
 READ_WRITE = ops.GENERIC_READ | ops.GENERIC_WRITE
 BELOW_MEDIUM = ("low", "untrusted", "appcontainer", "restricted")
@@ -38,7 +43,7 @@ FORBIDDEN_THREAD_RIGHTS = {
 }
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def owner_only_pipe():
     handles = []
 
@@ -50,6 +55,24 @@ def owner_only_pipe():
     yield make
     for handle in handles:
         _winapi.CloseHandle(handle)
+
+
+@pytest.fixture(scope="module")
+def measured(owner_only_pipe):
+    results = {}
+
+    def measure(kind):
+        if kind not in results:
+            accesses = (READ_WRITE,) if kind == "caller" else (READ_WRITE, ops.GENERIC_WRITE)
+            steps = [{"op": "whoami"}] + [
+                {"op": "open_pipe", "name": owner_only_pipe(), "access": access}
+                for access in accesses
+            ]
+            facts, *opened = wic.probe(kind, steps)
+            results[kind] = facts, opened
+        return results[kind]
+
+    return measure
 
 
 CALLER = ops.whoami()
@@ -151,6 +174,12 @@ def test_the_dacl_of_a_file_reads_back_as_sddl(tmp_path):
     target.write_bytes(b"")
 
     assert wic._dacl_sddl(target).startswith("D:")
+
+
+def test_the_precheck_reads_the_dacl_of_the_runtime_dll_the_interpreter_loaded(monkeypatch):
+    monkeypatch.setattr(sys, "dllhandle", ctypes.WinDLL("kernel32")._handle)
+
+    assert wic.interpreter_dll().name.lower() == "kernel32.dll"
 
 
 def test_a_silent_dll_not_found_skips_only_when_app_packages_cannot_read_the_dll():
@@ -285,28 +314,25 @@ def test_a_child_is_in_its_kill_on_close_job_from_creation(monkeypatch, kind, cr
 
 
 @pytest.mark.parametrize("kind", wic.KINDS)
-def test_each_child_runs_with_the_token_it_was_asked_for(kind):
+def test_each_child_runs_with_the_token_it_was_asked_for(kind, measured):
     _skip_a_blocked_app_container(kind)
-    (facts,) = wic.probe(kind, [{"op": "whoami"}])
+    facts, _ = measured(kind)
 
     assert (facts["rid"], facts["app_container"], facts["restricted"]) == EXPECTED_LEVEL[kind]
 
 
-def test_a_child_with_the_callers_token_opens_the_owner_only_gateway_pipe(owner_only_pipe):
-    steps = [{"op": "open_pipe", "name": owner_only_pipe(), "access": READ_WRITE}]
+def test_a_child_with_the_callers_token_opens_the_owner_only_gateway_pipe(measured):
+    _, opened = measured("caller")
 
-    assert wic.probe("caller", steps) == [0]
+    assert opened == [0]
 
 
 @pytest.mark.parametrize("kind", BELOW_MEDIUM)
-def test_no_child_below_medium_opens_the_owner_only_gateway_pipe_for_writing(kind, owner_only_pipe):
+def test_no_child_below_medium_opens_the_owner_only_gateway_pipe_for_writing(kind, measured):
     _skip_a_blocked_app_container(kind)
-    steps = [
-        {"op": "open_pipe", "name": owner_only_pipe(), "access": access}
-        for access in (READ_WRITE, ops.GENERIC_WRITE)
-    ]
+    _, opened = measured(kind)
 
-    assert wic.probe(kind, steps) == [ops.ERROR_ACCESS_DENIED] * len(steps)
+    assert opened == [ops.ERROR_ACCESS_DENIED] * 2
 
 
 def _process_steps(pid, rights):
@@ -366,8 +392,8 @@ def test_a_low_process_cannot_start_a_child_under_a_hardened_process():
     assert under_sibling == {"stage": "create", "error": 0, "exit": 7}
 
 
-def test_a_low_child_reads_the_owner_and_level_of_the_callers_token():
-    (caller,) = wic.probe("caller", [{"op": "whoami"}])
+def test_a_low_child_reads_the_owner_and_level_of_the_callers_token(measured):
+    caller, _ = measured("caller")
     if caller["rid"] > wic.MEDIUM_RID:
         pytest.skip("measured with a Medium caller only, an elevated caller is unmeasured")
 

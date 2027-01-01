@@ -474,8 +474,14 @@ def grants_app_packages(sddl):
 
 
 def interpreter_dll():
-    major, minor = sys.version_info[:2]
-    return Path(interpreter()).with_name(f"python{major}{minor}.dll")
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    file_name = kernel32.GetModuleFileNameW
+    file_name.restype = W.DWORD
+    file_name.argtypes = [W.HMODULE, W.LPWSTR, W.DWORD]
+    buffer = ctypes.create_unicode_buffer(_MAX_COMMAND_LINE)
+    if not file_name(sys.dllhandle, buffer, len(buffer)):
+        _fail("GetModuleFileNameW")
+    return Path(buffer.value)
 
 
 def appcontainer_verdict(code, lines, dll, sddl):
