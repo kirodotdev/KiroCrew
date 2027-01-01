@@ -7252,6 +7252,7 @@
       "select_the_only_one_app": "이 목록에 하나뿐인 앱 ‘{{name}}’의 ⋯ 메뉴를 여세요. 메뉴를 열면 가이드가 계속됩니다."
     },
     "changeCards": {
+      "card_load_failed": "이 카드를 불러오지 못했습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요.",
       "added": "추가됨",
       "apply_fallback": "적용",
       "becomes": "변경 후",

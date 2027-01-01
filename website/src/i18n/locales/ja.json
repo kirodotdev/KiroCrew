@@ -7252,6 +7252,7 @@
       "select_the_only_one_app": "この一覧で唯一のアプリ「{{name}}」の ⋯ メニューを開いてください。メニューを開くとガイドが続きます。"
     },
     "changeCards": {
+      "card_load_failed": "このカードを読み込めませんでした。ゲートウェイへの接続を確認してから、もう一度お試しください。",
       "added": "追加",
       "apply_fallback": "適用",
       "becomes": "変更後",

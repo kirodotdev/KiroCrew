@@ -7522,6 +7522,7 @@
       "select_the_only_one_app": "Ouvre le menu ⋯ de « {{name}} », la seule app de cette liste. Le guide continue dès que son menu est ouvert."
     },
     "changeCards": {
+      "card_load_failed": "Impossible de charger cette carte. Vérifie la connexion à la passerelle, puis réessaie.",
       "added": "Ajouté",
       "apply_fallback": "Appliquer",
       "becomes": "devient",

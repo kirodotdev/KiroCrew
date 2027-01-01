@@ -7252,6 +7252,7 @@
       "select_the_only_one_app": "打开“{{name}}”卡片上的 ⋯ 菜单，这个列表里只有它一个应用。菜单打开后指引会继续。"
     },
     "changeCards": {
+      "card_load_failed": "无法加载此卡片。请检查与网关的连接，然后重试。",
       "added": "已添加",
       "apply_fallback": "应用",
       "becomes": "改为",
