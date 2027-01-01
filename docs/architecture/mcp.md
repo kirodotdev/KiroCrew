@@ -9984,7 +9984,9 @@ call's first step, so a call the loop refuses never holds a reader, and each ste
 is done. An idle step-pool thread keeps no reference to the call it last ran, so a
 finished read's body is freed. A cancel drops a read that has not started; one that
 started runs to its end and its answer is dropped. The revert's write runs in the
-step that sees the read done, so a revert cancelled during its read writes nothing.
+step that sees the read done, so a revert cancelled during its read writes nothing;
+from the moment that step begins the write the revert reports `committed()`, so a
+cancel that lands during it is too late and the call is answered and audited as it ran.
 The loop registers it
 and runs the deferred's short `step()` whenever its `due_at()` has passed. On
 POSIX the loop sleeps until the soonest `due_at()`, at most 1 s and at least
@@ -10012,7 +10014,8 @@ gateway delays other steps
 and nothing else. `notifications/cancelled` for a parked call drops it with no
 response and runs its `cancel()` hook (the countdown card is retired, the
 question card withdrawn); a cancel that lands mid-step discards that step's
-result. Cancel hooks run with the call's caller identity and tenant nonce installed,
+result, unless the call's `DeferredTool.committed()` says the step began a write
+a cancel cannot take back, when the call is settled as it ran. Cancel hooks run with the call's caller identity and tenant nonce installed,
 and the parked table is bounded by `DEFERRED_PARKED_MAX` (off, main's 64); overflow is cancelled,
 SEL-audited as `failed`, and answered with a retryable `-32000` busy error.
 

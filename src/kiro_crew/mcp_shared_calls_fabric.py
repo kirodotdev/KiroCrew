@@ -128,6 +128,9 @@ class OnStepPool(DeferredTool):
         # Not run yet: nothing was done, so the caller may retry.
         return None
 
+    def committed(self) -> bool:
+        return self._inner is not None and self._inner.committed()
+
     def on_settled(self, text: str) -> None:
         if self._inner is not None:
             self._inner.on_settled(text)

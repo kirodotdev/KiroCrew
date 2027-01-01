@@ -130,6 +130,52 @@ def test_a_deferred_call_carries_on_as_its_own_steps():
     assert inner.steps == 2 and inner.settled == ["settled 3"]
 
 
+def test_the_wrapper_hands_on_every_hook_a_call_can_define():
+    hooks = {name for name, hook in vars(DeferredTool).items() if callable(hook)}
+    assert {name for name in hooks if name[0] != "_"} <= set(vars(OnStepPool))
+
+
+class _Write(DeferredTool):
+    """A call whose own step writes (``artifact_revert``), held while it does."""
+
+    def __init__(self) -> None:
+        self.writing, self.go = threading.Event(), threading.Event()
+
+    def due_at(self) -> float:
+        return 0.0
+
+    def step(self) -> str:
+        self.writing.set()
+        assert self.go.wait(FALLBACK_TIMEOUT_SECS), "go was never set"
+        return "wrote"
+
+    def committed(self) -> bool:
+        return self.writing.is_set()
+
+
+def test_a_call_cancelled_while_its_step_writes_is_answered_as_it_ran(monkeypatch):
+    write = _Write()
+    harness = _LoopHarness(
+        monkeypatch,
+        lambda name, args: write if name == "write" else name,
+        loop_kwargs={"offload_calls": True},
+    )
+    try:
+        harness.send(_call(1, "write", "dashboard:chat-1-w", {}))
+        assert write.writing.wait(FALLBACK_TIMEOUT_SECS)
+        cancel = {"method": "notifications/cancelled", "params": {"requestId": 1}}
+        harness.send({"jsonrpc": "2.0", **cancel})
+        # Another session's later call is answered once the loop has read the cancel.
+        harness.send(_call(2, "other", "dashboard:chat-2-o", {}))
+        assert harness.wait_for(lambda: any(r[0] == 2 for r in harness.responses))
+        write.go.set()
+        assert harness.wait_for(lambda: any(r[0] == 1 for r in harness.responses))
+    finally:
+        write.go.set()
+        harness.close()
+    assert [_text(r[1]) for r in harness.responses if r[0] == 1] == ["wrote"]
+
+
 def test_a_call_not_run_yet_is_safe_to_retry_when_abandoned():
     ran: list[int] = []
     call = OnStepPool(lambda: ran.append(1) or "x")
