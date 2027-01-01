@@ -354,6 +354,19 @@ def test_a_local_model_slower_than_the_text_wait_is_not_asked_to_pick_or_check(
             assert result == expected and page.calls == expected_calls
 
 
+@pytest.mark.parametrize("measured_ms", [100.0, 5000.0], ids=["faster", "slower"])
+def test_a_measured_median_never_lowers_the_preset_median(seam, tmp_path, monkeypatch, measured_ms):
+    from kiro_crew.decisions import prompt_fit
+
+    preset = _local_preset(seam, monkeypatch, "strands-decider-2b")
+    monkeypatch.setattr(prompt_fit, "typical_ms", lambda *a, **k: measured_ms)
+    caps = decide_mod.capabilities()
+    assert caps.latency_ms == max(round(preset.p50_secs * 1000), round(measured_ms))
+    sent = len(seam.provider.calls)
+    _run("click", {"ref": "e1"}, _ctx(FakePage(), tmp=tmp_path))
+    assert len(seam.provider.calls) == sent
+
+
 @pytest.mark.parametrize("preset_id", ["plumb-4b", "strands-decider-2b", "laya"])
 def test_reflex_still_asks_a_slow_local_model_and_waits_by_its_median(seam, monkeypatch, preset_id):
     """The probe ``reflex`` shares stays armed, and its wait is three times the
@@ -539,6 +552,37 @@ def test_a_long_page_pick_cuts_its_options_and_keeps_its_whole_outline(seam, tmp
     assert 0 < len(questions[0].options) < len(untrimmed[0].options)
     assert set(questions[0].options) == set(state["pick_options"])
     assert [q.id for q in questions[1:]] == ["present", "error_shown", "not_found", "bot_check"]
+
+
+@pytest.mark.parametrize(
+    "page, room, asks",
+    [
+        (FakePage, 10**9, "`page`"),
+        (_LongPage, 10**9, "`pick_options`"),
+        (_LongPage, 1500, "`pick_options`"),
+    ],
+    ids=["every-ref", "over-the-cap", "trimmed"],
+)
+def test_a_pick_asks_whether_an_offered_control_does_the_goal(
+    seam, tmp_path, monkeypatch, page, room, asks
+):
+    monkeypatch.setattr(prompt_budget, "prompt_room", lambda **kwargs: room)
+    seam.provider.calls.clear()
+    _run("click", {"target": "add the red kettle to the cart"}, _ctx(page(), tmp=tmp_path))
+    present = next(q for q in seam.provider.calls[0]["questions"] if q.id == "present")
+    assert asks in present.prompt and asks in present.true_means and asks in present.false_means
+
+
+def test_a_trimmed_pick_that_offers_no_match_is_not_located_on_a_canvas(
+    seam, tmp_path, monkeypatch
+):
+    seam.write(browser_images=True)
+    seam.provider = FakeProvider(_nothing_in_the_outline)
+    monkeypatch.setattr(prompt_budget, "prompt_room", lambda **kwargs: 1500)
+    page = _LongPage(canvases=[[0, 0, 400, 300]])
+    result = _run("click", {"target": "the red circle on the drawing"}, _ctx(page, tmp=tmp_path))
+    assert result["code"] == "needs_ref" and not page.clicked
+    assert not any(isinstance(q, Box) for c in seam.provider.calls for q in c["questions"])
 
 
 def _check_state(seam, tmp_path) -> tuple[dict, list]:

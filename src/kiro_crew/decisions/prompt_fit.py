@@ -22,6 +22,8 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
+from kiro_crew.decisions.consent import normalize_endpoint
+
 #: ASCII characters to a token; every other character counts as one. The same
 #: rough divisor ``skills.select`` and ``compaction.keep`` estimate with, and the
 #: one ``model_route`` imports from here. It is calibrated on LATIN text, which is
@@ -46,6 +48,8 @@ FIT_SPREAD = 2.0
 #: measured on a busy machine, or before the server was restarted faster, or only
 #: from shorter prompts, is measured again.
 PROBE_SECS = 60.0
+
+MODELS_KEPT = 4
 
 _clock: Callable[[], float] = time.monotonic
 _lock = threading.Lock()
@@ -210,11 +214,12 @@ def note_answer(call: Call | object | None, ms: float | None) -> None:
                 for entry in _timeouts.get(call.key, ())
                 if entry[0] > call.tokens or entry[1] <= ms
             ]
-            _timeouts[call.key] = deque(kept, maxlen=SAMPLES_KEPT)
+            window = _window(_timeouts, call.key)
+            window.clear()
+            window.extend(kept)
         if call.tokens < MIN_SAMPLE_TOKENS:
             return
-        window = _samples.setdefault(call.key, deque(maxlen=SAMPLES_KEPT))
-        window.append((call.tokens, ms, _clock()))
+        _window(_samples, call.key).append((call.tokens, ms, _clock()))
 
 
 def note_timeout(call: Call | object | None, budget_secs: float, waited_ms: float) -> None:
@@ -233,8 +238,7 @@ def note_timeout(call: Call | object | None, budget_secs: float, waited_ms: floa
     if waited_ms < TIMEOUT_REACHED * budget_ms:
         return
     with _lock:
-        window = _timeouts.setdefault(call.key, deque(maxlen=SAMPLES_KEPT))
-        window.append((call.tokens, budget_ms, _clock()))
+        _window(_timeouts, call.key).append((call.tokens, budget_ms, _clock()))
 
 
 #: Share of a call's budget a point plans its prompt to fill. The rest absorbs
@@ -245,7 +249,17 @@ ROOM_SHARE = 0.75
 
 
 def _key(provider: Any, model: str) -> tuple[str, str]:
-    return (str(getattr(provider, "endpoint", "") or ""), str(model or ""))
+    return (normalize_endpoint(getattr(provider, "endpoint", "")), str(model or ""))
+
+
+def _window(
+    store: dict[tuple[str, str], deque[tuple[int, float, float]]], key: tuple[str, str]
+) -> deque[tuple[int, float, float]]:
+    window = store.pop(key, None)
+    store[key] = window if window is not None else deque(maxlen=SAMPLES_KEPT)
+    while len(store) > MODELS_KEPT:
+        store.pop(next(iter(store)))
+    return store[key]
 
 
 def token_room(spec: Any, provider: Any, model: str, budget_secs: float) -> int | None:

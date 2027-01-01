@@ -467,11 +467,27 @@ async def keep_decision(
 
 
 def _clipped(rows: Sequence[Mapping[str, str]], limit: int) -> list[dict[str, str]]:
-    """*rows* with each snippet cut to *limit* characters."""
+    """*rows* with each snippet cut to *limit* characters, or to the next rung that
+    leaves something readable of it."""
     return [
-        {"key": as_text(row.get("key")), "snippet": cut_head(as_text(row.get("snippet")), limit)}
+        {
+            "key": as_text(row.get("key")),
+            "snippet": _readable_head(as_text(row.get("snippet")), limit),
+        }
         for row in rows
     ]
+
+
+def _readable_head(snippet: str, limit: int) -> str:
+    for size in (size for size in SNIPPET_RUNGS if size >= limit):
+        cut = cut_head(snippet, size)
+        if _readable(cut):
+            return cut
+    return snippet
+
+
+def _readable(snippet: str) -> bool:
+    return snippet != MARK and bool(snippet.replace(UNREAD, "").strip())
 
 
 def question_id(index: int) -> str:
@@ -579,7 +595,7 @@ def screen_candidates(candidates: Sequence[Mapping[str, Any]]) -> list[dict[str,
             continue
         seen.add(key)
         snippet = scrubbed(candidate.get("text", ""), MAX_SNIPPET_CHARS)
-        if snippet == MARK or not snippet.replace(UNREAD, "").strip():
+        if not _readable(snippet):
             # Nothing of it can be sent, so nothing is asked and the memory is kept.
             continue
         rows.append({"key": key, "snippet": snippet})

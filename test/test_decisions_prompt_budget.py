@@ -556,6 +556,18 @@ class TestMemoryRecall:
         assert _a_long_call_after_a_timed_out_probe(monkeypatch, *waits) is prompt_fit.SKIP
         assert waits == rooms == [budget, budget]
 
+    def test_a_snippet_the_cut_leaves_nothing_of_is_sent_at_the_next_rung(self, room, monkeypatch):
+        snippet = "x" * 64 + " the port is 8106 " * 5
+        assert mrecall.cut_head(snippet, mrecall.SNIPPET_RUNGS[0]) == mrecall.MARK
+        spy = _spy(monkeypatch, mrecall.core)
+        rows = [{"key": "m0", "snippet": snippet}, *self._rows(1)]
+        asyncio.run(mrecall.keep_decision(HUGE, rows, session_key="s"))
+        state, _, kwargs = _sent(spy)
+        assert kwargs["extra"]["prompt_trim"]
+        first, second = (row["snippet"] for row in state["candidates"])
+        assert first.startswith("x" * 64) and "port" in first
+        assert len(second) <= mrecall.SNIPPET_RUNGS[0]
+
     def test_a_short_recall_is_untouched(self, room, monkeypatch):
         room(100000)
         spy = _spy(monkeypatch, mrecall.core)

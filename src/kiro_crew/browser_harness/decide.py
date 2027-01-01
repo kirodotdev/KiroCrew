@@ -384,9 +384,18 @@ class BrowserDecisions:
         page = {"page_title": snap.title, "page": snap.outline}
         plan = pick_rungs(len(cands))
 
+        offered_present = Noul(
+            id="present",
+            prompt="Does one of the controls in `pick_options` do `goal`?",
+            true_means="One of the controls in `pick_options` does what `goal` asks.",
+            false_means="No control in `pick_options` does what `goal` asks.",
+        )
+        names = dict(candidates(shown_text(snap.nodes)))
+
         def _request(rung: int) -> tuple[dict[str, Any], list[Question]]:
             kept = _prefilter(cands, target, plan[rung])
-            asked: list[Question] = [replace(pick, options=[ref for ref, _text in kept]), *guards]
+            asks = guards if len(kept) >= len(names) else [offered_present, *guards[1:]]
+            asked: list[Question] = [replace(pick, options=[ref for ref, _text in kept]), *asks]
             return {"goal": target, **page, "pick_options": dict(kept)}, asked
 
         from kiro_crew.decisions import prompt_budget
@@ -414,9 +423,9 @@ class BrowserDecisions:
         if present > YES and not risky and choice is not None and choice.p >= PICK_P_MIN:
             ref = str(choice.value)
             # The agent reads the element's first characters; only *cands* was sent.
-            name = dict(candidates(shown_text(snap.nodes))).get(ref, "")
+            name = names.get(ref, "")
             return {"args": {"ref": ref}, "hint": {"ref": ref, "element": name, "by": "outline"}}
-        if present < NO and not risky:
+        if present < NO and not risky and len(questions[0].options) >= len(names):
             return await self._box(ctx, op, target, armed)
         return None
 

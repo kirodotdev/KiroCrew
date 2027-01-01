@@ -362,6 +362,33 @@ class TestCost:
         spec = provider_mod.get(provider_mod.PROVIDER_LOCAL)
         assert prompt_fit.begin(spec, _config().decisions.provider, "m", _boom, 1.0) is None
 
+    def test_an_endpoint_spelled_with_spaces_keeps_the_same_history(self):
+        spec = provider_mod.get(provider_mod.PROVIDER_LOCAL)
+        provider = _config().decisions.provider
+        key = (provider.endpoint, "m")
+        for _ in range(prompt_fit.SAMPLES_NEEDED):
+            prompt_fit.note_answer(prompt_fit.Call(key=key, tokens=250, alone=True), 100)
+        spaced = type("P", (), {"endpoint": f"  {provider.endpoint}\n"})()
+        assert prompt_fit.typical_ms(spec, spaced, "m") == 100
+        assert prompt_fit.token_room(spec, spaced, "m", 1.0) is not None
+        first = prompt_fit.begin(spec, provider, "m", lambda: "x", 1.0)
+        second = prompt_fit.begin(spec, spaced, "m", lambda: "x", 1.0)
+        assert (first.alone, second.alone) == (True, False)
+        prompt_fit.finish(first)
+        prompt_fit.finish(second)
+
+    def test_only_the_models_written_last_keep_their_history(self):
+        keys = [(f"http://127.0.0.1:{8100 + i}/v1", "m") for i in range(prompt_fit.MODELS_KEPT + 2)]
+        for key in keys:
+            prompt_fit.note_answer(prompt_fit.Call(key=key, tokens=250, alone=True), 100)
+            prompt_fit.note_timeout(prompt_fit.Call(key=key, tokens=250, alone=True), 1.0, 1000.0)
+        kept = keys[-prompt_fit.MODELS_KEPT :]
+        assert list(prompt_fit._samples) == kept
+        assert list(prompt_fit._timeouts) == kept
+        prompt_fit.note_answer(prompt_fit.Call(key=kept[0], tokens=250, alone=True), 100)
+        assert list(prompt_fit._samples) == [*kept[1:], kept[0]]
+        assert len(prompt_fit._samples[kept[0]]) == 2
+
     def test_non_ascii_counts_one_token_a_character(self):
         assert prompt_fit.prompt_tokens("abcd" * 10) == 10
         assert prompt_fit.prompt_tokens("字" * 10) == 10

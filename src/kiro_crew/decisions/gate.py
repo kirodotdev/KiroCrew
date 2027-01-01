@@ -1220,9 +1220,9 @@ def capabilities(config: Any | None = None) -> _provider.Capabilities | None:
 
     One spec serves every local preset, so a local model's typical answer time
     replaces the spec's ``latency_ms`` when it is slower; it never lowers it. The
-    time is the median this process measured from its own calls to that model
-    (``prompt_fit.typical_ms``), and the preset's declared median
-    (``LocalModel.p50_secs``) only until there is one.
+    time is the slower of the preset's declared median (``LocalModel.p50_secs``)
+    and the median this process measured from its own calls to that model
+    (``prompt_fit.typical_ms``), so a measurement only ever raises it.
     """
     try:
         from kiro_crew.decisions import local_models
@@ -1236,12 +1236,13 @@ def capabilities(config: Any | None = None) -> _provider.Capabilities | None:
     except Exception:
         return None
     caps = spec.capabilities()
-    if measured is not None:
-        return replace(caps, latency_ms=max(caps.latency_ms, round(measured)))
     preset = local_models.get(local_models.active_id(endpoint, model))
-    if preset is None:
-        return caps
-    return replace(caps, latency_ms=max(caps.latency_ms, round(preset.p50_secs * 1000)))
+    floors = [caps.latency_ms]
+    if preset is not None:
+        floors.append(round(preset.p50_secs * 1000))
+    if measured is not None:
+        floors.append(round(measured))
+    return replace(caps, latency_ms=max(floors))
 
 
 def _model_key(config: Any | None) -> str:
