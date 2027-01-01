@@ -619,8 +619,10 @@ went away is found at the next write, a
 keepalive included: the handler returns, an event it had not written goes back to the
 queue, and nothing is logged, since that is how each stream of a closed chat ends
 (`http_front_stream._sent`, `test_mcp_http_stream_client_gone.py`). With nothing to write
-that is up to 240 s, and what waits that long is only the handler: the socket is closed
-already, a newer GET ends it at once, and so does its session's close. A listener that
+that is up to 240 s. The socket is closed already; what waits that long is the handler and,
+since the server counts a connection until its handler ends, its place in the front's
+connection limit (`http_front_budget.py`). A newer GET ends both at once, and so does its
+session's close. A listener that
 cannot start is logged and the daemon serves stubs as before: the gateway's grant
 is then refused and its sessions keep their stub elements. The listener, its
 grants and every virtual connection end with the daemon, so a restart or a stand-down
