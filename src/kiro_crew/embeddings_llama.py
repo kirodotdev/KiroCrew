@@ -86,7 +86,7 @@ logger = logging.getLogger("kiro_crew.embeddings")
 # A/B probe (throwaway branch): callers now waiting for a model load, and the cap.
 _PROBE_LOAD_LOCK = threading.Lock()
 _PROBE_LOAD_WAITERS = [0]
-_PROBE_LOAD_CAP: int | None = None
+_PROBE_LOAD_CAP: int | None = 2
 
 
 def _trim_native_heap() -> None:
