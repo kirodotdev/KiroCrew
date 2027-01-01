@@ -2872,8 +2872,8 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
 - `shell_outer_words.py` — a second reading of a line, for a check that says yes when either
   reading does. `read_commands` ends a command's words at an unquoted `$(…)`, `<(…)`, `>(…)`
   or backtick span (#31979), and its readers depend on that. `outer_readings(command)` gives
-  the line, and each line inside a span, with every unquoted span as the word `_`
-  (`git -C $(pwd) status` gives `git -C _ status`), or `None` when they nest more than
+  the line, and each line inside a span, with every unquoted span as
+  the character `SPAN` (`git -C $(pwd) status` gives `git -C SPAN status`), or `None` when they nest more than
   eight deep. `calls_that_ask` reads both.
 - `rm_floor.py` — the recursive-force `rm` floor behind the two `local-destructive-rm-rf-*`
   catalog rows (see *Recursive-force `rm` floor* below). It imports `shell_commands.py` for

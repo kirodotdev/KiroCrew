@@ -59,17 +59,76 @@ _VERBS = frozenset(
     " send deploy apply stop restart down".split()
 )
 #: Programs whose own subcommand says what they do, so one that the shell fills in
-#: (``docker $X web``) cannot be read.
-_BY_SUBCOMMAND = frozenset(
-    "apt apt-get az brew bun cargo docker docker-compose flyctl gcloud gem glab helm heroku"
-    " kubectl launchctl netlify npm pip pip3 pnpm podman pulumi systemctl terraform tofu vercel"
-    " yarn".split()
-)
-#: A subcommand of theirs that takes one of its own (``docker compose down``).
-_GROUPS = frozenset("builder buildx compose container image network rollout system volume".split())
-#: Options of theirs that stand before it and take no value.
-_TAKES_NO_VALUE = frozenset(
-    "-D -q -y --debug --global --no-pager --quiet --silent --system --user --verbose --yes".split()
+#: (``docker $X web``) cannot be read: what each takes with a value before it, and its
+#: subcommands that take one of their own (``docker compose down``).
+_BY_SUBCOMMAND: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    name: (frozenset(values.split()), frozenset(groups.split()))
+    for names, values, groups in (
+        (
+            "docker docker-compose podman",
+            "-H --host -c --context --config -l --log-level --url --connection --tlscacert --tlscert"
+            " --tlskey -f --file -p --project-name --profile --env-file --project-directory --ansi"
+            " --progress --parallel",
+            "builder buildx compose config container context image manifest network plugin secret"
+            " service stack swarm system trust volume",
+        ),
+        (
+            "kubectl",
+            "-n --namespace --context --cluster --user --kubeconfig -s --server --token --as"
+            " --as-group --as-uid --request-timeout -v --v --cache-dir --certificate-authority"
+            " --client-certificate --client-key --tls-server-name --username --password --profile",
+            "auth certificate config rollout set",
+        ),
+        (
+            "helm",
+            "-n --namespace --kube-context --kubeconfig --registry-config"
+            " --repository-config --repository-cache --kube-apiserver --kube-token",
+            "dependency plugin registry repo",
+        ),
+        (
+            "npm pnpm yarn bun",
+            "--prefix -w --workspace --registry --userconfig --loglevel -C --dir"
+            " --filter -F --cwd --env-file --config",
+            "cache config dist-tag",
+        ),
+        (
+            "systemctl launchctl",
+            "-H --host -M --machine -t --type -p --property -n --lines -o"
+            " --output --state --root -s --signal",
+            "",
+        ),
+        (
+            "apk apt apt-get dnf yum",
+            "-o --option -c --config --config-file --repo --enablerepo"
+            " --disablerepo --installroot --releasever -x --exclude --setopt",
+            "",
+        ),
+        (
+            "brew cargo gem pip pip3 snap",
+            "--config -Z --color --manifest-path -C --python --proxy" " --log --cache-dir",
+            "services cache",
+        ),
+        ("terraform tofu pulumi", "-C --cwd -s --stack --color", "state workspace stack"),
+        (
+            "flyctl glab heroku netlify vercel",
+            "-a --app -c --config -R --repo -t --token -S --scope"
+            " --cwd -A --local-config -Q --global-config --auth --site --filter",
+            "",
+        ),
+        (
+            "az gcloud",
+            "--project --account --configuration --region --zone --format --verbosity"
+            " --impersonate-service-account --billing-project --subscription -o --output --query",
+            "",
+        ),
+    )
+    for name in names.split()
+}
+#: What ``gcloud`` and ``az`` call it, after any number of groups (``gcloud compute instances``).
+_CLOUD_DOES = re.compile(
+    r"(?:access|activate|add|build|builds|call|cat|config|connect|copy|cp|create|describe|disable|enable"
+    r"|export|get|import|invoke|info|init|list|logs?|login|ls|print|query|read|reset|restart|run|scp"
+    r"|search|set|show|ssh|start|submit|tail|test|unset|update|version|wait)(?:-[a-z-]+)?"
 )
 #: Programs whose words name files or text, so no word of theirs is a program or a subcommand
 #: (``mkdir -p build/ssh``), but for what :func:`_options_ask` reads.
@@ -549,6 +608,14 @@ class _Filled(str):
     """A word the shell fills in (``"$X"``): what it holds then is not written there."""
 
 
+class _Span(str):
+    """A word with a part that is read on its own (``$(pwd)/a``), which stands in it as ``_``."""
+
+
+def _as_word(word: str) -> str:
+    return _Span(word.replace(SPAN, "_")) if SPAN in word else word
+
+
 class _Given(_Filled):
     """A word that holds what ``xargs`` reads (``xargs -I{} sh {}``)."""
 
@@ -643,10 +710,16 @@ def _line_asks(line: str, depth: int, folder: str = "") -> bool:
     in kept in its command (``git -C $(pwd) status``)."""
     if depth > _MAX_NESTING:
         return True
-    filled = outer_readings(_folded(line))
+    here = _PWD.sub(".", _folded(line))
+    filled = outer_readings(here)
     if filled is None:
         return True
-    return any(_reading_asks(_folded(_as_switches(r, folder)), depth) for r in (line, *filled))
+    readings = dict.fromkeys((line, here, *filled))
+    return any(_reading_asks(_folded(_as_switches(r, folder)), depth) for r in readings)
+
+
+#: The folder a line runs in, as the shell writes it.
+_PWD = re.compile(r"\$\(pwd\)|`pwd`")
 
 
 def _folded(line: str) -> str:
@@ -660,7 +733,7 @@ def _reading_asks(text: str, depth: int) -> bool:
         for word in cmd.argv:
             filled = _shell_fills(word)
             read = _shell._shell_tokens(text[word.start : word.end])
-            words += map(_Filled, read) if filled else read
+            words += map(_Filled if filled else _as_word, read)
         stdin = [
             doc.body if doc.quoted else _ESCAPED_BODY.sub(r"\1", doc.body) for doc in cmd.heredocs
         ]
@@ -767,27 +840,33 @@ def _command_asks(words: list[str], stdin: list[str], fed: bool, depth: int) -> 
         return True
     if at is None or known:
         return False
-    if name in _BY_SUBCOMMAND and _hides_its_subcommand(rest):
+    if name in _BY_SUBCOMMAND and _hides_its_subcommand(name, rest):
         return True
-    return any(w.lower().partition("-")[0] in _VERBS or _ADDRESS.match(w) for w in rest)
+    return any(_does(w) or _ADDRESS.match(w) for w in rest)
 
 
-def _hides_its_subcommand(rest: list[str]) -> bool:
-    """Whether the shell fills in the subcommand in *rest*. The word after an option may be its
-    value (``kubectl -n $X get pods``), so it is not read as one."""
-    after = ""
+def _hides_its_subcommand(name: str, rest: list[str]) -> bool:
+    """Whether the shell fills in the subcommand of the program *name* in *rest*."""
+    takes_value, groups = _BY_SUBCOMMAND[name]
+    before = ""
     for word in rest:
-        is_value = after[:1] == "-" and "=" not in after and after not in _TAKES_NO_VALUE
-        after = word
-        if word[:1] == "-" or is_value or word in _GROUPS:
+        is_value, before = before in takes_value, word
+        if is_value or word[:1] == "-" or word in groups:
             continue
-        return _is_filled(word)
+        if _is_filled(word):
+            return True
+        if name not in ("az", "gcloud") or _CLOUD_DOES.fullmatch(word) or _does(word):
+            return False
     return False
 
 
+def _does(word: str) -> bool:
+    return word.lower().partition("-")[0] in _VERBS
+
+
 def _is_filled(word: str) -> bool:
-    """Whether the shell fills in all of *word*, or what comes after its ``=``."""
-    return isinstance(word, _Filled) or word.rpartition("=")[2] == SPAN
+    """Whether the shell fills in a part of *word*."""
+    return isinstance(word, (_Filled, _Span))
 
 
 def _runs_its_input(
@@ -1154,7 +1233,7 @@ def _git_does(subcommand: str, rest: list[str]) -> bool:
             rest = rest[1:]
     form, named = subcommand, rest
     if subcommand in _GIT_OWN and rest:
-        if isinstance(rest[0], _Filled):
+        if _is_filled(rest[0]):
             return True  # ``git stash "$X"``
         if re.fullmatch(r"[a-z][a-z-]*", rest[0]):
             form = f"{subcommand} {rest[0]}"
@@ -1187,6 +1266,10 @@ def _git_does(subcommand: str, rest: list[str]) -> bool:
     )
 
 
+#: A query that starts with what the shell fills in. One with a value of the shell in it is read.
+_GH_QUERY = re.compile(r"(?:-[fF]=?|--(?:raw-)?field=)?query=[$`_]")
+
+
 def _gh_asks(words: list[str]) -> bool:
     rest = words[1:]
     if not rest or rest == ["--version"] or rest == ["--help"]:
@@ -1206,9 +1289,11 @@ def _gh_asks(words: list[str]) -> bool:
     if form[:1] == ["api"]:
         for before, word in zip(words, words[1:]):
             # The method, or the query, decides whether it writes.
-            if before in ("-X", "--method") or re.match(r"-X|--method=|query=", word):
-                if _is_filled(word) or word == "-X" + SPAN:
+            if before in ("-X", "--method") or word.startswith(("-X", "--method=")):
+                if _is_filled(word):
                     return True
+            elif _is_filled(word) and _GH_QUERY.match(word):
+                return True
         return cli_writes(["gh", *words[1:]])
     if form[:1] and form[0] in _GH_COMMANDS:
         return False

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from kiro_crew.security.shell_outer_words import outer_readings
+from kiro_crew.security.shell_outer_words import SPAN, outer_readings
 
 
 @pytest.mark.parametrize(
@@ -38,9 +38,9 @@ from kiro_crew.security.shell_outer_words import outer_readings
     ],
 )
 def test_each_span_is_one_word(line, readings):
-    assert outer_readings(line) == readings
+    assert outer_readings(line) == [r.replace("_", SPAN) for r in readings]
 
 
 def test_spans_that_nest_too_deep_are_not_read():
-    assert outer_readings("ls " + "$(ls " * 7 + ")" * 7) is not None
-    assert outer_readings("ls " + "$(ls " * 8 + ")" * 8) is None
+    assert outer_readings("ls " + "$(ls " * 8 + ")" * 8) is not None
+    assert outer_readings("ls " + "$(ls " * 9 + ")" * 9) is None

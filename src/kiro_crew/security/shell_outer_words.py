@@ -14,8 +14,9 @@ import re
 from . import shell_commands as _commands
 from . import shell_normalizer as _shell
 
-#: What stands for a span: a word that is no option, no address and no program's own word.
-SPAN = "_"
+#: What stands for a span: a character that no command line holds, so a word with one is told
+#: from a word that was written.
+SPAN = "\ue000"
 #: How deep one span may stand in another. No everyday line comes near it.
 _MAX_DEPTH = 8
 #: What a backslash keeps as it is inside a backtick span.
@@ -23,15 +24,15 @@ _ESCAPED = re.compile(r"\\([$`\\])")
 
 
 def outer_readings(command: str) -> "list[str] | None":
-    """*command*, and each command line inside a span of it, with every unquoted span as the
-    word ``_``: only those that have one. ``None`` when spans nest too deep to be read.
+    """*command*, and each command line inside a span of it, with every unquoted span as
+    :data:`SPAN`: only those that have one. ``None`` when spans nest too deep to be read.
 
-    ``git -C $(pwd) status`` gives ``git -C _ status``. A double-quoted span is one word for
-    the reader already, so it stays, and only the line inside it is read here.
+    ``git -C $(pwd) status`` gives ``git -C SPAN status``. A double-quoted span is one word
+    for the reader already, so it stays, and only the line inside it is read here.
     """
     readings: list[str] = []
     lines = [command]
-    for _ in range(_MAX_DEPTH):
+    for _ in range(_MAX_DEPTH + 1):
         inner: list[str] = []
         for line in lines:
             reading = _one_reading(line, inner)
@@ -44,7 +45,7 @@ def outer_readings(command: str) -> "list[str] | None":
 
 
 def _one_reading(line: str, inner: "list[str]") -> str:
-    """*line* with its own unquoted spans as ``_``; the text of each span joins *inner*."""
+    """*line* with its own unquoted spans as :data:`SPAN`; the text of each span joins *inner*."""
     if "$(" not in line and "`" not in line and "<(" not in line and ">(" not in line:
         return line
     seen = _without_bodies(line, inner)
