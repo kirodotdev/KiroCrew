@@ -472,7 +472,16 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
         reason = i18nT('components.linkedSurfacesSection.conductor_already_on_owner_dm', {
           target: label,
         })
-        failureKey = 'slack'
+        // The menu may predate that link. Re-read the slots and move the notice
+        // to the bound Slack row only once the fresh row has it; until then the
+        // offer the user clicked is the row on screen.
+        try {
+          const rows = await dispatch(fetchSlots()).unwrap()
+          const fresh = rows.find((row: ChatSlot) => row.key === slotKey)?.links ?? []
+          if (fresh.some((link: SessionLink) => link.channel === 'slack')) failureKey = 'slack'
+        } catch {
+          // Keep the notice on the visible offer.
+        }
       }
       if (code === 'conductor_already_mirrored') {
         const ownerDmLabel = targets?.find(

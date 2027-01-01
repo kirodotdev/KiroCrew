@@ -1285,6 +1285,23 @@ describe('ChatPage URL prompt hand-off', () => {
     expect(expected).toContain('already connected to your Slack DM')
     expect(store.getState().chat.agentSwitchNotice).toMatchObject({ error: true })
     expect(prefillWrites().at(-1)).toMatchObject({ slotKey: 'chat-9', prompt: 'look into this' })
+    // The send seam stays unused once the gateway connects (the control below
+    // proves the same setup does send when the link succeeds).
+    const sendChat = apiSpy('sendChat')
+    act(() => { store.dispatch(sseConnected()) })
+    await new Promise(r => setTimeout(r, 300))
+    expect(sendChat).not.toHaveBeenCalled()
+  })
+
+  it('control: the same signed link auto-sends its prompt once connected when the link succeeds', async () => {
+    const token = tokenFor({ prompt: 'look into this', channel: 'C123', thread_ts: '1700.5' })
+    markVerified()
+    apiMocks.createChatSlot = vi.fn().mockResolvedValue({ key: 'chat-9', title: 'chat-9' })
+    const sendChat = apiSpy('sendChat').mockResolvedValue({ ok: true, json: async () => ({ queued: true, queue_id: 'q1' }) })
+    const { store } = renderChatPage([], { url: `/chat?token=${token}` })
+    await waitFor(() => expect(apiMocks.slackLink).toHaveBeenCalledWith('chat-9', 'C123', '1700.5'))
+    act(() => { store.dispatch(sseConnected()) })
+    await waitFor(() => expect(sendChat).toHaveBeenCalled())
   })
 
   it('holds the prompt when a Conductor is already linked to another surface', async () => {

@@ -576,6 +576,41 @@ describe('LinkedSurfacesSection', () => {
       }))
     })
 
+    it('a stale menu re-reads the slots and shows the owner-DM refusal inline on the fresh Slack row', async () => {
+      slackLink.mockRejectedValue(
+        new ApiError(409, 'conflict', JSON.stringify({ code: 'conductor_already_on_owner_dm' })),
+      )
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'slack', target_id: 'C-eng', label: 'zzq-slack-eng' }),
+        target({ channel_type: 'slack', target_id: 'dm', label: 'Slack · Direct Message' }),
+      ] as never)
+      chatSlots.mockResolvedValue([{
+        key: SLOT,
+        links: [link({ channel: 'slack', label: 'Slack', direction: 'both' })],
+      }] as never)
+      mount({ links: [] })
+      const callsBefore = chatSlots.mock.calls.length
+      fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-slack-eng' })))
+      await waitFor(() => expect(chatSlots.mock.calls.length).toBeGreaterThan(callsBefore))
+      const rowError = await screen.findByTestId('linked-surfaces-error-slack')
+      expect(rowError).toHaveTextContent(L('conductor_already_on_owner_dm', { target: 'zzq-slack-eng' }))
+    })
+
+    it('keeps the owner-DM refusal on the visible offer while the fresh slots have no Slack row yet', async () => {
+      slackLink.mockRejectedValue(
+        new ApiError(409, 'conflict', JSON.stringify({ code: 'conductor_already_on_owner_dm' })),
+      )
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'slack', target_id: 'C-eng', label: 'zzq-slack-eng' }),
+        target({ channel_type: 'slack', target_id: 'dm', label: 'Slack · Direct Message' }),
+      ] as never)
+      chatSlots.mockResolvedValue([{ key: SLOT, links: [] }] as never)
+      mount({ links: [] })
+      fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-slack-eng' })))
+      const rowError = await screen.findByTestId('linked-surfaces-error-slack:C-eng')
+      expect(rowError).toHaveTextContent(L('conductor_already_on_owner_dm', { target: 'zzq-slack-eng' }))
+    })
+
     it('a legacy Slack link with production labels is still told to unlink first', async () => {
       slackLink.mockRejectedValue(
         new ApiError(409, 'conflict', JSON.stringify({ code: 'conductor_already_mirrored' })),
