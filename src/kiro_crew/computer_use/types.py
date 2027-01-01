@@ -418,6 +418,8 @@ AX_SELECTED_TEXT_RANGE = "AXSelectedTextRange"
 #: A window's document, as a URL string: the file, a Finder folder, or a page's address.
 AX_DOCUMENT = "AXDocument"
 AX_PRESS_ACTION = "AXPress"
+#: Asked of a window, it brings the window and its app to the front.
+AX_RAISE_ACTION = "AXRaise"
 # The press LADDER, tried in order when an element advertises no usable ``AXPress``.
 # ``-25206`` (action unsupported) is the single most common click failure, and it is
 # recoverable: a disclosure triangle answers ``AXConfirm``, a Finder row and a link

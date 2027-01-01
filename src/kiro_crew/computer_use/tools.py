@@ -191,6 +191,7 @@ from kiro_crew.computer_use.tools_shape import (
 from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
     AX_PRESS_ACTION,
+    AX_RAISE_ACTION,
     CLICK_METHOD_SKY_CLICK,
     DEFAULT_SCROLL_PAGES,
     ERR_UNKNOWN_KEY,
@@ -1131,6 +1132,9 @@ def _run(
     # keeps the cache authoritative and gives the model the post-action tree in the
     # same turn. A failed walk does not undo the action: ``_refreshed`` keeps
     # ``detail`` and says the tree is unavailable instead.
+    if clean.get(ARG_ACTION) == AX_RAISE_ACTION and target.off_screen:
+        # Read by itself: the window can be up while another one has the keys.
+        target = svc.backend.as_shown_now(target)
     watch = None
     if last is not None:
         # A fast run judges each step itself, and a new window is where to look.
