@@ -28,7 +28,7 @@ import pytest
 from cli_commands_coverage_helpers import _ns
 
 from kiro_crew import cli_commands as cc
-from kiro_crew import memory_stores, platform_compat, platform_lock_compat
+from kiro_crew import memory_stores, platform_compat
 from kiro_crew.config import config_dir
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.cron import CronService
@@ -149,13 +149,21 @@ def _seed() -> tuple[CronService, str, dict[str, str]]:
     return svc, member_slug(BOT, cfg), own
 
 
-def _namespace_lock_is_held() -> bool:
-    """Whether any thread or process holds the namespace lock right now."""
-    path = (
+def _namespace_lock_path() -> Any:
+    return (
         memory_stores.memory_stores_root().resolve()
         / memory_stores.MEMBER_BACKUPS_DIR_NAME
         / ".namespace.lock"
     )
+
+
+def _is_the_namespace_lock(fd: int) -> bool:
+    return os.path.samestat(os.fstat(fd), os.stat(_namespace_lock_path()))
+
+
+def _namespace_lock_is_held() -> bool:
+    """Whether any thread or process holds the namespace lock right now."""
+    path = _namespace_lock_path()
     try:
         fd = os.open(path, os.O_RDWR)
     except FileNotFoundError:
@@ -373,7 +381,8 @@ def test_a_cancelled_delete_removes_the_slugs_things_and_ends_their_runs(
     for, the record and each slug-keyed thing go, and every removed job, the last one
     included, is handed to ``end_removed_runs`` (replaced here by a recorder)."""
     svc, slug, _own = _seed()
-    reached, go = threading.Event(), threading.Event()
+    go = threading.Event()
+    on_loop: list[Any] = []  # the test's loop and its "reached" event, set by run()
     real_remove = svc.remove_job
     last = len(CADENCES) + 1
     calls = 0
@@ -382,7 +391,8 @@ def test_a_cancelled_delete_removes_the_slugs_things_and_ends_their_runs(
         nonlocal calls
         calls += 1
         if calls == last:
-            reached.set()
+            loop, reached = on_loop[0]
+            loop.call_soon_threadsafe(reached.set)
             assert go.wait(_WAIT_SECS)
         return real_remove(job_id, **kwargs)
 
@@ -395,13 +405,17 @@ def test_a_cancelled_delete_removes_the_slugs_things_and_ends_their_runs(
     monkeypatch.setattr(removed_runs, "end_removed_runs", end)
 
     async def run() -> None:
+        loop, reached = asyncio.get_running_loop(), asyncio.Event()
+        on_loop.append((loop, reached))
         task = asyncio.ensure_future(
             agents_mod._delete_crew_member(SimpleNamespace(crons=svc), BOT)
         )
-        assert await asyncio.to_thread(reached.wait, _WAIT_SECS)
+        await asyncio.wait_for(reached.wait(), _WAIT_SECS)
         task.cancel()
-        await asyncio.sleep(0.2)  # the cancellation is delivered while the worker waits
-        go.set()
+        # The loop runs its queued callbacks in order: ``task.cancel()`` queued the
+        # task's wake-up with the cancellation, so the task takes it while the worker
+        # still waits, and the worker is let go after that.
+        loop.call_soon(go.set)
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, _WAIT_SECS)
 
@@ -452,11 +466,11 @@ def test_a_delete_cancelled_while_one_run_is_ended_still_ends_the_other_runs(
 def test_a_namespace_lock_never_given_stops_the_delete_before_the_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Another holder keeps the namespace lock past the ceiling (set to one second
-    here): the delete raises, as it does on main, and the record and each thing are
+    """Another holder keeps the namespace lock, and the delete's own request for it is
+    handed a ceiling of zero through ``file_lock``'s ``timeout``, which the POSIX and
+    the Windows acquire both read: the delete raises, and the record and each thing are
     still there."""
     svc, slug, own = _seed()
-    monkeypatch.setattr(platform_lock_compat, "_LOCK_TIMEOUT_SECS", 1.0)
     holding, release = threading.Event(), threading.Event()
 
     def hold() -> None:
@@ -467,6 +481,14 @@ def test_a_namespace_lock_never_given_stops_the_delete_before_the_record(
     holder = threading.Thread(target=hold, daemon=True)
     holder.start()
     assert holding.wait(_WAIT_SECS)
+    real_lock = platform_compat.file_lock
+
+    def file_lock(fd: int, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("wait", True) and _is_the_namespace_lock(fd):
+            kwargs["timeout"] = 0.0
+        return real_lock(fd, *args, **kwargs)
+
+    monkeypatch.setattr(platform_compat, "file_lock", file_lock)
     try:
         with pytest.raises(OSError):
             _dashboard_delete(svc)
@@ -670,23 +692,37 @@ def _cli_delete(name: str) -> None:
 
 
 class _Gate:
-    """One side stops inside its namespace hold until the other side has started."""
+    """One side stops inside its namespace hold until the other side asks for the
+    namespace lock. That request opens the gate: it is made while the holder is
+    stopped, and ``asked_while_held`` says it found the lock taken."""
 
-    def __init__(self) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.inside = threading.Event()
         self.go = threading.Event()
+        self.asked_while_held = False
+        self._holder: int | None = None
+        real_lock = platform_compat.file_lock
+
+        def file_lock(fd: int, *args: Any, **kwargs: Any) -> Any:
+            if (
+                self.inside.is_set()
+                and not self.go.is_set()
+                and threading.get_ident() != self._holder
+                and kwargs.get("wait", True)
+                and _is_the_namespace_lock(fd)
+            ):
+                self.asked_while_held = _namespace_lock_is_held()
+                self.go.set()
+            return real_lock(fd, *args, **kwargs)
+
+        monkeypatch.setattr(platform_compat, "file_lock", file_lock)
 
     def stop_here(self) -> None:
         if self.inside.is_set():
             return
+        self._holder = threading.get_ident()
         self.inside.set()
-        assert self.go.wait(_WAIT_SECS), "the other side never let this one go on"
-
-    def open_soon(self, secs: float = 0.5) -> None:
-        """Let the holder go on after the other side has had time to reach the lock."""
-        timer = threading.Timer(secs, self.go.set)
-        timer.daemon = True
-        timer.start()
+        assert self.go.wait(_WAIT_SECS), "the other side never asked for the lock"
 
 
 def _in_thread(fn: Any, *args: Any) -> tuple[threading.Thread, list[BaseException]]:
@@ -726,10 +762,12 @@ def test_a_dashboard_delete_and_a_cli_delete_both_end(
     first: str, monkeypatch: pytest.MonkeyPatch, _no_run_stopper: None
 ) -> None:
     """Each delete holds the namespace lock while the other asks for it, in both
-    orders: the second waits for the first and both end within the test's limit."""
+    orders. The holder is stopped inside its hold until that request is made, so the
+    second finds the lock taken, waits for the first, and both end within the test's
+    limit."""
     svc, slug, _own = _seed()
     other = member_slug(OTHER, KiroCrewConfig.load())
-    gate = _Gate()
+    gate = _Gate(monkeypatch)
     real_remove = svc.remove_job
     cli_service_remove = CronService.remove_job
 
@@ -742,12 +780,11 @@ def test_a_dashboard_delete_and_a_cli_delete_both_end(
         monkeypatch.setattr(svc, "remove_job", remove)
         cli: list[Any] = []
 
-        def start_cli_then_open() -> None:
+        def start_cli() -> None:
             assert gate.inside.wait(_WAIT_SECS)
             cli.append(_in_thread(_cli_delete, OTHER))
-            gate.open_soon()
 
-        starter = threading.Thread(target=start_cli_then_open, daemon=True)
+        starter = threading.Thread(target=start_cli, daemon=True)
         starter.start()
         assert _dashboard_delete(svc) == "deleted"
         starter.join(_WAIT_SECS)
@@ -762,10 +799,10 @@ def test_a_dashboard_delete_and_a_cli_delete_both_end(
         monkeypatch.setattr(CronService, "remove_job", cli_remove)
         thread, errors = _in_thread(_cli_delete, OTHER)
         assert gate.inside.wait(_WAIT_SECS), "the CLI delete never reached its teardown"
-        gate.open_soon()
         assert _dashboard_delete(svc) == "deleted"
         _joined(thread, errors)
 
+    assert gate.asked_while_held
     agents = KiroCrewConfig.load().agents
     assert BOT not in agents and OTHER not in agents
     assert _things(slug) == _NONE
@@ -777,10 +814,11 @@ def test_a_dashboard_delete_and_a_cli_create_both_end(
     first: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The create of another Bot holds the namespace lock while the delete asks for
-    it, and the other way round: the second waits for the first and both end within
-    the test's limit."""
+    it, and the other way round. The holder is stopped inside its hold until that
+    request is made, so the second finds the lock taken, waits for the first, and both
+    end within the test's limit."""
     svc, slug, _own = _seed()
-    gate = _Gate()
+    gate = _Gate(monkeypatch)
     made = "newcomer"
 
     def create() -> None:
@@ -807,7 +845,6 @@ def test_a_dashboard_delete_and_a_cli_create_both_end(
         monkeypatch.setattr(memory_stores, "_provision_member_memory", provision)
         thread, errors = _in_thread(create)
         assert gate.inside.wait(_WAIT_SECS), "the create never reached the namespace lock"
-        gate.open_soon()
         assert _dashboard_delete(svc) == "deleted"
         _joined(thread, errors)
     else:
@@ -820,17 +857,17 @@ def test_a_dashboard_delete_and_a_cli_create_both_end(
 
         monkeypatch.setattr(svc, "remove_job", remove)
 
-        def start_create_then_open() -> None:
+        def start_create() -> None:
             assert gate.inside.wait(_WAIT_SECS)
             cli.append(_in_thread(create))
-            gate.open_soon()
 
-        starter = threading.Thread(target=start_create_then_open, daemon=True)
+        starter = threading.Thread(target=start_create, daemon=True)
         starter.start()
         assert _dashboard_delete(svc) == "deleted"
         starter.join(_WAIT_SECS)
         _joined(*cli[0])
 
+    assert gate.asked_while_held
     agents = KiroCrewConfig.load().agents
     assert BOT not in agents and made in agents
     assert _things(slug) == _NONE
