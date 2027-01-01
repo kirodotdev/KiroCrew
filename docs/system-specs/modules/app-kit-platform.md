@@ -7053,7 +7053,9 @@ both branches of `handle_update_app` (`kirocrew app update` and the Sync button)
 `handle_registry_install` and `handle_registry_install_stream`. The automatic
 app updater (§58) sends it after an update it applied, through
 `_announce_app_ui_changed_to`, the same step for a caller with no request. The
-dev-mode watcher sends the same frame on a `ui/` edit. A failed install or update replaced
+dev-mode watcher sends the same frame on a `ui/` edit; with Runtime Fabric on it stands
+still while no page is connected, and the first page to connect gets the frame for an edit
+made meanwhile within one poll interval. A failed install or update replaced
 nothing and sends nothing. A mounted host on screen reloads at once, unless another
 app's page is kept hidden (below): then it shows the reload notice instead, so the
 reload does not end the hidden page's work unasked. Every host under the kept-page

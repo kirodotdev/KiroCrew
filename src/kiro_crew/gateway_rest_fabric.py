@@ -1,11 +1,13 @@
-"""When the interpreter-lock probe of a gateway with nothing to do rests (``runtime_fabric`` on).
+"""When a gateway with nothing to do lets its pollers stand still (``runtime_fabric`` on).
 
 A started gateway has work while an agent turn runs (it holds a claim, or a channel's member
 is working), while a page or another client is connected, and while somebody reads the
 interpreter-lock probe. The rest of the time that probe (``diag/threads.py``) looks twice a
-second instead of fifty times.
+second instead of fifty times. Two loop pollers stand still until there is something to
+watch: the developer-mode watch (``apps/dev_mode.py``) until a page is connected, the
+terminal titles (``dashboard/handlers/terminal.py``) until a terminal is open.
 
-The probe reads each of these facts where it lives. A call made here ends a rest, and only a
+A poller reads each of these facts where it lives. A call made here ends a wait, and only a
 reader's (:func:`asked`) also says how long it counts as work. :func:`watch` hands the
 gateway over at the end of its start: until then, and in a process that runs no gateway,
 nothing rests.
@@ -13,8 +15,9 @@ nothing rests.
 
 from __future__ import annotations
 
+import asyncio
 import threading
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import platform_compat
 
@@ -30,7 +33,7 @@ LOOKS_AT_WORK = 25
 
 
 class _Gateway:
-    """One started gateway: what its work is read from, and the event that ends a rest."""
+    """One started gateway: what its work is read from, and the events that end a wait."""
 
     def __init__(self, state: DashboardState) -> None:
         # Not at the top: a turn's claim wakes the probe, so that module imports this one.
@@ -40,7 +43,8 @@ class _Gateway:
         self.budget = AGENT_BUDGET
         self.asked_until = 0.0
         self.asking = threading.Lock()
-        self.work = threading.Event()
+        self.work = threading.Event()  # set from any thread
+        self.arrival = asyncio.Event()  # set on the gateway's loop
 
     def has_work(self) -> bool:
         return (
@@ -62,7 +66,7 @@ _gateway: _Gateway | None = None
 
 
 def watch(state: DashboardState) -> None:
-    """A gateway has started: from here on its probe may rest."""
+    """A gateway has started: from here on its pollers may rest."""
     global _gateway
     _gateway = _Gateway(state)
 
@@ -97,5 +101,14 @@ def asked(secs: float) -> None:
 
 
 def client_arrived() -> None:
-    """A page or another client is connected now."""
+    """A page, another client or a terminal is there now. Called on the gateway's loop."""
     wake_probe()
+    if _gateway is not None:
+        _gateway.arrival.set()
+
+
+async def until(wanted: Callable[[DashboardState], object]) -> None:
+    """Return once the gateway's state answers *wanted*, asked now and at each arrival."""
+    while (gateway := _gateway) is not None and not wanted(gateway.state):
+        gateway.arrival.clear()
+        await gateway.arrival.wait()
