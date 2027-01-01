@@ -1,5 +1,6 @@
 ---
 title: Approval steps inside workflows — ctx.approve with a timeout, a default action, a reminder, and owner-bound delivery to the dashboard and channels
+summary: "Nothing built; it changes no code. Proposes wiring the declared `WorkflowContext.approve` port behind `agent.workflow_approvals_enabled` (default off), with a timeout, a default action that never approves, a reminder, an owner-only dashboard decide route, owner DMs in Slack and other channels, a single-use nonce per surface and SEL rows for every request and decision."
 status: draft
 author: javenciu
 created: 2026-11-09
