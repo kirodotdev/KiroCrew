@@ -83,6 +83,7 @@ def test_the_names_every_reader_uses_need_no_map(kiro, home, tmp_path, monkeypat
     monkeypatch.setattr(mcp_file_save, "_sealed", lambda: pytest.fail("the map was built"))
     for folder in names:
         assert is_registry(folder / "mcp.json")
+    assert not peek_data_home().exists(), "a question made the data home"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the file seal is Linux only")

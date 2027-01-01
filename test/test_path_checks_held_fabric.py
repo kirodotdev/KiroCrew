@@ -28,9 +28,10 @@ from kiro_crew.config import paths
 from kiro_crew.config.paths import data_home
 from kiro_crew.crew_log import CrewLog, projection, store_paths
 from kiro_crew.crew_log.errors import CODE_BAD_ROOT, CODE_INVALID_ID, CrewLogError
+from kiro_crew.crew_log.writer import CrewLogWriter, WriteJob
 from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
 from kiro_crew.resolved_pass import resolved_pass
-from kiro_crew.session_ledger_layout import resolved_within_once
+from kiro_crew.session_ledger_layout import _store_name, resolved_within_once
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
@@ -174,19 +175,15 @@ def test_the_crew_log_root_is_asked_about_once_per_pass(monkeypatch):
 @requires_symlinks
 @posix_only
 @each_check
-def test_a_home_reached_through_a_link_is_resolved_once_per_pass(ask, through_a_link, resolves):
+def test_through_a_linked_home_only_a_pass_spares_a_resolve(ask, through_a_link, resolves):
     with resolved_pass():
         first = ask()
         assert resolves
         resolves.clear()
-        again = ask()
-        held = resolves.copy()
-    assert again == first
-    # The worker's two record paths are asked outside any pass, so nothing holds them.
-    if first.is_relative_to((through_a_link / "work-ledger").resolve()):
-        assert held
-    else:
-        assert held == []
+        assert ask() == first
+        asked_again = bool(resolves)
+    # A pass holds a unit's folder and the two ledger folders, not a worker's two records.
+    assert asked_again is first.is_relative_to((through_a_link / "work-ledger").resolve())
     resolves.clear()
     ask()
     assert resolves, "the next pass checks the folder again"
@@ -244,19 +241,53 @@ def test_a_name_that_leads_out_of_its_folder_is_refused_each_time(name, home):
 
 
 @requires_symlinks
-def test_a_folder_made_during_a_pass_is_checked_when_it_is_first_seen(tmp_path):
+@pytest.mark.parametrize(
+    ("check", "made", "refusal"),
+    [
+        ("unit", "crew-log/sessions", "refusing a linked crew log root"),
+        ("unit", None, "path traversal blocked for crew log id"),
+        ("ledger", None, "Path traversal blocked"),
+        ("control", None, "Path traversal blocked"),
+    ],
+    ids=["root", "unit", "ledger", "control"],
+)
+def test_a_folder_made_during_a_pass_is_checked_when_it_is_first_seen(
+    check, made, refusal, home, tmp_path
+):
+    ask = CHECKS[check]
+    folder = ask() if made is None else home / made
+    folder.rename(tmp_path / "away")
     with resolved_pass():
-        planted = lg.crew_log_dir(lg.KIND_SESSION, "acp-later")
-        assert not planted.exists()
-        assert lg.crew_log_dir(lg.KIND_SESSION, "acp-later") == planted
-        (tmp_path / "away").mkdir()
-        planted.symlink_to(tmp_path / "away", target_is_directory=True)
-        with pytest.raises(CrewLogError) as refused:
-            lg.crew_log_dir(lg.KIND_SESSION, "acp-later")
-        assert refused.value.code == CODE_INVALID_ID
-        planted.unlink()
-        planted.mkdir()
-        assert lg.crew_log_dir(lg.KIND_SESSION, "acp-later") == planted
+        answer = ask()
+        folder.symlink_to(tmp_path / "away", target_is_directory=True)
+        with pytest.raises((CrewLogError, ValueError), match=refusal):
+            ask()
+        folder.unlink()
+        folder.mkdir()
+        assert ask() == answer
+
+
+@requires_symlinks
+def test_a_root_swapped_between_two_records_of_one_drain_is_refused_for_the_second(home, tmp_path):
+    root = home / "crew-log" / "sessions"
+    answers: list[object] = []
+
+    def asks() -> None:
+        answers.append(_verdict(CHECKS["unit"]))
+
+    def asks_and_swaps() -> None:
+        asks()
+        root.rename(tmp_path / "away")
+        root.symlink_to(tmp_path / "away", target_is_directory=True)
+
+    writer = CrewLogWriter(lambda _unit: None, executor=None)
+    for record in (asks_and_swaps, asks):
+        assert writer.submit(UNIT, WriteJob.follow_on(record, "a record that waits for the drain"))
+    assert answers == []
+    assert writer.flush()
+    written_to, refused = answers
+    assert written_to == str(root / _store_name(UNIT))
+    assert refused[:2] == (CrewLogError, CODE_BAD_ROOT)
 
 
 @each_check
