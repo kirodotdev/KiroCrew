@@ -1010,6 +1010,9 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.slot_projection", "SlotProjection.to_dict"),
         ("kiro_crew.dashboard.state_parts.slots_frame", "_build_rows"),
         ("kiro_crew.dashboard.state_parts.slots_frame", "_row_memo_context"),
+        ("kiro_crew.agent_sdk.mcp_problems", "TurnMcpStatesReader.__call__"),
+        ("kiro_crew.context_assembly.mcp_servers", "_block"),
+        ("kiro_crew.metrics.schema", "validate_attrs"),
     }
 )
 

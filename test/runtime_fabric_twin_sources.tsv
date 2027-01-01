@@ -59,7 +59,7 @@ kiro_crew.dashboard.token_auth_callers:_live_session_keys_on_chain	8a1ccfd595838
 kiro_crew.enqueue_only_pool:EnqueueOnlyThreadPoolExecutor.shutdown	9d64376f424f2ccc	c0e3a653c34b		kiro_crew.enqueue_only_pool_fabric:GatedEnqueueOnlyThreadPoolExecutor.shutdown
 kiro_crew.enqueue_only_pool:EnqueueOnlyThreadPoolExecutor.submit	a16fa4aa366cb954	c0e3a653c34b		kiro_crew.enqueue_only_pool_fabric:GatedEnqueueOnlyThreadPoolExecutor.submit
 kiro_crew.executors:_AdmissionSlot.release	d4cee2eb327e41de	c0e3a653c34b		kiro_crew.executors_fabric:AdmissionSlot.release
-kiro_crew.executors:_run_admitted	ab52b8f7a07ca68c	c0e3a653c34b		kiro_crew.executors_fabric:run_admitted_on
+kiro_crew.executors:_run_admitted	ab52b8f7a07ca68c	26e19caf1fec		kiro_crew.executors_fabric:run_admitted_on
 kiro_crew.hook_fire_timing:HookFireTiming.hop	16b126901c791b74	f4966fe6f1e8		kiro_crew.hook_audit_fabric:AuditTrip.hop
 kiro_crew.hook_runtime.script_hooks:ScriptHookStore.fire	b2840e2f2c4248b4	f4966fe6f1e8	[["if not hook.enabled or hook.event != event:", 1], ["if hook.matcher:", 1]]	kiro_crew.hook_audit_fabric:run_unreached
 kiro_crew.hook_runtime.script_hooks:run_script_hook	3be48d1765c87383	f4966fe6f1e8	[["if hook.bundled_audit:", 1]]	kiro_crew.hook_audit_fabric:AuditTrip._check,kiro_crew.hook_audit_fabric:AuditTrip._write,kiro_crew.hook_audit_fabric:AuditTrip.result
