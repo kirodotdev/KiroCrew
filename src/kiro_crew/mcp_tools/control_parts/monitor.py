@@ -383,6 +383,10 @@ def _arming_preflight_refusal(
             f"time. Tell the user in this turn that {not_done}, and do NOT report "
             "monitoring as started or changed. A persistent session can host the loop."
         )
+    if reading.get("on_events") and tool_name != "monitor_update":
+        # The chat's watch on MCP events holds no place, so it neither blocks nor is
+        # replaced by an arm; the turn boundary judges the arm without it.
+        return ""
     if also_wake_on:
         monitor_kind = (reading.get("monitor") or {}).get("kind")
         if isinstance(reading.get("autonudge_loop"), dict):
@@ -762,6 +766,11 @@ def _compact_monitor_inspection(result: dict[str, Any]) -> dict[str, Any]:
     # predate the field, and None when no loop is armed.
     if "autonudge_loop" in result:
         compact["autonudge_loop"] = result.get("autonudge_loop")
+    # A watch on MCP events beside the loop read, and watches not read yet: fixed-key
+    # values from the handler, present only when they say something.
+    for key in ("event_watch", "event_watches_loading", "event_watches_unavailable", "on_events"):
+        if key in result:
+            compact[key] = result[key]
     raw = result.get("monitor")
     if not isinstance(raw, dict):
         compact["monitor"] = None

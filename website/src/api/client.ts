@@ -15,7 +15,7 @@
  * those modules own are re-exported below, so every import path is unchanged.
  */
 import { installSessionExpiryHandler } from './sessionExpirySignal'
-import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnreadable, isPermissionRefusal, withOutageRead } from './apiError'
+import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnreadable, isPermissionRefusal, refusalHeader, withOutageRead } from './apiError'
 import { refreshOnce, __resetRefreshOnceForTests } from './refreshOnce'
 import { isNotSignedIn, noteNotSignedIn } from './signInState'
 import { retryEdgeThrottle } from './edgeThrottleRetry'
@@ -293,7 +293,7 @@ export type {
   WorkflowDefinitionWrite,
   // Kiro Workflows (Kiro Agent), several to a line to keep this facade under 2,000 lines.
   WorkflowEngineInfo, KasNodeDescriptor, KasRecipe, KasRunNode, KasRunStatus, KasRunDisplay, KasRunControls, KasRunRow,
-  KasApprovalOption, KasApproval, KasRunsSnapshot, KasStepEntry, KasStepModelOption, KasStepTranscript, KasRunAction, KasLaunchBody,
+  KasApprovalOption, KasOptionGrant, KasApproval, KasRunsSnapshot, KasStepEntry, KasStepModelOption, KasStepTranscript, KasRunAction, KasLaunchBody,
   KasNodeAction, KasRunCapability, KasPauseReason, KasRunPause, KasQuestion, KasQuestionItem, KasQuestionAnswers,
 } from './client/workflows'
 export { KAS_EFFORT_LEVELS } from './client/workflows'
@@ -1048,7 +1048,8 @@ const apiFailure = (r: Response, errText: string, benign?: Benign): ApiError => 
     : withOutageRead(r, edgeChallengeMessage(edgeOutcome)
         || friendlyErrText(r.status, errText)
         || statusErrText(r.status, errText))
-  const code = parseErrorCode(errText)
+  const refusal = refusalHeader(r)
+  const code = parseErrorCode(errText) || refusal || undefined
   // One specific denial on one endpoint is a DESIGNED, benign signal rather than a
   // failure worth showing the user — a disabled optional feature answering its own
   // probe (instances is deny-by-default; see listInstances). The caller opts that
@@ -1086,6 +1087,7 @@ const apiFailure = (r: Response, errText: string, benign?: Benign): ApiError => 
     r.status, message, errText,
     authRequired || staleOwnerSession || edgeAuthExpired,
     edgeAuthExpired,
+    refusal,
   )
   return attachReport(error, report)
 }

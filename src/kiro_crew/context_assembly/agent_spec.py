@@ -1334,9 +1334,11 @@ def _resolve_agent_prompt(
         except Exception:
             agent_prompt = ""
     elif is_custom:
+        from kiro_crew.member_essential_context import _readable_project  # as the essentials do
+
         agent_prompt = self._load_agent_prompt(
             agent or "",
-            project,
+            _readable_project(project) if private_owner else project,
             owner_template=(agent or "") if private_owner else "",
             spec_path=ctx.pinned_session_skill_spec(session_key),
             managed_out=managed,
@@ -1590,7 +1592,7 @@ def _render_contract(
 
     guidance = (
         _guidance.worker_guidance_for_session(session_key or "")
-        if agent == _guidance.WORKER_AGENT
+        if agent in _guidance.WORKER_AGENTS
         else ""
     )
     return substitute_bot_name(agent_prompt) + guidance

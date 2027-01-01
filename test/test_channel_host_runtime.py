@@ -25,7 +25,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from kiro_crew import crew_pause
-from kiro_crew.channel_host import boot, deliver, host, settings, shim
+from kiro_crew.channel_host import boot, deliver, host, proof_channel, settings, shim
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.config.loader_config import KiroCrewConfig
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
@@ -357,7 +357,7 @@ class _Proc:
 
 
 class TestSecretHandOver:
-    """The host takes one secret per start, from the socket pair of that start only."""
+    """The host takes one secret per start, from the channel of that start only."""
 
     async def _took(
         self, monkeypatch: pytest.MonkeyPatch, wrote: bytes, *, close: bool = True, **kw: Any
@@ -367,17 +367,26 @@ class TestSecretHandOver:
             monkeypatch.setattr(host, "START_WAIT_SECS", 0.0)
         server = host.ServerProcess(settings.parse_server("chat", _server()), Path("."), dict)  # type: ignore[arg-type]
         server._retire()
-        mine, theirs = socket.socketpair()
+        channel = proof_channel.open_channel()
+        assert channel is not None
         try:
-            theirs.sendall(wrote)
+            if sys.platform == "win32":
+                import _winapi
+
+                _winapi.WriteFile(channel.theirs.handle, wrote)
+            else:
+                channel.theirs.sendall(wrote)
             if close:
-                theirs.close()
+                channel.close_theirs()
             child = _Proc(kw.get("returncode"))
             start = server.start + kw.get("later_start", 0)
-            await asyncio.wait_for(server._take_secret(mine, child, start), 30)  # type: ignore[arg-type]
+            await asyncio.wait_for(server._take_secret(channel, child, start), 30)  # type: ignore[arg-type]
         finally:
-            theirs.close()
-        assert mine.fileno() == -1  # closed whatever came
+            channel.close_theirs()
+        if sys.platform == "win32":
+            assert channel.mine.handle is None  # closed whatever came
+        else:
+            assert channel.mine.fileno() == -1
         return server.secret
 
     @pytest.mark.asyncio
@@ -394,6 +403,9 @@ class TestSecretHandOver:
     ) -> None:
         assert await self._took(monkeypatch, wrote) == b""
 
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="a launcher keeps the end open there: read_secret"
+    )
     @pytest.mark.asyncio
     async def test_a_secret_with_its_end_still_open_is_no_secret(
         self, monkeypatch: pytest.MonkeyPatch
@@ -415,40 +427,51 @@ class TestSecretHandOver:
         server._retire()
         assert server.secret == b"" and server.start == before + 1
 
-    @pytest.mark.skipif(sys.platform != "linux", reason="a server hands a secret on Linux only")
+    @pytest.mark.asyncio
     @pytest.mark.xdist_group(name="subprocess_spawn")
-    def test_a_real_server_process_hands_over_the_secret_it_keeps(self) -> None:
+    async def test_a_real_server_process_hands_over_the_secret_it_keeps(self) -> None:
         """``owner.host_secret`` in a child: the host's end reads what the child kept."""
-        mine, theirs = socket.socketpair()
+        channel = proof_channel.open_channel()
+        assert channel is not None
         code = (
             "import ctypes, os, sys\n"
             "from kirocrew_channel_kit.owner import host_secret\n"
+            "end = int(os.environ['CHANNEL_PROOF_FD'])\n"
+            "look = os.get_handle_inheritable if sys.platform == 'win32' else os.fstat\n"
+            "look(end)\n"
             "secret = host_secret()\n"
-            "dumpable = ctypes.CDLL(None).prctl(3, 0, 0, 0, 0)\n"
+            "linux = sys.platform == 'linux'\n"
+            "dumpable = ctypes.CDLL(None).prctl(3, 0, 0, 0, 0) if linux else 0\n"
             "told = os.environ.get('CHANNEL_PROOF_FD')\n"
-            "sys.stdout.write(f'{secret.hex()} {told} {dumpable}')\n"
+            "try:\n"
+            "    look(end)\n"
+            "    left = 'open'\n"
+            "except OSError:\n"
+            "    left = 'closed'\n"
+            "sys.stdout.write(f'{secret.hex()} {told} {dumpable} {left}')\n"
         )
         try:
-            done = subprocess.run(
+            done = await asyncio.to_thread(
+                subprocess.run,
                 [sys.executable, "-c", code],
-                env={**os.environ, host.PROOF_FD_ENV: str(theirs.fileno())},
-                pass_fds=(theirs.fileno(),),
+                env={**os.environ, host.PROOF_FD_ENV: channel.name},
                 capture_output=True,
                 encoding="utf-8",
                 timeout=FALLBACK_TIMEOUT_SECS,
                 check=True,
+                **channel.spawn_args,
             )
-            theirs.close()
-            got = mine.recv(shim.SECRET_BYTES + 1)
-            assert mine.recv(1) == b""  # the child closed its end
+            channel.close_theirs()
+            got = await asyncio.wait_for(channel.read_secret(), FALLBACK_TIMEOUT_SECS)
         finally:
-            mine.close()
-            theirs.close()
-        kept, told, dumpable = done.stdout.split(" ")
+            channel.close_theirs()
+            channel.close()
+        kept, told, dumpable, left = done.stdout.split(" ")
         assert len(got) == shim.SECRET_BYTES and got.hex() == kept
-        # Closed to its own user's other processes before the secret was made, and
-        # what the server starts later is not told the descriptor's number.
-        assert (told, dumpable) == ("None", "0")
+        # On Linux closed to its own user's other processes before the secret was made;
+        # everywhere the end is closed, and what the server starts later is not told
+        # its number.
+        assert (told, dumpable, left) == ("None", "0", "closed")
 
     def test_a_server_with_no_descriptor_keeps_no_secret(
         self, monkeypatch: pytest.MonkeyPatch

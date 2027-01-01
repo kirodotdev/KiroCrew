@@ -618,6 +618,7 @@ _UNGRANTED_ANSWERS: "dict[str, tuple[Callable[[], Any], Any]]" = {
     "ax_parent": (lambda: macos_ffi.ax_parent(_d()), None),
     "ax_label_text": (lambda: macos_ffi.ax_label_text(_d(), "AXTitleUIElement"), ""),
     "same_element": (lambda: macos_ffi.same_element(_d(), _d()), False),
+    "element_number": (lambda: macos_ffi.element_number(_d()), None),
     "ax_frame": (lambda: macos_ffi.ax_frame(_d()), None),
     "ax_children": (lambda: macos_ffi.ax_children(_d()), []),
     "ax_retained_elements": (lambda: macos_ffi.ax_retained_elements(_d(), "AXWindows"), []),

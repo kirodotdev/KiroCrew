@@ -266,6 +266,117 @@ async def test_a_session_others_read_is_told_neither_the_hooks_name_nor_its_word
     assert "PreToolUse hook" in notice and "PreToolUse hook" in reason
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session_key", ["s", "webex:kirocrew:forum:space:R1"])
+async def test_hooks_that_could_not_be_read_are_no_hooks_block(monkeypatch, session_key):
+    """No hook ran and no rule judged it: the notice, the reason, the card's line and the recovery."""
+    monkeypatch.setattr(chat_runner, "sel", lambda: MagicMock())
+    client, slot, reasons, causes = _Client(), _Slot(), [], {}
+    await chat_runner._reject_hook_blocked(
+        client,
+        slot,
+        _KasEvent(),
+        session_key=session_key,
+        pre_hook_results=["BLOCKED:system:the project's .kiro/hooks/a.json could not be read"],
+        refusal_reasons=reasons,
+        refusal_notices=[],
+        refusal_causes=causes,
+    )
+    [notice], [reason] = client.steered, client.reasons
+    for told in (notice, reason):
+        assert "own checks of it failed to run" in told
+    recovery = build_refusal_recovery_prompt(reasons, causes=causes)
+    for told in (notice, reason, recovery):
+        assert "blocked by a" not in told and _POLICY_WORDS not in told
+        assert ("a.json" in told) is (session_key == "s")
+    assert causes == {reasons[0]: "check_failed"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session_key", ["s", "webex:kirocrew:forum:space:R1"])
+@pytest.mark.parametrize("marker", ["timed out", "refused to run"])
+async def test_a_hook_with_no_verdict_is_not_said_to_block(monkeypatch, session_key, marker):
+    """It timed out, or a rule refused to run it: neither is the hook's own block."""
+    monkeypatch.setattr(chat_runner, "sel", lambda: MagicMock())
+    client, reasons, causes = _Client(), [], {}
+    result = (
+        deny_notice.HostSaid("BLOCKED:lint:Timed out after 5s", "check_failed")
+        if marker == "timed out"
+        else "BLOCKED:system:Blocked by security policy: a rule"
+    )
+    await chat_runner._reject_hook_blocked(
+        client,
+        _Slot(),
+        _KasEvent(),
+        session_key=session_key,
+        pre_hook_results=[result],
+        refusal_reasons=reasons,
+        refusal_notices=[],
+        refusal_causes=causes,
+    )
+    [notice], [reason] = client.steered, client.reasons
+    for told in (notice, reason):
+        assert "blocked by a PreToolUse hook" not in told
+        assert ("own checks of it failed to run" in told) is (marker == "timed out")
+        assert ("lint" in told) is (marker == "timed out" and session_key == "s")
+    assert causes == ({reasons[0]: "check_failed"} if marker == "timed out" else {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session_key", ["s", "webex:kirocrew:forum:space:R1"])
+@pytest.mark.parametrize("order", [1, -1])
+async def test_a_hooks_verdict_is_told_before_one_that_gave_none(monkeypatch, session_key, order):
+    """Every matching hook runs: one timing out beside a real block does not hide the block."""
+    monkeypatch.setattr(chat_runner, "sel", lambda: MagicMock())
+    client, reasons, causes = _Client(), [], {}
+    slow = deny_notice.HostSaid("BLOCKED:slow:Timed out after 5s", "check_failed")
+    guard = "BLOCKED:guard:no writes to prod"
+    # The same call twice: the slow hook beside a real block, then the slow hook alone.
+    for results in ([slow, guard][::order], ["BLOCKED:", slow][::order]):
+        await chat_runner._reject_hook_blocked(
+            client,
+            _Slot(),
+            _KasEvent(),
+            session_key=session_key,
+            pre_hook_results=results,
+            refusal_reasons=reasons,
+            refusal_notices=[],
+            refusal_causes=causes,
+        )
+    for told in (client.steered[0], client.reasons[0]):
+        assert "blocked by a PreToolUse hook" in told and "Timed out" not in told
+        assert ("no writes to prod" in told) is (session_key == "s")
+        assert ("guard" in told) is (session_key == "s")
+    for told in (client.steered[1], client.reasons[1]):
+        assert ("slow: Timed out" in told) is (session_key == "s")
+        assert (
+            "blocked by a PreToolUse hook" not in told and "own checks of it failed to run" in told
+        )
+    assert [causes[r] for r in reasons] == [DENY_CAUSE_HOOK_BLOCK, "check_failed"]
+
+
+@pytest.mark.asyncio
+async def test_a_hook_refusal_of_any_cause_is_answered_in_a_shared_chat(monkeypatch):
+    monkeypatch.setattr(chat_runner, "sel", lambda: MagicMock())
+    client = _Client()
+    await chat_runner._reject_hook_blocked(
+        client,
+        _Slot(),
+        _KasEvent(),
+        session_key="webex:kirocrew:forum:space:R1",
+        pre_hook_results=[deny_notice.HostSaid("BLOCKED:guard:secret words", "turn_ended")],
+        refusal_reasons=[],
+        refusal_notices=[],
+    )
+    assert client.rejects == 1
+    assert "guard" not in client.reasons[0] and "secret words" not in client.reasons[0]
+
+
+def test_a_recovery_reads_a_failed_check_from_the_words_alone():
+    refusal = ("ls", "Blocked: the tool security gate could not be consulted")
+    assert "not judged by a safety policy" in build_refusal_recovery_prompt([refusal])
+
+
 def test_the_recovery_continuation_names_the_hook():
     assert getattr(deny_notice, "DENY_CAUSE_HOOK_BLOCK", None) == DENY_CAUSE_HOOK_BLOCK
     hook = ("cat notes.md", _HOOK_TEXT)

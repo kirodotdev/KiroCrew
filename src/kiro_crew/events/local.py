@@ -345,6 +345,32 @@ class LocalEvents:
         rows = [_row(raw) for raw in raws[:PAGE_ROWS]]
         return {"rows": rows, "next": rows[-1]["id"] if len(raws) > PAGE_ROWS else None}
 
+    def page_to(
+        self, *, to: str, keep: Callable[[dict[str, Any]], bool], after: str | None = None
+    ) -> dict[str, Any]:
+        """:meth:`page` of the rows sending to *to* that *keep* takes, whoever made them."""
+        # shortcut: reads every row of one address, which the per-maker limits keep to a
+        # few dozen; an index on the owner is the upgrade once one address holds hundreds.
+        with self._db() as db:
+            raws = db.execute(
+                "SELECT * FROM subscription WHERE to_address=? AND (? IS NULL OR id>?) ORDER BY id",
+                (to, after, after),
+            ).fetchall()
+        rows = [row for row in map(_row, raws) if keep(row)]
+        kept = rows[:PAGE_ROWS]
+        return {"rows": kept, "next": kept[-1]["id"] if len(rows) > PAGE_ROWS else None}
+
+    def live(self, *, owner: str, to: str, kind: str) -> list[dict[str, Any]]:
+        """*owner*'s rows of source *kind* sending to *to* that have not ended."""
+        with self._db() as db:
+            raws = db.execute(
+                f"""SELECT * FROM subscription WHERE made_by=? AND to_address=?
+                    AND source_key LIKE ? AND health NOT IN ({",".join("?" * len(HEALTHS_ENDED))})
+                    ORDER BY id""",
+                (owner, to, f"{kind}:%", *HEALTHS_ENDED),
+            ).fetchall()
+        return [_row(raw) for raw in raws]
+
     def rows(self, source: str) -> list[dict[str, Any]]:
         """Every row of *source* (``kind:server``), oldest first."""
         with self._db() as db:

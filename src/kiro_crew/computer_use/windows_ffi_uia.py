@@ -25,6 +25,7 @@ from kiro_crew.computer_use.windows_ffi_com import (
     S_OK,
     UIA_E_TIMEOUT,
     VARIANT,
+    VT_ARRAY_I4,
     VT_ARRAY_R8,
     VT_BOOL,
     VT_BSTR,
@@ -55,6 +56,7 @@ from kiro_crew.computer_use.windows_ffi_com import (
     UIA_LegacyIAccessiblePatternId,
     UIA_NamePropertyId,
     UIA_NativeWindowHandlePropertyId,
+    UIA_RuntimeIdPropertyId,
     UIA_ScrollPatternId,
     UIA_ScrollPatternNoScroll,
     UIA_SelectionItemIsSelectedPropertyId,
@@ -140,7 +142,9 @@ def variant_value(var: VARIANT) -> Any:
         return bstr_value(var.u.bstrVal)
     if vt == VT_ARRAY_R8:
         # BoundingRectangle. The SAFEARRAY* lives in the union's pointer slot.
-        return _safearray_doubles(var.u.punkVal)
+        return _safearray_numbers(var.u.punkVal, ctypes.c_double)
+    if vt == VT_ARRAY_I4:
+        return _safearray_numbers(var.u.punkVal, ctypes.c_int32)
     if vt == VT_UNKNOWN:
         return var.u.punkVal
     if vt in (VT_EMPTY, VT_NULL):
@@ -148,8 +152,12 @@ def variant_value(var: VARIANT) -> Any:
     return None
 
 
-def _safearray_doubles(arr: Any) -> "list[float] | None":
-    """Copy a ONE-dimensional SAFEARRAY of doubles into a Python list.
+#: The most numbers one property gives. A rectangle has 4, and a runtime id a handful.
+MAX_NUMBERS = 64
+
+
+def _safearray_numbers(arr: Any, kind: Any) -> "list[Any] | None":
+    """Copy a ONE-dimensional SAFEARRAY of *kind*, its C number type, into a Python list.
 
     The array's own RANK and bounds are both queried rather than assumed to be a
     ``[0, 3]`` vector: a provider that returns a differently-shaped array must
@@ -164,6 +172,9 @@ def _safearray_doubles(arr: Any) -> "list[float] | None":
     ``S_OK`` on a 2-D array, so they bound the element COUNT while the RANK is what
     is wrong.
 
+    An array of more than :data:`MAX_NUMBERS` is ``None`` too, before any of it is copied: the
+    provider is another program, and what it answers can be kept while a card is open.
+
     Ownership stays with the VARIANT — ``VariantClear`` frees the array — so nothing
     is released here.
     """
@@ -177,8 +188,10 @@ def _safearray_doubles(arr: Any) -> "list[float] | None":
         return None
     if libs["oleaut32"].SafeArrayGetUBound(arr, 1, ctypes.byref(upper)) != S_OK:
         return None
-    out: list[float] = []
-    value = ctypes.c_double()
+    if upper.value - lower.value >= MAX_NUMBERS:
+        return None
+    out: list[Any] = []
+    value = kind()
     for i in range(lower.value, upper.value + 1):
         index = ctypes.c_long(i)
         if (
@@ -186,7 +199,7 @@ def _safearray_doubles(arr: Any) -> "list[float] | None":
             != S_OK
         ):
             return None
-        out.append(float(value.value))
+        out.append(value.value)
     return out
 
 
@@ -221,6 +234,15 @@ def prop_value_ex(elem: Any, prop_id: int) -> "tuple[int, int, Any]":
         )
         _answered(hr, "a property read")
         return hr, int(var.vt), (variant_value(var) if hr == S_OK else None)
+
+
+def runtime_id(elem: Any) -> "tuple[int, ...] | None":
+    """What UI Automation tells *elem* from every other element by, now, or ``None``.
+
+    Raises :class:`UiaTimedOut` when the provider does not answer in time.
+    """
+    _hr, vt, value = prop_value_ex(elem, UIA_RuntimeIdPropertyId)
+    return tuple(value) if vt == VT_ARRAY_I4 and value else None
 
 
 def is_secure_element(elem: Any) -> bool:

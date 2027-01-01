@@ -302,9 +302,10 @@ async def wake_first_bot(ref: str) -> None:
 ```
 
 The gateway's internal secret is not a credential for a backend. A call that carries it
-(`X-Internal-Secret`) and names no session answers `403 app_token_required` on every path
-outside `/api/apps/<name>/`, for a read as for a write. Your own paths need the app token
-too: use the one above for every call.
+(`X-Internal-Secret`) answers `403 app_token_required` on every path outside
+`/api/apps/<name>/`, for a read as for a write, whatever `X-Session-Key` it names. This
+holds for a process the backend started too. Your own paths need the app token too: use
+the one above for every call.
 
 ### Kiro calls
 

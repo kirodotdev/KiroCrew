@@ -53,6 +53,8 @@ async def test_with_the_switch_off_a_step_is_refused_under_trust_and_a_held_one_
 
     # Then: the new request is refused unasked, and the held one waits as it was
     assert _sent(rt) == ["no"]
+    told = str(rt.responses[-1])
+    assert "Kiro Workflows is turned off" in told and "safety policy" not in told
     assert [a["command"] for a in router.approvals()] == ["ls"]
     assert [(a["outcome"], a["metadata"]["reason"]) for a in audits] == [
         ("auto_rejected", "Kiro Workflows is turned off")

@@ -5,9 +5,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from '@testing-library/react'
-import { deliver, disarmForSend, endHandsFreeSessionCase, field, flush, mount, openSession, replyPlayed, resetHandsFreeSessionCase, say, startsPlaying, stopsPlaying, stopVoice, voice } from '../../test/handsFreeSessionSetup'
+import { deliver, disarmForSend, endHandsFreeSessionCase, field, flush, fx, mount, openSession, replyPlayed, resetHandsFreeSessionCase, say, startsPlaying, stopsPlaying, stopVoice, voice } from '../../test/handsFreeSessionSetup'
 import { noteReplyComplete, noteSpoken, noteVoiceCut, noteVoiceIdle, noteWords, PERSON_WAIT_MS, personPauses } from '../../lib/spokenLines'
-import { BARGE_IN_LEVEL, ECHO_TAIL_MS, LATE_WORDS_MS, ROLL_AFTER_MS, ROLL_LATEST_MS, SOUND_WITHOUT_WORDS_MS, SPEECH_ONSET_LEVEL } from './handsFree'
+import { BARGE_IN_LEVEL, BARGE_IN_SPEECH_MS, BARGE_IN_STOP_MS, ECHO_TAIL_MS, LATE_WORDS_MS, ROLL_AFTER_MS, ROLL_LATEST_MS, SOUND_WITHOUT_WORDS_MS, SPEECH_ONSET_LEVEL } from './handsFree'
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
@@ -130,10 +130,10 @@ describe('hands-free session: the agent\'s own voice is never sent by itself', (
     act(() => noteVoiceIdle())
   }
   /** *words* come and end now; the recognizer says that their sound began at *began*. */
-  const hears = async (view: ReturnType<typeof mount>, words: string, began?: number) => {
+  const hears = async (view: ReturnType<typeof mount>, words: string, began?: number, nextBegan = false) => {
     act(() => voice.setPartial(words))
     field.current = words
-    act(() => view.result.current.onEndpoint(false, began))
+    act(() => view.result.current.onEndpoint(nextBegan, began))
     await flush()
   }
 
@@ -158,6 +158,7 @@ describe('hands-free session: the agent\'s own voice is never sent by itself', (
     ['a statement and its question', FOLDER, FOLDER.join(' '), null],
     ['a statement, its question and the answer', FOLDER, `${FOLDER.join(' ')} No.`, 'No.'],
     ['a part of a line and a request', [NOTES], 'I found your notes in the shared project folder. Cancel tomorrow\'s meeting.', null],
+    ['a line heard as two sentences, one of them wrongly', ['If you want to keep these changes, press Save.'], 'If you want to keep the changes. Press Save.', null],
     ['a request between two lines', REPORT, `${REPORT[0]} ${CANCEL} ${REPORT[1]}`, `${CANCEL} ${REPORT[1]}`],
     ['a line with its number in words', [BACKUP], BACKUP.replace('2026', 'two thousand twenty six'), null],
     ['a line whose end is there twice', ['The meeting is at noon.'], 'The meeting is at noon at noon.', null],
@@ -170,6 +171,413 @@ describe('hands-free session: the agent\'s own voice is never sent by itself', (
     await hears(view, words, began)
     expect(deliver.mock.calls).toEqual(sent === null ? [] : [[sent]])
     expect(view.result.current.pulse).toBe(sent === null ? 1 : 0)
+  })
+
+  // A numbered list, as text-to-speech reads it. What it heard back was the first of them.
+  const LIST = ['1, Pull weeds.', '2, Sunday.', '3, Mow the grass.']
+  it.each<[string, number, number | 'told' | 'stopped', string, string | null]>([
+    ['its first item heard wrongly is not sent', 1, 100, 'One, poweeds.', null],
+    ['nor where only the recognizer tells when it began', 1, 'told', 'One, poweeds.', null],
+    ['what the person says behind it goes, all of it', 1, 100, 'One, poweeds. Make it red.', 'One, poweeds. Make it red.'],
+    ['what began in the middle of it goes', 1, 900, 'One, poweeds.', 'One, poweeds.'],
+    ['what the person says over it goes, as it was stopped', 1, 'stopped', 'One, poweeds.', 'One, poweeds.'],
+    ['a correction that begins as the next item does goes', 2, 100, 'No, Sunday.', 'No, Sunday.'],
+    ['so does the number of an item, as it ends', 2, 1_900, 'Two.', 'Two.'],
+  ])('a list read aloud: %s', async (_what, count, when, words, sent) => {
+    const view = mount()
+    await openSession(view)
+    let began = 0
+    LIST.slice(0, count).forEach((line, n) => {
+      noteWords(line, `${['one', 'two', 'three'][n]}${line.slice(1)}`, 'reading')
+      noteSpoken(line)
+      startsPlaying(view, line)
+      const at = typeof when === 'number' ? when : 100
+      wait(at)
+      began = Date.now()
+      if (n === count - 1 && when !== 'told') act(() => voice.setLevel(SPEECH_ONSET_LEVEL))
+      wait(2_000 - at)
+      if (when === 'stopped') noteVoiceCut(true)
+      stopsPlaying(view)
+    })
+    act(() => voice.setLevel(0))
+    await hears(view, words, when === 'told' ? began : undefined)
+    expect(deliver.mock.calls).toEqual(sent === null ? [] : [[sent]])
+  })
+
+  it('nor where its words come long after a sound too soft for the meter', async () => {
+    const view = mount()
+    await openSession(view)
+    const began = Date.now()
+    noteWords(LIST[0], 'one, Pull weeds.', 'reading')
+    startsPlaying(view, LIST[0])
+    wait(2_000)
+    startsPlaying(view, 'The first of them is the longest.')
+    wait(LATE_WORDS_MS)
+    await hears(view, 'One, poweeds.', began)
+    expect(deliver).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['once its words are there, and goes on', 400, true],
+    ['once its words are there, and only for a moment', 100, true],
+    ['and its words come with its end', 400, false],
+  ])('nor where the person begins to speak %s; what they say goes', async (_what, ms, shown) => {
+    const view = mount()
+    await openSession(view)
+    const began = Date.now()
+    noteWords(LIST[0], 'one, Pull weeds.', 'reading')
+    startsPlaying(view, LIST[0])
+    wait(1_000)
+    act(() => voice.setPartial(shown ? 'One, poweeds.' : 'One, pow'))
+    wait(500)
+    stopsPlaying(view)
+    wait(200)
+    act(() => voice.setLevel(BARGE_IN_LEVEL))
+    wait(ms)
+    if (ms < 400) act(() => voice.setLevel(0))
+    wait(400 - ms)
+    await hears(view, 'One, poweeds.', began)
+    expect(deliver).not.toHaveBeenCalled()
+    wait(600)
+    act(() => voice.setLevel(0))
+    await hears(view, 'Open Notes.')
+    expect(deliver.mock.calls).toEqual([['Open Notes.']])
+  })
+
+  it('a short line just before it does not hide the line that was heard wrongly', async () => {
+    const view = mount()
+    await openSession(view)
+    noteWords(LIST[0], 'one, Pull weeds.', 'reading')
+    startsPlaying(view, 'Yes.')
+    wait(400)
+    startsPlaying(view, LIST[0])
+    wait(50)
+    act(() => voice.setLevel(SPEECH_ONSET_LEVEL))
+    wait(1_950)
+    stopsPlaying(view)
+    await hears(view, 'One, poweeds.')
+    expect(deliver).not.toHaveBeenCalled()
+  })
+
+  it('a line that began once the words were there is not one of them', async () => {
+    const view = mount()
+    await openSession(view)
+    noteWords(LIST[0], 'one, Pull weeds.', 'reading')
+    startsPlaying(view, LIST[0])
+    act(() => voice.setLevel(SPEECH_ONSET_LEVEL))
+    wait(1_900)
+    act(() => voice.setPartial('One, poweeds. Open Maps.'))
+    wait(100)
+    startsPlaying(view, 'Open Mail.')
+    wait(100)
+    await hears(view, 'One, poweeds. Open Maps.')
+    expect(deliver.mock.calls).toEqual([['One, poweeds. Open Maps.']])
+  })
+
+  it('words that were all there long before the line ended are the person\'s', async () => {
+    const view = mount()
+    await openSession(view)
+    startsPlaying(view, 'Open Notes.')
+    act(() => voice.setLevel(SPEECH_ONSET_LEVEL))
+    wait(1_000)
+    act(() => voice.setPartial('Open Photos.'))
+    wait(1_000)
+    stopsPlaying(view)
+    await hears(view, 'Open Photos.')
+    expect(deliver.mock.calls).toEqual([['Open Photos.']])
+  })
+
+  it('words that began in silence, before the line did, are the person\'s', async () => {
+    const view = mount()
+    await openSession(view)
+    const began = Date.now()
+    wait(400)
+    startsPlaying(view, 'Open Mail.')
+    wait(1_500)
+    stopsPlaying(view)
+    await hears(view, 'Open Maps.', began)
+    expect(deliver.mock.calls).toEqual([['Open Maps.']])
+  })
+
+  it('so are words that began when a short line was over', async () => {
+    const view = mount()
+    await openSession(view)
+    startsPlaying(view, 'Go left.')
+    wait(350)
+    stopsPlaying(view)
+    wait(100)
+    const began = Date.now()
+    wait(1_000)
+    await hears(view, 'Go west.', began)
+    expect(deliver.mock.calls).toEqual([['Go west.']])
+  })
+
+  it('a sound between two lines is not the second of them', async () => {
+    const view = mount()
+    await openSession(view)
+    startsPlaying(view, 'Gardens need water.')
+    wait(2_000)
+    stopsPlaying(view)
+    wait(100)
+    act(() => voice.setLevel(SPEECH_ONSET_LEVEL))
+    wait(300)
+    startsPlaying(view, 'Open Mail.')
+    wait(1_000)
+    stopsPlaying(view)
+    await hears(view, 'Open Maps.')
+    expect(deliver.mock.calls).toEqual([['Open Maps.']])
+  })
+
+  it('a start told a little early, between two lines, is still that of the second', async () => {
+    const view = mount()
+    await openSession(view)
+    startsPlaying(view, 'Gardens need water.')
+    wait(2_000)
+    stopsPlaying(view)
+    wait(300)
+    const began = Date.now()
+    wait(300)
+    startsPlaying(view, 'The third one lists tools for winter.')
+    wait(2_500)
+    stopsPlaying(view)
+    await hears(view, 'The third one lifts two for winters.', began)
+    expect(deliver).not.toHaveBeenCalled()
+  })
+
+  // By its letters each of these is like the line, so only when it began tells it from the line's own sound.
+  const LIKE_THE_LINE = [['Block Alice.', 'Unblock Alice.'], ['Open Mail.', 'Open Maps.'], ['Meet Tuesday.', 'Meet Thursday.'], ['Increase volume.', 'Decrease volume.']]
+  const FRONT = ['the line before, shown at once', 'the line before, shown at the end', 'the line before, loud to its end', 'the line before, and a soft sound of this one', 'the line before, loud and heard wrongly', 'no other words'] as const
+  /** *line* is read behind another one and before more. *ms* after it began *said* is said, and heard with some of
+   *  the voice's own sound in *front* of it. Its end comes *late* ms after the sound. What was heard is given back. */
+  async function saysAfter(line: string, said: string, ms: number, front: typeof FRONT[number], late = 500): Promise<string> {
+    const view = mount()
+    await openSession(view)
+    const before = 'I found two contacts.'
+    const soft = front === FRONT[3] ? SPEECH_ONSET_LEVEL : 0
+    let began = Date.now()
+    startsPlaying(view, before)
+    act(() => voice.setLevel(front === FRONT[2] || front === FRONT[4] ? BARGE_IN_LEVEL : soft))
+    wait(1_900)
+    if (front !== FRONT[2]) act(() => voice.setLevel(0))
+    if (front === FRONT[0] || front === FRONT[2]) act(() => voice.setPartial(before))
+    wait(200)
+    if (front === FRONT[5]) began = Date.now()
+    for (let at = 0; at < ms + 1_000 + late; at += 500) {
+      if (at % 1_000 === 0) startsPlaying(view, at === 0 ? line : `Number ${at / 1_000} has a phone.`)
+      act(() => voice.setLevel(at >= ms && at < ms + 1_000 ? BARGE_IN_LEVEL : soft))
+      wait(500)
+    }
+    const heard = front === FRONT[5] ? said : `${front === FRONT[4] ? 'I found to contracts.' : before} ${said}`
+    await hears(view, heard, began)
+    return heard
+  }
+  it.each(LIKE_THE_LINE.flatMap(([line, said]) => [1_500, 4_000, 7_000].flatMap(ms => FRONT.map(front => [said, ms, line, front] as const))))('"%s" said %i ms after "%s" began goes, with this in front of it: %s', async (said, ms, line, front) => {
+    const heard = await saysAfter(line, said, ms, front)
+    expect(deliver.mock.calls).toEqual([[front === FRONT[4] ? heard : said]])
+  })
+
+  it.each(FRONT.filter(front => front !== FRONT[3]))('and when the recognizer ends it only 3 s after the sound, with this in front of it: %s', async front => {
+    const heard = await saysAfter('Block Alice.', 'Unblock Alice.', 1_500, front, 3_000)
+    expect(deliver.mock.calls).toEqual([[front === FRONT[4] ? heard : 'Unblock Alice.']])
+  })
+
+  it.each(FRONT.flatMap(front => [500, 3_000].map(late => [front, late] as const)))('a line heard wrongly is not sent, with this in front of it: %s, and its end %i ms after the sound', async (front, late) => {
+    await saysAfter('Block Alice.', 'Block a lease.', 0, front, late)
+    expect(deliver).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the sign of a number', 'Set it to 5.', 'Set it to five.', 'Set it to -5. Keep the other settings unchanged.'],
+    ['a number', 'Set a timer for 50 minutes.', 'Set a timer for fifty minutes.', 'Set a timer for fifty five minutes. Start it now.'],
+  ])('a correction that changes only %s goes whole', async (_what, line, reading, said) => {
+    const view = mount()
+    await openSession(view)
+    noteWords(line, reading, 'reading')
+    startsPlaying(view, line)
+    wait(100)
+    act(() => voice.setLevel(SPEECH_ONSET_LEVEL))
+    wait(1_400)
+    stopsPlaying(view)
+    await hears(view, said)
+    expect(deliver.mock.calls).toEqual([[said]])
+  })
+
+  it.each([
+    ['Open Mail?', 'Open Maps.'],
+    ['“Open Mail?”', 'Open Maps.'],
+    ['打开地址？', '打开地图。'],
+    ['「打开地址？」', '打开地图。'],
+  ])('an answer said softly as its question begins goes, in quotes or not: %s', async (question, said) => {
+    const view = mount()
+    await openSession(view)
+    startsPlaying(view, question)
+    wait(100)
+    act(() => voice.setLevel(SPEECH_ONSET_LEVEL))
+    wait(1_400)
+    stopsPlaying(view)
+    await hears(view, said)
+    expect(deliver.mock.calls).toEqual([[said]])
+  })
+
+  // A correction has most of the words of its line. Times are from the line's end: when each of its sounds began and
+  // ended, when its words came (*came*, else with the endpoint), and when the next line was read (*next*). The
+  // loudspeaker plays *late* ms after the player, as the browser says, and null where it does not. The player may
+  // have *waited* for it.
+  const DOOR = 'Close the back door.'
+  const CORRECTION = "Don't close the back door."
+  const MISHEARD = 'Lows the back door.'
+  const LATE = 700
+  it.each<[string, string, [number, number][], boolean, { came?: number; next?: number; nextBegan?: boolean; late?: number | null; waited?: boolean }?]>([
+    ['goes when its sound went on after the voice ended', CORRECTION, [[-800, ECHO_TAIL_MS + 1]], true],
+    ['goes when it began once the voice had ended', CORRECTION, [[100, ECHO_TAIL_MS + 100]], true],
+    ['goes with pauses in it, when one part of it is long enough', CORRECTION, [[-800, -500], [200, ECHO_TAIL_MS + 200], [1_000, 1_100]], true],
+    ['goes when the next line is read before its endpoint', CORRECTION, [[-800, ECHO_TAIL_MS + 100]], true, { came: ECHO_TAIL_MS + 150, next: ECHO_TAIL_MS + 200 }],
+    ['is taken for the voice when its sound ended with it', CORRECTION, [[-800, ECHO_TAIL_MS]], false],
+    ['is taken for it when the meter did not hear it', CORRECTION, [], false],
+    ['heard wrongly, with a short noise behind it, is the voice', MISHEARD, [[-800, 0], [400, ECHO_TAIL_MS + 399]], false],
+    ['heard wrongly, with a long noise before it, is the voice', MISHEARD, [[-3_000, -2_100]], false],
+    ['heard wrongly, in a noise that does not end, is the voice', MISHEARD, [[-800, Infinity]], false],
+    ['heard wrongly, with a long noise that goes on once its words came, is the voice', MISHEARD, [[-800, ECHO_TAIL_MS + 200]], false, { came: 100 }],
+    ['heard wrongly, with a noise behind it that was short when its words came, is the voice', MISHEARD, [[-800, 0], [300, 1_000]], false, { came: 600 }],
+    ['heard wrongly, with the next phrase begun behind it, is the voice', MISHEARD, [[-800, 0], [800, 1_500]], false, { nextBegan: true }],
+    ['with no other word in it is the voice', 'The back door.', [[-800, ECHO_TAIL_MS + 200]], false],
+    ['heard wrongly, from a loudspeaker that plays late, is the voice', MISHEARD, [[LATE - 2_000, LATE]], false, { late: LATE }],
+    ['heard wrongly, where nothing says how late it plays, is the voice', MISHEARD, [[LATE - 2_000, LATE]], false, { late: null }],
+    ['heard wrongly, where the player did not wait for a late loudspeaker, is the voice', MISHEARD, [[LATE - 2_000, LATE]], false, { late: LATE, waited: true }],
+    ['goes when its sound went on after the voice ended in a late loudspeaker', CORRECTION, [[LATE - 800, LATE + ECHO_TAIL_MS + 1]], true, { late: LATE }],
+    ['in part, as a phrase of its own from a late loudspeaker, is the voice', 'The back door.', [[ECHO_TAIL_MS + 50, LATE]], false, { late: LATE }],
+  ])('what is said over a line %s', async (_what, words, sounds, goes, { came, next, nextBegan, late, waited } = {}) => {
+    const view = mount()
+    await openSession(view)
+    const end = Date.now() + 4_000
+    const events: [number, () => void][] = [[-2_000, () => startsPlaying(view, DOOR, late)], [0, () => stopsPlaying(view, late, waited)]]
+    for (const [from, until] of sounds) {
+      events.push([from, () => act(() => voice.setLevel(SPEECH_ONSET_LEVEL))])
+      if (until < Infinity) events.push([until, () => act(() => voice.setLevel(0))])
+    }
+    if (came !== undefined) events.push([came, () => act(() => voice.setPartial(words))])
+    if (next !== undefined) events.push([next, () => startsPlaying(view, 'Lock the gate.')])
+    for (const [when, run] of events.sort(([a], [b]) => a - b)) {
+      wait(end + when - Date.now())
+      run()
+    }
+    wait(700)
+    await hears(view, words, undefined, nextBegan)
+    expect(deliver.mock.calls).toEqual(goes ? [[words]] : [])
+  })
+
+  it.each(['One, pull weeds, two, Sunday.', '1, pull weeds, 2, Sunday.'])('a list with a long noise behind it is the voice, its numbers in words or not: %s', async heard => {
+    const view = mount()
+    await openSession(view)
+    for (const [line, words] of [['1, Pull weeds.', 'one, Pull weeds.'], ['2, Sunday.', 'two, Sunday.']]) {
+      noteWords(line, words, 'reading')
+      startsPlaying(view, line)
+      wait(1_000)
+      act(() => voice.setPartial('One,'))
+    }
+    stopsPlaying(view)
+    wait(300)
+    act(() => voice.setLevel(SPEECH_ONSET_LEVEL))
+    wait(ECHO_TAIL_MS + 100)
+    act(() => voice.setLevel(0))
+    wait(700)
+    await hears(view, heard)
+    expect(deliver).not.toHaveBeenCalled()
+  })
+
+  it('two lines heard as one sentence are the voice, though the meter hears only a long noise over the end of the second', async () => {
+    const view = mount()
+    await openSession(view)
+    const began = Date.now()
+    startsPlaying(view, 'Please.')
+    wait(1_000)
+    startsPlaying(view, DOOR)
+    wait(ECHO_TAIL_MS + 100)
+    act(() => voice.setLevel(SPEECH_ONSET_LEVEL))
+    wait(1_000)
+    stopsPlaying(view)
+    wait(ECHO_TAIL_MS + 100)
+    act(() => voice.setLevel(0))
+    wait(700)
+    await hears(view, 'Please close the back door.', began)
+    expect(deliver).not.toHaveBeenCalled()
+  })
+
+  it.each([[ECHO_TAIL_MS + 100, true], [100, false]])('a correction that stops the voice and goes on for %i ms more is sent: %s', async (more, goes) => {
+    const view = mount()
+    await openSession(view)
+    startsPlaying(view, DOOR)
+    wait(700)
+    act(() => voice.setLevel(BARGE_IN_LEVEL))
+    wait(BARGE_IN_SPEECH_MS + BARGE_IN_STOP_MS)
+    expect(fx.stopSpeaking).toHaveBeenCalledTimes(1)
+    noteVoiceCut(true)
+    stopsPlaying(view)
+    wait(more)
+    act(() => voice.setLevel(0))
+    wait(700)
+    await hears(view, CORRECTION)
+    expect(deliver.mock.calls).toEqual(goes ? [[CORRECTION]] : [])
+  })
+
+  it('a line that a late loudspeaker still plays does not stop the next one', async () => {
+    const view = mount()
+    await openSession(view)
+    startsPlaying(view, DOOR, LATE)
+    wait(2_000)
+    startsPlaying(view, 'Lock the gate.', LATE)
+    wait(300)
+    act(() => voice.setLevel(BARGE_IN_LEVEL))
+    wait(ECHO_TAIL_MS - 200)
+    act(() => voice.setPartial('the back door'))
+    wait(BARGE_IN_SPEECH_MS + BARGE_IN_STOP_MS)
+    expect(fx.stopSpeaking).not.toHaveBeenCalled()
+  })
+
+  it('the words of a line that a late loudspeaker has yet to play are the person\'s, and stop the voice', async () => {
+    const view = mount()
+    await openSession(view)
+    startsPlaying(view, 'Lock the gate.', LATE)
+    wait(2_000)
+    startsPlaying(view, DOOR, LATE)
+    act(() => voice.setLevel(BARGE_IN_LEVEL))
+    wait(BARGE_IN_SPEECH_MS)
+    act(() => voice.setPartial('the back door'))
+    wait(BARGE_IN_STOP_MS)
+    expect(fx.stopSpeaking).toHaveBeenCalledTimes(1)
+  })
+
+  // A media element says that it ended once the loudspeaker is through (Chromium's), the PCM player before that.
+  it.each([
+    ['PCM player', 0, 100, true],
+    ['media element', 0, 100, true],
+    ['media element', LATE, 100, true],
+    ['PCM player', LATE, LATE + 100, true],
+    ['PCM player', LATE, LATE, true],
+    ['PCM player', LATE, 100, false],
+  ])('a question that the %s ended, with the loudspeaker %i ms late, is answered with a word of its own %i ms after: %s', async (player, late, began, goes) => {
+    const view = mount()
+    await openSession(view)
+    noteSpoken('Notes or Mail?')
+    noteReplyComplete()
+    startsPlaying(view, 'Notes or Mail?', late)
+    wait(2_000)
+    stopsPlaying(view, late, player === 'media element')
+    act(() => noteVoiceIdle())
+    wait(began)
+    act(() => voice.setLevel(SPEECH_ONSET_LEVEL))
+    await hears(view, 'Mail')
+    expect(deliver.mock.calls).toEqual(goes ? [['Mail']] : [])
+  })
+
+  it('an answer that sounds like the question goes, as it began after it', async () => {
+    const view = mount()
+    await openSession(view)
+    readsAloud(view, ['Which one?'])
+    wait(100)
+    act(() => voice.setLevel(SPEECH_ONSET_LEVEL))
+    await hears(view, 'Which won.', Date.now())
+    expect(deliver.mock.calls).toEqual([['Which won.']])
   })
 
   const PAYMENT = 'Your payment is due on the first Monday.'
@@ -421,10 +829,10 @@ describe('hands-free session: the agent\'s own voice is never sent by itself', (
     expect(deliver.mock.calls.map(([words]) => words)).toEqual(['first some other matter', ...(sent ? ['open Notes'] : [])])
   })
 
-  it('an answer begun just after a question goes, though it repeats its words; after any other line the same words are the echo', async () => {
+  it.each(['Which should I open, Notes or Mail?', 'The window asks “Notes or Mail?”'])('an answer begun just after a question goes, though it repeats its words; after any other line the same words are the echo: %s', async question => {
     const view = mount()
     await openSession(view)
-    replyPlayed(view, 'Which should I open, Notes or Mail?')
+    replyPlayed(view, question)
     wait(ECHO_TAIL_MS - 100)
     await say(view, 'Mail')
     replyPlayed(view, 'I can open Mail.')

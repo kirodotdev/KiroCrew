@@ -20,7 +20,7 @@ Instance fields written: ``_agent``, ``_agent_capabilities``, ``_agent_version``
 ``_process_tree_confirmed_dead``, ``_prompt_capabilities``, ``_reader_task``, ``_sandbox_cleanup``, ``_scope_unit``,
 ``_skill_projection_generation``, ``_spawn_agent_env``, ``_spawn_monotonic``,
 ``_spawn_skill_projection``, ``_spawn_wall``, ``_spawn_spec``, ``_kas_telemetry_sent``, ``_spawn_start_token``, ``_start_time``, ``_stderr_task``,
-``_tool_search_wire``, ``defers_mcp_tools``.
+``_tool_search_wire``, ``_unreaped_pids``, ``defers_mcp_tools``.
 
 ``_with_mcp_sign_in_storage`` (a plain function handed the runtime) also writes
 ``_mcp_secret_server`` and ``_mcp_prereg_sent``, and ``_with_mcp_apps`` writes
@@ -564,7 +564,7 @@ async def _admit_scope(runtime: AcpRuntime) -> float:
         death = AcpRuntimeDead(scope_admission.died_message(unit, pid, rc, tail, admission.reads))
         # Decided by the manager's state, not by systemd-run's words, which change
         # with how far the manager's exit got (``acp.user_manager_exit``).
-        death.scope_start_refused = await user_manager_exit.manager_unavailable()
+        await user_manager_exit.mark_refusal(death)
         raise death
     scope_admission.log_stage(admission, bound_s=bound, pid=pid, unit=unit)
     if admission.outcome == scope_admission.TIMEOUT:
@@ -1438,12 +1438,14 @@ async def _kill_failed_start_escapees(self: AcpRuntime, escapees: dict[int, Chil
             pending = {pid: escapees[pid] for pid in survivors}
             await asyncio.sleep(0.05)
     except Exception:
+        self._unreaped_pids += tuple(escapees)
         self._process_tree_confirmed_dead = False
         logger.warning(
             "AcpRuntime: could not reap the descendants of a failed start", exc_info=True
         )
         return
     if survivors:
+        self._unreaped_pids += tuple(survivors)
         self._process_tree_confirmed_dead = False
         logger.warning(
             "AcpRuntime: %d descendant PID(s) of a failed start survived SIGKILL; "

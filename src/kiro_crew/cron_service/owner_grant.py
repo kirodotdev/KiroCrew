@@ -156,6 +156,32 @@ def fire_approval_mode(job: Any, execution: Any, config: Any) -> str:
     return job_modes.TRUST if owner_grant_holds(job, execution, config) else own
 
 
+def lends_normal_job_trust(job: Any, config: Any) -> bool:
+    """Whether *job*, while on Normal, runs on its Bot's Trust now. For display only.
+
+    Asks :func:`owner_grant_holds` for the execution a fire of the job runs on. A sequence
+    that dispatches, a routine that works in apps and a job that runs no agent never take
+    the grant. Reads files, for a job with a stored grant alone.
+    """
+    from kiro_crew.cron_service.identity import agent_sequence_dispatches
+    from kiro_crew.execution_context import execution_from_record
+    from kiro_crew.mate_worker import cron_worker_execution
+
+    if job.owner_approval_mode != _CARRIED_MODE or job.works_in_apps or config is None:
+        return False
+    if job.notify_only or job.command or job.script:
+        return False
+    if agent_sequence_dispatches(job.agent_sequence or []) or not job.execution_context:
+        return False
+    try:
+        captured = execution_from_record({"execution_context": job.execution_context})
+        runs_on = cron_worker_execution(captured, config) or captured
+        return owner_grant_holds(job, runs_on, config)
+    except Exception:  # noqa: BLE001 - an unreadable record lends nothing, as at a fire
+        logger.debug("cron owner grant: %s unreadable", job.id, exc_info=True)
+        return False
+
+
 def _proven_owner(record: dict[str, Any], config: Any) -> tuple[str, str]:
     """``(member_id, mode)`` when *record*'s maker provably is the Bot it runs as.
 

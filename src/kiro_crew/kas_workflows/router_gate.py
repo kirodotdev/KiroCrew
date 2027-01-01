@@ -21,6 +21,13 @@ import dataclasses
 import logging
 from typing import TYPE_CHECKING, Any, Callable, Collection, Mapping, NamedTuple
 
+from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.deny_notice import (
+    DENY_CAUSE_CHECK_FAILED,
+    DENY_CAUSE_UNPROVEN_TOOL,
+    HostSaid,
+    told_cause,
+)
 from kiro_crew.kas_workflows import asks, policy
 from kiro_crew.kas_workflows import router_answers as _r_answers
 from kiro_crew.kas_workflows import router_base, wire
@@ -135,7 +142,7 @@ def _identity_now(
         return self._identity(params, plan=plan)
     except Exception:  # noqa: BLE001 -- an identity that cannot be read refuses
         logger.warning("workflow step identity failed; rejecting", exc_info=True)
-        return None, "the step's identity could not be read"
+        return None, HostSaid("the step's identity could not be read", DENY_CAUSE_CHECK_FAILED)
 
 
 class Mode(NamedTuple):
@@ -184,10 +191,13 @@ async def _step_refusal(
         return refused, policy.StepGate(), event, None
     if event is None:
         if params is None:
-            return "identity: the step's request was not kept", policy.StepGate(), None, None
+            lost = HostSaid("identity: the step's request was not kept", DENY_CAUSE_CHECK_FAILED)
+            return lost, policy.StepGate(), None, None
         event, why = identity if identity is not None else _identity_now(self, params, plan=plan)
         if event is None:
-            return f"identity: {why}", policy.StepGate(), None, None
+            # A check that ran and found no identity it can prove, unless it broke.
+            cause = getattr(why, "cause", DENY_CAUSE_UNPROVEN_TOOL)
+            return HostSaid(f"identity: {why}", cause), policy.StepGate(), None, None
     now = _mode_now(self, owner[0])
     for _ in range(MAX_MODE_READS):
         read = now
@@ -220,9 +230,11 @@ async def _judge(
         reason = await asyncio.to_thread(self._input_screen, event, params, **waivers)
     except Exception:  # noqa: BLE001 -- a screen that cannot run refuses
         logger.warning("workflow step input screen failed; rejecting", exc_info=True)
-        reason = "the tool-input screen could not run"
+        unrun = "input screen: the tool-input screen could not run"
+        return HostSaid(unrun, DENY_CAUSE_CHECK_FAILED), policy.StepGate()
     if reason:
-        return f"input screen: {reason}", policy.StepGate()
+        cause = told_cause(reason)
+        return HostSaid(f"input screen: {reason}", cause), policy.StepGate()
     slot_key = self.slot_of(owner[0]) or ""
     step_session = (params or {}).get("sessionId")
     # Judged under the key the chat's own turn is judged under, not the slot name
@@ -248,9 +260,11 @@ async def _judge(
         )
     except Exception:  # noqa: BLE001 -- a gate that cannot run refuses
         logger.warning("workflow step tool gate failed; rejecting", exc_info=True)
-        return "tool gate: the tool gate could not run", policy.StepGate()
+        unrun = "tool gate: the tool gate could not run"
+        return HostSaid(unrun, DENY_CAUSE_CHECK_FAILED), policy.StepGate()
     if verdict.refusal:
-        return f"tool gate: {verdict.refusal}", policy.StepGate()
+        cause = told_cause(verdict.refusal)
+        return HostSaid(f"tool gate: {verdict.refusal}", cause), policy.StepGate()
     return None, verdict
 
 
@@ -266,12 +280,13 @@ async def _recheck_refusal(
     :func:`_step_refusal`.
     """
     if approval.gate_event is None:
-        return "identity: the step's identity was not kept", policy.StepGate(), None
+        why = HostSaid("identity: the step's identity was not kept", DENY_CAUSE_CHECK_FAILED)
+        return why, policy.StepGate(), None
     command = approval.raw_command
     if command is not None:
         reason = await _command_refusal(self, approval.workflow_id, command, approval.gate_event)
         if reason:
-            return f"deny rule: {reason}", policy.StepGate(), None
+            return reason, policy.StepGate(), None
     refusal, gate, _event, mode = await self._step_refusal(
         approval.raw_params,
         (approval.workflow_id, approval.node_id),
@@ -368,10 +383,15 @@ async def _command_refusal(
     """
     try:
         waivers = await _call_waivers(_answer(self, workflow_id), event)
-        return await asyncio.to_thread(self._screen, command, **waivers)
+        reason = await asyncio.to_thread(self._screen, command, **waivers)
+        if not reason:
+            return None
+        cause = told_cause(reason)
+        return HostSaid(f"deny rule: {reason}", cause)
     except Exception:  # noqa: BLE001 -- a screen that cannot run refuses
         logger.warning("workflow step screen failed; rejecting", exc_info=True)
-        return "the deny-rule screen could not run"
+        unrun = "deny rule: the deny-rule screen could not run"
+        return HostSaid(unrun, DENY_CAUSE_CHECK_FAILED)
 
 
 async def _call_waivers(answer: Answer, event: Any) -> dict[str, frozenset[str]]:
@@ -765,9 +785,12 @@ def _turn_is_job_wake(self: KasWorkflowRouter, slot_key: str | None, session_id:
 
 
 #: The security log's reason for a refused request of a run a card's turn started.
-CARD_RUN_REFUSAL = "card turn: a turn started by a Dashboard card cannot start a workflow"
+CARD_RUN_REFUSAL = HostSaid(
+    "card turn: a turn started by a Dashboard card cannot start a workflow",
+    DENY_CAUSE_SURFACE_POLICY,
+)
 #: The security log's reason for a step request refused while the switch is off.
-SWITCHED_OFF_REFUSAL = "Kiro Workflows is turned off"
+SWITCHED_OFF_REFUSAL = HostSaid("Kiro Workflows is turned off", DENY_CAUSE_SURFACE_POLICY)
 #: What a person's allow of a held step shows when the switch is off: nothing was sent.
 SWITCHED_OFF_ANSWER = (
     "Kiro Workflows is turned off, so this step was not allowed. It waits until you stop "

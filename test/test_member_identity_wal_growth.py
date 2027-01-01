@@ -505,8 +505,8 @@ _CALLERS = {
     # whose cache starts empty, so its one lookup is always the full check.
     ("memory_stores.py", "require_memory_store"): False,
     ("execution_context.py", "validate_execution"): False,
-    ("memory_stores.py", "_is_stripped_member_declaration"): True,
-    ("memory_stores.py", "complete_legacy_member_directory"): True,
+    ("memory_stores_legacy.py", "_is_stripped_member_declaration"): True,
+    ("memory_stores_legacy.py", "complete_legacy_member_directory"): True,
     ("member_memory_adopt.py", "_adopt_member_store"): True,
     ("member_memory_backup.py", "_check_database"): True,
     ("member_memory_backup.py", "cancel_pending_restore"): True,

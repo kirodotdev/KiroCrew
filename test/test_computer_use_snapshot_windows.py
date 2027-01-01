@@ -36,6 +36,7 @@ _SDK_PROPERTY_IDS = {
     "UIA_IsEnabledPropertyId": 30010,
     "UIA_HelpTextPropertyId": 30013,
     "UIA_IsControlElementPropertyId": 30016,
+    "UIA_RuntimeIdPropertyId": 30000,
     "UIA_IsPasswordPropertyId": 30019,
     "UIA_NativeWindowHandlePropertyId": 30020,
     "UIA_IsExpandCollapsePatternAvailablePropertyId": 30028,

@@ -26,7 +26,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.acp import batch_guard, kas_approve_for_me, kas_steer_move
+from kiro_crew.acp import batch_guard, chat_open_calls, kas_approve_for_me, kas_steer_move
 from kiro_crew.acp._dispatch import (
     MAX_ACTIVE_TOOL_CALLS,
     liveness_key,
@@ -46,8 +46,9 @@ from kiro_crew.acp.liveness import (
     classify_interactive_command,
     steady_now,
 )
-from kiro_crew.acp.native_child_stamp import parent_tool_use
+from kiro_crew.acp.native_child_stamp import names_no_owner_yet, parent_tool_use
 from kiro_crew.acp.session_handle_native_children import closed_child_sid
+from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
     ACP_BACKEND_KAS,
@@ -70,6 +71,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     StructuredStatus,
 )
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.recovery.ladder import classify_infra_error
 from kiro_crew.sel import sel
 
@@ -82,6 +84,28 @@ logger = logging.getLogger("kiro_crew.acp.session_handle")
 #: Tool statuses whose output is never an infrastructure refusal: the call
 #: succeeded or is still running. A refusal ends the call as ``failed``.
 _NOT_A_REFUSAL_STATUSES = frozenset({"completed", "in_progress", "pending"})
+
+
+def _dispatch_identity(handle: AcpSessionHandle, ev: AcpEvent) -> tuple[str, str]:
+    """``(mcp_server_name, tool_name)`` the dispatch of *ev* is tracked under.
+
+    Read with this session's backend and, on a harness that names a Crew tool only
+    by a fused name (claude, pi), the MCP servers its host says the session was
+    handed. Without them a claude ``kirocrew-core`` call is tracked with no server,
+    so ``open_calls.take_open_call`` never finds it and a wake-up it scheduled
+    arrives untrusted.
+    """
+    runtime = handle._runtime
+    backend = getattr(runtime, "acp_backend", None)
+    if not isinstance(backend, str):
+        return ToolCallState.identity_of(ev)
+    servers: tuple[str, ...] = ()
+    if capabilities_for(backend).names_crew_tools_by_fused_name and host_checks_sessions(runtime):
+        placed = runtime._harness.placed_mcp_servers(
+            runtime._session_harness_states.get(handle._session_id)
+        )
+        servers = tuple(placed) if isinstance(placed, (tuple, list)) else ()
+    return ToolCallState.identity_of(ev, backend=backend, servers=servers)
 
 
 def _report_evicted_attributions(self: AcpSessionHandle) -> None:
@@ -306,6 +330,23 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         )
         and self._claude_children_declared()
     )
+    _frame_key = liveness_key(update.get("toolCallId"))
+    if update.get("sessionUpdate") in ("tool_call", "tool_call_update") and (
+        child_frame or parent_tool_use(update)
+    ):
+        # A child's frame of a call open here (sent first unstamped) bars it, and
+        # spends none of the per-turn bound, since a child's own calls open here too.
+        self._tool_tracker.bar(_frame_key)
+    elif (
+        update.get("sessionUpdate") == "tool_call_update"
+        and frame_sid
+        and frame_sid == self._session_id
+    ):
+        # This session's own update: with its arguments, a claude call sent first with
+        # no owner (``native_child_stamp.names_no_owner_yet``) is this turn's.
+        _open = self._tool_tracker.active_calls.get(_frame_key)
+        if _open is not None:
+            chat_open_calls.own_update(_open[0], update.get("rawInput"), _frame_key)
     if child_frame and update.get("sessionUpdate") == "tool_call_update":
         # A call the adapter first sent here with no stamp is a native child's from
         # the frame that names it so (``client_native_children._late_child_mark``).
@@ -430,7 +471,11 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         # the stats object (monotonic guard lives there).
         cost = parse_usage_cost(update)
         if cost is not None:
-            self.last_prompt_stats.apply_cost_cumulative(cost)
+            stats = self.last_prompt_stats
+            if not stats.cost_baseline_sid:
+                # A created handle never ran ``begin_cost_session``: a dollar reading names its session.
+                stats.cost_baseline_sid = self._session_id or ""
+            stats.apply_cost_cumulative(cost)
         if (model := parse_usage_model(update)) is not None:
             self.last_prompt_stats.answered_by = model
         return []
@@ -657,7 +702,7 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
             # flag. A new dispatch retires the oracle so its tracked child
             # and counter samples never bleed across tools — including from a
             # walk still running against the previous tool's command.
-            _server, _tool_name = ToolCallState.identity_of(ev)
+            _server, _tool_name = _dispatch_identity(self, ev)
             # The call's own silence timer starts at this dispatch; only a frame
             # attributable to it restarts it (``acp.tool_silence``).
             _silence_class, _silence_server = self._silence_class_for(ev)
@@ -681,6 +726,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 silence_server=_silence_server,
                 last_activity_ts=_awake_ts,
                 activity_parked=self._park_baseline(_awake_ts),
+                owner_confirmed=not names_no_owner_yet(update),
+                needs_own_id=names_no_owner_yet(update),
             )
             # The shared hand-off rule stores the call by id and makes it the
             # judged one (the interactive classification rides as the aux

@@ -7,24 +7,26 @@ import GoLink from '../../guide/GoLink'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowRight } from 'lucide-react'
 
-import { SettingsSection, SettingsCard, SettingsToggle } from '../../components/settings'
+import { SettingsSection, SettingsCard, SettingsField, SettingsToggle } from '../../components/settings'
 import { useDesktopAgentOffered, useDesktopAgentWorksHere } from '../../hooks/useDesktopAgent'
 import { usePreviewFlag, useRemoteCrewChat } from '../../hooks/usePreviewFlag'
 import { clearPreviewFlagWriteError, usePreviewFlagWriteError, whenPreviewFlagSaved } from '../../hooks/usePreviewFlagServerSync'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Badge, Btn } from '../../components/ui'
 import { api } from '../../api/client'
-import { ApiError } from '../../api/apiError'
+import { ApiError, saveFailureText } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, PREVIEW_WECOM_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DECISION_CARDS, PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_LINK_PEEKS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BOT_CHANNELS_TAB, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, PREVIEW_WECOM_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DECISION_CARDS, PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_LINK_PEEKS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
 import { EditionPreviewRows } from './EditionPreviewRows'
 import { ReplyThreadsRow } from './ReplyThreadsRow'
 import { ChatRuntimeSharingHarnessRows } from './ChatRuntimeSharingHarnessRows'
+import { KAS_WORKFLOWS_CONFIG_KEY, useKasWorkflowsSetting } from '../../components/workflows/kas/useKasWorkflows'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { useRestartRefusal } from '../../hooks/useRestartRefusal'
 import { LOCKED_FEATURE_PREVIEWS, useControlLocked } from '../../utils/editionLocks'
@@ -127,6 +129,7 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_CONNECTED_COMPUTERS: return i18nT('connectedComputers.preview.label')
     case PREVIEW_VISUAL_REFRESH: return i18nT('pages.developer.featurePreviewsTab.visual_refresh')
     case PREVIEW_LINK_PEEKS: return i18nT('pages.developer.featurePreviewsTab.link_peeks')
+    case PREVIEW_BOT_CHANNELS_TAB: return i18nT('pages.developer.featurePreviewsTab.bot_channels_tab')
     default: return i18nT('pages.settings.developerPanel.feature_previews')
   }
 }
@@ -311,6 +314,7 @@ export function FeaturePreviewsSection() {
   const botMessagingNeedsRestart = botMessaging !== botMessagingAtLoad
   const visualRefresh = usePreviewFlag(PREVIEW_VISUAL_REFRESH)
   const linkPeeks = usePreviewFlag(PREVIEW_LINK_PEEKS)
+  const botChannelsTab = usePreviewFlag(PREVIEW_BOT_CHANNELS_TAB)
   const writeError = usePreviewFlagWriteError()
   // An LTS build ships no Feature Preview (RFC D12): the flag rows, their "See what
   // it looks like" intros and the edition rows go; every other row here stays.
@@ -426,6 +430,8 @@ export function FeaturePreviewsSection() {
     setGatewayRestarting(false)
     setRestartFailed(false)
   }, [sharedCrewNeedsRestart])
+  const kasWorkflows = useKasWorkflowsSetting()
+  const kasSaveError = kasWorkflows.save.error
   return (
     // The wrapper exists for the legacy redirect: `?highlight=key:<anchor>`
     // rings whatever element carries that `data-setting-key`, so this rings
@@ -675,6 +681,16 @@ export function FeaturePreviewsSection() {
             onChange={v => setPreviewFlag(PREVIEW_BOT_MESSAGING, v)}
           />
         )}
+        {/* Channels tab (`bot_channels_tab`): a Bot's connections on their own tab
+            of its card, and a save that may list nobody. Read on each save: no restart. */}
+        {!previewsOff && (
+          <SettingsToggle
+            label={i18nT('pages.developer.featurePreviewsTab.bot_channels_tab')}
+            configKey="dashboard.feature_previews.bot_channels_tab"
+            checked={botChannelsTab}
+            onChange={v => setPreviewFlag(PREVIEW_BOT_CHANNELS_TAB, v)}
+          />
+        )}
       </PreviewGroup>
 
       <PreviewGroup title={i18nT('pages.settings.developerPanel.group_chats_and_dashboards')}>
@@ -907,6 +923,46 @@ export function FeaturePreviewsSection() {
         <ErrorBoundary scope="feature-preview-remote-dispatch" fallback={null}>
           <RemoteDispatchCard />
         </ErrorBoundary>
+        {/* Kiro Workflows on Kiro Agent: ONE gateway-wide opt-in
+            (`agent.kas_workflows`) that turns on every KAS-native surface at once
+            — the Workflows tab, the Task Runner, chat workflow tools and boot
+            recovery — but only when the agent backend is Kiro Agent. The single
+            switch replaced a per-device preview flag and a separate chat-workflows
+            toggle, so this row holds nothing else: creator-step effort and the
+            dock layout moved to the Kiro Agent section of Customize > Workflows,
+            shown there only while this switch is on.
+
+            A gateway setting, not a localStorage preview flag, so it carries a
+            `configKey` and is reached from Settings search like any other setting.
+            When the backend is not Kiro Agent the switch still saves (gateway-wide,
+            each chat picks it up on its next session) but says it has no effect
+            until the backend is Kiro Agent.
+
+            A failed read draws no switch, also after an earlier one was read: the
+            value on screen would be the one from before a change that was saved. */}
+        {!previewsOff && (kasWorkflows.readError ? (
+          <SettingsField label={i18nT('pages.developer.featurePreviewsTab.kas_workflows')} configKey={KAS_WORKFLOWS_CONFIG_KEY}>
+            <ErrorNotice title={i18nT('settings.advanced.load_error')} message={kasWorkflows.readError} askAgent />
+          </SettingsField>
+        ) : (
+          <div>
+            <SettingsToggle
+              label={i18nT('pages.developer.featurePreviewsTab.kas_workflows')}
+              description={kasWorkflows.known && !kasWorkflows.kasBackend && i18nT('pages.developer.featurePreviewsTab.kas_workflows_off_backend')}
+              checked={kasWorkflows.on}
+              disabled={!kasWorkflows.known}
+              busy={kasWorkflows.save.isPending}
+              configKey={KAS_WORKFLOWS_CONFIG_KEY}
+              onChange={v => kasWorkflows.save.mutate(v)}
+            />
+            <ErrorNotice
+              title={i18nT('pages.developer.featurePreviewsTab.kas_workflows_failed')}
+              message={kasSaveError && saveFailureText(kasSaveError, kasSaveError.message)}
+              report={kasSaveError ? reportForError(kasSaveError) : undefined}
+              askAgent
+            />
+          </div>
+        ))}
       </PreviewGroup>
 
       <PreviewGroup title={i18nT('pages.settings.developerPanel.group_publishing_and_sign_in')}>

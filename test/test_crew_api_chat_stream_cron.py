@@ -68,9 +68,9 @@ async def test_a_cron_born_tabs_scheduled_run_streams_the_text_it_delivers(monke
     )
     state.get_slot = lambda name: tab if name == tab.key else None
     row = {"key": tab.key, "history_key": f"dashboard:{tab.key}"}
-    ctx = SimpleNamespace(is_owner=lambda: (lambda _p: True), shared=False)
+    ctx = SimpleNamespace(is_owner=lambda: (lambda _p: True), shared=False, door_grant="")
 
-    async def _find(_state: Any, chat: str):
+    async def _find(_state: Any, chat: str, _grant: str = ""):
         return (dict(row), tab, ctx) if chat == CHAT else None
 
     monkeypatch.setattr(route, "_find", _find)
@@ -134,9 +134,9 @@ async def test_a_cron_job_hidden_from_chat_streams_nothing_into_its_kept_tab(mon
     )
     state.get_slot = lambda name: tab if name == tab.key else None
     row = {"key": tab.key, "history_key": f"dashboard:{tab.key}"}
-    ctx = SimpleNamespace(is_owner=lambda: (lambda _p: True), shared=False)
+    ctx = SimpleNamespace(is_owner=lambda: (lambda _p: True), shared=False, door_grant="")
 
-    async def _find(_state: Any, chat: str):
+    async def _find(_state: Any, chat: str, _grant: str = ""):
         return (dict(row), tab, ctx) if chat == CHAT else None
 
     monkeypatch.setattr(route, "_find", _find)
@@ -189,9 +189,9 @@ async def test_a_cron_run_that_reads_its_background_jobs_streams_nothing_into_it
     )
     state.get_slot = lambda name: tab if name == tab.key else None
     row = {"key": tab.key, "history_key": f"dashboard:{tab.key}"}
-    ctx = SimpleNamespace(is_owner=lambda: (lambda _p: True), shared=False)
+    ctx = SimpleNamespace(is_owner=lambda: (lambda _p: True), shared=False, door_grant="")
 
-    async def _find(_state: Any, chat: str):
+    async def _find(_state: Any, chat: str, _grant: str = ""):
         return (dict(row), tab, ctx) if chat == CHAT else None
 
     monkeypatch.setattr(route, "_find", _find)

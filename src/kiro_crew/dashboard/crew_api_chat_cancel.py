@@ -76,7 +76,9 @@ def _busy(request: web.Request, message: str) -> web.Response:
     )
 
 
-async def _stopped(request: web.Request, chat: str, response_id: str) -> web.StreamResponse:
+async def _stopped(
+    request: web.Request, chat: str, response_id: str, grant: str = ""
+) -> web.StreamResponse:
     from kiro_crew.cron import CronPauseNotSaved
     from kiro_crew.dashboard.chat_handlers import (
         _cancel_cron_run,
@@ -91,7 +93,7 @@ async def _stopped(request: web.Request, chat: str, response_id: str) -> web.Str
     try:
         if state is None:
             raise RuntimeError("no dashboard state")
-        found = await _find(state, chat)
+        found = await _find(state, chat, grant)
     except Exception as exc:
         logger.warning("Crew API chat turn not stopped: %s", type(exc).__name__)
         return _unavailable(request)
@@ -116,6 +118,8 @@ async def _stopped(request: web.Request, chat: str, response_id: str) -> web.Str
         record.response_id != response_id
         or record.result is not None
         or record.history_key != row["history_key"]
+        # An app stops only a turn it started, and none an owner's steer is being sent to.
+        or (grant and (record.starter != grant or record.steering))
     ):
         record = None
     if record is not None and record.stopping:
@@ -200,10 +204,12 @@ async def _stopped(request: web.Request, chat: str, response_id: str) -> web.Str
 
 
 async def _cancel(request: web.Request) -> web.StreamResponse:
+    from kiro_crew.dashboard.crew_api_app_chats import caller_grant
     from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
     from kiro_crew.dashboard.handlers._shared import read_bounded_json
 
-    if (denied := await _host_owner_refusal(request, OPERATION)) is not None:
+    grant = caller_grant(request)
+    if not grant and (denied := await _host_owner_refusal(request, OPERATION)) is not None:
         return denied
     # Read as the chat's message route reads its own.
     body, error = await read_bounded_json(request, max_bytes=BODY_MAX)
@@ -218,8 +224,8 @@ async def _cancel(request: web.Request) -> web.StreamResponse:
     response_id = body["response_id"]
     if not isinstance(response_id, str) or not _RESPONSE_ID.fullmatch(response_id):
         return _bad(request, "response_id is not a response id")
-    return await _stopped(request, request.match_info["chat_id"], response_id)
+    return await _stopped(request, request.match_info["chat_id"], response_id, grant)
 
 
-#: The machine owner only: no app credential reaches it.
-api_chat_turn_cancel = owner_route(_cancel, OPERATION)
+#: The machine owner, and an app on a turn it started in its own chat.
+api_chat_turn_cancel = owner_route(_cancel, OPERATION, app_route=("POST", CANCEL_PATH))

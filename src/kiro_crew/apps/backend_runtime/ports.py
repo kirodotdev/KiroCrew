@@ -595,6 +595,178 @@ def spawned_child_app(pid: int) -> str | None:
     return None
 
 
+# Displaced or stopping owners: (app, pid) -> recorded identity. Guarded by ``_lock``.
+_retiring_adopted: dict[tuple[str, int], str] = {}
+
+
+# The in-process start id read when an adopted owner last matched its record:
+# ``pid -> (recorded identity, start id)``.
+_verified_adopted: dict[int, tuple[str, str]] = {}
+
+
+def _adopted_owner_live(pid: int, recorded: str) -> bool | None:
+    """Whether *pid* is still the process adopted with *recorded*, or None if unreadable.
+
+    Asked on every matched call, and reading *recorded*'s form spawns ``ps`` on macOS, so
+    it is read once and the in-process start id answers after that.
+    """
+    now = platform_compat.get_process_start_id(pid)
+    if now is None and not platform_compat.pid_exists(pid):
+        return False
+    if now is not None and _verified_adopted.get(pid) == (recorded, now):
+        return True
+    observed = _proc_start_time(pid)
+    if observed is None:
+        return None
+    if observed != recorded:
+        return False
+    if now is not None:
+        _verified_adopted[pid] = (recorded, now)
+    return True
+
+
+def _retire_adopted_locked(
+    app_name: str, ap: Any, *, replacement: dict[int, str] | None = None
+) -> None:
+    """Keep naming owners displaced by a stop or rebind. Caller holds ``_lock``."""
+    if ap is not None and ap.proc is None:
+        for pid in ap.adopted_pids:
+            if start := ap.adopted_start_times.get(pid):
+                if replacement is None or replacement.get(pid) != start:
+                    _retiring_adopted[app_name, pid] = start
+
+
+def _adopted_records_locked() -> list[tuple[str, int, str | None]]:
+    """``(app, pid, start identity)`` for every adopted owner, a stopping one included.
+    Caller holds ``_lock``."""
+    for key, start in list(_retiring_adopted.items()):
+        if _adopted_owner_live(key[1], start) is False:
+            del _retiring_adopted[key]
+    records = [(name, pid, start) for (name, pid), start in _retiring_adopted.items()] + [
+        (name, pid, ap.adopted_start_times.get(pid))
+        for name, ap in _processes.items()
+        for pid in ap.adopted_pids
+    ]
+    for pid in _verified_adopted.keys() - {pid for _name, pid, _start in records}:
+        del _verified_adopted[pid]
+    return records
+
+
+def backends_may_be_running() -> bool:
+    """Whether any backend, spawned or adopted, may be running. Takes no lock.
+
+    It never answers False while one runs, so a caller may skip a process lookup on False.
+    A record of an exited child answers True until the next lookup prunes it.
+    """
+    return bool(
+        _spawn_attribution_lock.locked()
+        or _spawned_children
+        or _spawned_sessions
+        or _spawned_job_roots
+        or _retiring_adopted
+        or any(ap.adopted_pids for ap in list(_processes.values()))
+    )
+
+
+def backend_process_candidates() -> frozenset[int] | None:
+    """Linux: every process that could be matched to a backend, so only theirs need reading.
+
+    The recorded roots and session leaders, the adopted owners, and everything below them
+    or in their sessions. None where the processes cannot be listed: look at all of them.
+    """
+    with _spawn_attribution_lock, _lock:
+        _prune_exited_children_locked()
+        frontier = [proc.pid for proc in _spawned_children] + list(_spawned_sessions)
+        # An owner that exited on its own stays recorded for its health watch.
+        frontier += [
+            pid
+            for _name, pid, start in _adopted_records_locked()
+            if start and _adopted_owner_live(pid, start)
+        ]
+    # A Windows Job can hold workers with no root left in the frontier.
+    if not frontier and not _spawned_job_roots:
+        return frozenset()
+    children = platform_compat.proc_child_map(session_members=True)
+    if children is None:
+        return None
+    found = set(frontier)
+    while frontier:
+        new = set(children.get(frontier.pop(), ())) - found
+        found |= new
+        frontier += new
+    return frozenset(found)
+
+
+# Not an app name. Paired with a matched app, it makes an incomplete lookup ambiguous.
+_INCONCLUSIVE_OWNER = "<inconclusive>"
+
+
+def adopted_backend_apps(pid: int) -> set[str]:
+    """Matched adopted apps, with an ambiguity marker if the walk was inconclusive."""
+    with _lock:
+        records = _adopted_records_locked()
+    by_owner: dict[tuple[int, str], set[str]] = {}
+    for name, root, start in records:
+        if start:
+            by_owner.setdefault((root, start), set()).add(name)
+    roots = {
+        root: (start, names)
+        for (root, start), names in by_owner.items()
+        if _adopted_owner_live(root, start)
+    }
+    if not roots:
+        return set()
+
+    apps: set[str] = set()
+
+    def match(root: int) -> None:
+        if root in roots:
+            start, names = roots[root]
+            if _adopted_owner_live(root, start):
+                apps.update(names)
+                del roots[root]  # Other processes can share this session leader.
+
+    def match_process(process: int) -> None:
+        match(process)
+        if platform_compat.IS_POSIX:
+            match(os.getsid(process))
+
+    try:
+        match_process(pid)
+        chain = process_ancestry(pid)
+        for process in chain:
+            if process == os.getpid():
+                break
+            if process != pid:
+                match_process(process)
+        if process_ancestry(pid) != chain:
+            raise OSError(f"the parents of process {pid} changed while it was looked up")
+    except OSError:
+        if not apps:
+            raise
+        apps.add(_INCONCLUSIVE_OWNER)
+    return apps
+
+
+def backend_process_apps(pid: int) -> set[str]:
+    """App claims for this process. An inconclusive lookup is not a negative match."""
+    try:
+        spawned = spawned_child_app(pid)
+    except OSError:
+        if adopted := adopted_backend_apps(pid):
+            return adopted | {_INCONCLUSIVE_OWNER}
+        raise
+    try:
+        adopted = adopted_backend_apps(pid)
+    except OSError:
+        if spawned:
+            return {spawned, _INCONCLUSIVE_OWNER}
+        raise
+    if spawned:
+        adopted.add(spawned)
+    return adopted
+
+
 def spawned_backend_owns_pid(pid: int) -> bool:
     """Whether a backend THIS gateway spawned owns *pid*.
 

@@ -95,8 +95,15 @@ INSTALLED_ONLY = sorted(
     for key in crew_api_auth.APP_SERVED_ROUTES
     if set(crew_api_scopes.ROUTES[key].entitlements) & set(INSTALLED_ONLY_SCOPES.values())
 )
+#: The served routes only ``chats:write`` opens, which no grant can hold yet: a paused
+#: grant is refused them for the scope first (``crew_api_app_chats``).
+DARK = sorted(
+    key
+    for key in crew_api_auth.APP_SERVED_ROUTES
+    if crew_api_scopes.ROUTES[key].scopes == frozenset({"chats:write"})
+)
 #: The served routes a local grant reaches.
-LOCAL_SERVED = sorted(set(crew_api_auth.APP_SERVED_ROUTES) - set(INSTALLED_ONLY))
+LOCAL_SERVED = sorted(set(crew_api_auth.APP_SERVED_ROUTES) - set(INSTALLED_ONLY) - set(DARK))
 
 
 @pytest.mark.asyncio
@@ -261,7 +268,9 @@ async def test_a_paused_app_gives_up_its_grant_and_is_then_token_revoked(store, 
 
 def test_every_served_route_is_paused_by_one_of_the_two_tests() -> None:
     """A route a local grant cannot reach is covered by the installed-grant test."""
-    assert set(LOCAL_SERVED) | set(INSTALLED_ONLY) == set(crew_api_auth.APP_SERVED_ROUTES)
+    assert set(LOCAL_SERVED) | set(INSTALLED_ONLY) | set(DARK) == set(
+        crew_api_auth.APP_SERVED_ROUTES
+    )
     assert not set(LOCAL_SERVED) & set(INSTALLED_ONLY)
 
 

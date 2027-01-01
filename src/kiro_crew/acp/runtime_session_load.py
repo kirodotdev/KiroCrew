@@ -942,8 +942,9 @@ async def load_session(
     # The restored history predates this handle's batch guard.
     batch_guard.mark_resumed(handle._batch_window)
     handle.member_dispatch_mounted = member_mounted
-    # A fresh handle has no baseline for the restored ledger, whose counter
-    # already carries the session's earlier spend.
+    # A fresh handle has no baseline of its own for the restored ledger, whose
+    # counter already carries the session's earlier spend: it starts from the
+    # last reading this process saw, and adopts its first one if it saw none.
     handle.last_prompt_stats.restore_cost_session(resume_sid)
     # Mirrors create_session: the resumed session re-declares the array, so it
     # re-derives the deny set that array came with and re-checks the generation.
@@ -1555,7 +1556,11 @@ async def _load_session_with_harness_state(
         session_key=kwargs["session_key"],
         channel_id=kwargs["channel_id"],
         memory_mode="persistent",
-        options={**(kwargs.get("harness_options") or {}), "restored": True},
+        options={
+            **(kwargs.get("harness_options") or {}),
+            "agent_version": self._agent_version,
+            "restored": True,
+        },
     )
     try:
         return await self.load_session(session_file, resume_sid, **kwargs, harness_state=state)

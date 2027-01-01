@@ -657,7 +657,7 @@ class ComputerUseService:
             # credential, and the tree under the refusal shows it.
             seen = None
             if now is not None:
-                seen = f"another {render.describe_record(replace(now, title='', described=False))}"
+                seen = f"another {render.describe_record(replace(now, title='', value=''))}"
             raise self._drifted(app, rec, seen, session_key=session_key) from None
 
     def _drifted(
@@ -955,8 +955,10 @@ class ComputerUseService:
         The one place a coordinate gesture is checked against the screen before the
         driver call, for every verb and route: the window *session_key*'s snapshot
         recorded (:meth:`check_point_frame`), and the window's live rect on a backend
-        that does not confine points natively (:meth:`_confine`). Both run after the
-        lane is acquired, so a gesture that waited for another session's is checked
+        that does not confine points natively (:meth:`_confine`). Then the call is asked
+        whether it may still act (``served_call.check``): whether the person pressed Stop,
+        and whether what they allowed is for the window as it was read last. All run after
+        the lane is acquired, so a gesture that waited for another session's is checked
         against the screen as it is when it is sent, and nothing waits between them and
         the driver call. A route that never enters the lane is checked at the same
         place. Raises :class:`ComputerUseError` with nothing sent.
@@ -965,6 +967,7 @@ class ComputerUseService:
             if session_key is not None:
                 self.check_point_frame(app, req, session_key=session_key, snap=snap)
             self._confine(app, _posted_points(req))
+            served_call.check()
             if snap is None:
                 yield
                 return

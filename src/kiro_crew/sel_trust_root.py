@@ -35,24 +35,13 @@ from kiro_crew.constants import (
     KIROCREW_SPAWNED_VALUE,
 )
 from kiro_crew.owner_only_files import _is_link_unsupported, mkdirs_owner_only
+from kiro_crew.trust_root_path import _HMAC_KEY_FILE, _TRUST_SUBDIR
 
 if TYPE_CHECKING:
     from kiro_crew.sel import SecurityEvent, SecurityEventLog
 
 #: The SEL's own logger: this code logs under ``kiro_crew.sel``.
 logger = logging.getLogger("kiro_crew.sel")
-
-
-_HMAC_KEY_FILE = "sel_hmac.key"
-
-
-# Dedicated trust-root subdirectory (owner-only, 0o700) holding the HMAC key.
-# The key must not live NEXT TO the log it signs: an actor with write access to
-# the log directory could otherwise read the key, rewrite security_events.jsonl,
-# and re-sign a clean-looking chain that verify_integrity() accepts. A legacy
-# key at ``<config_dir>/sel_hmac.key`` is migrated in atomically (same bytes, so
-# every existing chain still verifies) — see _load_or_create_hmac_key.
-_TRUST_SUBDIR = "trust"
 
 
 # Minimum accepted HMAC key length. os.urandom(32) is always written, so a

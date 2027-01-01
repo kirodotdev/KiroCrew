@@ -121,6 +121,8 @@ async def test_a_run_a_card_turn_starts_is_stopped_its_step_refused_and_one_row_
     # wrote one row naming the card's turn
     assert _cancels(rt) == [wire.METHOD_CANCEL]
     assert _sent(rt) == ["no"] and router.approvals() == []
+    told = str(rt.responses[-1])
+    assert "a Dashboard card cannot start a workflow" in told and "safety policy" not in told
     [(content, meta)] = rows
     assert content == (
         "Workflow count-notes was stopped: a turn started by a Dashboard card cannot start "

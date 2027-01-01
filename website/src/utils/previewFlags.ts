@@ -394,6 +394,14 @@ export const PREVIEW_LINK_PEEKS = `${PREVIEW_FLAG_PREFIX}link-peeks`
 export const PREVIEW_DECISION_CARDS = `${PREVIEW_FLAG_PREFIX}decision-cards`
 
 /**
+ * Channels tab: a Bot's chat app connections move from its Profile tab onto their
+ * own Channels tab, one page per connection (`members/BotChannelsTab.tsx`). Has
+ * SERVER behavior: on, a connection's save may list no sender, and it then hears
+ * nobody (`dashboard/handlers/bot_channels.py`). Default OFF.
+ */
+export const PREVIEW_BOT_CHANNELS_TAB = `${PREVIEW_FLAG_PREFIX}bot-channels-tab`
+
+/**
  * Every live preview-flag key, the ones the gateway keeps. Each one's name (see
  * {@link previewFlagName}) is a writable `dashboard.feature_previews.<name>` path
  * in the gateway config; `test_feature_previews_config.py` pins this list equal
@@ -431,6 +439,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_ASK_KIRO_CREW,
   PREVIEW_LINK_PEEKS,
   PREVIEW_DECISION_CARDS,
+  PREVIEW_BOT_CHANNELS_TAB,
 ]
 
 /**

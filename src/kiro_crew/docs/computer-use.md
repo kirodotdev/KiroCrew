@@ -54,9 +54,9 @@ The page itself says little on purpose. What its other rows do:
   works in and gives the agent the file, so the picture can go to the AI model. The
   agent reads the window's controls first. A picture shows only that window, and a
   window with a password field is never captured. With this off, no picture comes by
-  itself, but the agent can still ask for one. **Screenshots in Ask Kiro Crew** is the
+  itself, but the agent can still ask for one. **Screenshots and live view in Ask Kiro Crew** is the
   switch for the [desktop agent](#the-desktop-agent-mac): while it is off, that
-  agent gets none.
+  agent gets none, and its chat shows no live view.
 - Under **More**, **Controls read per window** is the most controls the agent gets
   from one window (raise it for crowded apps), and **Screenshot width** is the longest
   edge of a picture in pixels (raise it when small text is unreadable). Higher numbers
@@ -212,8 +212,9 @@ left out too, and the agent is told so.
 macOS delivers a click to the target application alone, so your own pointer does
 not move while the agent drives another window. A click at a point presses the button, link, check
 box or menu item there when the agent last read one at that point, and says which one. Where there is
-none, as on a drawing, the app gets the click as an event, which many apps ignore: the result says so
-and names the way that reaches them. Such a click or drag must stay
+none, as on a drawing, many apps ignore a click sent to them, so the agent uses a way of macOS that
+Apple does not document: the app has the keyboard for about a third of a second, and the result says
+which way was used. Such a click or drag must stay
 inside the window the agent read: a point outside it is refused, because the app
 would get the click somewhere the agent has not seen, and so is a point under a
 popup or another window the app opened over it, such as a browser's address-bar
@@ -766,17 +767,18 @@ one holds that frame too. Frames are never saved or shown to the agent.
   says **paused**, **waits** or **starts** ends by itself; **Live view stopped** and **Live
   view is off** need you. Where a switch brings it back, a link beside the line opens
   Settings at that switch: **Turn on in Settings**, **Turn on Computer Use in Settings**
-  or, in the Mac app, **Allow screenshots in Settings**.
+  or, in the Mac app, **Allow screenshots in Settings**. Anywhere else the card says to allow
+  screenshots in the Mac app's Settings.
 - It pauses for a password field on screen, an app that is off limits, a locked screen, a
-  minimized window and so on, and the line names the reason. **Live view paused: agent
-  idle** ends when the agent acts again, and **Live view paused: capture too slow** with
+  minimized window and so on, and the line names the reason. **Live view paused: window
+  not in use** ends when the agent acts again, and **Live view paused: capture too slow** with
   the agent's next screenshot. On Windows a minimized window says **window minimized**; on
   a Mac a minimized or hidden window says **window unavailable**.
 - It stops when the live view or Computer Use is turned off, and **Computer Use not allowed
   here** says that your organization's policy or this edition keeps it off, whatever the
   switch says. The line stays until that is
-  undone; from then on, until the agent acts again, the card says only which picture it
-  shows and when that was taken. A card that stayed on screen notices within ten seconds.
+  undone; from then on, until the live view starts, the card says **Live view is on, waiting to start**. A picture
+  it still shows is from earlier, and the card says so and when that was taken. A card that stayed on screen notices within ten seconds.
 - It stops, or never starts, when the desktop agent may not see screenshots, and with **can't reach a
   desktop** when Kiro Crew was started over SSH or as a service, when nobody is signed in,
   or when the private desktop cannot start again by itself: start Kiro Crew from inside
@@ -784,7 +786,7 @@ one holds that frame too. Frames are never saved or shown to the agent.
   private desktop that is starting, or that starts with the agent's next action, does not
   give this line. The card says so from the agent's first Computer Use action
   on, also before any picture, for as long as the turn runs. Once it is undone, the live
-  view starts with the agent's next action; until then the card says **agent idle**.
+  view starts with the agent's next action; until then the card says **window not in use**.
 - When three other windows are already streaming, the card says **Live view starts when
   another one ends.** When another window is slow to answer, the card says **Live view paused: another window is busy. Resumes by itself.**,
   until its own next picture, a few seconds after that window answers. On Linux the agents
@@ -797,8 +799,9 @@ one holds that frame too. Frames are never saved or shown to the agent.
   scroll the card far away or open another chat and come back, the last live picture is
   gone: the card first shows the agent's newest screenshot of this turn, until the next
   live picture.
-- Before the first picture the card says **No picture yet.**, and
-  its info icon says that windows with a password field are never shown. With the live
+- Before the first picture the card says **No picture yet.**, or **No picture.** when none
+  can come until you act, and
+  the info icon beside **No picture yet.** says that windows with a password field are never shown. With the live
   view off (the
   default), the line says **Live view is off**, and **Turn on in Settings** opens
   Settings at that switch for you to turn on; the chat never turns it on itself.
@@ -826,10 +829,10 @@ one holds that frame too. Frames are never saved or shown to the agent.
   covers the agent's window. Before each frame it asks everyone who may know: the GNOME,
   MATE, Cinnamon and Xfce screen savers and any that answers as the freedesktop one,
   xscreensaver, and the login manager, which xss-lock tells. One of them saying locked is
-  enough, and when it cannot get an answer it pauses as if the screen were locked. So a
+  enough, and when it cannot get an answer it pauses too and says **can't check the screen lock**. So a
   Kiro Crew that may not open the system's message bus
   (`/run/dbus/system_bus_socket`), as under AppArmor or in a rootless container, stays
-  paused as **screen locked** all the time, since a lock recorded there cannot be ruled
+  paused that way all the time, since a lock recorded there cannot be ruled
   out: let it open that socket, or run it outside the confinement. With
   two desktops of yours on one computer, a lock on either pauses both, unless only
   xscreensaver knows of it: that one speaks for its own display. A message
@@ -843,8 +846,8 @@ one holds that frame too. Frames are never saved or shown to the agent.
 - On a computer whose driver cannot stream, the card says so and keeps showing the
   agent's screenshots.
 - To watch from another computer, forward the dashboard's port over SSH
-  (`ssh -NL 5476:localhost:5476 <host>`, with `-C` on a slow link). Do not open the
-  port to the network.
+  (`ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <host>`, with `-C` on a slow link). Do not open the
+  port to the network. These commands reach a gateway on `127.0.0.1`. If it holds only `[::1]`, use the command `kirocrew doctor` prints on that host.
 
 ## Keep the screen awake while it drives
 
@@ -970,7 +973,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   question or needs a permission, you answer it in the panel, as in the chat.
   Reading a window or the list of apps never asks you. A card that asks names the button or field as the app
   does (**Click "Send" in Messages**), and an Allow is for that one only: when the window was read again meanwhile, nothing is
-  pressed and the agent looks again. **button or field not named** means that Kiro Crew cannot tell which one is meant. In the Normal approval mode a
+  pressed and the agent looks again. That holds for a click at a point too, and on a Mac and on Windows its card names the button, the link
+  or the like that is found there. **button or field not named** means that Kiro Crew cannot tell which one is meant. In the Normal approval mode a
   click or a keystroke does.
   A new chat starts with Claude Sonnet 5.6, low effort and the approval mode
   **Approve for me**: the engine judges each step, such as a click, a command or a file change.
@@ -978,7 +982,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   message to somebody else, asks you first, and the card of a flagged step says why.
   A click on a button such as **Send**, **Delete** or **Pay now**, and Return in a message field,
   ask you in any case. Kiro Crew goes by the button's name, so an unusual name, or a button with
-  none, can run without asking. Of several clicks or keys in a row, each is looked at again in the
+  none, can run without asking. So can Return next to a **Send** that was still switched off when the
+  window was last read. Of several clicks or keys in a row, each is looked at again in the
   window as it is by then: one whose button has become **Delete** meanwhile does not run, and the
   agent looks again. That also holds for what you say in hands-free voice, and for what
   somebody else says near the microphone. To be asked before the agent clicks, types or changes
@@ -1060,10 +1065,13 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   out, so "Kiro, what is Kiro Crew?" asks "what is Kiro Crew?".
   Only speech that repeats what it
   just said is not sent, since it may be its own voice: the ghost pulses once, and you can say it again.
+  With the local speech-to-text you can correct a sentence in its own words ("Don't close the back door") while you
+  hear it or after it. Say it aloud: when you talk for half a second after the voice stopped, it is usually sent.
   The local speech-to-text (the default) can hear a reply read aloud so softly that it writes up to a minute of
   it at once. The sentences it just read are then taken off the start, and what you said after them is sent. When
-  it misheard the first of them, or wrote no full stops (Chinese), that text can still be sent. A Live conversation
-  was not measured for this.
+  it misheard one of them, such as a short item of a numbered list, and you said nothing after it, it is still not
+  sent, if it got the first word almost right. Otherwise, or when it wrote no full stops (Chinese), that text can
+  still be sent. A Live conversation was not measured for this.
   A reply does not begin while you speak. If
   the panel keeps hearing its own voice on your speakers, talking over a reply
   stops working for that session; the shortcut still stops it. What you say while
@@ -1146,7 +1154,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
 - **What it sees.** By default the agent reads the app's on-screen text only, through
   the accessibility layer: no screenshot is taken and none reaches a live view.
   Screenshots are a separate switch, off by default, that only you can turn on; an
-  agent cannot. It is **Screenshots in Ask Kiro Crew** in the setup card.
+  agent cannot. It is **Screenshots and live view in Ask Kiro Crew** in the setup card.
 - **Permissions.** The setup card's Permissions card has a row for Accessibility and
   one for Screen Recording, each with **Allow** or reading Allowed; the info icon
   beside each name says what it lets the app do. The panel shows a smaller copy
@@ -1621,7 +1629,7 @@ last outline of it is more than 90 seconds old, comes with the window's outline 
 is now, so the agent can act on its next call without reading the window again. An
 agent that stops without ending its turn does not keep its outlines and screenshots
 in memory: half a minute or so after they are 90 seconds old they are let go, and the
-age of each outline is kept for 15 minutes more so a late action still gets the
+age of each outline is kept for two hours more so a late action still gets the
 window read again. When the agent asks to open an app that already has a window, no
 second copy starts, and the reply carries that window's outline the same way. On
 Windows this holds too when the app's window is minimized or on another virtual

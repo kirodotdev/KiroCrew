@@ -930,6 +930,17 @@ export function useWebSocket() {
               window.dispatchEvent(new CustomEvent(APP_STATE_EVENT, { detail: { app: d.app, enabled: d.enabled, seq: d.seq, boot: d.boot } }))
             }
             window.dispatchEvent(new Event('mc:apps-changed'))
+            // The app's skills come and go with it, and an open chat keeps its `$` list for minutes.
+            // A read in flight may bring the list from before this frame, so the lists turn stale again
+            // when it lands. It is not cancelled: that would fail a palette search waiting for it.
+            // Only the page's copy is handled here. The gateway lets simultaneous reads share one scan,
+            // so an answer may still come from a scan begun before the switch: that is left as it is,
+            // because the gateway's own list is not part of this.
+            const staleSkills = () => queryClient.invalidateQueries({ queryKey: ['skills'] }, { cancelRefetch: false })
+            for (const read of queryClient.getQueryCache().findAll({ queryKey: ['skills'], fetchStatus: 'fetching' })) {
+              void read.promise?.then(staleSkills, staleSkills)
+            }
+            void staleSkills()
             break
           }
           case 'subagent_computer_use':

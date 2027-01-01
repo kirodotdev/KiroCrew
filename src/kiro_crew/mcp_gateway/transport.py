@@ -77,7 +77,6 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, cast
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write
 from kiro_crew.gateway_lock import _NO_DIRECTORY_LOCK_ERRNOS
 from kiro_crew.mcp_gateway import socketsec
 
@@ -264,6 +263,10 @@ def write_pipe_salt(socket_path: str | os.PathLike[str]) -> None:
     so no second daemon writes it concurrently. A fresh salt per bind also
     replaces a file someone else planted in a shared custom home.
     """
+    # Imported here: only the daemon writes one, and every MCP stub imports this
+    # module to connect.
+    from kiro_crew.atomic_write import atomic_write
+
     atomic_write(pipe_salt_path_for(socket_path), secrets.token_hex(16), restrict_to_owner=True)
 
 

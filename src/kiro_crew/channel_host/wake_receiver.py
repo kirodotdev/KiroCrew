@@ -543,6 +543,13 @@ class WakeReceiver:
         address: str = "",
     ) -> NotNow | None:
         """*address* is the inbox *message* came from."""
+        from kiro_crew.dashboard import webhook_wake_inbox_boot
+
+        if await webhook_wake_inbox_boot.takes(chat.inbox, message.event):
+            # A webhook message: handed over as the webhook path does, never as a wake-up.
+            from kiro_crew.dashboard import webhook_wake_inbox
+
+            return await webhook_wake_inbox.receive_chat(chat, message)
         state = self._wakes._orch.dashboard_state
         store_id = message.delivery_id
         signed = await asyncio.to_thread(wake_rights.event_follows, chat.inbox, message.event)

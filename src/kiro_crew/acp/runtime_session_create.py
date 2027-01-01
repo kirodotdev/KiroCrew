@@ -1145,7 +1145,7 @@ async def _create_session_with_harness_state(self: AcpRuntime, **kwargs: Any) ->
         session_key=kwargs["session_key"],
         channel_id=kwargs["channel_id"],
         memory_mode=kwargs["memory_mode"],
-        options=kwargs.get("harness_options"),
+        options={**(kwargs.get("harness_options") or {}), "agent_version": self._agent_version},
     )
     try:
         return await self.create_session(**kwargs, harness_state=state)

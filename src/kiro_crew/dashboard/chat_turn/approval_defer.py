@@ -24,6 +24,7 @@ from kiro_crew.dashboard.state import (
     row_mid,
 )
 from kiro_crew.deny_notice import (
+    DENY_CAUSE_ANSWER_FAILED,
     DENY_CAUSE_APPROVAL_DEFERRED,
     DENY_CAUSE_NEW_FILE_THERE,
     REFUSED_TURN_RESUME_MAX,
@@ -212,7 +213,12 @@ def _decision_log(turn: _ChatTurn, event: Any) -> Callable[..., None]:
 
 
 def _log_card_end(
-    entry: deferred_approvals.DeferredApproval, decided: str, *, by_session: bool, cancelled: bool
+    entry: deferred_approvals.DeferredApproval,
+    decided: str,
+    *,
+    by_session: bool,
+    cancelled: bool,
+    failed: str,
 ) -> None:
     """Log how *entry*'s card ended: the log has its call as declined for now.
 
@@ -225,6 +231,10 @@ def _log_card_end(
     if stopped or cancelled:
         why = "stopped" if stopped else "cancelled"
         entry.log(outcome="rejected", metadata={"reason": why, "by": "host"})
+        return
+    if failed:
+        metadata = {"reason": "host_declined", "cause": failed, "by": "host"}
+        entry.log(outcome="rejected", metadata=metadata)
         return
     metadata = {"reason": "late_answer"}
     outcome = "rejected_once" if decided == "rejected_once" else "rejected"
@@ -370,12 +380,15 @@ async def _keep_deferred(
         is_override = bool(card.meta.get(DENY_OVERRIDE_META_KEY))
         decided = override_decision(answered)[0] if is_override else answered
         # Before the close, which can wait on Slack.
-        _log_card_end(entry, decided, by_session=any(by_session), cancelled=cancelled)
+        failed = DENY_CAUSE_ANSWER_FAILED if session_approvals.is_failed_yes(future) else ""
+        _log_card_end(
+            entry, decided, by_session=any(by_session), cancelled=cancelled, failed=failed
+        )
         if not (cancelled or entry.retired):
             # Now: the close can wait on Slack, and the next prompt may not.
             _tell_ended(entry, decided)
         reason, stopped = await _close_approval(
-            card, decided, host_cancelled=cancelled or entry.retired
+            card, decided, host_cause=failed, host_cancelled=cancelled or entry.retired
         )
     if entry.retired or stopped:
         # Nobody answered. The row was settled before the future, so the close above told
@@ -404,7 +417,7 @@ async def _keep_deferred(
     made: list[str] = []
     if allowed and entry.creates:
         made = await asyncio.to_thread(deferred_approvals.files_made_since, entry.creates)
-    if decided == "rejected" and not is_override:
+    if decided == "rejected" and not is_override and not failed:
         _reject_group(turn, card.state, chat, entry.group)
     if chat._late_answers is not entry.answers:
         # The work ended after the answer: before this woke, or while the card closed
@@ -425,6 +438,7 @@ async def _keep_deferred(
         entry.named,
         allowed,
         written=_redact_display_text(reason),
+        host_cause=failed,
         by_person=not answer.by_mode,
         made=made,
     )

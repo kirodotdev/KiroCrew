@@ -32,6 +32,8 @@ every name defined here. :func:`ax_perform_bounded` times its action on this mod
 from __future__ import annotations
 
 import ctypes
+import itertools
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -524,6 +526,33 @@ def same_element(a: Any, b: Any) -> bool:
     if not a or not b or a is AX_NOT_GRANTED or b is AX_NOT_GRANTED:
         return False
     return bool(_frameworks().cf.CFEqual(a, b))
+
+
+#: How many elements have a number at one time. One that falls out gets another the next time.
+MAX_NUMBERED = 64
+_numbers = itertools.count(1)
+_numbering = threading.Lock()
+
+
+def element_number(elem: Any) -> "int | None":
+    """The number that stands for *elem* on the driver seam, which carries data only.
+
+    The same one each time for the same element (:func:`same_element`). Another one that took its
+    place has another, however alike it is. The app is not asked.
+    """
+    if not elem or elem is AX_NOT_GRANTED:
+        return None
+    libs = _frameworks()
+    with _numbering:
+        kept = libs.numbered
+        number = next((at for at, one in kept.items() if same_element(one, elem)), None)
+        if number is None:
+            number = next(_numbers)
+            kept[number] = libs.cf.CFRetain(elem)
+        kept.move_to_end(number)
+        if len(kept) > MAX_NUMBERED:
+            libs.cf.CFRelease(kept.popitem(last=False)[1])
+    return number
 
 
 def ax_frame(elem: Any) -> "tuple[float, float, float, float] | None":

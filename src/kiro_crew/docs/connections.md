@@ -408,6 +408,10 @@ made before the card asked for `repo` keeps its old grant: press **Disconnect**,
 then **Connect**, so GitHub asks for the new access. **Reconnect** alone can ask
 for the old access again, because it keeps the scopes stored with the entry.
 
+A card asks for its own list of scopes. To ask for others, edit the `scopes` list of
+its entry in `mcp.json`, then press **Reconnect**: Kiro Crew asks for exactly that list.
+Disconnect removes the entry, so a later Connect asks for the card's own scopes again.
+
 Do not hand-write a client secret into a server entry instead. A secret there sits in
 plaintext in a file the agent can read. For a remote server you added yourself whose
 `oauth` block names a `clientId`, enter the secret on its row on the **MCP Servers**

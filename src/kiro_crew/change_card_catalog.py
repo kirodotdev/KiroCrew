@@ -18,7 +18,8 @@ gateway's own read of the current state:
 
 Risk is computed from the diff, never from the kind the agent picked: a plain
 ``setting.change`` that turns on auto-approval is ``widen`` exactly like a trust
-card. ``code_exec`` marks a change that runs third-party code on this machine.
+card. ``code_exec`` marks a change that runs third-party code on the computer that
+runs Kiro Crew.
 
 A plan step is ``{method, path, body}`` with ``body`` canonical JSON (or ``None``).
 A field the gateway cannot know at proposal time is named in the step's ``fill``
@@ -36,6 +37,7 @@ the state and calls in here.
 from __future__ import annotations
 
 import importlib as _importlib
+import re as _re
 import sys as _sys
 import urllib.parse
 from typing import TYPE_CHECKING, Any
@@ -47,6 +49,7 @@ from kiro_crew import change_card_memory_send as _memory_send_kind
 from kiro_crew import guide_catalog
 from kiro_crew import member_goals as _goals
 from kiro_crew.change_card_catalog_kinds import (
+    APP_KINDS,
     CHECK_IN_FIELDS,
     CREWMATE_CREATE_GOAL_STEP,
     CREWMATE_CREATE_SCHEDULE_STEP,
@@ -62,6 +65,7 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_CREWMATE_UPDATE,
     KIND_DENIED_COMMAND,
     KIND_FOLDER_STEERING,
+    KIND_HOOK_CREATE,
     KIND_MCP_ADD_CUSTOM,
     KIND_MCP_INSTALL,
     KIND_MCP_TOGGLE,
@@ -71,10 +75,12 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_SETTING_CHANGE,
     KIND_TEMPLATE_MCP_SERVER,
     KIND_TEMPLATE_UPDATE,
+    KIND_WORKFLOW_SAVE,
     LIST_OP_ADD,
     LIST_OP_REMOVE,
     OP_APPLY,
     PAUSED_CHECK_INS_KEY,
+    SKILL_KINDS,
 )
 from kiro_crew.change_card_catalog_plans import (
     DASHBOARD_KEYS,
@@ -173,6 +179,9 @@ def extract_evidence(
     if kind == _memory_send_kind.KIND_MEMORY_SEND and op == OP_APPLY:
         # The copy job the Send started: its Undo is that job's own.
         return pick("store", "job_id", "run", "epoch")
+    if kind in SKILL_KINDS and op == OP_APPLY and step_index == 0:
+        # The skill the install wrote, or the app the import made: its Undo removes that one.
+        return pick("key", "name")
     if kind == KIND_MCP_INSTALL:
         return pick("name")
     if kind == KIND_MCP_ADD_CUSTOM:
@@ -189,6 +198,11 @@ def extract_evidence(
         return picked
     if kind == KIND_SECRET_SAVE:
         return pick("name", "revision")
+    if kind in (KIND_WORKFLOW_SAVE, KIND_HOOK_CREATE) and op == OP_APPLY:
+        # The workflow or hook the save made: its Undo removes exactly that one.
+        made = data.get("definition" if kind == KIND_WORKFLOW_SAVE else "hook")
+        made_id = made.get("id") if isinstance(made, dict) else None
+        return {"id": made_id} if isinstance(made_id, str) and made_id else {}
     if kind == KIND_DENIED_COMMAND and op == OP_APPLY:
         return {}
     return {}
@@ -261,6 +275,18 @@ def _build_undo(
     ev = lambda i: evidence[i] if i < len(evidence) else {}  # noqa: E731
     if applied_steps <= 0:
         return None, "nothing_applied"
+    if kind in APP_KINDS:
+        from kiro_crew import change_card_app_plans
+
+        return change_card_app_plans.build_undo(kind, p, before, applied_steps)
+    if kind in SKILL_KINDS:
+        from kiro_crew import change_card_skill_plans
+
+        return change_card_skill_plans.build_undo(kind, p, before, evidence, applied_steps)
+    from kiro_crew import change_card_undo_plans
+
+    if change_card_undo_plans.reverses(kind, p):
+        return change_card_undo_plans.build_undo(kind, p, before, evidence, context)
     if offers_no_undo(kind, p):
         return None, UNDO_NO_IDENTITY_CHECK
     if kind == KIND_SETTING_CHANGE and "op" in p:
@@ -455,7 +481,7 @@ def _build_undo(
             return None, "identity_unknown"
         path = f"/api/secrets/{_q(p['name'])}?" + urllib.parse.urlencode({"if_revision": revision})
         return [step("DELETE", path)], None
-    # KIND_DENIED_COMMAND toggle (an add offers no undo, see offers_no_undo)
+    # KIND_DENIED_COMMAND toggle (an add is reversed in change_card_undo_plans)
     return [
         step(
             "PATCH",
@@ -466,10 +492,13 @@ def _build_undo(
 
 
 def undo_label(kind: str) -> str:
-    """What the undo button actually does, for kinds where "Undo" would overstate it."""
+    """What the undo button actually does, for kinds where "Undo" would not say it."""
     if kind == KIND_SECRET_SAVE:
         return "delete_secret"
-    return "undo"
+    from kiro_crew import change_card_app_kinds as app_kinds
+    from kiro_crew import change_card_skill_kinds as skill_kinds
+
+    return app_kinds.UNDO_LABELS.get(kind) or skill_kinds.UNDO_LABELS.get(kind) or "undo"
 
 
 def card_ttl_seconds(kind: str, default: float) -> float:
@@ -533,7 +562,7 @@ def result_summary(
                 return f"Created Bot “{name}”, but its schedule was not saved"
         return f"Partly applied: {title}"
     if status == "undone":
-        return f"Restored: {title}"
+        return f"Undone: {title}"
     if status == "failed":
         return f"Failed: {title}"
     if status == "cancelled":
@@ -673,6 +702,27 @@ def describe_manual_change(
     return None
 
 
+#: The App Store routes an app card's steps call. Hooked so a card records them; they
+#: write no memory line, so the store's own buttons behave as before.
+_APP_CARD_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/apps/registry/install"),
+        ("POST", "/api/apps/{name}/update"),
+        ("POST", "/api/apps/{name}/uninstall"),
+        ("POST", "/api/apps/{name}/enable"),
+        ("POST", "/api/apps/{name}/disable"),
+    }
+)
+#: The Skills page's install and delete, and the plugin import, a skill or plugin
+#: card's steps call (``change_card_skill_plans``). Hooked so a card records them; a
+#: skill is code, not a setting, so they write no memory line either.
+_SKILL_CARD_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/skills/-/discover/install"),
+        ("DELETE", "/api/skills/{name}"),
+        ("POST", "/api/apps/import-plugin"),
+    }
+)
 #: Every existing route a plan may reference, by ``(method, route template)``.
 #: The gateway's card hook runs on exactly these. ``MEMORY_ROUTES`` is the subset
 #: that mutates and so becomes a memory event; the other two are reads a plan
@@ -737,9 +787,12 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PATCH", "/api/chat/folders/{id}"),
         ("POST", "/api/workflows/definitions"),
         ("PATCH", "/api/workflows/definitions/{workflow_ref}"),
+        # A ``workflow.save`` and a ``hook.create`` card's Undo (``change_card_undo_plans``).
+        ("DELETE", "/api/workflows/definitions/{workflow_ref}"),
         ("POST", _memory_kind.PREVIEW_ROUTE),
         ("POST", _memory_kind.APPLY_ROUTE),
         ("POST", "/api/hooks"),
+        ("DELETE", "/api/hooks/{hook_id}"),
         # An owner action card's one step (``change_card_owner_action``).
         ("POST", "/api/owner-actions/perform"),
         # A standing grant's card, made or ended (``change_card_owner_action_grant``).
@@ -749,8 +802,29 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", _memory_send_kind.UNDO_ROUTE),
         # A restart card's last step (``change_card_restart``).
         ("POST", "/api/restart"),
+        # An app card's steps (``change_card_app_plans``): the App Store's routes.
+        *_APP_CARD_ROUTES,
+        *_SKILL_CARD_ROUTES,
     }
 )
+#: The hooked routes whose last path parameter is registered as ``{name:.+}``, so its
+#: value may span segments: a skill's key is ``<provider>/<slug>``.
+MULTI_SEGMENT_ROUTES: frozenset[tuple[str, str]] = frozenset({("DELETE", "/api/skills/{name}")})
+
+
+def step_names_hooked_route(method: str, path: str) -> bool:
+    """Whether a plan step's *method* and *path* (no query) reach a :data:`HOOKED_ROUTES` route."""
+    for hooked_method, template in HOOKED_ROUTES:
+        if hooked_method != method:
+            continue
+        pattern = _re.sub(r"\\\{[^}]*\\\}", "[^/]+", _re.escape(template))
+        if (hooked_method, template) in MULTI_SEGMENT_ROUTES:
+            pattern = pattern.removesuffix("[^/]+") + "[^/]+(?:/[^/]+)*"
+        if _re.fullmatch(pattern, path):
+            return True
+    return False
+
+
 #: The Crew API Owner twin of each hooked /api route, as registered. The change-card
 #: hook reads a twin's request as its /api template (``change_cards.route_key``), so
 #: an owner's save through either route writes the same memory line.
@@ -770,6 +844,8 @@ OWNER_TWIN_ROUTE_ALIASES: dict[str, str] = {
 #: page's bulk edit routes are hooked so a ``crewmate.memory`` card can be applied
 #: through them; an ordinary edit from the Memory page writes no memory line.
 MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
+    *_APP_CARD_ROUTES,
+    *_SKILL_CARD_ROUTES,
     # An Owner twin is read as its /api route (``OWNER_TWIN_ROUTE_ALIASES``), which is
     # the memory route; the twin's own template never reaches the memory line.
     *(("PUT", twin) for twin in OWNER_TWIN_ROUTE_ALIASES),
@@ -807,12 +883,14 @@ MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
     ("DELETE", "/api/members/{slug}/import-files"),
     ("POST", "/api/workflows/definitions"),
     ("PATCH", "/api/workflows/definitions/{workflow_ref}"),
+    ("DELETE", "/api/workflows/definitions/{workflow_ref}"),
     # A bot's memory belongs to that bot, never to Global memory: the bulk edit
     # writes its own audit and its own memory events.
     ("POST", _memory_kind.PREVIEW_ROUTE),
     ("POST", _memory_kind.APPLY_ROUTE),
     # A hook is a command the gateway runs: code, never a memory line.
     ("POST", "/api/hooks"),
+    ("DELETE", "/api/hooks/{hook_id}"),
     # The copy job keeps its own record of each copy, in the target's memory.
     ("POST", _memory_send_kind.START_ROUTE),
     ("POST", _memory_send_kind.UNDO_ROUTE),
@@ -834,12 +912,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CRON_EXPR_RE,
         _CRON_FIELDS,
         _ID_RE,
-        _IMPORT_MAX_CRONS,
-        _IMPORT_MAX_SKILLS,
-        _IMPORT_PART_RE,
-        _IMPORT_SCRIPT_RE,
-        _IMPORT_SKILL_SOURCE_RE,
-        _IMPORT_TEMPLATE_RE,
         _KR_TEXT_MAX,
         _KR_VALUE_MAX,
         _LIST_ITEM_MAX,
@@ -855,15 +927,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PLACEHOLDER,
         _SETTING_ID_RE,
         _SETTING_ORDER,
-        _SHA256_RE,
         _SLUG_RE,
         _STR,
         _TEMPLATE_LIST_FIELDS,
         _TEMPLATE_NAME_RE,
         _TEXT_MAX,
-        _WORKFLOW_GAP_MIN,
         _WORKFLOW_HIDDEN_BREAKS,
-        _WORKFLOW_MARKS_MAX,
         _WORKFLOW_SLUG_RE,
         APP_ONLY_KINDS,
         CREWMATE_FORMAT_VERSIONS,
@@ -872,16 +941,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         GATEWAY_RESOLVED_KINDS,
         HEARTBEAT_HOURS_KEY,
         KIND_CREWMATE_MEMORY,
-        KIND_HOOK_CREATE,
         KIND_MCP_SERVER,
         KIND_MEMORY_SEND,
         KIND_OWNER_ACTION_GRANT,
         KIND_OWNER_ACTION_REVOKE,
+        KIND_PLUGIN_IMPORT,
         KIND_PROJECT_MCP_SERVER,
         KIND_RESTART_GATEWAY,
         KIND_SCHEDULE_UPDATE,
+        KIND_SKILL_INSTALL,
+        KIND_SKILL_REMOVE,
         KIND_TRUST_APP,
-        KIND_WORKFLOW_SAVE,
         KIND_WORKFLOW_UPDATE,
         KINDS,
         NOT_IMPORTED_CODES,
@@ -893,31 +963,42 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         RISK_WIDEN,
         SELF_ONLY_KINDS,
         TEMPLATE_SERVER_SOURCES,
-        WORKFLOW_INDENT_MAX,
         WORKFLOW_KINDS,
-        WORKFLOW_LINE_MAX,
         WORKFLOW_SOURCE_MAX,
         CardCatalogError,
         KindDef,
-        _check_mcp_spec_shapes,
-        _clean_at,
         _clean_bool,
-        _clean_cron,
         _clean_str,
         _connectable_slugs,
         _fail,
         _goal_text,
-        _import_parts,
         _member_name,
         _obj,
         _only,
+        list_kinds,
+    )
+    from kiro_crew.change_card_catalog_params import (  # noqa: F401
+        _IMPORT_MAX_CRONS,
+        _IMPORT_MAX_SKILLS,
+        _IMPORT_PART_RE,
+        _IMPORT_SCRIPT_RE,
+        _IMPORT_SKILL_SOURCE_RE,
+        _IMPORT_TEMPLATE_RE,
+        _SHA256_RE,
+        _WORKFLOW_GAP_MIN,
+        _WORKFLOW_MARKS_MAX,
+        WORKFLOW_INDENT_MAX,
+        WORKFLOW_LINE_MAX,
+        _check_mcp_spec_shapes,
+        _clean_at,
+        _clean_cron,
+        _import_parts,
         _refuse_hidden_line_tails,
         _refuse_non_ascii_code,
         _str_list,
         _template_clear,
         _workflow_source,
         check_editable,
-        list_kinds,
         valid_mcp_name,
         validate_params,
         workflow_save_slug,
@@ -984,10 +1065,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew import change_card_app_kinds as _app_kinds  # noqa: F401
     from kiro_crew import change_card_hook as _hook_kind  # noqa: F401
     from kiro_crew import change_card_owner_kinds as _owner_kinds  # noqa: F401
     from kiro_crew import change_card_project_mcp as _project_mcp_kind  # noqa: F401
     from kiro_crew import change_card_restart as _restart_kind  # noqa: F401
+    from kiro_crew import change_card_skill_kinds as _skill_kinds  # noqa: F401
     from kiro_crew import mate_capability_catalog as _mate_catalog  # noqa: F401
     from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES  # noqa: F401
     from kiro_crew.config.sections import (  # noqa: F401
@@ -1011,11 +1094,13 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
 # evidence, undo, result and manual-change code above stays here. New work goes to the
 # owner of its responsibility:
 #
-#   ``change_card_catalog_kinds`` -- the kinds, their parameter schemas and validation
+#   ``change_card_catalog_kinds`` -- the kinds, their parameter schemas and field cleaners
+#   ``change_card_catalog_params`` -- the checks a proposal's parameters pass
 #   ``change_card_catalog_plans`` -- the plan steps, setting tables and build_preview
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
     "kiro_crew.change_card_catalog_kinds",
+    "kiro_crew.change_card_catalog_params",
     "kiro_crew.change_card_catalog_plans",
 )
 for _owner in _OWNERS:

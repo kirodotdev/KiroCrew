@@ -360,6 +360,7 @@ class _ChatSlot:
         "_deferred_notes",
         "_dropped_note_ids",
         "_app",
+        "_grant_stop",
         "_human_seen",
         "_origin",
         "_pending_variants",
@@ -448,6 +449,7 @@ class _ChatSlot:
         "_steer_teammate_origin",
         "_turn_channel_narrowed",
         "_turn_out_of_memory",
+        "_app_rows_end",
         "_turn_foreign_steered",
         "_turn_steered",
         "_turn_takes_completion_steer",
@@ -458,6 +460,7 @@ class _ChatSlot:
         "_others_wrote",
         "_yolo_creator",
         "_wake_foreign_wrote",
+        "_cron_opener",
         "_wake_mark_restored",
         "_wake_card_wrote",
         "_turn_job_wake",
@@ -676,6 +679,8 @@ class _ChatSlot:
     _pending_thread_parent: tuple[str, str, str] | None
     _pending_memory_mode: str | None
     _app: str
+    #: In an app's own chat, why its grant ran no turn at the latest turn's admission.
+    _grant_stop: str
     _human_seen: bool
     _origin: str
     forked_from: str | None
@@ -945,6 +950,7 @@ class _ChatSlot:
     _steer_teammate_origin: dict[str, tuple[str, ...]]
     _turn_channel_narrowed: bool
     _turn_out_of_memory: bool
+    _app_rows_end: bool
     _turn_foreign_steered: bool
     _turn_steered: bool
     _turn_takes_completion_steer: bool
@@ -956,6 +962,7 @@ class _ChatSlot:
     #: The chat whose agent created this one (``yolo_lineage``). Memory only.
     _yolo_creator: "weakref.ref[Any] | None"
     _wake_foreign_wrote: bool
+    _cron_opener: str
     _wake_mark_restored: bool
     _wake_card_wrote: bool
     _turn_job_wake: bool

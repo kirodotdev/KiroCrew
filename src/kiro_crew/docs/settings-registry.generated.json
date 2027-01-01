@@ -2106,6 +2106,15 @@
       "guidable": true
     },
     {
+      "id": "developer.channels-tab-on-a-bot-s-card",
+      "label": "Channels tab on a Bot's card",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Adashboard.feature_previews.bot_channels_tab",
+      "configKey": "dashboard.feature_previews.bot_channels_tab",
+      "searchWords": "bot channels tab, bot connections, connect slack to a bot, bot wecom connection, channels tab",
+      "guidable": true
+    },
+    {
       "id": "developer.chat-on-a-crew",
       "label": "Chat on a crew",
       "tab": "developer",
@@ -2205,6 +2214,15 @@
       "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.loops_on_schedule",
       "configKey": "channel_servers.loops_on_schedule",
       "searchWords": "loops on schedule, nudge loop survives restart, monitor loop quiet time, autonudge schedule",
+      "guidable": true
+    },
+    {
+      "id": "developer.keep-waiting-messages-with-the-chat-s-scheduled-wake-ups",
+      "label": "Keep waiting messages with the chat's scheduled wake-ups",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.webhook_wake_inbox",
+      "configKey": "channel_servers.webhook_wake_inbox",
+      "searchWords": "webhook wake inbox, webhook messages through the chat inbox, webhook messages with schedules",
       "guidable": true
     },
     {
@@ -2396,6 +2414,14 @@
       "route": "/settings/developer/feature-previews?highlight=developer.three-starter-cards-on-a-new-chat",
       "description": "A click on a card sends its text at once.",
       "searchWords": "first run cards, start screen cards, new chat suggestions, show more ideas, page guides",
+      "guidable": true
+    },
+    {
+      "id": "developer.use-kiro-workflows",
+      "label": "Use Kiro Workflows",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.use-kiro-workflows",
+      "searchWords": "workflow, workflows, kiro workflows, kiro agent, kas, runs, steps, pause, resume",
       "guidable": true
     },
     {

@@ -70,8 +70,8 @@ async def api_notification_inbox_dismiss(request: web.Request) -> web.Response:
 
     Body ``{"ids": [id, ...]}``, ids of ``GET /api/notifications/inbox``. It answers and
     rejects nothing: each wait goes on in its chat and is only listed no more. The answer
-    names the ids taken (``dismissed``) and counts the ones there was no room for
-    (``refused``): the record is full of waits that still go on.
+    names the ids taken (``dismissed``) and counts the others (``refused``): the record is full
+    of waits that still go on, or a conductor's item counts other requests by now.
     """
     from kiro_crew.dashboard import tab_waits
     from kiro_crew.dashboard.handlers.notification_inbox import live_wait_ids, with_replies
@@ -90,7 +90,9 @@ async def api_notification_inbox_dismiss(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": f"ids: 1 to {MAX_IDS} item ids", "code": "invalid_ids"}, status=400
         )
-    ids = await with_replies(state, request, ids)
+    submitted = set(ids)
+    named = {i for i in ids if i.startswith("crew-approval:")}
+    ids, crews = await with_replies(state, request, ids)
     try:
         live: set[str] = set()
         if await asyncio.to_thread(state.inbox_dismissed.needs_room, ids):
@@ -105,7 +107,10 @@ async def api_notification_inbox_dismiss(request: web.Request) -> web.Response:
         return _persist_failed()
     if kept:
         state.broadcast_ws_owners("notification_inbox_dismissed", {"ids": kept})
-    return web.json_response({"ok": True, "dismissed": kept, "refused": len(ids) - len(kept)})
+    taken = [name for name, requests in crews.items() if set(requests) <= set(kept)]
+    expanded = {i for requests in crews.values() for i in requests} - submitted
+    refused = len(set(ids) - set(kept) - expanded) + len(named - set(taken))
+    return web.json_response({"ok": True, "dismissed": [*kept, *taken], "refused": refused})
 
 
 async def api_notification_delete(request: web.Request) -> web.Response:

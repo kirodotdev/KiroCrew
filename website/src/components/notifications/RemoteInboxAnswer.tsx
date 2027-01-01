@@ -137,6 +137,7 @@ export default function RemoteInboxAnswer({ item, onAnswer, onAnswerFailed, onOp
   </>
   if (!answer || (!approval && !questions.some(q => q.options.length) && remote.what === 'choice')) return <div className="space-y-3">
     {command}
+    <SafetyFlagLine flagged={remote.safetyFlagged} />
     <p className="text-[12.5px] text-muted">{t('components.notifications.notificationInbox.chat_only')}</p>
     <div className="flex" data-answer-actions>{open}</div>
   </div>

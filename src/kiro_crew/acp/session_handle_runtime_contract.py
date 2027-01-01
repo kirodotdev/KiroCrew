@@ -37,11 +37,12 @@ class AcpRuntimeDead(AcpRuntimeError):
 
     ``scope_start_refused`` is True when the child exited during scope admission
     while the user manager was not up (``acp.user_manager_exit``), so no scope could
-    be made, the agent never ran, and one more start is safe. Set only by
-    ``_admit_scope``.
+    be made, the agent never ran, and one more start is safe. ``user_manager_starting``
+    is True when that manager was still starting. Set only by ``_admit_scope``.
     """
 
     scope_start_refused = False
+    user_manager_starting = False
 
     def __init__(self, *args: object, ambiguous_delivery: bool = False) -> None:
         super().__init__(*args)

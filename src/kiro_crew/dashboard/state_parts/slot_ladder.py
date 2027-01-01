@@ -492,6 +492,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # memory (`external_turns`). Set at the turn's start, reset beside
     # `_turn_channel_narrowed`.
     self._turn_out_of_memory = False
+    # Whether the app's running turn is no app's from here: the owner's steer joined it, or
+    # its Crew API record passed its bound (``crew_api_chat_stream``). Every row it writes
+    # from then until it ends is marked. Reset at the turn's open and close.
+    self._app_rows_end = False
     # Whether an app's text, or under the Shared Crew preview a teammate's, was
     # steered into the turn this slot runs (`steer_into_running_turn`): it then stops
     # following the chat's mode (`deny_override.turn_follows_chat_mode`). So does one
@@ -530,6 +534,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # under the Shared Crew preview (`background_tasks.wake_withholds_grants`). In
     # memory only, as `_others_wrote` is.
     self._wake_foreign_wrote = False
+    # The ``cron:<job id>`` key of the script cron that minted this chat in this process:
+    # its own sends leave the wake mark as it is (`deny_override.note_turn_opener`).
+    # Never restored: ``created_by`` is read back from an editable file.
+    self._cron_opener = ""
     # True only from a restore (`metadata_codec`) until a writer marks the chat
     # (`deny_override.mark_wake_foreign`): the boot restore of a kept Trust may then
     # give back the clean mark its signed kept-grant record holds

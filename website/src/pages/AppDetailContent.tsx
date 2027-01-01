@@ -7,7 +7,8 @@ import { isRegistrySourced, type InstalledApp, type RegistryApp, type StagedGran
 import type { BrowserVerb } from '../components/appstore/browserVerbs'
 import type { DesktopCapability } from '../components/appstore/desktopCapabilities'
 import { appDescription, appDisplayName, appHighlights, appUseCases, appConfiguration } from '../components/appstore/appManifest'
-import { memoryAccessLabel, memoryRequested } from '../components/appstore/memoryAccessLabel'
+import { memoryRequested } from '../components/appstore/memoryAccessLabel'
+import { permissionTitle } from '../components/appstore/permissionTitles'
 import SessionApprovalModes from '../components/appstore/SessionApprovalModes'
 import { callsChannelApprove } from '../components/appstore/TrustAppModal'
 import AppAutoUpdateCard from '../components/appstore/AppAutoUpdateCard'
@@ -255,7 +256,7 @@ export default function AppDetailContent({
             <div className="grid gap-2 mt-2 text-[13px]">
               {(app.manifest.permissions.api || []).length > 0 && (
                 <div>
-                  <div className="text-muted text-[11px] uppercase tracking-wider mb-1">{i18nT('pages.appDetailPage.api_access')}</div>
+                  <div className="text-muted text-[11px] uppercase tracking-wider mb-1">{permissionTitle('api', app.manifest.permissions.api)}</div>
                   <div className="flex flex-wrap gap-1">
                     {(app.manifest.permissions.api || []).map((p: string) => (
                       <code key={p} className="bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">
@@ -268,7 +269,7 @@ export default function AppDetailContent({
               )}
               {(app.manifest.permissions.events || []).length > 0 && (
                 <div>
-                  <div className="text-muted text-[11px] uppercase tracking-wider mb-1">{i18nT('pages.appDetailPage.websocket_events')}</div>
+                  <div className="text-muted text-[11px] uppercase tracking-wider mb-1">{permissionTitle('events', app.manifest.permissions.events)}</div>
                   <div className="flex flex-wrap gap-1">
                     {(app.manifest.permissions.events || []).map((e: string) => (
                       <code key={e} className="bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">
@@ -281,7 +282,7 @@ export default function AppDetailContent({
               )}
               {(app.manifest.permissions.mcpTools || []).length > 0 && (
                 <div>
-                  <div className="text-muted text-[11px] uppercase tracking-wider mb-1">{i18nT('pages.appDetailPage.mcp_tools')}</div>
+                  <div className="text-muted text-[11px] uppercase tracking-wider mb-1">{permissionTitle('mcpTools', app.manifest.permissions.mcpTools)}</div>
                   <div className="flex flex-wrap gap-1">
                     {(app.manifest.permissions.mcpTools || []).map((t: string) => (
                       <code key={t} className="bg-ok-subtle border border-ok/20 px-1.5 py-0.5 rounded text-[11px] text-ok-text">{t}</code>
@@ -334,10 +335,10 @@ export default function AppDetailContent({
               {app.manifest.permissions.webhookSource === true && <WebhookSourceBox source={app.name} />}
               {app.manifest.permissions.webhookConnections === true && <WebhookConnectionsBox />}
               <div className="flex flex-wrap gap-3 text-[12px] text-muted mt-1">
-                {app.manifest.permissions.storage && <span className="flex items-center gap-1">{i18nT('pages.appDetailPage.storage_yes')}</span>}
-                {app.manifest.permissions.cron && <span className="flex items-center gap-1">{i18nT('pages.appDetailPage.cron_yes')}</span>}
-                {app.manifest.permissions.network && <span className="flex items-center gap-1">{i18nT('pages.appDetailPage.network_yes')}</span>}
-                {memoryRequested(app.manifest.permissions.memory) && <span className="flex items-center gap-1">{memoryAccessLabel(app.manifest.permissions.memory as boolean | string)}</span>}
+                {app.manifest.permissions.storage && <span className="flex items-center gap-1">{permissionTitle('storage', true)}</span>}
+                {app.manifest.permissions.cron && <span className="flex items-center gap-1">{permissionTitle('cron', true)}</span>}
+                {app.manifest.permissions.network && <span className="flex items-center gap-1">{permissionTitle('network', true)}</span>}
+                {memoryRequested(app.manifest.permissions.memory) && <span className="flex items-center gap-1">{permissionTitle('memory', app.manifest.permissions.memory)}</span>}
               </div>
             </div>
           </Card>

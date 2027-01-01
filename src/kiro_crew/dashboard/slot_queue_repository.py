@@ -107,6 +107,10 @@ RESTORED_QUEUE_KEY = "_restored_from_disk"
 #: :data:`DURABLE_SOURCE_CHANNELS_KEY`) and a restored entry is still judged by
 #: the channel its words came from. A hand edit that adds one only narrows.
 SOURCE_CHANNELS_KEY = "_directive_source_channels"
+#: Entry key: the drain took the entry off the queue because its chat changed (a new
+#: link, mirror or session), not because of a Stop or newer input. For the turn that
+#: queued it as its own recovery and still holds it (``_notify_turn_tail``).
+ADMISSION_DROPPED_KEY = "_admission_dropped"
 #: Entry key: the sender line a recovery's first attempt stamped (``_queue_recovery``).
 RECOVERY_SENDER_KEY = "_recovery_sender"
 #: Entry key: the agent a queued sub-agent completion, or a verbatim requeue of its
@@ -1350,6 +1354,8 @@ class SlotQueueRepository:
                 TEXT_INJECTED_META_KEY,
                 TYPED_ONLY_META_KEY,
             )
+            from kiro_crew.dashboard.crew_api_app_chats import GRANT_META_KEY
+            from kiro_crew.dashboard.crew_api_chat_stream import without_message_ids
 
             kind = item.get("kind")
             if (
@@ -1412,6 +1418,11 @@ class SlotQueueRepository:
                 # replacement text is the editor's, so the name goes.
                 item["meta"].pop("slack_sender", None)
                 item["meta"].pop(SENDER_META_KEY, None)
+                # Nor the app's whose grant sent the old text: an app's queue and
+                # items leave out the owner's words, and no turn of the editor's
+                # answers to the message id the app was given.
+                if item["meta"].pop(GRANT_META_KEY, None) is not None:
+                    item["meta"] = without_message_ids(item["meta"])
                 # The composer said the old text was all typing; nothing says it of this one.
                 item["meta"].pop(TYPED_ONLY_META_KEY, None)
                 # Nor are they a thread reply that may go unanswered: the editor is owed a reply.
