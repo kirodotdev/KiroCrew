@@ -76,7 +76,8 @@ class SessionHeldElsewhere(AcpError):
 async def raise_if_held(handle: AcpSessionHandle, error: Any) -> None:
     """Raise :class:`SessionHeldElsewhere` when *error*, the answer to *handle*'s prompt, is
     that refusal. Not once the turn showed anything, because its prompt was taken then."""
-    if handle._runtime.acp_backend != ACP_BACKEND_KAS or not isinstance(error, dict):
+    kas = handle._runtime.acp_backend == ACP_BACKEND_KAS
+    if not kas or not isinstance(error, dict):
         return
     data, stats = error.get("data"), handle.last_prompt_stats
     if not isinstance(data, dict) or data.get("errorType") != ERROR_TYPE:
