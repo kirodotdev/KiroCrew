@@ -184,4 +184,46 @@ describe('the fold list squeezed by a right dock', () => {
     expect(list()).not.toHaveAttribute('inert')
     expect(list()).not.toHaveAttribute('aria-hidden')
   })
+
+  it('gives focus back to the list control it took it from once the dock has left', () => {
+    renderSidebar(false)
+    const inside = list().querySelector<HTMLElement>('button, [tabindex="0"], input')!
+    inside.focus()
+    openDock()
+    expect(document.activeElement).not.toBe(inside)
+    act(() => { closeBottomTerminal(); releaseRightDockExit() })
+    expect(document.activeElement).toBe(inside)
+  })
+
+  it('leaves focus where the person moved it while the list was squeezed', () => {
+    renderSidebar(false)
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    const inside = list().querySelector<HTMLElement>('button, [tabindex="0"], input')!
+    inside.focus()
+    openDock()
+    outside.focus()
+    act(() => { closeBottomTerminal(); releaseRightDockExit() })
+    expect(document.activeElement).toBe(outside)
+    outside.remove()
+  })
+
+  it('hands focus to the chat composer with the caret at the end of its draft', () => {
+    renderSidebar(false)
+    // The rich composer is a contenteditable: a bare focus() leaves the caret at 0.
+    const composer = document.createElement('div')
+    composer.setAttribute('data-composer-input', '')
+    composer.contentEditable = 'true'
+    composer.tabIndex = 0
+    composer.textContent = 'draft'
+    document.body.appendChild(composer)
+    const inside = list().querySelector<HTMLElement>('button, [tabindex="0"], input')!
+    inside.focus()
+    openDock()
+    expect(document.activeElement).toBe(composer)
+    const sel = window.getSelection()!
+    expect(sel.isCollapsed).toBe(true)
+    expect(sel.anchorNode === composer ? sel.anchorOffset : -1).toBe(composer.childNodes.length)
+    composer.remove()
+  })
 })

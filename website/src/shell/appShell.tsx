@@ -1301,7 +1301,7 @@ export function useAppShell() {
     kiroUsageState, usageSegmentHidden, kiroSignInPrompt, openKiroSignIn, metrics, capsuleCollapsed, setCapsuleCollapsed,
     capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef, capsuleFold,
     subscribeLogs, subscribeSubagents, forceReconnect, reportProblemOpen,
-    setReportProblemOpen, requestFeature, toggleNav, effectiveCollapsed, foldCompactRail, foldBesideList, closeMobileNav, activePath,
+    setReportProblemOpen, requestFeature, toggleNav, effectiveCollapsed, navCollapsed, foldCompactRail, foldBesideList, closeMobileNav, activePath,
     libraryNavActive, discoverNavActive, isChat, needsFixedHeight, navRowActive, membersRoute, mobileSingle,
     membersBarPending, mobileNavOpen, topbarSearch,
   }

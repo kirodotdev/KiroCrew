@@ -1,7 +1,7 @@
 import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState, useRef, useEffect, memo, useMemo, useCallback, useContext, useId, type SyntheticEvent, type Dispatch, type SetStateAction } from 'react'
 import { readsOffline, readsOfflineNow } from '../lib/offlineReading'
-import { queryComposer } from './chat/composerFocus'
+import { focusComposerElement, queryComposer } from './chat/composerFocus'
 
 // shortcut: React 18 drops a boolean `inert` prop, so it is set as the empty-string
 // attribute; switch to `inert` once the app is on React 19.
@@ -880,13 +880,20 @@ function ChatSidebarBody({
   const sidebarRootRef = useRef<HTMLDivElement>(null)
   // A list made inert while focus sat inside it would strand that focus on a
   // hidden control: hand it to the chat composer, or release it to the page.
+  // When the list is usable again, focus goes back to that control unless the
+  // person has moved it somewhere else in the meantime.
   useEffect(() => {
     if (!listSqueezed) return
     const active = document.activeElement
     if (!(active instanceof HTMLElement) || !sidebarRootRef.current?.contains(active)) return
     const composer = queryComposer()
-    if (composer) composer.focus()
+    if (composer) focusComposerElement(composer)
     else active.blur()
+    const handedTo = document.activeElement
+    return () => {
+      const now = document.activeElement
+      if ((now === handedTo || now === document.body || now === null) && active.isConnected) active.focus()
+    }
   }, [listSqueezed])
   // Scroll peek (list lanes of a sidebar with a chat beside it); see
   // chat-sidebar/scrollPeek. Desktop-only by design (the

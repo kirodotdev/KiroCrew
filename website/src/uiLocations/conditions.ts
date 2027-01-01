@@ -95,6 +95,8 @@ export const UI_CONDITIONS = {
   nav_rail_expanded: 'the navigation rail is expanded, showing labels',
   // The shell's foldCompactRail (appShell.tsx) with a sessions list that can close.
   nav_rail_held_by_fold: 'the screen is folded and the open sessions list holds the navigation rail compact; pressing its toggle hides the list and widens the menu',
+  // The same, with the rail collapsed by choice: the press hides the list and the rail stays compact.
+  nav_rail_held_by_fold_compact: 'the screen is folded, the open sessions list holds the navigation rail compact and the rail is collapsed by choice; pressing its toggle hides the list and the menu stays narrow',
   // The same foldCompactRail with no sessions, so the list cannot close.
   nav_rail_held_no_sessions: 'the screen is folded and, with no sessions, the sessions list stays open and holds the navigation rail compact; pressing its toggle cannot widen the menu',
   // Artifacts
@@ -134,7 +136,7 @@ export const UI_REVEAL_STATES = {
   sessions_drawer_closed: 'the sessions drawer is closed',
   // The toggle names below are shell.nav-toggle's en labels per state (railChrome
   // RailBrandToggle); shell-notifications.locations.test.ts pins them.
-  nav_rail_collapsed: 'the navigation rail is collapsed to icons and its toggle can widen it. Collapsed by choice, the toggle reads "Expand sidebar". On a folded screen beside an open sessions list, it reads "Hide sessions list to widen menu" and pressing it hides the sessions list. Only when the toggle reads "Menu stays narrow to fit beside the hinge" (a folded screen holding the rail compact with no sessions) does the rail not widen; the narrow rail then already shows Star us, Report issue and Discord as icons, so this does not hold',
+  nav_rail_collapsed: 'the navigation rail is collapsed to icons and its toggle can widen it. Collapsed by choice, the toggle reads "Expand sidebar". On a folded screen beside an open sessions list, it reads "Hide sessions list to widen menu" and pressing it hides the sessions list; when the rail is also collapsed by choice it reads "Hide sessions sidebar", hides the sessions list and leaves the rail narrow. Only when the toggle reads "Menu stays narrow to fit beside the hinge" (a folded screen holding the rail compact with no sessions) does the rail not widen; the narrow rail then already shows Star us, Report issue and Discord as icons, so this does not hold',
   composer_collapsed: 'the message box is collapsed to a single bar (the choice is remembered after a reload)',
   side_panel_closed: "the chat's side panel is closed",
   terminal_panel_closed: 'the terminal panel is closed (the Terminal row in the navigation rail opens it)',

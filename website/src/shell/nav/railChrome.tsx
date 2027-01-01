@@ -52,10 +52,12 @@ export function RailHeaderGlyph({ avatar, boxClass, iconSize }: { avatar: string
 const LOCK_NOTE_MS = 2000
 
 /** The rail header: the brand mark that is also the collapse toggle. */
-export function RailBrandToggle({ effectiveCollapsed, locked = false, toggleNav, avatar, branding, botName }: {
+export function RailBrandToggle({ effectiveCollapsed, locked = false, keepsCompact = false, toggleNav, avatar, branding, botName }: {
   effectiveCollapsed: boolean
   /** A reported fold holds the rail compact; a press asks to close the sessions list. */
   locked?: boolean
+  /** The rail is collapsed by choice: freeing it leaves it compact, so the press only hides the list. */
+  keepsCompact?: boolean
   /** False when the press could not free the rail. */
   toggleNav: () => boolean | void
   avatar: string
@@ -73,7 +75,7 @@ export function RailBrandToggle({ effectiveCollapsed, locked = false, toggleNav,
   const listClosable = useSessionsListClosable()
   const frees = locked && listClosable
   const held = locked && !listClosable
-  const label = frees ? i18nT('app.sidebar_hide_list_to_widen') : held ? i18nT('app.sidebar_compact_while_folded') : effectiveCollapsed ? i18nT('app.expand_sidebar') : i18nT('app.collapse_sidebar')
+  const label = frees ? (keepsCompact ? i18nT('pages.chatPage.hide_sessions_sidebar') : i18nT('app.sidebar_hide_list_to_widen')) : held ? i18nT('app.sidebar_compact_while_folded') : effectiveCollapsed ? i18nT('app.expand_sidebar') : i18nT('app.collapse_sidebar')
   // A tap or a key press on the locked toggle shows why, below the mark, for
   // LOCK_NOTE_MS: on touch the hover tip never shows, so the press is the only
   // moment to say it. Cleared on blur and when the lock lifts.
@@ -149,7 +151,7 @@ export function RailBrandToggle({ effectiveCollapsed, locked = false, toggleNav,
         onBlur={() => { hideTip(); setLockNote(0) }}
         title={label}
         // Spelled out (same keys and condition as `label`): the ui-index reader registers literals and catalog keys only.
-        aria-label={frees ? i18nT('app.sidebar_hide_list_to_widen') : held ? i18nT('app.sidebar_compact_while_folded') : effectiveCollapsed ? i18nT('app.expand_sidebar') : i18nT('app.collapse_sidebar')}
+        aria-label={frees ? (keepsCompact ? i18nT('pages.chatPage.hide_sessions_sidebar') : i18nT('app.sidebar_hide_list_to_widen')) : held ? i18nT('app.sidebar_compact_while_folded') : effectiveCollapsed ? i18nT('app.expand_sidebar') : i18nT('app.collapse_sidebar')}
         aria-expanded={!effectiveCollapsed}
         {...uiLocation('shell.nav-toggle', rowRef)}
       >

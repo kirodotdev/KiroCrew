@@ -183,7 +183,7 @@ describe('a press on the rail toggle the fold holds compact', () => {
   it('with the rail collapsed by choice, closing the list leaves the desktop rail compact', async () => {
     segmentsMock.value = [{ x: 0, width: 384 }, { x: 384, width: 384 }]
     const grid = await renderSettled('1')
-    fireEvent.click(screen.getByRole('button', { name: /hide sessions list to widen menu/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^hide sessions sidebar$/i }))
     await waitFor(() => expect(screen.getByTestId('chat-page')).toHaveAttribute('data-list', 'false'))
     expect(grid.style.gridTemplateColumns.startsWith('74px')).toBe(true)
     expect(localStorage.getItem('mc-nav')).toBe('1')
@@ -192,8 +192,8 @@ describe('a press on the rail toggle the fold holds compact', () => {
   it('by keyboard, with the rail collapsed by choice, Enter closes the list and leaves the rail compact', async () => {
     segmentsMock.value = [{ x: 0, width: 384 }, { x: 384, width: 384 }]
     const grid = await renderSettled('1')
-    const toggle = screen.getByRole('button', { name: /hide sessions list to widen menu/i })
-    toggle.focus()
+    const toggle = screen.getByRole('button', { name: /^hide sessions sidebar$/i })
+    act(() => { toggle.focus() })
     await userEvent.keyboard('{Enter}')
     await waitFor(() => expect(screen.getByTestId('chat-page')).toHaveAttribute('data-list', 'false'))
     expect(grid.style.gridTemplateColumns.startsWith('74px')).toBe(true)
