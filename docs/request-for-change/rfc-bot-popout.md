@@ -1,5 +1,6 @@
 ---
 title: Pop out a Bot into its own window, the same way as a session
+summary: "Proposes popping out a Bot into its own window, `/popout/bot?member=<id>`, one window per Bot holding its chat and tabs, with the session pop-out's controls and wording. Nothing built; answers [#62562](https://github.com/kirodotdev/KiroCrew/issues/62562). Verified at `18f8149f89`: a session, artifact, app, file and terminal pop out (`/popout/*` in `website/src/App.tsx`, coordinated by `utils/popoutController.ts`), a Bot does not."
 status: draft
 author: molladair, with Kiro Crew
 created: 2026-12-29
