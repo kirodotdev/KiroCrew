@@ -3474,7 +3474,7 @@
       "title": "Confirm {{name}} tool use",
       "claude_body": "{{name}} can read files, and use connected tools (MCP) that your Claude settings already allow, without asking you. {{productName}} doesn't check those calls first.",
       "unverified_body": "{{productName}} can't confirm that {{name}} asks you before it runs a tool. Any of its tools may run without asking.",
-      "applies_to_default": "By accepting, you allow {{name}} to run those tools without an approval prompt in {{productName}}. This applies to chats and bots that use the default harness.",
+      "applies_to_default": "By accepting, you make {{name}} the default harness and allow it to run those tools without an approval prompt in {{productName}}. This applies to chats and bots that use the default harness.",
       "applies_to_bot": "By accepting, you allow {{name}} to run those tools without an approval prompt in {{productName}}. This applies to {{bot}}.",
       "accept": "Accept"
     },
@@ -10345,6 +10345,7 @@
       "status_done": "Done",
       "step_not_done": "Not done",
       "voice_setup": "Set up voice input in Settings",
+      "agent_says": "Agent says: {{words}}",
       "allow_at_end": "To allow, scroll to the end",
       "card_needs_ok": "Needs your OK",
       "card_has_question": "Has a question",

@@ -2821,15 +2821,6 @@
       "guidable": true
     },
     {
-      "id": "instances.enable-remote-crew-management",
-      "label": "Enable remote crew management",
-      "tab": "instances",
-      "route": "/settings/instances?highlight=key%3Ainstances.enabled",
-      "configKey": "instances.enabled",
-      "searchWords": "remote crews, add a remote crew, cloud desktop crew, remote crew management is disabled",
-      "guidable": true
-    },
-    {
       "id": "instances.phone-access",
       "label": "Phone access",
       "tab": "instances",
@@ -2843,6 +2834,16 @@
       "tab": "instances",
       "route": "/settings/instances?highlight=instances.remote-control",
       "searchWords": "use from my phone, kiro mobile, reach crew from other devices, relay, turn off remote control",
+      "guidable": true
+    },
+    {
+      "id": "instances.enable-remote-crew-management",
+      "label": "Use Remote Crew",
+      "tab": "instances",
+      "route": "/settings/instances?highlight=key%3Ainstances.enabled",
+      "hint": "Off hides your SSH and SSM crews; their sessions keep running, and open tunnels close after a gateway restart.",
+      "configKey": "instances.enabled",
+      "searchWords": "remote crews, add a remote crew, cloud desktop crew, remote crew management is disabled, enable remote crew management, turn off remote crew, disable remote crew management, hide the crew switcher, remote crew off",
       "guidable": true
     },
     {

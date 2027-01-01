@@ -1,5 +1,6 @@
 ---
 title: Terminal exit closes its tab — what the dashboard does when a shell ends on its own
+summary: "Shipped in [#14511](https://github.com/kirodotdev/KiroCrew/pull/14511) (`6bfd419b32`): `WindowsPty.exitstatus` in `src/kiro_crew/conpty.py`, and the tab closes on exit. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: jjaskula
 created: 2026-09-29

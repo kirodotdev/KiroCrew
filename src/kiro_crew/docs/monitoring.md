@@ -66,7 +66,12 @@ Unless you choose different limits, the monitor uses:
 | Runtime | 4 hours |
 | Completed agent turns | 0 (no limit) |
 | Reported aggregate input and output tokens | 250,000 |
-| Consecutive provider errors | 3 |
+| Failed reads before an extra pull request is dropped | 3 |
+
+A network outage or a provider rate limit does not end the monitor. Kiro Crew
+retries, at most five minutes apart, until a read succeeds or the runtime is
+spent. A watch on MCP events waits longer when its event server asks it to. A failure that a retry cannot fix (sign-in, permission, not found, setup)
+stops the monitor at once.
 
 The token cap applies only to usage reported by the model provider.
 `token_usage_known` tells you whether every completed turn included usage. The

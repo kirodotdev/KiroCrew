@@ -367,6 +367,10 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         ("/api/portability/export", "/api/portability/import"),
         methods=ANY,
     ),
+    # A note the gateway pushes is posted to the rows in the Web Push store, and a row
+    # names no subscriber, so a revoke has nothing to find a teammate's row by. Reading
+    # the public key and taking a subscription out stay open.
+    OwnerRule("web_push.subscribe", Reason.SECURITY, ("/api/notifications/push/subscribe",)),
     OwnerRule(
         "api_access.manage",
         Reason.SECURITY,

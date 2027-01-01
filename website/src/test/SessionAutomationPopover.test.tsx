@@ -582,7 +582,7 @@ describe('SessionAutomationPopover', () => {
     ['Maximum runtime in seconds', '604801', 'Enter a whole number from 1 to 604,800 (7 days).'],
     ['Maximum agent turns', '1001', 'Enter a whole number from 0 to 1,000.'],
     ['Maximum tokens', '1000001', 'Enter a whole number from 1 to 1,000,000.'],
-    ['Maximum provider errors', '21', 'Enter a whole number from 1 to 20.'],
+    ['Failed reads before dropping an extra pull request', '21', 'Enter a whole number from 1 to 20.'],
   ])('shows an inline backend-bound error for %s', async (name, value, message) => {
     renderPopover(null)
     fireEvent.change(screen.getByRole('textbox', { name: 'Pull request URL' }), {

@@ -1,5 +1,6 @@
 ---
 title: Closing a conductor closes its workers
+summary: "Implemented by [#30877](https://github.com/kirodotdev/KiroCrew/pull/30877) (`40e8300aff`): `api_chat_slot_delete` closes the conductor's managed workers through `_close_managed` in `dashboard/chat_api/conductor_close.py`. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: iamwhatever, with kirocrew
 created: 2026-11-06

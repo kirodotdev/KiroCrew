@@ -1,5 +1,6 @@
 ---
 title: i18n — closing the measurement gap
+summary: "Overflow gate shipped, `localeCompare` migration partial. All three *measurement* proposals unstarted"
 status: partial
 author: zezhexu
 created: 2026-08-01
@@ -13,7 +14,7 @@ superseded-by: []
 ---
 # RFC: i18n — closing the measurement gap
 
-- Status: partial — 2 of 6 proposals shipped, 1 partial, 3 unstarted. **Shipped:** #3, the pseudolocale overflow gate (`website/scripts/check-i18n-render.mjs` + `lib/render-scan.mjs`, real `scrollWidth − clientWidth` measurement against the IBM expansion curve, PR #1107), which CI runs as ci.yml's own `i18n-render` job (`npm run i18n:render`; moved out of the `scripts/ci_e2e_parallel.py` lane by #20638; see `docs/ci/i18n-gates.md`); #5, lazy-loading, shipped in PR #14228 as one dynamic `import()` per authored catalog in `website/src/i18n/lazy.ts`, without `i18next-http-backend`. **Partial:** #4, the `localeCompare` migration — `compareText` has real consumers and the live ceiling is the `BASELINE` constant in `website/src/i18n/localeFormatting.test.ts`; `SessionGridView.tsx` sorts through `byRecentActivity` and calls no `localeCompare`. **Unstarted:** #1 source-hash staleness, #2 GEMBA-MQM/MQM 2.0 scoring, #6 `saveMissing` + word-count coverage.
+- Status: partial — 2 of 6 proposals shipped, 1 partial, 3 unstarted. **Shipped:** #3, the pseudolocale overflow gate (`website/scripts/check-i18n-render.mjs` + `lib/render-scan.mjs`, real `scrollWidth − clientWidth` measurement against the IBM expansion curve, PR #1107), which CI runs as ci.yml's own `i18n-render` job (`npm run i18n:render`; moved out of the `scripts/ci_e2e_parallel.py` lane by #20638; see `docs/ci/i18n-gates.md`); #5, lazy-loading, shipped in PR #14228 as one dynamic `import()` per authored catalog in `website/src/i18n/lazy.ts`, without `i18next-http-backend`. **Partial:** #4, the `localeCompare` migration — `compareText` has real consumers and `website/src/i18n/localeFormatting.test.ts` allows no call without a locale; `SessionGridView.tsx` sorts through `byRecentActivity` and calls no `localeCompare`. **Unstarted:** #1 source-hash staleness, #2 GEMBA-MQM/MQM 2.0 scoring, #6 `saveMissing` + word-count coverage.
 - **Attribution caveat:** the two proposals that moved first (#3, #4) were already in flight under the pre-existing remediation program (issue #1004, which predates this RFC and already owned the pseudolocale assertions and locale-aware formatting). PR #1009 merged **18 hours before this document did**. The three genuinely novel *measurement* proposals — the ones the title is about — have zero code. Read "partial" accordingly.
 - Author: zezhexu
 - Created: 2026-08-01
@@ -45,8 +46,8 @@ Seven parallel audit lanes ran against a clean checkout at `f6ec5834`. Findings
 were then re-measured against `5ec356d5` before this document was written,
 because two i18n commits landed in between (see *Already fixed*). Numbers below
 are as measured at `5ec356d5` unless marked *(at `f6ec5834`)*; the live locale list
-is `website/src/i18n/languages.ts`, and the live `localeCompare` ceiling is the
-`BASELINE` in `website/src/i18n/localeFormatting.test.ts`.
+is `website/src/i18n/languages.ts`, and no call without a
+locale is left (`website/src/i18n/localeFormatting.test.ts`).
 
 Stack: `i18next@26.3.6` + `react-i18next@17.0.11` ([`website/package.json` at 8652708cec](https://github.com/kirodotdev/KiroCrew/blob/8652708cecdf48e55e5e01cd907a71d78fb00bd3/website/package.json#L61-L68)).
 No ICU. At audit time, ten authored locales — `en, zh-CN, hi, es, fr, bn, pt, ru, de, it` — plus
@@ -172,9 +173,9 @@ sidecar, where `contextSidecar.test.ts` catches a key *rename* but not a key who
 **97 of 109 locale-API call sites pass no locale** *as measured when this RFC was
 written*, so dates, times, numbers and sort order follow the *browser*, not
 `dashboard.language`. AST-verified. Split at that time: 39 `localeCompare` ·
-37 `toLocaleString` · 12 `toLocaleDateString` · 9 `toLocaleTimeString`. The live
-figure is the `BASELINE` ceiling in `website/src/i18n/localeFormatting.test.ts`;
-read the number there, not here. When this RFC was written, `compareText`/`collator`
+37 `toLocaleString` · 12 `toLocaleDateString` · 9 `toLocaleTimeString`. None is
+left, and `website/src/i18n/localeFormatting.test.ts` allows no new one. When this
+RFC was written, `compareText`/`collator`
 (`website/src/i18n/format.ts`) were built and tested with zero consumers; they
 have consumers across the dashboard today.
 
@@ -277,7 +278,7 @@ in `website/electron/ipc-registrar.js`).
 | Surface | State | Evidence |
 |---|---|---|
 | Dashboard React UI | **Partially localized** — 10 catalogs at exact parity, but 1,860 hardcoded literals remain | catalogs, `catalogParity.test.ts`, `untranslated-baseline.json` |
-| Dashboard formatting | **Partial** — 62 sites still follow the browser, down from 97/109 | `localeFormatting.test.ts` (`BASELINE`) |
+| Dashboard formatting | No call without a locale is left, down from 97/109 | `localeFormatting.test.ts` |
 | Electron chrome | **English-only** | `app-menu.js`, `window-lifecycle.js`, `gateway-supervisor.js`, `ipc-registrar.js`, `main.js` |
 | Backend (notifications, channels, API errors) | **English-only** | no `gettext`/`babel`/`Accept-Language` |
 | CLI | **English-only** | same |

@@ -1,5 +1,6 @@
 ---
 title: Redaction that explains itself
+summary: "Verified at `9348a25a34`. [#12684](https://github.com/kirodotdev/KiroCrew/pull/12684) shipped rollout steps 1–3: the zero-click renderer rules (deferred remote media, Slack/Discord/Telegram previews off), the lock tag with its details card and one-time coach, and the Link blocked chip with *Open once*, plus the per-workspace allowed-hosts list (`security/redaction_allow.py`) and its revoke in Settings → Security. [#13685](https://github.com/kirodotdev/KiroCrew/pull/13685) shipped step 6's owner switch *Credential redaction in file views* (`security/redaction_switch.py`). Not built: step 5's percent-decode fix and step 6's read-only rules/hosts view. [security.md](../system-specs/modules/security.md) owns the shipped contract"
 status: partial
 author: rayrayxu
 created: 2026-09-21

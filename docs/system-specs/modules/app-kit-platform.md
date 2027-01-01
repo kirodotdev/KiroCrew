@@ -19405,9 +19405,10 @@ Bot's name and the agent the session runs, the stricter verdict holding. Pinned 
 
 **Retire.** `retire(member_id)` deletes the app's own Bot through the dashboard delete's own
 steps (`crew_removal._delete_crew_member`, which `DELETE /api/agents/{name}` runs too): the
-record, its team membership, crew log and page offer under the namespace lock, then its
-avatar, goal check-ins, thread sessions, worktrees and private template copy, with its memory
-store kept as every delete keeps one. The thread teardown
+record, its team membership, crew log, page offer and, with a cron store, the goal check-ins
+of a slug no other live crew derives under the namespace lock, then its avatar, thread
+sessions, worktrees and private template copy, with its memory store kept as every delete
+keeps one. The thread teardown
 (`_destroy_member_thread_sessions`) ends every mapped session past the thread key's
 `.memory-` boundary, the app's turn session for the Bot among them, so a retire ends a turn
 the app is running on the Bot with no selector of its own. It is armed with the Bot's `member_id`,

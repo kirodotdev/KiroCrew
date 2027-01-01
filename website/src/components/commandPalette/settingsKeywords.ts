@@ -409,7 +409,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // Instances
   'instances.auto-connect-crews': ['connect remote crews on start', 'auto connect remote crew', 'reconnect crews'],
   'instances.crews-kept-loaded': ['warm crews', 'how many crews stay loaded', 'loaded remote crews'],
-  'instances.enable-remote-crew-management': ['remote crews', 'add a remote crew', 'cloud desktop crew', 'remote crew management is disabled'],
+  'instances.enable-remote-crew-management': ['remote crews', 'add a remote crew', 'cloud desktop crew', 'remote crew management is disabled', 'enable remote crew management', 'turn off remote crew', 'disable remote crew management', 'hide the crew switcher', 'remote crew off'],
   'instances.phone-access': ['use this on your phone', 'open crew on my phone', 'tailscale', 'qr code'],
   'instances.remote-control': ['use from my phone', 'kiro mobile', 'reach crew from other devices', 'relay', 'turn off remote control'],
 
@@ -553,6 +553,8 @@ export const FORMER_NAME_KEYS: Record<string, string> = {
   'computer-use.controls-read-per-window': 'settings.formerNames.max_tree_nodes',
   // A button the switch replaced, not a rename.
   'computer-use.enable-computer-use': 'settings.formerNames.computer_use_step',
+  // The Remote Crew off card's button, now the Use Remote Crew switch.
+  'instances.enable-remote-crew-management': 'pages.settings.instancesPanel.enable_remote_crew_management',
   'voice.animation-while-recording': 'settings.formerNames.dictation_panel',
   'voice.show-words-while-i-speak': 'settings.formerNames.streaming',
   'voice.slide-to-send-on-the-phone': 'settings.formerNames.slide_to_send',

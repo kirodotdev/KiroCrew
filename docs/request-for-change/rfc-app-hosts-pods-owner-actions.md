@@ -1,5 +1,6 @@
 ---
 title: Let apps run pods on hosts and ask the owner to act
+summary: "Accepted 2026-12-22 by maintainer bolichen97 on [#57046](https://github.com/kirodotdev/KiroCrew/pull/57046). Nothing built; main checked at `f01e523336e`. Designs `ctx.hosts` (an app's hosts under the owner's grant and limits), pods on those hosts through a lane's run and forward transport, attaching a machine over the owner's ssh, owner actions asked in the chat with standing grants, and the sealed key and token hand-overs, across the eleven code pull requests [#57040](https://github.com/kirodotdev/KiroCrew/issues/57040) lists."
 status: accepted
 author: bolichen97
 created: 2026-12-22

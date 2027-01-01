@@ -1,5 +1,6 @@
 ---
 title: The work ledger drops the advisory goal item cap and its one-time notice
+summary: "Shipped in [#33601](https://github.com/kirodotdev/KiroCrew/pull/33601) (`1c23741fc8`): `item_cap`, `DEFAULT_GOAL_ITEM_CAP`/`MAX_GOAL_ITEM_CAP`, `cap_exceeded` and its notice are gone from `work_ledger_records.py`; `goal_items_used` stays. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-09

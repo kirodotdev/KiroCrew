@@ -4,7 +4,8 @@ Usage: ``python summary.py result-1.json [result-2.json ...] [--gate]``
 
 Per tool, over the runs given: p50 and p95 at 1, 5 and 20 callers (the median of the
 runs), the spread of p95 at 20 (lowest to highest run), timeouts, and the ratio
-p95(20) / p95(1). A tool is over the line when any call timed out, or when its ratio
+p95(20) / p95(1), and at 20 callers the searches that answered from keywords alone and
+the saves left without a vector (neither moves the line). A tool is over the line when any call timed out, or when its ratio
 is above 3 AND its p95(20) is above 3 times the p95(20) of ``nothing_to_do``. That
 tool does no work, so its time at 20 callers is what every call pays on this runner.
 
@@ -99,6 +100,12 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
             "-" if ratio is None else f"{ratio:.1f}x",
             str(timeouts),
             str(failures - timeouts),
+            _cell(
+                _median(
+                    [row["keyword_only"] for row in levels.get(20, []) if "keyword_only" in row]
+                )
+            ),
+            _cell(_median([row["no_vector"] for row in levels.get(20, []) if "no_vector" in row])),
             str(load),
             {True: "**yes**", False: "no", None: "unknown"}[over],
             "yes" if tool in listed else "",
@@ -110,11 +117,12 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
         f"Load at start: {[r.get('load_at_start') for r in results]}.",
         f"Over the line: a timeout, or p95 x20 above {LIMIT:g}x p95 x1 and above {LIMIT:g}x "
         f"the p95 x20 of {BASELINE} ({_cell(floor)} ms). Times in ms; each cell is the "
-        "median of the runs.",
+        "median of the runs. Keyword-only x20: searches that answered without the vector "
+        "leg; no vector x20: saves left without a vector; both count calls, not ms.",
         "",
         "| tool | p50 x1 | p50 x20 | p95 x1 | p95 x5 | p95 x20 | x20 spread | ratio "
-        "| timeouts | refused | max load | over | listed |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| timeouts | refused | keyword-only x20 | no vector x20 | max load | over | listed |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
         *(line for _, _, line in ranked),
     ]
     if red:

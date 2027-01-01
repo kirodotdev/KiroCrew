@@ -1,5 +1,6 @@
 ---
 title: MCP Events -- wake a session when one of its MCP servers reports an event
+summary: "Accepted by maintainer bolichen97 on [#41375](https://github.com/kirodotdev/KiroCrew/pull/41375). Nothing built yet; it changes no code. Verified at `47cf556e65`: nothing under `src/` sends an `events/*` request or reads `io.modelcontextprotocol/events`, and `_listen_stream_frame` (`mcp_gateway/backend_routing.py`) routes a subscription-tagged frame only for a pending `subscriptions/listen`. Proposes that a session subscribe to an MCP Events (SEP-3415) event type on one of its servers and be woken through the resource-subscription wake path, by push or poll, with webhook delivery out of scope. Tracks [#41363](https://github.com/kirodotdev/KiroCrew/issues/41363). Amended 2026-12-25 with §11 (remote MCP sign-in without OAuth, and events on the remote resource holder; implementation [#58859](https://github.com/kirodotdev/KiroCrew/pull/58859) and [#59220](https://github.com/kirodotdev/KiroCrew/pull/59220)), not built; the amendment was accepted in part by maintainer bolichen97 on 2026-12-25 ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/59224#issuecomment-8073069830)), with the §7 rule kept."
 status: accepted
 author: ash663
 created: 2026-11-23

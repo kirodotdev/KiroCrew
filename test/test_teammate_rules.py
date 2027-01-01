@@ -82,6 +82,7 @@ REFUSED = {
     "cron_secrets.grant": ("GET", "/api/crons/j1/secrets"),
     "start_now.use": ("POST", "/api/chat/slots/tab-1/start-now"),
     "crew_backup.transfer": ("GET", "/api/portability/export"),
+    "web_push.subscribe": ("POST", "/api/notifications/push/subscribe"),
     "terminal.use": ("POST", "/api/terminal/sessions"),
     "managed_environments.use": ("GET", "/api/managed-environments/list"),
     "hosts.attach": ("GET", "/api/hosts/attached"),
@@ -134,6 +135,9 @@ OPEN = (
     ("POST", "/api/security/tool-grants/remove"),
     # A steer stays open; only the steered run's chat mode is the owner's (its row).
     ("POST", "/api/spawn/run-1/steer"),
+    # Web Push: storing a subscription is the owner's (its row); these two are not.
+    ("GET", "/api/notifications/push/vapid-public-key"),
+    ("POST", "/api/notifications/push/unsubscribe"),
 )
 
 
