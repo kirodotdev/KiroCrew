@@ -5413,6 +5413,27 @@ with no preload and the 1 s default: its first split view test failed in 3 of 6 
 both halves it failed in 0 of 6. The numbers are for the two together and do not say what
 either gives alone.
 
+**A product poll on the real clock makes the call list vary.** After a click, a
+`computer_perform_action` or a key, `ComputerUseService.snapshot` walks the window again
+until `what_changed.Watch` sees the outcome or `what_changed.WAIT_SECS` ends. When the
+fake changes nothing, as many walks run as fit in that time, so the fake backend's call
+list is longer on a fast runner than on a slow one. A test that compares that list
+exactly, or counts the walks, pins the wait first. The same holds for any product poll
+on the real clock that repeats a call a test records. A test of the wait itself
+controls the clock or decides the outcome from the walk count, as
+`test_computer_use_what_changed.py` does. Measured:
+`test_asking_and_hearing_none_leaves_every_answer_as_it_was` compared the calls of two
+runs and recorded one extra `snapshot` on macOS shards of unrelated pull requests
+(#63414, fixed in #63435).
+
+```python
+# WRONG: how many walks follow the press depends on the runner's speed
+assert _list_read_press_end() == expected
+assert asked.calls == expected_calls
+# RIGHT: one walk after the press on every host
+monkeypatch.setattr(what_changed, "WAIT_SECS", 0.0)
+```
+
 ### 3. Leaked async objects
 
 An `AsyncMock` standing in for a **synchronous** method (`StreamWriter.write`,
