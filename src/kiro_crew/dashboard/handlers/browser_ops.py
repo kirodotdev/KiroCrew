@@ -1856,7 +1856,7 @@ async def _bound_op(
                     return _INTERRUPTED
                 raise
             finally:
-                hub.op_finished(key)
+                browser_windows.op_ran(hub, key, op, getattr(supervisor, "relay", None))
             if (
                 counted is not None
                 and (granted_host or ctx.upload_strict)

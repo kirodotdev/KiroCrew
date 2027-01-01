@@ -107,7 +107,9 @@ waiting and end your turn: you are started again once they hand it back. The
 Each chat browses in a browser window of its own, at the same time as other
 chats; the steps of one chat still run in order. A subagent gets its own window
 too: its parent's `tabs list` shows that window's tabs under `reporting`,
-read-only, and never switches to or drives them.
+read-only, and never switches to or drives them. A window stays open for as long as
+its chat; only one that nobody needs closes earlier, to make room. When there is no
+room, the answer says what frees a place: pass that on to the user.
 
 ## Steps
 
