@@ -1,5 +1,6 @@
 # An app window shown from a crew opens its sessions on that crew
 
+Summary: An app window shown from a connected crew opens the session it asks for on that crew, as a crew link does, never a same-named session on this computer; crew sessions reach an app through the dashboard's existing connection to that crew, not a new relay, port or credential.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-24
 

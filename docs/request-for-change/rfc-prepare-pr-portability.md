@@ -1,5 +1,6 @@
 ---
 title: Portable `prepare-pr` via pluggable project profiles
+summary: "Shipped. `resolve_profile.py` in the `prepare-pr` skill's `scripts/` implements the four-step resolution order (`.prepare-pr.toml` → Kiro Crew markers → stack auto-detect → generic fallback) and parses the `[project]` / `[setup].commands` / `[gates].commands` schema through `tomllib` with a `tomli` fallback"
 status: implemented
 author: Bolin Chen
 created: 2026-07-28

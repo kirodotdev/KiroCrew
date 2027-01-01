@@ -1189,7 +1189,7 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
         print(f"  limits   : {_limits_of(cfg, name).label()}")
         if token:
             print(f"  token    : {token}")
-            from kiro_crew.pod.link import browser_origin
+            from kiro_crew.pod.link import browser_origin, print_forward_hint
 
             # The browser link: never the dashboard's host (pod.link). Asked after the
             # mint, so it reads the generation that minted the token.
@@ -1197,6 +1197,8 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
                 print(f"  open     : {browser_origin(cfg, name, port)}/?token={token}")
             except rt.PodError as exc:
                 print(f"  open     : (withheld: {exc})")
+            else:
+                print_forward_hint(port)
         elif getattr(args, "no_token", False):
             print("  token    : (skipped by request: --no-token)")
         else:

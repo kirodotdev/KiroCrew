@@ -303,6 +303,21 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "What the person said, and each sentence a voice provider is given to read, are redacted.",
     ),
     (
+        "Live voice conversation",
+        "dashboard/live_voice.py",
+        "What the person and the voice model say is redacted before it is shown or kept.",
+    ),
+    (
+        "Live voice tasks",
+        "dashboard/live_voice_tasks.py",
+        "Names, results and messages a voice model gets or sends are redacted.",
+    ),
+    (
+        "Live voice answer asked for again",
+        "duplex_nova_conversation.py",
+        "An answer of the voice model is redacted before it is sent back to be said in Chinese.",
+    ),
+    (
         "Voice provider's own description",
         "dashboard/handlers/desktop_agent_voice.py",
         "The sentence a duplex voice provider says about itself is redacted for Settings.",

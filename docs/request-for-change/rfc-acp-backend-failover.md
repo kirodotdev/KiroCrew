@@ -1,5 +1,6 @@
 ---
 title: ACP backend failover — an opt-in chain a sub-agent spawn falls through when its backend cannot start
+summary: "Phase 1 is on main from [#26123](https://github.com/kirodotdev/KiroCrew/pull/26123): `agent.acp_failover` (`acp_failover.py`, read by `dashboard/messaging_api/spawn.py`) swaps a spawn's backend at spawn time on `backend_not_installed` or `backend_restart_required`. Phase 2 moves a run whose first request is refused for `usage_limit` or `auth` to the next chain member (`acp_failover_chain.py`, called from `subagent_manager/run_lifecycle.py` and `cancellation.py`); later work is tracked in [#42303](https://github.com/kirodotdev/KiroCrew/issues/42303). A maintainer signed off on the design in the approving review of [#27581](https://github.com/kirodotdev/KiroCrew/pull/27581). Re-audited 2026-11-25 against `fef0750255`."
 status: implemented
 author: severity1
 created: 2026-11-02

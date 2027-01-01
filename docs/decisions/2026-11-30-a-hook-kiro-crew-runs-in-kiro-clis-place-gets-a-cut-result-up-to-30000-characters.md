@@ -1,5 +1,6 @@
 # A hook Kiro Crew runs in kiro-cli's place gets a result the hold cut up to 30,000 characters
 
+Summary: Where Kiro Crew runs a `postToolUse` hook in kiro-cli's place, a tool result the about 8,000-character hold cut reaches it as the redacted result up to 30,000 characters, with `truncated` true only when that bound cut it; the chat's tool row and Hooks-page hooks keep their bounds (supersedes, in part, 2026-11-29-a-hook-kiro-crew-runs-in-kiro-clis-place-gets-its-tool-output-uncut.md).
 Decided by: Bolin Chen (bolichen97), Kiro Crew maintainer
 Date: 2026-11-30
 Supersedes: 2026-11-29-a-hook-kiro-crew-runs-in-kiro-clis-place-gets-its-tool-output-uncut.md (in part: the about 8,000-character bound for those hooks, and `truncated` reading that hold)

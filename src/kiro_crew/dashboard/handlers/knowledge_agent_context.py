@@ -225,9 +225,14 @@ async def _session_keeps_nothing(request: web.Request) -> bool:
 
     Read from the session's attested execution record (a worker or a sub-agent
     carries the mode of the chat that started it), then from the live session
-    the dashboard tracks, the test every memory write takes.
+    the dashboard tracks, the test every memory write takes, then from the saved
+    transcript of a dashboard chat whose tab closed while its upload ran.
     """
-    from kiro_crew.dashboard.handlers._shared import _is_restricted_session, member_request_scope
+    from kiro_crew.dashboard.handlers._shared import (
+        _is_restricted_session,
+        closed_dashboard_session_keeps_nothing,
+        member_request_scope,
+    )
 
     scope = await member_request_scope(request)
     execution = scope.execution if scope.verified else None
@@ -237,7 +242,9 @@ async def _session_keeps_nothing(request: web.Request) -> bool:
     if state is None:
         return False
     # On the loop, as every other caller runs it: it walks maps the loop changes.
-    return _is_restricted_session(state, request)
+    if _is_restricted_session(state, request):
+        return True
+    return await closed_dashboard_session_keeps_nothing(state, request)
 
 
 async def add_agent_document_route(request: web.Request) -> web.Response:
@@ -270,13 +277,19 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
         return refusal("agent_document.add", EXTERNAL_TURN_CODE, EXTERNAL_TURN_ERROR)
     # Decided after the body is in, so a grant lost or a chat turned incognito
     # during the upload stops the write.
+    # A caller that names no session cannot show it is not a private chat, so it
+    # adds nothing, as every memory write refuses it.
+    if not request.headers.get("X-Session-Key", "").strip():
+        return refusal(
+            "agent_document.add", "missing_session_key", "missing X-Session-Key", status=400
+        )
     # A bot's document goes to that bot's own source, read from its session.
     member_id, unproven = await knowledge_writer(request)
     if unproven is not None:
         return unproven
-    # A bot's incognito or temporary chat, and a worker or child it started, adds
-    # nothing to the bot's memory, so it adds no document either.
-    if member_id is not None and await _session_keeps_nothing(request):
+    # An incognito or temporary chat, and a worker or child it started, adds
+    # nothing to memory, so it adds no document to any library either.
+    if await _session_keeps_nothing(request):
         return refusal(
             "agent_document.add",
             "restricted_session",

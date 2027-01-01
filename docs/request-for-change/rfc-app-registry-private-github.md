@@ -1,5 +1,6 @@
 ---
 title: App registry sources in private GitHub repositories, read through the host's GitHub CLI sign-in
+summary: "Accepted by maintainer bolichen97 on [#38989](https://github.com/kirodotdev/KiroCrew/pull/38989); [#38999](https://github.com/kirodotdev/KiroCrew/pull/38999) shipped it on 2026-11-19. When an owner-designated `https://github.com/<owner>/<repo>` fetch fails the way a private repository fails, `apps/registry_pipeline/gh_credential.py` checks the host's `gh` and retries once with only the network fetch's sandbox lifted for `~/.config/gh`; index-originated fetches stay anonymous. Verified at `c157748343`."
 status: implemented
 author: buluoray
 created: 2026-11-17

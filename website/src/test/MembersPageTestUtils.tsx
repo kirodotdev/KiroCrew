@@ -12,7 +12,7 @@ import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { namedCeiling } from './namedCeiling'
 import { defaultScheduler, notifyManager } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { renderWithProviders } from './helpers'
+import { createTestStore, renderWithProviders } from './helpers'
 import { NavigationLeaveGuardProvider, useMayLeaveForNavigation } from '../components/NavigationLeaveGuard'
 import { api } from '../api/client'
 import { MobileRosterBarContext } from '../components/MobileNavRailContext'
@@ -152,7 +152,8 @@ export async function renderPage(
     thread,
     queryDefaults,
     reportRosterBar,
-  }: { route?: string; thread?: Record<string, unknown> | Error; queryDefaults?: Record<string, unknown>; reportRosterBar?: (showsRoster: boolean) => void } = {},
+    store,
+  }: { route?: string; thread?: Record<string, unknown> | Error; queryDefaults?: Record<string, unknown>; reportRosterBar?: (showsRoster: boolean) => void; store?: ReturnType<typeof createTestStore> } = {},
 ) {
   ;(api.members as ReturnType<typeof vi.fn>).mockResolvedValue({
     members,
@@ -172,7 +173,7 @@ export async function renderPage(
       <GuideNavProbe />
     </NavigationLeaveGuardProvider>
     </MobileRosterBarContext.Provider>,
-    { route, queryDefaults },
+    { route, queryDefaults, ...(store ? { store } : {}) },
   )
   await waitFor(() => expect(api.members).toHaveBeenCalled())
   return utils

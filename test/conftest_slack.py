@@ -291,6 +291,37 @@ def _reset_permission_cards():
 
 
 @per_test_guard
+def _reset_change_card_channel():
+    """Forget every change card a channel shows, every Discord owner turn and every press token.
+
+    ``kiro_crew.dashboard.change_card_channel_posts.reset()`` clears ``_shown`` (the
+    message that shows each card, and its revision), ``_redrawing``, ``_dirty`` and
+    ``_tasks``; ``kiro_crew.discord.change_card_turns.reset()`` clears ``_turns`` (the
+    owner's typed message that opened each session's running turn);
+    ``kiro_crew.dashboard.change_card_press_token.reset()`` clears ``_unspent`` (the
+    tokens minted and not yet spent, with the request each is for). Tests reuse card
+    ids and keys, so each starts with none. Looked up in ``sys.modules`` so a run that
+    never imported them pays nothing.
+    """
+
+    def clear() -> None:
+        for name in (
+            "kiro_crew.dashboard.change_card_channel_posts",
+            "kiro_crew.discord.change_card_turns",
+            "kiro_crew.dashboard.change_card_press_token",
+        ):
+            module = sys.modules.get(name)
+            if module is not None:
+                module.reset()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_channel_handler_locks(_floor_monkeypatch):
     """A channel's claim lock binds to the loop that first contends it; each test has its own."""
     from kiro_crew.slack import channel_handler

@@ -1,5 +1,6 @@
 ---
 title: Rewrite a kept main-agent spec in place as soon as it reads again
+summary: "Nothing built; it changes no code. Verified at `664ae5bdae`: `rebuild_agent_config` and `retry_held_conductor_specs` are in `agent_parts/spec_rebuild.py`, and `governance_answer_generation` and `poll_profiles_fresh` in `platform/governance_profiles.py`; the unreadable-spec episode it builds on is in the open [#27535](https://github.com/kirodotdev/KiroCrew/pull/27535), not on main. Proposes rewriting a kept main-agent spec in place as soon as a main-agent start finds it readable, through one shared rebuild that reads the governance generation before either layer. It refuses and admits no start: a start while the file is unreadable behaves as main does today. Tracks [#18860](https://github.com/kirodotdev/KiroCrew/issues/18860)."
 status: draft
 author: kirocrew agent session, directed by jeeshofone
 created: 2026-11-02

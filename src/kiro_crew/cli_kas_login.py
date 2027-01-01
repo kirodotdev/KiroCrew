@@ -92,7 +92,30 @@ _FAILURE_TEXT = {
         "can't run chats."
     ),
     "profile_lookup_failed": "The Kiro profile lookup failed. Run the command again.",
+    "device_code_sign_in_off": (
+        "Your organization turned off sign-in with a code. If Kiro Crew runs on a computer with "
+        "a browser, open its dashboard there and sign in. Otherwise, ask your admin to turn it on."
+    ),
 }
+
+#: The same where Kiro Crew takes only codes (a container, an SSH or Session Manager shell):
+#: a browser on that computer would not help. Read from this shell; the gateway may have been
+#: started in another one.
+_CODE_ONLY_FAILURE_TEXT = {
+    "device_code_sign_in_off": (
+        "Your organization turned off sign-in with a code. Ask your admin to turn it on."
+    ),
+}
+
+
+def _failure_text(code: str) -> str | None:
+    """The words for a coded sign-in failure on this computer, or None for a code with none."""
+    from kiro_crew.auth.shape import Transport, select_transport
+
+    if code in _CODE_ONLY_FAILURE_TEXT and select_transport() is Transport.DEVICE:
+        return _CODE_ONLY_FAILURE_TEXT[code]
+    return _FAILURE_TEXT.get(code)
+
 
 #: The whole line for a rate-limited profile lookup, with no "sign-in failed"
 #: around it: the browser approval worked and only a later step was refused.
@@ -120,6 +143,15 @@ _REFUSAL_LINE = {
         "could not be read ({detail})."
     ),
 }
+
+
+def _say_hidden(result: dict[str, Any]) -> None:
+    """Say how many Kiro profiles the answer *result* left out, and why."""
+    if hidden := result.get("hidden_profiles"):
+        print(
+            f"Kiro profiles that don't allow sign-in with a code are hidden ({hidden}).",
+            flush=True,
+        )
 
 
 def _refusal_detail(refusal: object) -> str:
@@ -503,6 +535,7 @@ async def _run_device_login(
             if status == "choose_profile":
                 # Never a prompt: the profile signed in with now when offered, else the first.
                 pick = result["selected"]
+                _say_hidden(result)
                 name = next(p["name"] for p in result["profiles"] if p["arn"] == pick)
                 print(
                     f"Using Kiro profile {name!r}. To choose another profile, sign out "
@@ -511,6 +544,7 @@ async def _run_device_login(
                 )
                 continue
             if status == "authorized":
+                _say_hidden(result)
                 stored = result.get("provider") or provider
                 method = _PROVIDER_LABELS.get(stored, stored)
                 if provider == "idc":
@@ -536,7 +570,7 @@ async def _run_device_login(
                 line = _throttled_line(result.get("refusal"))
             elif code == "profile_lookup_failed":
                 line = _refusal_line(result.get("refusal"))
-            plain = _FAILURE_TEXT.get(code)
+            plain = _failure_text(code)
             if code == ORGANIZATION_BLOCKED_CODE:
                 plain = ORGANIZATION_BLOCKED_TEXT
             if line:

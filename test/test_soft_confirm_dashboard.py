@@ -183,6 +183,23 @@ async def test_the_owners_card_names_the_narrower_tiers(tmp_path, redacted):
 
 
 @pytest.mark.asyncio
+async def test_a_call_kiro_agent_flagged_offers_no_always_allow(tmp_path):
+    """`permission_prompt` keeps the warning only: the next flagged call would ask all the same."""
+    event = _shell("aws s3 rb s3://bucket --force")
+    event.kas_flagged = "Kiro flagged this: it deletes a bucket."
+    with (
+        patch("kiro_crew.dashboard.deny_override.slot_is_owners", return_value=True),
+        patch("kiro_crew.dashboard.deny_override.turn_is_owners", return_value=True),
+    ):
+        _client, slot = await _turn(tmp_path, "", event)
+    (card,) = [json.loads(m["cls"]) for m in slot.messages if m.get("role") == "permission"]
+    assert (card["soft_confirm"], card["safety_flagged"]) == ("aws-s3-rm-rb", "1")
+    assert card["soft_confirm_why"]
+    offers = ("soft_confirm_always", "soft_confirm_rule", "soft_confirm_root", "soft_confirm_exact")
+    assert [offer for offer in offers if offer in card] == []
+
+
+@pytest.mark.asyncio
 async def test_the_tiers_never_name_another_row_than_the_card(tmp_path):
     """The owner's choices can move between the card's two reads; the tiers are
     then left out instead of naming a row the card does not hold."""

@@ -14,7 +14,7 @@ using. Its ``computer_*`` calls go through the same chokepoint as any other chat
   desktop caller unless the keystone ``desktop_agent_screenshots`` leaf is a literal
   ``true``;
 * :func:`approval_declined`: a desktop session's approval request is declined at once
-  when its run is not running or paused;
+  when its run is not running, paused or set aside at a card;
 * :func:`calling` and :func:`call_attested`: whether the call running on this thread
   came with an attested key, for the observation ceiling, which is asked by key alone.
 
@@ -155,8 +155,8 @@ def draws_unasked(server: str, tool: str, session_key: str) -> bool:
     The narrowest exemption there is: these two names of ``kirocrew-core``, from a desktop
     agent chat's own session, on a Mac. They are no reads, and no other tool or chat gets
     this. What makes it safe is what a drawing is held to, not that anyone agreed to it:
-    clicks go through it, the ghost says whose it is, it is cleared by time, by Stop and by
-    the next action, and no text of it lies over System Settings.
+    clicks go through it, the ghost says whose it is, a clear and Stop end it, it is hidden
+    beside a password field or a macOS prompt, and no text of it lies over System Settings.
     """
     if tool not in DRAWING_TOOLS or server != CORE_MCP_SERVER or not platform_compat.IS_MACOS:
         return False
@@ -173,18 +173,20 @@ def approval_declined(session_key: str) -> bool:
     *session_key* is the session the chat runner asks for, which the gateway named
     itself, so it is read as attested (:func:`desktop_caller`). ``False`` for a caller
     that is not a desktop caller. A desktop caller's request is asked only while the
-    run is running or paused for its own desktop chat; once the run is stopped or has
-    ended, or is another chat's, it is declined, and so it is when the hold cannot be
-    read.
+    run is running or paused for its own desktop chat, or is set aside at a card
+    (``Hold.is_aside``); once the run is stopped or has ended, or is another chat's, it is
+    declined, and so it is when the hold cannot be read.
     """
     caller = desktop_caller(session_key, attested=True)
     if not caller.desktop:
         return False
     try:
+        root = caller.root
+        if hold.get_hold().is_aside(root):
+            return False
         run = hold.get_hold().snapshot()
         if run.state not in (hold.RUN_RUNNING, hold.RUN_PAUSED):
             return True
-        root = caller.root
         return not (bool(run.session_key) and isinstance(root, str) and root == run.session_key)
     except Exception:
         logger.debug("desktop agent approval check failed", exc_info=True)
@@ -258,12 +260,12 @@ def drawings() -> "Drawings | None":
     return made() if made is not None else None
 
 
-def acting() -> None:
-    """BLOCKING, for a moment. A desktop session's mutating verb was admitted and begins, or
-    is over, so the drawing goes: the act may change what it points at."""
+def end_drawings(reason: str, session_key: str = "", *, ago: float = 0.0) -> None:
+    """The person ended what the chat *session_key* has drawn, or for ``""`` every chat, *ago*
+    seconds before now. For any thread; never raises."""
     drawn = drawings()
     if drawn is not None:
-        drawn.acted()
+        drawn.end(reason, session_key, ago=ago)
 
 
 def note_target(name: str, pid: int, *, since_ask: bool = False) -> None:
@@ -294,7 +296,6 @@ def own_input() -> Iterator[None]:
 
 __all__ = [
     "DesktopCaller",
-    "acting",
     "approval_declined",
     "approval_declined_as_ended",
     "call_attested",
@@ -303,6 +304,7 @@ __all__ = [
     "desktop_caller",
     "drawings",
     "draws_unasked",
+    "end_drawings",
     "hold",
     "admitted_refusal",
     "hold_refusal",

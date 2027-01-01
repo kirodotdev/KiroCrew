@@ -1,5 +1,6 @@
 ---
 title: Crash-only session trust — "Trust this session" survives a restart nobody asked for
+summary: "Nothing. Acceptance requested from a maintainer; the status flips to `accepted` when one records it here. This document lands first because it changes what a gateway restart does to a user-visible grant, and the First Principles lane reads that decision from the base branch. Verified at `8ae5dff6ee`: `messaging/session_trust.py` holds \"Trust this session\" in memory only, so every gateway exit, crash or owner stop alike, drops it; no `session-trust` leaf exists in `sandbox_leaves.py`. The implementation is [#15894](https://github.com/kirodotdev/KiroCrew/pull/15894)"
 status: draft
 author: billygerhard
 created: 2026-10-01

@@ -1,5 +1,6 @@
 # A channel text file or document too long for the prompt keeps its inline part and hands the agent its whole redacted text as a file
 
+Summary: A channel text file or document longer than the inline limit keeps its inline part, says how much was shown of how much, and hands the agent its whole redacted text as a temporary `.txt` for the turn; under the limit nothing changes, and text above 512 KB stays refused.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-11
 

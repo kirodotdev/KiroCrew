@@ -1,5 +1,6 @@
 # A crewmate's worker carries its template's hooks, permissions and tool settings; the conductor is unchanged
 
+Summary: Adding an agent's abilities carries its `hooks`, `permissions` and an allowlist of `toolsSettings` keys (shell `deniedCommands`/`allowedCommands`, read/write `deniedPaths`, `web_fetch.blocked`) exactly onto the crewmate's worker on KAS; the crewmate's chat keeps the stock conductor spec; a field that cannot land exactly, or a non-KAS worker backend, is refused naming the field.
 Decided by: @bolichen97 (maintainer) and Ray (@buluoray, repo admin), both on the pull request on 2026-11-03
 Date: 2026-11-02
 

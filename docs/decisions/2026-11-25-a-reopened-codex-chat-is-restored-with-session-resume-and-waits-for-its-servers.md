@@ -1,5 +1,6 @@
 # A re-opened Codex chat is restored with session/resume and waits for its MCP servers like a new one
 
+Summary: On the Codex harness a re-opened chat is restored with `session/resume`, carrying the MCP startup wait a new chat's `session/new` carries, so its first message is offered the tools of every server that is ready within that wait.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-25
 

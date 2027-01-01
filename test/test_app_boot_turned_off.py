@@ -29,6 +29,7 @@ from trusted_apps_api_helpers import (  # noqa: F401 - fixtures
 
 from kiro_crew.apps import boot_start, crew_api_grant, hooks_integration, teardown
 from kiro_crew.apps.manager import _read_installed, app_lifecycle_lock
+from kiro_crew.config.loader_document import _config_write_lock
 from kiro_crew.cron import CronStoreBusy
 from kiro_crew.testing.wait import async_wait_until, await_until, until_parked
 
@@ -203,6 +204,20 @@ async def _gateway_start(*spawning: str) -> Start:
     return start
 
 
+async def _allowed_on_disk(home: Path) -> Any:
+    """The stored blanket flag, read off the loop under the lock the press's write holds.
+
+    The press replaces config.json on a worker thread, and on Windows a file being replaced
+    cannot be opened, so the read waits for the write to end.
+    """
+
+    def _read() -> Any:
+        with _config_write_lock(home / "config.json"):
+            return _stored(home).get("apps_allow_third_party")
+
+    return await asyncio.to_thread(_read)
+
+
 async def _finish(start: Start) -> None:
     for held in start.held.values():
         held.set()
@@ -331,10 +346,11 @@ async def test_blanket_trust_is_off_on_disk_before_an_install_has_ended(
         assert (await client.put(f"{api}/allow-all", json={"value": True})).status == 200
         start = await _gateway_start(SLOW, UP)
         press = asyncio.create_task(client.put(f"{api}/allow-all", json={"value": False}))
-        await async_wait_until(
-            lambda: _stored(home).get("apps_allow_third_party") is False or press.done(),
-            describe=lambda: press,
-        )
+
+        async def _off_or_answered() -> bool:
+            return press.done() or await _allowed_on_disk(home) is False
+
+        await async_wait_until(_off_or_answered, describe=lambda: press)
         assert not press.done()
         assert boot_start.stopping(SLOW) and boot_start.stopping(UP)
         for held in start.held.values():
@@ -369,7 +385,11 @@ async def test_an_app_that_spawns_as_blanket_trust_goes_runs_its_on_disable_once
         assert (await client.put(api, json={"value": True})).status == 200
         start = await _gateway_start(SLOW)
         press = asyncio.create_task(client.put(api, json={"value": False}))
-        await async_wait_until(lambda: _stored(home).get("apps_allow_third_party") is False)
+
+        async def _off() -> bool:
+            return await _allowed_on_disk(home) is False
+
+        await async_wait_until(_off)
         await _finish(start)
         answer = await await_until(press, what="the press")
         assert (await answer.json())["stopped"] == [SLOW, UP]

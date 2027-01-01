@@ -15,13 +15,25 @@ from types import SimpleNamespace
 import pytest
 
 from kiro_crew import cli_chat_headless, system_notice_kinds
-from kiro_crew.dashboard import gateway_notice, openai_compat, restart_resume, slot_projection
+from kiro_crew.dashboard import (
+    desktop_routine,
+    gateway_notice,
+    live_voice_tasks,
+    openai_compat,
+    restart_resume,
+    slot_projection,
+)
 from kiro_crew.dashboard.chat_api import continue_turn
 from kiro_crew.dashboard.slot_persistence import turn_marker
 
 USER = {"role": "user", "content": "go"}
 ERROR = {"role": "error", "content": "the turn failed"}
 NOTICE = {"role": "assistant", "content": "Auto-compacted at 70%.", "meta": {"kind": "compaction"}}
+PICKER_SWITCH = {
+    "role": "assistant",
+    "content": "Switched to agent: reviewer",
+    "meta": {"kind": "session_switch"},
+}
 REPLY = {"role": "assistant", "content": "done"}
 
 _PROBE = (
@@ -54,7 +66,9 @@ def test_an_api_completion_stays_failed_until_a_reply_follows(last, reason):
     assert outcome.reason == reason
 
 
-@pytest.mark.parametrize(("last", "offered"), [(NOTICE, True), (REPLY, False)])
+@pytest.mark.parametrize(
+    ("last", "offered"), [(NOTICE, True), (PICKER_SWITCH, True), (REPLY, False)]
+)
 def test_an_unsent_message_is_still_offered_again(last, offered):
     record = (ERROR, "go", {})
     assert (continue_turn.unsent_resend([USER, ERROR, last], record) is not None) is offered
@@ -88,3 +102,33 @@ def test_the_fleet_probe_reports_the_error(probe):
 
 def test_the_fleet_probe_knows_every_notice_kind(probe):
     assert probe._SYSTEM_NOTICE_KINDS == system_notice_kinds.SYSTEM_NOTICE_KINDS
+
+
+@pytest.mark.parametrize(
+    ("rows", "how"),
+    [
+        ([ERROR, NOTICE], (desktop_routine.FAILED, "the turn failed")),
+        ([REPLY, NOTICE], (desktop_routine.DONE, "done")),
+        ([NOTICE], None),
+    ],
+)
+def test_a_routine_files_how_its_run_went_and_not_the_notice(rows, how):
+    run = SimpleNamespace(run_id="r1")
+    now = SimpleNamespace(run_id="r1", state="idle", reason="")
+    hold = SimpleNamespace(snapshot=lambda: now, was_lost=lambda _run: False)
+    agent = SimpleNamespace(hold=hold, stopped_run="", last_rows={})
+    slot = SimpleNamespace(messages=[USER, *rows])
+    assert desktop_routine._outcome(agent, slot, run, slot.messages[0]) == how
+
+
+@pytest.mark.parametrize(
+    ("rows", "words"),
+    [
+        ([ERROR, NOTICE], ("error", "the turn failed")),
+        ([REPLY, NOTICE], ("assistant", "done")),
+        ([NOTICE], ("", "")),
+    ],
+)
+def test_the_live_voice_tells_the_last_words_and_not_the_notice(rows, words):
+    slot = SimpleNamespace(sidebar_messages=lambda: [USER, *rows])
+    assert live_voice_tasks._last_words(slot) == words

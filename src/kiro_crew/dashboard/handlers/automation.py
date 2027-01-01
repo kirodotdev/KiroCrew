@@ -14,6 +14,7 @@ outside turn that calls it still sets only an untrusted wake-up.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import sqlite3
 import time
@@ -134,6 +135,7 @@ async def _answer(
     args: dict[str, Any],
     *,
     lends: Callable[[], bool],
+    agents_of: Callable[[str], tuple[str, ...]] | None = None,
 ) -> str:
     """What *op* answers, acting on *args*: the one copy of the call's arguments whose open
     call was checked. *lends* says whether the turn that calls still has the right *follows*."""
@@ -154,7 +156,9 @@ async def _answer(
         if chat is None:
             return _NOT_SAVED
         try:
-            made = await wakes.schedule(chat, text, when, follows=follows, lends=lends)
+            made = await wakes.schedule(
+                chat, text, when, follows=follows, lends=lends, agents_of=agents_of
+            )
         except ValueError as exc:
             return f"Not set: {exc}"
         nxt = utc(made["next"]) if made["next"] else "never (check the time rule)"
@@ -245,6 +249,7 @@ async def _is_its_call(
 async def api_automation(request: web.Request) -> web.Response:
     """Answer one call of the schedule tools for the caller's own, attested chat."""
     from kiro_crew.channel_host import wake_rights
+    from kiro_crew.dashboard import webhook_wake_rows
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
     from kiro_crew.portable_events.api import Fault
 
@@ -283,6 +288,14 @@ async def api_automation(request: web.Request) -> web.Response:
     chat = None
     if slot is not None and wakes is not None:
         chat = await _conversation(state, slot, op)
+    ours = not (
+        slot is None
+        or turn is None
+        or slot.task is not turn
+        or turn.done()
+        or state.get_slot(slot.key) is not slot
+        or effective_session_key(slot) != session_key
+    )
     if wakes is None:
         # No chat inbox on this gateway (``default_store.inbox``): no schedule, no event.
         if _is_event_call({**args, "op": op}):
@@ -291,14 +304,7 @@ async def api_automation(request: web.Request) -> web.Response:
             text = await asyncio.to_thread(events_not_running)
         else:
             text = _OFF
-    elif (
-        slot is None
-        or turn is None
-        or slot.task is not turn
-        or turn.done()
-        or state.get_slot(slot.key) is not slot
-        or effective_session_key(slot) != session_key
-    ):
+    elif not ours:
         text = _NO_CHAT
     else:
         try:
@@ -315,9 +321,19 @@ async def api_automation(request: web.Request) -> web.Response:
                     # Text of someone else may enter the turn while the schedule is made.
                     return caller.task is turn and wake_rights.setter_follows(caller) == follows
 
-                text = await _answer(wakes, chat, follows, op, args, lends=lends)
+                from kiro_crew.dashboard.cron_creator_agents import creating_agents
+
+                agents_of = functools.partial(creating_agents, state)
+                text = await _answer(
+                    wakes, chat, follows, op, args, lends=lends, agents_of=agents_of
+                )
         except (Fault, OSError, sqlite3.Error) as exc:
             code = exc.code if isinstance(exc, Fault) else type(exc).__name__
             logger.warning("automation: a call of %s failed: %s", slot.key, code)
             text = _UNCLEAR.format(code)
+    if ours and slot is not None and op == "list" and not _is_event_call({**args, "op": op}):
+        # Webhook connections need no chat inbox and no saved chat: they send to the tab.
+        # Read from the token store, the one record of a connection.
+        hooked = await webhook_wake_rows.listing(state, slot.key, session_key)
+        text = f"{text}\n{hooked}" if hooked else text
     return web.json_response({"ok": True, "text": text})

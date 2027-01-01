@@ -62,8 +62,9 @@ def watch_launch(
 
     *read* is the target's frontmost probe, asked once when the window appears and
     then after each *interval* until *settle* has passed. The first "in front" is a
-    take. An unknown read stops the watch and claims nothing. The app had no window
-    before the launch, so it was not in front of the user at the start.
+    take. An unknown read stops the watch and claims nothing. An app can be in front
+    with no window, so the caller does not watch one that already was
+    (``DriverResult.was_front``).
     """
     waited = 0.0
     while True:

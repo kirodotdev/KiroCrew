@@ -117,7 +117,9 @@ chat with its whole conversation.
 A connection an agent makes always sends to that agent's own chat. It ends after
 7 days unless the agent asks for another time (1 hour to 30 days), and one chat
 holds at most 5. The agent can list, rotate and remove only its own, and you see
-them all in Settings > Webhooks. A sub-agent, an Incognito or Temporary chat, and
+them all in Settings > Webhooks. The chat's `list` tool also shows every connection
+that sends to the chat (or, in a Bot's own thread, to the Bot), yours included, with
+no token. A sub-agent, an Incognito or Temporary chat, and
 a turn that does not follow the chat's own approval mode (one a messaging channel
 or an app started) cannot make one.
 
@@ -692,8 +694,10 @@ cannot call you. Two things follow:
   sees a local call:
 
   ```bash
-  ssh -NL 5476:127.0.0.1:5476 <gateway-host>
+  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <gateway-host>
   ```
+
+  These commands reach a gateway on `127.0.0.1`. If it holds only `[::1]`, use the command `kirocrew doctor` prints on that host.
 
 - **If you publish the dashboard yourself**, with a tunnel service, a reverse
   proxy or a wider listening address, whoever reaches that address can reach this
@@ -940,8 +944,10 @@ attempt a call**. By default the gateway binds loopback only, so an external
 system reaches it through an SSH tunnel:
 
 ```bash
-ssh -NL 5476:127.0.0.1:5476 <gateway-host>
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <gateway-host>
 ```
+
+These commands reach a gateway on `127.0.0.1`. If it holds only `[::1]`, use the command `kirocrew doctor` prints on that host.
 
 The gateway itself binds loopback only. For remote access, prefer the tunnel, or place TLS and access controls at a reverse proxy.
 
@@ -1211,7 +1217,7 @@ token as equivalent to shell access on the gateway host.
 That is why the transport gate exists, and why you should not dismantle it:
 
 - **Keep the gateway on loopback.** It binds to `127.0.0.1` by default. Reach it
-  from elsewhere with an SSH tunnel (`ssh -NL 5476:127.0.0.1:5476 <host>`) rather
+  from elsewhere with an SSH tunnel (`ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <host>`) rather
   than exposing it directly.
 - **One token per caller, revoked when the integration is retired.** The
   last-used timestamp is there so you can spot the ones nobody is calling.

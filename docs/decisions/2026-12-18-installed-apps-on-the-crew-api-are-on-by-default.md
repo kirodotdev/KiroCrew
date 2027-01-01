@@ -1,5 +1,6 @@
 # Installed Apps on the Crew API are on by default
 
+Summary: The `installed_app_crew_api` Feature Preview is on by default and the owner can still turn it off: an App that declares `permissions.crewApi` gets a grant with the approved scopes and unattended tools, an App that declares none is unchanged, and the token exchange changes only for `{"audience": "crew-api"}`.
 Decided by: Ray Xu (maintainer, @buluoray)
 Date: 2026-12-18
 

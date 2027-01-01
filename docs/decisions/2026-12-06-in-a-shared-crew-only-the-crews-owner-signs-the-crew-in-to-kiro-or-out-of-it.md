@@ -1,5 +1,6 @@
 # In a Shared Crew, only the Crew's owner signs the Crew in to Kiro or out of it
 
+Summary: In a Shared Crew, starting a Kiro sign-in (Switch account included) and signing the Crew out are the machine owner's, as the profile change is; a teammate is refused, still reads the status, and has each control hidden or replaced by "Only the Crew's owner can sign this Crew in to Kiro or out of it."
 Decided by: Bolin Chen (@bolichen97), maintainer
 Date: 2026-12-06
 

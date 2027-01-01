@@ -1,5 +1,6 @@
 # A dashboard Stop hook gets the whole turn
 
+Summary: In a dashboard chat, a `Stop` hook's stdin carries `turn_transcript`, the turn's text and its own finished tool calls in order, each call as its Hooks-page `PostToolUse` hook gets it, bounded as it is kept (output, title and input strings cut to 2,000 characters, at most 100 calls and a count of the rest), every value redacted through the loaded credential policy whatever the redaction setting; a turn a linked channel thread started, and channel and sub-agent Stops, do not get it.
 Decided by: Bolin Chen (bolichen97), Kiro Crew maintainer
 Date: 2026-12-20
 

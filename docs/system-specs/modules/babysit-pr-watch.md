@@ -348,6 +348,9 @@ sign-in command to run before restarting (`gh auth login` for `github_pull_reque
 terminal section (`SessionAutomationPopover.tsx`, catalog key `provider_setup_hint`), in
 the same words. Any other kind keeps the generic setup sentence: an Azure DevOps setup
 stop can also mean a missing `azure-devops` extension, which that sentence cannot name.
+A watch stopped on `provider_setup` or `provider_authentication` can also leave the
+notice's words as one line in its chat
+([monitor-architecture](monitor-architecture.md) has the conditions).
 
 `autonudge.runtime_budget_exceeded` (a module function in `autonudge_service/model.py`)
 measures a configured budget of awake
@@ -453,6 +456,21 @@ The reading itself:
   defaults to `filter=latest` (one row per name), which would drop the stale attempt
   server-side before `_collapse` ever sees it, and a verdict that flipped on re-run
   would then be read as whichever row the server happened to keep.
+* Rows that fold apart can still publish one name: a credential replaced, a character
+  folded, or a check run and a commit status sharing a name. The delivered-failure basis
+  therefore reads `failed_identities` (each failing name plus its mark) in place of the
+  names when a row is marked (`_mark_of`). A mark starts with `|`, which no published name
+  holds. A commit status is marked `|status`, and a row
+  whose job name holds ` / ` (or is also its workflow or app) is marked with where the name
+  starts. A name
+  that is not spelled as the forge spells it (folded or clipped) is marked with a plain
+  digest of the row's key, so a still-red check keeps its mark across a gateway restart.
+  When the name as the forge spells it holds a credential, the digest is taken under a
+  random per-process key that is written nowhere, so a guessed credential cannot be
+  checked against it; the key's workflow lane is digested the same way when the workflow
+  holds one (`_lane_of`). A mark depends on the row alone, never on the rest of the board.
+  Published names carry no mark. A gateway restart changes the keyed marks, so a
+  still-red check among them wakes the watch once more.
 * The identity a row folds under is its WORKFLOW, not the app that posted it. Every
   GitHub Actions row carries one app slug, so the slug cannot separate two workflow
   files that each define a job of the same name, and folding those lets one

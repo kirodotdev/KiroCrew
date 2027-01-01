@@ -13,6 +13,8 @@ import type { Card } from '../api/cards'
 import { CardChanges, FIELD_LABELS, changeLabel, formatCardValue } from './CardChanges'
 import { fmtCron } from '../utils/cronUtils'
 import { cardChanges, cardTitle, scopeRepeatsTitle } from './cardRegistry'
+import { i18next } from '../i18n/all'
+import zh from '../i18n/locales/zh-CN.json'
 
 const L = (k: string, v?: Record<string, unknown>) => i18nT(`components.changeCards.${k}`, v)
 const LIST_ROW = { label: 'Selectable Models', before: ['other-2', 'fable-1'], after: ['other-2'], add: [], remove: ['fable-1'] }
@@ -418,5 +420,49 @@ describe('CardChanges: a capabilities card in plain words', () => {
     const line = screen.getByTestId('change-card-addition')
     expect(line.textContent).toContain(L('addition_runs_all_unasked'))
     expect(line.textContent).not.toContain(L('addition_no_new_grants'))
+  })
+
+  // The gateway's English rows for a part restart (`component_restart.part_restart_rows`).
+  const partRows = (part: string) => [
+    { label: 'Persist MCP sign-in', before: false, after: true },
+    { field: 'restarts_part', part, label: 'Restarts', after: "each chat's agent" },
+    { field: 'restart_interrupts', part, label: 'Interrupts', after: 'Replies already running finish first.' },
+  ]
+
+  it('words a part restart from the reader\'s catalog, not the gateway\'s English rows', async () => {
+    await i18next.changeLanguage('zh-CN')
+    try {
+      render(<CardChanges changes={partRows('kas_engines')} />)
+      const line = screen.getByTestId('change-card-part-restart')
+      expect(line.textContent).toContain(zh.components.restartRequiredBadge.parts.kas_engines.label)
+      // One visible sentence; the whole of what it interrupts is behind the tip.
+      expect(line.textContent).toContain(zh.components.restartRequiredBadge.parts.kas_engines.consequence)
+      expect(line.textContent).not.toContain(zh.components.restartRequiredBadge.parts.kas_engines.interrupts)
+      expect(within(line).getByRole('button')).toBeTruthy()
+      expect(screen.queryByTestId('change-card-part-restart-scope')).toBeNull()
+      expect(screen.queryByText('Restarts')).toBeNull()
+      expect(screen.queryByText('Interrupts')).toBeNull()
+      expect(screen.queryByText("each chat's agent")).toBeNull()
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  })
+
+  it('says a Bot save that restarts the shared MCP servers reaches every chat', () => {
+    render(<CardChanges changes={[
+      { field: 'restarts_part', part: 'mcp_broker', label: 'Restarts', after: 'the shared MCP servers' },
+      { field: 'restart_interrupts', part: 'mcp_broker', label: 'Interrupts', after: '...' },
+      { field: 'restart_scope', part: 'mcp_broker', label: 'Affects', after: 'Every chat on this gateway, not only this Bot' },
+    ]} />)
+    expect(screen.getByTestId('change-card-part-restart-scope').textContent).toBe(i18nT('components.restartRequiredBadge.gateway_wide'))
+    expect(screen.queryByText('Affects')).toBeNull()
+  })
+
+  it('keeps the gateway\'s two rows for a part this bundle has no words for', () => {
+    render(<CardChanges changes={partRows('a_part_from_a_newer_gateway')} />)
+    expect(screen.queryByTestId('change-card-part-restart')).toBeNull()
+    expect(screen.getByText('Restarts')).toBeTruthy()
+    expect(screen.getByText("each chat's agent")).toBeTruthy()
+    expect(screen.getByText('Interrupts')).toBeTruthy()
   })
 })

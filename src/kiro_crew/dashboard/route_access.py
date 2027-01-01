@@ -245,6 +245,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/desktop-agent-screen/clear"): RouteAccess(
         "desktop_agent.screen.clear", UNSTABLE
     ),
+    ("POST", "/api/desktop-agent-screen/clear-items"): RouteAccess(
+        "desktop_agent.screen.clear_items", UNSTABLE
+    ),
     # Strict internal path: asked by the tool servers with the internal secret
     # (handlers/crew_api_remote_record.py). It answers one boolean and writes nothing.
     ("GET", "/api/crew-api/remote-credential-record"): RouteAccess(
@@ -398,6 +401,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Dashboard or app owning the slot (chat_api/slot_effort.py); moves the live claude
     # session out of Claude's auto mode, never into it.
     ("POST", "/api/chat/slots/{slot}/auto-mode"): RouteAccess("chat.auto_mode.leave", UNSTABLE),
+    # The owner gate, which a Shared Crew teammate passes too; 403 for an app token and an
+    # internal caller (handlers/chat_workflow_launch.py). Sets the chat's Use workflows
+    # value on its live Kiro Agent session, or keeps it for the chat's first session, and
+    # once the value holds saves it as the value new chats start on.
+    ("POST", "/api/chat/slots/{slot}/workflow-launch"): RouteAccess(
+        "chat.workflow_launch.change", UNSTABLE
+    ),
     # Loopback or same-user socket plus X-Local-Secret (handlers/core.py); revokes one
     # link's credential family for `kirocrew logout --link`.
     ("POST", "/api/logout/link"): RouteAccess("auth.logout_link.revoke", UNSTABLE),
@@ -1003,9 +1013,6 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/computer-use/desktop-agent/panel-input"): RouteAccess(
         "desktop_agent.panel_input", UNSTABLE
     ),
-    ("POST", "/api/computer-use/desktop-agent/addressed"): RouteAccess(
-        "desktop_agent.addressed", UNSTABLE
-    ),
     # The duplex voice socket, and the provider the owner picks for it.
     ("GET", "/api/computer-use/desktop-agent/voice"): RouteAccess("desktop_agent.voice", UNSTABLE),
     ("GET", "/api/computer-use/desktop-agent/voice-provider"): RouteAccess(
@@ -1262,4 +1269,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and only the credential family that lent the link (mobile_link_status.py).
     # Reads whether that link has been opened; mints and writes nothing.
     ("POST", "/api/auth/mobile-link/status"): RouteAccess("mobile_link.status", UNSTABLE),
+    # The owner or a teammate, like the install routes (the theme write gate, no
+    # internal-path entry); the same governance admission, audited as `api_themes_refresh`.
+    ("POST", "/api/themes/{slug}/refresh"): RouteAccess("themes.refresh", UNSTABLE),
 }

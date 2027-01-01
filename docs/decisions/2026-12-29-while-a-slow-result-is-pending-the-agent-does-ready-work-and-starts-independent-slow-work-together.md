@@ -1,5 +1,6 @@
 # While a slow result is pending, the agent does the ready work of the request and starts independent slow work together
 
+Summary: By default, for every user and without a setting, the agent does the parts of a request that are already possible while a job, CI, a review, an approval, a deploy or a sub-agent is pending, starts independent slow work together, and ends its turn only when nothing is left to do without the result; it never passes a gate early.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-29
 

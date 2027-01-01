@@ -1,5 +1,6 @@
 ---
 title: Trusted front, a listener for a front that already authenticated the owner
+summary: "Nothing built; it changes no code. Verified at `60aa471934`: token auth admits without a Crew token on the SSM listener (`ssm_gate.admit`), the direct tailnet listener and a relay handover (`admit_relay_caller`), each wired in by hand, and the entry port (`entry_gate_middleware`) marks a proxied request but serves the Crew API only and refuses Owner routes but the listed ones for the owner's own remote credential (that exception read at `37d46b82a6`); no listener admits the owner for a front the deployer runs, and nothing under `src/kiro_crew/` names `trusted_front`. Proposes a default-off, loopback-only listener set by `KIROCREW_TRUSTED_FRONT_*` environment variables, which admits the owner only on a credential that the verifier in a new `front_verifier` edition slot accepts; the public core's default in that slot refuses every request. Related asks: [#55320](https://github.com/kirodotdev/KiroCrew/issues/55320), [#40775](https://github.com/kirodotdev/KiroCrew/issues/40775)."
 status: draft
 author: dwu96
 created: 2026-12-23

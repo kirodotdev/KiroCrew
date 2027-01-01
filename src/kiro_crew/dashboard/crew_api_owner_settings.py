@@ -105,7 +105,8 @@ SETTINGS: Final[Mapping[str, str]] = {
     "agent.fallback_model": NOW,
     _BACKEND: NEW_SESSIONS,
     _SUBAGENTS: NOW,
-    _CRON_WORKERS: RESTART,
+    # The cron worker pool restarts with the new size by itself after a save.
+    _CRON_WORKERS: NOW,
     _LOG_LEVEL: NOW,
     "timezone": NOW,
 }
@@ -376,7 +377,7 @@ def _snapshot() -> dict[str, Any]:
                 or (key == _BACKEND and not startable)
             ),
             "takes_effect": takes_effect,
-            # The one listed setting that is read at start alone.
+            # The one listed setting that waits for its part, the cron worker pool, to restart.
             "restart_pending": key == _CRON_WORKERS and values[key] != cron_pool_size(),
         }
     settings[_BACKEND]["choices"] = choices

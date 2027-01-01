@@ -68,7 +68,7 @@ export function QueuedSendLabel({
   const [failed, setFailed] = useState<{ report?: ErrorReport } | null>(null)
   const [notice, setNotice] = useState('')
   const [startNowSlot, setStartNowSlot] = useState<HTMLDivElement | null>(null)
-  const [startNowFeedback, setStartNowFeedback] = useState(false)
+  const [startNowLimitRefused, setStartNowLimitRefused] = useState(false)
   const workItems = work.data?.items ?? []
   const item = queueOn
     ? admissionWorkId
@@ -80,7 +80,9 @@ export function QueuedSendLabel({
     <>
       {capsFailed && <ErrorNotice message={caps.error instanceof Error ? caps.error.message : i18nT('sharedCrew.session_state_failed')} variant="inline" askAgent={handOff} testId="queued-send-capabilities-error" />}
       {queueOn && work.isError && <ErrorNotice message={work.error instanceof Error ? work.error.message : i18nT('sharedCrew.session_state_failed')} variant="inline" askAgent={handOff} testId="queued-send-read-error" />}
-      {queueOn && capacity.isError && <ErrorNotice message={capacity.error instanceof Error ? capacity.error.message : i18nT('sharedCrew.session_state_failed')} variant="inline" askAgent={handOff} testId="queued-send-capacity-error" />}
+      {queueOn && capacity.isError && (startNowShown
+        ? <ErrorNotice message={i18nT(item && !startNowLimitRefused ? 'sharedCrew.start_now_capacity_failed_try' : 'sharedCrew.start_now_capacity_failed')} report={reportForError(capacity.error)} variant="inline" read askAgent={handOff} testId="queued-send-capacity-error" />
+        :<ErrorNotice message={capacity.error instanceof Error ? capacity.error.message : i18nT('sharedCrew.session_state_failed')} variant="inline" askAgent={handOff} testId="queued-send-capacity-error" />)}
     </>
   )
   if (!item) {
@@ -114,7 +116,8 @@ export function QueuedSendLabel({
   const startedAhead = notOwner && !!capacity.data?.crew_concurrency_set && (capacity.data.start_now?.in_use ?? 0) > 0
   const early = capacity.data?.start_now
   // With every early start in use, Start now is refused: the button stays and the line says why.
-  const usedUp = !!early && early.in_use >= early.max
+  // A failed refresh leaves an old count behind, so it no longer says the limit is reached.
+  const usedUp = !capacity.isError && !!early && early.in_use >= early.max
   // Sized to the button row (w-0 min-w-full), so each line reads as part of this send's controls;
   // balanced, so a wrapped line never leaves one word alone.
   const line = 'w-0 min-w-full text-[12px] leading-4 text-muted text-right text-balance break-words'
@@ -131,11 +134,12 @@ export function QueuedSendLabel({
         >
           {i18nT('sharedCrew.cancel_work')}
         </Btn>
-        {startNowShown && <StartNowButton slotKey={slotKey} workId={admissionWorkId} feedbackSlot={startNowSlot} costShown usedUp={usedUp} handOff={handOff} onFeedback={setStartNowFeedback} />}
+        {startNowShown && <StartNowButton slotKey={slotKey} workId={admissionWorkId} feedbackSlot={startNowSlot} costShown usedUp={usedUp} countUnknown={capacity.isError} handOff={handOff} onLimitRefused={setStartNowLimitRefused} />}
       </div>
       <div ref={setStartNowSlot} className="empty:hidden w-0 min-w-full" />
-      {/* A refused press shows the limit sentence itself; the line would repeat it word for word. */}
-      {startNowShown && !(usedUp && startNowFeedback) && <p className={line} data-testid="queued-send-start-now-cost">{i18nT(usedUp ? 'sharedCrew.start_now_limit' : 'sharedCrew.start_now_cost')}</p>}
+      {/* A limit refusal shows the limit sentence itself; the line would repeat it word for word.
+          After a failed refresh nothing says a start is free, so the line says the count is unknown instead. */}
+      {startNowShown && !(startNowLimitRefused && (usedUp || capacity.isError)) && <p className={line} data-testid="queued-send-start-now-cost">{i18nT(capacity.isError ? 'sharedCrew.start_now_unknown' : usedUp ? 'sharedCrew.start_now_limit' : 'sharedCrew.start_now_cost')}</p>}
       {/* What the send waits behind, with the live running count: it waits as long as the chat stays open. */}
       {why && <p className={line} data-testid="queued-send-why">{why}</p>}
       {startedAhead && <p className={line} data-testid="queued-send-started-ahead">{i18nT('sharedCrew.started_ahead')}</p>}

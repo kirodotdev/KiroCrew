@@ -1,5 +1,6 @@
 ---
 title: Fewer review loops and fewer escaped bugs -- a PASS/BLOCK review gate, lint first, and six smaller changes
+summary: "All eight decisions are on main: D1 [#22698](https://github.com/kirodotdev/KiroCrew/pull/22698), D2 lint first [#22425](https://github.com/kirodotdev/KiroCrew/pull/22425), D3 [#22957](https://github.com/kirodotdev/KiroCrew/pull/22957), D4 [#22971](https://github.com/kirodotdev/KiroCrew/pull/22971), D5 [#22961](https://github.com/kirodotdev/KiroCrew/pull/22961), D6 [#22694](https://github.com/kirodotdev/KiroCrew/pull/22694) (pr-size now in `pr-policy.yml`, [#25186](https://github.com/kirodotdev/KiroCrew/pull/25186)), D7 [#22973](https://github.com/kirodotdev/KiroCrew/pull/22973) (`kirocrew-prepare-pr/scripts/pre_push_gate.py` and the `Gate proof:` check in `diff_signals.py`) and D8 [#22702](https://github.com/kirodotdev/KiroCrew/pull/22702). Re-audited 2026-11-14 against `e51c773a0c`."
 status: implemented
 author: unattributed (blameless study write-up)
 created: 2026-10-19

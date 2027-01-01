@@ -632,6 +632,60 @@ class TestRunScriptHook:
         result = await run_script_hook(hook, "test-context")
         assert HOOK_EVENT_USER_PROMPT_SUBMIT in result.stdout
 
+    @pytest.mark.skipif(not _IS_WINDOWS, reason="cmd.exe's current-folder program lookup")
+    @pytest.mark.parametrize("user_set_it", [False, True])
+    def test_cmd_skips_a_planted_program_when_the_user_turned_the_cwd_lookup_off(
+        self, tmp_path, monkeypatch, user_set_it
+    ):
+        # On a real cmd.exe given the environment a hook gets, a bare `kcprobe`
+        # in a working folder that holds kcprobe.cmd runs that file, unless the
+        # user's NoDefaultCurrentDirectoryInExePath reaches that environment; then
+        # the PATH copy runs. The test owns PATH and PATHEXT, so no host setting
+        # picks the file. The unset case proves cmd.exe looks in the folder, so the
+        # set case is not vacuous. Each copy writes a marker next to itself instead
+        # of printing, and cmd.exe starts with /d, so a host Command Processor
+        # AutoRun command can neither print nor change folder first.
+        import subprocess
+
+        from kiro_crew.hooks import _hook_subprocess_env
+        from kiro_crew.testing.wait import default_timeout
+
+        work = tmp_path / "work"
+        bin_dir = tmp_path / "bin"
+        work.mkdir()
+        bin_dir.mkdir()
+        for folder in (work, bin_dir):
+            (folder / "kcprobe.cmd").write_text('@type nul>"%~dp0ran.txt"\r\n')
+        monkeypatch.setenv("PATH", str(bin_dir))
+        monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        if user_set_it:
+            monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
+        else:
+            monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+        hook = ScriptHook(
+            id="no-cwd-run",
+            name="no-cwd-run",
+            event=HOOK_EVENT_USER_PROMPT_SUBMIT,
+            command="kcprobe",
+        )
+
+        cmd = platform_compat.trusted_system_bin_quiet("cmd")
+        assert cmd is not None
+        done = subprocess.run(
+            [cmd, "/d", "/c", "kcprobe"],
+            cwd=work,
+            env=_hook_subprocess_env(hook, "ctx"),
+            capture_output=True,
+            timeout=default_timeout(),
+            stdin=subprocess.DEVNULL,
+        )
+
+        assert done.returncode == 0, done
+        ran = bin_dir if user_set_it else work
+        skipped = work if user_set_it else bin_dir
+        assert (ran / "ran.txt").is_file(), done
+        assert not (skipped / "ran.txt").exists(), done
+
     def test_subprocess_env_excludes_gateway_credentials(self, monkeypatch):
         from kiro_crew.hooks import _hook_subprocess_env
 
@@ -641,7 +695,9 @@ class TestRunScriptHook:
         monkeypatch.setenv("HTTPS_PROXY", proxy_secret)
         monkeypatch.setenv("http_proxy", proxy_secret)
         monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
-        monkeypatch.setenv("KIROCREW_HOME", "/custom/data/home")
+        # Absolute on this platform: Windows needs the drive for that.
+        data_home = os.path.abspath("/custom/data/home")
+        monkeypatch.setenv("KIROCREW_HOME", data_home)
         hook = ScriptHook(
             id="env-safe",
             name="env-safe",
@@ -658,9 +714,28 @@ class TestRunScriptHook:
         # The data-home override must survive so a hook invoking the kirocrew
         # CLI resolves the gateway's home, not the default (it is a path, not a
         # credential).
-        assert env["KIROCREW_HOME"] == "/custom/data/home"
+        assert env["KIROCREW_HOME"] == data_home
         assert env["KIROCREW_HOOK_EVENT"] == HOOK_EVENT_USER_PROMPT_SUBMIT
         assert env["KIROCREW_HOOK_CONTEXT"] == "prompt text"
+
+    def test_subprocess_env_keeps_the_users_no_cwd_lookup_setting(self, monkeypatch):
+        # Windows upper-cases os.environ names, so the user's
+        # NoDefaultCurrentDirectoryInExePath reaches the filter in this spelling.
+        # Present in the hook's env, it stops cmd.exe running a same-named file
+        # from the hook's working folder in place of a bare program name.
+        from kiro_crew.hooks import _hook_subprocess_env
+
+        monkeypatch.setenv("NODEFAULTCURRENTDIRECTORYINEXEPATH", "1")
+        hook = ScriptHook(
+            id="no-cwd",
+            name="no-cwd",
+            event=HOOK_EVENT_USER_PROMPT_SUBMIT,
+            command="git --version",
+        )
+
+        env = _hook_subprocess_env(hook, "prompt text")
+
+        assert env.get("NODEFAULTCURRENTDIRECTORYINEXEPATH") == "1"
 
     def test_subprocess_env_caps_context_on_all_events(self):
         from kiro_crew.hooks import _hook_subprocess_env

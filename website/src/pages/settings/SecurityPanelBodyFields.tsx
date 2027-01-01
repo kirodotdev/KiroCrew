@@ -172,7 +172,7 @@ function BodyFieldsCard() {
 /** Settings -> Security -> Message body fields. */
 export function BodyFieldsSection() {
   return (
-    <SettingsSection title={i18nT('pages.settings.securityPanel.bodyFields.section_title')} hint={i18nT('pages.settings.securityPanel.bodyFields.desc')}>
+    <SettingsSection title={i18nT('pages.settings.securityPanel.bodyFields.section_title')} description={i18nT('pages.settings.securityPanel.bodyFields.desc')}>
       <BodyFieldsCard />
     </SettingsSection>
   )

@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: On the queue entry of a retry, and of a Resume that goes below wake-ups, and so on its
-#: row: the opener of the turn it goes on with.
+#: row: the key that names the turn it goes on with (:func:`resume_meta`).
 RETRY_META_KEY = "cutTurn"
 
 
@@ -38,7 +38,7 @@ def _row_key(row: dict[str, Any]) -> str:
 
 
 def _mark(row: dict[str, Any] | None) -> str:
-    """The opener of the turn that *row*, a Resume or its retry, names; ``""`` for none."""
+    """The key of the turn that *row*, a Resume or its retry, names; ``""`` for none."""
     meta = (row or {}).get("meta")
     marked = meta.get(RETRY_META_KEY) if isinstance(meta, dict) else None
     return marked if isinstance(marked, str) else ""
@@ -178,22 +178,44 @@ def rows_to_continue(rows: list[dict[str, Any]], *, below_wakes: bool) -> list[d
     """
     if below_wakes and (end := cut_turn_end(rows)) is not None:
         return rows[:end]
+    if marked := _newest_mark(rows):
+        return _through_turn(rows, marked)[1] or rows
+    return rows
+
+
+def _newest_mark(rows: list[dict[str, Any]]) -> str:
+    """The mark of a Resume in the newest turn of *rows*; ``""`` for none."""
     # circular import: the dashboard state and the context builder import the turn code.
     from kiro_crew.context_assembly.replay import opens_turn
     from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
 
     for row in reversed(rows):
         if marked := _mark(row):
-            return _through_turn(rows, marked)[1] or rows
+            return marked
         if opens_turn(row, TURN_OPENING_INJECT_KINDS):
             break
-    return rows
+    return ""
 
 
 def resume_meta(rows: list[dict[str, Any]], turn: list[dict[str, Any]]) -> dict[str, str]:
     """The mark of a Resume that goes on with *turn* (:func:`rows_to_continue`): none for
-    the newest turn of *rows*, which a Resume without a mark means."""
-    key = _through_turn(turn, "")[0] if len(turn) < len(rows) else ""
+    the newest turn of *rows*, which a Resume without a mark means.
+
+    The key of the turn's opener, or of its last row when the window starts after the
+    opener: such a turn ends at the row a restart or a close left under it. No turn opens
+    at that row, so the mark selects no rows (:func:`rows_to_continue`). The Resume of a
+    Resume keeps its mark when it goes on with the whole window, and below a wake-up only
+    a mark that names no opener in the window: the rows an opener's key selects end above
+    the wake-up, without a steer into the cut Resume.
+    """
+    if len(turn) < len(rows):
+        carried = _newest_mark(turn)
+        if carried and not _through_turn(turn, carried)[0]:
+            key = carried
+        else:
+            key = _through_turn(turn, "")[0] or _row_key(turn[-1])
+    else:
+        key = _newest_mark(rows)
     return {RETRY_META_KEY: key} if key else {}
 
 
@@ -221,6 +243,32 @@ def _through_turn(rows: list[dict[str, Any]], key: str) -> tuple[str, list[dict[
                 return _row_key(rows[i]), rows[:end]
             end = i
     return "", []
+
+
+def _resumed_rows(key: str, turn: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows the block of *turn*, the rows through the turn *key* opened, is built from.
+
+    When that turn opens at a wake-up below which a Resume marked with another turn went
+    on, they are that turn's rows and then the Resume's, without the wake-up's own, down a
+    chain of such Resumes; none when the window does not hold that turn. A retry marked
+    with the wake-up's own key leaves its rows as they are.
+    """
+    tail: list[dict[str, Any]] = []
+    while key:
+        start = next((i for i in range(len(turn) - 1, -1, -1) if _row_key(turn[i]) == key), None)
+        if start is None or not _is_wake_row(turn[start]):
+            break
+        for resumed in range(start + 1, len(turn)):
+            marked = _mark(turn[resumed])
+            if marked and marked != key:
+                key, earlier = _through_turn(turn[:start], marked)
+                if not key:
+                    return []
+                tail, turn = [*turn[resumed:], *tail], earlier
+                break
+        else:
+            break
+    return [*turn, *tail]
 
 
 def cut_turn_preamble(
@@ -253,7 +301,9 @@ def cut_turn_preamble(
         from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
 
         opener, turn = _through_turn(above, key)
-        built = build_interrupted_turn_preamble(turn, opener_inject_kinds=TURN_OPENING_INJECT_KINDS)
+        built = build_interrupted_turn_preamble(
+            _resumed_rows(opener, turn), opener_inject_kinds=TURN_OPENING_INJECT_KINDS
+        )
         if built:
             slot._owed_cut_turn = (opener, built)
         elif key != slot._owed_cut_turn[0]:
