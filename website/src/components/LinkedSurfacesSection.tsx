@@ -369,7 +369,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
           // ineligible, but telling the user to unlink the one link that keeps
           // worker control would be the wrong remedy.
           return {
-            reason: i18nT('components.linkedSurfacesSection.conductor_target_not_owner_dm', {
+            reason: i18nT('components.linkedSurfacesSection.conductor_already_on_owner_dm', {
               target: label,
             }),
             errorKey: existing.channel,

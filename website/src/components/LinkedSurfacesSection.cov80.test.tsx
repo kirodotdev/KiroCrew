@@ -563,7 +563,7 @@ describe('LinkedSurfacesSection', () => {
       await waitFor(() => expect(notifications(store)).toEqual([
         `error:${L('connect_failed', {
           label: 'zzq-slack-eng',
-          reason: L('conductor_target_not_owner_dm', { target: 'zzq-slack-eng' }),
+          reason: L('conductor_already_on_owner_dm', { target: 'zzq-slack-eng' }),
         })}`,
       ]))
       expect(notifications(store)[0]).not.toContain(L('conductor_unlink_first', {
