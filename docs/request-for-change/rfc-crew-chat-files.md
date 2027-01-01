@@ -1,5 +1,6 @@
 ---
 title: Streamed uploads, and attach and download in the crew window
+summary: "Nothing built; it changes no code. Answers [#19405](https://github.com/kirodotdev/KiroCrew/issues/19405): proposes to stream every composer upload to disk, stop the crew window reading files a crew names from the hub's disk, then add Attach and Download to the crew window through the pane relay, owner-only and behind a default-off Feature Preview, one pull request per phase."
 status: draft
 author: vinaytiparadi
 created: 2026-12-08
