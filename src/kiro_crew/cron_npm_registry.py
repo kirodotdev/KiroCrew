@@ -26,13 +26,19 @@ query and fragment. On top of that:
   that wants the public copy passes ``--@scope:registry=https://registry.npmjs.org/``;
 * any line whose URL, raw or percent-decoded, still holds an auth value from the file
   or a token-like run (20+ letters and digits mixing both) is dropped, scope too: that
-  job then gets no copy of that line, as before.
+  job then gets no copy of that line, as before. A ``username`` value is not such an
+  auth value (a feed's user name is often a word of its own URL), though its line
+  still marks the host as one that needs a sign-in;
+* so is any line with a path segment that may be a key: a UUID (dashed, or 32 hex
+  digits), or a segment mixing letters with more than 4 digits. A segment of digits
+  alone, such as a project id, passes.
 
 No value from the file is ever logged.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -64,7 +70,18 @@ _TOP_LEVEL_AUTH = frozenset({"_authtoken", "_auth", "_password", "username"})
 # a job on the public registry does not need them): a plain registry stays out when the
 # file sets one, so the job keeps the public registry that works for it today.
 _MIRROR_NEEDS = frozenset(
-    {"ca", "ca[]", "cafile", "strict-ssl", "proxy", "https-proxy", "http-proxy", "noproxy"}
+    {
+        "ca",
+        "ca[]",
+        "cafile",
+        "cert",
+        "key",
+        "strict-ssl",
+        "proxy",
+        "https-proxy",
+        "http-proxy",
+        "noproxy",
+    }
 )
 # npm's env-replace: ``${NAME}`` or ``${NAME?}``, an odd run of backslashes escapes it.
 _ENV_REF = re.compile(r"(\\*)\$\{([^${}?]+)(\?)?\}")
@@ -73,6 +90,13 @@ _LINE_BREAKS = re.compile(r"[\r\n]+")
 # A run of 20+ letters and digits mixing both: how a token looks when a registry puts it
 # in its URL. Repository names carry separators and do not match.
 _TOKEN_LIKE = re.compile(r"(?=[A-Za-z0-9]*[0-9])(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{20,}")
+# A path segment that may be a key: a UUID, dashed or as 32 hex digits with a letter
+# among them (digits alone are an id and pass).
+_UUID_LIKE = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?=[0-9]*[a-f])[0-9a-f]{32}",
+    re.I,
+)
+_ASCII_LETTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
@@ -184,10 +208,13 @@ def _auth_hosts(pairs: list[tuple[str, str]]) -> tuple[set[tuple[str, int | None
 
 
 def _secrets(pairs: list[tuple[str, str]], env: Mapping[str, str]) -> list[str]:
-    """Every auth value in the file, lower-cased, so no URL that embeds one is copied."""
+    """Every auth value in the file, lower-cased, so no URL that embeds one is copied.
+
+    A ``username`` value is left out: it is a name, often a word of the feed's own URL.
+    """
     found = []
     for key, value in pairs:
-        if not _auth_suffix(key):
+        if not _auth_suffix(key) or key.lower().rpartition(":")[2] == "username":
             continue
         for candidate in (value, _expand(value, env)):
             if candidate and len(candidate) >= 4:
@@ -201,6 +228,18 @@ def _looks_secret(url: str, secrets: list[str]) -> bool:
         lowered = form.lower()
         if any(secret in lowered for secret in secrets) or _TOKEN_LIKE.search(form):
             return True
+    return False
+
+
+def _keylike_segment(path: str) -> bool:
+    """Whether a segment of *path*, raw or percent-decoded, may be a key (see the module doc)."""
+    for form in (path, unquote(path)):
+        for segment in form.split("/"):
+            if _UUID_LIKE.fullmatch(segment):
+                return True
+            digits = sum(ch in "0123456789" for ch in segment)
+            if digits > 4 and any(ch in _ASCII_LETTERS for ch in segment):
+                return True
     return False
 
 
@@ -239,7 +278,7 @@ def registry_lines(text: str, env: Mapping[str, str]) -> list[str]:
         shown_host = f"[{host}]" if ":" in host else host
         netloc = shown_host if port is None else f"{shown_host}:{port}"
         url = urlunsplit((scheme, netloc, parts.path or "/", "", ""))
-        if _looks_secret(url, secrets):
+        if _looks_secret(url, secrets) or _keylike_segment(parts.path):
             continue
         if not plain and (auth_everywhere or (host, port) in auth_hosts):
             # Passed anyway: a private scope looked up on the public registry could get
@@ -264,10 +303,20 @@ def _read_npmrc(path: Path) -> str | None:
     except OSError as exc:
         logger.debug("cron npm registry: could not read the user npmrc (%s)", type(exc).__name__)
         return None
+    fh = None
     try:
-        with os.fdopen(fd, "rb") as fh:
-            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-                return None
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            fh = os.fdopen(fd, "rb")
+    except OSError as exc:
+        logger.debug("cron npm registry: could not read the user npmrc (%s)", type(exc).__name__)
+    finally:
+        if fh is None:  # the file object did not take the descriptor over
+            with contextlib.suppress(OSError):
+                os.close(fd)
+    if fh is None:
+        return None
+    try:
+        with fh:
             data = fh.read(_MAX_BYTES + 1)
     except OSError as exc:
         logger.debug("cron npm registry: could not read the user npmrc (%s)", type(exc).__name__)

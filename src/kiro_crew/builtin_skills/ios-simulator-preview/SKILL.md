@@ -22,9 +22,10 @@ preview marker (see the `web-preview` skill).
   and stop — do not attempt a fallback.
 - Xcode with an iOS platform installed, and the license accepted. `xcrun simctl
   list devices` must work.
-- Node/`npx`. When your npm config names a registry of your own, the launcher
-  first asks it for `serve-sim` (15 s at most) and uses it if it answers.
-  Otherwise it passes `--registry=https://registry.npmjs.org`, because a local
+- Node/`npx`. When your own npm config (read from your home directory, never a
+  project's `.npmrc`) names a registry of your own, the launcher first asks it
+  for `serve-sim` (15 s at most) and, if it answers, passes it to npx as
+  `--registry`. Otherwise it passes `--registry=https://registry.npmjs.org`, because a local
   npm config may point at an authenticated internal registry (which 401s on a
   public package). The `serve-sim` version is **pinned** in the
   launcher (`SERVE_SIM_VERSION`) rather than floated, so a start never

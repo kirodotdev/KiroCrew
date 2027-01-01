@@ -86,62 +86,60 @@ class TestLauncherInvariants:
         assert "start_new_session=True" in launcher
 
     @pytest.mark.parametrize(
-        ("own_registry", "view_rc", "expect_pin"),
+        ("own_registry", "view_rc", "view_out", "expect"),
         [
             # No registry of the person's own: no probe, the public pin as before.
-            ("https://registry.npmjs.org/", 0, True),
-            # Their mirror serves serve-sim: used, never overridden.
-            ("http://mirror.example.test/", 0, False),
+            ("https://registry.npmjs.org/", 0, "0.1.45", None),
+            # Their mirror serves serve-sim (json=true quotes the version): named to npx.
+            ("http://mirror.example.test/", 0, '"0.1.45"', "http://mirror.example.test"),
             # An authenticated registry that 401s on a public package: the public pin.
-            ("http://mirror.example.test/", 1, True),
+            ("http://mirror.example.test/", 1, "", None),
+            # A user name and password in the URL would show in the process list: no probe.
+            ("http://u:pw@mirror.example.test/", 0, "0.1.45", None),
         ],
     )
-    @posix_only
     def test_npx_uses_the_persons_registry_only_when_it_serves_serve_sim(
-        self, tmp_path: Path, own_registry: str, view_rc: int, expect_pin: bool
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        own_registry: str,
+        view_rc: int,
+        view_out: str,
+        expect: str | None,
     ) -> None:
-        import json
+        import importlib.util
         import subprocess
+        import types
+        import uuid
 
-        shim_dir = tmp_path / "bin"
-        shim_dir.mkdir()
-        calls = tmp_path / "calls.log"
-        npm = shim_dir / "npm"
-        npm.write_text(
-            "#!/bin/sh\n"
-            f'echo "npm $*" >> "{calls}"\n'
-            f'if [ "$1" = config ]; then echo "{own_registry}"; exit 0; fi\n'
-            f"echo 0.1.45; exit {view_rc}\n"
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+        name = f"sim_mirror_under_test_{uuid.uuid4().hex}"
+        spec = importlib.util.spec_from_file_location(name, SKILL_DIR / "scripts" / "sim_mirror.py")
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        calls: list[tuple[list[str], object]] = []
+
+        def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+            calls.append((argv, kwargs.get("cwd")))
+            if argv[1] == "config":
+                return subprocess.CompletedProcess(argv, 0, own_registry + "\n", "")
+            return subprocess.CompletedProcess(argv, view_rc, view_out + "\n", "")
+
+        monkeypatch.setattr(
+            module,
+            "subprocess",
+            types.SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired),
         )
-        npm.chmod(0o755)
-        script = (SKILL_DIR / "scripts" / "sim_mirror.py").read_text(encoding="utf-8")
-        probe = tmp_path / "probe.py"
-        probe.write_text(
-            script.replace(
-                'if __name__ == "__main__":\n    main()',
-                'if __name__ == "__main__":\n    print(json.dumps(npx()))',
-            ),
-            encoding="utf-8",
-        )
-        env = {
-            **os.environ,
-            "KIROCREW_HOME": str(tmp_path / "home"),
-            "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
-        }
-        p = subprocess.run(
-            [sys.executable, "-X", "utf8", str(probe)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=FALLBACK_TIMEOUT_SECS,
-            env=env,
-        )
-        assert p.returncode == 0, p.stderr
-        argv = json.loads(p.stdout)
-        assert ("--registry=https://registry.npmjs.org" in argv) is expect_pin
+        module.npx.cache_clear()
+        argv = module.npx()
+        registry = expect or "https://registry.npmjs.org"
+        assert [a for a in argv if a.startswith("--registry=")] == [f"--registry={registry}"]
         assert argv[-1] == "serve-sim@0.1.45"
-        probed = "npm view" in calls.read_text()
-        assert probed is (own_registry != "https://registry.npmjs.org/")
+        assert all(cwd == Path.home() for _argv, cwd in calls)
+        probed = any(call[1] == "view" for call, _cwd in calls)
+        assert probed is (own_registry != "https://registry.npmjs.org/" and "@" not in own_registry)
+        assert not any("pw@" in a for call, _cwd in calls for a in call + argv)
 
     def test_selects_device_type_from_runtime_supported_list(self, launcher: str) -> None:
         """The global devicetypes list contains hardware an older runtime

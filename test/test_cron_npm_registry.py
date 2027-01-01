@@ -25,6 +25,8 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 TOKEN = "npm_" + synth(36, seed=63440)
 MIRROR = "https://mirror.example.test/npm/"
+# The resolved path: on Windows only it can start npm.cmd.
+NPM = shutil.which("npm")
 
 
 def line(key: str, url: str) -> str:
@@ -113,7 +115,14 @@ def test_auth_key_with_a_variable_host_is_expanded(home, scratch, caplog) -> Non
 
 @pytest.mark.parametrize(
     "setting",
-    ["cafile=/etc/ca.pem", "strict-ssl=false", "proxy=http://proxy.example.test:3128/", "ca[]=PEM"],
+    [
+        "cafile=/etc/ca.pem",
+        "strict-ssl=false",
+        "proxy=http://proxy.example.test:3128/",
+        "ca[]=PEM",
+        "cert=PEMDATA",
+        "key=PEMDATA",
+    ],
 )
 def test_a_plain_registry_that_needs_more_settings_is_not_passed(
     home, scratch, caplog, setting
@@ -146,6 +155,77 @@ def test_scope_is_always_passed_without_its_sign_in_and_logged(home, scratch, ca
 def test_a_url_holding_a_token_is_dropped_scope_too(home, scratch, caplog, url) -> None:
     npmrc = f"@acme:registry={url}\n//private.example.test/:_authToken={TOKEN}\n"
     assert _run(home, scratch, npmrc, caplog)[0] == ""
+
+
+@pytest.mark.parametrize(
+    "segment",
+    ["6f1c2b9e-4d3a-4e8f-9b7a-1c2d3e4f5a6b", "abcdefabcdefabcdefabcdefabcdefab", "a1b2c3d4e5f6"],
+)
+@pytest.mark.parametrize("key", ["registry", "@acme:registry"])
+def test_a_path_segment_that_may_be_a_key_is_dropped(home, scratch, caplog, key, segment) -> None:
+    url = f"https://feed.example.test/feed/{segment}/"
+    assert _run(home, scratch, line(key, url), caplog)[0] == ""
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://gitlab.example.test/api/v4/projects/12345678/packages/npm/",
+        "https://gitlab.example.test/api/v4/groups/4567/-/packages/npm/",
+        "https://npm.pkg.github.com/",
+        "https://pkgs.dev.azure.com/myorg/myproject/_packaging/myfeed/npm/registry/",
+        "https://pkgs.dev.azure.com/myorg/_packaging/myfeed/npm/registry/",
+        "https://mydomain-123456789012.d.codeartifact.us-east-1.amazonaws.com/npm/my-repo/",
+        "https://artifactory.example.test/artifactory/api/npm/npm-virtual/",
+        "https://nexus.example.test/repository/npm-group/",
+        "http://localhost:4873/",
+    ],
+)
+def test_common_registry_urls_are_copied(home, scratch, caplog, url) -> None:
+    assert _run(home, scratch, line("registry", url), caplog)[0] == line("registry", url)
+
+
+def test_a_gitlab_project_scope_is_copied(home, scratch, caplog) -> None:
+    url = "https://gitlab.example.test/api/v4/projects/12345678/packages/npm/"
+    text, _env = _run(home, scratch, line("@acme:registry", url), caplog)
+    assert text == line("@acme:registry", url)
+
+
+def test_a_feed_user_name_in_its_own_url_does_not_drop_the_scope(home, scratch, caplog) -> None:
+    feed = "https://pkgs.dev.azure.com/myorg/_packaging/feed/npm/registry/"
+    npmrc = (
+        f"@myorg:registry={feed}\n"
+        "//pkgs.dev.azure.com/myorg/_packaging/feed/npm/registry/:username=myorg\n"
+        f"//pkgs.dev.azure.com/myorg/_packaging/feed/npm/registry/:_password={TOKEN}\n"
+    )
+    text, _env = _run(home, scratch, npmrc, caplog)
+    assert text == line("@myorg:registry", feed)
+    assert caplog.text.count("@myorg goes to pkgs.dev.azure.com without its sign-in") == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a directory opens read-only only on POSIX")
+def test_a_directory_at_npmrc_sets_nothing_and_closes_its_descriptor(
+    home, scratch, monkeypatch
+) -> None:
+    (home / ".npmrc").mkdir()
+    opened: list[int] = []
+    closed: list[int] = []
+    real_open, real_close = os.open, os.close
+
+    def record_open(path, *args, **kwargs):
+        fd = real_open(path, *args, **kwargs)
+        if Path(path) == home / ".npmrc":
+            opened.append(fd)
+        return fd
+
+    def record_close(fd):
+        closed.append(fd)
+        real_close(fd)
+
+    monkeypatch.setattr(cron_npm_registry.os, "open", record_open)
+    monkeypatch.setattr(cron_npm_registry.os, "close", record_close)
+    assert npm_registry_env(scratch, {}) == {}
+    assert len(opened) == 1 and opened[0] in closed
 
 
 def test_query_and_fragment_are_cut(home, scratch, caplog) -> None:
@@ -249,7 +329,7 @@ def test_windows_gets_no_copy(home, scratch, monkeypatch) -> None:
     assert npm_registry_env(scratch, {}) == {}
 
 
-@pytest.mark.skipif(shutil.which("npm") is None, reason="needs a real npm")
+@pytest.mark.skipif(NPM is None, reason="needs a real npm")
 def test_real_npm_reads_the_copy_below_a_project_npmrc_and_a_job_override(
     home, scratch, caplog, tmp_path
 ) -> None:
@@ -261,7 +341,7 @@ def test_real_npm_reads_the_copy_below_a_project_npmrc_and_a_job_override(
 
     def get(key: str, cwd: Path, *extra: str) -> str:
         out = subprocess.run(
-            ["npm", "config", "get", key, *extra],
+            [str(NPM), "config", "get", key, *extra],
             capture_output=True,
             text=True,
             encoding="utf-8",

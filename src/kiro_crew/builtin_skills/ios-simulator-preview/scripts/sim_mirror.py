@@ -6,8 +6,10 @@ does, adapted for KiroCrew:
 
   * launches serve-sim fully DETACHED (start_new_session) so it survives the
     agent turn ending (turn-end reaps normal child process groups),
-  * uses the person's own npm registry when it serves the pinned serve-sim,
-    else the public one (an authenticated internal registry 401s on it),
+  * uses the person's own npm registry (their user config, read from their
+    home directory so a project's .npmrc cannot pick it) when it serves the
+    pinned serve-sim, else the public one (an authenticated internal registry
+    401s on it); npx always gets that registry as an explicit --registry,
   * scoped cleanup only (per-UDID pidfiles + `serve-sim --kill <udid>`),
   * refuses non-loopback mirror URLs.
 
@@ -80,30 +82,40 @@ PUBLIC_REGISTRY = "https://registry.npmjs.org"
 REGISTRY_PROBE_TIMEOUT = 15
 
 
-def _own_registry_serves_serve_sim() -> bool:
-    """True when the person set an npm registry and it serves the pinned serve-sim.
+def _own_registry_serving_serve_sim() -> str | None:
+    """The person's npm registry when they set one and it serves the pinned serve-sim.
 
-    No registry of their own: no probe, the public one as before. A registry that
-    fails the probe for any reason (a 401 from an authenticated internal registry
-    that refuses public packages, a mirror that is down) falls back to the public
-    one too, so only a registry that answers is used in its place.
+    Both npm calls run in the person's home directory, so the registry comes from
+    their own config and never from a project's .npmrc. No registry of their own:
+    no probe. A registry that fails the probe for any reason (a 401 from an
+    authenticated internal registry that refuses public packages, a mirror that is
+    down) gives None too, so only a registry that answers is used.
     """
+    home = Path.home()
     try:
-        got = subprocess.run(["npm", "config", "get", "registry"], capture_output=True, text=True, encoding="utf-8", timeout=REGISTRY_PROBE_TIMEOUT)
+        got = subprocess.run(["npm", "config", "get", "registry"], capture_output=True, text=True, encoding="utf-8", cwd=home, timeout=REGISTRY_PROBE_TIMEOUT)
         own = got.stdout.strip().rstrip("/")
-        if got.returncode != 0 or not own or own == PUBLIC_REGISTRY:
-            return False
-        probe = subprocess.run(["npm", "view", f"serve-sim@{SERVE_SIM_VERSION}", "version"], capture_output=True, text=True, encoding="utf-8", timeout=REGISTRY_PROBE_TIMEOUT)
-    except (subprocess.TimeoutExpired, OSError):
-        return False
-    return probe.returncode == 0 and probe.stdout.strip() == SERVE_SIM_VERSION
+        # A registry with a user name or password in it would show them in the
+        # process list once it is a --registry argument; it keeps the public pin.
+        if got.returncode != 0 or not own or own == PUBLIC_REGISTRY or "@" in urlparse(own).netloc:
+            return None
+        probe = subprocess.run(["npm", "view", f"serve-sim@{SERVE_SIM_VERSION}", "version", f"--registry={own}"], capture_output=True, text=True, encoding="utf-8", cwd=home, timeout=REGISTRY_PROBE_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return None
+    # With json=true in the config, npm prints the version JSON-quoted.
+    served = probe.stdout.strip().strip('"')
+    return own if probe.returncode == 0 and served == SERVE_SIM_VERSION else None
 
 
 @functools.lru_cache(maxsize=None)
 def npx() -> list[str]:
-    """The serve-sim command, chosen once per run of this launcher."""
-    pin = [] if _own_registry_serves_serve_sim() else [f"--registry={PUBLIC_REGISTRY}"]
-    return ["npx", "--yes", *pin, f"serve-sim@{SERVE_SIM_VERSION}"]
+    """The serve-sim command, chosen once per run of this launcher.
+
+    It always names its registry, so a project's .npmrc cannot choose where
+    serve-sim comes from.
+    """
+    registry = _own_registry_serving_serve_sim() or PUBLIC_REGISTRY
+    return ["npx", "--yes", f"--registry={registry}", f"serve-sim@{SERVE_SIM_VERSION}"]
 
 
 URL_RE = re.compile(r"https?://[^\s\"'<>]+")
