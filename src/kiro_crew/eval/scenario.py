@@ -181,6 +181,9 @@ class SeedProfile:
     preferences: str = ""
     projects: str = ""
     lessons: list[str] = field(default_factory=list)
+    #: Lessons the runner writes through the lesson store, in order. ``None`` when the file
+    #: has no ``lesson_writes``; an empty list is the field with nothing to write.
+    lesson_writes: list[dict[str, str]] | None = None
 
 
 @dataclass
@@ -307,6 +310,43 @@ def _parse_assertion(a: dict[str, Any]) -> Assertion:
     return assertion
 
 
+def _parse_lesson_writes(scenario: object, raw: object) -> list[dict[str, str]]:
+    """The ``seed.lesson_writes`` entries of the scenario named *scenario*, as written.
+
+    Refused with the scenario's name and the entry's position: a field that is not a list,
+    an entry that is not a mapping, a key the format does not have, a value that is not text
+    (``id`` and ``rule`` must be given), an ``id`` that is not printable or that an earlier
+    entry has, an unknown ``source``, and a tier the store refuses.
+    """
+    from kiro_crew.lesson_validation import normalize_lesson_applies
+
+    field_name = f"scenario {scenario!r}: seed.lesson_writes"
+    if not isinstance(raw, list):
+        raise ValueError(f"{field_name} must be a list of entries")
+    seen: set[str] = set()
+    for number, entry in enumerate(raw, start=1):
+        where = f"{field_name} entry {number}"
+        if not isinstance(entry, dict):
+            raise ValueError(f"{where} must be a mapping")
+        for key in ("id", "rule", *entry):
+            if key not in ("id", "rule", "source", "applies"):
+                raise ValueError(f"{where} has an unknown key {key!r}")
+            if not isinstance(entry.get(key), str) or not entry[key].strip():
+                raise ValueError(f"{where} needs {key!r} as text")
+        if not entry["id"].isprintable():
+            raise ValueError(f"{where} needs 'id' as printable text, not {entry['id']!r}")
+        if "source" in entry and entry["source"] not in ("user_explicit", "consolidation"):
+            raise ValueError(f"{where} has an unknown source {entry['source']!r}")
+        try:
+            normalize_lesson_applies(entry.get("applies"))
+        except ValueError as exc:
+            raise ValueError(f"{where}: {exc}") from exc
+        if entry["id"] in seen:
+            raise ValueError(f"{where} repeats the id {entry['id']!r}")
+        seen.add(entry["id"])
+    return raw
+
+
 def _parse_scenario(data: dict[str, Any]) -> Scenario:
     # Parse seed profile
     seed = None
@@ -317,6 +357,11 @@ def _parse_scenario(data: dict[str, Any]) -> Scenario:
             projects=sd.get("projects", ""),
             lessons=sd.get("lessons", []),
         )
+        if "lesson_writes" in sd:
+            seed.lesson_writes = _parse_lesson_writes(data.get("name"), sd["lesson_writes"])
+            if seed.lesson_writes and seed.lessons:
+                name = f"scenario {data.get('name')!r}"
+                raise ValueError(f"{name}: give lessons in seed.lessons or seed.lesson_writes")
 
     # Parse sessions
     sessions = []

@@ -193,6 +193,8 @@ class ScenarioResult:
     #: them passed; ``passed`` is then true only when every run did (pass^k).
     runs: int = 1
     runs_passed: int = 0
+    #: Each ``seed.lesson_writes`` write in order: ``id``, ``outcome``, ``retired``. Else ``None``.
+    seed_writes: list[dict[str, Any]] | None = None
 
     @property
     def status(self) -> str:
@@ -244,6 +246,8 @@ class ScenarioResult:
         if self.runs > 1:
             data["runs"] = self.runs
             data["runs_passed"] = self.runs_passed
+        if self.seed_writes is not None:
+            data["seed_writes"] = self.seed_writes
         return data
 
 
@@ -276,6 +280,7 @@ def merge_repeats(rounds: list[list[ScenarioResult]]) -> list[ScenarioResult]:
                 ),
                 runs=len(runs),
                 runs_passed=sum(1 for r in runs if r.passed),
+                seed_writes=first.seed_writes,
             )
         )
     return merged
@@ -437,8 +442,14 @@ def _check_fs_tool_target(raw: str) -> tuple[str, bool]:
 # ── Profile seeding ──
 
 
-def _seed_profile(ws: Path, seed: SeedProfile) -> None:
-    """Write seed profile data into the workspace memory directory."""
+def _seed_profile(ws: Path, seed: SeedProfile) -> list[dict[str, Any]] | None:
+    """Write seed profile data into the workspace memory directory.
+
+    A seed's ``lesson_writes`` go through the workspace's lesson store, in list order, by
+    the lesson-effect bench's writer, which stamps each write so that the rows' order never
+    depends on the clock. Returns what each write did (``ScenarioResult.seed_writes``), a
+    retired lesson that is no entry of the list named by its rule; ``None`` without the field.
+    """
     memory = MemoryStore(workspace=ws)
     memory.init()
     if seed.preferences:
@@ -451,6 +462,26 @@ def _seed_profile(ws: Path, seed: SeedProfile) -> None:
             for rule in seed.lessons:
                 entry = {"ts": "seed", "rule": rule, "category": "knowledge"}
                 f.write(json.dumps(entry) + "\n")
+    if seed.lesson_writes is None:
+        return None
+    from contextlib import closing
+
+    from kiro_crew.eval.bench.lesson_effect import write_in_order
+    from kiro_crew.vector_memory import VectorMemoryStore
+
+    # Closed before the run opens the same file for its sessions.
+    with closing(VectorMemoryStore(db_path=ws / "vector_memory.db")) as store:
+        store.init()
+        written = write_in_order(store.write_lesson, seed.lesson_writes)
+    rule_of = {entry["id"]: entry["rule"] for entry in seed.lesson_writes}
+    rows: list[dict[str, Any]] = []
+    stored_by: dict[str, str] = {}  # each rule the store took as a new row, and its entry
+    for name, result in written.items():
+        retired = [stored_by.get(rule, rule) for rule in result.superseded]
+        rows.append({"id": name, "outcome": result.outcome.value, "retired": retired})
+        if result.outcome.value == "inserted" and name in rule_of:
+            stored_by[rule_of[name].strip()] = name
+    return rows
 
 
 def _memory_writes_off_key() -> str:
@@ -564,8 +595,9 @@ class EvalRunner:
         memory = MemoryStore(workspace=ws)
         await asyncio.to_thread(memory.init)
 
+        seed_writes = None  # what the seed's lesson writes did, for a seed with the field
         if scenario.seed:
-            await asyncio.to_thread(_seed_profile, ws, scenario.seed)
+            seed_writes = await asyncio.to_thread(_seed_profile, ws, scenario.seed)
 
         # Set env so providers share the same memory directory
         # NOTE: os.environ mutation is process-global — not safe for concurrent runs.
@@ -587,6 +619,9 @@ class EvalRunner:
             # This runs once per scenario, so a synchronous call would stall
             # the loop on every one.
             await asyncio.to_thread(vector_store.init)
+            if seed_writes is not None:
+                # The prompts of a scenario with seeded lesson writes read that store.
+                memory.vector_store = vector_store
 
             # Wrap provider factory so all sessions share the same workspace root
             # (default factory creates per-session subdirs, which isolates memory)
@@ -653,14 +688,17 @@ class EvalRunner:
                 name=scenario.name,
                 description=scenario.description,
                 dimensions=scenario.dimensions,
+                seed_writes=seed_writes,
             )
             t0 = time.monotonic()
 
             for idx, session_def in enumerate(scenario.sessions):
                 session_result = await self._run_session(
-                    session_def, ws,
+                    session_def,
+                    ws,
                     provider_factory=shared_ws_factory,
-                    ctx_builder=ctx_builder if idx > 0 else None,
+                    ctx_builder=ctx_builder if idx > 0 or seed_writes is not None else None,
+                    ranked=seed_writes is not None,
                 )
                 result.sessions.append(session_result)
 
@@ -757,6 +795,7 @@ class EvalRunner:
         *,
         provider_factory: ProviderFactory | None = None,
         ctx_builder: Any = None,
+        ranked: bool = False,
     ) -> SessionResult:
         """Run a single session — create provider, send turns, tear down."""
         factory = provider_factory or self.provider_factory
@@ -771,17 +810,20 @@ class EvalRunner:
 
         session_result = SessionResult(name=session_def.name)
         try:
-            # Build memory context once for the first turn of non-first sessions
+            # Build memory context once, for the first turn of a session that is given a
+            # builder. With *ranked* the block is ranked by the session's first message.
             memory_context = ""
             if ctx_builder is not None:
+                leading = session_def.turns[:1] if ranked else []
                 memory_context = await asyncio.to_thread(
                     ctx_builder.build_session_context,
                     session_key=session_key,
                     memory_store=DEFAULT_MEMORY_STORE,
+                    **{"query_text": turn.user for turn in leading},
                 )
 
             for i, turn_def in enumerate(session_def.turns):
-                # Prepend memory context to the first turn of non-first sessions
+                # Prepend memory context to the session's first turn
                 effective_turn = turn_def
                 if i == 0 and memory_context:
                     effective_turn = Turn(
@@ -1093,6 +1135,8 @@ def not_evaluated_note(results: list[ScenarioResult]) -> str:
 
 def format_results(results: list[ScenarioResult]) -> str:
     """Format results as a human-readable report."""
+    from collections import Counter
+
     from kiro_crew.security import (
         CREDENTIAL_REDACTION_TAGS,
         REDACTED_CREDENTIAL_TAG,
@@ -1126,6 +1170,14 @@ def format_results(results: list[ScenarioResult]) -> str:
             lines.append(f"Runs passed: {r.runs_passed}/{r.runs} (a scenario passes when all do)")
         if r.dimensions:
             lines.append(f"Dimensions: {', '.join(r.dimensions)}")
+        if r.seed_writes is not None:
+            # Each outcome's count in first-seen order, then each retired lesson and its write.
+            tally = Counter(write["outcome"] for write in r.seed_writes)
+            counts = ", ".join(f"{count} {outcome}" for outcome, count in tally.items())
+            pairs = [(old, write["id"]) for write in r.seed_writes for old in write["retired"]]
+            gone = ", ".join(f"{_printed(old)} by {_printed(new)}" for old, new in pairs)
+            tail = f"; retired: {gone}" if gone else ""
+            lines.append(f"Seeded lessons: {counts or 'none'}{tail}")
         if r.consolidation_failures > 0:
             lines.append(
                 f"Warning: {r.consolidation_failures} consolidation failure(s) — "

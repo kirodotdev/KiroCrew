@@ -328,6 +328,28 @@ Scenarios are JSON files in `src/kiro_crew/eval/scenarios/`. Each defines sessio
 }
 ```
 
+### Seeding lessons through the lesson store
+
+`seed.lessons` are appended to the workspace's `lessons.jsonl` as written: no lesson retires another, and the first session starts without a context block. `seed.lesson_writes` hands each lesson to the lesson store's own write (`VectorMemoryStore.write_lesson`) instead, so the store's rules decide what is kept, and the scenario's prompts read that store:
+
+```json
+"seed": {"lesson_writes": [
+  {"id": "port-old", "rule": "The staging port of the Quillfish service is 4000."},
+  {"id": "port-new", "rule": "The staging port of the Quillfish service is 4100."}
+]}
+```
+
+| Key | Meaning |
+|-----|---------|
+| `id` | Required. A name of printable characters, unique in the list; the report and the JSON use it |
+| `rule` | Required. The lesson's text |
+| `source` | Optional: `user_explicit` (the default) or `consolidation`; any other label is refused. An inferred lesson (`consolidation`) that overlaps a `user_explicit` one in other words is not stored (`deduped`) instead of retiring it; a word-for-word repeat of a stored rule is `unchanged` whatever its source |
+| `applies` | Optional, `always` or `on_topic`. An `on_topic` lesson that overlaps a standing one is stored beside it instead of retiring it |
+
+The entries are written in list order, each stamped one microsecond after the one before it, so the order of the stored lessons does not depend on the clock. A malformed field stops the load with the scenario's name and the entry's position. With the field present, even as an empty list, every session starts with the context block, the first session too, and the block is ranked by the session's first message. An empty list writes nothing; with no lesson in the store, the block's lessons are the scenario's `seed.lessons`. A scenario that gives lessons in both fields is refused at load: once the store holds a lesson, the prompts read the store and not `lessons.jsonl`.
+
+The report gets one line for the scenario. `Seeded lessons: 2 inserted; retired: port-old by port-new` counts the writes by the store's outcome (`inserted`, `enriched`, `unchanged`, `deduped`, `refused`) and names each lesson a later write retired, by the entry that stored it, with that write; for an empty list it reads `Seeded lessons: none`. The scenario's JSON row gains `seed_writes`, one `{"id", "outcome", "retired"}` object per entry. A scenario without the field gets neither. A version of Kiro Crew that does not know the field ignores it: none of the field's lessons is seeded there, and the scenario's `seed.lessons` are seeded as they were.
+
 ### Assertion Types
 
 | Type | Behavior |
