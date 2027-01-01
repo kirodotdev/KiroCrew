@@ -625,8 +625,9 @@ so losing the engine loses every one of them (`dashboard/background_job_relief.p
 - **Linux.** Inside the engine's scope the kernel kills the biggest process. Many small
   jobs leave the engine as the biggest: 40 jobs of 200 MB on an 8 GB host lost the engine
   and all 40. Each job's processes therefore get `oom_score_adj` 1000 when the job first
-  runs (`prefer_for_oom`), as `tool` spawns do. The engine and its MCP servers keep
-  theirs. The same 40 jobs then lost 7 and kept the engine.
+  runs (`acp.tool_commands.prefer_for_oom`), as `tool` spawns do, and so do the commands
+  that run beside it. The engine and its MCP servers keep theirs. The same 40 jobs then
+  lost 7 and kept the engine.
 - **Windows.** Nothing is killed: allocations fail, in whichever process asks next. At
   `critical` the pass hands over to `job_relief`, which stops the measured job that holds
   the most memory among those its stop can reach (a chat slot's, a run's or a native

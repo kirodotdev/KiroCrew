@@ -2264,7 +2264,9 @@ each carry a machine-readable `code`: `file_field_required` (400),
 detail; a manifest that is not a JSON object, or not decodable text, is one), `invalid_components` (400, a `?components=` value other than `memory`),
 `memory_only_merge_only` (400, a Replace asked for memory only or given a memory
 bundle), `import_archive_too_large` (413), `auth_required` (401), a 409 with the
-refusal's own code, and `export_failed` / `import_failed` / `preview_failed`
+refusal's own code (`export_database_unverified` names the database an export would lack
+and what is in the way, by names inside the data home; `plan_export` finds it before the
+first byte, with and without chats), and `export_failed` / `import_failed` / `preview_failed`
 (500, opaque prose). A 4xx carries an actionable detail; a coded 5xx does not, so
 the dashboard's `PortabilityTab` `refusalText` shows its own localized fallback for
 a coded 5xx and the server's text otherwise.

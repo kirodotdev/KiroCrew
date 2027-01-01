@@ -1537,7 +1537,7 @@ def read_proc_stat(pid: int, *, proc_root: "Path | None" = None) -> "ProcStat | 
     if proc_root is None:
         return None
     try:
-        raw = (proc_root / str(pid) / "stat").read_bytes()
+        raw = _read_proc_file(f"{proc_root}/{pid}/stat")
     except OSError:
         return None
     tokens = _stat_tokens(raw)

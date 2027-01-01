@@ -1257,7 +1257,25 @@ a gated one retries at its next tick and counts a start failure. A wake that wai
 chat is asked again when the chat takes it (`dashboard.mcp_wake_held`, from
 `channel_host.wake_batch`): one that is not its row's wake in flight now (the row ended,
 its budget stopped it, or a newer wake replaced it) is dropped with no turn, as a loop's
-queued fire is once its loop ended. The row counts the loop's ticks (`metrics/monitor_loops.record_tick`, `quiet` / `delivered` / `refused` / `failed`) once each step is stored, and labels its judge's delivery as the loop does at the turn's end (`judge.label_latest_delivery`, then the calibration rows through `gated_tick.append_judge_labels`): the chat turn's tail hands `mcp_watch_turns.turn_facts` the facts it hands `notify_turn_complete`, and a landed wake turn labels only the verdict its own start stamped (`pr_watch_gated.LABEL_DUE`), so a label a restart lost is missing, never put on a later delivery. A row ended by its settlement, cap or budget still takes its last turn's label, as a loop still active at that turn's end does; any other end drops it. A turn that took two watches' wakes gives both the same reading. While the source is starting, away or has not read its rows,
+queued fire is once its loop ended. The chat knows a watch's wake only by its signature, so
+while this process cannot read the signing key the wake is not sent: the one signer
+(`mcp_event_sink.signed_event`) raises `events.api.KeyUnreadable`, a `Fault("unavailable")`, for an event whose payload
+`watch` names its own row, as it does for a Bot's address, and the wake stays owed in the
+row's outbox, tried again every `RESUME_RETRY_SECS` (60 s) by that row's own sender, with no
+wake counted and no turn charged, and said once in the log. The row reads `retrying` with the
+reason `KEY_WAIT` until it is sent; a retry sets the reason again when a holder's trouble
+replaced it. A row that ended meanwhile (the policy stopped it) drops the wake, uncounted,
+so the stop notice behind it is sent. The key is read once per process (`token_secret`), so the hold ends at a restart
+with a readable key, when the outbox is sent first and the wake goes once, signed. While it
+is owed the holder reads no page (`may_poll` answers no while the outbox owes), so no tick
+ends the watch. The wake's completion deadline counts from the moment the inbox took it,
+stored with the outbox entry's removal (`LocalEvents.outbox_done(state=...)`,
+`pr_watch_gated.wake_taken`: a typed row's `completion_evidence_deadline`, a gated row's
+flight `at`), so the first page after a long hold keeps the wake and its turn lands. A gated
+watch whose own runtime budget ran out meanwhile stops before its wake is sent
+(`WatchRows._unsent_wake`, `runtime_spent`, under the sender's row lock), as the loop's next
+tick stops it before a retried fire; a cancelled row drops the wake with its outbox. A plain MCP event row and a watch
+row's notice are still sent unsigned while the key is unreadable. The row counts the loop's ticks (`metrics/monitor_loops.record_tick`, `quiet` / `delivered` / `refused` / `failed`) once each step is stored, and labels its judge's delivery as the loop does at the turn's end (`judge.label_latest_delivery`, then the calibration rows through `gated_tick.append_judge_labels`): the chat turn's tail hands `mcp_watch_turns.turn_facts` the facts it hands `notify_turn_complete`, and a landed wake turn labels only the verdict its own start stamped (`pr_watch_gated.LABEL_DUE`), so a label a restart lost is missing, never put on a later delivery. A row ended by its settlement, cap or budget still takes its last turn's label, as a loop still active at that turn's end does; any other end drops it. A turn that took two watches' wakes gives both the same reading. While the source is starting, away or has not read its rows,
 or the question fails, the wake waits; with MCP event subscriptions off it runs as before. A turn
 running in this gateway process holds the row however long it runs; a turn started in a
 process that is gone (a restart mid-turn), or one this process no longer knows

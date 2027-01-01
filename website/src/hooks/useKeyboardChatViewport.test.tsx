@@ -1262,12 +1262,19 @@ describe('shared chat keyboard viewport', () => {
         view.list.scrollTop = 2000 - FULL - up
         return { ...view, box, clip }
       }
+      /** The message box of an opening chat, drawn over the pane. */
+      const covered = (view: { inner: HTMLElement }) => {
+        const cover = document.createElement('div')
+        cover.dataset.keyboardCover = ''
+        return view.inner.appendChild(cover)
+      }
+      const offset = (el: HTMLElement) => motion.animations.find(a => a.el === el)!.offset()
       const moved = () => [...new Set(motion.animations.map(a => a.el))]
 
       it('moves that one box up and down, so neither can be seen a frame behind the other', () => {
-        const view = boxed(0), draw = screen(view)
+        const view = boxed(0), draw = screen(view), cover = covered(view)
         view.tap()
-        expect(moved()).toEqual([view.box])
+        expect(moved()).toEqual([view.box, cover])
         expect(view.clip.style.overflow).toBe('clip')
         advance(LEAD + LAG)
         view.relay(SHORT)
@@ -1278,19 +1285,21 @@ describe('shared chat keyboard viewport', () => {
         for (let i = 0; i < 3; i++) draw()
         expect(px(view.box.style.translate)).toBeLessThan(-20)
         expect([view.list.style.translate, view.dock.style.translate]).toEqual(['', ''])
+        expect(cover.style.translate).toBe(view.box.style.translate)
         for (let i = 0; i < 20; i++) draw()
-        expect([view.box.style.translate, view.box.style.willChange, view.clip.style.overflow]).toEqual(['', '', ''])
+        expect([view.box.style.translate, view.box.style.willChange, view.clip.style.overflow, cover.style.translate]).toEqual(['', '', '', ''])
       })
 
       it('moves the composer alone while the messages are scrolled up, and those stay where they are read', () => {
-        const view = boxed(900)
+        const view = boxed(900), cover = covered(view)
         view.tap()
-        expect(moved()).toEqual([view.dock, view.list])
+        expect(moved()).toEqual([view.dock, cover, view.list])
         const list = motion.animations.find(a => a.el === view.list)!
         expect(list.offset()).toBe(0)
         advance(LEAD + 150)
         expect(list.offset()).toBe(0)
-        expect(motion.animations.find(a => a.el === view.dock)!.offset()).toBeLessThan(-100)
+        expect(offset(view.dock)).toBeLessThan(-100)
+        expect(offset(cover)).toBe(offset(view.dock))
       })
     })
 

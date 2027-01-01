@@ -595,7 +595,15 @@ class CreateOwnerRemoteGrantRequest(BaseModel):
     """
     kind: Literal["owner_remote"]
     scopes: Annotated[
-        list[Literal["responses:write", "approvals:answer", "bots:manage", "owner:read"]],
+        list[
+            Literal[
+                "responses:write",
+                "approvals:answer",
+                "bots:manage",
+                "owner:read",
+                "bots:restart",
+            ]
+        ],
         Field(min_length=1),
     ]
 

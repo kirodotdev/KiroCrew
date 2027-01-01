@@ -31,6 +31,16 @@ logger = logging.getLogger(__name__)
 #: The longest part of a result kiro-cli's session file is read back with
 #: (``acp/client_tool_events._jsonl_tool_results``): a text this long can be cut.
 _READ_BACK_PART_CHARS = 4000
+#: The most characters of input, edits and places read on the event loop, each value
+#: counted as :data:`_VALUE_CHARS` more. Reading them is Python work alone: a worker thread
+#: holds the interpreter for it too, and the turn then waits for the interpreter twice,
+#: 0.4 ms on an idle gateway and tens of ms on a busy one. A command line this long takes
+#: about 2 ms, a row of credentials up to 50 ms. Nearly every shell call is shorter.
+_INLINE_CHARS = 2048
+_VALUE_CHARS = 16
+#: The deepest they go: a field, its items and the parts of an item. The redactor may scan
+#: a value again for each level it is in (:func:`crew_tool_data._settle`).
+_INLINE_LEVELS = 3
 
 
 def _read_back(output: str, held: dict[str, Any] | None) -> dict[str, Any]:
@@ -47,7 +57,7 @@ def _read_back(output: str, held: dict[str, Any] | None) -> dict[str, Any]:
 def _shown_once(facts: Any, sent: dict[str, str]) -> tuple[dict[str, Any], dict[str, int]]:
     """:func:`crew_tool_data.shown_facts` of *facts* less each long part that is the one
     *sent* says the call's last frame carried. An empty one is noted too: the list it
-    takes away is new when it comes again. Blocks."""
+    takes away is new when it comes again. Blocks for a time that grows with its text."""
     for name in ("raw_input", "diffs", "locations"):
         value = getattr(facts, name)
         if value is None:
@@ -64,6 +74,31 @@ def _shown_once(facts: Any, sent: dict[str, str]) -> tuple[dict[str, Any], dict[
     return crew_tool_data.shown_facts(facts)
 
 
+def _is_short(facts: Any) -> bool:
+    """Whether what :func:`_shown_once` reads of *facts* is at most :data:`_INLINE_CHARS`
+    in :data:`_INLINE_LEVELS`. It stops at the value that passes that, so a long one costs
+    no more than a short one."""
+    left = _INLINE_CHARS
+    values: list[Any] = [facts.raw_input, facts.diffs, facts.locations]
+    for _ in range(_INLINE_LEVELS):
+        below: list[Any] = []
+        for value in values:
+            left -= _VALUE_CHARS
+            if isinstance(value, (str, dict, list, tuple)):
+                left -= len(value)
+            elif isinstance(value, int):
+                left -= value.bit_length() // 3  # about its digits
+            if left < 0:
+                return False
+            if isinstance(value, dict):
+                below.extend(value)
+                below.extend(value.values())
+            elif isinstance(value, (list, tuple)):
+                below.extend(value)
+        values = below
+    return not values
+
+
 async def _patch(turn: Any, call: str, event: Any) -> tuple[dict[str, Any], dict[str, int]]:
     facts = getattr(event, "tool_facts", None)
     if facts is None:
@@ -73,6 +108,8 @@ async def _patch(turn: Any, call: str, event: Any) -> tuple[dict[str, Any], dict
         return {}, {}
     if any(value is not None for value in (facts.raw_input, facts.diffs, facts.locations)):
         sent = turn._tool_data_sent.setdefault(call, {})
+        if _is_short(facts):
+            return _shown_once(facts, sent)
         return await asyncio.to_thread(_shown_once, facts, sent)
     return crew_tool_data.shown_facts(facts)
 

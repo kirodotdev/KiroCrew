@@ -861,7 +861,7 @@ export type CreateOwnerRemoteGrantRequest = {
      */
     expires_in_days?: number;
     kind: 'owner_remote';
-    scopes: Array<'responses:write' | 'approvals:answer' | 'bots:manage' | 'owner:read'>;
+    scopes: Array<'responses:write' | 'approvals:answer' | 'bots:manage' | 'owner:read' | 'bots:restart'>;
 };
 
 /**
@@ -8827,6 +8827,10 @@ export type GetOwnerBotHealthErrors = {
      */
     409: Error;
     /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
     500: Error;
@@ -9288,6 +9292,10 @@ export type CreateOwnerBotRestartErrors = {
      * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
      */
     409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */

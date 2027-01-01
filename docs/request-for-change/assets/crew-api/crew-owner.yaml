@@ -723,6 +723,8 @@ paths:
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
         '409':
           $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -744,7 +746,9 @@ paths:
         gateway starts again. Nothing is started or changed by this read, and no Crew API route ends a stuck turn: the
         owner does that on the dashboard, with Stop if a turn runs and then Reload session. The host owner''s credential is required;
         authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers
-        receive 403 owner_only.'
+        receive 403 owner_only.
+        Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with bots:restart, for a Bot it made. Any other Bot is 403 insufficient_scope.'
   /v1/crew/owner/bots/{slug}/restart:
     post:
       operationId: post_v1_crew_owner_bots_slug_restart
@@ -792,6 +796,8 @@ paths:
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
         '409':
           $ref: ./components.yaml#/components/responses/ConflictNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -839,7 +845,9 @@ paths:
         the gateway has not brought back after it started again, is 409 bot_state_unknown; the client tries again
         later. A Bot its owner paused stays paused, its queue held. The host owner''s credential is required;
         authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers
-        receive 403 owner_only.'
+        receive 403 owner_only.
+        Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with bots:restart, for a Bot it made. Any other Bot is 403 insufficient_scope.'
   /v1/crew/owner/bots/{slug}/mcp-servers:
     get:
       operationId: get_v1_crew_owner_bots_slug_mcp_servers
@@ -1834,7 +1842,8 @@ paths:
 
         Accepted amendment, 2026-12-22. `kind` may also be `owner_remote`: a credential for the owner''s own program
         on another machine. It is made only by a request made directly on this machine; any other is 403 owner_only.
-        `scopes` are of `responses:write`, `approvals:answer`, `bots:manage` and `owner:read`.
+        `scopes` are of `responses:write`, `approvals:answer`, `bots:manage`, `owner:read` and `bots:restart`. `bots:restart` is given only together with
+        `bots:manage`; without it the create is 400.
         `expires_in_days` is 30 when left out and at most 90; `bots` and `chat_titles` are 400.
         Changing `bots`, `entitlements` or `workspace_roots` of such a grant is 422 capability_unavailable: it keeps no such list, and may use every Bot (accepted amendment, 2026-12-22). Its token is honoured on the entry port only, on a fixed list of routes by scope, Owner
         routes included; every other route is 403 owner_only.'
@@ -7163,7 +7172,7 @@ components:
           minItems: 1
           uniqueItems: true
           items:
-            enum: [responses:write, approvals:answer, bots:manage, owner:read]
+            enum: [responses:write, approvals:answer, bots:manage, owner:read, bots:restart]
         expires_in_days:
           type: integer
           minimum: 1

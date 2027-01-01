@@ -735,11 +735,12 @@ its `submit` runs on the `-inline` pool, which has two workers more than the poo
 children, one per app-row listing kind (the app-rows listing submits there from the
 loop on a cache miss), and where `select` cannot watch a pipe (Windows) a request with
 a deadline is read on the `-read` pool while the caller, the loop for the path gate,
-waits on it. Its `shutdown()` shuts both down. Six more take the loop's work, and the
+waits on it. Its `shutdown()` shuts both down. Seven more take the loop's work, and the
 first call that needs one builds it on a `subprocess_executor()` worker, so the loop
 starts none of their threads: `cron_tools_pool.cron_tools_executor()` (each
 `POST /api/crons/tools` call, whose start wait covers the build),
 `subagent_replay_scope.replay_executor()` (the reads behind a chat's sub-agent cards),
+`acp.tool_commands.read_pool()` (the reads of the commands an engine runs),
 `chat_history_cached._builds()`'s one worker (a search inside a chat starts its
 cache build), `crew_log.slot_prime`'s one worker (a reader's request for a cold
 fold), each open terminal's one reader (`read_pty` in `handlers/terminal.py`, every
