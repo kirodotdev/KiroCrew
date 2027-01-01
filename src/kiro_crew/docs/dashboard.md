@@ -16,7 +16,7 @@ The dashboard is a React SPA at `http://localhost:5476` (or your configured URL)
 If the dashboard doesn't load after setup:
 
 1. Confirm the gateway is running: `kirocrew status`.
-2. Test the API: `curl http://localhost:5476/api/status`.
+2. Test the API at your gateway's own address and port. With the default ones: `curl http://localhost:5476/api/health`.
 3. Check for port conflicts: `lsof -i :5476`.
 4. On remote dev desktops, you must use an SSH tunnel — the dashboard binds to localhost by default.
 5. Run `kirocrew gateway -vv` for debug output.

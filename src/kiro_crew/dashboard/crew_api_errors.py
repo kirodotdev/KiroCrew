@@ -38,6 +38,18 @@ _REQUEST_ID_RE = re.compile(r"^req_[A-Za-z0-9_-]{1,64}$")
 #: One fixed sentence, the same for every caller, naming no port and no value.
 CREDENTIAL_HINT = "On this machine, `kirocrew token --bearer` prints a credential for the owner."
 
+#: What an ``/api/`` request with no session is told. Fixed, whatever the path or the
+#: caller, so it does not tell which paths exist. So it promises no ``/v1/`` counterpart of
+#: the path, and no Crew API at all: a ``--slack-only`` gateway serves none. The command
+#: dials loopback only, so the text offers it only for a gateway that listens there.
+SESSION_HINT = (
+    "This request has no dashboard session, and an Authorization header is not one. "
+    "/api/health answers without a session. Some operations are also in the Crew API under "
+    "/v1/, where this gateway serves it. Its credential: for the owner, only if the gateway "
+    "listens on a loopback address, `kirocrew token --bearer --port <gateway-port>` on the "
+    "gateway's machine, with the port it listens on there; for an installed app, its own grant."
+)
+
 # shortcut: only the statuses a route answers today (401, 403, 404, 409, 410, 429; 5xx is
 # handled below). Any other status gets ``invalid_request_error`` / ``invalid_request``.
 # Add a row with the first endpoint that can answer that status.
