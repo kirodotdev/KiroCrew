@@ -531,6 +531,13 @@ function rotateLaunchLog(logPath, { fs, capBytes = DEFAULT_LAUNCH_LOG_CAP_BYTES,
   }
 }
 
+// The last alternative is the gateway's own give-up on a held port
+// (listener.py `_log_port_still_in_use`) when a Kiro Crew gateway holds or may
+// hold it. Its "not a Kiro Crew gateway" variant stays out: force-stop never stops
+// another program. Pinned to the gateway's real output by
+// `test/test_dashboard_start_site.py`; change them together.
+const PORT_IN_USE_RE = /address already in use|already in use|EADDRINUSE|Port \d+ still in use after .*another Kiro Crew gateway/i;
+
 /**
  * True if the log text indicates the gateway could not bind its port because
  * something already holds it (a wedged or other KiroCrew gateway). This is a
@@ -542,7 +549,7 @@ function rotateLaunchLog(logPath, { fs, capBytes = DEFAULT_LAUNCH_LOG_CAP_BYTES,
  */
 function isPortInUse(text) {
   if (!text) return false;
-  return /address already in use|already in use|EADDRINUSE/i.test(String(text));
+  return PORT_IN_USE_RE.test(String(text));
 }
 
 /**
