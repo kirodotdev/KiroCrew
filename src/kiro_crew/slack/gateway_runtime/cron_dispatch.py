@@ -29,6 +29,7 @@ from kiro_crew.llm_helpers import annotate_model_fallback
 from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
 
 if TYPE_CHECKING:
+    from kiro_crew.llm_helpers_parts.turn_usage import TurnUsage
     from kiro_crew.slack.gateway import (
         _SUBPROC_CLEANUP_ALLOWANCE_SECS,
         FALLBACK_CANDIDATE_ATTEMPTS,
@@ -36,7 +37,6 @@ if TYPE_CHECKING:
         TURN_FALLBACK_ATTR,
         AcpError,
         AcpProcessDied,
-        AgentTurnUsage,
         Any,
         Callable,
         CronJob,
@@ -320,14 +320,36 @@ _CRON_RESERVED_ENV_KEYS: frozenset[str] = CRON_RESERVED_ENV_KEYS
 
 
 def cron_job_env_without_reserved(job_env: dict[str, str] | None) -> dict[str, str]:
-    """Return *job_env* minus :data:`_CRON_RESERVED_ENV_KEYS`.
+    """Return *job_env* minus :data:`_CRON_RESERVED_ENV_KEYS` and the names
+    ``agent.env`` refuses as code channels or harness homes.
+
+    :func:`kiro_crew.config.sections_agent_env._agent_env_denied` (``PATH``,
+    ``NODE_OPTIONS``, loader, ``GIT_*``, ``SystemRoot``...) would make the agent
+    child run code its owner never named, and a harness home override
+    (``CODEX_HOME``, ``PI_CODING_AGENT_DIR``...) would move the harness's sign-in
+    and config directory. The overlay lands after ``agent.env`` was filtered, so
+    both are checked here too, case-insensitively. ``agent.env``'s credential-name
+    rule is not applied: it is about plaintext config, not about what runs.
 
     A module-level function rather than a comprehension inside the caller's
     closure so the seam has a name a test can drive: the property it carries is
     about an untrusted map reaching a spawned session, and a closure is reachable
     only by standing a whole gateway up.
     """
-    return {k: v for k, v in (job_env or {}).items() if k.upper() not in _CRON_RESERVED_ENV_KEYS}
+    # Local: this body runs on the gateway facade's globals, which do not hold it.
+    from kiro_crew.config.sections_agent_env import (
+        _agent_env_denied,
+        _agent_env_home_override_names,
+    )
+
+    homes = _agent_env_home_override_names()
+    return {
+        k: v
+        for k, v in (job_env or {}).items()
+        if (upper := str(k).upper()) not in _CRON_RESERVED_ENV_KEYS
+        and upper not in homes
+        and not _agent_env_denied(upper)
+    }
 
 
 async def _pre_create_cron_slot(dashboard_state: "DashboardState", job: CronJob) -> None:
@@ -648,7 +670,7 @@ async def _cron_stream_with_posttoken_resume(
     on_resume: Callable[[], None] | None = None,
     live_tab: tuple[Any, str] | None = None,
     **stream_kwargs: Any,
-) -> tuple[str, AgentTurnUsage | None]:
+) -> tuple[str, TurnUsage | None]:
     """Run a cron agent turn, resuming once per model after a post-token transient error.
 
     stream_and_collect's in-stream retry stops once text has streamed or a tool
@@ -730,6 +752,7 @@ async def _cron_stream_with_posttoken_resume(
     from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
     from kiro_crew.llm_helpers import TRANSIENT_RETRIES, _discard_failed_prompt
+
     # Local: this function runs on the gateway facade's globals, which do not
     # bind _sum_usage, so a module-level import here would not resolve there.
     from kiro_crew.llm_helpers_parts.turn_usage import _sum_usage
@@ -797,12 +820,12 @@ async def _cron_stream_with_posttoken_resume(
 
     preserved = ""
     unanswered = ""
-    carried_usage: AgentTurnUsage | None = None
+    carried_usage: TurnUsage | None = None
     # What carried_usage held before its last snapshot, while that snapshot's
     # prompt stats are still the provider's (no continuation sent yet): a
     # caller's own usage read counts the snapshot already, so an error raised
     # in that window carries only what came before it.
-    carried_before_pending: AgentTurnUsage | None = None
+    carried_before_pending: TurnUsage | None = None
     _resume_used = False  # one-shot, same style as slot._posttoken_retry_used
     _refused_in_a_row = 0  # continues Kiro's per-user limit ended before any output
     # Throttle-exhaustion fallback chain (agent.fallback_model) for the
@@ -896,9 +919,7 @@ async def _cron_stream_with_posttoken_resume(
                     carried_before_pending = carried_usage
                     _snapshot = provider_last_turn_usage(client, consume=not in_wait)
                     carried_usage = (
-                        _snapshot
-                        if carried_usage is None
-                        else _sum_usage(carried_usage, _snapshot)
+                        _snapshot if carried_usage is None else _sum_usage(carried_usage, _snapshot)
                     )
                     _delay = transient_retry_delay(1)
                     logger.warning(
@@ -946,9 +967,7 @@ async def _cron_stream_with_posttoken_resume(
                 carried_before_pending = carried_usage
                 _snapshot = provider_last_turn_usage(client, consume=not in_wait)
                 carried_usage = (
-                    _snapshot
-                    if carried_usage is None
-                    else _sum_usage(carried_usage, _snapshot)
+                    _snapshot if carried_usage is None else _sum_usage(carried_usage, _snapshot)
                 )
                 _delay = transient_retry_delay(1)
                 logger.warning(
