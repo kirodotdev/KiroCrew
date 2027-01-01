@@ -249,28 +249,23 @@ async def _acts(own: Any, sid: str) -> Any:
 
 
 @pytest.mark.asyncio
-async def test_a_chat_is_told_once_that_its_state_went_with_the_daemon(own):
+async def test_each_daemon_tells_a_chat_once_that_its_state_is_gone(own):
     sid = await own.open("browser")
     assert "result" in await _acts(own, sid)
-    await own.crash()
-    assert http_per_chat.STATE_GONE in (await _acts(own, sid))["error"]["message"]
-    await own.crash()
+    for _ in range(2):  # the second one cannot know that the first notice was read
+        await own.crash()
+        assert http_per_chat.STATE_GONE in (await _acts(own, sid))["error"]["message"]
     assert "result" in await _acts(own, sid)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", ["of the call that made state", "that the state is gone"])
-async def test_an_answer_that_changes_what_a_chat_is_owed_waits_for_its_row(own, answer):
-    """The next daemon would hide a loss, or tell of it twice, if this one ended between."""
+async def test_the_answer_of_a_call_that_made_state_waits_for_its_row(own):
+    """The next daemon would hide a loss if this one ended between."""
     sid, other = await own.open("browser"), await own.open()
-    if answer == "that the state is gone":
-        await _acts(own, sid)
-        await own.crash()
     async with own.busy_disk(_acts(own, sid)) as acting:
         assert await own.call(other) == 200  # the disk holds nobody else
         assert not acting.done()
-    said = await finished(acting, "the answer")
-    assert ("result" in said) == (answer == "of the call that made state")
+    assert "result" in await finished(acting, "the answer")
 
 
 @pytest.mark.asyncio

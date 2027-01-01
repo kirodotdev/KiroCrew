@@ -948,7 +948,7 @@ class PerChatCopy:
             lost = f"the MCP server {self.server!r} ended mid-call, so {OUTCOME_UNKNOWN}"
             self._note_state_lost()
             if stateful and session.state_lost:
-                session.told_state_lost()  # said here
+                session.state_lost = False  # said here
                 lost = f"{lost}. {STATE_GONE}"
             return _unserved(msg, lost)
         except asyncio.CancelledError:
@@ -977,7 +977,7 @@ class PerChatCopy:
                     session.unsent.add(inner)
                     return await self._forward(session, msg, inner, resent=True)
             elif stateful and session.state_lost:
-                session.told_state_lost()  # said here
+                session.state_lost = False  # said here
                 said = f"{reply['error']['message']}. {STATE_GONE}"
                 reply = dict(reply, error=dict(reply["error"], message=said))
         elif stateful:
@@ -1006,7 +1006,7 @@ class PerChatCopy:
 
     def _state_lost_answer(self, session: "PerChatSession", msg: dict[str, Any]) -> dict[str, Any]:
         """The first call after the copy ended: not run, and why. The next one runs."""
-        session.told_state_lost()
+        session.state_lost = False
         logger.info("http_per_chat: %r restarted; its chat is told its state is gone", self.server)
         said = f"the MCP server {self.server!r} had stopped and was started again. {STATE_GONE}"
         return _error(msg.get("id"), f"{said} This call was not run.")
@@ -1270,8 +1270,9 @@ class PerChatSession:
         #: (:meth:`PerChatCopy._note_state_lost`).
         self.stateful = False
         self.state_lost = False
-        #: Told when either changes what the next daemon should know (``http_front_carry``).
-        self.on_state_changed: Callable[[], None] = lambda: None
+        #: Called when it gets its first state, which the next daemon should know of
+        #: (``http_front_carry``).
+        self.on_state_made: Callable[[], None] = lambda: None
         self.closed = False
         #: Set by :meth:`close`: wakes this session's GET streams (``http_front._next_event``).
         self.ended = asyncio.Event()
@@ -1294,12 +1295,7 @@ class PerChatSession:
         """A call of this session that can hold state ran, or may have."""
         if not self.stateful:
             self.stateful = True
-            self.on_state_changed()
-
-    def told_state_lost(self) -> None:
-        """The client reads now that its state is gone: no notice is owed."""
-        self.state_lost = False
-        self.on_state_changed()
+            self.on_state_made()
 
     def push(self, msg: dict[str, Any]) -> list[dict[str, Any]]:
         """Queue *msg*; the server requests a full queue dropped for it, for the caller to refuse."""

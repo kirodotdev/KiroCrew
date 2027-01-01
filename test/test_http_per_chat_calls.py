@@ -704,7 +704,7 @@ async def test_a_call_its_client_left_still_settles_what_it_did(servers, how):
     told: list[bool] = []
     assert "result" in await chat.request(_resource("subscribe", "page://1"))
     chat.stateful = False
-    chat.on_state_changed = lambda: told.append(chat.stateful)
+    chat.on_state_made = lambda: told.append(chat.stateful)
     asked = asyncio.Event()
 
     async def left(msg: dict[str, Any], _reply: Any) -> dict[str, Any]:

@@ -351,7 +351,8 @@ async def test_a_rebuilt_session_is_told_its_state_is_gone_only_if_it_had_some(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("told_by", ["the next call", "the call the end cut"])
-async def test_a_notice_given_is_not_owed_on_the_next_daemon(server, grant, tmp_path, told_by):
+async def test_a_notice_nobody_saw_read_is_given_again(server, grant, tmp_path, told_by):
+    """A kill right after the notice may have cut it, and the next daemon cannot know."""
     path, session = tmp_path / "sessions", _chat(server)
     await http_front_carry.open_sessions(path)
     http_front_carry.note_opened(grant, session, _INIT, _REPLY)
@@ -362,7 +363,8 @@ async def test_a_notice_given_is_not_owed_on_the_next_daemon(server, grant, tmp_
     await http_front_carry.on_file(session)
 
     rebuilt = await _on_next_daemon(path, grant, session)
-    assert not rebuilt.state_lost and "result" in await _ask(rebuilt, "navigate")
+    assert http_per_chat.STATE_GONE in _said(await _ask(rebuilt, "navigate"))
+    assert "result" in await _ask(rebuilt, "navigate")
 
 
 @pytest.mark.asyncio

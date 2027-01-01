@@ -207,8 +207,8 @@ def note_opened(grant: Any, session: Any, params: Any, reply: dict[str, Any]) ->
 
     One that cannot be written is served all the same, and is not resumed after this daemon.
     The rows of a grant have the bound of its open sessions, and the same ones are past it
-    (``http_front_handshakes.past_cap``), so a restart costs a chat no session it would have
-    kept without one. One that is open, or that is being rebuilt, keeps its row.
+    (``http_front_handshakes.past_cap``), so no restart costs a chat the session it opened last
+    on a server. One that is open, or that is being rebuilt, keeps its row.
     """
     from kiro_crew.mcp_gateway import http_front as front
 
@@ -222,23 +222,23 @@ def note_opened(grant: Any, session: Any, params: Any, reply: dict[str, Any]) ->
         in_use = {_names(grant, sid)[1] for sid in (*grant.sessions, *grant.rebuilding)}
         for old in set(past) - in_use:
             del rows[old]
-    session.on_state_changed = functools.partial(_note_state, grant, session)
+    session.on_state_made = functools.partial(_note_state, grant, session)
     session.noted = _FILE.add(named, key)
 
 
 def _note_state(grant: Any, session: Any) -> None:
-    """Write down whether *session*'s chat would lose state with this daemon.
+    """Write down that *session*'s chat loses state with this daemon.
 
-    Called before the client is given the answer that changed it (:func:`on_file`,
-    ``http_per_chat.PerChatSession.on_state_changed``): one that made state, or the one that
-    says it is gone. A copy that ends changes no row, so the next daemon tells a chat that this
-    one did not.
+    Called before the client is given the answer that made the state (:func:`on_file`,
+    ``http_per_chat.PerChatSession.on_state_made``). The mark stays: whether a chat read the
+    notice that its state is gone is not known here, so a chat that made no call since is told
+    once more by the next daemon.
     """
     named, key = _names(grant, session.session_id)
     row = _FILE.rows.get(named, {}).get(key)
-    if row is None or row.had_state == session.stateful:
+    if row is None or row.had_state:
         return
-    _FILE.rows[named][key] = row._replace(had_state=session.stateful)
+    _FILE.rows[named][key] = row._replace(had_state=True)
     session.noted = _FILE.add(named, key)
 
 
@@ -291,17 +291,16 @@ def same_handshake(grant: Any, session: Any, reply: dict[str, Any]) -> bool:
         )
         return False
     session.state_lost = row.had_state
-    session.on_state_changed = functools.partial(_note_state, grant, session)
+    session.on_state_made = functools.partial(_note_state, grant, session)
     return True
 
 
 def _append(path: Path, rows: list[str]) -> int:
     """Append *rows* to the file at *path*. Returns its size.
 
-    The file may lack a row that says no state: its session is not resumed then, or its chat is
-    told once more that the state is gone. An end that it lacks is refused (:func:`end_rebuilds`).
-    Without a row that says state, it hides that the state is gone. So it goes then, which needs
-    no room.
+    The file may lack a row that says no state: its session is not resumed then. An end that it
+    lacks is refused (:func:`end_rebuilds`). Without a row that says state, it hides that the
+    state is gone. So it goes then, which needs no room.
     """
     try:
         append_line(path, "\n".join(rows), opener=_open)
