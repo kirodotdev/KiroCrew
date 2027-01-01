@@ -211,8 +211,7 @@ def _adjusted(self: "Backend", pending: _PendingRequest, frame: dict[str, Any]) 
     params = frame.get("params")
     if isinstance(params, dict) and isinstance(params.get("arguments"), dict):
         pending.tool_arguments = params["arguments"]
-    if pending.retry_frame is not None:
-        pending.retry_frame = frame
+    pending.retry_frame = frame
     return frame
 
 
