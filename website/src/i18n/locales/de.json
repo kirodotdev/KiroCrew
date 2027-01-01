@@ -10489,6 +10489,8 @@
         "safety_policy_told_in_turn": "Sicherheitsrichtlinie hat den Aufruf blockiert · dem Agenten wurde der Grund noch in diesem Durchlauf mitgeteilt",
         "invalid_name_told_in_turn": "der Werkzeugname hat die Validierung nicht bestanden · dem Agenten wurde der Grund noch in diesem Durchlauf mitgeteilt",
         "hook_fault_told_in_turn": "ein Hook ist vor dem Aufruf fehlgeschlagen · dem Agenten wurde der Grund noch in diesem Durchlauf mitgeteilt",
+        "gateway_refused_continuing": "das Gateway hat den Aufruf abgelehnt, keine Sicherheitsrichtlinie · Fortsetzung automatisch gesendet",
+        "gateway_refused_told_in_turn": "das Gateway hat den Aufruf abgelehnt, keine Sicherheitsrichtlinie · dem Agenten wurde der Grund noch in diesem Durchlauf mitgeteilt",
         "session_busy_continuing": "Sitzung beschäftigt · Fortsetzung automatisch gesendet",
         "subagents_finished": "Subagenten abgeschlossen",
         "summarized_mid_turn_continuing": "während des Durchlaufs zusammengefasst · Fortsetzung automatisch gesendet",

@@ -378,6 +378,9 @@ def _claim_refusal(app: str, provider: Any, launch: str) -> str | None:
 
 async def _refuse_unsettled(_event: Any) -> bool:
     """The approver of a turn with no gateway prompt: a call nobody can ask about is refused."""
+    from kiro_crew.llm_helpers import note_host_declined
+
+    note_host_declined()
     return False
 
 
