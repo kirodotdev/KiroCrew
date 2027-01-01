@@ -218,6 +218,7 @@ function SageMakerFields({
 // machine reads about 23.5; the nominal threshold is met within this slack.
 const RAM_REPORT_SLACK_GB = 1.5
 const GB_PER_GIB = 2 ** 30 / 1e9
+const gibToGb = (gib: number) => gib * GB_PER_GIB
 /** How often the card re-reads the runtime while a model is being prepared. */
 export const RUNTIME_POLL_MS = 2000
 
@@ -233,7 +234,7 @@ const gigabytes = (bytes: number) => fmtUnit(bytes / 1e9, 'gigabyte', { maximumF
  */
 export function recommendedPreset(presets: DecisionsLocalModel[], totalGb: number | null | undefined): string {
   if (typeof totalGb !== 'number' || !Number.isFinite(totalGb) || totalGb <= 0) return PRESET_JEV
-  const machineGb = totalGb * GB_PER_GIB
+  const machineGb = gibToGb(totalGb)
   return presets.find(p => machineGb + RAM_REPORT_SLACK_GB >= p.recommended_total_ram_gb)?.id ?? PRESET_JEV
 }
 
@@ -601,7 +602,7 @@ export function DecisionsProviderPicker({
     id === recommended && id !== PRESET_JEV && typeof totalGb === 'number' && !failedHere(id) ? (
       <span className="rounded bg-accent/15 px-1.5 text-[11px] text-accent">
         {i18nT('pages.developer.featurePreviewsTab.decisions_provider_recommended', {
-          memory: fmtUnit(totalGb, 'gigabyte', { maximumFractionDigits: 0 }),
+          memory: fmtUnit(gibToGb(totalGb), 'gigabyte', { maximumFractionDigits: 0 }),
         })}
       </span>
     ) : null

@@ -37,14 +37,16 @@ def measure() -> Iterator[ModuleType]:
 def test_every_point_is_built_by_the_code_that_sends_it(measure: ModuleType) -> None:
     bodies = measure.requests_for("m")
 
-    assert Counter(point for point, _ in bodies) == {
-        "model.route": 6,
-        "skills.select": 12,
-        "memory.recall": 4,
-        "message.steer": 4,
-        "browser.step pick": 6,
-        "browser.step verify": 4,
+    expected = {
+        "model.route": len(measure.ROUTE_MESSAGES),
+        "skills.select": len(measure.MENU_MESSAGES),
+        "memory.recall": len(measure.RECALL_CASES),
+        "message.steer": len(measure.STEER_MESSAGES),
+        "browser.step pick": len(measure.PICKS),
+        "browser.step verify": len(measure.VERIFIES),
     }
+    assert all(expected.values()), expected
+    assert Counter(point for point, _ in bodies) == expected
     for point, body in bodies:
         assert body["model"] == "m", point
         assert body["state"] and body["questions"], point

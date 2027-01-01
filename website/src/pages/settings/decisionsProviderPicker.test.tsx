@@ -227,7 +227,7 @@ describe('DecisionsProviderPicker', () => {
   it('marks the model this machine is suited to, and the one in use', async () => {
     await renderPicker({ active: 'jev', memGb: 32 })
     const laya = (await screen.findByText('Laya')).closest('label') as HTMLElement
-    expect(laya.textContent).toMatch(/Recommended for this machine's 32\s*GB of memory/)
+    expect(laya.textContent).toMatch(/Recommended for this machine's 34\s*GB of memory/)
     const plumb = screen.getByText('Plumb-4B').closest('label') as HTMLElement
     expect(plumb.textContent).not.toMatch(/Recommended/)
     const jev = screen.getByText('Jev, hosted by TypeSafe').closest('label') as HTMLElement
