@@ -493,6 +493,10 @@ def _context(owner_id: str) -> tuple[bytes, frozenset[str], Any, bool, str]:
     from kiro_crew.shared_crew.owner import owner_principal_ids
     from kiro_crew.shared_crew.preview import preview_enabled
 
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import crew_api_chat_list_fabric  # noqa: PLC0415 -- on only
+
+        usable_models = crew_api_chat_list_fabric.ids_alone(usable_models)
     return (
         crew_api_chat_rows.id_key(_get_secret()),
         frozenset(row["id"] for row in usable_models()),

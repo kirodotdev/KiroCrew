@@ -133,6 +133,14 @@ def _forget_chat_list_event_books():
         if edits is not None:
             edits._EDITS.clear()
             edits._LINES.clear()
+        # The usable agents' ids it keeps for the chat list, and the values the config
+        # memo keeps, one of which those ids are made of.
+        listed = _if_loaded("kiro_crew.dashboard.crew_api_chat_list_fabric")
+        if listed is not None:
+            listed._IDS = None
+        memo = _if_loaded("kiro_crew.config.load_memo")
+        if memo is not None:
+            memo._memo.clear()
         # The live turn stream's records (crew_api_chat_stream), keyed by state too.
         stream = _if_loaded("kiro_crew.dashboard.crew_api_chat_stream")
         if stream is not None:

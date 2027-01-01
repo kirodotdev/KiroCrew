@@ -119,6 +119,10 @@ class _Context:
         # the owner chooses comes with the crew range.
         self.display_name = None
         self.key = crew_api_chat_rows.id_key(_get_secret())
+        if runtime_fabric_on():
+            from kiro_crew.dashboard import crew_api_chat_list_fabric  # noqa: PLC0415 -- on only
+
+            usable_models = crew_api_chat_list_fabric.ids_alone(usable_models)
         self.models = frozenset(row["id"] for row in usable_models())
         self.owner_ids = owner_principal_ids(owner_id)
         self.shared = preview_enabled()

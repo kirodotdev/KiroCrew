@@ -1,0 +1,364 @@
+"""With the Runtime Fabric on, the Crew API's chat list asks for the usable agents' ids once.
+
+``ids_alone`` keeps the ids ``crew_api_models.usable_models`` makes. Each test that
+compares the two makes main's answer anew and asks for the kept one, over a real
+``config.json`` and a real agents folder.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from kiro_crew import agent_discovery, redaction_seams
+from kiro_crew.agent_spec_format import APP_AGENT_LAUNCH_PREFIX, NATIVE_SKILL_ALIAS_PREFIX
+from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.config import paths
+from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.dashboard import crew_api_chat_list_events as list_events
+from kiro_crew.dashboard import crew_api_chat_list_fabric as fabric
+from kiro_crew.dashboard import crew_api_models as models
+from kiro_crew.dashboard.crew_api_chats import _Context
+from kiro_crew.platform.bootstrap import build_default_context
+from kiro_crew.platform.context import set_context
+from kiro_crew.platform.defaults import DefaultCredentialPolicy
+from kiro_crew.testing.synthetic_credentials import github_classic
+
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
+OWNER = "U_OWNER"
+SECRET = github_classic(seed=21)
+FILE_SECRET = github_classic(seed=22)
+
+
+class _Home:
+    """The config file and the agents folder the two answers are made from."""
+
+    def __init__(self) -> None:
+        self.config = paths.config_dir() / "config.json"
+        self.config.parent.mkdir(parents=True, exist_ok=True)
+        self.agents = agent_discovery._kiro_agents_dir()
+        self.agents.mkdir(parents=True, exist_ok=True)
+        self._times = 1_800_000_000
+
+    def _touch(self, path: Path) -> None:
+        # A time of its own for each write: two in one tick look the same to a stat.
+        self._times += 1
+        os.utime(path, (self._times, self._times))
+
+    def bots(self, *names: str, where: str = "config.json") -> None:
+        path = self.config.with_name(where)
+        path.write_text(json.dumps({"agents": {name: {} for name in names}}), encoding="utf-8")
+        self._touch(path)
+
+    def text(self, path: Path, text: str) -> None:
+        path.write_text(text, encoding="utf-8")
+        self._touch(path)
+
+    def move(self, file: str, to: str) -> None:
+        replace_with_retry(self.agents / file, self.agents / to)
+
+    def agent(self, file: str, **spec: Any) -> Path:
+        path = self.agents / file
+        self.text(path, json.dumps(spec))
+        return path
+
+
+@pytest.fixture
+def home() -> _Home:
+    made = _Home()
+    made.bots("scout")
+    KiroCrewConfig.load()  # a first load's own write-back is done
+    return made
+
+
+@pytest.fixture
+def made(monkeypatch) -> list[int]:
+    """One entry for each time main's list was made, by the number of its rows."""
+    seen: list[int] = []
+    real = models.usable_models
+
+    def usable_models() -> list[dict[str, Any]]:
+        rows = real()
+        seen.append(len(rows))
+        return rows
+
+    monkeypatch.setattr(models, "usable_models", usable_models)
+    return seen
+
+
+def _ids(listed: Callable[[], list[dict[str, Any]]] | None = None) -> frozenset[str]:
+    return frozenset(row["id"] for row in fabric.ids_alone(listed or models.usable_models)())
+
+
+def _main() -> frozenset[str]:
+    return frozenset(row["id"] for row in models.usable_models())
+
+
+def _credentials_that_hide(word: str) -> DefaultCredentialPolicy:
+    class Hides(DefaultCredentialPolicy):
+        def redact(self, text: str) -> str:
+            return super().redact(text).replace(word, "[REDACTED]")
+
+    return Hides()
+
+
+def _install(credentials: Any) -> None:
+    base = build_default_context(KiroCrewConfig())
+    set_context(dataclasses.replace(base, credentials=credentials))
+
+
+#: Each change of the files, in this order, over one home. The last value is an id the two
+#: answers hold after it, or one (after ``-``) they do not; None says only that they are equal.
+_CHANGES: list[tuple[str, Callable[[_Home], Any], str | None]] = [
+    ("nothing there", lambda h: h.bots(), "-scout"),
+    ("a bot", lambda h: h.bots("scout"), "scout"),
+    (
+        "bots with odd names",
+        lambda h: h.bots(
+            "scout",
+            "Dr. Eggbot",
+            "\u540d\u5b57",
+            "Cafe\u0301",
+            " padded ",
+            "two\nlines",
+            "",
+            "x" * 400,
+            SECRET,
+            f"see {SECRET}",
+            "https://example.com/?data=" + "QUJD" * 20,
+        ),
+        "-" + SECRET,
+    ),
+    ("an agent", lambda h: h.agent("writer.json", name="writer", description="writes"), "writer"),
+    ("an agent named as a bot", lambda h: h.agent("scout.json", name="scout"), "scout"),
+    ("another name than its file", lambda h: h.agent("file.json", name="Said Name"), "Said Name"),
+    ("no name", lambda h: h.agent("nameless.json", description="d"), "nameless"),
+    ("a name that is no text", lambda h: h.agent("number.json", name=7), "number"),
+    ("an empty name", lambda h: h.agent("empty.json", name=""), ""),
+    ("a name with a secret", lambda h: h.agent("safe.json", name=SECRET), "-" + SECRET),
+    (
+        "a file name with a secret",
+        lambda h: h.agent(f"{SECRET}.json", name="behind a secret"),
+        "-behind a secret",
+    ),
+    (
+        "a description with a secret",
+        lambda h: h.agent("told.json", name="told", description=f"uses {SECRET}"),
+        "told",
+    ),
+    (
+        "an app's launch copy",
+        lambda h: h.agent(f"{APP_AGENT_LAUNCH_PREFIX}writer.json", name="launched"),
+        "-launched",
+    ),
+    (
+        "a skill's view",
+        lambda h: h.agent(f"{NATIVE_SKILL_ALIAS_PREFIX}writer.json", name="viewed"),
+        "-viewed",
+    ),
+    ("a copier's sidecar", lambda h: h.agent("._writer.json", name="sidecar"), "-sidecar"),
+    ("a twin of a name", lambda h: h.agent("a-writer.json", name="writer"), "writer"),
+    ("a broken file", lambda h: h.text(h.agents / "broken.json", "{not json"), "-broken"),
+    ("a list", lambda h: h.text(h.agents / "list.json", "[1]"), "-list"),
+    ("a folder", lambda h: (h.agents / "folder.json").mkdir(), "-folder"),
+    ("bytes", lambda h: (h.agents / "bytes.json").write_bytes(b"\xff\xfe\x00{"), "-bytes"),
+    # Windows and a root user can read it all the same.
+    ("no right to read", lambda h: os.chmod(h.agent("shut.json", name="shut"), 0), None),
+    ("the right is back", lambda h: os.chmod(h.agents / "shut.json", 0o644), None),
+    (
+        "a markdown agent",
+        lambda h: h.text(h.agents / "notes.md", "---\nname: notes\ndescription: d\n---\nHi.\n"),
+        "notes",
+    ),
+    ("its JSON twin", lambda h: h.agent("notes.json", name="notes in JSON"), "notes in JSON"),
+    (
+        "a new name in a file",
+        lambda h: h.agent("writer.json", name="author", description="writes"),
+        "author",
+    ),
+    (
+        "a file renamed",
+        lambda h: h.move("nameless.json", "renamed.json"),
+        "renamed",
+    ),
+    ("a name of its own", lambda h: h.agent("plain.json", name="own name"), "own name"),
+    # The name stays and so does its place among the others: only the file's name says it.
+    (
+        "its file renamed to a secret",
+        lambda h: h.move("plain.json", f"plain-{FILE_SECRET}.json"),
+        "-own name",
+    ),
+    (
+        "its file renamed back",
+        lambda h: h.move(f"plain-{FILE_SECRET}.json", "plain.json"),
+        "own name",
+    ),
+    ("a file removed", lambda h: os.unlink(h.agents / "told.json"), "-told"),
+    ("a description edited", lambda h: h.agent("file.json", name="Said Name", x="y"), "Said Name"),
+    ("one bot less", lambda h: h.bots("planner"), "-Dr. Eggbot"),
+    ("a bot in the local file", lambda h: h.bots("local", where="config.local.json"), "local"),
+    ("a broken config", lambda h: h.text(h.config, '{"agents": {"half": '), "-half"),
+    ("a config that is a list", lambda h: h.text(h.config, "[]"), "-planner"),
+    ("a whole config again", lambda h: h.bots("planner", "scout"), "planner"),
+    ("no config", lambda h: os.unlink(h.config), "-planner"),
+    ("the config is back", lambda h: h.bots("planner"), "planner"),
+    ("redaction turned off", lambda h: redaction_seams.publish(True), "-" + SECRET),
+    ("redaction turned on", lambda h: redaction_seams.publish(False), "-" + SECRET),
+    (
+        "an edition that hides more",
+        lambda h: _install(_credentials_that_hide("author")),
+        "-author",
+    ),
+    ("the public edition again", lambda h: _install(DefaultCredentialPolicy()), "author"),
+]
+
+
+def test_the_kept_ids_are_mains_after_every_change(home) -> None:
+    kept: list[tuple[str, frozenset[str]]] = []
+    for what, change, names in _CHANGES:
+        change(home)
+        answer = _ids()  # before main's read, which could have freshened what this one reads
+        now = _main()
+        assert answer == now, what
+        assert _ids() == now, f"{what}, asked again"
+        if names is not None:
+            assert (names.removeprefix("-") in now) is not names.startswith("-"), what
+        kept.append((what, now))
+    # The changes are seen: a set kept for good would have been wrong after most of them.
+    moved = [what for (_was, before), (what, now) in zip(kept, kept[1:]) if before != now]
+    assert len(moved) >= 20, moved
+
+
+def test_an_unchanged_home_makes_mains_list_once(home, made) -> None:
+    for n in range(20):
+        home.agent(f"helper-{n}.json", name=f"helper-{n}", description=f"helps {n}")
+    first = _ids()
+    assert len(first) == 21 and made == [21]
+    for _ in range(50):
+        assert _ids() == first
+    assert made == [21]
+    # A description is not a name: no id moves with it, and nothing is made.
+    home.agent("helper-3.json", name="helper-3", description="helps otherwise")
+    assert _ids() == first and made == [21]
+    home.agent("helper-3.json", name="helper-three", description="helps otherwise")
+    assert _ids() == first - {"helper-3"} | {"helper-three"} and made == [21, 21]
+
+
+def test_a_list_that_cannot_be_made_raises_and_is_asked_for_again(home, monkeypatch) -> None:
+    home.agent("writer.json", name="writer")
+    real = models.list_agents
+    with monkeypatch.context() as patch:
+        patch.setattr(models, "list_agents", lambda: (_ for _ in ()).throw(OSError("disk")))
+        for _ in range(2):
+            with pytest.raises(OSError, match="disk"):
+                _ids()
+    assert models.list_agents is real
+    assert _ids() == {"scout", "writer"}
+
+
+def test_an_agent_installed_while_the_list_is_made_is_in_the_next_answer(home, monkeypatch) -> None:
+    home.agent("writer.json", name="writer")
+    real = models.usable_models
+
+    def slow() -> list[dict[str, Any]]:
+        rows = real()
+        if not (home.agents / "late.json").exists():
+            home.agent("late.json", name="late")
+        return rows
+
+    monkeypatch.setattr(models, "usable_models", slow)
+    assert _ids() == {"scout", "writer"}  # as main answers a read begun before the install
+    assert _ids() == {"scout", "writer", "late"}
+
+
+def test_an_agent_that_comes_while_the_list_is_made_and_goes_again_is_not_kept(
+    home, monkeypatch
+) -> None:
+    home.agent("writer.json", name="writer")
+    real = models.usable_models
+    comes = [lambda: home.agent("late.json", name="late")]
+
+    def slow() -> list[dict[str, Any]]:
+        if comes:
+            comes.pop()()
+        return real()
+
+    monkeypatch.setattr(models, "usable_models", slow)
+    assert _ids() == {"scout", "writer", "late"}  # as main answers
+    os.unlink(home.agents / "late.json")
+    assert _ids() == {"scout", "writer"}
+
+
+def test_the_ids_of_another_list_are_not_the_kept_ones(home) -> None:
+    assert _ids() == {"scout"}
+    assert _ids(lambda: [{"id": "other"}]) == {"other"}
+    assert _ids() == {"scout"}
+
+
+def test_an_answer_the_baseline_gave_in_the_editions_place_is_not_kept(home) -> None:
+    class Fails(DefaultCredentialPolicy):
+        broken = True
+
+        def redact(self, text: str) -> str:
+            if self.broken:
+                raise RuntimeError("not now")
+            return super().redact(text).replace("writer", "[REDACTED]")
+
+    home.agent("writer.json", name="writer")
+    policy = Fails()
+    _install(policy)
+    assert _ids() == _main() == {"scout", "writer"}
+    policy.broken = False
+    assert _ids() == _main() == {"scout"}
+
+
+# -- the callers -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        lambda: list_events._context(OWNER)[1],
+        lambda: _Context(None, OWNER).models,
+        lambda: _Context("grt_1", OWNER).models,
+    ],
+    ids=["an event", "the owner's list", "an app's list"],
+)
+def test_each_reader_of_the_chat_list_uses_the_kept_ids(home, made, monkeypatch, ask) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import local_authorization
+
+    monkeypatch.setattr(
+        local_authorization,
+        "gateway_local_authorization",
+        lambda: SimpleNamespace(chat_list_access=lambda _grant: (True, True)),
+    )
+    home.agent("writer.json", name="writer")
+    for _ in range(5):
+        assert ask() == {"scout", "writer"}
+    assert made == [2]
+    home.agent("new.json", name="new")
+    assert ask() == {"scout", "writer", "new"}
+    assert made == [2, 3]
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [lambda: list_events._context(OWNER)[1], lambda: _Context(None, OWNER).models],
+    ids=["an event", "the list"],
+)
+def test_off_each_read_makes_mains_list(home, made, monkeypatch, ask) -> None:
+    # Off by name, so the switch-on lane's plugin does not turn this pin on.
+    monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
+    home.agent("writer.json", name="writer")
+    for _ in range(3):
+        assert ask() == {"scout", "writer"}
+    assert made == [2, 2, 2]
