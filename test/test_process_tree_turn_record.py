@@ -251,6 +251,20 @@ class TestTheVerifiedGroupOutlivesALeaderReapedBeforeTeardown:
         assert client._kc_verified_group == (4242, "s", 4242)
 
     @pytest.mark.asyncio
+    async def test_a_leader_is_read_once_for_all_that_share_it(self) -> None:
+        runtime = SimpleNamespace()
+        chats = [SimpleNamespace(_pid=4242, _start_time="s", _runtime=runtime) for _ in range(2)]
+        with patch("kiro_crew.process_identity.isolated_group_of", return_value=4242) as read:
+            for chat in (*chats, *chats):
+                await record_live_children_after_turn(chat)
+            assert read.call_count == 1
+            assert {chat._kc_verified_group for chat in chats} == {(4242, "s", 4242)}
+            chats[0]._start_time = "later"  # another process behind the same runtime
+            await record_live_children_after_turn(chats[0])
+            assert read.call_count == 2
+        assert chats[0]._kc_verified_group == (4242, "later", 4242)
+
+    @pytest.mark.asyncio
     async def test_a_source_without_a_usable_identity_retains_nothing(self) -> None:
         for source in (
             SimpleNamespace(),
