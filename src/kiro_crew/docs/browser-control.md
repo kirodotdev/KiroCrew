@@ -208,6 +208,12 @@ screenshot, but only if the screenshot switch is on, the decision model takes
 images and the page may be captured (no password box showing, for example). The
 loop's own answer is never changed.
 
+**Help with one step.** With the decision model allowed to help the browser, it does two
+things. When the agent describes an element instead of naming it, the model picks it on the
+page. After a click, a typed entry or a page load, it can say whether the page changed as
+expected. When the model is off, slow or unsure, the agent names the element itself, and the
+step has no such note.
+
 **Uploading a file.** The `upload` step puts local files into a file field
 on the page (an `<input type=file>`, shown as `[file]` in the outline), given
 the field's ref and each file's absolute path (or a folder or pattern, below).

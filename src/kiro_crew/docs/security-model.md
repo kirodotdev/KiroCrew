@@ -51,6 +51,10 @@ Alongside these sit the request authentication for the dashboard (see
 that your settings cannot loosen, described
 [further down](#governance-the-enterprise-ceiling).
 
+The check for suspicious shell commands blocks nothing. `kirocrew security audit` reads
+the newest saved replies and tool calls and lists text that looks like a command that removes files, sends
+data out, or pipes output into a shell or an interpreter.
+
 One structural point matters more than any single layer: **the denied-command
 and governance checks are Kiro Crew's own, not the agent's.** They run in the
 gateway, so an agent configuration that omits or edits its own rule list cannot

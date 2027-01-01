@@ -661,11 +661,11 @@ export function SettingsGroupHeader({ title, description, size = 'md' }: { title
 
 /** The one link from a Settings page to its guide, at the foot of the page.
  *  `doc` is the guide's file name, with an anchor when it covers more. */
-export function SettingsLearnMore({ doc }: { doc: string }) {
+export function SettingsLearnMore({ doc, label }: { doc: string; label?: string }) {
   return (
     <p className={`mt-4 mb-0 px-4 text-[12px] ${SETTINGS_CONTENT_MAX_W}`}>
       <a href={tipDocHref(doc) ?? docSectionHref(doc) ?? undefined} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline">
-        {i18nT('components.redaction.coach_learn_more')}
+        {label ?? i18nT('components.redaction.coach_learn_more')}
         <ExternalLink size={12} aria-hidden="true" />
       </a>
     </p>

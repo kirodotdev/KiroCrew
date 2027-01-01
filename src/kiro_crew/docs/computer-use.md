@@ -1054,6 +1054,10 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   out, so "Kiro, what is Kiro Crew?" asks "what is Kiro Crew?".
   Only speech that repeats what it
   just said is not sent, since it may be its own voice: the ghost pulses once, and you can say it again.
+  The local speech-to-text (the default) can hear a reply read aloud so softly that it writes up to a minute of
+  it at once. The sentences it just read are then taken off the start, and what you said after them is sent. When
+  it misheard the first of them, or wrote no full stops (Chinese), that text can still be sent. A Live conversation
+  was not measured for this.
   A reply does not begin while you speak. If
   the panel keeps hearing its own voice on your speakers, talking over a reply
   stops working for that session; the shortcut still stops it. What you say while

@@ -29,7 +29,7 @@ WeCom console.
 1. **Create an AI bot** — in the WeCom admin console, open **应用管理 → AI 智能体**
    and create a bot. Its settings page shows a **Bot ID** and a **Secret**.
 2. **Note the userids** — every WeCom member has a `userid` (账号). Collect the
-   ones you want to let in.
+   ones you want to let in, from each member's page in the admin console.
 3. **Save the credentials** to `~/.kiro/crew/.env`:
    ```
    WECOM_BOT_ID=your-bot-id
@@ -139,7 +139,7 @@ Everything lives in the `wecom` section of `config.json`:
 | `enabled` | `false` | Turns the channel on |
 | `allowed_users` | `[]` | `{ "userid", "name" }` entries allowed to chat (empty = owner only) |
 | `allow_all_users` | `false` | Allow every organization member to DM the bot |
-| `soft_threshold_pct` | `80` | Context % where the bot suggests `/compact` |
+| `soft_threshold_pct` | `80` | Context % where the bot can suggest `/compact` or `/new`, on a harness that can compact |
 | `hard_threshold_pct` | `95` | Context % hard cutoff |
 | `ws_url` | `wss://openws.work.weixin.qq.com` | WeCom AI-bot endpoint |
 | `session_folder` | `""` | Folder that WeCom sessions are filed under |

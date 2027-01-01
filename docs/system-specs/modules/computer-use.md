@@ -12298,7 +12298,7 @@ after it, and the live flush before it cuts at sentence ends only (`voiceBoundar
 with `speaksRepliesBySentence`, never at the end of text still arriving): no request
 holds a second sentence or part of one, even
 when one stream flush brings several, and what played is the one sentence that plays. Every playback path notes it.
-The echo checks read only what played, `playedSince(since)`: every line that played
+The echo checks read only what played, `linesSince(since)`: every line that played
 at any moment from *since* on. A line is kept for `KEEP_AUDIBLE_MS` (5 minutes) after it stopped, as long as one
 phrase can last, so a phrase over a long reply is compared with all of it. A partial reads what played from `ECHO_TAIL_MS` before
 it, an utterance what played from `ECHO_TAIL_MS` before it began. Such a partial stops
@@ -12365,6 +12365,22 @@ words are mostly (`ECHO_SHARE`) those of what played from `ECHO_TAIL_MS` (500 ms
 also when a noise dates it before the reply. It is dropped, and the ghost pulses once (`GhostPulse`,
 scale or, under reduced motion, opacity); the words are not kept, stored or logged. They may have been the
 person's (an answer begun over the end of a question repeats its words), and then they are said again.
+The local recognizer keeps a voice it hardly hears for up to a minute and then gives all its words at once, so a
+soft echo of a whole reply can come late, alone or with what the person says next. It tells where in the stream the
+sound of the words began (`began_at_ms`: stt-streaming.md, "The model-free endpoint"), and `useStreamingStt` when that
+part of the stream came from the microphone (`beganAt`). The lines read since then come off the front of the phrase
+(`withoutLines`): each whole and word for word, in the order they were read, and only where a sentence of the phrase
+ends with it. The question is one of them, but nothing comes off what began after it, and an answer loses lines only with
+the question among them, since an echo that reaches an answer went through it: that very line, the last one read, and
+not one before it with the same words; a line that was stopped, or that
+ended only after the words had come, is none (`ReadLine.whole`). With nothing left, it was the voice. What is left is
+judged by the rules here against the other lines read since then, not against those that came off, since it can be one
+of them after a "Do not"; where the last line read came off, no echo can follow, and it goes. Where no line came off,
+the rules here judge the whole phrase as if no start had been told: a late echo whose first line was misheard, or that
+has no end marks (Chinese has hardly any), is still sent.
+A line read in the last 8 s also comes off where nothing tells a start: a soft echo of it with a request behind reads
+like a person who says it back first, so only the request goes. This was measured with the local recognizer and replies
+read aloud; the live voice was not measured for it, and its frames have no such key.
 What begins after a question the voice read to its end goes though it repeats the question's
 words, as "Mail" after "Notes or Mail?" does, while nothing plays since. When no sound dates such words
 (a voice too quiet for the meter), they go when they came after the question ended, unless they are the whole question, word for word (`isWholeLine`),
@@ -12848,7 +12864,8 @@ with pytest. Say go ahead to allow it.", in Chinese when the person spoke Chines
 `reply` with `sound: false`, its own text as `spoken` and `confirm: true`, so the page's reader speaks it: the person hears
 exactly what they answer, and no word of the model comes between. The page says
 `{"type": "heard", "id"}` when that sentence was played to its end, and before that no yes counts;
-when it does not come within 25 s the card is told for a click.
+when it does not come within 25 s the card is told for a click. What is told for a click names the
+button, Allow: the model took the title of the card for it ("click Replace in File").
 
 - **Which cards.** The task's own oldest one, when the sentence can say all of it. Three kinds:
   running tests or a build with a tool the table knows; `npm run`, `pnpm run` or `yarn run` with a
@@ -12940,7 +12957,10 @@ when it does not come within 25 s the card is told for a click.
 
 **True words.** `create_task` answers "started, not finished" and `send_message` "passed on, not
 done yet". A task whose chat was closed is told as "closed, and nothing shows that it was finished" unless
-it was seen to finish, by the voice or by a tool, and got no message since: the model said of a bare "closed" that the task is done. As the person begins to speak the model gets the ids and states of now, when they changed. Neither
+it was seen to finish, by the voice or by a tool, and got no message since: the model said of a bare "closed" that the task is done. When
+it had finished before such a message, that stands in a sentence of its own ("The earlier work on it was finished"), since the model
+called finished work not done, and the request after it is told as stopped by the close, or with the end that it was seen
+to have before. A question how work went starts nothing: the instructions say so, since the model began a cut-off request anew. As the person begins to speak the model gets the ids and states of now, when they changed. Neither
 that note nor the instructions hold a name: it can be a title that anybody wrote, and what the note
 leads to can come after the person's words. A
 sentence that seems to say that something is finished, with no tool answer or news in the turn and

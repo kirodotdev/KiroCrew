@@ -14,7 +14,7 @@ import os
 import pathlib
 import threading
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from aiohttp import web
@@ -1960,7 +1960,9 @@ async def test_a_crewmate_written_after_the_snapshot_warmed_answers_after_one_re
     await _run_thread_turn(
         state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
     )
-    refreshes.assert_called_once()
+    # The turn's own rescan passes no argument; the off-loop read of the chat's model
+    # (``side_model_pick``) refreshes too, as every off-loop resolve does, with one.
+    assert refreshes.call_args_list.count(call()) == 1
     rows = [r for r in _threads(state, slot)[mid] if r["role"] == "assistant"]
     assert [r["content"] for r in rows] == [_ANSWER]
 
