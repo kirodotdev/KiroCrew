@@ -25,7 +25,7 @@ from session_helpers import _mock_provider_factory, cfg_fixture  # noqa: F401 --
 
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.capabilities import capabilities_for
-from kiro_crew.computer_use import card_control
+from kiro_crew.computer_use import card_control, commit_rule
 from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import render
 from kiro_crew.computer_use import tools as cu_tools
@@ -470,7 +470,6 @@ async def test_an_app_to_open_or_read_is_not_looked_for_among_the_windows(tmp_pa
     "attrs",
     [
         {"sub_session_id": "child-1"},
-        {"native_child_call": True},
         {"mcp_identity_trusted": False},
         {"mcp_server_name": "other-tools"},
         {"backend": ACP_BACKEND_CLAUDE},
@@ -500,10 +499,12 @@ def _click(fake, args: dict, session: str) -> "tuple[bool, str]":
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("helper", [False, True])
 @pytest.mark.parametrize("meanwhile", ["", "read", "other click"])
 async def test_an_allowed_click_acts_on_the_reading_its_card_named_and_on_no_other(
-    tmp_path, home, keystone, fake_backend, meanwhile  # noqa: F811
+    tmp_path, home, keystone, fake_backend, meanwhile, helper  # noqa: F811
 ):
+    """Also a click of a sub-agent in the chat's own session, whose readings are the chat's."""
     _enable(keystone)
     args = _files("dashboard:probe")
     cu_index.reset_shared_index()
@@ -518,22 +519,21 @@ async def test_an_allowed_click_acts_on_the_reading_its_card_named_and_on_no_oth
             assert _click(fake_backend, {**args, "click_count": 2}, session)[0]
         ran.extend(_click(fake_backend, args, session) for _ in range(2))
 
-    meta, _session = await _card(tmp_path, args, prime=_files, on_yes=on_yes)
+    meta, _session = await _card(
+        tmp_path, args, prime=_files, on_yes=on_yes, native_child_call=helper
+    )
     assert meta["computer_control"] and meta["computer_app"] == args["app"]
     (clicked, text), (again, _text) = ran
     assert clicked is not bool(meanwhile)
-    assert ("read again after the person was asked" in text) is bool(meanwhile)
+    assert ("read again while this call waited" in text) is bool(meanwhile)
     # Refused once, with the window as it is now.
     assert clicked or meta["computer_control"] in text.split("Nothing was done.")[1]
     assert again
 
 
-@pytest.mark.parametrize("by", ["trust", "yolo", "a grant", "approve for me"])
-def test_a_click_that_needs_no_card_runs_once_though_one_just_like_it_never_came(
-    home, keystone, fake_backend, monkeypatch, by  # noqa: F811
-):
-    """A stop passed an allowed click. The chat goes on without cards and clicks the same: the
-    person is not stuck, and of that click and the late one only one presses."""
+def _turn_without_a_card(monkeypatch, by: str, calls: list, approve) -> None:
+    """A turn of ``dashboard:chat-1`` whose *calls*, each a tool with its arguments, *by* answers.
+    *approve* gets each yes, and the next call is judged only then."""
     from turn_harness import Do, SlotSpec, TurnScript, run_turn
 
     from kiro_crew.acp.types import (
@@ -544,23 +544,51 @@ def test_a_click_that_needs_no_card_runs_once_though_one_just_like_it_never_came
     )
     from kiro_crew.hooks import HookManager, HooksConfig
 
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.approve_for_me.owner_allows", lambda *_a: by == "approve for me"
-    )
+    judged = by.endswith("approve for me")
+    monkeypatch.setattr("kiro_crew.dashboard.approve_for_me.owner_allows", lambda *_a: judged)
     monkeypatch.setattr("kiro_crew.agent_sdk.kas_approve_for_me.engine_supported", lambda: True)
     monkeypatch.setattr("kiro_crew.platform.governance.confirm_tools_unknown_now", lambda: False)
+
+    def prepare(ctx) -> None:
+        named = [f"@kirocrew-computer/{tool}" for tool, _args in calls]
+        grants = named if by.startswith("a grant") else []
+        hooks = HookManager(HooksConfig(auto_approve_tools=grants))
+        ctx.state.context_builder = SimpleNamespace(hooks=hooks)
+        ctx.provider.capabilities = capabilities_for(ACP_BACKEND_KAS)
+        ctx.provider.approve_tool = approve
+
+    asked = [
+        AcpEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            request_id=f"req-{at}",
+            title=f"@kirocrew-computer/{tool}",
+            tool_name=tool,
+            mcp_server_name="kirocrew-computer",
+            raw_tool_params=args,
+            raw_params_trusted=True,
+            mcp_identity_trusted=True,
+            shell_classified=True,
+            kas_auto_approval="classifier" if by == "approve for me" else "",
+        )
+        for at, (tool, args) in enumerate(calls)
+    ]
+    done = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
+    script = TurnScript(events=[Do(prepare), *asked, done])
+    record = asyncio.run(run_turn(script, slot=SlotSpec(trust=by == "trust", yolo=by == "yolo")))
+    assert not record.approval_cards
+
+
+@pytest.mark.parametrize("by", ["trust", "yolo", "a grant", "approve for me"])
+def test_a_click_that_needs_no_card_runs_once_though_one_just_like_it_never_came(
+    home, keystone, fake_backend, monkeypatch, by  # noqa: F811
+):
+    """A stop passed an allowed click. The chat goes on without cards and clicks the same: the
+    person is not stuck, and of that click and the late one only one presses."""
     _enable(keystone)
     session, ran = "dashboard:chat-1", []
     args = _files(session)
     card_control.hold(session, CLICK, args, _walk(1))
     _end_turn(session)
-
-    def prepare(ctx) -> None:
-        grants = [f"@kirocrew-computer/{CLICK}"] if by == "a grant" else []
-        hooks = HookManager(HooksConfig(auto_approve_tools=grants))
-        ctx.state.context_builder = SimpleNamespace(hooks=hooks)
-        ctx.provider.capabilities = capabilities_for(ACP_BACKEND_KAS)
-        ctx.provider.approve_tool = approve
 
     async def approve(_request, **_waivers) -> bool:
         # Nothing tells the two apart, so this is each order of them: the late one comes before
@@ -569,24 +597,236 @@ def test_a_click_that_needs_no_card_runs_once_though_one_just_like_it_never_came
         return True
 
     assert not _click(fake_backend, args, session)[0]
-    call = AcpEvent(
-        kind=EVENT_PERMISSION_REQUEST,
-        request_id="req-1",
-        title=f"@kirocrew-computer/{CLICK}",
-        tool_name=CLICK,
-        mcp_server_name="kirocrew-computer",
-        raw_tool_params=args,
-        raw_params_trusted=True,
-        mcp_identity_trusted=True,
-        shell_classified=True,
-        kas_auto_approval="classifier" if by == "approve for me" else "",
-    )
-    done = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
-    script = TurnScript(events=[Do(prepare), call, done])
-    record = asyncio.run(run_turn(script, slot=SlotSpec(trust=by == "trust", yolo=by == "yolo")))
-    assert not record.approval_cards
+    _turn_without_a_card(monkeypatch, by, [(CLICK, args)], approve)
     assert [clicked for clicked, _text in ran] == [True, False]
     assert "allowed in an earlier turn" in ran[1][1]
+
+
+@pytest.mark.parametrize("by", ["approve for me", "a grant in approve for me"])
+@pytest.mark.parametrize(
+    ("tool", "more", "meanwhile"),
+    [
+        (CLICK, {"element_index": 1}, ""),
+        (CLICK, {"element_index": 1}, "read"),
+        (CLICK, {"element_index": 1}, "first read"),
+        (CLICK, {}, ""),
+        (CLICK, {}, "read"),
+        (CLICK, {}, "first read"),
+        (CLICK, {}, "gone"),
+        ("computer_press_key", {"element_index": 1, "key": "space"}, ""),
+        ("computer_press_key", {"element_index": 1, "key": "Return"}, "read"),
+        ("computer_press_key", {"element_index": 1, "key": "space"}, "read"),
+        ("computer_perform_action", {"element_index": 1, "action": "AXPress"}, ""),
+        ("computer_perform_action", {"element_index": 1, "action": "AXPress"}, "read"),
+    ],
+)
+def test_a_press_that_asks_nobody_runs_only_in_the_reading_that_says_so(
+    home, keystone, fake_backend, monkeypatch, by, tool, more, meanwhile  # noqa: F811
+):
+    """Another call reads the window again before it runs, and Delete is where Preview was."""
+    from kiro_crew.testing import fake_computer_use as fakes
+
+    def shows(name: str) -> None:
+        button = fakes.FakeNode(
+            role="AXButton",
+            title=name,
+            actions=("AXPress",),
+            frame=(10.0, 10.0, 80.0, 40.0),
+            focused=True,
+        )
+        fake_backend.trees[fakes.FAKE_FILES_APP.key] = replace(
+            fake_backend.trees[fakes.FAKE_FILES_APP.key], children=(button,)
+        )
+        cu_tools.dispatch_tool("computer_get_state", {"app": "Files"}, session_key=session)
+
+    _enable(keystone)
+    session, ran = "dashboard:chat-1", []
+    shows("Preview")
+    ((_s, window),) = cu_index.get_shared_index().keys
+    snap = cu_index.get_shared_index().held(window, session_key=session)
+    if meanwhile == "first read":
+        cu_index.reset_shared_index()
+    x, y, *_size = fakes.FAKE_WINDOW_BOUNDS
+    args = {"app": snap.app.name, **(more or {"x": x + 20, "y": y + 20})}
+
+    async def approve(_request, **_waivers) -> bool:
+        if meanwhile == "gone":
+            cu_index.get_shared_index().invalidate(window, session_key=session)
+        elif meanwhile:
+            shows("Delete")
+        fake_backend.calls.clear()
+        allowed = _release(session, tool, args)
+        text = cu_tools.dispatch_tool(tool, args, session_key=session, allowed=allowed)
+        did = {name for name, _ in fake_backend.calls}
+        ran.append((bool(did & {"click", "press_key", "perform_action"}), text))
+        return True
+
+    _turn_without_a_card(monkeypatch, by, [(tool, args)], approve)
+    ((pressed, text),) = ran
+    assert pressed is not bool(meanwhile), text
+    assert ("read again while this call waited" in text) is bool(meanwhile)
+    if meanwhile in ("read", "first read"):
+        # The agent is shown the window as it is now, and this press asks there.
+        assert "Delete" in text.split("Nothing was done.")[1]
+        assert commit_rule.commits(session, tool, args)
+
+
+def _node(role: str, name: str, **more):
+    from kiro_crew.testing import fake_computer_use as fakes
+
+    return fakes.FakeNode(role=role, title=name, **more)
+
+
+def _named_button(name: str, **more):
+    return _node("AXButton", name, actions=("AXPress",), frame=(10.0, 10.0, 80.0, 40.0), **more)
+
+
+def _field(name: str, **more):
+    return _node("AXTextField", name, actions=("AXPress",), traits=("editable",), **more)
+
+
+def _one_message(monkeypatch, fake, by: str, windows: list, calls: list) -> "list[tuple]":
+    """Whether each of *calls* pressed, and its reply. They are of one message: the engine asks for
+    the next one as soon as the one before is answered, so all are judged by the first of
+    *windows*. Each press that runs makes the window the next one of these."""
+    from kiro_crew.testing import fake_computer_use as fakes
+
+    session, ran, waiting, left = "dashboard:chat-1", [], list(calls), list(windows)
+
+    def shows_next() -> None:
+        if left:
+            files = fakes.FAKE_FILES_APP.key
+            fake.trees[files] = replace(fake.trees[files], children=tuple(left.pop(0)))
+
+    for verb in ("click", "press_key", "perform_action"):
+
+        def act(*args, _verb=getattr(fake, verb), **kwargs):
+            done = _verb(*args, **kwargs)
+            shows_next()
+            return done
+
+        monkeypatch.setattr(fake, verb, act)
+    shows_next()
+    cu_tools.dispatch_tool("computer_get_state", {"app": "Files"}, session_key=session)
+
+    async def approve(_request, **_waivers) -> bool:
+        waiting.pop()
+        for tool, args in calls if not waiting else ():
+            fake.calls.clear()
+            allowed = _release(session, tool, args)
+            text = cu_tools.dispatch_tool(tool, args, session_key=session, allowed=allowed)
+            did = {name for name, _ in fake.calls}
+            pressed = did & {"click", "press_key", "perform_action"}
+            assert not (pressed and text.startswith("Error:")), text
+            ran.append((bool(pressed), text))
+        return True
+
+    _turn_without_a_card(monkeypatch, by, calls, approve)
+    assert len(ran) == len(calls)
+    return ran
+
+
+def _at(number: int, **more) -> dict:
+    return {"app": "Files", "element_index": number, **more}
+
+
+def _point() -> dict:
+    from kiro_crew.testing.fake_computer_use import FAKE_WINDOW_BOUNDS
+
+    x, y, *_size = FAKE_WINDOW_BOUNDS
+    return {"app": "Files", "x": x + 20, "y": y + 20}
+
+
+KEY = "computer_press_key"
+
+
+@pytest.mark.parametrize("by", ["approve for me", "a grant in approve for me"])
+@pytest.mark.parametrize(
+    ("windows", "calls"),
+    [
+        # The same button twice.
+        ([[_named_button("Next")]], [(CLICK, _at(1))] * 2),
+        ([[_named_button("Next")]], [(CLICK, _point())] * 2),
+        ([[_named_button("Next")]], [("computer_perform_action", _at(1, action="AXPress"))] * 2),
+        # Two controls of one window, whose rows move apart but keep their numbers.
+        (
+            [[_named_button("Preview"), _field("Search")]],
+            [(CLICK, _at(1)), (CLICK, _at(2))],
+        ),
+        # One key, three times.
+        ([[_node("AXTable", "Files", focused=True)]], [(KEY, _at(1, key="Down"))] * 3),
+        # A click in a search field, which takes the focus, and Return there.
+        (
+            [
+                [_field("Search"), _node("AXTable", "Files", focused=True)],
+                [_field("Search", focused=True), _node("AXTable", "Files")],
+            ],
+            [(CLICK, _at(1)), (KEY, _at(1, key="Return"))],
+        ),
+    ],
+)
+def test_every_press_of_one_message_runs_while_its_control_is_the_same(
+    home, keystone, fake_backend, monkeypatch, by, windows, calls  # noqa: F811
+):
+    _enable(keystone)
+    ran = _one_message(monkeypatch, fake_backend, by, windows, calls)
+    assert [pressed for pressed, _text in ran] == [True] * len(calls), ran[-1][1]
+
+
+@pytest.mark.parametrize("by", ["approve for me", "a grant in approve for me"])
+@pytest.mark.parametrize(
+    ("then", "second"),
+    [
+        # Its number is Delete's now, or another harmless control's, or nothing's.
+        ([_named_button("Delete")], (CLICK, _at(1))),
+        ([_named_button("Next")], (CLICK, _at(1))),
+        ([_node("AXGroup", "Preview")], (CLICK, _at(1))),
+        ([], (CLICK, _at(1))),
+        # So is the point.
+        ([_named_button("Delete")], (CLICK, _point())),
+        # The focus is on Send now, at the number of the key or at another one.
+        ([_named_button("Send", focused=True)], (KEY, _at(1, key="Return"))),
+        ([_named_button("Send", focused=True)], (KEY, _at(1, key="space"))),
+        (
+            [_named_button("Preview"), _field("Search"), _named_button("Send", focused=True)],
+            (KEY, _at(2, key="Return")),
+        ),
+        # The focus is where it was, but the key's own number is another field's now, or a list's.
+        (
+            [_named_button("Preview", focused=True), _field("Notes")],
+            (KEY, _at(2, key="BackSpace")),
+        ),
+        (
+            [_named_button("Preview", focused=True), _node("AXList", "Suggestions")],
+            (KEY, _at(2, key="Return")),
+        ),
+        # The control is the same, but Return in it sends now.
+        ([_named_button("Preview"), _field("Message", focused=True)], (KEY, _at(2, key="Return"))),
+    ],
+)
+def test_a_later_press_of_one_message_that_would_commit_by_then_is_refused(
+    home, keystone, fake_backend, monkeypatch, by, then, second  # noqa: F811
+):
+    _enable(keystone)
+    before = [_named_button("Preview", focused=True), _field("Search")]
+    ran = _one_message(monkeypatch, fake_backend, by, [before, then], [(CLICK, _at(1)), second])
+    (first, _text), (pressed, text) = ran
+    assert first and not pressed, text
+    # Nothing is pressed, and the agent is shown the window as it is now.
+    assert "read again while this call waited" in text
+    assert all(node.title in text.split("Nothing was done.")[1] for node in then)
+
+
+def test_a_press_with_no_room_to_hold_it_asks(monkeypatch):
+    _read(CANCEL)
+    seen = commit_rule.judged("s", CLICK, ARGS)
+    assert seen and len(seen.controls) == 1 and not commit_rule.commits("s", CLICK, ARGS)
+    assert commit_rule.judged("s", CLICK, {**ARGS, "mouse_button": "right"}) is None
+    event = SimpleNamespace(tool_name=CLICK)
+    monkeypatch.setattr(computer_card, "_call", lambda _event: ARGS)
+    assert computer_card._commits(event, "s") == (False, seen)
+    monkeypatch.setattr(card_control, "MAX_WAITING", 0)
+    assert computer_card._commits(event, "s") == (True, None)
 
 
 @pytest.mark.asyncio
@@ -595,7 +835,9 @@ def test_a_click_that_needs_no_card_runs_once_though_one_just_like_it_never_came
     [
         (ARGS, {}, True, 1),
         (ARGS, {}, False, 0),
+        (ARGS, {"native_child_call": True}, True, 1),
         (ARGS, {"sub_session_id": "helper"}, True, 0),
+        (ARGS, {"sub_session_id": "helper", "native_child_call": True}, True, 0),
         ({**ARGS, "element_index": 5}, {}, True, 0),
         ({"element_index": "x"}, {}, True, 0),
     ],
@@ -650,7 +892,7 @@ async def test_a_call_keeps_its_reading_when_its_turn_ends_before_a_worker_takes
     )
     fake_backend.calls.clear()
     text = json.loads((await route.api_computer_use_invoke(request)).body)["text"]
-    assert ("read again after the person was asked" in text) is read_since
+    assert ("read again while this call waited" in text) is read_since
     assert ("click" in [name for name, _ in fake_backend.calls]) is not read_since
 
 
@@ -668,7 +910,7 @@ def test_a_number_of_a_reading_that_ran_out_is_for_no_newer_one(
     card_control.hold("s", CLICK, args, named.readings)
     _files("s")
     clicked, text = _click(fake_backend, args, "s")
-    assert not clicked and "read again after the person was asked" in text
+    assert not clicked and "read again while this call waited" in text
 
 
 @pytest.mark.parametrize("gone", [True, False])

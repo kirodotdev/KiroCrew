@@ -1,5 +1,6 @@
 ---
 title: Keep a slash-command name a saved workflow gave up by renaming bound to that workflow
+summary: "Nothing built; it changes no code. Verified at `6a61c8465f`: `_update_unlocked` in `src/kiro_crew/workflows/library.py` overwrites `slug` on a rename and keeps no former value, and `_unique_slug` skips the refs in `_taken_refs` (live ids and slugs plus the refs removed records reserve), none of which is a slug a rename gave up. Proposes a `former_slugs` list on each record, added to `_refs` so slug allocation counts it as taken and removal reserves it, with `/workflow <former slug>` reaching the renamed workflow. Tracks [#23680](https://github.com/kirodotdev/KiroCrew/issues/23680). It amends `rfc-workflow-library-removal.md` WFL16 and its lookup order in its own document, so that implemented document is not edited."
 status: draft
 author: kirocrew agent session, directed by jeeshofone
 created: 2026-11-02

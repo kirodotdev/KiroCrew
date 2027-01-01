@@ -6762,7 +6762,7 @@
       "limit_range": "Saisissez un nombre entier compris entre {{min}} et {{max}}.",
       "limit_range_duration": "Saisis un nombre entier compris entre {{min}} et {{max}} ({{duration}}).",
       "maximum_agent_turns": "Nombre maximal de tours d’agent",
-      "maximum_provider_errors": "Nombre maximal d’erreurs du fournisseur",
+      "maximum_provider_errors": "Lectures en échec avant d’abandonner une pull request supplémentaire",
       "maximum_runtime": "Durée maximale en secondes",
       "maximum_tokens": "Nombre maximal de jetons",
       "monitor_status": "État du moniteur : {{status}}",

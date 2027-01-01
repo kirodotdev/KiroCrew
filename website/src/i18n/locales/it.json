@@ -6762,7 +6762,7 @@
       "limit_range": "Inserisci un numero intero compreso tra {{min}} e {{max}}.",
       "limit_range_duration": "Inserisci un numero intero compreso tra {{min}} e {{max}} ({{duration}}).",
       "maximum_agent_turns": "Turni massimi dell’agente",
-      "maximum_provider_errors": "Errori massimi del provider",
+      "maximum_provider_errors": "Letture non riuscite prima di escludere una pull request aggiuntiva",
       "maximum_runtime": "Durata massima in secondi",
       "maximum_tokens": "Token massimi",
       "monitor_status": "Stato del monitor: {{status}}",

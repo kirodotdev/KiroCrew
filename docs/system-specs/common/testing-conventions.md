@@ -2715,7 +2715,8 @@ measures, never above.
   prefix-free). MEASURED by replaying one Windows shard's file list with a probe on
   every `os.mkdir` of a per-test home: this thread was the only off-main-thread
   creator of a home that was not the running test's own. The rootdir teardown hook
-  joins it (`_join_telemetry_consent_worker`, bounded by `_EXECUTOR_JOIN_SECS`) beside
+  waits until it is over, by its in-flight flag (`_join_telemetry_consent_worker`,
+  bounded by `_EXECUTOR_JOIN_SECS`), beside
   the receipt-worker join, and fails the test that left one wedged past the bound.
   The first rule closes the rest: `_schedule_consent_check_locked` resolves the home
   and the thread runs through `config.paths.run_with_data_home` (and
@@ -2734,7 +2735,8 @@ measures, never above.
   `unittest.TestCase`, the same pin is `pytest.MonkeyPatch()` with its `undo` in
   `addCleanup`; it restores with one write.
   When you see a per-test directory appear with no test writing it, list the threads
-  first: `threading.enumerate()` names the lazy resolver, the filesystem never will.
+  first: `threading.enumerate()` names the lazy resolver (`sys._current_frames()` shows
+  one that `_thread` started, as this worker), the filesystem never will.
 
 - **A cwd-relative default in a constructor is a write into the checkout.**
   `TaskRunner(work_dir=None)` falls back to `Path.cwd()`, which under pytest is the repo
@@ -5196,6 +5198,17 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   job resolves the data home when it runs, so a batch still in flight lands in the
   next test's home (read there as a duplicate append). A test whose subject is the
   records rather than their durability takes the fsync out with `unsync_appends`.
+- **A wait that spans a real chat turn is a wait on the disk.** A turn fsyncs several
+  times before its prompt reaches the provider (transcript saves, event log appends),
+  each off the loop, so `async_wait_until` polls normally while nothing is hung.
+  `test_a_message_waits_while_its_connection_cannot_be_read[roster]` waits on 3 fsyncs
+  in a row between releasing one turn and the next queued prompt, and timed out at 60 s
+  on a Linux runner whose log showed one save holding the transcript lock for 27 s.
+  Pricing each fsync at 22 s after the release reproduces it, with the default wait
+  kept at 60 s and `--timeout` raised. A shared fixture that drives real
+  turns and is not about durability stubs the sync
+  (`monkeypatch.setattr(os, "fsync", lambda _fd: None)`, as `desk` in
+  `test/webhook_connection_helpers.py` does). A longer timeout only moves the ceiling.
 - **With Defender on, repeated opens of a growing file can dominate test setup, so set
   up big files in one write.** `test_crew_api_chat_list_events.py::test_a_first_start_with_many_chats_keeps_a_recent_cursor_and_happens_once`
   filled an event stream to near 8 MiB with some 35,000 announces; each one opens the

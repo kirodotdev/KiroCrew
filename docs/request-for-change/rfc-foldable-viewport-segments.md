@@ -1,5 +1,6 @@
 ---
 title: Fold-aware dashboard layout from the Viewport Segments and Device Posture APIs
+summary: "Nothing built. Verified at `c193ffce9e`: nothing under `website/src/` reads `device-posture`, `navigator.devicePosture`, `viewport-segment` or `window.viewport`; `Modal.tsx` and `ui/dialog.tsx` centre on the viewport and `SideSheet.tsx` pins to the right edge with a caller width. Phase 0's probe readings and test table are in the document; split view was not reached on the simulator and is unmeasured."
 status: draft
 author: jeeshofone
 created: 2026-11-03

@@ -1,5 +1,6 @@
 ---
 title: Defer MCP tools on KAS for an agent whose spec grants no Tool Search loader
+summary: "Accepted 2026-12-17 by maintainer bolichen97 in [the sign-off on #54870](https://github.com/kirodotdev/KiroCrew/pull/54870). Nothing built: [#51114](https://github.com/kirodotdev/KiroCrew/pull/51114) is open, not merged. Answers [#49320](https://github.com/kirodotdev/KiroCrew/issues/49320); maintainer buluoray (owner decision 2026-12-09) answered its questions in [this comment](https://github.com/kirodotdev/KiroCrew/pull/49321#issuecomment-7742725858). Verified at `41fc0c77648`: on KAS, a spec that grants no `tool_search` loader has every MCP tool it can call put on `toolSearch.neverDefer` (`loaderless_never_defer_ids` in `src/kiro_crew/agent_sdk/tool_search.py`, called from `src/kiro_crew/acp/runtime_spawn_launch.py`), although the KAS 3.9.0 engine gives every agent its loader tools unless `excludedTools` removes them. Proposes letting those tools defer unless the spec removes the engine's loader, keeping one-by-one picks, `mcp_server_wait` and Connection servers loaded. Carries an engine test run against KAS 3.9.0."
 status: accepted
 author: buluoray
 created: 2026-12-08

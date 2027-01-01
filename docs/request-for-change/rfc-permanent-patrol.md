@@ -1,5 +1,6 @@
 ---
 title: A loop the model arms picks no cycle cap; it ends itself with one final report
+summary: "Shipped in [#33385](https://github.com/kirodotdev/KiroCrew/pull/33385) (`57a1996a63`): a gated `monitor_start` has no default cycle cap, its runtime defaults to `monitoring.max_runtime_secs`, and work-ledger patrols take no bound from the model. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: kirocrew agent session, directed by iamwhatever
 created: 2026-11-08

@@ -1,5 +1,6 @@
 ---
 title: Git branch switcher -- switch the project's checked-out branch from the dashboard, refused while an agent works in the repository
+summary: "Nothing built. Verified at `1a7190c711`: no route under `src/` switches a branch (`GET /api/project/git` in `dashboard/file_api/project_dirs.py` only reads `.git/HEAD`, and the status and log routes in `dashboard/file_api/git_panel.py` are read-only), the composer chip's branch segment copies the name (`CopyBranchButton` in `website/src/components/ChatInput.tsx`), and nothing records which agent work runs in which repository. Proposes a branch picker in the Git panel header and the composer chip, `GET /api/project/git/branches` and an owner-only `POST /api/project/git/switch` on the `POST /api/worktree/create` boundary, refused while any chat turn, linked-channel turn, sub-agent, workflow step or ACP prompt in flight works in the repository, ending no session, in four phases. The implementation is [#23102](https://github.com/kirodotdev/KiroCrew/pull/23102), a draft until this document is accepted. Tracks [#22670](https://github.com/kirodotdev/KiroCrew/issues/22670)."
 status: draft
 author: inariku, with Kiro Crew
 created: 2026-10-24

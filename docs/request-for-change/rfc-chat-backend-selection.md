@@ -1,5 +1,6 @@
 ---
 title: Per-chat backend selection — a dashboard chat picks the harness it runs on
+summary: "Nothing yet. Acceptance requested from a maintainer; the status flips to `accepted` when one records it here. Verified at `c4c51aac52`: a dashboard chat slot stores a `model` but no backend, `/api/chat/slots/{slot}/model` in `src/kiro_crew/dashboard/routes/chat.py` has no backend sibling, `mcp_dashboard_session_tools.py` has `session_set_model` but no `session_set_backend`, and `backend_override` reaches `select_provider_backend` only from `spawn_run`. Tracks [#13892](https://github.com/kirodotdev/KiroCrew/issues/13892)."
 status: draft
 author: billygerhard
 created: 2026-10-12

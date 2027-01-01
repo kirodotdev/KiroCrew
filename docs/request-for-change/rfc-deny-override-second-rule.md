@@ -1,5 +1,6 @@
 ---
 title: Deny-rule override -- a command that breaks two overridable rules can reach the second rule's card
+summary: "Nothing built; it changes no code. Answers [#28547](https://github.com/kirodotdev/KiroCrew/issues/28547); a maintainer ruling is requested. Verified at `b6868b211a`: after an allow on a deny-rule override card, `_rejudge_overridden_call` in `dashboard/chat_turn/tool_approval.py` returns only the second rule's refusal text, and `_on_permission_prompt` in `dashboard/chat_turn/permission_prompt.py` refuses the call with `deny_override_still_denied` and stores nothing, so a command that breaks two overridable rules never runs through an override (`test_a_command_breaking_two_overridable_rules_cannot_be_waived`). The document compares a second card on the same request (recommended, capped at two), one card listing every rule, carrying the first waiver to the retry, and keeping the refusal."
 status: draft
 author: JLargent42
 created: 2026-12-01

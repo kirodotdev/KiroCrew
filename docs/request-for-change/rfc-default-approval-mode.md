@@ -1,5 +1,6 @@
 ---
 title: Start a new dashboard chat on the owner's chosen approval mode
+summary: "Phases 2 and 3 built: the owner's start mode is `dashboard.default_approval_mode` (Normal or Reads), seeded at the plain create by `dashboard/chat_default_mode.py`, set from Settings → Chat → Sessions → **Approval Mode for New Chats**, with a one-line notice when the policy keeps a chat on Normal. Accepted for phases 1-3 by maintainer bolichen97 on [#36369](https://github.com/kirodotdev/KiroCrew/pull/36369), signed 2026-11-13 and confirmed 2026-11-24; phase 4 (Trust) accepted by bolichen97 on 2026-12-12 ([#51728](https://github.com/kirodotdev/KiroCrew/issues/51728)) and built as the third value `trust`. Before phase 2 (verified at `0feaa8be90`) a plain dashboard chat always started with `_trust = False` / `_trust_reads = False` (`dashboard/state_parts/slot_turns.py`); crewmate threads and Slack code channels already started on a stored mode through `seed_slot_approval`. Proposes an owner setting, Normal or Reads, stored in the sealed `config.json` and seeded through that same `seed_slot_approval` only for a plain chat the owner opens from the dashboard, so the `approval_modes` ceiling clamps it and a YOLO grant is left alone; Trust only if a maintainer accepts it. Tracks #6812."
 status: partial
 author: RohanK6
 created: 2026-11-12
