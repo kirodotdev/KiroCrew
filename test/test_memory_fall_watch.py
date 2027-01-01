@@ -203,6 +203,18 @@ def test_a_build_taking_back_what_a_compiler_batch_gave_up_signals_nothing() -> 
     assert mfw.levelled_off(later, critical_gb=BIG_HOST[1])
 
 
+def test_compiler_batches_turning_over_with_55_gb_free_signal_nothing() -> None:
+    # A batch exits (60 -> 72 GB), the next grows past where the last one was. The
+    # last 2 s fall 16 GB, but the window lost only 4 GB, so the rate is 2 GB/s and
+    # critical is 25 s away, not the 6 s that 8 GB/s would give.
+    values = [60.0, 60.0, 72.0, 64.0, 56.0, 55.0]
+    assert _first_fall(values, BIG_HOST) is None
+    readings = _series([(float(t), values[t]) for t in range(5)])
+    assert mfw.fall_rate_gb_per_sec(readings) == 2.0
+    # A guard pass that reads the watch at 55 GB finds the fall levelled off.
+    assert mfw.levelled_off(_series([(float(t), values[t]) for t in range(6)]), BIG_HOST[1])
+
+
 def test_levelled_off_needs_a_measured_window_that_stopped_falling() -> None:
     going = _series([(float(t), 50.0 - 3.0 * t) for t in range(6)])  # critical in ~10 s
     assert not mfw.levelled_off(going, critical_gb=6.15)

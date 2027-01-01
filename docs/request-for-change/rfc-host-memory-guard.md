@@ -295,7 +295,10 @@ Three changes make it act before a swapless host thrashes:
      is the faster of the 5 s average and the last 2 s (`RECENT_SECS`), so a
      fall that starts after a flat spell is not averaged down; the last 2 s
      count only when the 5 s window itself falls 0.5 GB/s, so a build that
-     takes back what one compiler batch just gave up is no fall. The next sample
+     takes back what one compiler batch just gave up is no fall. The last 2 s
+     claim no more than the 5 s window lost, so free memory at 60, 72, 64,
+     56 GB reads 2 GB/s, not 8; a fall after a flat spell loses all of it in
+     those 2 s and reads at its full speed. The next sample
      hands the guard the trigger `fall` with the rate, whatever the posture
      reads; `critical` wins over it. At most one `fall` per 5 s
      (`SIGNAL_COOLDOWN_SECS`): the guard pass is single-flight, so the signals
