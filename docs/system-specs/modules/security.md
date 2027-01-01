@@ -1289,7 +1289,10 @@ inode the worker records in that sidecar. The apps' writers skip the same way, o
 (`unchanged_file.already_written`: the same bytes in a regular single-link file, on POSIX of
 this user and with no permission bit beyond what the write would give). A rebuild that changes nothing therefore keeps every
 sealed file leaf's identity (`test/test_rebuild_keeps_pinned_files.py`); one that changes the
-sidecar still refuses a spawn whose pass and pin straddle the write, as the table says. A
+sidecar still refuses a spawn whose pass and pin straddle the write, as the table says. That
+spawn is made once more wherever one refused by a config save is (below): the sidecar is in
+`write_provenance.PUBLISHED_LEAVES` for that, and no save of it is ever recorded, so the seal's
+further tries (below) refuse it too. A
 rebuild must also not RUN for nothing: the profile watch rebuilds when the governance answer
 generation moves, and that generation moves only for a profile snapshot that differs from the
 one it replaces (governance.md, the profile watch). The empty `profiles` directory the first
