@@ -2752,6 +2752,8 @@ else in an update route calls `dep_sync.sync_or_reinstall` or
 
 1. The code goes in: `dep_sync.sync_or_reinstall` into the checkout's venv, or
    the shadow tree the wheel engine builds and verifies beside the running one.
+   A wheel or manifest download that ends before its `Content-Length` fails as
+   `could not fetch <url>`, with the bytes that came, never as a digest mismatch.
    The shadow tree is installed with every optional extra the running tree has
    (each `kiro_crew.extras.REQUIREMENTS` entry whose distributions are all
    installed, as `<wheel>[extra,...]` in the one pip command); a carried extra
