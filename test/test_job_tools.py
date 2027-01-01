@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib
 import json
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -129,7 +130,19 @@ def _served_tools(server: str) -> dict[str, dict[str, Any]]:
     return {tool["name"]: tool for tool in module._list_tools()}
 
 
-def _engine_tokens(*tool_ids: str) -> int:
+def _listed(tool_ids: Iterable[str]) -> dict[str, dict[str, dict[str, Any]]]:
+    """One ``tools/list`` answer for each server *tool_ids* name.
+
+    An answer builds every descriptor, so asking once per tool multiplies that
+    cost by the tool count.
+    """
+    servers = sorted({tool_id.partition("::")[0] for tool_id in tool_ids})
+    return {server: _served_tools(server) for server in servers}
+
+
+def _engine_tokens(
+    listed: dict[str, dict[str, dict[str, Any]]], tool_ids: Iterable[str]
+) -> int:
     """The listed tools' cost, computed the way the engine reports it.
 
     KAS's context breakdown counts a tool on the model's tool list as
@@ -138,17 +151,11 @@ def _engine_tokens(*tool_ids: str) -> int:
     JSON. The same sum over an agent's row reproduces the ``tools.mcp.tokens`` a
     live session reports to within six tokens on every row measured, with no
     engine running.
-
-    Each server is listed once per call: a ``tools/list`` answer builds every
-    descriptor, so asking for it per tool multiplies that cost by the tool count.
     """
-    served: dict[str, dict[str, dict[str, Any]]] = {}
     cost = 0
     for tool_id in tool_ids:
         server, _, name = tool_id.partition("::")
-        if server not in served:
-            served[server] = _served_tools(server)
-        cost += _schema_tokens(tool_id, served[server][name])
+        cost += _schema_tokens(tool_id, listed[server][name])
     return cost
 
 
@@ -169,10 +176,11 @@ def test_every_row_is_a_shipped_agent():
 
 @pytest.mark.parametrize("agent_name", sorted(JOB_TOOLS))
 def test_every_declared_tool_is_served_by_its_server(agent_name):
+    listed = _listed(JOB_TOOLS[agent_name])
     for tool_id in JOB_TOOLS[agent_name]:
         server, sep, name = tool_id.partition("::")
         assert sep and name, tool_id
-        assert name in _served_tools(server), f"{tool_id} is not a tool {server} serves"
+        assert name in listed[server], f"{tool_id} is not a tool {server} serves"
 
 
 @pytest.mark.parametrize("agent_name", sorted(JOB_TOOLS))
@@ -193,7 +201,7 @@ def test_every_row_has_a_budget_and_no_budget_is_orphaned():
 def test_each_row_fits_its_budget(agent_name):
     """A row's tools ride in every request of that agent, so a tool may join one
     (or a description may grow) only while the row still fits its budget."""
-    cost = _engine_tokens(*JOB_TOOLS[agent_name])
+    cost = _engine_tokens(_listed(JOB_TOOLS[agent_name]), JOB_TOOLS[agent_name])
     assert cost <= JOB_TOOL_BUDGETS[agent_name], (
         f"{agent_name}: its job tools cost {cost} schema tokens per request, "
         f"over its budget of {JOB_TOOL_BUDGETS[agent_name]}"
@@ -213,10 +221,11 @@ CUSTOM_AGENT_JOB_TOOL_BUDGET = 3_050
 
 
 def test_the_custom_agent_row_fits_its_budget():
+    listed = _listed(CUSTOM_AGENT_JOB_TOOLS)
     for tool_id in CUSTOM_AGENT_JOB_TOOLS:
         server, _, name = tool_id.partition("::")
-        assert name in _served_tools(server), f"{tool_id} is not a tool {server} serves"
-    cost = _engine_tokens(*CUSTOM_AGENT_JOB_TOOLS)
+        assert name in listed[server], f"{tool_id} is not a tool {server} serves"
+    cost = _engine_tokens(listed, CUSTOM_AGENT_JOB_TOOLS)
     assert cost <= CUSTOM_AGENT_JOB_TOOL_BUDGET, (
         f"a custom agent's job tools cost {cost} schema tokens per request, "
         f"over its budget of {CUSTOM_AGENT_JOB_TOOL_BUDGET}"
@@ -233,11 +242,12 @@ BOT_CONDUCTING_WORKER_JOB_TOOL_BUDGET = 9_500
 def test_the_bot_conducting_worker_row_fits_its_budget():
     from kiro_crew.agent_sdk.tool_search import BOT_CONDUCTING_WORKER_JOB_TOOLS
 
+    listed = _listed(BOT_CONDUCTING_WORKER_JOB_TOOLS)
     for tool_id in BOT_CONDUCTING_WORKER_JOB_TOOLS:
         server, _, name = tool_id.partition("::")
-        assert name in _served_tools(server), f"{tool_id} is not a tool {server} serves"
+        assert name in listed[server], f"{tool_id} is not a tool {server} serves"
     assert len(set(BOT_CONDUCTING_WORKER_JOB_TOOLS)) == len(BOT_CONDUCTING_WORKER_JOB_TOOLS)
-    cost = _engine_tokens(*BOT_CONDUCTING_WORKER_JOB_TOOLS)
+    cost = _engine_tokens(listed, BOT_CONDUCTING_WORKER_JOB_TOOLS)
     assert cost <= BOT_CONDUCTING_WORKER_JOB_TOOL_BUDGET, (
         f"a Bot's conducting worker's job tools cost {cost} schema tokens per request, "
         f"over its budget of {BOT_CONDUCTING_WORKER_JOB_TOOL_BUDGET}"
@@ -299,7 +309,10 @@ def test_every_conductor_lists_monitor_start(agent_name):
 def test_no_budget_is_wide_enough_to_hold_a_whole_server():
     """The budget is what stops a row from becoming "defer nothing"."""
     smallest_server = min(
-        _engine_tokens(*(f"{server}::{name}" for name in _served_tools(server)))
+        sum(
+            _schema_tokens(f"{server}::{name}", tool)
+            for name, tool in _served_tools(server).items()
+        )
         for server in ("kirocrew-core", "kirocrew-dashboard")
     )
     assert max(JOB_TOOL_BUDGETS.values()) < smallest_server

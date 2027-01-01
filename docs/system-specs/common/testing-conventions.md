@@ -7227,7 +7227,10 @@ pays that once per tool.
 
 ```python
 # Wrong: one full tools/list for every tool in the sum
-cost = sum(_engine_tokens(f"{server}::{name}") for name in _served_tools(server))
+cost = sum(
+    _schema_tokens(f"{server}::{name}", _served_tools(server)[name])
+    for name in _served_tools(server)
+)
 
 # Right: one tools/list, then read each descriptor from it
 cost = sum(_schema_tokens(f"{server}::{name}", tool) for name, tool in _served_tools(server).items())
@@ -7238,7 +7241,9 @@ cost = sum(_schema_tokens(f"{server}::{name}", tool) for name, tool in _served_t
 Product code that walks until a window settles runs until its time is up when the
 staged tree stays the same, and a test that sends hundreds of actions pays that
 for each. Set the wait's length to zero in the test that only reads the outcome;
-the tests of the wait itself keep the real one.
+the tests of the wait itself keep the real one. For a test that is about the
+deadline, see [Production deadlines are not test
+boundaries](#production-deadlines-are-not-test-boundaries).
 
 ```python
 # Wrong: 210 calls, each polling an unchanging fake tree for WAIT_SECS
