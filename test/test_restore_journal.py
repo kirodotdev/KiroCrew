@@ -274,10 +274,10 @@ class TestDurabilityAndRetry:
             raise OSError(errno.ENOSPC, "full")
 
         journal = RestoreJournal(tmp_path)
-        monkeypatch.setattr(restore_journal, "atomic_write", boom)
-        with pytest.raises(OSError):
-            journal.begin(RUN, MANIFEST)
-        monkeypatch.undo()
+        with monkeypatch.context() as mp:
+            mp.setattr(restore_journal, "atomic_write", boom)
+            with pytest.raises(OSError):
+                journal.begin(RUN, MANIFEST)
         journal.begin(RUN, MANIFEST)  # lock was released; a retry starts the run
         assert json.loads((tmp_path / "restore-journal.json").read_text())["runId"] == RUN
 

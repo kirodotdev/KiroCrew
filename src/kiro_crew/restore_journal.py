@@ -84,6 +84,9 @@ class RestoreJournal:
             text = self._path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return None
+        except UnicodeDecodeError:
+            # Treat invalid UTF-8 as malformed journal content, not an I/O error.
+            return None
         try:
             doc = json.loads(text)
         except ValueError:
@@ -193,6 +196,11 @@ def _split_rel(rel: str) -> tuple[str, ...]:
         or win.root
     ):
         raise ValueError(f"restored path is not inside the data home: {rel!r}")
+    # Reject paths that could overwrite the restore journal or lock.
+    # Compare case-insensitively for Windows compatibility.
+    first_part_lower = posix.parts[0].lower() if posix.parts else ""
+    if first_part_lower in (JOURNAL_FILENAME.lower(), LOCK_FILENAME.lower()):
+        raise ValueError(f"restored path would overwrite restore metadata: {rel!r}")
     return posix.parts
 
 
