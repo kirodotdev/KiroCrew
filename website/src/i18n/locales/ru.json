@@ -21879,6 +21879,7 @@
       "roster_load_failed": "Не удалось загрузить твоих Bot.",
       "roster_load_failed_ask": "Спросить {{productName}} об этом (откроется чат)",
       "roster_load_retry": "Попробовать снова",
+      "roster_refresh_failed": "Не удалось обновить твоих Bot. Это последний загруженный список.",
       "search_members": "Поиск Bot...",
       "add_member": "Новый Bot",
       "import_from_file": "Импорт из файла",

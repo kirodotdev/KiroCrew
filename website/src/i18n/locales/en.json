@@ -6201,6 +6201,7 @@
       "filter_status_patrolling": "Scheduled check-ins",
       "filter_status_patrolling_description": "Bots that run automatically on a schedule",
       "roster_load_failed": "Could not load your bots.",
+      "roster_refresh_failed": "Couldn't refresh your bots. This is the last list loaded.",
       "search_members": "Search bots…",
       "add_member": "New bot",
       "slug_collision": "This bot shares its short name with “{{name}}”, whose chat already uses it. Renaming keeps the short name, so delete “{{self}}” and create it again under a name with a different short name. Keep “{{name}}”.",

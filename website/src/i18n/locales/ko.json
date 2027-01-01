@@ -20418,6 +20418,7 @@
       "roster_load_failed": "Bot을 불러오지 못했습니다.",
       "roster_load_failed_ask": "{{productName}}에게 문의(채팅이 열립니다)",
       "roster_load_retry": "다시 시도",
+      "roster_refresh_failed": "Bot을 새로 고치지 못했습니다. 마지막으로 불러온 목록입니다.",
       "search_members": "Bot 검색…",
       "add_member": "새 Bot",
       "import_from_file": "파일에서 가져오기",

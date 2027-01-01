@@ -20905,6 +20905,7 @@
       "roster_load_failed": "Deine Bots konnten nicht geladen werden.",
       "roster_load_failed_ask": "{{productName}} dazu fragen (öffnet einen Chat)",
       "roster_load_retry": "Noch einmal versuchen",
+      "roster_refresh_failed": "Deine Bots konnten nicht aktualisiert werden. Das ist die zuletzt geladene Liste.",
       "search_members": "Bots suchen…",
       "add_member": "Neuer Bot",
       "import_from_file": "Aus Datei importieren",

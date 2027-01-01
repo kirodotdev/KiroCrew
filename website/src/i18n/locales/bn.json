@@ -20905,6 +20905,7 @@
       "roster_load_failed": "তোমার Bot-দের লোড করা যায়নি।",
       "roster_load_failed_ask": "এ বিষয়ে {{productName}}-কে জিজ্ঞেস করো (একটি চ্যাট খোলে)",
       "roster_load_retry": "আবার চেষ্টা করো",
+      "roster_refresh_failed": "তোমার Bot-দের রিফ্রেশ করা যায়নি। এটি শেষবার লোড হওয়া তালিকা।",
       "search_members": "Bot খোঁজো…",
       "add_member": "নতুন Bot",
       "import_from_file": "ফাইল থেকে আমদানি করো",
