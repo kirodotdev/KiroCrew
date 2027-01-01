@@ -2092,6 +2092,34 @@ in one sentence with a failed MCP sync, and leaves the names out when the list
 is empty. The route answers only once the background relaunch is done, so the
 button reads "Restarting…" until then.
 
+### A command inside the desktop app's runtime
+
+The universal macOS app keeps its runtime in `backend-dist/kirocrew-backend-arm64`
+(or `-x64`), and it updates onto its host's single-arch build, which keeps it in
+`backend-dist/kirocrew-backend`. A server saved with the app's own `python3.12` by
+absolute path then names a removed file. `platform_compat.current_bundle_command`
+(the rule is in `moved_bundle_command`, which an MCP helper loads only for a missing
+absolute path and a gateway loads early, in `late_imports`)
+answers the same file in the running runtime, only when the saved path is missing, it
+sits in a runtime directory of this app's `backend-dist` (the names in `served_dist`,
+the directory compared by file identity), and the running runtime holds an executable
+at the same relative path; every other command comes back unchanged. The saved line
+(`mcp.json`, `additions.json`) is not rewritten, so each reader of it applies the rule,
+after expanding the home and login names a saved command may use (`${HOME}/...`;
+`env.spec_launch_command` does both):
+
+- the command step the spec rebuild and the change-card checks share
+  (`mcp_sources._resolve_spec_command`), so a card that kept the saved line still
+  matches the launch it approves, and the merge of a per-template addition;
+- the test that a rendered alias is its store entry's server (`mcp_sources._same_launch`),
+  on both sides, so the first rebuild after the update keeps the alias and its grants;
+- the `mcp_servers` policy (`mcp_server_policy.server_items`), which judges the file that
+  starts: a rule that names only the removed path does not admit its replacement;
+- the MCP page's probe, with its per-process lock (`same_process_lock`) and the binary
+  fingerprint of a shareability measurement (`evaluate.identity_for`);
+- the page's comparison of `mcp.json` with the agent spec, so a followed command does
+  not read as out of sync.
+
 ### Per-template MCP additions
 
 A server the user approves for an agent template on a change card is recorded in
@@ -2120,7 +2148,10 @@ own spec. One record keyed by template name.
   when, and the card id. The caller builds the entry; the record only stores it.
   For a managed server (such as the Settings sets) the merge launches the current
   invocation instead of the stored one (`with_managed_launch`): the stored line names
-  the installed version's runtime, which an upgrade removes.
+  the installed version's runtime, which an upgrade removes. Any other server saved
+  with the desktop app's own runtime (its bundled `python3.12`, say) follows a
+  renamed runtime directory the same way: see
+  [A command inside the desktop app's runtime](#a-command-inside-the-desktop-apps-runtime).
 - **No trust.** `autoApprove`, `allowedTools` and every key outside `ENTRY_KEYS` are
   refused on write and skipped on read. A merge adds the server and its `@server`
   mount in `tools`, never a grant, so its tools prompt until the user grants them
