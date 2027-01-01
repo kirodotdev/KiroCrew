@@ -310,7 +310,13 @@ async def test_every_fiftieth_write_rewrites_the_record_to_the_kept_calls_across
     run_id = "tr-rewrite"
     _agent_dir(run_id).mkdir(parents=True, exist_ok=True)
     manager = SimpleNamespace(_fire_event=AsyncMock())
-    info = SimpleNamespace(id=run_id, memory_mode="persistent", tool_calls=[], tool_call_appends=0)
+    info = SimpleNamespace(
+        id=run_id,
+        memory_mode="persistent",
+        tool_calls=[],
+        tool_call_appends=0,
+        _tool_calls_write=None,
+    )
     seen: list[int] = []
     for n in range(2 * _KEPT + 5):
         # A new turn's results object every 10 calls: the count lives on the run.
@@ -336,7 +342,13 @@ async def test_a_run_that_is_not_persistent_at_the_write_records_nothing() -> No
     run_id = "tr-temp"
     _agent_dir(run_id).mkdir(parents=True, exist_ok=True)
     manager = SimpleNamespace(_fire_event=AsyncMock())
-    info = SimpleNamespace(id=run_id, memory_mode="temporary", tool_calls=[], tool_call_appends=0)
+    info = SimpleNamespace(
+        id=run_id,
+        memory_mode="temporary",
+        tool_calls=[],
+        tool_call_appends=0,
+        _tool_calls_write=None,
+    )
     results = mod.CardToolResults(object())
 
     results.note_call(_call("tc-1", title="Run"))
@@ -356,7 +368,13 @@ async def test_a_removed_run_folder_is_not_recreated_by_a_finished_call() -> Non
     mod = _module()
     run_id = "tr-gone"
     manager = SimpleNamespace(_fire_event=AsyncMock())
-    info = SimpleNamespace(id=run_id, memory_mode="persistent", tool_calls=[], tool_call_appends=0)
+    info = SimpleNamespace(
+        id=run_id,
+        memory_mode="persistent",
+        tool_calls=[],
+        tool_call_appends=0,
+        _tool_calls_write=None,
+    )
     results = mod.CardToolResults(object())
 
     results.note_call(_call("tc-1", title="Run"))

@@ -11,7 +11,9 @@ in ``run_turn`` hands one :class:`CardCalls` every call and permission request, 
 the run's :class:`CardToolTitles` and :class:`CardToolResults`, and tells the run
 whether a result ends its call.
 A native KAS child's finished call (``acp.kas_child_finished``) is not an
-``EVENT_TOOL_RESULT``, so it sends nothing.
+``EVENT_TOOL_RESULT``, so it sends nothing. A call still open when the run ends, however
+it ends, gets the same row from :func:`close_open_calls`, with status
+:data:`TOOL_STATUS_UNKNOWN` and the time it ran until then.
 
 The input is the call's latest non-empty one: claude sends ``rawInput: {}`` on the call
 and the real input in a ``tool_call_update``. The duration runs from when the call
@@ -29,9 +31,11 @@ same row, with the call's title (``tool``) and ACP kind (``tool_kind``, which th
 derives its collapsed label from), is kept in ``SubagentInfo.tool_calls``
 (the newest :data:`KEPT_CALLS`) and, while the run's memory mode is ``persistent`` at
 that write, appended as one JSON line to :data:`TOOL_CALLS_FILE` in the run's folder,
-off the event loop; every :data:`KEPT_CALLS`-th write rewrites the file to the kept rows
-instead (counted on the run, so across turns), so a held run's file stays under twice
-the rows it is read for. The file goes with the folder. ``GET /api/spawn/{id}`` returns the
+off the event loop (the rows of a run's ending in one write, after the last is sent; a
+run's writes run one at a time, in the order they started, :func:`_start_record`); a
+write that brings the count to :data:`KEPT_CALLS` or past it rewrites the file to the
+kept rows instead (counted on the run, so across turns), so a held run's file stays under
+twice the rows it is read for. The file goes with the folder. ``GET /api/spawn/{id}`` returns the
 kept rows of a run the manager holds, else :func:`read_tool_calls`, as ``tool_calls``.
 """
 
@@ -66,6 +70,12 @@ OUTPUT_CHARS = 4_000
 #: Characters of a call's ACP kind a row keeps. The harness states it; every ACP kind
 #: is far shorter, so a longer one is not kept rather than cut.
 KIND_CHARS = 32
+
+#: The status of a call still open when its run ended: nothing said how it went. The crew
+#: log's constant of this name, not imported: this module loads at gateway boot, which
+#: does not load the crew log's storage. Not in ``TERMINAL_TOOL_STATUSES``, which lists
+#: what a harness reports.
+TOOL_STATUS_UNKNOWN = "unknown"
 
 #: Finished calls a run keeps and reads back: the card's own ``SUBAGENT_TOOL_CALLS_CAP``.
 KEPT_CALLS = 50
@@ -143,6 +153,10 @@ class CardCalls:
         await self._results.finish(manager, info, event, terminal)
         return terminal
 
+    async def close_open(self, manager: Any, info: Any) -> None:
+        """The run ended: send, keep and record the row of each call still open."""
+        await self._results.close_open(manager, info)
+
 
 class CardToolResults:
     """One run's calls in flight, and the row each sends and keeps when it finishes."""
@@ -188,11 +202,96 @@ class CardToolResults:
         if not terminal:
             return
         del self._calls[event.tool_call_id]
+        status = event.tool_status
+        if status not in TERMINAL_TOOL_STATUSES:
+            status = "completed"
+        await self._emit(manager, info, event.tool_call_id, call, status, event=event)
+
+    async def close_open(self, manager: Any, info: Any) -> None:
+        """Emit each call the run still tracks as in flight, as :data:`TOOL_STATUS_UNKNOWN`.
+
+        Both records decide: this one also holds calls an earlier prompt left open and
+        native children's, and the run's holds calls the card never noted. Never raises:
+        a cancel or failure during one row costs neither the next row nor the run's report.
+        A cancel of the run is requested again after the rows' write, for the rest of its ending.
+        The rows share one write, after the last is sent, behind the run's earlier writes
+        (:func:`_start_record`), so it never runs beside another. It has one bound from the
+        ending's start (``cancel_all()`` gathers run tasks with no timeout): past it before
+        the write is queued, the rows are sent and kept and nothing is written; a write
+        already queued lands after the run's earlier writes.
+        """
+        from kiro_crew import subagent as ns
+
+        cancelled = False
+        write_by = time.monotonic() + ns._STATE_DRAIN_TIMEOUT
+        rows: list[dict[str, Any]] = []
+        for call_id in list(info._active_tool_calls):
+            call = self._calls.pop(call_id, None)
+            if call is None:
+                continue
+            try:
+                await self._emit(manager, info, call_id, call, TOOL_STATUS_UNKNOWN, rows)
+            except asyncio.CancelledError:
+                cancelled = True
+            except Exception:
+                logger.debug("Could not send an open tool call of %s", info.id, exc_info=True)
+        try:
+            await self._record_open(info, rows, write_by)
+        except asyncio.CancelledError:
+            cancelled = True
+        except Exception:
+            logger.debug("Could not record the open tool calls of %s", info.id, exc_info=True)
+        task = asyncio.current_task()
+        if cancelled and task and task.cancelling():
+            # Not raised: the caller's ``finally`` still owes the report and the slot.
+            manager._cancel_task_intentionally(task, info, reason="held back by an open call")
+
+    @staticmethod
+    async def _record_open(info: Any, rows: list[dict[str, Any]], write_by: float) -> None:
+        """Record *rows*, an ending's kept rows, in one write waited for until *write_by* only.
+
+        A count that reaches or passes :data:`KEPT_CALLS` rewrites the record to the kept
+        rows. Past *write_by* nothing is written and the count stands, as the record does. A
+        write still behind an earlier one at *write_by* is left to land after it.
+        """
+        if not rows or info.memory_mode != "persistent":
+            return
+        count = info.tool_call_appends + len(rows)
+        replace = count >= KEPT_CALLS
+        kept = info.tool_calls if replace else rows
+        text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in kept)
+        # Read after the encoding, so a slow encode cannot start a write past the bound.
+        left = write_by - time.monotonic()
+        if left <= 0:
+            return
+        info.tool_call_appends = 0 if replace else count
+        # ``asyncio.wait`` never cancels its member: a write that started finishes.
+        writer = _start_record(info, text, replace)
+        await asyncio.wait({writer}, timeout=left)
+        if writer.done():
+            writer.result()
+
+    async def _emit(
+        self,
+        manager: Any,
+        info: Any,
+        call_id: str,
+        call: _Call,
+        status: str,
+        batch: list[dict[str, Any]] | None = None,
+        event: Any = None,
+    ) -> None:
+        """Send, keep and record the row of *call*, which ended with *status*.
+
+        With *batch*, the run's ending, the kept row joins it before it is sent and is not
+        written here: the ending writes its rows once (:meth:`_record_open`).
+        *event* is the result that ended the call, None when the run's ending did.
+        """
         # circular import: kiro_crew.subagent imports subagent_manager while it
         # initialises; by the time a run streams it is loaded.
         from kiro_crew import subagent as ns
 
-        row: dict[str, Any] = {"tool_call_id": ns._redact(event.tool_call_id)}
+        row: dict[str, Any] = {"tool_call_id": ns._redact(call_id)}
         if call.input:
             row["input"] = call.input
         output = _cut(call.output, OUTPUT_CHARS)
@@ -200,21 +299,23 @@ class CardToolResults:
             output = join_dropped_output(output, event.tool_output or "", OUTPUT_CHARS)
         if output:
             row["output"] = output
-        status = event.tool_status
-        row["status"] = status if status in TERMINAL_TOOL_STATUSES else "completed"
+        row["status"] = status
         row["duration_ms"] = max(0, int((time.monotonic() - call.started) * 1000))
         kept = {**row, "tool": call.title} if call.title else dict(row)
         if call.kind:
             kept["tool_kind"] = call.kind
         info.tool_calls.append(kept)
         del info.tool_calls[:-KEPT_CALLS]
+        if batch is not None:
+            batch.append(kept)
         await manager._fire_event("subagent_tool_result", info, row)
-        if info.memory_mode == "persistent":
+        if batch is None and info.memory_mode == "persistent":
             # Counted on the run, not this turn, so the bound holds across turns.
             info.tool_call_appends = (info.tool_call_appends + 1) % KEPT_CALLS
             rows = info.tool_calls if info.tool_call_appends == 0 else [kept]
             text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
-            await asyncio.to_thread(_record, info.id, text, info.tool_call_appends == 0)
+            # Shielded: a cancel of the run raises here at once, and the write still lands.
+            await asyncio.shield(_start_record(info, text, info.tool_call_appends == 0))
 
     def output_of(self, event: Any) -> str:
         """The output *event* leaves on its call: a result dropped as oversize keeps what
@@ -238,6 +339,35 @@ class CardToolResults:
             call.title = _cut(event.title, INPUT_CHARS)
         if event.tool_kind and len(event.tool_kind) <= KIND_CHARS:
             call.kind = event.tool_kind
+
+
+async def close_open_calls(manager: Any, info: Any) -> None:
+    """Close the calls *info*'s run left open; called once, from the run's ending."""
+    # Dropped here: a finished run stays held, and its open calls keep whole results.
+    card, info._card_calls = info._card_calls, None
+    # A run handed to its recovery has not ended: it starts again.
+    if card is not None and not info._recovering:
+        await card.close_open(manager, info)
+
+
+def _start_record(info: Any, text: str, replace: bool) -> asyncio.Task[None]:
+    """Start a write of *text* to *info*'s record, behind the run's previous write.
+
+    The run's writes are one chain: each starts when the one before it has ended, so
+    they reach the record in the order they were started, whatever became of the caller
+    that waited for one. A write that fails holds back none after it.
+    """
+    previous = info._tool_calls_write
+
+    async def _write() -> None:
+        if previous is not None and not previous.done():
+            await asyncio.wait({previous})
+        await asyncio.to_thread(_record, info.id, text, replace)
+
+    writer = info._tool_calls_write = asyncio.ensure_future(_write())
+    # Read here: a failure nobody waited for is not logged as never retrieved.
+    writer.add_done_callback(lambda done: done.cancelled() or done.exception())
+    return writer
 
 
 def _record(agent_id: str, text: str, replace: bool) -> None:

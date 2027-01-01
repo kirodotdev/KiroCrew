@@ -876,6 +876,11 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             else:
                 logger.exception("Subagent %s failed", info.id)
     finally:
+        # Before this run's own report below. A reap publishes its report itself and does
+        # not wait for this, so there the row and ``subagent_done`` arrive in either order.
+        from kiro_crew.subagent_manager.card_tool_results import close_open_calls
+
+        await close_open_calls(self._manager, info)
         # Every ending but a claimed one leaves result.txt capped before its
         # report exists, so the parent reads a bounded file. Bounded, and it
         # never raises, so it cannot keep the report below from spawning.

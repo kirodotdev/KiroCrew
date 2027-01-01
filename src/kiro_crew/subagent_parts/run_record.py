@@ -499,6 +499,10 @@ class SubagentInfo:
     tool_calls: list[dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
     # Writes to the run folder's record of those calls since it was last rewritten to them.
     tool_call_appends: int = field(default=0, repr=False, compare=False)
+    # The turn's ``CardCalls``, so the run's ending can close the calls it left open.
+    _card_calls: Any = field(default=None, repr=False, compare=False)
+    # The latest write to the run's tool-call record, so the next one starts when it has ended.
+    _tool_calls_write: Any = field(default=None, repr=False, compare=False)
     elapsed: float = 0.0
     # Deadline captured when execution starts (``0`` until then). A config
     # reload changes the manager default for future runs only; it never

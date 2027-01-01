@@ -174,6 +174,15 @@ While a sub-agent runs, its card shows the sub-agent's thinking in a collapsed
 block above Output. The thinking is shown live only, so a reload does not bring
 it back, and it never becomes part of the result or the report the parent gets.
 
+A card whose run failed, timed out or was stopped opens its newest tool call by
+itself each time you open the card: in most runs the call the run was inside when
+it ended, marked "Not finished", with what it ran with and how long it had been
+running. For a `wait` call that is how
+long it asked to wait and why, from the call's own input. A stopped card names its
+last tool below the list. Expanding a finished card loads its output and its calls
+from disk, so for a run that keeps its folder the same story is there after a reload or a
+gateway restart.
+
 After a gateway restart the dashboard's Subagents panel is rebuilt with recent
 finished runs: the newest 50 from the last day. Dismissing a card is recorded
 durably, so it stays dismissed after a restart. A dismissal that answers HTTP 503
