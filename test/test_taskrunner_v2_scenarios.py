@@ -175,7 +175,7 @@ class TestBug3DoubleCommitOnReviewRetry:
 
         review_count = 0
 
-        async def _review_fail_then_pass(r, s, sessions, agent, session_key="", *, ctx=None):
+        async def _review_fail_then_pass(r, s, sessions, agent, session_key="", *, ctx=None, **_kw):
             nonlocal review_count
             review_count += 1
             if review_count == 1:
@@ -1170,7 +1170,7 @@ class TestBug5ReviewFailRevertBeforeRetry:
 
         review_count = 0
 
-        async def _review_fail_once(r, s, sessions, agent, session_key="", *, ctx=None):
+        async def _review_fail_once(r, s, sessions, agent, session_key="", *, ctx=None, **_kw):
             nonlocal review_count
             review_count += 1
             return review_count > 1  # fail first, pass second

@@ -98,8 +98,8 @@ pre-approves its work-ledger tools. The browser's `js`, `cdp`, `http_get` and
 YOLO ([Browser control](browser-control.md#what-the-agent-can-do-to-a-page)),
 and a governance policy that covers a pre-approved tool takes its pre-approval
 away. To make Kiro Crew's own tools ask, name one of them in
-`hooks.confirm_tools` (for example `@kirocrew-core/send_message`). From the next
-restart every agent Kiro Crew builds, a Bot's own chat included, loses the whole
+`hooks.confirm_tools` (for example `@kirocrew-core/send_message`). Once you save
+it, every agent Kiro Crew builds, a Bot's own chat included, loses the whole
 `@kirocrew-core` pre-approval, and those tools reach the approval prompt like
 any other. That covers `@kirocrew-core` only: the schedule, guide and Bot tools
 need a pattern of their own.
@@ -139,7 +139,8 @@ ask](#what-trust-and-yolo-ask)); the always-on floors, the credential and
 self-protection rules, and the rules a governance policy pins still refuse. A YOLO grant is kept across a restart, an
 update, a crash or a reboot, and so are a chat's trust-everything and
 trust-read-only modes; of the ways Kiro Crew exits, only a stop you choose (`kirocrew stop`, Quit in the
-desktop app, or Ctrl+C on a gateway in your terminal) ends them early. A
+desktop app, or Ctrl+C on a gateway in your terminal) ends them early. An Ask Kiro Crew chat on
+Approve for me goes on in it after Quit ([Computer use](computer-use.md#the-desktop-agent-mac)). A
 declared auto-approve (`kirocrew gateway --approval yolo`,
 `agent.dangerously_skip_permissions`) is armed again at every start. Apart
 from YOLO and the per-tool grant, trust is scoped to the chat that granted it,
@@ -724,8 +725,8 @@ Putting the layers and their limits together:
   [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)).
   Everywhere, set
   `agent.approval_mode="interactive"` so messaging channels ask before a tool call, or
-  deny it where they cannot ask, instead of auto-approving (restart Kiro Crew for it
-  to take effect), keep dashboard chats on Normal and Slack Code channels on `ask`,
+  deny it where they cannot ask, instead of auto-approving (it applies with no
+  restart), keep dashboard chats on Normal and Slack Code channels on `ask`,
   and set each Bot's
   **Permissions** to Normal, since a Bot with none set opens in Trust; and if
   outbound data is a concern, put the agent behind a network namespace or host

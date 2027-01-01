@@ -2,11 +2,11 @@
 
 // The desktop agent panel's size (runtime/desktop-agent/panel-window.js
 // `fitSize`, over ipc.js `desktop-agent:panel-size`): the page measures what
-// it shows (the input pill, the run's mark, the opened island) and reports
+// it shows (the icon, and the pill beside it) and reports
 // its width and height, and the window takes them clamped, whole pixels
 // rounded up: the width to [PANEL_MIN_WIDTH, PANEL_MAX_WIDTH] and the height
-// to [PANEL_MIN_HEIGHT, PANEL_MAX_HEIGHT], the orb (PANEL_ORB_SIZE) the least
-// of both. The top-left corner, the orb's spot (panel-placement.js), never
+// to [PANEL_MIN_HEIGHT, PANEL_MAX_HEIGHT], the orb of a page from before it grew the
+// least of both. The top-left corner, the orb's spot (panel-placement.js), never
 // moves: every face grows right and down from the orb. The window takes a
 // size at once (the page animates its
 // own surface inside it) and answers once it has, so the page grows its
@@ -16,6 +16,8 @@
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 
 const { BACKEND_URL, BOUNDED, fakeBrowserWindowClass, fakeWebContents, harness } = require("./desktop-agent-test-helpers");
 const {
@@ -23,11 +25,12 @@ const {
   PANEL_FIRST_SIZE, PANEL_MAX_HEIGHT, PANEL_MAX_WIDTH, PANEL_MIN_HEIGHT, PANEL_MIN_WIDTH, PANEL_ORB_SIZE,
 } = require("../runtime/desktop-agent/panel-window");
 const { SUGGESTED_HOTKEY } = require("../runtime/desktop-agent/hotkey");
+const { ICON_SIZE_KEY } = require("../runtime/desktop-agent/index");
 
 const SIZE = "desktop-agent:panel-size";
 /** The harness pointer's display: 1920 wide from x 1440, its menu bar 25 tall.
  *  The orb is centered on it, 8 under the menu bar. */
-const LEFT = 1440 + 1920 / 2 - 18;
+const LEFT = 1440 + 1920 / 2 - PANEL_ORB_SIZE / 2;
 const TOP = 25 + 8;
 
 /** A panel that is shown and has loaded, and the harness around it. */
@@ -50,9 +53,9 @@ const fits = (win, from) => win.calls.slice(from).filter(([name]) => name === "s
 const at = (width, height) => ({ x: LEFT, y: TOP, width, height });
 
 test("the size clamp: whole pixels rounded up, each dimension within its min and max", () => {
-  assert.deepEqual([PANEL_MIN_WIDTH, PANEL_MAX_WIDTH, PANEL_MIN_HEIGHT, PANEL_MAX_HEIGHT], [36, 480, 36, 360]);
-  assert.equal(PANEL_ORB_SIZE, 36);
-  assert.deepEqual(PANEL_FIRST_SIZE, { width: 36, height: 36 }, "the first size is the orb");
+  assert.deepEqual([PANEL_MIN_WIDTH, PANEL_MAX_WIDTH, PANEL_MIN_HEIGHT, PANEL_MAX_HEIGHT], [36, 584, 36, 360]);
+  assert.equal(PANEL_ORB_SIZE, 112);
+  assert.deepEqual(PANEL_FIRST_SIZE, { width: 112, height: 112 }, "the first size is the orb");
   const cases = [
     [{ width: 36, height: 36 }, { width: 36, height: 36 }],
     [{ width: 35.2, height: 35.2 }, { width: 36, height: 36 }],
@@ -65,11 +68,11 @@ test("the size clamp: whole pixels rounded up, each dimension within its min and
     [{ width: -40, height: -40 }, { width: 36, height: 36 }],
     [{ width: 339.5, height: 359.5 }, { width: 340, height: 360 }],
     [{ width: 341, height: 361 }, { width: 341, height: 360 }],
-    [{ width: 480, height: 54 }, { width: 480, height: 54 }],
-    [{ width: 481, height: 54 }, { width: 480, height: 54 }],
-    [{ width: 10_000, height: 10_000 }, { width: 480, height: 360 }],
+    [{ width: 584, height: 54 }, { width: 584, height: 54 }],
+    [{ width: 585, height: 54 }, { width: 584, height: 54 }],
+    [{ width: 10_000, height: 10_000 }, { width: 584, height: 360 }],
     [{ width: 200, height: 10_000 }, { width: 200, height: 360 }],
-    [{ width: 10_000, height: 100 }, { width: 480, height: 100 }],
+    [{ width: 10_000, height: 100 }, { width: 584, height: 100 }],
   ];
   for (const [value, want] of cases) assert.deepEqual(clampPanelSize(value), want, JSON.stringify(value));
   const bad = [
@@ -81,11 +84,63 @@ test("the size clamp: whole pixels rounded up, each dimension within its min and
   for (const value of bad) assert.equal(clampPanelSize(value), null, String(JSON.stringify(value)));
 });
 
+test("the page draws the orb at the size the shell centers it at", () => {
+  const css = fs.readFileSync(path.join(__dirname, "../../src/pages/desktop-agent/desktopAgentIsland.css"), "utf8");
+  const zoom = Number(css.match(/--da-orb-zoom: ([\d.]+);/)[1]);
+  assert.equal(css.includes("--da-orb: calc(36px * var(--da-orb-zoom));"), true);
+  assert.equal(Math.round(36 * zoom * 1000) / 1000, PANEL_ORB_SIZE);
+});
+
+/** The bounds of a size with an orb of *orb*, centered on the harness display. */
+const around = (orb, width, height) => ({ x: 1440 + 1920 / 2 - orb / 2, y: TOP, width, height });
+
+test("the panel opens as large as the orb the person chose, before its page told a size", BOUNDED, async () => {
+  const { win } = await shownPanel({ storeValues: { [ICON_SIZE_KEY]: 200 } });
+  assert.deepEqual(win.bounds, around(200, 200, 200));
+});
+
+test("a new size of the orb keeps its middle and its top, and any size at that one keeps the corner", BOUNDED, async () => {
+  const { h, win, wc } = await shownPanel();
+  for (const [orb, width, height] of [[224, 584, 360], [224, 224, 224], [180, 180, 180], [180, 540, 200], [36, 36, 44]]) {
+    assert.equal(await h.invoke(SIZE, wc, { width, height, icon: orb }), true);
+    assert.deepEqual(win.bounds, around(orb, width, height), `${orb}: ${width} by ${height}`);
+  }
+  // On the display the panel is on, not the one the pointer went to.
+  h.screen.others = [h.screen.underPointer()];
+  Object.assign(h.screen, { id: 3, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 25, width: 1440, height: 875 } });
+  await h.invoke(SIZE, wc, { width: 120, height: 120, icon: 120 });
+  assert.deepEqual(win.bounds, around(120, 120, 120));
+});
+
+test("a page that says no size of the orb, or a wrong one, is placed for the usual one", BOUNDED, async () => {
+  const { h, win, wc } = await shownPanel({ storeValues: { [ICON_SIZE_KEY]: 200 } });
+  for (const icon of [undefined, 12, 5000, "200", NaN]) {
+    await h.invoke(SIZE, wc, { width: 392, height: 112, icon });
+    assert.deepEqual(win.bounds, at(392, 112), String(icon));
+  }
+});
+
+test("each step of a drag draws the shadow again, and moves no window", BOUNDED, async () => {
+  const { h, win, wc } = await shownPanel();
+  const room = { width: 584, height: 360, icon: 224 };
+  await h.invoke(SIZE, wc, room);
+  const from = win.calls.length;
+  await h.invoke(SIZE, wc, room);
+  await h.invoke(SIZE, wc, room);
+  assert.deepEqual(win.calls.slice(from).map(([name]) => name), ["invalidateShadow", "invalidateShadow"]);
+});
+
+test("a page from before the orb grew has a window as small as its own orb", BOUNDED, async () => {
+  const { h, win, wc } = await shownPanel();
+  await h.invoke(SIZE, wc, { width: 36, height: 36 });
+  assert.deepEqual(win.bounds, at(36, 36), "at the same corner, with no room beside it that takes clicks");
+});
+
 test("a size is placed with its top-left corner at the orb's spot: it grows right and down", () => {
   const area = { x: 0, y: 32, width: 1512, height: 950 };
   const origin = { x: 738, y: 40 };
-  assert.deepEqual(panelBounds(area, origin), { x: 738, y: 40, width: 36, height: 36 }, "the orb before the page told a size");
-  for (const [width, height] of [[36, 36], [70, 36], [213, 36], [340, 36], [248, 76], [340, 360]]) {
+  assert.deepEqual(panelBounds(area, origin), { x: 738, y: 40, width: 112, height: 112 }, "the orb before the page told a size");
+  for (const [width, height] of [[112, 112], [36, 36], [266, 112], [392, 112], [472, 112], [472, 160], [472, 360]]) {
     assert.deepEqual(panelBounds(area, origin, { width, height }), { x: 738, y: 40, width, height }, `${width}x${height}`);
   }
   assert.deepEqual(panelBounds({ x: -1920, y: 25, width: 1920, height: 1055 }, { x: -978, y: 33 }, { width: 161, height: 56 }), {
@@ -339,14 +394,14 @@ test("a display added, removed or changed while the panel shows keeps it on its 
   await new Promise((resolve) => setImmediate(resolve));
   wc.sent.length = 0;
   h.screen.emit("display-metrics-changed");
-  assert.deepEqual(win.bounds, { x: 1512 + 1280 - 18, y: 30 + 8, width: 160, height: 240 });
+  assert.deepEqual(win.bounds, { x: 1512 + 1280 - PANEL_ORB_SIZE / 2, y: 30 + 8, width: 160, height: 240 });
   // A move at the same size tells the page nothing, so the shell does.
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(wc.sent, [["desktop-agent:panel-shown"]]);
   // Undocked: its display is gone, so it goes to the display under the pointer.
   h.screen.others = [];
   h.screen.emit("display-removed");
-  const builtInOrb = { x: 1512 / 2 - 18, y: 32 + 8 };
+  const builtInOrb = { x: 1512 / 2 - PANEL_ORB_SIZE / 2, y: 32 + 8 };
   assert.deepEqual(win.bounds, { ...builtInOrb, width: 160, height: 240 });
   // A later fit keeps the new display's top-left corner.
   await h.invoke(SIZE, wc, { width: 340, height: 300 });
@@ -385,10 +440,10 @@ test("a display change on a screen that cannot list its displays places a shown 
     admitLocalSurface: () => () => {},
   });
   panel.show();
-  assert.deepEqual(made[0].bounds, { x: 702, y: 33, width: 36, height: 36 });
+  assert.deepEqual(made[0].bounds, { x: 720 - PANEL_ORB_SIZE / 2, y: 33, width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE });
   display = { id: 8, bounds: { x: 1440, y: 0, width: 1920, height: 1080 }, workArea: { x: 1440, y: 30, width: 1920, height: 1050 } };
   listeners.get("display-removed")({});
-  assert.deepEqual(made[0].bounds, { x: 1440 + 960 - 18, y: 38, width: 36, height: 36 });
+  assert.deepEqual(made[0].bounds, { x: 1440 + 960 - PANEL_ORB_SIZE / 2, y: 38, width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE });
   panel.dispose();
 });
 
@@ -409,7 +464,7 @@ test("off macOS a fit draws no shadow", () => {
   const win = made[0];
   // A display with no menu bar seen: the orb under where one would be.
   assert.deepEqual(win.calls.filter(([name]) => name === "setBounds").at(-1), [
-    "setBounds", { x: 720 - 18, y: 25 + 8, width: 160, height: 200 },
+    "setBounds", { x: 720 - PANEL_ORB_SIZE / 2, y: 25 + 8, width: 160, height: 200 },
   ]);
   assert.equal(win.calls.some(([name]) => name === "invalidateShadow"), false);
   assert.equal(panel.fitSize({ width: "160", height: 200 }), false);
@@ -418,11 +473,11 @@ test("off macOS a fit draws no shadow", () => {
   assert.equal(panel.fitSize({ width: 300, height: 300 }), false, "no window, nothing to fit");
 });
 
-for (const [zoom, orb, card] of [[1.5, 54, { width: 510, height: 300 }], [0.8, 29, { width: 272, height: 160 }]]) {
+for (const [zoom, orb, card] of [[1.5, 168, { width: 510, height: 300 }], [0.8, 90, { width: 272, height: 160 }]]) {
   test(`at ${zoom * 100}% the window holds the page's CSS pixels as they are drawn, with the orb centered`, BOUNDED, async () => {
     const { h, win, wc } = await shownPanel();
     wc.zoom = zoom;
-    assert.equal(await h.invoke(SIZE, wc, { width: 36, height: 36 }), true);
+    assert.equal(await h.invoke(SIZE, wc, { width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE }), true);
     const x = Math.round(1440 + 1920 / 2 - orb / 2);
     assert.deepEqual(win.bounds, { x, y: TOP, width: orb, height: orb });
     assert.equal(await h.invoke(SIZE, wc, { width: 340, height: 200 }), true);

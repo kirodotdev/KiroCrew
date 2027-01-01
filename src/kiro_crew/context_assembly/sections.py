@@ -1167,21 +1167,36 @@ _JOBS_RULE_HEAD = (
 # For a chat only: nothing resumes a run for its sub-agent's result, it hosts no watch and
 # cannot use ``schedule``, and no person writes to it while it pauses.
 #
+# KAS answers a command that begins with ``sleep`` with its exit code alone, flag or not: a
+# model that takes that for a started job waits for an end that never comes.
+#
 # KAS makes no job of a command whose first word is ``sleep`` (``Start-Sleep`` too on
 # PowerShell), whatever its flag says, and answers a request to move one with ``not_movable``
 # (:mod:`kiro_crew.acp.kas_steer_move`), so a pause is shown with another word in front. The
 # example runs in PowerShell as well. A job silent for five minutes gets a check-in turn from
-# KAS, so a longer pause goes to ``schedule``.
+# KAS, so a longer pause goes to ``schedule``. A reminder (something to say or do later,
+# with no command before it) goes to ``schedule`` at any length: closing the chat ends a
+# job or a ``wait``, while ``schedule`` rings the bell and survives a restart.
 _WAKES = (
     "Before you end a turn with the request still open, make sure something will wake you with "
     "each result you still need: a job's end, a sub-agent's result"
 )
+_SCHEDULE_WAKE = (
+    "a watch, or, if you have it, your own `schedule`: for a check at a time the user set, "
+    "{pause}, what no command can check, or a reminder (a request that only asks for something "
+    "to be said or done at a later time) at any length, which rings the bell when the chat is "
+    "closed and survives a restart. "
+)
 _CHAT_WAKES = (
-    "A pause is a job too. Never begin a command with `sleep`: it cannot become a job, so it "
+    "A pause is a job too. Never begin a command with `sleep` or `Start-Sleep`, not even one the "
+    "user wrote: put `date;` in front. A result with an exit code and no job id means that the "
+    "command has ended: go on now. A command that begins with `sleep` cannot become a job, so it "
     "holds your turn, and a message sent to you waits until it ends. To let up to about five "
-    "minutes pass, start `date; sleep 180; <next command>` with the flag, then go on or end "
-    f"your turn. {_WAKES}, a watch, or, if you have it, your own `schedule`: for a check at a "
-    "time the user set, a longer pause, or what no command can check. "
+    "minutes pass before a next command, start `date; sleep 180; <next command>` with the flag, "
+    "then go on or end your turn. A request that only asks for something to be said or done "
+    "later is a reminder, not a pause: if you have `schedule`, use it at any length instead of "
+    "a job or `wait`, since closing the chat ends both. "
+    f"{_WAKES}, {_SCHEDULE_WAKE.format(pause='a longer pause')}"
 )
 # What Kiro Crew itself does to a running job, which no notice from KAS says: KAS names
 # every stop a client asks for ``user``, and gives a kill signal no reason. The hours are
@@ -1201,11 +1216,11 @@ JOBS_RUNTIME_PROCESS_RULE = (
     f"before you call it done. {_JOBS_STOP_RULE} Work that must survive a gateway restart or "
     "run longer belongs outside Kiro Crew: give the user the command to start there."
 )
-# A conductor's spec approves ``wait`` and ``monitor_start`` in advance, and neither
-# ``schedule`` nor its shell (``agent_parts.spec_grants``), so either advice on a pause would
-# put an approval card in a patrol nobody watches. A message ends its ``wait`` as well.
+# A conductor's spec approves ``schedule`` in advance and not its shell
+# (``agent_parts.spec_grants``), so a pause that is a job would put an approval card in a
+# patrol nobody watches: it schedules a pause of any length.
 JOBS_CONDUCTOR_PROCESS_RULE = JOBS_RUNTIME_PROCESS_RULE.replace(
-    _CHAT_WAKES, f"{_WAKES} or a watch. ", 1
+    _CHAT_WAKES, f"{_WAKES}, {_SCHEDULE_WAKE.format(pause='a pause of any length')}", 1
 )
 # A cron run and a ``spawn_run`` sub-agent wait for their own jobs and read each end as a
 # turn of theirs, and their result is every turn's text in order
@@ -1238,8 +1253,8 @@ _JOBS_WAIT = (
     "`wait` for a state no command can check"
 )
 JOBS_WAIT_SENTENCE = f"{_JOBS_WAIT}, when `schedule` is missing or refuses."
-# For a run, which lists ``schedule`` and is refused it (only a person's open chat can be
-# woken), and for a conductor (:data:`JOBS_CONDUCTOR_PROCESS_RULE`).
+# For a run, which lists ``schedule`` and is refused it: only a person's open chat can be
+# woken.
 JOBS_NO_SCHEDULE_WAIT_SENTENCE = f"{_JOBS_WAIT}."
 # A sub-agent's own line on waiting (the agent-reader span); a run with jobs waits
 # for them, so it watches as a job rather than holding its turn.
@@ -1263,8 +1278,8 @@ def background_jobs_section(prompt: str, *, run: bool = False, conductor: bool =
     prompt without it (a conductor, a worker, a custom agent, an edited ``prompt.md``,
     no prompt at all) gets the rule at its end: a session with jobs that is not told
     how to start one detaches it with ``nohup … &``, and nothing wakes it. The ``wait``
-    lines are replaced once where they appear word for word. A *conductor*'s chat gets
-    them without ``schedule`` (:data:`JOBS_CONDUCTOR_PROCESS_RULE`).
+    lines are replaced once where they appear word for word. A *conductor*'s chat is told
+    to schedule a pause and not to start a job for it (:data:`JOBS_CONDUCTOR_PROCESS_RULE`).
     """
     if run:
         rule = JOBS_RUN_RUNTIME_PROCESS_RULE
@@ -1276,7 +1291,7 @@ def background_jobs_section(prompt: str, *, run: bool = False, conductor: bool =
         prompt = f"{prompt}\n\n{rule}" if prompt else rule
     if run:
         prompt = prompt.replace(AGENT_READER_WAIT_SENTENCE, JOBS_RUN_AGENT_READER_WAIT_SENTENCE, 1)
-    wait = JOBS_NO_SCHEDULE_WAIT_SENTENCE if run or conductor else JOBS_WAIT_SENTENCE
+    wait = JOBS_NO_SCHEDULE_WAIT_SENTENCE if run else JOBS_WAIT_SENTENCE
     return prompt.replace(WAIT_UNTIL_PID_SENTENCE, wait, 1)
 
 

@@ -1,6 +1,6 @@
 /**
- * Whether the owner is using a chat's input box. On a computer or a tablet the tray stands over the page, and a
- * new card does not bring it up over a box in use (`DecisionTray`). On a phone nothing comes up by itself.
+ * Whether the owner is using a chat's input box. The tray stands over the page, and a new card does not
+ * open over a box in use (`DecisionTray`).
  *
  * In use: a box on screen holds a draft, or it was pressed or typed in and still has the cursor. A cursor
  * the page put there by itself, as a chat does when it opens, is not use.

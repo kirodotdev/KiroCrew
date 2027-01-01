@@ -1027,7 +1027,7 @@ def test_allowlist_writer_keeps_owner_and_skips_duplicates() -> None:
     out: dict[str, bool] = {}
     tailscale_allowlist._mutate(data, "a@x.example", True, OWNER_LOGIN, out)
     assert data["dashboard"]["tailscale"]["allowed_logins"] == ["Owner@Example.com", "a@x.example"]
-    assert out["restart"] is False
+    assert out["turned_on"] is False
     assert tailscale_allowlist._mutate(data, "a@x.example", True, OWNER_LOGIN, {}) is None
     tailscale_allowlist._mutate(data, "owner@example.com", False, OWNER_LOGIN, {})
     assert "Owner@Example.com" in data["dashboard"]["tailscale"]["allowed_logins"]

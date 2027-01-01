@@ -196,12 +196,8 @@ def page_mark(session_key: str) -> str:
     return get_live_hub().page_mark(browser_session_key(session_key)) if session_key else ""
 
 
-def _eligible(event: Any, client: Any, state: Any) -> bool:
-    """Whether *event* is the chat's own ``browser`` call, by an identity the client proved.
-
-    Not when an operator ``hooks.confirm_tools`` pattern names the tool: such a
-    call is always put to a person, so no card offers a grant for it either.
-    """
+def chats_own_call(event: Any, client: Any, server: str) -> bool:
+    """Whether *event* is the chat's own call of *server*, by an identity the client proved."""
     if not (
         getattr(event, "mcp_identity_trusted", False)
         and getattr(event, "raw_params_trusted", False)
@@ -209,8 +205,7 @@ def _eligible(event: Any, client: Any, state: Any) -> bool:
         and not getattr(event, "is_shell", False)
         and not getattr(event, "sub_session_id", "")
         and not getattr(event, "native_child_call", False)
-        and getattr(event, "mcp_server_name", "") == BROWSER_SERVER
-        and getattr(event, "tool_name", "") == BROWSER_TOOL
+        and getattr(event, "mcp_server_name", "") == server
         and isinstance(getattr(event, "raw_tool_params", None), dict)
     ):
         return False
@@ -219,7 +214,18 @@ def _eligible(event: Any, client: Any, state: Any) -> bool:
     # The client's own capabilities, never the unknown-backend default, whose
     # backend id is Kiro CLI's empty string.
     caps = getattr(client, "capabilities", None)
-    if not isinstance(caps, SessionCapabilities) or caps.backend not in _host_trust_backends():
+    return isinstance(caps, SessionCapabilities) and caps.backend in _host_trust_backends()
+
+
+def _eligible(event: Any, client: Any, state: Any) -> bool:
+    """Whether *event* is the chat's own ``browser`` call.
+
+    Not when an operator ``hooks.confirm_tools`` pattern names the tool: such a
+    call is always put to a person, so no card offers a grant for it either.
+    """
+    if getattr(event, "tool_name", "") != BROWSER_TOOL or not chats_own_call(
+        event, client, BROWSER_SERVER
+    ):
         return False
     # The runner is the one import path of its owners' functions.
     from kiro_crew.dashboard.chat_runner import _operator_confirms_call

@@ -19,6 +19,7 @@ from test_kas_spec_builtin_grant import _handle, _permission
 import kiro_crew.agent as agent_mod
 import kiro_crew.config.paths as paths_mod
 from kiro_crew.acp import kas_agents, kas_subagent_targets
+from kiro_crew.acp import runtime_session_setup as setup_mod
 from kiro_crew.acp.harness import kas as kas_harness
 from kiro_crew.acp.harness.kas import KasHarness
 from kiro_crew.acp.kas_engine_subagents import _mounted
@@ -38,9 +39,10 @@ from kiro_crew.agent_sdk import spec_hooks
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.context_assembly.agent_spec import render_live_contract
 from kiro_crew.mate_worker import MATE_CONDUCTOR_EXCLUDED_TOOLS
+from kiro_crew.mcp_gateway.rewriter import rewrite_agents
 
 _KEY = "dashboard:spawn-instead"
-#: gcampoll's helpers: their own command list, which only a session of their own holds.
+#: The reported helpers: their own command list, which only a session of their own holds.
 _OWN_LIST = {"denyByDefault": True, "allowedCommands": ["ls.*"], "deniedCommands": ["rm .*"]}
 
 
@@ -83,13 +85,13 @@ def _entry(extras, name: str = "delegator") -> dict:
 
 @pytest.mark.asyncio
 async def test_a_helper_left_out_for_its_own_list_is_named_with_spawn_sub_agents(agents_dir):
-    _caller(agents_dir, "luna-lenses", "luna-java")
-    _write(agents_dir, "luna-lenses", toolsSettings={"execute_bash": _OWN_LIST})
-    _write(agents_dir, "luna-java", toolsSettings={"execute_bash": _OWN_LIST})
+    _caller(agents_dir, "helper-two", "helper-one")
+    _write(agents_dir, "helper-two", toolsSettings={"execute_bash": _OWN_LIST})
+    _write(agents_dir, "helper-one", toolsSettings={"execute_bash": _OWN_LIST})
     extras = await _extras()
     line = spawn_instead_line(_KEY, "delegator")
     assert line == (
-        "The sub-agent tool cannot start luna-java or luna-lenses in this chat. To hand "
+        "The sub-agent tool cannot start helper-one or helper-two in this chat. To hand "
         "work to one of them, call `spawn_sub_agents` with its name as `agent_or_mode`: "
         "it runs as a session of its own, under its own limits."
     )
@@ -247,3 +249,90 @@ async def test_spawn_sub_agents_runs_the_helper_under_its_own_list(agents_dir):
     event = handle._build_permission_event(_permission("own-sid"))
     assert event is not None and event.spec_shell_allowlist == ("ls.*",)
     assert not event.native_child_call
+
+
+@pytest.fixture
+def overlay_agents(tmp_path_factory, monkeypatch) -> Path:
+    """The floor's user-level agents folder, which the gateway overlay is rewritten from."""
+    monkeypatch.setattr("kiro_crew.apps.manager.owning_app_for_agent", lambda agent: None)
+    folder = agent_mod.kiro_agents_dir_path()
+    assert folder.is_relative_to(tmp_path_factory.getbasetemp()), folder
+    folder.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(paths_mod, "kiro_agents_dir", lambda: folder)
+    monkeypatch.setattr(agent_mod, "ensure_agent_materialized", lambda _agent: None)
+    return folder
+
+
+async def _start(folder: Path, tmp_path: Path, *, gateway: bool = True):
+    """A KAS chat start as an install makes it, the shared MCP gateway on by default:
+    the overlay rewritten, the session-level array looked up and its names handed down,
+    as session/new and session/load both do. Returns the array and the extras."""
+    overlay = tmp_path / "overlay" if gateway else None
+    if overlay is not None:
+        rewrite_agents(
+            source_dir=folder,
+            overlay_dir=overlay,
+            socket_path=tmp_path / "gw.sock",
+            work_dir=tmp_path / "wd",
+            stub_servers=frozenset({"kirocrew-core", "kirocrew-cron"}),
+        )
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    pooled, *_rest = setup_mod._pooled_session_servers_and_ref_spec(
+        overlay, "delegator", ACP_BACKEND_KAS, work, None, _KEY
+    )
+    extras = await KasHarness().session_extras(
+        "delegator",
+        work_dir=str(work),
+        mcp_gateway_overlay=overlay,
+        session_key=_KEY,
+        worker_stub_names=setup_mod._kas_worker_stub_names(
+            ACP_BACKEND_KAS, "delegator", _KEY, pooled
+        ),
+    )
+    return {e["name"] for e in pooled}, extras
+
+
+@pytest.mark.parametrize("gateway", [True, False], ids=["gateway-on", "gateway-off"])
+@pytest.mark.asyncio
+async def test_each_start_of_the_reported_chat_gets_the_line(overlay_agents, tmp_path, gateway):
+    """On the shared gateway (the default) kirocrew-core rides the session-level array
+    and the entry does not declare it; with the gateway off the entry declares it. The
+    line holds on the new chat and on each later start of it (a reload, a resume)."""
+    _caller(overlay_agents, "helper-two", "helper-one")
+    _write(overlay_agents, "helper-two", toolsSettings={"execute_bash": _OWN_LIST})
+    _write(overlay_agents, "helper-one", toolsSettings={"execute_bash": _OWN_LIST})
+    for _start_kind in ("new", "reload", "resume"):
+        array, extras = await _start(overlay_agents, tmp_path, gateway=gateway)
+        declared = set(_entry(extras).get("mcpServers") or {})
+        assert ("kirocrew-core" in array, "kirocrew-core" in declared) == (gateway, not gateway)
+        assert spawn_instead_line(_KEY, "delegator").startswith(
+            "The sub-agent tool cannot start helper-one or helper-two in this chat."
+        ), _start_kind
+
+
+@pytest.mark.asyncio
+async def test_on_the_gateway_an_excluded_spawn_tool_gets_no_line(overlay_agents, tmp_path):
+    _caller(overlay_agents, "helper", excludedTools=["@kirocrew-core/spawn_*"])
+    _write(overlay_agents, "helper", toolsSettings={"execute_bash": _OWN_LIST})
+    array, _extras_ = await _start(overlay_agents, tmp_path)
+    assert "kirocrew-core" in array
+    assert spawn_instead_line(_KEY, "delegator") == ""
+
+
+@pytest.mark.asyncio
+async def test_on_the_gateway_a_withheld_core_server_gets_no_line(
+    overlay_agents, tmp_path, monkeypatch
+):
+    """kirocrew-core muted in an MCP scope: neither the array nor the entry carries it."""
+    from kiro_crew import mcp_cleanup
+
+    monkeypatch.setattr(
+        mcp_cleanup, "mcp_scope_muted_aliases", lambda: frozenset({"kirocrew-core"})
+    )
+    _caller(overlay_agents, "helper")
+    _write(overlay_agents, "helper", toolsSettings={"execute_bash": _OWN_LIST})
+    array, extras = await _start(overlay_agents, tmp_path)
+    assert "kirocrew-core" not in array
+    assert "kirocrew-core" not in (_entry(extras).get("mcpServers") or {})
+    assert spawn_instead_line(_KEY, "delegator") == ""

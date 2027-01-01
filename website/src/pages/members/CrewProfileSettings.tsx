@@ -23,7 +23,7 @@ import { harnessManagedNoteBackend } from '../../components/chat-input/autoCompa
 import { useToolUseConfirm } from '../../components/agentHarness/useToolUseConfirm'
 import { Row, RowGroup, RowStatic, type TONE } from './profileRow'
 import CrewStartersGroup from './CrewStartersGroup'
-import { botChannelsQueryKey } from './BotChannelsSection'
+import { botChannelsQueryKey, canStartTurns } from './BotChannelsSection'
 import { usePreviewFlag } from '../../hooks/usePreviewFlag'
 import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, PREVIEW_WECOM_V2 } from '../../utils/previewFlags'
 
@@ -174,8 +174,8 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     retry: false,
   })
   const hasChannel = channelsOn && (channels?.connections.length ?? 0) > 0
-  // The hint is Slack's rule: only a Slack connection's senders follow this permission.
-  const hasSlack = hasChannel && !!channels?.connections.some((c) => c.channel_type === 'slack')
+  // Each chat app's own note: Slack's also covers other Bots and *.
+  const connectedTo = (type: string) => hasChannel && !!channels?.connections.some((c) => c.channel_type === type && (type !== 'wecom' || canStartTurns(c)))
   // The crewmate's own harness can be another harness's member route: its model is
   // `harness_model`, not the configured backend's `model`.
   const resolved = served?.harness_model === undefined ? served : { ...served, model: served.harness_model }
@@ -507,9 +507,10 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
             ? t('pages.membersPage.profile_mode_reads_desc', { name })
             : t('pages.membersPage.profile_mode_trust_desc', { name }),
       })),
-      caption: hasSlack
-        ? t('pages.membersPage.profile_permissions_channels_hint', { name, trust: modeLabel('trust') })
-        : undefined,
+      caption: joinSentences([
+        connectedTo('slack') && t('pages.membersPage.profile_permissions_channels_hint', { name, trust: modeLabel('trust') }),
+        channels?.proves_live === true && connectedTo('wecom') && t('pages.membersPage.profile_permissions_wecom_hint', { name, trust: modeLabel('trust') }),
+      ]) || undefined,
     },
     {
       key: 'acp_backend',

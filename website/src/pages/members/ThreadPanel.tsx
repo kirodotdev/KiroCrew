@@ -27,6 +27,7 @@ import { ArrowUp, RotateCw, X } from 'lucide-react'
 import CrewAvatar from '../../components/CrewAvatar'
 import ErrorNotice from '../../components/ErrorNotice'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
+import { extractSteeringAcks } from '../../app-sdk/protocol/steering'
 import MessageErrorBoundary from '../../components/MessageErrorBoundary'
 import { Btn, SendBtn } from '../../components/ui'
 import { useImeGuard } from '../../hooks/useImeGuard'
@@ -36,6 +37,7 @@ import { threadQueryKey, threadsApi, threadsQueryKey, type ThreadReply } from '.
 import { fmtMessageTime } from '../chat/messageTime'
 import { threadDrafts, threadLiveStore, threadPendingReplies } from '../../state/threadLiveStore'
 import { parseErrorCode } from '../../utils/errorReport'
+import { shownRedactions } from '../../utils/shownRedactions'
 import { crewmateBubbleClass, crewmateRunPosition, opensCrewmateRun, type CrewmateRunPosition } from '../../components/chat/crewmateBubbles'
 import type { ChatMessage } from '../../types'
 
@@ -83,7 +85,11 @@ function AuthorLine({ name, ts, align }: { name: string; ts: string; align: 'lef
   )
 }
 
+/** A stored reply without the note on a message the mate took mid-turn, as the main chat draws it. */
+const withoutNote = (content: string) => extractSteeringAcks(content).cleaned
+
 function ReplyRow({ slot, reply, pos, crewmateName, crewmateLabel, youLabel }: { slot: string; reply: ThreadReply; pos: CrewmateRunPosition; crewmateName: string; crewmateLabel?: string; youLabel: string }) {
+  const redactions = useMemo(() => shownRedactions(reply.content, reply.redactions, withoutNote), [reply.content, reply.redactions])
   if (reply.role === 'user') {
     return (
       <li className="flex flex-col items-end mt-3" data-testid="thread-reply" data-reply-from="user">
@@ -93,13 +99,14 @@ function ReplyRow({ slot, reply, pos, crewmateName, crewmateLabel, youLabel }: {
     )
   }
   const opens = opensCrewmateRun(pos)
+  const said = withoutNote(reply.content)
   return (
     <li className={`flex gap-2 ${opens ? 'mt-3' : 'mt-1'}`} data-testid="thread-reply" data-reply-from="assistant" data-thread-run={pos}>
       <div className="shrink-0" style={{ width: AVATAR_PX }}>{opens && <CrewAvatar seed={crewmateName} size={AVATAR_PX} />}</div>
       <div className={MATE_COLUMN}>
         {opens && <AuthorLine name={crewmateLabel || crewmateName} ts={reply.ts} align="left" />}
         <Bubble pos={pos} side="left">
-          <MessageErrorBoundary rawContent={reply.content}><MarkdownRenderer content={reply.content} softBreaks blockedLinks={reply.link_blocks} redactions={reply.redactions} redactionSlot={slot} /></MessageErrorBoundary>
+          <MessageErrorBoundary rawContent={said}><MarkdownRenderer content={said} softBreaks blockedLinks={reply.link_blocks} redactions={redactions} redactionSlot={slot} /></MessageErrorBoundary>
         </Bubble>
       </div>
     </li>
@@ -268,6 +275,10 @@ export default function ThreadPanel({ slot, mid, crewmateName, crewmateLabel, on
 
   const parent = detail.data?.parent
   const parentIsUser = parent?.role === 'user'
+  const parentContent = parent?.content ?? ''
+  const parentSaid = withoutNote(parentContent)
+  const parentRedactions = useMemo(() => shownRedactions(parentContent, parent?.redactions, withoutNote), [parentContent, parent?.redactions])
+  const liveSaid = live?.text.trimEnd()
 
   return (
     <div
@@ -326,7 +337,7 @@ export default function ThreadPanel({ slot, mid, crewmateName, crewmateLabel, on
               <div className={MATE_COLUMN}>
                 <AuthorLine name={crewmateLabel || crewmateName} ts={parent.ts} align="left" />
                 <Bubble side="left" testId="thread-parent-bubble">
-                  <MessageErrorBoundary rawContent={parent.content}><MarkdownRenderer content={parent.content} softBreaks blockedLinks={parent.link_blocks} redactions={parent.redactions} redactionSlot={slot} /></MessageErrorBoundary>
+                  <MessageErrorBoundary rawContent={parentSaid}><MarkdownRenderer content={parentSaid} softBreaks blockedLinks={parent.link_blocks} redactions={parentRedactions} redactionSlot={slot} /></MessageErrorBoundary>
                 </Bubble>
               </div>
             </div>
@@ -346,7 +357,7 @@ export default function ThreadPanel({ slot, mid, crewmateName, crewmateLabel, on
           {replies.map((r, i) => (
             <ReplyRow key={r.id} slot={slot} reply={r} pos={positions[i] ?? 'single'} crewmateName={crewmateName} crewmateLabel={crewmateLabel} youLabel={youLabel} />
           ))}
-          {live && !live.error && (
+          {live && !live.error && liveSaid && (
             // The reply as it streams in: one crewmate bubble that grows, then
             // gives way to the stored row the terminal frame refetches.
             <li className="flex gap-2 mt-3" data-testid="thread-reply-live" aria-live="polite">
@@ -354,12 +365,12 @@ export default function ThreadPanel({ slot, mid, crewmateName, crewmateLabel, on
               <div className={MATE_COLUMN}>
                 <AuthorLine name={crewmateLabel || crewmateName} ts="" align="left" />
                 <Bubble side="left">
-                  <MessageErrorBoundary rawContent={live.text}><MarkdownRenderer content={live.text} streaming softBreaks /></MessageErrorBoundary>
+                  <MessageErrorBoundary rawContent={liveSaid}><MarkdownRenderer content={liveSaid} streaming softBreaks /></MessageErrorBoundary>
                 </Bubble>
               </div>
             </li>
           )}
-          {replying && !live?.text && (
+          {replying && !liveSaid && (
             <li className="flex items-center gap-1.5 mt-3 px-1 text-muted" data-testid="thread-replying" role="status">
               <span className="flex gap-0.5" aria-hidden="true">
                 <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" style={{ animationDelay: '0ms' }} />

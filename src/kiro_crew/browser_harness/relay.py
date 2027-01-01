@@ -388,6 +388,11 @@ class CdpRelay:
         self._session_contexts: dict[str, str] = {}
         #: How many per-chat contexts Chrome has been asked for and not yet named.
         self._contexts_opening = 0
+        #: Per-chat contexts of read-only apps (``apps.browser_sites``): never filled with
+        #: credentials (``HarnessSupervisor``), and every page dialog in them is dismissed
+        #: (:meth:`_dismiss_dialog`). Added before any await once the context is known,
+        #: maps to its card turn until the context is successfully disposed.
+        self.bare_contexts: dict[str, str] = {}
 
         #: Popup target -> the agent target that opened it (see the module doc).
         self._openers: dict[str, str] = {}
@@ -673,15 +678,31 @@ class CdpRelay:
         self._session_contexts[key] = context
         return context, True
 
-    async def dispose_session_context(self, key: str) -> None:
+    async def dispose_session_context(self, key: str, *, require_success: bool = False) -> None:
         """Dispose *key*'s context, closing every tab still in it. No context is a no-op."""
-        context = self._session_contexts.pop(key, None)
+        context = self._session_contexts.get(key)
         if not context:
             return
         try:
             await self.send("Target.disposeBrowserContext", {"browserContextId": context})
         except Exception:  # noqa: BLE001 - a context already gone with its connection
-            logger.debug("relay: disposing the context of %s failed", key, exc_info=True)
+            if require_success:
+                # A lost reply can follow a successful disposal. Only a complete
+                # list proving absence lets the next bind replace this context.
+                ids = (await self.send("Target.getBrowserContexts")).get("browserContextIds")
+                if (
+                    not isinstance(ids, list)
+                    or not all(isinstance(i, str) for i in ids)
+                    or context in ids
+                ):
+                    raise
+                self.bare_contexts.pop(context, None)
+            else:
+                logger.debug("relay: disposing a chat's context failed", exc_info=True)
+        else:
+            self.bare_contexts.pop(context, None)
+        if self.session_context(key) == context:
+            self._session_contexts.pop(key, None)
 
     async def open_agent_tab(
         self,
@@ -782,6 +803,9 @@ class CdpRelay:
             # (``host_vet.remote_is_inward``). A tab without it is judged by URL alone.
             with contextlib.suppress(CdpError, asyncio.TimeoutError):
                 await self.send("Network.enable", {}, sid)
+            if self.context_of(target_id) in self.bare_contexts:
+                with contextlib.suppress(CdpError, asyncio.TimeoutError):
+                    await self.watch_dialogs(sid)
             if self.on_tab_adopted is not None:
                 await self.on_tab_adopted(target_id, sid)
         except (CdpError, RelayClosed, asyncio.TimeoutError) as exc:
@@ -790,11 +814,28 @@ class CdpRelay:
                 self._adopting.pop(target_id, None)
             logger.debug("relay: focus emulation on %s not enabled: %s", target_id, exc)
 
+    async def watch_dialogs(self, sid: str) -> None:
+        """Have the relay's own session *sid* told of the page's dialogs (``Page.enable``)."""
+        await self.send("Page.enable", {}, sid)
+
+    async def _dismiss_dialog(self, sid: str, params: Any) -> None:
+        """Answer a dialog in a read-only context: leave the page on ``beforeunload``,
+        cancel every other (``alert``, ``confirm``, ``prompt``), so nothing is confirmed."""
+        leave = isinstance(params, dict) and params.get("type") == "beforeunload"
+        with contextlib.suppress(CdpError, RelayClosed, asyncio.TimeoutError):
+            await self.send("Page.handleJavaScriptDialog", {"accept": leave}, sid)
+
     def _tab_events(self, target_id: str) -> EventCallback:
         async def deliver(msg: dict[str, Any]) -> None:
             if msg.get("method") == "Network.responseReceived":
                 self._note_document(target_id, msg.get("params"))
                 return
+            if (
+                msg.get("method") == "Page.javascriptDialogOpening"
+                and self.context_of(target_id) in self.bare_contexts
+                and (own := self._adopted.get(target_id)) is not None
+            ):
+                self._spawn_callback(self._dismiss_dialog(own, msg.get("params")), "cdp-dialog")
             sid, hook = self._adopted.get(target_id), self.on_tab_event
             if sid is not None and hook is not None:
                 await hook(target_id, sid, msg)

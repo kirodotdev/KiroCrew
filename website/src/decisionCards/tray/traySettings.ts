@@ -1,6 +1,7 @@
 /**
- * The decision tray's settings: which end of the row a new card takes. Kept per browser, under one
- * versioned key; a value that cannot be read, or is not one of the choices, is the default.
+ * The decision tray's settings: which end of the row a new card takes, and whether one opens by
+ * itself. Kept per browser, under one versioned key; a value that cannot be read, or is not one of
+ * the choices, is the default.
  */
 import { useSyncExternalStore } from 'react'
 
@@ -9,7 +10,12 @@ export type NewCardEnd = (typeof NEW_CARD_ENDS)[number]
 
 export interface TraySettings {
   newCards: NewCardEnd
+  /** Absent until the owner sets it, so it is not stored with another choice: the default is the device's (`opensNewCards`). */
+  autoOpen?: boolean
 }
+
+/** Whether a new card opens by itself: the owner's choice, else yes on a computer or a tablet and no on a phone. */
+export const opensNewCards = (s: TraySettings, phone: boolean) => s.autoOpen ?? !phone
 
 export const TRAY_SETTINGS_KEY = 'kirocrew.decisionTray.settings.v1'
 export const TRAY_DEFAULTS: Readonly<TraySettings> = { newCards: 'first' }
@@ -21,7 +27,10 @@ export function parseTraySettings(raw: string | null): TraySettings {
     const parsed: unknown = JSON.parse(raw ?? '{}')
     if (parsed && typeof parsed === 'object') v = parsed as Record<string, unknown>
   } catch { /* not JSON: every setting is its default */ }
-  return { newCards: NEW_CARD_ENDS.find(o => o === v.newCards) ?? TRAY_DEFAULTS.newCards }
+  return {
+    newCards: NEW_CARD_ENDS.find(o => o === v.newCards) ?? TRAY_DEFAULTS.newCards,
+    ...(typeof v.autoOpen === 'boolean' ? { autoOpen: v.autoOpen } : {}),
+  }
 }
 
 const listeners = new Set<() => void>()

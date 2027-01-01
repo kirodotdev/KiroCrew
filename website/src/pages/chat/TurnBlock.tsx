@@ -462,13 +462,23 @@ function findResumedReplyRows(items: TurnItem[]): ReadonlySet<TurnItem> {
   return rows
 }
 
+/** A reply the agent had finished when its turn read a notice about work that
+ *  runs beside it and went on (`ANSWER_BEFORE_NOTICE_META_KEY` in the gateway):
+ *  a workflow's step or end, a background job's end. */
+const isAnswerBeforeNotice = (it: TurnItem): boolean =>
+  it.kind === 'single' && it.msg.role === 'assistant' && it.msg.meta?.answer_before_notice === true
+
 /** The rows a turn pins out of the collapse-all fold on top of `isVisibleInline`:
- *  an answer and the tool-refusal card that followed it, and a reply cut short
+ *  an answer and the tool-refusal card that followed it, a reply cut short
  *  and resumed with the recovery row that resumed it and the synthesis row
- *  that led it. */
+ *  that led it, and the answer a notice followed. Of several such answers only
+ *  the first is for the person; each later one is about the notice before it,
+ *  and folds. */
 function findPinnedRows(items: TurnItem[]): ReadonlySet<TurnItem> {
   const rows = new Set<TurnItem>(findAnsweredRefusalRows(items))
   for (const it of findResumedReplyRows(items)) rows.add(it)
+  const answer = items.find(isAnswerBeforeNotice)
+  if (answer) rows.add(answer)
   return rows
 }
 

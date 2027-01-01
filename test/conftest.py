@@ -361,6 +361,7 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _isolate_kas_model_catalog_recording,
     _kas_projection_relays_no_runner_auth_env,
     _no_request_limit_gate,
+    _reset_given_up_engines,
     _reset_kas_agent_config_error_reports,
     _reset_kas_parent_notes,
     _reset_kas_secret_storage_unknown_kind_warnings,
@@ -490,6 +491,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _fresh_kas_workflow_dashboard_state,
     _isolate_builtin_template_scan,
     _no_full_chat_lapse_timers,
+    _no_live_voice_memory,
     _reset_creator_titles,
     _reset_crew_workers_cache,
 )
@@ -516,6 +518,7 @@ from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and
     _forget_discord_component_registries,
     _forget_discord_intent_answers,
 )
+from conftest_resets_duplex_nova import _forget_nova_sign_ins  # noqa: E402,F401
 from conftest_resets_essential_delivery import (  # noqa: E402,F401 -- bound for pytest
     _forget_retained_essential_receipts,
 )
@@ -653,6 +656,7 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
     _reset_restart_pending_holds,
 )
 from conftest_resets_result_tool import _forget_result_tools  # noqa: E402,F401
+from conftest_resets_run_dirs import _reset_deferred_work_dir_reclaims  # noqa: E402,F401
 from conftest_resets_run_scope import _fresh_run_cleanups_in_flight  # noqa: E402,F401
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_first_policy_reads,
@@ -662,9 +666,8 @@ from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and
     _no_unsealed_spawn_carried_over,
     _pin_scope_oom_policy_answer,
 )
-from conftest_resets_sandbox_git_control import (  # noqa: E402,F401 -- bound for pytest and importers
-    _forget_git_config_walks,
-)
+from conftest_resets_sandbox_floor import _forget_chat_sandbox_floors  # noqa: E402,F401
+from conftest_resets_sandbox_git_control import _forget_git_config_walks  # noqa: E402,F401
 from conftest_resets_sandbox_spawn import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_aws_key_drop_log,
 )
@@ -701,6 +704,7 @@ from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest
     _forget_shared_crew_access_set,
     _forget_unadmitted_turns,
     _reset_ssm_invite_store,
+    _restore_tailnet_access_answer,
 )
 from conftest_resets_skill_catalog import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_shared_skill_walks,
@@ -771,6 +775,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _enterprise_bypass,
     _no_board_host_name_lookup,
     _reset_board_short_home_memo,
+    _reset_change_card_channel,
     _reset_channel_handler_locks,
     _reset_channel_handler_threads,
     _reset_code_channel_audience,
@@ -1178,7 +1183,10 @@ def _reset_overlay_refresher():
     """Clear the MCP broker's overlay-refresh hook after each test.
 
     A test that starts a broker registers its orchestrator's refresh in a module
-    global; left set, a later test's app registration would call into it. The module
+    global (``_refresher``, with the broker restart beside it in ``_restarter`` and
+    its target map in ``_targets``, which the same call clears); left set, a later
+    test's app registration would
+    call into it. The module
     is read through ``sys.modules``: one never imported holds no hook, and an import
     here would run while the test's own ``sys.modules`` patches still hold.
     """

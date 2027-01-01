@@ -349,6 +349,19 @@ def test_pause_moves_only_a_running_run(held: Hold) -> None:
     assert held.snapshot().state == RUN_STOPPED
 
 
+def test_a_pause_with_requests_behind_a_run_that_is_over_is_theirs(held: Hold) -> None:
+    held.pause(waits=True)
+    assert held.snapshot().state == RUN_PAUSED
+    assert held.resume().state == RUN_IDLE
+    held.start_run(DESK)
+    held.stop()
+    # What a Stop ends is never run again by a Resume.
+    assert held.pause(waits=True).state == RUN_STOPPED
+    held.turn_ended(DESK)
+    assert held.pause(waits=True).state == RUN_PAUSED
+    assert held.resume().state == RUN_IDLE
+
+
 def test_resume_runs_again_while_the_turn_is_open_and_goes_idle_after(held: Hold, parts) -> None:
     clock, _, _ = parts
     held.start_run(DESK)
@@ -632,6 +645,101 @@ def test_a_run_that_is_not_over_is_not_taken_from_its_helpers(held: Hold, stoppi
         held.stop(ending=True)
     before = held.snapshot()
     assert held.start_run(DESK if stopping else OTHER) == before == held.snapshot()
+
+
+def _at_its_card(held: Hold) -> int:
+    """DESK's turn went on without the answer to a card, which alone keeps its run."""
+    held.start_run(DESK)
+    return held.turn_left_helpers(held.snapshot().run_id).run_id
+
+
+@pytest.mark.parametrize("paused", ["", "by the person", "an app taken back in its turn"])
+def test_another_run_may_go_before_one_that_waits_at_a_card(held: Hold, paused: str) -> None:
+    held.start_run(DESK)
+    if paused.startswith("an app"):
+        held.pause(REASON_TAKEOVER)
+    mine = held.turn_left_helpers(held.snapshot().run_id).run_id
+    if paused:
+        held.pause()
+        before = held.snapshot()
+        # Only Resume ends a pause: nothing goes before the run until then.
+        assert held.start_run(OTHER, past=mine) == before == held.snapshot()
+        assert held.aside() == () and held.refusal_for(CLICK, DESK) == REFUSAL_PAUSED
+        assert held.resume().run_id == mine
+    # Only the one that was looked at: another ask, or a look at an older run, is refused.
+    assert held.start_run(OTHER).session_key == DESK
+    assert held.start_run(OTHER, past=mine - 1).session_key == DESK
+    other = held.start_run(OTHER, past=mine)
+    assert (other.state, other.session_key, other.helpers) == (RUN_RUNNING, OTHER, False)
+    assert held.is_aside(DESK) and not held.is_aside(OTHER)
+    assert held.is_open(mine) and held.is_open(other.run_id)
+    # The screen is the other one's.
+    assert held.refusal_for(CLICK, DESK) == REFUSAL_NOT_RUNNING
+    assert held.refusal_for(CLICK, OTHER) is None
+    held.turn_ended(OTHER)
+    assert held.is_open(mine) and not held.is_open(other.run_id)
+    again = held.start_run(DESK)
+    assert (again.state, again.session_key) == (RUN_RUNNING, DESK)
+    assert held.aside() == () and not held.is_open(mine)
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_a_pause_stays_on_when_a_run_that_was_set_aside_goes_on(
+    held: Hold, monkeypatch: pytest.MonkeyPatch, asked: bool
+) -> None:
+    mine = _at_its_card(held)
+    other = held.start_run(OTHER, past=mine).run_id
+    held.pause(REASON_TAKEOVER)
+    held.turn_ended(OTHER)
+    polls: list[bool] = []
+    monkeypatch.setattr(held, "_start_poller_locked", lambda: polls.append(True))
+    again = held.start_run(DESK, asked=asked)
+    assert again.session_key == DESK and again.turn_open and held.aside() == ()
+    # It is the same run, unless the person asked for something else there.
+    assert (again.run_id == mine) is not asked and again.run_id != other
+    if not asked:
+        assert (again.state, again.reason) == (RUN_PAUSED, REASON_TAKEOVER)
+        assert held.refusal_for(CLICK, DESK) == REFUSAL_PAUSED and polls == []
+        again = held.resume()
+    assert (again.state, again.reason) == (RUN_RUNNING, "")
+    assert held.refusal_for(CLICK, DESK) is None and polls == [True]
+    held.turn_ended(DESK)
+    assert held.start_run(OTHER).run_id > max(mine, other), "no two runs have one number"
+
+
+def test_no_run_goes_before_one_that_a_stop_is_ending(held: Hold) -> None:
+    mine = _at_its_card(held)
+    held.stop(ending=True)
+    assert held.start_run(OTHER, past=mine).session_key == DESK and held.aside() == ()
+
+
+@pytest.mark.parametrize(
+    ("what", "stays"),
+    [
+        ("the other one's end", True),
+        ("a Stop of the other one", True),
+        ("the end of an older run of the chat", True),
+        ("its own end", False),
+        ("a Stop on its chat page", False),
+        ("Computer Use off", False),
+    ],
+)
+def test_what_ends_a_run_that_is_set_aside(held: Hold, what: str, stays: bool) -> None:
+    mine = _at_its_card(held)
+    held.start_run(OTHER, past=mine)
+    if what == "the other one's end":
+        held.turn_ended(OTHER)
+    elif what == "a Stop of the other one":
+        held.stop()
+    elif what == "the end of an older run of the chat":
+        held.turn_ended(DESK, run_id=mine - 1)
+    elif what == "its own end":
+        held.turn_ended(DESK, run_id=mine)
+    elif what == "a Stop on its chat page":
+        held.turn_ended(DESK)
+    else:
+        held.computer_use_off()
+    assert held.is_aside(DESK) is held.is_open(mine) is stays
 
 
 def test_a_stop_and_what_ends_it_belong_to_one_run(held: Hold) -> None:
@@ -1423,6 +1531,27 @@ def test_an_idle_read_that_is_not_a_time_raises(fakes: _Fakes, table: str, bad: 
     getattr(fakes.cg, table)[CG_EVENT_KEY_DOWN] = bad
     with pytest.raises(ComputerUseError):
         macos_ffi.seconds_since_input(CG_EVENT_KEY_DOWN)
+
+
+@pytest.mark.usefixtures("fresh_darwin_libc_handles")
+def test_the_press_count_has_every_key_and_button_of_the_session_and_no_scroll(
+    fakes: _Fakes,
+) -> None:
+    counts = fakes.cg.event_counts
+    shift = hold_mod.CG_EVENT_FLAGS_CHANGED
+    for bit, event_type in enumerate((*hold_mod.PRESS_EVENT_TYPES, shift)):
+        counts[(0, event_type)] = 1 << bit
+        counts[(1, event_type)] = 1_000  # At this Mac alone: Screen Sharing is not in it.
+    counts[(0, CG_EVENT_SCROLL_WHEEL)] = 1_000
+    assert hold_mod.presses_so_far() == 0b11111
+
+
+def test_a_press_count_that_can_not_be_read_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(_event_type: int) -> int:
+        raise ComputerUseError("no frameworks")
+
+    monkeypatch.setattr(macos_ffi, "inputs_so_far", broken)
+    assert hold_mod.presses_so_far() is None
 
 
 def test_the_panel_reads_a_refusal_by_the_lead_the_tools_write() -> None:

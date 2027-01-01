@@ -1113,6 +1113,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ScrollAmount_LargeIncrement,
         ScrollAmount_NoAmount,
         ScrollAmount_SmallDecrement,
+        ToggleState_Indeterminate,
         ToggleState_Off,
         ToggleState_On,
         TreeScope_Children,

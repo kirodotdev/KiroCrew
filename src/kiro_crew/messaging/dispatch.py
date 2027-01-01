@@ -1311,7 +1311,9 @@ class ChannelTurns:
                         _require_admitted()
                         sessions.begin_turn(session_key)
 
-                    closing_gate = turn_ceiling.gate(session_key, _begin_turn)
+                    closing_gate = turn_ceiling.gate(
+                        session_key, _begin_turn, admitted=asker.admitted
+                    )
                     # Asked again by the provider after its own pre-prompt awaits.
                     driver_extra = (
                         {} if asker.still_admitted is None else {"prompt_gate": _require_admitted}
@@ -1328,6 +1330,7 @@ class ChannelTurns:
                     auto_approve_session=auto_approve_session if honor_auto_approve else None,
                     owners_turn=honor_auto_approve,
                     deny_all_tools=deny_all_tools,
+                    staged_paths=asker.staged_paths,
                     auto_approve_tool=(
                         build_auto_approve(ctx_builder) if honor_auto_approve else None
                     ),
@@ -1840,6 +1843,7 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
             display_name=turn.user_display_name,
             model=turn.model,
             still_admitted=turn.still_admitted,
+            staged_paths=turn.staged_paths,
         ),
         turn.user_text,
         _given(turn.renderer),

@@ -49,6 +49,7 @@
   "components.artifactPanel.comments_to_send",
   "components.autoNudgePopover.judge_verdict",
   "components.autoNudgePopover.judge_verdict_untimed",
+  "components.chatInput.approval_blank_lines",
   "components.chatInput.spawn_awaiting",
   "components.chatInput.spawn_pending",
   "components.chatInput.turn_interrupted_restored_queue",
@@ -494,6 +495,7 @@
   "memoryPage.copy_failed_rows",
   "memoryPage.copy_unchecked_rows",
   "components.changeCards.title_memory_send",
+  "components.changeCards.title_restart_settings",
   "components.changeCards.memory_received_from",
   "components.changeCards.memory_received_global",
   "components.changeCards.send_failed_rows",
@@ -534,5 +536,7 @@
   "pages.mcpServers.own_add_many",
   "pages.mcpServers.own_ignored",
   "pages.connectionsPage.copy_addresses",
-  "components.frontmatterCard.heading"
+  "components.frontmatterCard.heading",
+  "components.wakeupsList.title",
+  "components.wakeupsList.chip_count"
 ]
