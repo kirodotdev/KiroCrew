@@ -485,3 +485,62 @@ describe('AllTabsMenu footer', () => {
     expect(screen.queryByRole('menuitem')).not.toBeInTheDocument()
   })
 })
+
+describe('AllTabsMenu close control', () => {
+  const CLOSABLE: AllTabsGroup[] = [
+    { id: 'fixed', rows: [{ id: 'a', title: 'Alpha' }] },
+    { id: 'dynamic', rows: [
+      { id: 'b', title: 'Bravo', closable: true },
+      { id: 'c', title: 'Charlie', closable: true },
+    ] },
+  ]
+  const closeBtn = (id: string) => rowById(id).querySelector<HTMLElement>('[data-testid="all-tabs-close-row"]')
+
+  it('shows a close control only on closable rows, and none without onCloseRow', () => {
+    const { unmount } = renderMenu({ groups: CLOSABLE, onCloseRow: vi.fn(), closeLabel: 'Close tab' })
+    openMenu()
+    expect(closeBtn('a')).toBeNull()
+    expect(closeBtn('b')?.getAttribute('aria-label')).toBe('Close tab')
+    expect(closeBtn('c')).not.toBeNull()
+    unmount()
+    renderMenu({ groups: CLOSABLE })
+    openMenu()
+    expect(screen.queryByTestId('all-tabs-close-row')).toBeNull()
+  })
+
+  it('closes the row on click without selecting it, and keeps the menu open on the next row', () => {
+    const onCloseRow = vi.fn()
+    const { onSelect } = renderMenu({ groups: CLOSABLE, currentId: 'c', onCloseRow })
+    openMenu()
+    act(() => { fireEvent.click(closeBtn('b')!) })
+    expect(onCloseRow).toHaveBeenCalledWith('b')
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(screen.getByRole('menu')).toBeTruthy()
+    expect(document.activeElement).toBe(rowById('c'))
+  })
+
+  it('closes the focused closable row on Delete, and ignores Delete on a fixed row', () => {
+    const onCloseRow = vi.fn()
+    renderMenu({ groups: CLOSABLE, onCloseRow })
+    openMenu()
+    act(() => { rowById('a').focus() })
+    fireEvent.keyDown(rowById('a'), { key: 'Delete' })
+    expect(onCloseRow).not.toHaveBeenCalled()
+    act(() => { rowById('b').focus() })
+    fireEvent.keyDown(rowById('b'), { key: 'Delete' })
+    expect(onCloseRow).toHaveBeenCalledWith('b')
+    expect(document.activeElement).toBe(rowById('c'))
+  })
+
+  it('leaves the menu to the existing focus rule when the last row closes', () => {
+    const onCloseRow = vi.fn()
+    const { rerender } = renderMenu({ groups: CLOSABLE, onCloseRow })
+    openMenu()
+    act(() => { rowById('c').focus() })
+    fireEvent.keyDown(rowById('c'), { key: 'Delete' })
+    expect(onCloseRow).toHaveBeenCalledWith('c')
+    rerender({ groups: [CLOSABLE[0], { id: 'dynamic', rows: [CLOSABLE[1].rows[0]] }], onCloseRow })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(trigger())
+  })
+})

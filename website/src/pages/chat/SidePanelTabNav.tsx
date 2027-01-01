@@ -86,7 +86,7 @@ export function useSidePanelTabNav({
   }, [activeId])
 
   const groups = useMemo<AllTabsGroup[]>(() => {
-    const fromTab = (t: PanelTab): AllTabsRow => {
+    const fromTab = (t: PanelTab, closable = false): AllTabsRow => {
       // A file at the project root has a relative path equal to its title; a second line would repeat it.
       const relative = t.path ? makeRelative(t.path, projectDir ?? '') : undefined
       return {
@@ -95,6 +95,7 @@ export function useSidePanelTabNav({
         title: t.kind === 'terminal' && t.sessionId ? <TerminalTabTitle sessionId={t.sessionId} fallback={t.title} /> : t.title,
         secondary: relative !== t.title ? relative : undefined,
         tooltip: t.path ?? t.title,
+        ...(closable ? { closable } : undefined),
       }
     }
     return [
@@ -102,8 +103,8 @@ export function useSidePanelTabNav({
         id: 'leading',
         rows: (leadingTabs ?? []).map(lt => ({ id: lt.id, glyph: lt.icon, title: lt.title, badge: lt.badge, tooltip: lt.title })),
       },
-      { id: 'pinned', rows: pinnedTabs.map(fromTab) },
-      { id: 'dynamic', rows: dynamicTabs.map(fromTab) },
+      { id: 'pinned', rows: pinnedTabs.map(t => fromTab(t)) },
+      { id: 'dynamic', rows: dynamicTabs.map(t => fromTab(t, true)) },
     ]
   }, [leadingTabs, pinnedTabs, dynamicTabs, glyphFor, projectDir])
 
