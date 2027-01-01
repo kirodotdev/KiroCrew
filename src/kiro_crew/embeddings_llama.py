@@ -83,6 +83,11 @@ from kiro_crew.metrics.provider import get_recorder
 
 logger = logging.getLogger("kiro_crew.embeddings")
 
+# A/B probe (throwaway branch): callers now waiting for a model load, and the cap.
+_PROBE_LOAD_LOCK = threading.Lock()
+_PROBE_LOAD_WAITERS = [0]
+_PROBE_LOAD_CAP: int | None = None
+
 
 def _trim_native_heap() -> None:
     """Return freed heap pages to the OS after an unload. Best effort, no-op off glibc."""
@@ -915,8 +920,8 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 self._llm = None
                 return
             populate_weight_pages(self._model_path)
-            logger.info(
-                "Loaded embedding model %s in %.1fs",
+            logger.warning(
+                "PROBE Loaded embedding model %s in %.1fs",
                 self._model_path.name,
                 time.monotonic() - started,
             )
@@ -1521,6 +1526,32 @@ class LlamaCppEmbedder(EmbeddingBackend):
         """
         if priority >= PRIORITY_BULK or not _caller_may_wait_for_load():
             return None
+        llm = self._llm
+        if llm is not None:
+            return llm
+        # A/B probe: count the callers waiting for the load; arm w caps them.
+        with _PROBE_LOAD_LOCK:
+            waiting = _PROBE_LOAD_WAITERS[0]
+            if _PROBE_LOAD_CAP is not None and waiting >= _PROBE_LOAD_CAP:
+                logger.warning("PROBE load-wait refused waiting=%d", waiting)
+                return None
+            _PROBE_LOAD_WAITERS[0] += 1
+        started = time.monotonic()
+        got: object | None = None
+        try:
+            got = self._wait_for_cold_load_loop()
+            return got
+        finally:
+            with _PROBE_LOAD_LOCK:
+                _PROBE_LOAD_WAITERS[0] -= 1
+            logger.warning(
+                "PROBE load-wait got=%s waiting=%d ms=%.0f",
+                got is not None,
+                waiting,
+                (time.monotonic() - started) * 1000,
+            )
+
+    def _wait_for_cold_load_loop(self) -> object | None:
         work = embedding_work.get()
         give_up = time.monotonic() + _COLD_LOAD_WAIT_SECS
         while True:
