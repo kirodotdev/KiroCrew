@@ -191,6 +191,12 @@ class _ReleaseNotPosted(ComputerUseError):
         self.detail = detail
 
 
+class _PressRefused(ComputerUseError):
+    """A press that the call may not send any more, with none out."""
+
+
+#: After why a further press was not sent. What went out before it stays.
+_PARTLY_SENT = " A part of the click was already sent."
 #: Every button's down and up event types, for what a mouse plan step does to the
 #: button the gesture holds (:func:`_mouse_presses`).
 _MOUSE_DOWN_TYPES = frozenset(codes[1] for codes in MOUSE_EVENT_TYPES.values())
@@ -265,12 +271,20 @@ def _post_built(
     ``global`` drag's warp runs before its post. *pause* is seconds, or a function of
     the step. A release that cannot be posted while its press is out raises
     :class:`_ReleaseNotPosted`, whose reason names the held *control*.
+
+    Right before each press a call that has the question is asked whether it may still go to its
+    point (``served_call.ServedCall.press``): a no raises :class:`_PressRefused`, with no press out.
     """
+    from kiro_crew.computer_use import served_call
+
     *body, (last_step, last_event) = built
+    asked = served_call.current().press
     held = False
     finished = False
     try:
         for step, event in body:
+            if asked and presses(step) and (why := asked()):
+                raise _PressRefused(why if event is body[0][1] else why + _PARTLY_SENT)
             deliver(step, event)
             pressed = presses(step)
             if pressed is not None:
@@ -837,16 +851,19 @@ def post_mouse_global(
         warped = int(libs.cg.CGWarpMouseCursorPosition(CGPoint(float(x), float(y))))
         if warped != 0:
             logger.debug("CGWarpMouseCursorPosition returned %s for (%s, %s)", warped, x, y)
-        _post_moving(
-            built,
-            lambda step, event: hid.post(
-                step[0], lambda: libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event)
-            ),
-            presses=lambda step: _mouse_presses(step[0]),
-            pause=CLICK_PAIR_DELAY_SECS,
-            control=f"{button} mouse button",
-            gesture="click",
-        )
+        try:
+            _post_moving(
+                built,
+                lambda step, event: hid.post(
+                    step[0], lambda: libs.cg.CGEventPost(c_uint32(K_CG_HID_EVENT_TAP), event)
+                ),
+                presses=lambda step: _mouse_presses(step[0]),
+                pause=CLICK_PAIR_DELAY_SECS,
+                control=f"{button} mouse button",
+                gesture="click",
+            )
+        except _PressRefused as exc:
+            raise PartialPointerGesture(str(exc), pointer_moved=True) from exc
 
 
 def mouse_button_down() -> bool:

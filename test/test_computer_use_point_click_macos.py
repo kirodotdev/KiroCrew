@@ -17,6 +17,7 @@ What the dispatcher does with the answer is pinned in ``test_computer_use_point_
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 import pytest
@@ -30,6 +31,10 @@ from test_computer_use_ffi import _H_ELEMENT, _Fakes
 
 from kiro_crew.computer_use import (
     apps_macos,
+    commit_rule,
+)
+from kiro_crew.computer_use import index as cu_index
+from kiro_crew.computer_use import (
     macos_driver,
     macos_driver_texts,
     macos_ffi,
@@ -117,6 +122,83 @@ def _hit() -> "point_click.PointHit | None":
     return point_hit_macos.hit(_APP, _POINT, origin=_WINDOW)
 
 
+@pytest.mark.parametrize("row", ["", "no name", "title", "description"])
+@pytest.mark.parametrize(
+    ("says", "goes"),
+    [
+        ("Can you send me the file?", True),
+        ("Anna Lee 2h I will send you the slides after the meeting", True),
+        ("How to delete your account", True),
+        ("Your order has shipped", True),
+        ("Send", False),
+        ("Delete project", False),
+        ("Delete all messages of this chat", False),
+    ],
+)
+def test_a_text_of_a_page_is_an_act_by_what_stands_first_in_it(
+    fakes: _Fakes, row: str, says: str, goes: bool
+) -> None:
+    """The page lists its presses already, and a sentence in it can speak of an act. So can the
+    name of a row that takes a press, by its number too."""
+    web, around, text, reply = (fakes.new_element() for _ in range(4))
+    window = _stage_window(
+        fakes,
+        bounds=_WINDOW,
+        children=[
+            {
+                "handle": web,
+                "role": "AXWebArea",
+                "frame": _WINDOW,
+                "children": [
+                    {
+                        "handle": reply,
+                        "role": "AXButton",
+                        "title": "Reply",
+                        "actions": ["AXPress"],
+                        "frame": (220.0, 230.0, 80.0, 40.0),
+                    },
+                    {
+                        "handle": around,
+                        "actions": ["AXPress"] if row else [],
+                        "frame": _SAVE_AT,
+                        "children": [
+                            {
+                                "handle": text,
+                                "role": "AXStaticText",
+                                "value": says,
+                                "frame": _SAVE_AT,
+                            }
+                        ],
+                    },
+                ],
+            }
+        ],
+    )
+    page = _Page(fakes, window, reply, reply, text)
+    for child, parent in ((text, around), (around, web), (web, window)):
+        page.inside(child, parent)
+    page.put(text)
+    if row in ("title", "description"):
+        fakes.ax.attrs[(around, f"AX{row.title()}")] = fakes.new_string(says)
+    found = _hit()
+    assert found is not None and (found.role, set(found.texts)) == (
+        "AXGroup" if row else "AXStaticText",
+        {says},
+    )
+    service: Any = SimpleNamespace(
+        point_target=lambda app, point, *, origin: point_hit_macos.hit(app, point, origin=origin),
+        point_click_roles=lambda: point_hit_macos.POINT_CLICK_ROLES,
+    )
+    snap = snapshot_macos.build_snapshot(_APP, _req())
+    assert commit_rule.may_go_to(service, _APP, _POINT, snap) is goes
+    if row in ("title", "description"):
+        cu_index.reset_shared_index()
+        cu_index.get_shared_index().put(snap, session_key="s")
+        for rec in snap.elements[-2:]:  # the row and the text in it
+            call = {"app": _APP.name, "element_index": rec.index}
+            assert commit_rule.commits("s", "computer_click", call) is not goes, rec
+
+
 class TestTheControlAtThePoint:
     def test_a_label_leads_to_its_button_in_the_words_of_the_walk(self, page: _Page) -> None:
         found = _hit()
@@ -143,12 +225,111 @@ class TestTheControlAtThePoint:
         page.put(page.label, window=page.fakes.new_element())
         assert _hit() is None
 
+    @pytest.mark.parametrize("own", ["", "More"])
+    def test_a_part_of_a_page_that_lists_a_press_is_answered_by_what_is_written_in_it(
+        self, page: _Page, own: str
+    ) -> None:
+        """No page control is around it, so no press by element and no posted click is sure."""
+        ax, new_string = page.fakes.ax, page.fakes.new_string
+        group, inner = page.element("AXGroup"), page.element("AXGroup")
+        ax.attrs[(page.label, "AXValue")] = new_string("Send")
+        ax.attrs[(group, "AXTitle")] = new_string(own)
+        for child, parent in ((page.label, inner), (inner, group)):
+            page.inside(child, parent)
+        page.inside(group, page.element("AXWindow"))
+        assert _hit() is None
+        ax.actions[group] = page.fakes.new_array([new_string("AXPress")])
+        found = _hit()
+        assert found is not None and (found.role, found.title) == ("AXGroup", own)
+        assert found.texts == tuple(filter(None, ("Send", own)))
+        assert found.role not in point_hit_macos.POINT_CLICK_ROLES
+
+    @pytest.mark.parametrize("says", [{}, {"AXValue": "\u27a4"}], ids=["alone", "beside a sign"])
+    def test_an_icon_button_is_answered_with_what_it_says_of_itself(
+        self, page: _Page, says: "dict[str, str]"
+    ) -> None:
+        """It has no title, and its picture can have a name of its own."""
+        ax, new_string = page.fakes.ax, page.fakes.new_string
+        picture, icon = page.element("AXImage"), page.element("AXButton")
+        ax.attrs[(picture, "AXDescription")] = new_string("plane")
+        for name, text in {**says, "AXDescription": "Send"}.items():
+            ax.attrs[(icon, name)] = new_string(text)
+        page.inside(picture, icon)
+        page.put(picture)
+        found = _hit()
+        assert found is not None and (found.role, found.title) == ("AXButton", "")
+        assert found.texts == ("plane", *says.values(), "Send")
+
+    def test_what_is_written_in_a_page_that_lists_no_press_yet_is_told(self, page: _Page) -> None:
+        """A browser can list none before the first press in the page."""
+        group = page.element("AXGroup")
+        page.inside(page.label, group)
+        page.inside(group, page.element("AXWebArea"))
+        assert _hit() is None, "a drawing"
+        page.fakes.ax.attrs[(page.label, "AXValue")] = page.fakes.new_string("Send")
+        found = _hit()
+        assert found is not None
+        assert (found.role, found.title, found.texts) == ("AXStaticText", "", ("Send",))
+
+    @pytest.mark.parametrize(
+        ("subrole", "name", "told"),
+        [
+            ("", "Send", ("plane", "Send")),
+            ("AXEmptyGroup", "Send", ("plane", "Send")),
+            ("AXApplicationDialog", "Delete project", ("plane",)),
+            ("AXLandmarkForm", "Checkout", ("plane",)),
+            ("AXDocumentArticle", "How to delete your account", ("plane",)),
+        ],
+        ids=["a button", "one with nothing in it", "a dialog", "a region", "an article"],
+    )
+    def test_the_name_of_each_part_that_can_be_the_button_is_told(
+        self, page: _Page, subrole: str, name: str, told: "tuple[str, ...]"
+    ) -> None:
+        """While the page lists no press, the one around the picture can take it. A dialog, a region
+        and an article say what they are, so their names are titles."""
+        ax, new_string = page.fakes.ax, page.fakes.new_string
+        picture, around = page.element("AXImage"), page.element("AXGroup", subrole)
+        ax.attrs[(picture, "AXDescription")] = new_string("plane")
+        ax.attrs[(around, "AXDescription")] = new_string(name)
+        page.inside(picture, around)
+        page.inside(around, page.element("AXWebArea"))
+        page.put(picture)
+        found = _hit()
+        assert found is not None and (found.role, found.texts) == ("AXImage", told)
+        page.put(around)
+        alone = _hit()
+        assert (None if alone is None else alone.texts) == (told[1:] or None), "nothing in it there"
+
     @pytest.mark.parametrize("role", ["AXSlider", "AXRow", "AXCell", "AXTextArea", "AXWebArea"])
     def test_the_climb_ends_where_the_point_is_the_input(self, page: _Page, role: str) -> None:
         between = page.element(role)
         page.inside(page.label, between)
         page.inside(between, page.save)
         assert _hit() is None
+
+    @pytest.mark.parametrize(
+        ("subrole", "pressable"), [("AXSecureTextField", False), ("", True)], ids=["secure", "text"]
+    )
+    def test_what_is_written_in_a_field_is_never_read(
+        self, page: _Page, monkeypatch: pytest.MonkeyPatch, subrole: str, pressable: bool
+    ) -> None:
+        """Around a part that lists a press and has no name."""
+        group, field = page.element("AXGroup"), page.element("AXTextField", subrole)
+        page.fakes.ax.actions[group] = page.fakes.new_array([page.fakes.new_string("AXPress")])
+        page.fakes.ax.attrs[(field, "AXValue")] = page.fakes.new_string("hunter2")
+        page.inside(group, field)
+        page.put(group)
+        read: "list[tuple[int, str]]" = []
+        ask = macos_ffi.ax_str
+        monkeypatch.setattr(
+            macos_ffi,
+            "ax_str",
+            lambda one, name: read.append((page.fakes.ax._id(one), name)) or ask(one, name),
+        )
+        found = _hit()
+        assert (found is not None and found.title == "") is pressable
+        assert found is None or found.role == "AXGroup"
+        assert read and (field, "AXValue") not in read and (field, "AXTitle") not in read
 
     def test_a_password_field_is_no_control_to_press(self, page: _Page) -> None:
         field = page.element("AXButton", "AXSecureTextField")
@@ -168,12 +349,26 @@ class TestTheControlAtThePoint:
         page.inside(group, page.save)
         assert _hit() is None
 
+    def test_a_climb_that_stops_in_the_middle_is_no_answer(self, page: _Page) -> None:
+        """What it did not reach can be a control, and so can one that does not say what it is."""
+        page.put(page.fakes.new_element())
+        assert _hit() is None
+        page.put(page.label)
+        group = page.element("AXGroup")
+        page.inside(page.label, group)
+        assert _hit() is None
+        page.fakes.ax.actions[group] = page.fakes.new_array([page.fakes.new_string("AXPress")])
+        found = _hit()
+        assert found is not None and found.role == "AXGroup"
+
     def test_nothing_that_was_read_is_kept(self, page: _Page) -> None:
-        elsewhere = page.fakes.new_element()
+        elsewhere, text = page.fakes.new_element(), page.element("AXTextArea")
         assert _hit() is not None  # What is read once and kept for good, is by now.
         before = page.fakes.heap.live
         assert _hit() is not None
         page.put(page.label, window=elsewhere)
+        assert _hit() is None
+        page.put(text)
         assert _hit() is None
         assert page.fakes.heap.live == before
 
