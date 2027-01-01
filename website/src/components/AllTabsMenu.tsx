@@ -227,7 +227,7 @@ function GroupRows({ group, separatorBefore, currentId, onSelect, onCloseRow, cl
               <IconButton
                 tabIndex={-1}
                 data-testid="all-tabs-close-row"
-                aria-label={closeLabel}
+                aria-label={closeLabel ?? ''}
                 title={closeLabel}
                 onClick={(e) => { e.stopPropagation(); closeRow() }}
                 className="shrink-0 flex items-center justify-center w-[18px] h-[18px] rounded-full p-0 text-muted hover:text-text hover:bg-bg-hover opacity-0 group-hover:opacity-70 group-focus:opacity-70 focus-visible:opacity-70 [@media(hover:none)]:opacity-70"
