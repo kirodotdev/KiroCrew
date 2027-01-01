@@ -578,6 +578,8 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
             if tool == "local_knowledge_search":
                 # Only this tool says when it answered from keywords alone.
                 line["keyword_only"] = sum(bool(row.get("keyword_only")) for row in rows)
+            if tool == "memory_recall":
+                line["words_only"] = sum(bool(row.get("words_only")) for row in rows)
             if tool == "learn_add":
                 # Counted right after the level's last round; the repair sweep may
                 # already have filled a few.

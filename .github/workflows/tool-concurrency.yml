@@ -229,8 +229,8 @@ jobs:
         run: |
           set -o pipefail
           head_sha="$(git rev-parse HEAD)"
-          fix_sha="$(git rev-parse HEAD~1)"
-          base_sha="$(git rev-parse HEAD~2)"
+          fix_sha=9b3c0af57ed49ca870984e9e470c504ce88b214f
+          base_sha=11d7484d3b83b1af9acb3bf7542ca01d430bbfda
           case "${{ matrix.run }}" in
             2) arms="head base" ;;
             *) arms="base head" ;;
