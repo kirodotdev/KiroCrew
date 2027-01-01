@@ -64,8 +64,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from functools import partial
-from typing import Any
+from typing import Any, Callable, TypeVar
 
+from kiro_crew import build_reuse
 from kiro_crew.apps import boot_start, hook_load_backoff
 from kiro_crew.apps.bridges import (
     deregister_app_crons_reporting_failures,
@@ -89,6 +90,7 @@ from kiro_crew.apps.lifecycle import app_has_retained_startup, apps_with_retaine
 from kiro_crew.apps.manager import app_enabled_state, app_lifecycle_lock, get_app, list_apps
 from kiro_crew.apps.module_loader import unload_app_modules
 from kiro_crew.apps.teardown import forget_app_hooks
+from kiro_crew.build_reuse_standing import Standing
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +146,28 @@ _active_pass: asyncio.Task | None = None
 #: most ONE reconcile per app is ever outstanding; the entry clears when the task
 #: finishes (done callback), so the next tick picks the app up normally.
 _inflight_app_tasks: dict[str, asyncio.Task] = {}
+
+#: The app files a tick parses (``apps.app_file_reads``): each app's record, its
+#: manifest and its stored approved set.
+_TICK_READS = frozenset({build_reuse.APP_RECORD, build_reuse.APP_MANIFEST, build_reuse.APP_GRANTS})
+
+#: What the running loop's ticks parsed of :data:`_TICK_READS`, each answer kept while
+#: its file keeps its identity (``build_reuse_standing.Standing``), or ``None`` while
+#: no loop runs. Each read of a tick looks at the file first, so a file that any process
+#: rewrote is parsed again on the next tick that reads it. It keeps parses, never a
+#: step: every step of a tick runs on every tick.
+_tick_reads: Standing | None = None
+
+_T = TypeVar("_T")
+
+
+def _read_for_tick(read: Callable[[], _T]) -> _T:
+    """*read*, answered from what the loop's ticks parsed (:data:`_tick_reads`). Blocking."""
+    reads = _tick_reads
+    if reads is None:
+        return read()
+    with reads.asking():
+        return read()
 
 
 def _clear_inflight(app_name: str, task: asyncio.Task) -> None:
@@ -281,12 +305,28 @@ async def _disable_loaded_in_fence(
     return True
 
 
+async def _app_row_for_enable(name: str, current: dict[str, Any]) -> dict[str, Any] | None:
+    """The app-owned row passed to ``on_app_enable``, or ``None`` when it cannot load.
+
+    Without a running loop, preserve the caller's row. While the loop keeps parses,
+    read a row outside those parses so app code cannot change a later tick's answer.
+    An absent, disabled or hookless fresh row defers the whole load to the next tick.
+    """
+    fresh: dict[str, Any] | None = current
+    if _tick_reads is not None:
+        fresh = await asyncio.to_thread(get_app, name)
+    if fresh is None or not fresh.get("enabled") or not manifest_declares_hooks(fresh):
+        return None
+    return fresh
+
+
 async def _enable_app(name: str, app_info: dict[str, Any]) -> None:
     """Drive the in-process reimport (routes + on_startup) for a newly-live app.
 
-    The CALLER holds ``app_lifecycle_lock(name)``. ``on_app_enable`` records the
-    shared loaded-signature itself on success (and re-checks admission), so a
-    partial failure leaves no record and the next tick retries.
+    The CALLER holds ``app_lifecycle_lock(name)`` and passes the app-owned row from
+    :func:`_app_row_for_enable`. ``on_app_enable`` records the shared loaded-signature
+    itself on success (and re-checks admission), so a partial failure leaves no record
+    and the next tick retries.
     """
     await on_app_enable(
         name,
@@ -316,7 +356,9 @@ async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> Non
     snapshot and now. Holding the lock is what closes the revive-during-
     trust-withdrawal race: a concurrent revoke either has not started (we see it
     next tick) or has taken the lock first and we block until it is done and then
-    observe the withdrawn state.
+    observe the withdrawn state. The re-read looks at each of the app's files under
+    the lock and parses again any that changed since the ticks parsed it
+    (:data:`_tick_reads`).
     """
     async with app_lifecycle_lock(name):
         # The gateway still owes the app its start (``apps.boot_start``), which reads it
@@ -324,7 +366,7 @@ async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> Non
         if boot_start.is_starting(name, backend=False) and loaded_hook_signature(name) is None:
             return
         # Authoritative re-read under the lock. get_app touches disk, so off-loop.
-        current = await asyncio.to_thread(get_app, name)
+        current = await asyncio.to_thread(_read_for_tick, partial(get_app, name))
         loaded = loaded_hook_signature(name)
 
         # --- teardown branch: loaded, but now gone / disabled / hookless ---
@@ -415,7 +457,7 @@ async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> Non
             # denied, stay quiet (no per-tick churn).
             if not never_loaded:
                 return
-            if await asyncio.to_thread(hook_enable_denied, name):
+            if await asyncio.to_thread(_read_for_tick, partial(hook_enable_denied, name)):
                 return
         # An app whose hooks failed to load under these same files waits out its
         # backoff instead of re-running its on_startup on every tick. A changed
@@ -424,6 +466,8 @@ async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> Non
             return
         # Re-check admission UNDER the lock before running any app code: an app
         # mid-trust-withdrawal (or already denied) must never be revived here.
+        # Asked outside the kept parses: a denied app goes to on_app_enable, which asks
+        # afresh, so a stale denial could load an app the policy check below never saw.
         denied = await asyncio.to_thread(hook_enable_denied, name)
         if denied:
             # A loaded app reinstalled out-of-process from a source that no
@@ -439,7 +483,12 @@ async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> Non
             # per-tick churn.
             if loaded is not None and not await _disable_loaded(name, current):
                 return
-            await _enable_app(name, current)
+            app_info = await _app_row_for_enable(name, current)
+            if app_info is not None:
+                await _enable_app(name, app_info)
+            return
+        app_info = await _app_row_for_enable(name, current)
+        if app_info is None:
             return
         if never_loaded and (refused := await asyncio.to_thread(_policy_refusal, name)):
             # Only a load is refused, so an app that runs is left as it is. The retry
@@ -474,7 +523,7 @@ async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> Non
             # A refused app's record would hide a load that fails from the backoff below.
             clear_loaded_hook_signature(name)
         try:
-            await _enable_app(name, current)
+            await _enable_app(name, app_info)
         except Exception as exc:
             # A reimport failure must not wedge the loop. on_app_enable records
             # the shared signature only on healthy wiring, so leaving it unset
@@ -648,23 +697,48 @@ async def reconcile_once(installed: list[dict[str, Any]]) -> None:
 
 
 async def _reconcile_loop() -> None:
-    """Poll installed apps and reconcile loaded hooks to disk on each tick."""
+    """Poll installed apps and reconcile loaded hooks to disk on each tick.
+
+    Every step runs on every tick. What the steps parse of the apps' files is kept
+    from one tick to the next (:data:`_tick_reads`), so a tick that finds no file
+    changed and starts no load parses none outside the gate's refresh. However the
+    loop ends, those parses go with it.
+    """
+    global _tick_reads
+    reads = _tick_reads = Standing(_TICK_READS)
+    try:
+        await _reconcile_ticks(reads)
+    finally:
+        if _tick_reads is reads:
+            _tick_reads = None
+
+
+async def _reconcile_ticks(reads: Standing) -> None:
+    """The ticks of :func:`_reconcile_loop`, each of which ends the last one's pass."""
     global _active_pass
     while True:
         try:
+            # What the last tick did not ask for (a file that changed or went) is let go.
+            reads.end_pass()
             # Publish the apps' frame origins for the dashboard CSP: first at once,
             # off the event loop and awaited by nothing on the boot path (the CSP
             # admits no app origin until then), then every tick, so a
             # CLI enable/disable or a trust grant edited in config.json lands too.
-            await asyncio.to_thread(refresh_frame_sources)
+            await asyncio.to_thread(_read_for_tick, refresh_frame_sources)
             await asyncio.sleep(POLL_INTERVAL_SECS)
             # The gate's own-server sets, for a CLI install, uninstall or adoption
-            # this process never saw (in-process changes refresh them at once).
+            # this process never saw (in-process changes refresh them at once). Read
+            # outside the kept parses: it decides own-server grants from the apps' own
+            # app.json, and a write through a shared mapping need not move a file's
+            # times, so a kept parse could keep a grant the current file does not earn.
+            # It reads only the built-in and pinned apps.
             await asyncio.to_thread(refresh_gate_app_trust)
             # list_apps walks the apps dir + reads two files per app — off loop. The
             # pass reads only name, enabled and manifest, so the per-family grant rows
             # it would discard are left out.
-            installed = await asyncio.to_thread(list_apps, grant_rows=False)
+            installed = await asyncio.to_thread(
+                _read_for_tick, partial(list_apps, grant_rows=False)
+            )
             # Run the pass as a tracked task and await it SHIELDED: if the loop is
             # cancelled (gateway shutdown / in-process restart) while a teardown's
             # async on_shutdown is mid-flight, the shield keeps that pass running

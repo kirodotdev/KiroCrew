@@ -2923,6 +2923,47 @@ Writers: `apps/hook_load_backoff.py` (the schedule and the dedupe key),
 `apps/hooks_integration.py` and `apps/routes_enable.py::handle_enable_app` (the
 resets). Pinned by `test/test_hook_load_backoff.py`.
 
+**A tick reuses the app file parses of earlier ticks.** Every step of a reconciler tick
+runs on every tick: the frame-origin scan, the gate's app sets, the listing, and the pass,
+which re-reads each app that declares hooks under its lifecycle lock. The app files those
+steps read, each app's `installed.json`, `app.json` and stored approved set
+(`app_file_reads`), are parsed once and kept from one tick to the next while the file
+keeps its identity (`build_reuse_standing.Standing` over `reuse_file`: device, inode,
+size, times, link count and mode, looked at before every read, and again after a read it
+may keep; a link is never kept). A file replaced or rewritten while it is read is answered
+but not kept. On POSIX a `write`, rename, chmod or utime moves the change time, which a
+process cannot set back. On Windows a Standing keeps nothing because the change time is
+the creation time. A file whose modification or change time is less than 2 s old is parsed
+on every read and never kept, since a rewrite of the same size within one timestamp tick
+keeps its identity (git's racy-stat rule). A kept answer costs at least its file's size
+against the shared answer and weight bounds. Answers those bounds refuse get no
+bookkeeping row; the loop logs how many reads they refused, both bounds, and that keeping
+them would pass one of the bounds. It logs at INFO when that count is non-zero and differs
+from the last pass's. Apart from the gate's refresh, a tick that finds no app file changed
+and starts no load parses none, and a file that any process rewrote, the command line's
+included, is parsed again on the next tick that reads it; a kept parse that a tick did not
+ask for is dropped. An app file whose read or decode fails is read again on every tick
+that asks for it. A store through a shared writable mapping need not move a file's times,
+so a kept parse can be stale, and two reads that decide grants read their files on every
+ask. One is the admission check before a load: a denied app goes to `on_app_enable`, which
+asks afresh, so a stale denial could load an app that the admission policy never checked.
+The other is the gate's refresh, which decides own-server grants from the built-in and
+pinned apps' own `app.json`. A denied hook app's recurring admission check uses the kept
+parses, since a stale answer there only delays a load or passes it to the check before a
+load. So does the frame-origin scan, which publishes only origins the owner approved.
+Everything else a tick reads is asked of its own reader on every tick: the hook files and
+the secret the signature stats, the trust settings, the admission policy, and the adoption
+markers in `config.json` (through the config's own reader, whose endorsed-copy check runs
+every tick). Before a load's own teardown, signature clear or backoff record, it reads the
+app-owned row outside the kept parses. An absent, disabled or hookless row defers the load
+without touching the running app or its crons; otherwise a first load or a reload passes
+that row to the app. A denied changed app tears down the withdrawn code first, then takes
+the same row before its denied enable path. Writers: `apps/hook_reconcile.py`
+(`_reconcile_loop`, `_read_for_tick`, `_app_row_for_enable`), and `build_reuse_standing.py`
+(what is kept, its charge and its log). Pinned by
+`test/scale_budget/test_app_reconcile_tick_budget.py` and
+`test/test_build_reuse_standing.py`.
+
 ### 7.5 Apps are vetted before anything can reach them and started when they are used
 
 What an app may do is decided before the whole application answers, and an app starts

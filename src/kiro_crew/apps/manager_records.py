@@ -1118,25 +1118,23 @@ def _approved_grants(name: str, *, strict: bool, partial: bool = False) -> dict[
     """:func:`_read_approved_grants`; when *strict*, a set that cannot be read or
     parsed whole (*partial*: at all) raises instead of approving nothing."""
     nothing: dict[str, list[str]] = {family: [] for family in STAGED_GRANT_FAMILIES}
+    from kiro_crew.apps import app_file_reads  # noqa: PLC0415 - not a facade name
+
     try:
         _import_app_tree_grants()
-        text = protected_app_state.read_grants_text(name)
-    except (OSError, UnicodeDecodeError, ValueError):
+        stored = app_file_reads.grants_json(name)
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
         if strict:
             raise
-        # A constant message: the name and the error text derive from stored data.
-        logger.warning("Failed to read an app's approved set; it approves nothing")
+        if not isinstance(exc, json.JSONDecodeError):
+            # A constant message: the name and the error text derive from stored data.
+            logger.warning("Failed to read an app's approved set; it approves nothing")
         return nothing
-    if text is None:
+    if stored is None:
         # No set in the store: nothing is approved. The app's own tree is never
         # read, so a file written there grants nothing.
         return nothing
-    try:
-        raw = json.loads(text)
-    except json.JSONDecodeError:
-        if strict:
-            raise
-        return nothing
+    text, raw = stored
     from kiro_crew.apps.crew_api_grant import holds_malformed_value  # noqa: PLC0415
 
     malformed = holds_malformed_value(raw, STAGED_GRANT_FAMILIES)

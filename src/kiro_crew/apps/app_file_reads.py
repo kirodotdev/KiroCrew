@@ -1,9 +1,11 @@
-"""An app's record and manifest, each parsed once per pass over the installed apps.
+"""An app's record, manifest and approved set, each parsed once per pass over the apps.
 
 A gateway start asks about every app again and again: who it is, whether it is on, what
 it declares. Inside such a pass (``spec_rebuild_memo.one_rebuild``) an ask looks at the
 file again and parses it only when it is not the file parsed before
 (``build_reuse.reuse_file``), so a record another process writes meanwhile is read.
+The hook reconciler's tick asks the same of every app each 15 s and keeps what it parsed
+from one tick to the next (``build_reuse_standing.Standing``), on the same look.
 Outside such a pass every ask reads. The owner's disable is not kept here: it is a file
 of its own in the protected store, and each reader of a record looks for it.
 """
@@ -16,7 +18,14 @@ import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.build_reuse import APP_MANIFEST, APP_RECORD, file_identity, reuse_file
+from kiro_crew.build_reuse import (
+    APP_GRANTS,
+    APP_MANIFEST,
+    APP_RECORD,
+    file_identity,
+    keeps,
+    reuse_file,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.apps.manifest import AppManifest
@@ -39,6 +48,30 @@ def manifest_at(path: Path) -> AppManifest:
 
     return reuse_file(
         APP_MANIFEST, path, lambda: AppManifest.from_json_file(path), weight=lambda _: 4096
+    )
+
+
+def grants_json(app_name: str) -> tuple[str, Any] | None:
+    """*app_name*'s stored approved set as its text and its decoded JSON, or ``None``
+    when none is stored, for a reader that changes nothing in either.
+
+    Raises what the store's read raises, and ``json.JSONDecodeError`` for a set that
+    does not decode.
+    """
+    from kiro_crew.apps import protected_app_state
+
+    def read() -> tuple[str, Any] | None:
+        text = protected_app_state.read_grants_text(app_name)
+        return None if text is None else (text, json.loads(text))
+
+    if not keeps(APP_GRANTS):
+        # Outside a block that keeps the set, every ask reads it, with no look first.
+        return read()
+    return reuse_file(
+        APP_GRANTS,
+        protected_app_state.grants_path(app_name),
+        read,
+        weight=lambda stored: 0 if stored is None else 2 * len(stored[0]),
     )
 
 

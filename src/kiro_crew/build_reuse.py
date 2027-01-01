@@ -31,6 +31,10 @@ config, so it opens its own block with :func:`one_rebuild`. That block keeps onl
 the questions its caller names and drops them all when an input they depend on
 moves, so a rebuild never writes a later spec from an answer the operator or the
 fleet has since changed.
+
+The one block whose answers outlive its ``with`` is a loop's: a loop that asks the
+same files the same questions on every pass keeps its answers from one pass to the
+next in a :class:`~kiro_crew.build_reuse_standing.Standing`.
 """
 
 from __future__ import annotations
@@ -46,6 +50,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 if TYPE_CHECKING:
+    from kiro_crew.build_reuse_standing import Standing
     from kiro_crew.config.loader import KiroCrewConfig
 
 _T = TypeVar("_T")
@@ -73,6 +78,9 @@ REBUILD_CONFIG = "agent.crew_config"
 #: decoded ``installed.json`` and its parsed ``app.json``.
 APP_RECORD = "apps.record"
 APP_MANIFEST = "apps.manifest"
+#: An app's stored approved set, its text and its decoded JSON
+#: (``apps.app_file_reads.grants_json``): kept only by a block that names it.
+APP_GRANTS = "apps.grants"
 #: Which app owns each MCP server name (``agent_materialization.mcp_sources``).
 APP_MCP_OWNERS = "apps.mcp_owners"
 #: The names in the agents folder (``apps.bridges_sources``), and the server names in the
@@ -87,6 +95,8 @@ BUILTIN_SOURCES = "apps.builtin_sources"
 AGENT_SPEC = "agent_spec"
 MEMBER_SOUL = "member.soul_record"
 _OPT_IN_ONLY = frozenset({AGENT_SPEC, MEMBER_SOUL})
+#: Questions no block keeps unless it names them in its *questions*.
+_NAMED_ONLY = frozenset({APP_GRANTS})
 #: What one kept config weighs against :data:`MAX_KEPT_WEIGHT`.
 _CONFIG_WEIGHT = 256 * 1024
 
@@ -103,6 +113,8 @@ class _Kept:
     #: value when the block began or last dropped its answers.
     inputs: Callable[[], object] | None = None
     seen: object = None
+    #: The loop whose answers this block reads and keeps (``Standing.asking``).
+    standing: Standing | None = None
 
 
 #: The answers kept for the block in progress, or ``None`` outside one.
@@ -168,11 +180,12 @@ def _keeps(held: _Kept, key: Hashable) -> bool:
     question = key[0] if isinstance(key, tuple) and key else None
     if held.questions is not None:
         return question in held.questions
-    return question not in _OPT_IN_ONLY or held.opt_in
+    return question not in _NAMED_ONLY and (question not in _OPT_IN_ONLY or held.opt_in)
 
 
 def reuse(key: Hashable, compute: Callable[[], _T], *, weight: Callable[[_T], int]) -> _T:
-    """*compute*'s answer, kept under *key* for the rest of the block.
+    """*compute*'s answer, kept under *key* for the rest of the block (in a loop's
+    ``Standing``, until a pass ends without asking it).
 
     *key* must name every input the answer depends on; the answer must not be
     changed by whoever receives it. *weight* measures, in characters, what keeping
@@ -182,6 +195,8 @@ def reuse(key: Hashable, compute: Callable[[], _T], *, weight: Callable[[_T], in
     kept = _KEPT.get()
     if kept is None or not _keeps(kept, key):
         return compute()
+    if kept.standing is not None:
+        return kept.standing.answer(key, compute, weight)
     if key in kept.answers:
         return kept.answers[key]  # type: ignore[no-any-return]
     value = compute()
