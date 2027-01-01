@@ -1069,16 +1069,13 @@ class GatewayManager:
         task.add_done_callback(self._telemetry_tasks.discard)
 
     async def _replay_bindings_when_ready(self) -> None:
-        from kiro_crew.mcp_gateway import claim as _claim
+        from kiro_crew.mcp_gateway import claim_replay
 
         try:
             # The startup path's own window: a daemon slower than the 5s fast
             # poll is still starting, and its live stubs need these bindings.
             if await self._wait_for_socket(self._spec.socket_path, _SOCKET_READY_SLOW_START_SECS):
-                # Claims first, as a turn's own re-push sends them: a stub that
-                # reconnects is refused until a claim names its token.
-                await _claim.replay_claims(str(self._spec.socket_path))
-                await _claim.replay_agent_bindings(str(self._spec.socket_path))
+                await claim_replay.until_delivered(str(self._spec.socket_path))
         except Exception:
             logger.debug("mcp-gateway: claim and agent-binding replay failed", exc_info=True)
 

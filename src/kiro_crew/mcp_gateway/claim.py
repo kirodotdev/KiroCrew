@@ -760,7 +760,11 @@ def _new_generation(recorded: Optional[str], current: Optional[str]) -> bool:
     return recorded is not None and current is not None and recorded != current
 
 
-async def replay_agent_bindings(socket_path: Optional[str]) -> int:
+async def replay_agent_bindings(
+    socket_path: Optional[str],
+    tokens: Optional[set[str]] = None,
+    failed: Optional[set[str]] = None,
+) -> int:
     """Re-send every remembered agent binding to the daemon on *socket_path*.
 
     The gateway calls this the moment it (re)connects to a daemon it owns, right
@@ -771,6 +775,15 @@ async def replay_agent_bindings(socket_path: Optional[str]) -> int:
     without waiting for the next turn's ``reclaim``. The runtime pids are the
     stubs' own, unchanged by a gatewayd restart. Returns how many were sent.
 
+    *tokens* limits the pass to those session tokens, so a retry names only what
+    an earlier pass could not deliver. Each binding is read from the cache when it
+    is sent: a token forgotten since (its session ended) is not sent again, and a
+    rebind in between sends its newer entry. With *failed* given, every token
+    whose frame never reached the daemon (a refused, reset or timed-out connection)
+    is added to it, and the per-token failure goes to DEBUG: the caller retries
+    and logs the outcome once. A daemon that answers without acknowledging (a
+    foreign daemon that refuses a non-owner) is an answer, not a failure.
+
     A binding cached with no process start token names no agents here: gatewayd
     takes a missing token as a match, so it would hand the agents' declared env to
     whatever process holds the pid number now. Only its confinement is sent again,
@@ -780,25 +793,40 @@ async def replay_agent_bindings(socket_path: Optional[str]) -> int:
     if not socket_path:
         return 0
     sent = 0
-    for token, (pid, start_id, agents) in list(_BOUND_AGENTS.items()):
-        if start_id is not None:
-            if await send_agent_binding(socket_path, pid, token, agents, pid_start_id=start_id):
-                sent += 1
+    for token in list(_BOUND_AGENTS):
+        if tokens is not None and token not in tokens:
             continue
-        if token not in _CONFINED_BINDINGS:
+        entry = _BOUND_AGENTS.get(token)
+        if entry is None:
+            continue
+        pid, start_id, agents = entry
+        confined = token in _CONFINED_BINDINGS
+        if start_id is None:
+            if not confined:
+                continue
+            agents = frozenset()
+        elif not agents and not confined:
             continue
         try:
             if await asyncio.wait_for(
-                _send_agent_binding_inner(socket_path, pid, token, frozenset(), None, True),
+                _send_agent_binding_inner(socket_path, pid, token, agents, start_id, confined),
                 timeout=_CLAIM_TIMEOUT_SECS,
             ):
                 sent += 1
         except (OSError, asyncio.TimeoutError, ValueError) as exc:
-            logger.warning("agent binding replay failed: pid=%d: %s", pid, exc)
+            if failed is None:
+                logger.warning("agent binding replay failed: pid=%d: %s", pid, exc)
+            else:
+                logger.debug("agent binding replay failed: pid=%d: %s", pid, exc)
+                failed.add(token)
     return sent
 
 
-async def replay_claims(socket_path: Optional[str]) -> int:
+async def replay_claims(
+    socket_path: Optional[str],
+    tokens: Optional[set[str]] = None,
+    failed: Optional[set[str]] = None,
+) -> int:
     """Re-send the last claim of every live session to the daemon on *socket_path*.
 
     A restarted daemon holds no token -> session claims (they live only in its
@@ -816,11 +844,19 @@ async def replay_claims(socket_path: Optional[str]) -> int:
     without one, and would name the session to whatever holds the pid. A daemon that does not answer
     within the claim budget ends the replay, so the agent bindings are not kept
     waiting behind one timeout per session.
+
+    *tokens* limits the pass to those session tokens, so a retry names only what
+    an earlier pass could not deliver; the frame is read when it is sent, so a
+    session that ended since, or claimed again, is not sent stale. With *failed*
+    given, every token whose frame never reached the daemon is added to it (the
+    tokens a timeout left unsent included), and the per-token failure goes to
+    DEBUG: the caller retries and logs the outcome once.
     """
     if not socket_path:
         return 0
     sent = 0
-    for token in list(_SENT_CLAIMS):
+    pending = [t for t in list(_SENT_CLAIMS) if tokens is None or t in tokens]
+    for index, token in enumerate(pending):
         async with _CLAIM_ORDER:
             frame = _SENT_CLAIMS.get(token)
             if frame is None:
@@ -840,9 +876,15 @@ async def replay_claims(socket_path: Optional[str]) -> int:
                 )
             except asyncio.TimeoutError:
                 logger.warning("claim replay stopped: the daemon did not answer in time")
+                if failed is not None:
+                    failed.update(pending[index:])
                 return sent
             except (OSError, ValueError) as exc:
-                logger.warning("claim replay failed: pid=%d: %s", frame["pid"], exc)
+                if failed is None:
+                    logger.warning("claim replay failed: pid=%d: %s", frame["pid"], exc)
+                else:
+                    logger.debug("claim replay failed: pid=%d: %s", frame["pid"], exc)
+                    failed.add(token)
                 continue
             sent += 1
     return sent

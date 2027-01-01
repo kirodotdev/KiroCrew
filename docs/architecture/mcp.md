@@ -8398,7 +8398,9 @@ each live session (`claim._SENT_CLAIMS`, dropped with the session's agent bindin
 at teardown) and sends them again once a daemon it spawned is serving
 (`GatewayManager._replay_bindings_when_ready`: `claim.replay_claims`, then
 `claim.replay_agent_bindings`). The frame is replayed as built, with the runtime's
-start token read when the claim was made, so a recycled pid is not named.
+start token read when the claim was made, so a recycled pid is not named. A frame the daemon refused or reset is sent
+again, and only that one, with backoff for up to a minute
+([the lifecycle spec](../system-specs/modules/mcp-gateway-daemon-lifecycle.md)).
 
 A claim carries a session key or gatewayd discards it, so every provider is told
 which session it serves when it is CONSTRUCTED rather than only at `rekey()`: that
