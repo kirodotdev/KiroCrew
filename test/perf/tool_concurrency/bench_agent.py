@@ -311,9 +311,17 @@ def keyword_only(answer: dict[str, Any] | None) -> bool:
     return str(content[0].get("text", "")).split("\n", 1)[0].endswith(KEYWORD_ONLY_NOTE)
 
 
+#: The ``recall_notice`` a recall carries when it wanted the question's vector and got
+#: none (``vector_memory_runtime/recall.py``).
+WORDS_ONLY_NOTICE = "Vector path unavailable; keyword results only."
+
+
 def recall_words_only(answer: dict[str, Any] | None) -> dict[str, bool]:
-    """A memory_recall answer's words-only flag: at least one evidence row and none
-    with a cosine, so the question had no vector. Empty for any other reply."""
+    """A memory_recall answer's flags, empty for any other reply.
+
+    ``words_only``: the recall's own ``recall_notice`` says it had no vector.
+    ``words_only_est``: at least one row and none with a cosine, the estimate for an
+    older target that sends no notice. ``recall_empty``: no rows at all."""
     result = (answer or {}).get("result")
     content = result.get("content") if isinstance(result, dict) else None
     if not isinstance(content, list) or not content or not isinstance(content[0], dict):
@@ -327,7 +335,11 @@ def recall_words_only(answer: dict[str, Any] | None) -> dict[str, bool]:
     retrieval = decoded.get("retrieval") or {}
     rows = list(retrieval.get("facts") or []) + list(retrieval.get("episodes") or [])
     cosines = [(row.get("retrieval") or {}).get("cosine") for row in rows if isinstance(row, dict)]
-    return {"words_only": bool(cosines) and all(value is None for value in cosines)}
+    return {
+        "words_only": WORDS_ONLY_NOTICE in str(decoded.get("recall_notice") or ""),
+        "words_only_est": bool(cosines) and all(value is None for value in cosines),
+        "recall_empty": not rows,
+    }
 
 
 def questions(spec: dict[str, Any]) -> list[str]:

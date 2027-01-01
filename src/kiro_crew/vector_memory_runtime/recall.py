@@ -165,13 +165,15 @@ def recall(
                 recency_boost=recency_boost,
             )
 
+    used = vector  # the vector of the attempt whose result is returned
     try:
         result = attempt(_RecallQuery(vector, generation, signature, filters))
     except _RecallSpaceChanged:
         # No inference on the retry, even when the first inference failed.
         # Keyword ranking cannot mix vector spaces during another switch.
+        used = None
         result = attempt(_RecallQuery(None, None, None, filters))
-    if wanted and vector is None:
+    if wanted and used is None:
         # The agent's note, worded as local_knowledge_search's; never shown to the person.
         current = result.get("recall_notice")
         result["recall_notice"] = f"{current} {WORDS_ONLY_NOTICE}" if current else WORDS_ONLY_NOTICE

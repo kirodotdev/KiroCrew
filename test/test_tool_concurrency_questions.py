@@ -88,14 +88,27 @@ def test_a_search_is_keyword_only_only_when_the_tool_says_so(agent):
     assert not agent.keyword_only(None)
 
 
-def test_a_recall_is_words_only_when_no_row_has_a_cosine(agent):
-    def recall(*cosines) -> dict:
+def test_a_recall_is_words_only_when_its_notice_says_so(agent):
+    def recall(*cosines, notice=None) -> dict:
         rows = [{"retrieval": {"cosine": value}} for value in cosines]
-        return _answer(json.dumps({"retrieval": {"facts": rows[:1], "episodes": rows[1:]}}))
+        payload: dict = {"retrieval": {"facts": rows[:1], "episodes": rows[1:]}}
+        if notice is not None:
+            payload["recall_notice"] = notice
+        return _answer(json.dumps(payload))
 
-    assert agent.recall_words_only(recall(None, None)) == {"words_only": True}
-    assert agent.recall_words_only(recall(None, 0.61)) == {"words_only": False}
-    assert agent.recall_words_only(recall()) == {"words_only": False}
+    def flags(words_only, estimate, empty) -> dict:
+        return {"words_only": words_only, "words_only_est": estimate, "recall_empty": empty}
+
+    notice = agent.WORDS_ONLY_NOTICE
+    # The notice counts with or without rows, and beside another notice.
+    assert agent.recall_words_only(recall(notice=notice)) == flags(True, False, True)
+    assert agent.recall_words_only(recall(None, notice="Provider. " + notice)) == flags(
+        True, True, False
+    )
+    # No notice: rows without a cosine are only the estimate for an older target.
+    assert agent.recall_words_only(recall(None, None)) == flags(False, True, False)
+    assert agent.recall_words_only(recall(None, 0.61)) == flags(False, False, False)
+    assert agent.recall_words_only(recall()) == flags(False, False, True)
     assert agent.recall_words_only(_answer("Knowledge Library (reference):")) == {}
     assert agent.recall_words_only(None) == {}
 

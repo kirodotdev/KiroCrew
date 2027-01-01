@@ -97,7 +97,8 @@ def test_the_table_counts_keyword_only_searches_and_saves_without_a_vector(summa
 
 def test_the_table_prints_words_only_recalls_and_stays_green(summary):
     recall = _rows("memory_recall", 100, 200)
-    recall[-1]["words_only"] = 40
+    # The column counts the recalls' own notice, not the estimate or the empty ones.
+    recall[-1].update(words_only=40, words_only_est=55, recall_empty=9)
     text, red, _ = summary.table([_result(recall)], set())
     assert red == []
     assert "| 0 | 0 | 40 | - |" in text
