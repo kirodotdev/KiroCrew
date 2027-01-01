@@ -477,7 +477,7 @@ def main() -> int:
             return _run(args, work, spawn_feature_gateway)
         finally:
             # The MCP servers' stderr logs go beside --out when anything failed.
-            if any("harness_error" in row or row.get("failures") for row in _REPORT_ROWS):
+            if True:  # probe: always keep the MCP servers' stderr (SCHPROBE lines)
                 logs = args.out.with_suffix(".server-logs")
                 logs.mkdir(exist_ok=True)
                 for log in work.glob("server-*.log"):
