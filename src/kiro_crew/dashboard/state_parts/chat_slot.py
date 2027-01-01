@@ -485,6 +485,7 @@ class _ChatSlot:
         "_turn_wrote_text",
         "_turn_row",
         "_asked_words",
+        "_typed_for_check",
         "_steer_admissions",
         "_steer_decision_strips",
         "_steer_possibly_delivered",
@@ -1013,6 +1014,8 @@ class _ChatSlot:
     #: What the person typed for the last prompt sent, kept in this process for a retry of
     #: it (``turn_own_words.with_asked_words``), or ``""``.
     _asked_words: str
+    #: The last turn's ``_typed_for_check``, kept in this process for a Continue of it.
+    _typed_for_check: "str | None"
     _steer_admissions: dict[str, dict]
     _steer_decision_strips: dict[str, dict]
     _steer_possibly_delivered: set[str]

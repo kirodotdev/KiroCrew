@@ -852,6 +852,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_turn_wrote_text": ("value", "False"),
     "_turn_row": ("value", "None"),
     "_asked_words": ("value", "''"),
+    "_typed_for_check": ("value", "None"),
     "_turns_started": ("value", "0"),
     "_unknown_row_fields_bytes": ("value", "0"),
     "_unsent_resends": ("value", "None"),
